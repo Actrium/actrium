@@ -220,7 +220,7 @@ impl MessageDispatcher for DoubleDispatcher {
                 .https_stream_open("model", envelope.payload.unwrap_or_default())
                 .await
                 .map(Bytes::from),
-            "test/https-stream-read" => {
+            "test/https-stream-read" | "test/https-stream-read-pending" => {
                 let payload = envelope.payload.unwrap_or_default();
                 if payload.len() < 8 {
                     return Err(ActrError::InvalidArgument(
@@ -231,6 +231,11 @@ impl MessageDispatcher for DoubleDispatcher {
                 let handle = std::str::from_utf8(&payload[8..])
                     .map_err(|error| ActrError::InvalidArgument(error.to_string()))?;
                 let batch = ctx.https_stream_read(handle, cursor).await?;
+                if envelope.route_key == "test/https-stream-read-pending" {
+                    return ctx
+                        .call_dependency("barrier", "fixture.Barrier.Wait", Bytes::new())
+                        .await;
+                }
                 let mut result = Vec::with_capacity(9 + batch.data.len());
                 result.extend_from_slice(&batch.next_cursor.to_le_bytes());
                 result.push(u8::from(batch.finished));

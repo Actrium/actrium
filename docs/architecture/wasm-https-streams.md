@@ -7,6 +7,10 @@ starts the request. An empty nonterminal batch keeps the same cursor; retrying
 the previous cursor replays the last delivered batch. Close the handle after
 completion or cancellation.
 
+Rebuild Components that import the old `https-request` function. The current
+WIT exposes `https-request-once` for buffered responses and separate typed
+imports for opening, reading, and closing streams.
+
 The signed package must request `net.https` and declare an exact terminal in
 its Privacy Contract. For example:
 
@@ -49,8 +53,7 @@ Set `MODEL_API_KEY` in the Host process environment, then use a WASM-enabled
 `actr` binary:
 
 ```sh
-actr run --config service.toml --managed-ready-file ready \
-  --managed-egress-file managed-egress.json
+actr run --config service.toml --managed-egress-file managed-egress.json
 ```
 
 The Host reads and injects the bearer credential; it is not passed to the

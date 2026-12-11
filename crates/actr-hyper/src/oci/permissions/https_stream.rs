@@ -81,6 +81,15 @@ impl StreamAccess {
         Ok(operation_id)
     }
 
+    #[cfg(feature = "wasm-engine")]
+    pub(crate) fn abort_activation(&self) -> Option<String> {
+        // The same lock protects the final access check and the dispatch ID.
+        // Either cancellation wins before dispatch, or the caller sees the ID.
+        let progress = self.progress.lock().unwrap();
+        self.abort.cancel();
+        progress.dispatch_id.clone()
+    }
+
     pub(crate) fn check(&self) -> ActrResult<()> {
         self.check_locked(&mut self.progress.lock().unwrap())
     }
@@ -264,11 +273,29 @@ impl HttpsStreams {
         Ok(handle)
     }
 
+    #[cfg(any(
+        test,
+        all(
+            feature = "oci-engine",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
     pub(crate) fn read(
         &self,
         invocation: &InvocationContext,
         handle: &str,
         cursor: u64,
+    ) -> ActrResult<(HttpsStreamBatch, Arc<StreamAccess>)> {
+        self.read_with_activation(invocation, handle, cursor, |_| Ok(()))
+    }
+
+    pub(crate) fn read_with_activation(
+        &self,
+        invocation: &InvocationContext,
+        handle: &str,
+        cursor: u64,
+        on_activate: impl FnOnce(&Arc<StreamAccess>) -> ActrResult<()>,
     ) -> ActrResult<(HttpsStreamBatch, Arc<StreamAccess>)> {
         let mut entries = self.entries.lock().unwrap();
         let stream = entries
@@ -285,7 +312,7 @@ impl HttpsStreams {
             .reader
             .as_mut()
             .ok_or_else(|| denied("HTTPS stream handle is unavailable"))?;
-        let batch = reader.read(&stream.access, cursor)?;
+        let batch = reader.read(&stream.access, cursor, || on_activate(&stream.access))?;
         Ok((batch, Arc::clone(&stream.access)))
     }
 
@@ -333,7 +360,12 @@ impl Stream {
 }
 
 impl StreamReader {
-    fn read(&mut self, access: &StreamAccess, cursor: u64) -> ActrResult<HttpsStreamBatch> {
+    fn read(
+        &mut self,
+        access: &StreamAccess,
+        cursor: u64,
+        on_activate: impl FnOnce() -> ActrResult<()>,
+    ) -> ActrResult<HttpsStreamBatch> {
         if let Some(previous) = &self.previous {
             if previous.next_cursor - 1 == cursor {
                 return Ok(previous.clone());
@@ -345,15 +377,14 @@ impl StreamReader {
         if cursor != self.next_cursor {
             return Err(denied("HTTPS stream cursor is invalid"));
         }
-        if let Some((deadline, _)) = &self.activation
-            && Instant::now() >= *deadline
-        {
-            return Err(denied("HTTPS stream activation expired"));
-        }
-        if let Some((_, start)) = self.activation.take()
-            && start.send(()).is_err()
-        {
-            return Err(denied("HTTPS stream activation expired"));
+        if let Some((deadline, start)) = self.activation.take() {
+            if Instant::now() >= deadline {
+                return Err(denied("HTTPS stream activation expired"));
+            }
+            on_activate()?;
+            start
+                .send(())
+                .map_err(|_| denied("HTTPS stream activation expired"))?;
         }
         let (data, finished) = match self.chunks.try_recv() {
             Ok(data) => (data, false),

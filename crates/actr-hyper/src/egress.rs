@@ -449,6 +449,7 @@ impl EgressBroker {
         })
     }
 
+    #[cfg(feature = "wasm-engine")]
     pub(crate) fn stream_headers(
         &self,
         invocation: &InvocationContext,
@@ -1210,4 +1211,4 @@ files = []
 mod notebook_test;
 
 #[cfg(all(test, feature = "wasm-engine", actr_wasm_fixture_available))]
-mod wasm_https_stream_test;
+mod wasm_https_stream_tests;

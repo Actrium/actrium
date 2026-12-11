@@ -361,18 +361,16 @@ impl Context for WasmContext {
     }
 
     async fn https_request(&self, alias: &str, body: Bytes) -> ActrResult<Bytes> {
-        wit_host::https_request(self.ctx_token, alias.to_owned(), body.to_vec())
+        wit_host::https_request_once(self.ctx_token, alias.to_owned(), body.to_vec())
             .await
             .map(Bytes::from)
             .map_err(wit_actr_error_to_proto)
     }
 
     async fn https_stream_open(&self, alias: &str, body: Bytes) -> ActrResult<String> {
-        let handle = self
-            .https_request(&format!("!actr-stream/v1/open/{alias}"), body)
-            .await?;
-        String::from_utf8(handle.to_vec())
-            .map_err(|error| ActrError::DecodeFailure(error.to_string()))
+        wit_host::https_stream_open(self.ctx_token, alias.to_owned(), body.to_vec())
+            .await
+            .map_err(wit_actr_error_to_proto)
     }
 
     async fn https_stream_read(
@@ -380,28 +378,20 @@ impl Context for WasmContext {
         handle: &str,
         cursor: u64,
     ) -> ActrResult<crate::HttpsStreamBatch> {
-        let batch = self
-            .https_request(
-                &format!("!actr-stream/v1/read/{handle}"),
-                Bytes::copy_from_slice(&cursor.to_le_bytes()),
-            )
-            .await?;
-        if batch.len() < 9 || batch[8] > 1 {
-            return Err(ActrError::DecodeFailure(
-                "invalid HTTPS stream batch".into(),
-            ));
-        }
+        let batch = wit_host::https_stream_read(self.ctx_token, handle.to_owned(), cursor)
+            .await
+            .map_err(wit_actr_error_to_proto)?;
         Ok(crate::HttpsStreamBatch {
-            next_cursor: u64::from_le_bytes(batch[..8].try_into().expect("checked batch length")),
-            finished: batch[8] == 1,
-            data: batch.slice(9..),
+            data: Bytes::from(batch.data),
+            next_cursor: batch.next_cursor,
+            finished: batch.finished,
         })
     }
 
     async fn https_stream_close(&self, handle: &str) -> ActrResult<()> {
-        self.https_request(&format!("!actr-stream/v1/close/{handle}"), Bytes::new())
-            .await?;
-        Ok(())
+        wit_host::https_stream_close(self.ctx_token, handle.to_owned())
+            .await
+            .map_err(wit_actr_error_to_proto)
     }
 
     async fn call_raw(

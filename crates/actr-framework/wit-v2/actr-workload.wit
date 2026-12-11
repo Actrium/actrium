@@ -127,6 +127,12 @@ interface types {
         timestamp-ms: option<s64>,
     }
 
+    record https-stream-batch {
+        data: list<u8>,
+        next-cursor: u64,
+        finished: bool,
+    }
+
     variant payload-type {
         rpc-reliable,
         rpc-signal,
@@ -315,16 +321,22 @@ interface types {
 // two synchronous `reply-sync` imports only enqueue Rust `Reply<T>` outcomes.
 
 interface host {
-    use types.{actr-id, actr-type, actr-error, data-chunk, dest, payload-type};
+    use types.{actr-id, actr-type, actr-error, data-chunk, dest, https-stream-batch, payload-type};
 
     // Scoped calls are resolved and authorized by the Service Host.
     call-dependency: async func(
         ctx-token: u64, alias: string, route-key: string, payload: list<u8>,
     ) -> result<list<u8>, actr-error>;
-    https-request: async func(
+    https-request-once: async func(
         ctx-token: u64, alias: string, body: list<u8>,
     ) -> result<list<u8>, actr-error>;
-
+    https-stream-open: async func(
+        ctx-token: u64, alias: string, body: list<u8>,
+    ) -> result<string, actr-error>;
+    https-stream-read: async func(
+        ctx-token: u64, handle: string, cursor: u64,
+    ) -> result<https-stream-batch, actr-error>;
+    https-stream-close: async func(ctx-token: u64, handle: string) -> result<_, actr-error>;
 
     // Typed-routed call: host forwards to the destination on the requested
     // payload-type lane, returning the encoded response payload.

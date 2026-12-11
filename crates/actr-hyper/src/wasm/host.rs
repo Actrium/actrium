@@ -189,6 +189,8 @@ impl<F: std::future::Future + ?Sized> Drop for CallerRuntimeFuture<F> {
 /// [`HostState::invocations`].
 pub(super) type ActiveEgress = Arc<std::sync::Mutex<Vec<Arc<OnceLock<String>>>>>;
 pub(super) type EgressIds = Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>;
+pub(super) type StreamActivations =
+    Arc<std::sync::Mutex<Vec<Arc<crate::https_stream::StreamAccess>>>>;
 
 pub(crate) struct InvocationEntry {
     pub(crate) ctx: InvocationContext,
@@ -197,6 +199,7 @@ pub(crate) struct InvocationEntry {
     pub(super) active_egress: ActiveEgress,
     pub(super) uncertain_egress: EgressIds,
     pub(super) cancelled_egress: EgressIds,
+    pub(super) stream_activations: StreamActivations,
     pub(super) pending_reply: Option<ReplyOutcome>,
     pub(crate) host_abi: HostAbiFn,
     pub(crate) reply_deliver: Option<Arc<dyn Deliver>>,
@@ -625,6 +628,7 @@ impl HostState {
                 active_egress: Arc::default(),
                 uncertain_egress: Arc::default(),
                 cancelled_egress: Arc::default(),
+                stream_activations: Arc::default(),
                 pending_reply: None,
                 host_abi,
                 reply_deliver,
@@ -910,6 +914,12 @@ impl HostState {
         self.invocations
             .get(&token)
             .map(|entry| entry.cancelled_egress.clone())
+    }
+
+    pub(super) fn invocation_stream_activations(&self, token: u64) -> Option<StreamActivations> {
+        self.invocations
+            .get(&token)
+            .map(|entry| entry.stream_activations.clone())
     }
 
     pub(super) fn flush_pending_reply(&mut self, token: u64) {

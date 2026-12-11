@@ -3,8 +3,11 @@
 use super::*;
 use std::process::Command;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 use crate::config::WasmRuntimeLimits;
+use crate::request_scope::CancelReason;
 use crate::wasm::{WasmError, WasmHost, WasmWorkloadV2};
 use actr_protocol::{Direction, RpcEnvelope, prost::Message};
 
@@ -15,11 +18,12 @@ const TOKEN: &str = "fixture-token";
 struct Policy {
     url: String,
     revocation: CancellationToken,
+    bearer: bool,
 }
 
 impl EgressPolicy for Policy {
     fn authorize(&self, request: EgressRequest<'_>) -> ActrResult<EgressPermit> {
-        match request.operation {
+        let target = match request.operation {
             EgressOperation::Https {
                 url,
                 method: "POST",
@@ -27,18 +31,28 @@ impl EgressPolicy for Policy {
                 ..
             } if request.alias == "model"
                 && url == self.url
-                && request.data_classes == ["private"] => {}
+                && request.data_classes == ["private"] =>
+            {
+                None
+            }
+            EgressOperation::Actr {
+                route: "fixture.Barrier.Wait",
+                ..
+            } if request.alias == "barrier" => Some(ActrId {
+                realm: request.invocation.self_id.realm.clone(),
+                serial_number: 4,
+            }),
             _ => return Err(deny("fixture rejected egress")),
-        }
+        };
         Ok(EgressPermit {
             expires_at: Instant::now() + Duration::from_secs(30),
             revocation: self.revocation.clone(),
-            target: None,
+            target,
         })
     }
 
     fn https_stream_bearer_env(&self, _: EgressRequest<'_>) -> ActrResult<Option<String>> {
-        Ok(Some(TOKEN_ENV.into()))
+        Ok(self.bearer.then(|| TOKEN_ENV.into()))
     }
 
     fn authorize_inbound(
@@ -52,7 +66,10 @@ impl EgressPolicy for Policy {
     }
 }
 
-async fn local_sse() -> (HttpsFixture, tokio::task::JoinHandle<()>) {
+async fn local_sse(
+    expected_auth: Option<&'static str>,
+    respond: bool,
+) -> (HttpsFixture, JoinHandle<()>, oneshot::Receiver<()>) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let root = reqwest::Certificate::from_der(cert.cert.der()).unwrap();
@@ -63,6 +80,7 @@ async fn local_sse() -> (HttpsFixture, tokio::task::JoinHandle<()>) {
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let (request_seen, request_received) = oneshot::channel();
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
@@ -87,10 +105,15 @@ async fn local_sse() -> (HttpsFixture, tokio::task::JoinHandle<()>) {
                 }
             }
         }
-        assert_eq!(authorization.as_deref(), Some("Bearer fixture-token"));
+        assert_eq!(authorization.as_deref(), expected_auth);
         let mut body = vec![0; content_length.unwrap()];
         reader.read_exact(&mut body).await.unwrap();
         assert_eq!(body, b"request-body");
+        let _ = request_seen.send(());
+        if !respond {
+            let _ = reader.read(&mut [0]).await;
+            return;
+        }
         let response = b"data: first\n\ndata: second\n\n";
         reader.get_mut().write_all(format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -99,7 +122,7 @@ async fn local_sse() -> (HttpsFixture, tokio::task::JoinHandle<()>) {
         reader.get_mut().write_all(response).await.unwrap();
         reader.get_mut().shutdown().await.unwrap();
     });
-    (HttpsFixture { address, root }, server)
+    (HttpsFixture { address, root }, server, request_received)
 }
 
 async fn dispatch(
@@ -108,6 +131,17 @@ async fn dispatch(
     payload: Vec<u8>,
     caller: u64,
     bridge: &HostAbiFn,
+) -> Result<Vec<u8>, WasmError> {
+    dispatch_with_scope(workload, route, payload, caller, bridge, None).await
+}
+
+async fn dispatch_with_scope(
+    workload: &mut WasmWorkloadV2,
+    route: &str,
+    payload: Vec<u8>,
+    caller: u64,
+    bridge: &HostAbiFn,
+    scope: Option<Arc<RequestScope>>,
 ) -> Result<Vec<u8>, WasmError> {
     let envelope = RpcEnvelope {
         route_key: route.into(),
@@ -129,12 +163,94 @@ async fn dispatch(
         request_id: envelope.request_id.clone(),
     };
     workload
-        .handle(&envelope.encode_to_vec(), invocation, bridge)
+        .handle_with_reply(
+            &envelope.encode_to_vec(),
+            invocation,
+            bridge,
+            None,
+            true,
+            None,
+            None,
+            scope,
+        )
         .await
 }
 
 fn read_payload(handle: &[u8], cursor: u64) -> Vec<u8> {
     [cursor.to_le_bytes().as_slice(), handle].concat()
+}
+
+async fn scoped_workload(
+    fixture: HttpsFixture,
+    revocation: CancellationToken,
+    bearer: bool,
+) -> WasmWorkloadV2 {
+    let url = format!("https://localhost:{}/responses", fixture.address.port());
+    let contract = PackagePrivacyContract {
+        sha256: "cc".repeat(32),
+        egress: EgressPermissions {
+            https: BTreeMap::from([(
+                "model".into(),
+                HttpsPermission {
+                    url: url.clone(),
+                    method: "POST".into(),
+                    required: true,
+                    data_classes: vec!["private".into()],
+                    streaming: true,
+                    bearer,
+                },
+            )]),
+            actr: BTreeMap::from([(
+                "barrier".into(),
+                actr_pack::egress::ActrPermission {
+                    rpc_routes: vec!["fixture.Barrier.Wait".into()],
+                    data_classes: vec!["private".into()],
+                    target_actr_type: "fixture.example/Barrier@1.0.0".into(),
+                },
+            )]),
+        },
+        dependency_digests: BTreeMap::new(),
+    };
+    let lock = actr_config::lock::LockFile {
+        metadata: None,
+        dependencies: vec![actr_config::lock::LockedDependency {
+            name: "barrier".into(),
+            alias: "barrier".into(),
+            actr_type: "fixture.example/Barrier@1.0.0".into(),
+            package_sha256: Some("dd".repeat(32)),
+            description: None,
+            fingerprint: "service_semantic:fixture".into(),
+            published_at: None,
+            tags: Vec::new(),
+            cached_at: String::new(),
+            files: Vec::new(),
+        }],
+    };
+    let mut broker = EgressBroker::new(
+        Arc::new(Policy {
+            url,
+            revocation,
+            bearer,
+        }),
+        "bb".repeat(32),
+        contract,
+        Some(&lock),
+    );
+    broker.https_fixture = Some(fixture);
+    let host = WasmHost::compile_with_limits(
+        include_bytes!(env!("ACTR_WASM_FIXTURE")),
+        &WasmRuntimeLimits::default(),
+    )
+    .unwrap();
+    host.instantiate_scoped(None, Some(Arc::new(broker)))
+        .await
+        .unwrap()
+}
+
+fn reject_legacy_operation() -> HostAbiFn {
+    Arc::new(|_| {
+        Box::pin(async { HostOperationResult::Error(deny("unexpected legacy operation")) })
+    })
 }
 
 #[test]
@@ -145,7 +261,7 @@ fn wasm_https_stream_authentication_and_caller_scope() {
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "egress::wasm_https_stream_test::wasm_https_stream_authentication_and_caller_scope",
+                "egress::wasm_https_stream_tests::wasm_https_stream_authentication_and_caller_scope",
             ])
             .env(CHILD_ENV, "1")
             .env(TOKEN_ENV, TOKEN)
@@ -164,49 +280,10 @@ fn wasm_https_stream_authentication_and_caller_scope() {
         .build()
         .unwrap()
         .block_on(async {
-            let (fixture, server) = local_sse().await;
-            let url = format!("https://localhost:{}/responses", fixture.address.port());
-            let contract = PackagePrivacyContract {
-                sha256: "cc".repeat(32),
-                egress: EgressPermissions {
-                    https: BTreeMap::from([(
-                        "model".into(),
-                        HttpsPermission {
-                            url: url.clone(),
-                            method: "POST".into(),
-                            required: true,
-                            data_classes: vec!["private".into()],
-                            streaming: true,
-                            bearer: true,
-                        },
-                    )]),
-                    ..Default::default()
-                },
-                dependency_digests: BTreeMap::new(),
-            };
+            let (fixture, server, _) = local_sse(Some("Bearer fixture-token"), true).await;
             let revocation = CancellationToken::new();
-            let mut broker = EgressBroker::new(
-                Arc::new(Policy {
-                    url,
-                    revocation: revocation.clone(),
-                }),
-                "bb".repeat(32),
-                contract,
-                None,
-            );
-            broker.https_fixture = Some(fixture);
-            let host = WasmHost::compile_with_limits(
-                include_bytes!(env!("ACTR_WASM_FIXTURE")),
-                &WasmRuntimeLimits::default(),
-            )
-            .unwrap();
-            let mut workload = host
-                .instantiate_scoped(None, Some(Arc::new(broker)))
-                .await
-                .unwrap();
-            let bridge: HostAbiFn = Arc::new(|_| {
-                Box::pin(async { HostOperationResult::Error(deny("unexpected legacy operation")) })
-            });
+            let mut workload = scoped_workload(fixture, revocation.clone(), true).await;
+            let bridge = reject_legacy_operation();
             let handle = dispatch(
                 &mut workload,
                 "test/https-stream-open",
@@ -314,4 +391,55 @@ fn wasm_https_stream_authentication_and_caller_scope() {
             ));
             server.await.unwrap();
         });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_the_first_read_reports_dispatched_post_as_uncertain() {
+    let (fixture, server, request_received) = local_sse(None, false).await;
+    let mut workload = scoped_workload(fixture, CancellationToken::new(), false).await;
+    let bridge: HostAbiFn = Arc::new(|operation| {
+        assert!(matches!(operation, HostOperation::ScopedActrCall { .. }));
+        // Hold the RPC open without submitting a second outbound operation.
+        Box::pin(std::future::pending())
+    });
+    let handle = dispatch(
+        &mut workload,
+        "test/https-stream-open",
+        b"request-body".to_vec(),
+        2,
+        &bridge,
+    )
+    .await
+    .unwrap();
+
+    let scope = RequestScope::root(5_000);
+    let read = dispatch_with_scope(
+        &mut workload,
+        "test/https-stream-read-pending",
+        read_payload(&handle, 0),
+        2,
+        &bridge,
+        Some(scope.clone()),
+    );
+    tokio::pin!(read);
+    let outcome = tokio::select! {
+        result = &mut read => panic!("first read RPC finished before cancellation: {result:?}"),
+        received = tokio::time::timeout(Duration::from_secs(4), request_received) => {
+            received.expect("upstream should receive the POST before cancellation").unwrap();
+            scope.cancel(CancelReason::CallerDropped);
+            read.await
+        }
+    };
+    assert!(
+        matches!(
+            &outcome,
+            Err(WasmError::DispatchFailed(ActrError::DeliveryUncertain { operation_id, .. }))
+                if uuid::Uuid::parse_str(operation_id).is_ok()
+        ),
+        "unexpected cancellation result: {outcome:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("cancellation should close the upstream connection")
+        .unwrap();
 }
