@@ -2249,12 +2249,7 @@ struct UnifiedReactNativeLayer: View {
         return isFocused ? .zero : cardPosition
     }
 
-    // XPC Status
-    @State private var isLoading = true
-    @State private var rendererFailed = false
     @State private var hasValidConfigSent = false
-    /// 🔑 Trigger SwiftUI Rendering state (%2)coordinator Change does not automatically trigger)
-    @State private var serviceAllocated = false
 
     // Listening resize Status, for displaying a snapshot mask
     @ObservedObject private var resizeState = WindowResizeState.shared
@@ -2272,33 +2267,16 @@ struct UnifiedReactNativeLayer: View {
                       currentPosition.x, currentPosition.y)
 
         ZStack(alignment: .topLeading) {
-            // Keep the surface during layout changes and renderer recovery.
-            if serviceAllocated {
-                PersistentRendererProcessView(
-                    tabId: tab.id,
-                    fingerprint: fingerprint,
-                    coordinator: coordinator,
-                    size: currentSize,
-                    allowsHitTesting: isFocused && !isTransitioning,
-                    isFocusedTab: isFocused && !isOverviewMode,
-                    config: currentRendererConfig
-                )
-                .frame(width: currentSize.width, height: currentSize.height, alignment: .topLeading)
-                .onAppear {
-                    isLoading = false
-                    coordinator.hasConnection = true
-                }
-            } else if rendererFailed {
-                Text(RendererSurfaceHostView.failureMessage)
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-                    .padding()
-                    .frame(width: currentSize.width, height: currentSize.height)
-            } else {
-                ProgressView("Allocating process...")
-                    .controlSize(.regular)
-                    .frame(width: currentSize.width, height: currentSize.height)
-            }
+            PersistentRendererProcessView(
+                tabId: tab.id,
+                fingerprint: fingerprint,
+                coordinator: coordinator,
+                size: currentSize,
+                allowsHitTesting: isFocused && !isTransitioning,
+                isFocusedTab: isFocused && !isOverviewMode,
+                config: currentRendererConfig
+            )
+            .frame(width: currentSize.width, height: currentSize.height, alignment: .topLeading)
 
             // Nine-gauge debugging overlay(only) Focus (Model and non-transitional)
             if Self.showDebugGrid && isFocused && !isTransitioning {
@@ -2398,7 +2376,6 @@ struct UnifiedReactNativeLayer: View {
             coordinator.currentViewportSize = currentSize
             ipcLog("📱 UnifiedReactNativeLayer.onAppear: tab=\(String(tab.id.uuidString.prefix(8))), systemTabType=\(tab.systemTabType?.rawValue ?? "nil"), isFocused=\(isFocused)")
             setupConnectionCallback()
-            allocateServiceIfNeeded()
             if coordinator.hasConnection && coordinator.xpcServiceReady && isCoordinatorViewportSizeValid {
                 sendTabConfigIfReady()
             }
@@ -2426,7 +2403,6 @@ struct UnifiedReactNativeLayer: View {
             sendTabConfigIfReady()
         }
         .onChange(of: tab.reloadNonce) { _, _ in
-            if rendererFailed { allocateServiceIfNeeded() }
             // 🔑 Reload Trigger: Force new sending config(includes reloadKey)
             coordinator.tabConfig = XPCTabConfig(
                 tabId: tab.id,
@@ -2565,54 +2541,12 @@ struct UnifiedReactNativeLayer: View {
         coordinator.currentViewportSize.width > 10 && coordinator.currentViewportSize.height > 10
     }
 
-    private func allocateServiceIfNeeded() {
-        if coordinator.allocatedServiceId != nil {
-            // Distributions made to ensure @State Sync
-            if !serviceAllocated {
-                serviceAllocated = true
-            }
-            // Fast Path: Check for preheat Renderer Has it been connected.
-            checkPrewarmStatusAndSetReady()
-            return
-        }
-
-        do {
-            let serviceId = try RendererProcessPool.shared.allocateRenderer(
-                for: tab.id,
-                fingerprint: fingerprint
-            )
-            coordinator.allocatedServiceId = serviceId
-            rendererFailed = false
-            // 🔑 Trigger SwiftUI Render
-            serviceAllocated = true
-            checkPrewarmStatusAndSetReady()
-        } catch {
-            AppLogger.reactNative.error("Could not allocate renderer for \(tab.id): \(error)")
-            rendererFailed = true
-        }
-    }
-
-    /// 🔥 Fast Path: If Service Preheated, direct tag. ready And try to send config
-    private func checkPrewarmStatusAndSetReady() {
-        guard let serviceId = coordinator.allocatedServiceId else { return }
-
-        if RendererProcessPool.shared.isRendererReady(identifier: serviceId) {
-            if !coordinator.xpcServiceReady {
-                coordinator.xpcServiceReady = true
-                NSLog("🔥 [Prewarm] Renderer %@ already ready, fast path enabled",
-                      serviceId.components(separatedBy: ".").last ?? "")
-            }
-            sendTabConfigIfReady()
-        }
-    }
-
     private func setupXPCReadyListener() {
         guard coordinator.xpcReadyObserver == nil,
               let serviceId = coordinator.allocatedServiceId else {
             return
         }
 
-        // 🔥 Quick Path Already checkPrewarmStatusAndSetReady Processing
         // Only listeners are set up here as backup (processors) Service Relaunch, etc.)
 
         // Listening com.actro.xpcServiceReady(no suffix) pass userInfo.bundleId and hostProcessId Filter

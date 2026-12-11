@@ -86,6 +86,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         _ = TabProcessManager.shared
 
         // Prewarm the browser-style homogeneous Renderer pool.
+        RendererProcessPool.shared.reloadableBackgroundTabLastUse = { [weak self] tabId in
+            guard let self else { return nil }
+            return BrowserViewModel.backgroundLastUse(of: tabId, in: self.windowControllers.map(\.viewModel))
+        }
         RendererProcessPool.shared.documentWindow = { [weak self] tabId, reloadKey in
             self?.documentController(tabId: tabId, reloadKey: reloadKey)?.window
         }

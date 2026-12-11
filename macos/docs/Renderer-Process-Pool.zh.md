@@ -45,16 +45,16 @@ Renderer 身份是 Broker 生成的 UUID，不再是 XPC Bundle ID。Broker 保�
 - tabId -> rendererId
 - rendererId -> Process、IPC connection、PID、状态、引用计数
 
-池的最大容量是运行时策略，不影响安装包体积。初始策略继续保留系统 Renderer 和
-一个普通 Renderer 的预热能力。当前上限为：
+共享系统 Renderer 单独占一个名额。普通 Renderer 按需启动。在正常内存压力下，
+普通进程上限为物理内存的整 GiB 数，最低 10、最高 32。这些数值是初始策略。
+例如一台 16 GiB 的 Mac 最多保留 16 个不同普通 Front 的 Renderer，另加系统
+Renderer。同指纹的多个 Tab 可以共用一个进程。
 
-```text
-min(12, max(4, ceil(activeProcessorCount / 2)))
-```
-
-例如 10 核机器上限为 5。上限只是防止失控的安全阀，不会预先创建这些进程；
-实际数量按 fingerprint 需求动态增长，收到内存压力时优先回收无 Tab 的普通
-Renderer。
+池优先复用匹配的进程、预热进程和空闲进程。收到内存警告时会停止预热并清理
+空闲普通进程，只有普通进程数量少于 10 时才允许增加；严重压力下只允许复用或
+替换。需要腾出进程时，池选择可安全重新加载、且所有 Tab 均在后台的 Renderer，
+按其中最近使用过的 Tab 排序，最久未使用的一组先回收。Tab 保留在标签栏，选中
+时自动重新加载。所有候选均受保护时，可在释放容量后按 ⌘R 刷新页面。
 
 ## 4. 启动与 IPC
 
@@ -114,6 +114,12 @@ Overview 在主进程处理，不依赖远程 NSView。
 完整 NSView 语义；这是最小可用 AX 代理，不是完整远程 AX 树同步。
 
 ## 6. 生命周期与故障恢复
+
+### Front 声明支持后台卸载
+
+无状态的 Product v1 Front 可以在生成 v1 能力清单的 `keel build` 命令中加入 `--reload-safe`。发布者以此声明，Front 进入后台后随时从入口重新加载都能保留用户的工作成果。静态说明页面适合使用此选项。有未保存草稿或后台任务无法恢复的 Front 应省略该选项。
+
+声明随已签名的 Guest 包保存在 v1 linkage 标头中。能力清单的内容保持兼容，旧版 Host 可以忽略该声明并照常运行。macOS 当前只回收已声明支持重载、没有 Host 操作和原生菜单的 Guest。声明了 Service 调用、订阅、传输或其他 Host 能力的 Guest 即使暂时空闲也会被保留。Host 保留标签页和导航历史，切回时重新加载 Guest。
 
 Renderer 状态：
 
@@ -178,7 +184,7 @@ Bundle 中；主程序不再链接 RN/Hermes。运行 N 个实例时，磁盘仍
 - 全新 DerivedData 的无签名 Debug 构建成功。
 - `ActriumIPC` 传输测试 5/5 通过，覆盖多路 Tab、HostEvent 和关闭对端不触发
   `SIGPIPE`。
-- URL 路由与进程池策略测试通过；策略包含硬件核数边界、`system.*` 归一化、
+- URL 路由与进程池策略测试通过；策略包含当时的进程数边界、`system.*` 归一化、
   普通 fingerprint 精确共享和跨身份禁止共享。
 - History 与 Bookmarks 实测同一 Renderer PID、不同 `CAContext`。
 - 人工终止 system Renderer 后，两个 Tab 均在替代进程恢复，主进程及普通预热

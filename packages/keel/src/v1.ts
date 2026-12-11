@@ -45,7 +45,7 @@ const SERVICE_NAME = /^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)+$/;
 export type V1Link = [moduleId: string] | [moduleId: string, exportName: string];
 
 /** The linkage inputs that both the builder and the consumer verify. */
-export type V1Linkage = { guestEntry: string; links: V1Link[] };
+export type V1Linkage = { guestEntry: string; links: V1Link[]; reloadSafe?: true };
 
 /** Public capability manifest defined by Actrium Product v1. */
 export type V1CapabilityManifest = {
@@ -221,11 +221,12 @@ export function readV1Linkage(bundle: string): V1Linkage {
   if (endOfHeader < 0 || !bundle.startsWith(HEADER)) {
     throw new V1CapabilityError('capability_mismatch', 'missing v1 bundle linkage');
   }
-  const { guestEntry, links } = JSON.parse(bundle.slice(HEADER.length, endOfHeader)) as {
+  const { guestEntry, links, reloadSafe } = JSON.parse(bundle.slice(HEADER.length, endOfHeader)) as {
     // Reason: Guest-authored header fields require runtime validation.
     guestEntry?: unknown;
     // Reason: Guest-authored header fields require runtime validation.
     links?: unknown;
+    reloadSafe?: unknown;
   };
   // Require a flat array of unique module/export tuples before projecting the manifest.
   if (
@@ -242,5 +243,5 @@ export function readV1Linkage(bundle: string): V1Linkage {
     throw new V1CapabilityError('capability_mismatch', 'invalid v1 bundle linkage');
   }
   checkGuestEntry(guestEntry);
-  return { guestEntry, links };
+  return reloadSafe === true ? { guestEntry, links, reloadSafe } : { guestEntry, links };
 }

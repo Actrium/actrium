@@ -80,10 +80,10 @@ export interface BuildOptions {
   /** Output path for the manifest of a linked Product v1 Guest bundle. */
   v1CapabilityManifest?: string;
 
-  /**
-   * Custom footer file path (replaces default auto-render footer)
-   * Used for custom render logic (e.g., a host-specific layout hook)
-   */
+  /** The Guest can always restart in the background without losing user state or work. */
+  reloadSafe?: boolean;
+
+  /** Custom footer replacing the default auto-render logic, e.g. a host-specific layout hook. */
   footer?: string;
 
   /**
@@ -759,6 +759,9 @@ export async function build(options: BuildOptions): Promise<void> {
   const contract = await resolveContract(options);
   // Product v1 uses a fixed runtime wrapper and an explicit capability contract.
   const v1Path = options.v1CapabilityManifest;
+  if (options.reloadSafe && !v1Path) {
+    throw new Error('A reload-safe Guest requires a v1 capability manifest.');
+  }
   if (v1Path && (!contract || footer || watch || !strict)) {
     throw new Error(
       'A v1 capability manifest requires a strict build, a contract and the default footer.'
@@ -889,7 +892,9 @@ export async function build(options: BuildOptions): Promise<void> {
       [...v1Links.keys()].sort().map((key) => v1Links.get(key)!),
       EXTERNALS
     );
-  const linkage = linked && v1Entry ? { guestEntry: v1Entry, links: linked.links } : undefined;
+  const linkage = linked && v1Entry
+    ? { guestEntry: v1Entry, links: linked.links, ...(options.reloadSafe && { reloadSafe: true as const }) }
+    : undefined;
   const v1Manifest =
     linkage && contract ? createV1CapabilityManifest(linkage, contract) : undefined;
   // Apply the v1 linkage transformation only to the Product v1 build profile.

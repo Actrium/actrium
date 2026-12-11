@@ -3,6 +3,31 @@ import Testing
 @testable import Actrium
 
 struct RendererSurfaceKeyboardFocusTests {
+    @Test @MainActor func focusedFrontShowsProgressUntilFailureOrUnload() {
+        let surface = RendererSurfaceHostView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
+        let tab = UUID()
+        surface.tabId = tab
+        surface.fingerprint = "ordinary"
+        surface.isFocusedTab = true
+        surface.apply(config: ["reloadKey": 0])
+        #expect(surface.accessibilityChildren()?.first is NSProgressIndicator)
+        NotificationCenter.default.post(name: .rendererProcessUnloaded, object: nil, userInfo: ["tabId": tab])
+        #expect(surface.accessibilityChildren()?.isEmpty == true)
+        surface.prepareForReuse()
+    }
+
+    @Test @MainActor func unloadingClearsStaleRendererFailureWithoutRestartingIt() {
+        let surface = RendererSurfaceHostView(frame: .zero)
+        let tab = UUID()
+        surface.tabId = tab
+        let center = NotificationCenter.default
+        center.post(name: .rendererProcessCrashed, object: nil, userInfo: ["tabId": tab])
+        center.post(name: .rendererProcessUnloaded, object: nil, userInfo: ["tabId": UUID()])
+        #expect(surface.accessibilityChildren()?.first is NSTextField)
+        center.post(name: .rendererProcessUnloaded, object: nil, userInfo: ["tabId": tab])
+        #expect(surface.accessibilityChildren()?.isEmpty == true)
+    }
+
     @Test @MainActor func rendererCrashWithoutARecoverableConfigurationShowsNativeError() {
         let surface = RendererSurfaceHostView(frame: NSRect(x: 0, y: 0, width: 400, height: 220))
         let tab = UUID()
