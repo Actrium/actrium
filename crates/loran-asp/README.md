@@ -1,7 +1,7 @@
 # Actr Service Provider
 
-Loran hosts ASP in the same process with a dedicated HTTPS listener. A resource pool is either one Kubernetes
-cluster or one Linux VM. An ASP Agent enrolls over HTTPS, then uses outbound
+Loran hosts ASP in the same process with a dedicated HTTPS listener. A resource pool is a Kubernetes
+cluster, a Linux VM, or a macOS host. An ASP Agent enrolls over HTTPS, then uses outbound
 mTLS to report capacity, claim operations, and report results. Kubernetes API
 credentials stay in the Agent pod. Loran Admin authenticates ASP management
 requests using its administrator session.
@@ -114,6 +114,8 @@ Agent image, supply a `kubectl` compatible with the managed cluster. Use
 4. Enable placement for the connected pool in Loran Admin. Keep Agent state on a persistent volume
    or directory to preserve the pool identity and operation journal.
 
+For a macOS host, follow [Install the macOS Agent](#install-the-macos-agent).
+
 The Agent starts renewing its client certificate 14 days before expiration.
 If it has already expired, use an authenticated Loran Admin session to send
 `POST /admin/api/asp-management/pools/{id}/recovery-invitations` for the existing pool ID.
@@ -155,6 +157,29 @@ resource limits and runtime requirements are tracked in
   using the sample. The OCI profile is advertised while its
   configured node is Ready and schedulable. For a VM, provision OCI host
   prerequisites and set `oci_template` to the corresponding TOML file.
+
+## Install the macOS Agent
+
+Use the macOS ARM64 Agent and `actr` binaries from the same Actrium release.
+The `actr` binary must enable `wasm-engine`. The Agent runs as the local user
+and manages WASM Components through the user's graphical launchd domain. Create a private
+state directory with mode `0700`, copy `agent-macos.example.toml`, and set
+absolute paths for the state, HTTPS trust bundle, one-time invitation and
+`actr` binary. Start the Agent with `asp-agent run --config /path/to/agent.toml`.
+The Agent and managed Workloads require the graphical login session to remain
+available. Configure a user LaunchAgent for the Agent when automatic startup is
+needed. The Agent persists enrollment and Workload definitions in its state
+directory.
+
+The capacity is an ASP scheduling budget. Every five seconds, each Workload
+supervisor samples its runtime process tree's resident memory and CPU time,
+and the disk usage of its runtime state. It stops the Workload when a sample
+exceeds the assigned budget. Sampling permits short bursts and transient
+overages. Process RSS can count shared memory more than once, short-lived
+processes can be missed, and disk usage excludes files outside the runtime
+state. These limits are not OS-enforced quotas. Managed Workloads run as the
+Agent user and share its filesystem permissions. Use this pool for trusted
+Workloads. macOS Native and Actor Container profiles are not advertised.
 
 ## Install the VM Agent
 
