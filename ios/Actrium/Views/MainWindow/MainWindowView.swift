@@ -11,7 +11,7 @@ struct MainWindowView: View {
         ZStack {
             ChromeStyleTabView(viewModel: viewModel, historyVM: historyVM)
 
-            if let systemType = viewModel.currentSystemTabType {
+            if let systemType = viewModel.currentSystemTabType, !systemType.isTabBacked {
                 SystemAppView(systemType: systemType, viewModel: viewModel, historyVM: historyVM)
                     .padding(.top, 44)
             }

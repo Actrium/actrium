@@ -44,13 +44,24 @@ class BrowserViewModel: ObservableObject {
     /// Uniquely identifies this window for native reports from its RN roots.
     let windowId = UUID()
 
-    /// Reconcile every window's stars with the bookmark store after a native
-    /// module mutates bookmarks outside a tab's own action (for example deleting
-    /// from the React Native Favorites list). Keeps the database the source of
-    /// truth for the current URL's star.
+    /// Reconcile every window's stars with the bookmark store and reload open
+    /// Bookmarks system tabs after a bookmark mutation (for example toggling a
+    /// star, or deleting from the React Native Favorites or Library list).
+    /// Keeps the database the source of truth for the current URL's star and
+    /// for the rendered Bookmarks page in every window.
     static func refreshBookmarksInAllWindows() {
         for viewModel in liveInstances.allObjects {
             viewModel.refreshBookmarks()
+            viewModel.reloadSystemTabs(of: .bookmarks)
+        }
+    }
+
+    /// Reload every open History system tab across all live windows after a
+    /// history mutation so background windows do not keep stale RN props.
+    static func reloadHistorySystemTabsInAllWindows() {
+        for viewModel in liveInstances.allObjects {
+            viewModel.historyVM?.loadAll()
+            viewModel.reloadSystemTabs(of: .history)
         }
     }
 
@@ -502,11 +513,12 @@ class BrowserViewModel: ObservableObject {
             }
 
             // Convert PersistedTab to full Tab objects
-            // actr:// tabs are not restored: their Realm Service binding and RN
-            // view are gone after a restart, so restoring the shell would show
-            // a dead tab. The user re-opens the link instead.
+            // actr:// and about: tabs are not restored: their runtime binding
+            // or in-memory systemTabType is gone after a restart, so restoring
+            // the shell would show a dead tab.
             let restoredTabs = persistedTabs.compactMap { persistedTab -> Tab? in
-                if persistedTab.appUrl?.scheme?.lowercased() == "actr" { return nil }
+                let scheme = persistedTab.appUrl?.scheme?.lowercased()
+                if scheme == "actr" || scheme == "about" { return nil }
                 return Tab(
                     id: persistedTab.id,
                     title: persistedTab.title,
@@ -636,54 +648,57 @@ class BrowserViewModel: ObservableObject {
     /// 400pt @1x Clear enough on two platforms, single memory protocol 50KB.
     static let snapshotTargetWidth: CGFloat = 400
 
-    /// Open or get a system tab (History, Bookmarks, Settings)
-    /// System tabs are managed separately from regular tabs
-    /// Returns the system tab (creates if doesn't exist)
+    /// Open or focus a system page.
+    /// Tab-backed pages (History, Bookmarks, Login) live in `tabs` with an
+    /// `about:` URL like macOS; Settings and Global Search stay in `systemTabs`.
     @discardableResult
     func openSystemTab(
         _ type: SystemTabType,
         additionalProps: [String: Any]? = nil,
         replaceAdditionalProps: Bool = false
     ) -> Tab {
-        // Comment in Chinese:login Yes. iPad End needs to be included in normal tabs The system,
-        // Existing TabBar / currentTab / Focus Modes are all around tabs Work.
-        // If you keep it on systemTabs, the login signer is created but the host is unable to focus and present correctly.
-        if type == .login {
+        if type.isTabBacked {
+            refreshSystemTabData(type)
+            currentSystemTabType = nil
+
             if let existingTabIndex = tabs.firstIndex(where: { $0.systemTabType == type }) {
                 var existingTab = tabs[existingTabIndex]
                 if replaceAdditionalProps {
                     existingTab.additionalProps = additionalProps
-                    existingTab.reloadNonce &+= 1
-                    tabs[existingTabIndex] = existingTab
                 } else if let additionalProps = additionalProps {
                     existingTab.additionalProps = additionalProps
-                    existingTab.reloadNonce &+= 1
-                    tabs[existingTabIndex] = existingTab
                 }
+                existingTab.url = type.aboutURL
+                // `switchToTab` reloads data and bumps `reloadNonce` when the
+                // tab is not already selected; avoid bumping it twice.
+                if currentTabId == existingTab.id {
+                    existingTab.reloadNonce &+= 1
+                }
+                tabs[existingTabIndex] = existingTab
 
-                // Comment in Chinese: Unified switchToTab, replace the host's existing page sign to switch the notification and status sync link.
                 switchToTab(id: existingTab.id)
-                logger.debug("🔄 Return existing login tags: \(type.title)")
-                return existingTab
+                scheduleSaveTabs()
+                logger.debug("🔄 Return existing system tab: \(type.title)")
+                return tabs[existingTabIndex]
             }
 
             let newTab = Tab(
                 id: UUID(),
                 title: type.title,
+                url: type.aboutURL,
                 systemTabType: type,
                 backgroundColor: "#1e1e1e",
                 additionalProps: additionalProps
             )
             tabs.append(newTab)
             tabSlotPositions[newTab.id] = tabs.count - 1
-            logger.notice(" Created Login Tab: \(type.title)")
+            logger.notice(" Created System Tab: \(type.title)")
 
             NotificationCenter.default.post(
                 name: .tabOpenedFromNative,
                 object: nil,
                 userInfo: tabOpenedUserInfo(for: newTab, systemTabType: type)
             )
-            // Comment: Switch as soon as the new one is finished, guaranteed iPad End Selected,Focus Modes and RN The side events are consistent.
             switchToTab(id: newTab.id)
             return newTab
         }
@@ -708,6 +723,7 @@ class BrowserViewModel: ObservableObject {
         let newTab = Tab(
             id: UUID(),
             title: type.title,
+            url: type.aboutURL,
             systemTabType: type,
             backgroundColor: "#1e1e1e",  // Dark background for system tabs
             additionalProps: additionalProps
@@ -725,8 +741,36 @@ class BrowserViewModel: ObservableObject {
         return newTab
     }
 
+    private func refreshSystemTabData(_ type: SystemTabType) {
+        switch type {
+        case .history:
+            historyVM?.loadAll()
+        case .bookmarks:
+            refreshBookmarks()
+        default:
+            break
+        }
+    }
+
+    private func reloadSystemTabs(of type: SystemTabType) {
+        for index in tabs.indices where tabs[index].systemTabType == type {
+            tabs[index].reloadNonce &+= 1
+        }
+    }
+
     /// Reload system tab by incrementing reloadNonce
     func reloadSystemTab(_ type: SystemTabType) {
+        if type.isTabBacked {
+            guard let index = tabs.firstIndex(where: { $0.systemTabType == type }) else {
+                logger.warning("⚠️ [reloadSystemTab] System tab does not exist: \(type.title)")
+                return
+            }
+            refreshSystemTabData(type)
+            tabs[index].reloadNonce &+= 1
+            objectWillChange.send()
+            return
+        }
+
         guard var tab = systemTabs[type] else {
             logger.warning("⚠️ [reloadSystemTab] System tag does not exist: \(type.title)")
             return
@@ -792,6 +836,16 @@ class BrowserViewModel: ObservableObject {
 
         if let tab = targetTab {
             logger.debug("🔄 Switch to Tab: \(tab.title)")
+        }
+        if let index = tabs.firstIndex(where: { $0.id == id }),
+           let systemType = tabs[index].systemTabType,
+           systemType == .history || systemType == .bookmarks {
+            // Switching back to an open library page must reload its data and
+            // push fresh props to RN instead of showing stale rows.
+            refreshSystemTabData(systemType)
+            if previousTabId != id {
+                tabs[index].reloadNonce &+= 1
+            }
         }
         currentTabId = id
         // Ensure Actrium is in focus mode when switching tabs
@@ -2440,6 +2494,37 @@ extension BrowserViewModel {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
+        // `about:` system pages never go through resolveAddress (which requires
+        // a host) or fall back to global search. Unknown about: URLs are rejected.
+        if trimmed.lowercased().hasPrefix("about:") {
+            guard let systemType = SystemTabType.from(input: trimmed) else { return }
+            guard systemType.isTabBacked else {
+                // Overlay-backed pages (Settings, Global Search) keep the
+                // current tab intact and never enter its navigation stack.
+                if systemType == .globalSearch {
+                    previousSystemTabType = currentSystemTabType
+                }
+                openSystemTab(systemType)
+                if systemType == .globalSearch {
+                    currentSystemTabType = .globalSearch
+                } else {
+                    NotificationCenter.default.post(
+                        name: .openTabFromRN,
+                        object: nil,
+                        userInfo: [RuntimeBridgeContract.systemAppType: systemType.rawValue]
+                    )
+                }
+                return
+            }
+            if let tabId = currentTabId {
+                recordVisitedURL(systemType.aboutURL, for: tabId)
+                navigateCurrentTabToSystemPage(systemType, tabId: tabId)
+            } else {
+                openSystemTab(systemType)
+            }
+            return
+        }
+
         // actr:// links and bare ri_ invites take the Realm discovery funnel;
         // resolveAddress would misclassify actr:// as a plain custom-scheme URL.
         if let route = RealmLinkRouter.route(trimmed) {
@@ -2498,7 +2583,8 @@ extension BrowserViewModel {
         capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
         ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId, windowId: windowId)
 
-        // Clear every guest marker checked by `Tab.hasGuestRuntime`.
+        // Clear system page and every guest marker checked by `Tab.hasGuestRuntime`.
+        tabs[index].systemTabType = nil
         tabs[index].appId = nil
         tabs[index].htmlContent = nil
         tabs[index].guestScript = nil
@@ -2601,8 +2687,23 @@ extension BrowserViewModel {
         }
         // A regular history navigation supersedes any Realm replay in flight.
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+
+        if let systemType = SystemTabType.from(url: url) {
+            // Overlay-backed pages never enter the tab navigation stack; leave
+            // the current index untouched if a stale entry is encountered.
+            guard systemType.isTabBacked else { return }
+            tabNavigationIndex[tabId] = index
+            navigateCurrentTabToSystemPage(systemType, tabId: tabId)
+            return
+        }
         tabNavigationIndex[tabId] = index
+
+        tabs[tabIndex].systemTabType = nil
         tabs[tabIndex].url = url
+        // `navigateCurrentTabToSystemPage` clears the committed web URL; seed
+        // it here so persisting before the recreated WKWebView commits keeps
+        // the restored address instead of writing `nil`.
+        committedWebURLs[tabId] = url
         reconcileBookmarkFlag(forTabAt: tabIndex)
 
         // RN consumes the same `onTabUpdated` event it already handles for
@@ -2613,6 +2714,93 @@ extension BrowserViewModel {
             userInfo: tabUpdatedUserInfo(tabId: tabId, title: nil, icon: nil, appUrl: url)
         )
         scheduleSaveTabs()
+    }
+
+    /// Converts the tab in place into a tab-backed `about:` system page,
+    /// detaching any Guest runtime or WKWebView state previously hosted by it.
+    func navigateCurrentTabToSystemPage(_ type: SystemTabType, tabId: UUID? = nil) {
+        guard let tabId = tabId ?? currentTabId,
+              let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+
+        let url = type.aboutURL
+
+        realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+        RealmServiceBindings.shared.remove(tabId, windowId: windowId)
+        capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
+        ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId, windowId: windowId)
+        webViewHolderManager.remove(tabId: tabId)
+        webNavigationState.removeValue(forKey: tabId)
+        committedWebURLs.removeValue(forKey: tabId)
+
+        tabs[index].appId = nil
+        tabs[index].htmlContent = nil
+        tabs[index].guestScript = nil
+        tabs[index].leftPanelScript = nil
+        tabs[index].rightPanelScript = nil
+        tabs[index].unifiedScript = nil
+        tabs[index].guestExtractedPath = nil
+        tabs[index].capabilityManifestJSON = nil
+        tabs[index].localStorageOrigin = nil
+        tabs[index].localStoragePublisherIdentity = nil
+        tabs[index].preparedLocalStorage = nil
+        GuestLocalStorageManager.shared.remove(tabId)
+        tabs[index].guestEntry = nil
+
+        tabs[index].systemTabType = type
+        tabs[index].url = url
+        tabs[index].title = type.title
+        tabs[index].reloadNonce &+= 1
+        tabs[index].scrollOffsets = [:]
+        reconcileBookmarkFlag(forTabAt: index)
+
+        currentSystemTabType = nil
+        refreshSystemTabData(type)
+
+        NotificationCenter.default.post(
+            name: .tabUpdatedFromNative,
+            object: nil,
+            userInfo: tabUpdatedUserInfo(
+                tabId: tabId,
+                title: tabs[index].title,
+                icon: nil,
+                appUrl: url
+            )
+        )
+        scheduleSaveTabs()
+    }
+
+    // MARK: - Library system page actions (from RN)
+
+    func openBookmarkFromLibrary(tabId: UUID, bookmarkId: String) {
+        guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .bookmarks }),
+              let bookmark = BrowserDataRepository.shared.loadBookmarks().first(where: { $0.id == bookmarkId }),
+              let url = URL(string: bookmark.address) else { return }
+        openHistoryEntry(url, inNewTab: true)
+    }
+
+    func deleteBookmarkFromLibrary(tabId: UUID, bookmarkId: String) {
+        guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .bookmarks }),
+              let bookmark = BrowserDataRepository.shared.loadBookmarks().first(where: { $0.id == bookmarkId }) else { return }
+        guard BrowserDataRepository.shared.deleteBookmark(address: bookmark.address) else { return }
+        BrowserViewModel.refreshBookmarksInAllWindows()
+    }
+
+    func setHistoryPage(tabId: UUID, page: Int) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId && $0.systemTabType == .history }) else { return }
+        historyVM?.loadAll()
+        let count = LibraryTabData.historyPageCount(itemCount: historyVM?.allItems.count ?? 0)
+        guard (0..<count).contains(page), tabs[index].historyPageIndex != page else { return }
+        tabs[index].historyPageIndex = page
+        tabs[index].reloadNonce &+= 1
+    }
+
+    func deleteHistoryItemFromLibrary(tabId: UUID, itemId: String) {
+        guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .history }),
+              let uuid = UUID(uuidString: itemId) else { return }
+        historyVM?.loadAll()
+        guard let item = historyVM?.allItems.first(where: { $0.id == uuid }) else { return }
+        historyVM?.deleteItem(item)
+        BrowserViewModel.reloadHistorySystemTabsInAllWindows()
     }
 }
 

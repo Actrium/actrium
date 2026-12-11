@@ -52,49 +52,38 @@ struct BrowserWindowView: View {
             }
             // Handle bookmark open from RN
             .onReceive(NotificationCenter.default.publisher(for: .openBookmarkFromRN)) { notification in
-                guard let userInfo = notification.userInfo,
-                      let url = userInfo["url"] as? URL else { return }
-
-                // Check if it's a directory or .actr file
-                var isDirectory: ObjCBool = false
-                if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
-                    if isDirectory.boolValue {
-                        // It's a directory - use dev directory loader
-                        viewModel.loadFromDevDirectory(url)
-                    } else {
-                        // It's a file - use ACTR package loader
-                        viewModel.importACTRPackage(from: url)
-                    }
-                }
+                guard let (targetViewModel, tabId) = owningViewModel(for: notification),
+                      let bookmarkId = notification.userInfo?["bookmarkId"] as? String else { return }
+                targetViewModel.openBookmarkFromLibrary(tabId: tabId, bookmarkId: bookmarkId)
+            }
+            // Handle bookmark delete from RN
+            .onReceive(NotificationCenter.default.publisher(for: .deleteBookmarkFromRN)) { notification in
+                guard let (targetViewModel, tabId) = owningViewModel(for: notification),
+                      let bookmarkId = notification.userInfo?["bookmarkId"] as? String else { return }
+                targetViewModel.deleteBookmarkFromLibrary(tabId: tabId, bookmarkId: bookmarkId)
             }
             // Handle history item open from RN
             .onReceive(NotificationCenter.default.publisher(for: .openHistoryItemFromRN)) { notification in
-                guard let userInfo = notification.userInfo,
-                      let url = userInfo["url"] as? URL else { return }
-
-                // When the bridge carried the originating window, only that
-                // window handles the tap; otherwise every mounted window would
-                // open its own copy of the page.
-                if let windowIdString = userInfo[RuntimeBridgeContract.windowId] as? String,
-                   let originatingWindowId = UUID(uuidString: windowIdString),
-                   originatingWindowId != viewModel.windowId {
-                    return
-                }
-
-                viewModel.openHistoryEntry(url, inNewTab: true)
-
+                guard let (targetViewModel, _) = owningViewModel(for: notification),
+                      let url = notification.userInfo?["url"] as? URL else { return }
+                targetViewModel.openHistoryEntry(url, inNewTab: true)
             }
             // Handle history item delete from RN
             .onReceive(NotificationCenter.default.publisher(for: .deleteHistoryItemFromRN)) { notification in
-                guard let userInfo = notification.userInfo,
-                      let itemId = userInfo["itemId"] as? String,
-                      let uuid = UUID(uuidString: itemId),
-                      let item = (historyVM.recentItems + historyVM.allItems).first(where: { $0.id == uuid }) else { return }
-                historyVM.deleteItem(item)
+                guard let (targetViewModel, tabId) = owningViewModel(for: notification),
+                      let itemId = notification.userInfo?["itemId"] as? String else { return }
+                targetViewModel.deleteHistoryItemFromLibrary(tabId: tabId, itemId: itemId)
+            }
+            // Handle history page change from RN
+            .onReceive(NotificationCenter.default.publisher(for: .setHistoryPageFromRN)) { notification in
+                guard let (targetViewModel, tabId) = owningViewModel(for: notification),
+                      let page = (notification.userInfo?["page"] as? NSNumber)?.intValue else { return }
+                targetViewModel.setHistoryPage(tabId: tabId, page: page)
             }
             // Handle clear history from RN
             .onReceive(NotificationCenter.default.publisher(for: .clearHistoryFromRN)) { _ in
                 historyVM.clearHistory()
+                BrowserViewModel.reloadHistorySystemTabsInAllWindows()
             }
             // Handle open system tab from RN
             .onReceive(NotificationCenter.default.publisher(for: .openTabFromRN)) { notification in
@@ -156,6 +145,24 @@ struct BrowserWindowView: View {
         }
     }
     #endif
+
+    /// Resolves the owning window's view model for an RN library notification.
+    /// Every mounted window receives the broadcast, so each checks that its own
+    /// `viewModel` (scoped by `windowId`) owns the originating tab.
+    private func owningViewModel(for notification: Notification) -> (BrowserViewModel, UUID)? {
+        guard let userInfo = notification.userInfo,
+              let tabIdString = userInfo[RuntimeBridgeContract.tabId] as? String,
+              let tabId = UUID(uuidString: tabIdString) else { return nil }
+        if let windowIdString = userInfo[RuntimeBridgeContract.windowId] as? String,
+           windowIdString != viewModel.windowId.uuidString {
+            return nil
+        }
+        guard let owning = BrowserViewModel.instance(
+            windowId: viewModel.windowId,
+            containingTabId: tabId
+        ), owning === viewModel else { return nil }
+        return (owning, tabId)
+    }
 
     private func checkPendingGroupTransfer() {
         guard let groupData = UserDefaults.standard.dictionary(forKey: "pendingGroupTransfer"),
