@@ -299,7 +299,7 @@ struct PhoneTabListView: View {
     private var groupSwitcher: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                groupOption(id: nil, title: "Tabs")
+                groupOption(id: nil, title: "Tab Preview")
                 ForEach(viewModel.tabGroups) { group in
                     groupOption(
                         id: group.id,
