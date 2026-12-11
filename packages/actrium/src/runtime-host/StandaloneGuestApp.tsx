@@ -235,6 +235,10 @@ type FileImportBridge = {
     tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail',
     fileId: string, offset: number
   ): Promise<string | null>;
+  accessFileInWindow?(
+    tabId: string, reloadKey: number, windowId: string,
+    operation: 'read' | 'release' | 'image' | 'thumbnail', fileId: string, offset: number
+  ): Promise<string | null>;
   cachedAttachment?<Action extends keyof CachedFileResult>(
     tabId: string, reloadKey: number, action: Action, fileId: string
   ): Promise<CachedFileResult[Action]>;
@@ -473,7 +477,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       ? fileImport.pickCachedInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
       : fileImport?.pickCached?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const nativePickReferenced = fileImport?.pickReferenced?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
-    const accessReferencedFile = fileImport?.accessFile?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const accessReferencedFile = tab.windowId && fileImport?.accessFileInWindow
+      ? fileImport.accessFileInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileImport?.accessFile?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const cachedAttachment = tab.windowId && fileImport?.cachedAttachmentInWindow
       ? fileImport.cachedAttachmentInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
       : fileImport?.cachedAttachment?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
