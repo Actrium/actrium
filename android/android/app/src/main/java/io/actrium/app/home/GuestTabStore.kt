@@ -3,6 +3,8 @@ package io.actrium.app.home
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -36,6 +38,7 @@ object GuestTabStore {
         val packageBytes: ByteArray?,
         val profileJson: String?,
         val frontRevision: String? = null,
+        val scrollOffsets: ScrollOffsetBook = ScrollOffsetBook(),
     ) {
         /** The guest payload is available to show without re-resolving. */
         val isLoaded: Boolean get() = packageBytes != null && profileJson != null &&
@@ -68,6 +71,8 @@ object GuestTabStore {
 
     private var sessionFile: File? = null
     private val persistExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingScrollPersist: Runnable? = null
 
     /** Loads the persisted session once per process. Later calls are no-ops
      *  so activity recreation does not clobber live tabs. */
@@ -91,6 +96,7 @@ object GuestTabStore {
                     fingerprint = null,
                     packageBytes = null,
                     profileJson = null,
+                    scrollOffsets = ScrollOffsetBook.fromJson(tab.optJSONObject("scrollOffsets")),
                 )
             }
             openTabs.clear()
@@ -176,6 +182,16 @@ object GuestTabStore {
         }
     }
 
+    fun updateScrollOffsets(tabId: String, offsets: Map<String, ScrollOffset>) {
+        if (offsets.isEmpty()) return
+        val tab = openTabs.firstOrNull { it.tabId == tabId } ?: return
+        var changed = false
+        offsets.forEach { (containerId, offset) ->
+            if (tab.scrollOffsets.put(containerId, offset)) changed = true
+        }
+        if (changed) scheduleScrollPersist()
+    }
+
     /** Removes the tab and queues its renderer teardown. Closing the active
      *  tab activates its right neighbor, else the new last tab, else none. */
     fun close(tabId: String) {
@@ -195,30 +211,71 @@ object GuestTabStore {
         persist()
     }
 
+    private data class TabSnapshot(
+        val tabId: String,
+        val title: String,
+        val address: String,
+        val scrollOffsets: Map<String, ScrollOffset>,
+    )
+
+    private data class SessionSnapshot(
+        val activeTabId: String?,
+        val tabs: List<TabSnapshot>,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("activeTabId", activeTabId ?: "")
+            .put("tabs", JSONArray().apply {
+                tabs.forEach { tab ->
+                    put(
+                        JSONObject()
+                            .put("tabId", tab.tabId)
+                            .put("title", tab.title)
+                            .put("address", tab.address)
+                            .put(
+                                "scrollOffsets",
+                                JSONObject().apply {
+                                    tab.scrollOffsets.forEach { (containerId, offset) ->
+                                        put(containerId, JSONObject().put("x", offset.x).put("y", offset.y))
+                                    }
+                                },
+                            ),
+                    )
+                }
+            })
+    }
+
+    private fun scheduleScrollPersist() {
+        pendingScrollPersist?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            pendingScrollPersist = null
+            persist()
+        }
+        pendingScrollPersist = task
+        mainHandler.postDelayed(task, SCROLL_PERSIST_DEBOUNCE_MS)
+    }
+
     /** Write-through snapshot of id/title/address + active tab (macOS
-     *  saveSession parity: content bytes are never persisted). */
+     *  saveSession parity: content bytes are never persisted). Main thread
+     *  captures an immutable snapshot; JSON encoding and disk I/O run on the
+     *  persistence executor. */
     private fun persist() {
         val file = sessionFile ?: return
-        val snapshot = JSONObject()
-            .put("activeTabId", activeTabId ?: "")
-            .put(
-                "tabs",
-                JSONArray().apply {
-                    openTabs.forEach { tab ->
-                        put(
-                            JSONObject()
-                                .put("tabId", tab.tabId)
-                                .put("title", tab.title)
-                                .put("address", tab.address),
-                        )
-                    }
-                },
-            )
+        pendingScrollPersist?.let {
+            mainHandler.removeCallbacks(it)
+            pendingScrollPersist = null
+        }
+        val snapshot = SessionSnapshot(
+            activeTabId = activeTabId,
+            tabs = openTabs.map { tab ->
+                TabSnapshot(tab.tabId, tab.title, tab.address, tab.scrollOffsets.snapshot())
+            },
+        )
         persistExecutor.execute {
-            runCatching { file.writeText(snapshot.toString()) }
+            runCatching { file.writeText(snapshot.toJson().toString()) }
         }
     }
 
+    private const val SCROLL_PERSIST_DEBOUNCE_MS = 1_000L
     private const val SESSION_FILE_NAME = "tab_session.json"
     private const val SNAPSHOT_DIR_NAME = "tab_snapshots"
 }

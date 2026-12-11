@@ -6,7 +6,7 @@
  * RendererGuestModule. This component verifies the signed v1 capability
  * manifest again and exposes the same Host contract used by macOS.
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AppRegistry,
   BackHandler,
@@ -30,9 +30,11 @@ import { GuestTTS } from './actrium-runtime/src/runtime-host/guest-tts';
 import { Svg } from './actrium-runtime/src/runtime-host/guest-svg-renderer.rnsvg';
 import { Supramark } from './actrium-runtime/src/runtime-host/guest-markdown-renderer.supramark';
 import { GuestTextInput } from './actrium-runtime/src/runtime-host/GuestTextInput';
+import { GuestFlatList } from './actrium-runtime/src/runtime-host/GuestFlatList';
 import { DocumentSelectionSurface } from './actrium-runtime/src/runtime-host/DocumentSelectionSurface';
 import { CachedImagePreview } from './actrium-runtime/src/runtime-host/CachedImagePreview';
 import { createFilePreviewRequests } from './actrium-runtime/src/runtime-host/image-asset';
+import { RecoverableScrollView, ScrollRecoveryProvider } from './actrium-runtime/src/runtime-host/scroll-recovery';
 
 const { RendererGuestModule, KeelSandboxNative } = NativeModules;
 const guestInitialProps = { platformOS: Platform.OS };
@@ -252,10 +254,10 @@ function registeredComponents(manifest, tabId) {
   const available = {
     View: DefaultComponents.View,
     Text: DefaultComponents.Text,
-    ScrollView: DefaultComponents.ScrollView,
+    ScrollView: RecoverableScrollView,
     TextInput: GuestTextInput,
     Button: GuestButton,
-    FlatList: DefaultComponents.FlatList,
+    FlatList: GuestFlatList,
     Switch: DefaultComponents.Switch,
     Menu: menus?.Menu,
     Select: menus?.Select,
@@ -345,6 +347,14 @@ function ActriumGuestHost({ tabId, frontRevision }) {
 
   useEffect(() => () => engineBundle?.cleanup(), [engineBundle]);
 
+  const reportViewState = useCallback((state) => {
+    if (!RendererGuestModule) return;
+    void RendererGuestModule.reportViewState(tabId, frontRevision, JSON.stringify(state))
+      .catch((reportError) => {
+        console.warn('[ActriumGuestHost] View state report failed', reportError);
+      });
+  }, [tabId, frontRevision]);
+
   useEffect(() => {
     if (!preview) return undefined;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -399,29 +409,36 @@ function ActriumGuestHost({ tabId, frontRevision }) {
   }
   if (!source || !profile || !engineBundle) return <View style={styles.blank} />;
   return (
-    <DocumentSelectionSurface tabId={tabId} writeText={writeSelectedText} toolbar>
-      <View
-        style={styles.blank}
-      >
-        <EngineView
-          engine={engineBundle.engine}
-          source={source}
-          initialProps={guestInitialProps}
+    <ScrollRecoveryProvider
+      tabId={tabId}
+      scrollOffsets={profile.scrollOffsets}
+      scrollViewComponent={DefaultComponents.ScrollView}
+      reportViewState={reportViewState}
+    >
+      <DocumentSelectionSurface tabId={tabId} writeText={writeSelectedText} toolbar>
+        <View
           style={styles.blank}
-          onLoad={() => console.log('[ActriumGuestHost] guest loaded')}
-          onError={(e) => setError(String(e))}
-          renderError={(e) => (
-            <View style={styles.center}>
-              <Text style={styles.errorText}>{String(e)}</Text>
-            </View>
-          )}
-        />
-        {preview ? <CachedImagePreview key={preview.fileId} uri={preview.uri} close={() => {
-          previewRequests.invalidate();
-          setPreview(null);
-        }} /> : null}
-      </View>
-    </DocumentSelectionSurface>
+        >
+          <EngineView
+            engine={engineBundle.engine}
+            source={source}
+            initialProps={guestInitialProps}
+            style={styles.blank}
+            onLoad={() => console.log('[ActriumGuestHost] guest loaded')}
+            onError={(e) => setError(String(e))}
+            renderError={(e) => (
+              <View style={styles.center}>
+                <Text style={styles.errorText}>{String(e)}</Text>
+              </View>
+            )}
+          />
+          {preview ? <CachedImagePreview key={preview.fileId} uri={preview.uri} close={() => {
+            previewRequests.invalidate();
+            setPreview(null);
+          }} /> : null}
+        </View>
+      </DocumentSelectionSurface>
+    </ScrollRecoveryProvider>
   );
 }
 

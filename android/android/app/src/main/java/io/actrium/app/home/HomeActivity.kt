@@ -103,6 +103,15 @@ class HomeActivity : AppCompatActivity() {
             fileImporter = guestFileImporter,
             speechRecognizer = guestSpeech,
             textToSpeech = guestTts,
+            viewStateReporter = KeelCapabilityBroker.ViewStateReporter { tabId, offsets, completion ->
+                runOnUiThread {
+                    GuestTabStore.updateScrollOffsets(
+                        tabId,
+                        offsets.mapValues { ScrollOffset(it.value.first, it.value.second) },
+                    )
+                    completion(KeelCapabilityResult.success())
+                }
+            },
             isFrontRevisionCurrent = frontRevisionRegistry::isCurrent,
         )
     }
@@ -177,6 +186,11 @@ class HomeActivity : AppCompatActivity() {
     private var tabReloadGeneration: Int? = null
 
     private fun historyFor(tabId: String): TabHistory = histories.getOrPut(tabId) { TabHistory() }
+
+    /** Feeds the latest saved offsets when a fresh renderer root mounts. */
+    private fun profileWithScrollOffsets(tab: GuestTabStore.GuestTab): String =
+        GuestTabRestore.profileWithOffsets(tab.profileJson!!, tab.scrollOffsets)
+
     private val viewModel: HomeViewModel by viewModels {
         HomeViewModelFactory(
             realmResolver = RealmFrontResolver(applicationContext),
@@ -300,7 +314,7 @@ class HomeActivity : AppCompatActivity() {
                     tabId = restoredActive.tabId,
                     fingerprint = restoredActive.fingerprint!!,
                     packageBytes = restoredActive.packageBytes!!,
-                    profileJson = restoredActive.profileJson!!,
+                    profileJson = profileWithScrollOffsets(restoredActive),
                     frontRevision = restoredActive.frontRevision!!,
                     attachmentId = attachmentId,
                     reuseLoaded = true,
@@ -344,6 +358,13 @@ class HomeActivity : AppCompatActivity() {
         val previousActive = GuestTabStore.activeTab()
         val previousRegistration = previousActive?.let { frontRevisionRegistry.registration(it.tabId) }
         val previousWebTabId = currentWebTabId
+        val existingTab = GuestTabStore.tabs().firstOrNull { it.tabId == resolved.realmName }
+        val restoredScrollOffsets = GuestTabRestore.offsetsForLoad(
+            existingAddress = existingTab?.address,
+            existingIsLoaded = existingTab?.isLoaded ?: true,
+            existingOffsets = existingTab?.scrollOffsets,
+            targetAddress = resolved.address,
+        )
         val frontRevision = UUID.randomUUID().toString()
         val attachmentId = UUID.randomUUID().toString()
         // Commit the tab only after its renderer attaches. A full process pool
@@ -356,6 +377,7 @@ class HomeActivity : AppCompatActivity() {
             packageBytes = resolved.archiveBytes,
             profileJson = profileJson,
             frontRevision = frontRevision,
+            scrollOffsets = restoredScrollOffsets ?: ScrollOffsetBook(),
         )
         latestGuestAttachRevision = frontRevision
         hideWebContent()
@@ -363,7 +385,7 @@ class HomeActivity : AppCompatActivity() {
             tabId = tab.tabId,
             fingerprint = tab.fingerprint!!,
             packageBytes = tab.packageBytes!!,
-            profileJson = tab.profileJson!!,
+            profileJson = GuestTabRestore.profileWithOffsets(profileJson, tab.scrollOffsets),
             frontRevision = frontRevision,
             attachmentId = attachmentId,
             shouldEmbed = {
@@ -792,7 +814,7 @@ class HomeActivity : AppCompatActivity() {
                         tabId = active.tabId,
                         fingerprint = active.fingerprint!!,
                         packageBytes = active.packageBytes!!,
-                        profileJson = active.profileJson!!,
+                        profileJson = profileWithScrollOffsets(active),
                         frontRevision = active.frontRevision!!,
                         attachmentId = attachmentId,
                         // The renderer still holds this tab's guest when the slot
@@ -1113,7 +1135,7 @@ class HomeActivity : AppCompatActivity() {
                 tabId = tab.tabId,
                 fingerprint = tab.fingerprint!!,
                 packageBytes = tab.packageBytes!!,
-                profileJson = tab.profileJson!!,
+                profileJson = profileWithScrollOffsets(tab),
                 frontRevision = tab.frontRevision!!,
                 attachmentId = attachmentId,
                 reuseLoaded = true,
