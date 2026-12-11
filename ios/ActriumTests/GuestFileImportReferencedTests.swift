@@ -40,7 +40,7 @@ final class GuestFileImportReferencedTests: XCTestCase {
         XCTAssertNil(reference["thumbnailBase64"])
     }
 
-    func testReferenceItemOmitsUnknownMIMEType() {
+    func testReferenceItemDefaultsUnknownMIMETypeToEmpty() {
         let reference = GuestFileImportModule.referenceItem([
             "fileId": UUID().uuidString,
             "name": "README",
@@ -48,7 +48,36 @@ final class GuestFileImportReferencedTests: XCTestCase {
         ])
 
         XCTAssertEqual(reference["name"] as? String, "README")
-        XCTAssertNil(reference["type"])
+        XCTAssertEqual(reference["type"] as? String, "")
+    }
+
+    func testUnscopedReferenceCacheIsReadableWithNilWindow() throws {
+        let tabId = UUID().uuidString
+        let payload = Data([0x25, 0x50, 0x44, 0x46])
+        let stored = try GuestFileImportModule.cache(
+            [GuestImportedFile(name: "report.pdf", data: payload, thumbnail: nil, canPreview: false)],
+            tabId: tabId, reloadKey: 3, windowId: nil
+        )
+        defer {
+            GuestFileImportModule.discardCachedFiles(forTab: UUID(uuidString: tabId)!)
+        }
+
+        let fileId = try XCTUnwrap(stored.first?["fileId"] as? String)
+        let id = try XCTUnwrap(UUID(uuidString: fileId))
+        let reference = GuestFileImportModule.referenceItem(try XCTUnwrap(stored.first))
+        XCTAssertEqual(reference["type"] as? String, "application/pdf")
+
+        // Unscoped picks keep a nil window id so the unscoped `accessFile`
+        // lookup (which matches the window id exactly) can find them.
+        let file = try GuestFileImportModule.cachedFile(id, tabId: tabId, reloadKey: 3, windowId: nil)
+        XCTAssertEqual(file.data, payload)
+
+        // A windowed lookup must not see an unscoped entry.
+        XCTAssertThrowsError(
+            try GuestFileImportModule.cachedFile(
+                id, tabId: tabId, reloadKey: 3, windowId: UUID().uuidString
+            )
+        )
     }
 
     func testPickReferencedRejectsInvalidArguments() {
