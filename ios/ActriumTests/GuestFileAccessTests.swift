@@ -17,12 +17,15 @@ final class GuestFileAccessTests: XCTestCase {
         defer { GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: windowId) }
         let module = GuestFileImportModule()
 
-        let first = access(module, tabId: tabId, operation: "read", fileId: fileId, offset: 0)
+        let first = access(
+            module, tabId: tabId, windowId: windowId, operation: "read", fileId: fileId, offset: 0
+        )
         XCTAssertNil(first.rejected)
         XCTAssertEqual(try decoded(first), payload.prefix(GuestFileAccess.chunkBytes))
 
         let second = access(
-            module, tabId: tabId, operation: "read", fileId: fileId, offset: GuestFileAccess.chunkBytes
+            module, tabId: tabId, windowId: windowId, operation: "read", fileId: fileId,
+            offset: GuestFileAccess.chunkBytes
         )
         XCTAssertNil(second.rejected)
         XCTAssertEqual(
@@ -31,12 +34,16 @@ final class GuestFileAccessTests: XCTestCase {
         )
 
         let tail = access(
-            module, tabId: tabId, operation: "read", fileId: fileId, offset: 512 * 1024
+            module, tabId: tabId, windowId: windowId, operation: "read", fileId: fileId,
+            offset: 512 * 1024
         )
         XCTAssertNil(tail.rejected)
         XCTAssertEqual(try decoded(tail), payload.suffix(88 * 1024))
 
-        let end = access(module, tabId: tabId, operation: "read", fileId: fileId, offset: payload.count)
+        let end = access(
+            module, tabId: tabId, windowId: windowId, operation: "read", fileId: fileId,
+            offset: payload.count
+        )
         XCTAssertNil(end.rejected)
         XCTAssertEqual(try decoded(end), Data())
     }
@@ -49,8 +56,8 @@ final class GuestFileAccessTests: XCTestCase {
         defer { GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: windowId) }
 
         let outcome = access(
-            GuestFileImportModule(), tabId: tabId, operation: "read", fileId: fileId,
-            offset: payload.count + 1
+            GuestFileImportModule(), tabId: tabId, windowId: windowId, operation: "read",
+            fileId: fileId, offset: payload.count + 1
         )
 
         XCTAssertEqual(outcome.rejected?.0, "file_access_failed")
@@ -64,19 +71,67 @@ final class GuestFileAccessTests: XCTestCase {
         defer { GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: windowId) }
         let module = GuestFileImportModule()
 
-        let unknown = access(module, tabId: tabId, operation: "read", fileId: UUID().uuidString)
+        let unknown = access(
+            module, tabId: tabId, windowId: windowId, operation: "read", fileId: UUID().uuidString
+        )
         XCTAssertEqual(unknown.rejected?.0, "file_access_failed")
         XCTAssertEqual(unknown.rejected?.1, "This attachment is unavailable in the current document.")
 
         let staleReload = access(
-            module, tabId: tabId, reloadKey: 8, operation: "read", fileId: fileId
+            module, tabId: tabId, windowId: windowId, reloadKey: 8, operation: "read", fileId: fileId
         )
         XCTAssertEqual(staleReload.rejected?.0, "file_access_failed")
 
         let otherTab = access(
-            module, tabId: UUID(), operation: "read", fileId: fileId
+            module, tabId: UUID(), windowId: windowId, operation: "read", fileId: fileId
         )
         XCTAssertEqual(otherTab.rejected?.0, "file_access_failed")
+    }
+
+    func testAccessAndReleaseRequireOwningWindow() throws {
+        let tabId = UUID()
+        let ownerWindow = UUID()
+        let otherWindow = UUID()
+        let fileId = try seed(Data(repeating: 4, count: 64), tabId: tabId, windowId: ownerWindow)
+        let otherFileId = try seed(Data(repeating: 5, count: 64), tabId: tabId, windowId: otherWindow)
+        defer {
+            GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: ownerWindow)
+            GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: otherWindow)
+        }
+        let module = GuestFileImportModule()
+
+        // The other window shares the tab id and reload key and holds its own
+        // file id, but it must not read or release the owner's snapshot.
+        let crossRead = access(
+            module, tabId: tabId, windowId: otherWindow, operation: "read", fileId: fileId
+        )
+        XCTAssertEqual(crossRead.rejected?.0, "file_access_failed")
+        XCTAssertEqual(crossRead.rejected?.1, "This attachment is unavailable in the current document.")
+
+        let crossRelease = access(
+            module, tabId: tabId, windowId: otherWindow, operation: "release", fileId: fileId
+        )
+        XCTAssertEqual(crossRelease.rejected?.0, "file_access_failed")
+
+        // The owning window still reads and releases its snapshot.
+        let ownRead = access(
+            module, tabId: tabId, windowId: ownerWindow, operation: "read", fileId: fileId
+        )
+        XCTAssertNil(ownRead.rejected)
+        XCTAssertFalse(try decoded(ownRead).isEmpty)
+
+        let ownRelease = access(
+            module, tabId: tabId, windowId: ownerWindow, operation: "release", fileId: fileId
+        )
+        XCTAssertTrue(ownRelease.resolved)
+        XCTAssertNil(ownRelease.rejected)
+
+        // The second window keeps its own snapshot throughout.
+        let otherRead = access(
+            module, tabId: tabId, windowId: otherWindow, operation: "read", fileId: otherFileId
+        )
+        XCTAssertNil(otherRead.rejected)
+        XCTAssertFalse(try decoded(otherRead).isEmpty)
     }
 
     func testImageProducesBoundedThumbnailAndPreview() throws {
@@ -89,14 +144,16 @@ final class GuestFileAccessTests: XCTestCase {
         let module = GuestFileImportModule()
 
         let thumbnail = try decoded(
-            access(module, tabId: tabId, operation: "thumbnail", fileId: fileId).value
+            access(
+                module, tabId: tabId, windowId: windowId, operation: "thumbnail", fileId: fileId
+            ).value
         )
         XCTAssertFalse(thumbnail.isEmpty)
         XCTAssertLessThanOrEqual(thumbnail.count, GuestFileAccess.thumbnailBytes)
         XCTAssertEqual(Array(thumbnail.prefix(2)), [0xFF, 0xD8], "Thumbnails must be JPEG.")
 
         let preview = try decoded(
-            access(module, tabId: tabId, operation: "image", fileId: fileId).value
+            access(module, tabId: tabId, windowId: windowId, operation: "image", fileId: fileId).value
         )
         XCTAssertFalse(preview.isEmpty)
         XCTAssertLessThanOrEqual(preview.count, GuestFileAccess.previewBytes)
@@ -111,7 +168,8 @@ final class GuestFileAccessTests: XCTestCase {
         defer { GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: windowId) }
 
         let outcome = access(
-            GuestFileImportModule(), tabId: tabId, operation: "thumbnail", fileId: fileId
+            GuestFileImportModule(), tabId: tabId, windowId: windowId, operation: "thumbnail",
+            fileId: fileId
         )
 
         XCTAssertTrue(outcome.resolved)
@@ -126,23 +184,37 @@ final class GuestFileAccessTests: XCTestCase {
         defer { GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: windowId) }
         let module = GuestFileImportModule()
 
-        let released = access(module, tabId: tabId, operation: "release", fileId: fileId)
+        let released = access(
+            module, tabId: tabId, windowId: windowId, operation: "release", fileId: fileId
+        )
         XCTAssertTrue(released.resolved)
         XCTAssertNil(released.rejected)
 
-        let read = access(module, tabId: tabId, operation: "read", fileId: fileId)
+        let read = access(
+            module, tabId: tabId, windowId: windowId, operation: "read", fileId: fileId
+        )
         XCTAssertEqual(read.rejected?.0, "file_access_failed")
 
-        let again = access(module, tabId: tabId, operation: "release", fileId: fileId)
+        let again = access(
+            module, tabId: tabId, windowId: windowId, operation: "release", fileId: fileId
+        )
         XCTAssertTrue(again.resolved, "Releasing an already released attachment must be idempotent.")
         XCTAssertNil(again.rejected)
     }
 
-    func testAccessFileSelectorIsExposed() {
+    func testAccessFileSelectorsAreExposed() {
+        let module = GuestFileImportModule()
         XCTAssertTrue(
-            GuestFileImportModule().responds(
+            module.responds(
                 to: NSSelectorFromString(
                     "accessFile:reloadKey:operation:fileId:offset:resolver:rejecter:"
+                )
+            )
+        )
+        XCTAssertTrue(
+            module.responds(
+                to: NSSelectorFromString(
+                    "accessFileInWindow:reloadKey:windowId:operation:fileId:offset:resolver:rejecter:"
                 )
             )
         )
@@ -170,16 +242,17 @@ final class GuestFileAccessTests: XCTestCase {
     }
 
     private func access(
-        _ module: GuestFileImportModule, tabId: UUID, reloadKey: Int = 7,
+        _ module: GuestFileImportModule, tabId: UUID, windowId: UUID, reloadKey: Int = 7,
         operation: String, fileId: String, offset: Int = 0
     ) -> Outcome {
         var value: Any?
         var resolved = false
         var rejection: (String?, String?)?
         let settled = expectation(description: "access \(operation)")
-        module.accessFile(
+        module.accessFileInWindow(
             tabId.uuidString,
             reloadKey: NSNumber(value: reloadKey),
+            windowId: windowId.uuidString,
             operation: operation,
             fileId: fileId,
             offset: NSNumber(value: offset),

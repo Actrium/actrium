@@ -166,13 +166,36 @@ final class GuestFileImportModule: NSObject {
     ///
     /// macOS routes this through its renderer process, which owns referenced
     /// file handles. iOS keeps picked bytes in `cachedFiles`, so the UUID alone
-    /// identifies the snapshot; `tabId`/`reloadKey` still scope it to the live
-    /// Guest. `image` and `thumbnail` return nil for non-raster data, matching
-    /// the macOS reply.
+    /// identifies the snapshot; `tabId`/`windowId`/`reloadKey` still scope it to
+    /// the live Guest. `image` and `thumbnail` return nil for non-raster data,
+    /// matching the macOS reply.
     @objc(accessFile:reloadKey:operation:fileId:offset:resolver:rejecter:)
     func accessFile(
         _ tabId: String, reloadKey: NSNumber, operation: String, fileId: String, offset: NSNumber,
         resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        accessFile(
+            tabId, reloadKey: reloadKey, windowId: nil, operation: operation, fileId: fileId,
+            offset: offset, resolve: resolve, reject: reject
+        )
+    }
+
+    @objc(accessFileInWindow:reloadKey:windowId:operation:fileId:offset:resolver:rejecter:)
+    func accessFileInWindow(
+        _ tabId: String, reloadKey: NSNumber, windowId: String, operation: String, fileId: String,
+        offset: NSNumber, resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        accessFile(
+            tabId, reloadKey: reloadKey, windowId: windowId, operation: operation, fileId: fileId,
+            offset: offset, resolve: resolve, reject: reject
+        )
+    }
+
+    private func accessFile(
+        _ tabId: String, reloadKey: NSNumber, windowId: String?, operation: String, fileId: String,
+        offset: NSNumber, resolve: @escaping RCTPromiseResolveBlock,
+        reject: @escaping RCTPromiseRejectBlock
     ) {
         guard !tabId.isEmpty, reloadKey.intValue >= 0,
               let id = UUID(uuidString: fileId),
@@ -184,22 +207,61 @@ final class GuestFileImportModule: NSObject {
         let revision = reloadKey.intValue
         let start = offset.intValue
         DispatchQueue.main.async {
-            do {
-                switch action {
-                case .read:
-                    let data = try Self.accessiblyCachedFile(
-                        id, tabId: tabId, reloadKey: revision
-                    ).data
-                    resolve(try GuestFileAccess.read(data, offset: start).base64EncodedString())
-                case .image, .thumbnail:
-                    let file = try Self.accessiblyCachedFile(id, tabId: tabId, reloadKey: revision)
-                    resolve(Self.image(for: file, thumbnail: action == .thumbnail)?.base64EncodedString())
-                case .release:
-                    try Self.releaseAccess(id, tabId: tabId, reloadKey: revision)
+            switch action {
+            case .release:
+                do {
+                    try Self.releaseAccess(
+                        id, tabId: tabId, reloadKey: revision, windowId: windowId
+                    )
                     resolve(nil)
+                } catch {
+                    reject("file_access_failed", error.localizedDescription, error as NSError)
                 }
-            } catch {
-                reject("file_access_failed", error.localizedDescription, error as NSError)
+            case .read, .image, .thumbnail:
+                let file: CachedFile
+                do {
+                    file = try Self.cachedFile(
+                        id, tabId: tabId, reloadKey: revision, windowId: windowId
+                    )
+                } catch {
+                    reject("file_access_failed", error.localizedDescription, error as NSError)
+                    return
+                }
+                if action == .read {
+                    do {
+                        resolve(
+                            try GuestFileAccess.read(file.data, offset: start)
+                                .base64EncodedString()
+                        )
+                    } catch {
+                        reject("file_access_failed", error.localizedDescription, error as NSError)
+                    }
+                    return
+                }
+                // Decoding and resizing a preview can take long enough to stall
+                // input, so snapshot the bytes on the main actor and render them
+                // off the main thread.
+                let snapshot = file.data
+                let cachedThumbnail = file.thumbnail
+                let isThumbnail = action == .thumbnail
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let rendered = (isThumbnail ? cachedThumbnail : nil)
+                        ?? GuestFileAccess.image(snapshot, thumbnail: isThumbnail)
+                    DispatchQueue.main.async {
+                        // The attachment may have been released or replaced while
+                        // the render ran, so only resolve a still-owned snapshot.
+                        guard (try? Self.cachedFile(
+                            id, tabId: tabId, reloadKey: revision, windowId: windowId
+                        )) != nil else {
+                            reject(
+                                "file_access_failed",
+                                GuestFileImportFailure.unavailable.localizedDescription, nil
+                            )
+                            return
+                        }
+                        resolve(rendered?.base64EncodedString())
+                    }
+                }
             }
         }
     }
@@ -343,30 +405,14 @@ final class GuestFileImportModule: NSObject {
         return file
     }
 
-    /// `accessFile` carries no window id, and a UUID uniquely identifies the
-    /// snapshot, so the lookup only verifies the owning tab and reload nonce.
     @MainActor
-    private static func accessiblyCachedFile(
-        _ id: UUID, tabId: String, reloadKey: Int
-    ) throws -> CachedFile {
-        guard let file = cachedFiles[id], file.tabId == tabId, file.reloadKey == reloadKey else {
-            throw GuestFileImportFailure.unavailable
-        }
-        return file
-    }
-
-    @MainActor
-    private static func releaseAccess(_ id: UUID, tabId: String, reloadKey: Int) throws {
-        guard let file = cachedFiles[id] else { return }
-        guard file.tabId == tabId, file.reloadKey == reloadKey else {
-            throw GuestFileImportFailure.unavailable
-        }
+    private static func releaseAccess(
+        _ id: UUID, tabId: String, reloadKey: Int, windowId: String?
+    ) throws {
+        // Releasing an already released attachment stays idempotent.
+        guard cachedFiles[id] != nil else { return }
+        _ = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
         discard(id)
-    }
-
-    private static func image(for file: CachedFile, thumbnail: Bool) -> Data? {
-        if thumbnail, let thumbnail = file.thumbnail { return thumbnail }
-        return GuestFileAccess.image(file.data, thumbnail: thumbnail)
     }
 
     @MainActor
