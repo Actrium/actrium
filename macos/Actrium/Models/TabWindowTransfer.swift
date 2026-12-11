@@ -9,7 +9,7 @@ final class TabTransferOutlineView: NSOutlineView {
 protocol TabWindowTransferOwner: AnyObject {
     var tabs: [Tab] { get }
     func hasPendingLocalInstanceVisit(for id: UUID) -> Bool
-    func insertTabFromCrossWindow(_ tab: Tab, at index: Int, groupId: UUID?, recordLocalInstanceVisit: Bool)
+    func insertTabFromCrossWindow(_ tab: Tab, at index: Int, groupId: UUID?, select: Bool, recordLocalInstanceVisit: Bool)
     func removeTabById(_ id: UUID)
     func createGroupFromTabs(_ ids: [UUID], name: String, color: TabGroupColor)
 }
@@ -27,7 +27,7 @@ enum TabWindowTransfer {
     ) -> Bool {
         guard source !== destination, let tab = source.tabs.first(where: { $0.id == id }) else { return false }
         destination.insertTabFromCrossWindow(
-            copy(tab), at: index, groupId: groupId,
+            copy(tab), at: index, groupId: groupId, select: true,
             recordLocalInstanceVisit: source.hasPendingLocalInstanceVisit(for: id)
         )
         source.removeTabById(id)
@@ -42,7 +42,7 @@ enum TabWindowTransfer {
         let copies = originals.map(copy)
         for (original, tab) in zip(originals, copies) {
             destination.insertTabFromCrossWindow(
-                tab, at: destination.tabs.count, groupId: nil,
+                tab, at: destination.tabs.count, groupId: nil, select: original.id == originals.last?.id,
                 recordLocalInstanceVisit: source.hasPendingLocalInstanceVisit(for: original.id)
             )
         }
@@ -69,6 +69,10 @@ enum TabWindowTransfer {
             backgroundColor: tab.backgroundColor, appIcon: tab.appIcon,
             verifiedAppName: tab.verifiedAppName
         )
+        result.lastForegroundUse = tab.lastForegroundUse
+        if RendererProcessPool.shared.isTabUnloaded(tab.id) {
+            RendererProcessPool.shared.unloadedTabs.insert(result.id)
+        }
         result.realmProfileSigner = tab.realmProfileSigner
         result.actrOpenFailure = tab.actrOpenFailure
         result.actrOpenRetryId = tab.actrOpenRetryId

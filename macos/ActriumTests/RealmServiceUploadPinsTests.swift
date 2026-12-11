@@ -5,6 +5,39 @@ import Testing
 @testable import Actrium
 
 struct RealmServiceUploadPinsTests {
+    @Test func residencyTracksUploadSessionsAcrossRequestsAndServiceBindings() throws {
+        let scope = RealmServiceUploadScope()
+        var first = RealmServiceUploadPins<String>()
+        var second = RealmServiceUploadPins<String>()
+        let id = UUID()
+        #expect(!scope.hasActiveUploads)
+        try first.reserve(id, route: "a.open", scope: scope)
+        try first.pin(id, peer: "A")
+        first.release(id)
+        #expect(scope.hasActiveUploads)
+        try second.reserve(id, route: "b.open", scope: scope)
+        first.invalidate { $0 == "A" }
+        #expect(scope.hasActiveUploads)
+        second.close(id, scope: scope)
+        #expect(!scope.hasActiveUploads)
+    }
+
+    @Test func expiredOrInvalidatedSessionsAllowReclamationWithoutFurtherUploadTraffic() throws {
+        let scope = RealmServiceUploadScope()
+        var pins = RealmServiceUploadPins<String>()
+        let id = UUID()
+        try pins.reserve(id, route: "a.open", scope: scope, now: .now - .seconds(301))
+        #expect(!scope.hasActiveUploads)
+        pins.release(id)
+        try pins.reserve(id, route: "a.open", scope: scope)
+        #expect(scope.hasActiveUploads)
+        pins.removeAll()
+        #expect(!scope.hasActiveUploads)
+        try pins.reserve(id, route: "a.open", scope: scope)
+        scope.invalidate()
+        #expect(!scope.hasActiveUploads)
+    }
+
     @Test func stalledFileReadDoesNotBlockTheUploadActorOrItsDeadline() async throws {
         let tab = UUID()
         let io = RendererFileIO(maxPerTab: 1)

@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 
 enum RendererProcessPoolError: LocalizedError {
+    case tabUnloaded
     case poolExhausted(runningApps: [String])
     case helperNotFound(String)
     case rendererExited(String)
@@ -13,6 +14,8 @@ enum RendererProcessPoolError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .tabUnloaded:
+            return "The background tab has been unloaded."
         case .poolExhausted(let apps):
             return "Renderer process pool is full. Running: \(apps.joined(separator: ", "))"
         case .helperNotFound(let path):
@@ -29,6 +32,7 @@ enum RendererProcessPoolError: LocalizedError {
 
 extension Notification.Name {
     static let rendererSurfaceUpdated = Notification.Name("rendererSurfaceUpdated")
+    static let rendererProcessUnloaded = Notification.Name("rendererProcessUnloaded")
     static let rendererProcessCrashed = Notification.Name("rendererProcessCrashed")
     static let rendererViewportApplied = Notification.Name("rendererViewportApplied")
     static let rendererAccessibilityUpdated = Notification.Name("rendererAccessibilityUpdated")
@@ -78,20 +82,6 @@ final class RendererProcessPool: ObservableObject {
 
     nonisolated static let systemFingerprintPrefix = "system."
 
-    /// The limit is a safety valve rather than a fixed set of copied bundles.
-    /// It grows with the machine while remaining conservative on high-core Macs.
-    nonisolated static var recommendedProcessLimit: Int {
-        recommendedProcessLimit(
-            activeProcessorCount: ProcessInfo.processInfo.activeProcessorCount
-        )
-    }
-
-    nonisolated static func recommendedProcessLimit(
-        activeProcessorCount: Int
-    ) -> Int {
-        min(12, max(4, (max(activeProcessorCount, 1) + 1) / 2))
-    }
-
     nonisolated static func canonicalFingerprint(_ fingerprint: String) -> String {
         fingerprint.hasPrefix(systemFingerprintPrefix)
             ? systemFingerprintPrefix + "*"
@@ -130,12 +120,20 @@ final class RendererProcessPool: ObservableObject {
             && rendererEpochIsCurrent(capturedEpoch: capturedEpoch, currentEpoch: currentEpoch)
     }
 
-    private final class Worker {
+    enum ReloadState: Equatable {
+        case preparing(UUID)
+        case finished
+    }
+
+    final class Worker {
         let id: String
         let connection: IPCConnection
         let process: Process
         var fingerprint: String?
         var tabs: Set<UUID> = []
+        let hostRequests = RendererHostRequests()
+        var nativeActivities: [UUID: Set<UUID>] = [:]
+        var reloadStates: [UUID: ReloadState] = [:]
         var surfaces: [UUID: UInt32] = [:]
         var isReady = false
         var isTerminating = false
@@ -154,11 +152,11 @@ final class RendererProcessPool: ObservableObject {
         }
     }
 
-    @Published private(set) var runningProcessCount = 0
+    @Published var runningProcessCount = 0
     @Published private(set) var snapshot = RendererProcessPoolSnapshot()
 
-    private var workers: [String: Worker] = [:]
-    private var tabWorkerMap: [UUID: String] = [:]
+    var workers: [String: Worker] = [:]
+    var tabWorkerMap: [UUID: String] = [:]
     private let localStorage: RendererLocalStorage
     private let fileImport = RendererFileImport()
     private let fileExport = RendererFileExport()
@@ -176,19 +174,28 @@ final class RendererProcessPool: ObservableObject {
     var documentWindow: ((UUID, Int) -> NSWindow?)?
     var fileImportWindow: ((UUID, Int) -> NSWindow?)?
     var fileExportWindow: ((UUID, Int) -> NSWindow?)?
-    private var fingerprintWorkerMap: [String: String] = [:]
-    private var systemWorkerId: String?
+    var fingerprintWorkerMap: [String: String] = [:]
+    var systemWorkerId: String?
     private var viewportRequestId: UInt32 = 1
-    private var memoryPressureSource: DispatchSourceMemoryPressure?
-    private var consecutivePrewarmFailures = 0
-    private var prewarmRetryWorkItem: DispatchWorkItem?
+    let residencyPolicy: RendererResidencyPolicy
+    var pressure: RendererResidencyPolicy.Pressure = .warning
+    var unloadedTabs: Set<UUID> = []
+    var isTabFocused: (UUID) -> Bool = { _ in false }
+    var reloadableBackgroundTabLastUse: ((UUID) -> Date?)?
+    var memoryPressureSource: DispatchSourceMemoryPressure?
+    var consecutivePrewarmFailures = 0
+    var prewarmRetryWorkItem: DispatchWorkItem?
     /// Per-tab renderer ownership epoch. Bumped whenever the tab's renderer is
     /// released or replaced, so queued Service event subscriptions can never
     /// belong to a replacement renderer.
     private var rendererEpoch: [UUID: Int] = [:]
     private var uploadScopes: [UUID: RealmServiceUploadScope] = [:]
 
-    init(localStorage: RendererLocalStorage) {
+    init(
+        localStorage: RendererLocalStorage,
+        residencyPolicy: RendererResidencyPolicy = .init(physicalMemory: ProcessInfo.processInfo.physicalMemory)
+    ) {
+        self.residencyPolicy = residencyPolicy
         self.localStorage = localStorage
         RealmServiceBindings.shared.eventHandler = { tabId, event in
             RendererProcessPool.shared.forwardServiceEvent(event, tabId: tabId)
@@ -269,106 +276,6 @@ final class RendererProcessPool: ObservableObject {
         }
     }
 
-    // MARK: - Allocation
-
-    func allocateRenderer(for tabId: UUID, fingerprint: String) throws -> String {
-        if let currentId = tabWorkerMap[tabId],
-           let current = workers[currentId] {
-            if fingerprintsMatch(current.fingerprint, fingerprint) {
-                return currentId
-            }
-            releaseRenderer(for: tabId)
-        }
-
-        if isSystemFingerprint(fingerprint),
-           let systemWorkerId,
-           let worker = workers[systemWorkerId] {
-            bind(tabId: tabId, to: worker)
-            return worker.id
-        }
-
-        if let existingId = fingerprintWorkerMap[fingerprint],
-           let worker = workers[existingId] {
-            bind(tabId: tabId, to: worker)
-            return worker.id
-        }
-
-        let worker: Worker
-        if let prewarmed = workers.values.first(where: {
-            $0.fingerprint == nil && $0.tabs.isEmpty && !$0.isTerminating
-        }) {
-            worker = prewarmed
-            worker.fingerprint = Self.canonicalFingerprint(fingerprint)
-        } else {
-            try evictIdleWorkerIfNeeded(for: fingerprint)
-            guard workers.count < Self.recommendedProcessLimit else {
-                throw RendererProcessPoolError.poolExhausted(
-                    runningApps: getRunningFingerprints()
-                )
-            }
-            worker = try launchWorker(
-                fingerprint: Self.canonicalFingerprint(fingerprint)
-            )
-        }
-
-        if isSystemFingerprint(fingerprint) {
-            systemWorkerId = worker.id
-            worker.fingerprint = Self.systemFingerprintPrefix + "*"
-            fingerprintWorkerMap[Self.systemFingerprintPrefix + "*"] = worker.id
-        } else {
-            fingerprintWorkerMap[fingerprint] = worker.id
-        }
-        bind(tabId: tabId, to: worker)
-        ensureOnePrewarmedRenderer()
-        return worker.id
-    }
-
-    func releaseRenderer(for tabId: UUID) {
-        guestMenu.cancel(tabId: tabId)
-        localStorage.remove(tabId)
-        fileImport.close(tabId: tabId)
-        fileExport.cancel(tabId: tabId)
-        // The renderer is going away (close or fingerprint replacement):
-        // invalidate late results and cancel the tab's subscriptions without
-        // touching any other tab.
-        rendererEpoch[tabId, default: 0] &+= 1
-        uploadScopes.removeValue(forKey: tabId)?.invalidate()
-        RealmServiceBindings.shared.retireSubscriptions(for: tabId)
-        guard let workerId = tabWorkerMap.removeValue(forKey: tabId),
-              let worker = workers[workerId] else {
-            return
-        }
-
-        worker.connection.destroyTab(tabId.uuidString)
-        worker.tabs.remove(tabId)
-        worker.surfaces.removeValue(forKey: tabId)
-        worker.lastUsedAt = Date()
-        publishSnapshot()
-
-        // System applications deliberately keep their shared renderer. Ordinary
-        // renderers retain the fingerprint for fast same-app reuse and are the
-        // first eviction candidates when another fingerprint needs capacity.
-        if worker.tabs.isEmpty {
-            ensureOnePrewarmedRenderer()
-        }
-    }
-
-    func rendererIdentifier(for tabId: UUID) -> String? {
-        tabWorkerMap[tabId]
-    }
-
-    func isRendererReady(identifier: String) -> Bool {
-        workers[identifier]?.isReady == true
-    }
-
-    func canAllocate(fingerprint: String) -> Bool {
-        if isSystemFingerprint(fingerprint) || fingerprintWorkerMap[fingerprint] != nil {
-            return true
-        }
-        return workers.count < Self.recommendedProcessLimit ||
-            workers.values.contains { $0.tabs.isEmpty && $0.id != systemWorkerId }
-    }
-
     // MARK: - Tab protocol
 
     func prepareLocalStorage(
@@ -392,19 +299,26 @@ final class RendererProcessPool: ObservableObject {
         guard let worker = worker(for: tabId) else {
             throw RendererProcessPoolError.rendererExited("Tab has no allocated renderer")
         }
+        let preparation = ReloadState.preparing(UUID())
+        worker.reloadStates[tabId] = preparation
+        defer {
+            // A failed or cancelled load also stops owning capacity once its tab is idle.
+            if worker.reloadStates[tabId] == preparation { worker.reloadStates[tabId] = .finished }
+        }
         try await waitUntilReady(worker)
         try Task.checkCancellation()
-        guard self.worker(for: tabId) === worker else {
+        guard self.worker(for: tabId) === worker, worker.reloadStates[tabId] == preparation else {
             throw RendererProcessPoolError.rendererExited("Tab changed renderer")
         }
         let window = documentWindow?(tabId, config["reloadKey"] as? Int ?? 0)
         let resolvedConfig = try await localStorage.resolveOrigin(config: config, window: window)
         try Task.checkCancellation()
-        guard self.worker(for: tabId) === worker else {
+        guard self.worker(for: tabId) === worker, worker.reloadStates[tabId] == preparation else {
             throw RendererProcessPoolError.rendererExited("Tab changed renderer")
         }
         let reloadKey = resolvedConfig["reloadKey"] as? Int ?? 0
         if uploadScopes[tabId]?.reloadKey != reloadKey {
+            worker.nativeActivities.removeValue(forKey: tabId)
             uploadScopes.updateValue(.init(reloadKey: reloadKey), forKey: tabId)?.invalidate()
         }
         guestMenu.update(tabId: tabId, reloadKey: reloadKey)
@@ -412,6 +326,23 @@ final class RendererProcessPool: ObservableObject {
         fileExport.update(tabId: tabId, reloadKey: reloadKey)
 
         let config = localStorage.prepare(tabId: tabId, config: resolvedConfig)
+        try await loadTabContent(config, tabId: tabId, worker: worker)
+
+        let surface: UInt32
+        if let current = worker.surfaces[tabId], current != 0 {
+            surface = current
+        } else {
+            surface = try await worker.connection.getSurfaceID(tabId: tabId.uuidString)
+        }
+        try Task.checkCancellation()
+        guard self.worker(for: tabId) === worker, worker.reloadStates[tabId] == preparation else {
+            throw RendererProcessPoolError.rendererExited("Tab changed during configuration")
+        }
+        worker.surfaces[tabId] = surface
+        return surface
+    }
+
+    private func loadTabContent(_ config: [String: Any], tabId: UUID, worker: Worker) async throws {
         guard JSONSerialization.isValidJSONObject(config),
               let data = try? JSONSerialization.data(withJSONObject: config),
               let json = String(data: data, encoding: .utf8) else {
@@ -430,13 +361,6 @@ final class RendererProcessPool: ObservableObject {
             reloadKey: config["reloadKey"] as? Int ?? 0,
             configJSON: json
         )
-
-        if let surface = worker.surfaces[tabId], surface != 0 {
-            return surface
-        }
-        let surface = try await worker.connection.getSurfaceID(tabId: tabId.uuidString)
-        worker.surfaces[tabId] = surface
-        return surface
     }
 
     /// Returns false only when the send was refused by IPC backpressure
@@ -529,6 +453,7 @@ final class RendererProcessPool: ObservableObject {
             ) else {
                 return
             }
+            guard self.worker(for: tabId) === worker else { return }
             self.publish(tree: tree)
         }
     }
@@ -558,54 +483,6 @@ final class RendererProcessPool: ObservableObject {
         )
     }
 
-    // MARK: - Startup and diagnostics
-
-    @discardableResult
-    func verifyRendererHelper() -> Bool {
-        let url = rendererExecutableURL
-        var isDirectory: ObjCBool = false
-        let exists = FileManager.default.fileExists(
-            atPath: url.path,
-            isDirectory: &isDirectory
-        )
-        if !exists || isDirectory.boolValue {
-            NSLog("ActriumRenderer helper missing: %@", url.path)
-            return false
-        }
-        return FileManager.default.isExecutableFile(atPath: url.path)
-    }
-
-    func prewarmInitialRenderersAsync() async {
-        guard verifyRendererHelper() else { return }
-        if systemWorkerId == nil {
-            do {
-                let worker = try launchWorker(
-                    fingerprint: Self.systemFingerprintPrefix + "*"
-                )
-                systemWorkerId = worker.id
-                fingerprintWorkerMap[Self.systemFingerprintPrefix + "*"] = worker.id
-            } catch {
-                NSLog("Failed to prewarm system Renderer: %@", error.localizedDescription)
-            }
-        }
-        ensureOnePrewarmedRenderer()
-    }
-
-    func getPoolStatus() -> String {
-        let entries = workers.values
-            .sorted { $0.id < $1.id }
-            .map {
-                let fingerprint = $0.fingerprint ?? "prewarm"
-                return "[\($0.id.suffix(8)): \(fingerprint.prefix(12)) tabs=\($0.tabs.count) ready=\($0.isReady)]"
-            }
-            .joined(separator: " ")
-        return "Renderer pool \(workers.count)/\(Self.recommendedProcessLimit): \(entries)"
-    }
-
-    func getRunningFingerprints() -> [String] {
-        workers.values.compactMap(\.fingerprint).sorted()
-    }
-
     func shutdown() {
         for tabId in tabWorkerMap.keys {
             guestMenu.cancel(tabId: tabId)
@@ -620,13 +497,13 @@ final class RendererProcessPool: ObservableObject {
 
     // MARK: - Worker lifecycle
 
-    private var rendererExecutableURL: URL {
+    var rendererExecutableURL: URL {
         Bundle.main.bundleURL
             .appendingPathComponent("Contents/Helpers/ActriumRenderer.app")
             .appendingPathComponent("Contents/MacOS/ActriumRenderer")
     }
 
-    private func launchWorker(fingerprint: String?) throws -> Worker {
+    func launchWorker(fingerprint: String?) throws -> Worker {
         let executableURL = rendererExecutableURL
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
             throw RendererProcessPoolError.helperNotFound(executableURL.path)
@@ -718,7 +595,7 @@ final class RendererProcessPool: ObservableObject {
 
     private func configureCallbacks(for worker: Worker) {
         worker.connection.onRendererReady = { [weak self, weak worker] rendererId, pid in
-            guard let self, let worker, rendererId == worker.id else { return }
+            guard let self, let worker, self.workers[rendererId] === worker, !worker.isTerminating else { return }
             worker.isReady = true
             self.consecutivePrewarmFailures = 0
             self.prewarmRetryWorkItem?.cancel()
@@ -730,8 +607,8 @@ final class RendererProcessPool: ObservableObject {
             self.publishSnapshot()
         }
 
-        worker.connection.onTabSurfaceUpdated = { [weak worker] tabIdString, contextId in
-            guard let worker, let tabId = UUID(uuidString: tabIdString) else { return }
+        worker.connection.onTabSurfaceUpdated = { [weak self, weak worker] tabIdString, contextId in
+            guard let worker, let tabId = UUID(uuidString: tabIdString), self?.worker(for: tabId) === worker else { return }
             worker.surfaces[tabId] = contextId
             NotificationCenter.default.post(
                 name: .rendererSurfaceUpdated,
@@ -740,8 +617,9 @@ final class RendererProcessPool: ObservableObject {
             )
         }
 
-        worker.connection.onAccessibilityTree = { [weak self] tree in
-            self?.publish(tree: tree)
+        worker.connection.onAccessibilityTree = { [weak self, weak worker] tree in
+            guard let self, let worker, let tabId = UUID(uuidString: tree.tabID), self.worker(for: tabId) === worker else { return }
+            self.publish(tree: tree)
         }
 
         worker.connection.onTabTitleChanged = { [weak self, weak worker] tabIdString, title, reloadKey in
@@ -766,8 +644,8 @@ final class RendererProcessPool: ObservableObject {
             }
         }
 
-        worker.connection.onTabNavigationRequest = { tabIdString, url, newTab in
-            guard let tabId = UUID(uuidString: tabIdString) else { return }
+        worker.connection.onTabNavigationRequest = { [weak self, weak worker] tabIdString, url, newTab in
+            guard let worker, let tabId = UUID(uuidString: tabIdString), self?.worker(for: tabId) === worker else { return }
             NotificationCenter.default.post(
                 name: .tabNavigationRequest,
                 object: nil,
@@ -803,6 +681,8 @@ final class RendererProcessPool: ObservableObject {
             guard let self, let worker else { return false }
             return worker.id == self.systemWorkerId && self.worker(for: tabId) === worker
         } otherwise: { [weak self, weak worker] name, userInfoJSON, tab in
+            guard let sender = worker, self?.workers[sender.id] === sender, !sender.isTerminating else { return }
+            if self?.handleNativeActivity(name, json: userInfoJSON, tab: tab, worker: sender) == true { return }
             if name == "com.actrium.rendererCursor" {
                 guard let self, let worker, let id = UUID(uuidString: tab), self.worker(for: id) === worker,
                       let payload = try? JSONDecoder().decode([String: String].self, from: Data(userInfoJSON.utf8)),
@@ -825,7 +705,7 @@ final class RendererProcessPool: ObservableObject {
                 guard let self, let worker, let tabId = UUID(uuidString: tab),
                       self.worker(for: tabId) === worker else { return }
                 let connection = worker.connection
-                Task {
+                worker.hostRequests.enqueue(for: tabId) {
                     guard self.worker(for: tabId) === worker else { return }
                     do {
                         if let reply = try await self.localStorage.reply(to: userInfoJSON, tabId: tabId),
@@ -843,7 +723,7 @@ final class RendererProcessPool: ObservableObject {
             if name == GuestFileImportCall.requestEvent {
                 guard let self, let worker, let tabId = UUID(uuidString: tab),
                       self.worker(for: tabId) === worker else { return }
-                Task { await self.handleFileImport(userInfoJSON, tabId: tabId, worker: worker) }
+                worker.hostRequests.enqueue(for: tabId) { await self.handleFileImport(userInfoJSON, tabId: tabId, worker: worker) }
                 return
             }
             if name == GuestFileAccessCall.requestEvent || name == GuestFileAccessCall.Cancellation.event {
@@ -861,14 +741,17 @@ final class RendererProcessPool: ObservableObject {
             if name == GuestFileExportCall.requestEvent {
                 guard let self, let worker, let tabId = UUID(uuidString: tab),
                       self.worker(for: tabId) === worker else { return }
-                Task { await self.handleFileExport(userInfoJSON, tabId: tabId, worker: worker) }
+                worker.hostRequests.enqueue(for: tabId) { await self.handleFileExport(userInfoJSON, tabId: tabId, worker: worker) }
                 return
             }
             if name == GuestMenuCall.requestEvent {
-                guard let self, let worker, let tabId = UUID(uuidString: tab) else { return }
+                guard let self, let worker, let tabId = UUID(uuidString: tab),
+                      self.worker(for: tabId) === worker else { return }
+                let finish = worker.hostRequests.begin(for: tabId)
                 // Start tracking outside the main dispatch queue so renderer events can cancel the menu.
                 RunLoop.main.perform {
                     MainActor.assumeIsolated {
+                        defer { finish() }
                         self.handleGuestMenu(userInfoJSON, tabId: tabId, worker: worker)
                     }
                 }
@@ -914,7 +797,11 @@ final class RendererProcessPool: ObservableObject {
                     }
                     uploadScope = scope
                 }
-                Task { [weak self, weak worker, uploadScope] in
+                let requestEpoch = self.rendererEpoch[tabId] ?? 0
+                worker.hostRequests.enqueue(for: tabId) { [weak self, weak worker, uploadScope] in
+                    guard let self, let worker, self.worker(for: tabId) === worker,
+                          Self.rendererEpochIsCurrent(capturedEpoch: requestEpoch, currentEpoch: self.rendererEpoch[tabId])
+                    else { return }
                     let response: RealmServiceReply
                     do {
                         let file: RendererUploadFile?
@@ -922,8 +809,7 @@ final class RendererProcessPool: ObservableObject {
                             guard upload.action == .send, request.payload.isEmpty else {
                                 throw RealmServiceError(message: "Invalid Service upload file reference.")
                             }
-                            file = try self?.fileImport.uploadFile(fileId, tabId: tabId, reloadKey: upload.reloadKey)
-                            guard file != nil else { throw RendererLocalFile.Failure.unavailable }
+                            file = try self.fileImport.uploadFile(fileId, tabId: tabId, reloadKey: upload.reloadKey)
                         } else {
                             file = nil
                         }
@@ -938,7 +824,9 @@ final class RendererProcessPool: ObservableObject {
                         AppLogger.reactNative.warning("Realm Service call failed: \(error.localizedDescription)")
                         response = RealmServiceReply(id: request.id, failure: RealmServiceFailure(serviceError: error))
                     }
-                    guard let self, let worker, self.worker(for: tabId) === worker else { return }
+                    guard self.worker(for: tabId) === worker,
+                          Self.rendererEpochIsCurrent(capturedEpoch: requestEpoch, currentEpoch: self.rendererEpoch[tabId])
+                    else { return }
                     let result = uploadScope?.isCurrent == false ? Self.staleUploadReply(id: request.id) : response
                     self.sendRealmServiceReply(result, tabId: tab, to: worker.connection)
                 }
@@ -951,7 +839,7 @@ final class RendererProcessPool: ObservableObject {
                           RealmServiceEventSubscription.self, from: Data(userInfoJSON.utf8)
                       ) else { return }
                 let requestEpoch = self.rendererEpoch[tabId] ?? 0
-                Task { [weak self, weak worker] in
+                worker.hostRequests.enqueue(for: tabId) { [weak self, weak worker] in
                     // The IPC ownership check happened before this task was
                     // queued. Re-check both worker and epoch before creating
                     // state; the same worker can later host a new renderer
@@ -1034,6 +922,9 @@ final class RendererProcessPool: ObservableObject {
                       var scopedInfo = userInfo else { return }
                 scopedInfo["tabId"] = tabId
                 userInfo = scopedInfo
+            case XPCNotificationBridge.capabilityPermissionRequest:
+                guard let id = userInfo?["tabId"] as? String, let tabId = UUID(uuidString: id),
+                      self?.worker(for: tabId) === sender else { return }
             default:
                 break
             }
@@ -1044,8 +935,8 @@ final class RendererProcessPool: ObservableObject {
             )
         }
 
-        worker.connection.onTabCrash = { tabIdString, reason in
-            guard let tabId = UUID(uuidString: tabIdString) else { return }
+        worker.connection.onTabCrash = { [weak self, weak worker] tabIdString, reason in
+            guard let worker, let tabId = UUID(uuidString: tabIdString), self?.worker(for: tabId) === worker else { return }
             NotificationCenter.default.post(
                 name: .rendererProcessCrashed,
                 object: nil,
@@ -1053,8 +944,8 @@ final class RendererProcessPool: ObservableObject {
             )
         }
 
-        worker.connection.onViewportApplied = { tabIdString, requestId, width, height in
-            guard let tabId = UUID(uuidString: tabIdString) else { return }
+        worker.connection.onViewportApplied = { [weak self, weak worker] tabIdString, requestId, width, height in
+            guard let worker, let tabId = UUID(uuidString: tabIdString), self?.worker(for: tabId) === worker else { return }
             // Sends are not gated on this ack (the `.hostUpdate` backlog
             // already coalesces per-tab frames), so it only feeds observers.
             NotificationCenter.default.post(
@@ -1170,6 +1061,29 @@ final class RendererProcessPool: ObservableObject {
         }
     }
 
+    func matchesDocument(_ tabId: UUID, reloadKey: Int) -> Bool {
+        uploadScopes[tabId]?.reloadKey == reloadKey
+    }
+
+    func hasOutstandingWork(for tabId: UUID, in worker: Worker) -> Bool {
+        worker.hostRequests.isBusy(tabId) || worker.nativeActivities[tabId]?.isEmpty == false
+            || fileImport.hasPendingAccess(tabId) || uploadScopes[tabId]?.hasActiveUploads == true
+            || RealmServiceBindings.shared.hasActiveRendererWork(for: tabId)
+    }
+
+    func invalidateTabOperations(_ tabId: UUID) {
+        guestMenu.cancel(tabId: tabId)
+        localStorage.remove(tabId)
+        fileImport.close(tabId: tabId)
+        fileExport.cancel(tabId: tabId)
+        // The renderer is going away (close or fingerprint replacement):
+        // invalidate late results and cancel the tab's subscriptions without
+        // touching any other tab.
+        rendererEpoch[tabId, default: 0] &+= 1
+        uploadScopes.removeValue(forKey: tabId)?.invalidate()
+        RealmServiceBindings.shared.retireSubscriptions(for: tabId)
+    }
+
     private func handleTermination(of worker: Worker, status: Int32) {
         guard workers[worker.id] != nil else { return }
         worker.isTerminating = true
@@ -1177,14 +1091,8 @@ final class RendererProcessPool: ObservableObject {
 
         let affectedTabs = worker.tabs
         for tabId in affectedTabs {
-            guestMenu.cancel(tabId: tabId)
-            fileImport.close(tabId: tabId)
-            fileExport.cancel(tabId: tabId)
-            rendererEpoch[tabId, default: 0] &+= 1
-            uploadScopes.removeValue(forKey: tabId)?.invalidate()
-            RealmServiceBindings.shared.retireSubscriptions(for: tabId)
+            invalidateTabOperations(tabId)
             tabWorkerMap.removeValue(forKey: tabId)
-            localStorage.remove(tabId)
         }
         if let fingerprint = worker.fingerprint {
             fingerprintWorkerMap.removeValue(forKey: fingerprint)
@@ -1215,7 +1123,7 @@ final class RendererProcessPool: ObservableObject {
         }
     }
 
-    private func terminate(_ worker: Worker, reason: String) {
+    func terminate(_ worker: Worker, reason: String) {
         guard !worker.isTerminating else { return }
         worker.isTerminating = true
         publishSnapshot()
@@ -1227,14 +1135,15 @@ final class RendererProcessPool: ObservableObject {
         }
     }
 
-    private func bind(tabId: UUID, to worker: Worker) {
+    func bind(tabId: UUID, to worker: Worker) {
+        unloadedTabs.remove(tabId)
         worker.tabs.insert(tabId)
         worker.lastUsedAt = Date()
         tabWorkerMap[tabId] = worker.id
         publishSnapshot()
     }
 
-    private func publishSnapshot() {
+    func publishSnapshot() {
         snapshot = RendererProcessPoolSnapshot(
             processes: workers.values.map { worker in
                 let state: RendererProcessState
@@ -1256,7 +1165,7 @@ final class RendererProcessPool: ObservableObject {
         )
     }
 
-    private func worker(for tabId: UUID) -> Worker? {
+    func worker(for tabId: UUID) -> Worker? {
         guard let id = tabWorkerMap[tabId] else { return nil }
         return workers[id]
     }
@@ -1272,101 +1181,6 @@ final class RendererProcessPool: ObservableObject {
             }
             try await Task.sleep(for: .milliseconds(20))
         }
-    }
-
-    private func ensureOnePrewarmedRenderer() {
-        guard workers.count < Self.recommendedProcessLimit,
-              !workers.values.contains(where: {
-                  $0.fingerprint == nil && $0.tabs.isEmpty && !$0.isTerminating
-              }) else {
-            return
-        }
-
-        do {
-            _ = try launchWorker(fingerprint: nil)
-        } catch {
-            NSLog("Failed to prewarm Renderer: %@", error.localizedDescription)
-            schedulePrewarmRetry()
-        }
-    }
-
-    /// A broken Helper must not turn into a tight spawn/exit loop. Successful
-    /// renderer_ready handshakes reset this backoff.
-    private func schedulePrewarmRetry() {
-        prewarmRetryWorkItem?.cancel()
-        consecutivePrewarmFailures += 1
-        let exponent = min(consecutivePrewarmFailures - 1, 5)
-        let delay = min(30.0, pow(2.0, Double(exponent)))
-
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.prewarmRetryWorkItem = nil
-            self.ensureOnePrewarmedRenderer()
-        }
-        prewarmRetryWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
-        NSLog(
-            "Renderer prewarm retry scheduled in %.0f seconds (failure %d)",
-            delay,
-            consecutivePrewarmFailures
-        )
-    }
-
-    private func evictIdleWorkerIfNeeded(for fingerprint: String) throws {
-        guard workers.count >= Self.recommendedProcessLimit else { return }
-        guard let victim = workers.values
-            .filter({
-                $0.tabs.isEmpty &&
-                $0.id != systemWorkerId &&
-                $0.fingerprint != fingerprint
-            })
-            .min(by: { $0.lastUsedAt < $1.lastUsedAt }) else {
-            return
-        }
-
-        if let oldFingerprint = victim.fingerprint {
-            fingerprintWorkerMap.removeValue(forKey: oldFingerprint)
-        }
-        workers.removeValue(forKey: victim.id)
-        runningProcessCount = workers.count
-        publishSnapshot()
-        terminate(victim, reason: "Reclaimed idle Renderer capacity")
-    }
-
-    private func setupMemoryPressureHandling() {
-        let source = DispatchSource.makeMemoryPressureSource(
-            eventMask: [.warning, .critical],
-            queue: .main
-        )
-        source.setEventHandler { [weak self, weak source] in
-            guard let self, let source else { return }
-            let keepPrewarm = !source.data.contains(.critical)
-            let idleWorkers = self.workers.values.filter {
-                $0.tabs.isEmpty && $0.id != self.systemWorkerId
-            }
-            for worker in idleWorkers where !keepPrewarm || worker.fingerprint != nil {
-                if let fingerprint = worker.fingerprint {
-                    self.fingerprintWorkerMap.removeValue(forKey: fingerprint)
-                }
-                self.workers.removeValue(forKey: worker.id)
-                self.terminate(worker, reason: "Memory pressure")
-            }
-            self.runningProcessCount = self.workers.count
-            self.publishSnapshot()
-        }
-        source.resume()
-        memoryPressureSource = source
-    }
-
-    private func isSystemFingerprint(_ fingerprint: String) -> Bool {
-        fingerprint.hasPrefix(Self.systemFingerprintPrefix)
-    }
-
-    private func fingerprintsMatch(_ current: String?, _ requested: String) -> Bool {
-        Self.canShareRenderer(
-            currentFingerprint: current,
-            requestedFingerprint: requested
-        )
     }
 
     private func nextViewportRequestId() -> UInt32 {

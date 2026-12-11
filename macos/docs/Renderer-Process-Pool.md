@@ -45,16 +45,19 @@ Renderer I.D. Broker Generated UUIDNot anymore. XPC Bundle ID.Broker Save:
 - tabId -> rendererId
 - rendererId -> Process, IPC connection, PID, state, reference count
 
-The maximum capacity of the pool is the running time policy, which does not affect the size of the package. The initial policy continues to maintain the system Renderer and
-A normal one. Renderer . The current limit is:
+The shared system Renderer has its own slot. Ordinary Renderers start on demand. Under
+normal memory pressure, the initial limit is one ordinary Renderer per whole GiB of
+physical memory, with a minimum of 10 and a maximum of 32. A 16 GiB Mac can therefore
+keep 16 distinct ordinary Fronts resident alongside the system Renderer. Multiple tabs
+with the same fingerprint can share one Renderer.
 
-```text
-min(12, max(4, ceil(activeProcessorCount / 2)))
-```
-
-For example: 10 The maximum nuclear machine is 5The cap is a safety valve to prevent uncontrolledness and does not pre-create these processes;
-Actual fingerprint Demand dynamic growth, no priority recovery when receiving memory pressure Tab Normal
-Renderer.
+The pool uses matching, prewarmed and idle Renderers before unloading open tabs.
+A memory warning stops prewarming, reclaims idle ordinary processes and permits growth
+only below 10 ordinary Renderers. Critical pressure permits only reuse or replacement.
+When a slot is needed, the pool ranks eligible background Renderers by the most
+recent use of any tab in each process, then unloads the oldest eligible group. Every
+tab in that group stays in the tab strip and automatically reloads when selected. If
+all candidates are protected, release capacity and use the existing reload command (⌘R).
 
 ## 4. Start with IPC
 
@@ -114,6 +117,12 @@ Main process standard `NSAccessibilityElement` Agent this tree.VoiceOver I saw t
 Complete NSView semantics; this is the least available AX Proxy, not complete remote AX Tree sync.
 
 ## 6. Life cycle and failure recovery
+
+### Background Front lifetime
+
+Ordinary Fronts in existing and new packages are eligible by default once their load attempt has ended, including failure or cancellation. A visible tab or an outstanding Host operation protects the entire Renderer. The Host tracks actual work such as Service requests, subscriptions and uploads. An upload stays protected between chunks until it closes or expires, and other concurrent operations keep their own protection.
+
+Overview shows an unloaded tab’s cached thumbnail when available, or a reload hint. The pool checks that the tab is still selected when allocating its replacement Renderer. The tab keeps its identity and navigation history. Guest-only state has the same lifetime as on a manual refresh. A Front that needs to restore a draft should persist it during editing.
 
 Renderer Status:
 
@@ -178,7 +187,7 @@ The completion of the migration requires that it be met simultaneously:
 - New DerivedData Other Organiser Debug Build successful.
 - `ActriumIPC` Transfer Test 5/5 Pass. Cover the roads. Tab, HostEvent And close the end without trigger
   `SIGPIPE`.
-- URL Passed route and process pool strategy test; strategy includes hardware nuclear boundaries,`system.*` Normalize,
+- URL Passed route and process pool strategy test; the original allocation tests covered process-count boundaries,`system.*` Normalize,
   Normal fingerprint Exact sharing and cross-identity prohibition.
 - History with Bookmarks Same as always. Renderer PIDDifferent. `CAContext`.
 - Manual termination system Renderer After, two. Tab Both in substitution process, main process and general preheating
