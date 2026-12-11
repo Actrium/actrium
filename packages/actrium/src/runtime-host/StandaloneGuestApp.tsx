@@ -67,6 +67,7 @@ import {
 import { bindV1HostModules, verifyV1RuntimeGuest } from './v1-guest';
 import type { TabConfig } from './types';
 import { isGuestSpeechAvailable, useGuestSpeech } from './use-guest-speech';
+import { isGuestSpeechTabActive } from './guest-speech-platform';
 
 type GuestButtonProps = {
   title: string;
@@ -316,7 +317,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   );
   const capabilitySnapshotAvailable = capabilitySnapshot !== null;
   const { active: speechActive, request: recognizeSpeech, stop: stopSpeech, cancel: cancelSpeech } = useGuestSpeech(
-    isOverviewMode === false && capabilitySnapshot !== null &&
+    isGuestSpeechTabActive(isOverviewMode) && capabilitySnapshot !== null &&
       evaluateCapabilityAccess('host:speech.recognize', capabilitySnapshot).allowed
   );
   const authorizerRef = React.useRef<CapabilityAuthorizer | null>(null);

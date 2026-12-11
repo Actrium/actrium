@@ -1,7 +1,13 @@
 import { expect, test } from 'bun:test';
-import { availableGuestSpeechModule } from './guest-speech-platform';
+import { availableGuestSpeechModule, isGuestSpeechTabActive } from './guest-speech-platform';
 
 const nativeModule = { start() {} };
+
+test('treats a missing overview flag as an active single tab', () => {
+  expect(isGuestSpeechTabActive(undefined)).toBe(true);
+  expect(isGuestSpeechTabActive(false)).toBe(true);
+  expect(isGuestSpeechTabActive(true)).toBe(false);
+});
 
 test('makes Guest speech recognition available on iOS and macOS', () => {
   for (const os of ['ios', 'macos']) {
