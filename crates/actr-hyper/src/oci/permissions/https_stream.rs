@@ -37,9 +37,27 @@ const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) struct HttpsStreams {
     entries: Arc<Mutex<HashMap<String, Stream>>>,
     slots: Arc<Semaphore>,
+    #[cfg(feature = "wasm-engine")]
+    retired: Mutex<std::collections::VecDeque<RetiredStream>>,
     #[cfg(test)]
     fixture: Option<Arc<crate::egress::HttpsFixture>>,
     disconnect: CancellationToken,
+}
+
+#[cfg(feature = "wasm-engine")]
+struct RetiredStream {
+    handle: String,
+    owner: ActrId,
+    caller: ActrId,
+    operation_id: String,
+    expires_at: Instant,
+}
+
+#[cfg(feature = "wasm-engine")]
+impl RetiredStream {
+    fn owned_by(&self, invocation: &InvocationContext) -> bool {
+        self.owner == invocation.self_id && invocation.caller_id.as_ref() == Some(&self.caller)
+    }
 }
 
 struct Stream {
@@ -172,6 +190,8 @@ impl HttpsStreams {
         Self {
             entries: Arc::default(),
             slots: Arc::new(Semaphore::new(MAX_STREAMS)),
+            #[cfg(feature = "wasm-engine")]
+            retired: Mutex::default(),
             #[cfg(test)]
             fixture: None,
             disconnect,
@@ -183,6 +203,30 @@ impl HttpsStreams {
         let mut streams = Self::new(CancellationToken::new());
         streams.fixture = Some(Arc::new(fixture));
         streams
+    }
+
+    /// End this Store's transfers. Keep only short-lived evidence of requests
+    /// that could have caused upstream side effects, scoped to their owners.
+    #[cfg(feature = "wasm-engine")]
+    pub(crate) fn retire_store(&self) {
+        let mut entries = self.entries.lock().unwrap();
+        let mut retired = self.retired.lock().unwrap();
+        let now = Instant::now();
+        retired.retain(|entry| now < entry.expires_at);
+        for (handle, stream) in entries.drain() {
+            if let Some(operation_id) = stream.access.abort_activation() {
+                if retired.len() >= MAX_HANDLES {
+                    retired.pop_front();
+                }
+                retired.push_back(RetiredStream {
+                    handle,
+                    owner: stream.owner.clone(),
+                    caller: stream.caller.clone(),
+                    operation_id,
+                    expires_at: now + OUTCOME_RETENTION,
+                });
+            }
+        }
     }
 
     pub(crate) fn open(
@@ -322,6 +366,17 @@ impl HttpsStreams {
         on_activate: impl FnOnce(&Arc<StreamAccess>) -> ActrResult<()>,
     ) -> ActrResult<(HttpsStreamBatch, Arc<StreamAccess>)> {
         let mut entries = self.entries.lock().unwrap();
+        #[cfg(feature = "wasm-engine")]
+        if let Some(retired) = self.retired.lock().unwrap().iter().find(|entry| {
+            entry.handle == handle
+                && entry.owned_by(invocation)
+                && Instant::now() < entry.expires_at
+        }) {
+            return Err(ActrError::DeliveryUncertain {
+                operation_id: retired.operation_id.clone(),
+                cause: "WASM Store was discarded after the HTTPS request was dispatched".into(),
+            });
+        }
         let stream = entries
             .get_mut(handle)
             .filter(|stream| stream.owned_by(invocation))
@@ -347,6 +402,17 @@ impl HttpsStreams {
                 return Err(denied("HTTPS stream handle is unavailable"));
             }
             entries.remove(handle);
+        }
+        #[cfg(feature = "wasm-engine")]
+        {
+            let mut retired = self.retired.lock().unwrap();
+            retired.retain(|entry| Instant::now() < entry.expires_at);
+            if let Some(index) = retired.iter().position(|entry| entry.handle == handle) {
+                if !retired[index].owned_by(invocation) {
+                    return Err(denied("HTTPS stream handle is unavailable"));
+                }
+                retired.remove(index);
+            }
         }
         Ok(())
     }

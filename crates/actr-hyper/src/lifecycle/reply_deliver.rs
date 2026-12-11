@@ -30,7 +30,6 @@ use crate::transport::{HostTransport, VerifiedPeerContext};
 
 const DELIVER_PENDING: u8 = 0;
 const DELIVERED: u8 = 1;
-const DELIVER_TIMED_OUT: u8 = 2;
 
 type RetireCallback = Box<dyn FnOnce() + Send>;
 
@@ -168,30 +167,16 @@ impl ReplyDeliver {
         )
     }
 
-    /// Complete this reply with the TTL timeout through the same
-    /// first-write-wins state used by `Reply::send` and `Reply::Drop`.
-    ///
-    /// The timeout path deliberately leaves dedup completion to the node's
-    /// scoped InFlight sweep. That sweep must remove the old request entry so a
-    /// same-ID retry can start; skipping a second `dedup.complete(request_id)`
-    /// here prevents this old task from completing the retried entry.
-    pub(crate) fn try_deliver_timeout(&self) -> bool {
-        if self.try_deliver(
+    /// Start a timeout reply through the same ownership gate as a normal reply.
+    pub(crate) fn deliver_expired(&self) {
+        self.try_deliver(
             ReplyOutcome {
                 request_id: self.shared.dedup_key.request_id.clone(),
                 result: Err(ActrError::TimedOut),
                 emit_response: self.shared.emit_response,
             },
-            false,
-        ) {
-            return true;
-        }
-
-        // A serial Component sweep may have won the timeout race through the
-        // Deliver trait before the node-wide outstanding-reply sweep reaches
-        // this entry. Treat that already-owned timeout as a win here too, so
-        // the paired dedup sweep still evicts the InFlight marker.
-        self.state.load(Ordering::Acquire) == DELIVER_TIMED_OUT
+            true,
+        );
     }
 
     /// Whether no delivery task owns this reply. A TTL sweep uses this to
@@ -201,17 +186,12 @@ impl ReplyDeliver {
         self.state.load(Ordering::Acquire) == DELIVER_PENDING
     }
 
-    fn try_deliver(&self, outcome: ReplyOutcome, complete_dedup: bool) -> bool {
-        let winning_state = if complete_dedup {
-            DELIVERED
-        } else {
-            DELIVER_TIMED_OUT
-        };
+    fn try_deliver(&self, outcome: ReplyOutcome, timed_out: bool) {
         if self
             .state
             .compare_exchange(
                 DELIVER_PENDING,
-                winning_state,
+                DELIVERED,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
@@ -221,7 +201,7 @@ impl ReplyDeliver {
                 request_id = %self.shared.dedup_key.request_id,
                 "explicit reply: late deliver degraded to no-op (RFC §5 first-write-wins)"
             );
-            return false;
+            return;
         }
         self.delivered.store(true, Ordering::Release);
 
@@ -240,14 +220,13 @@ impl ReplyDeliver {
                 }
                 let me = self.clone();
                 handle.spawn(async move {
-                    me.deliver_async(outcome, complete_dedup).await;
+                    me.deliver_async(outcome, timed_out).await;
                 });
-                true
             }
             None => {
                 self.state
                     .compare_exchange(
-                        winning_state,
+                        DELIVERED,
                         DELIVER_PENDING,
                         Ordering::AcqRel,
                         Ordering::Acquire,
@@ -259,33 +238,42 @@ impl ReplyDeliver {
                     "Deliver::deliver has no Tokio runtime; reply remains pending \
                      for the next TTL sweep"
                 );
-                false
             }
         }
     }
 
-    async fn deliver_async(self, outcome: ReplyOutcome, complete_dedup: bool) {
+    async fn deliver_async(self, outcome: ReplyOutcome, timed_out: bool) {
         let ReplyOutcome {
             request_id: _,
             mut result,
             emit_response,
         } = outcome;
 
-        if complete_dedup {
-            // Dedup completion: for a TELL (emit_response=false) + Ok, cache
-            // empty bytes (the response payload was never sent); otherwise
-            // cache the real result so a retry observes the recorded outcome.
-            // Always use the request ID captured when this deliver was
-            // admitted, not a mutable/retried request's ID.
+        {
             let mut dedup = self.shared.dedup_state.lock().await;
-            result = RequestScope::check_reply(self.shared.scope.as_deref(), result);
-            let cached = match (&result, emit_response) {
-                (Ok(_), false) => Ok(Bytes::new()),
-                _ => result.clone(),
-            };
-            dedup.complete(&self.shared.dedup_key, cached);
-        } else {
-            result = RequestScope::check_reply(self.shared.scope.as_deref(), result);
+            if timed_out {
+                // The expiry scan has already won reply ownership. Compute
+                // the terminal error once and share it with every retry.
+                let error = self
+                    .shared
+                    .scope
+                    .as_deref()
+                    .map_or(ActrError::TimedOut, RequestScope::reply_timeout);
+                dedup.finish_explicit_timeout(&self.shared.dedup_key, error.clone());
+                result = Err(error);
+            } else {
+                // Dedup completion: for a TELL (emit_response=false) + Ok, cache
+                // empty bytes (the response payload was never sent); otherwise
+                // cache the real result so a retry observes the recorded outcome.
+                // Always use the request ID captured when this deliver was
+                // admitted, not a mutable/retried request's ID.
+                result = RequestScope::check_reply(self.shared.scope.as_deref(), result);
+                let cached = match (&result, emit_response) {
+                    (Ok(_), false) => Ok(Bytes::new()),
+                    _ => result.clone(),
+                };
+                dedup.complete(&self.shared.dedup_key, cached);
+            }
         }
 
         // Release the outstanding-reply slot after committing the result.
@@ -360,13 +348,10 @@ impl Deliver for ReplyDeliver {
         // logged no-op. This prevents the double-RESPONSE / dedup cache-flip
         // race where a late `reply.send(Ok)` would overwrite the pump's
         // `Done(Err)` and emit a second wire reply.
-        self.try_deliver(outcome, true);
+        self.try_deliver(outcome, false);
     }
 
     fn deliver_timeout(&self, outcome: ReplyOutcome) {
-        // Keep the dedup entry InFlight until the node's paired outstanding
-        // reply sweep evicts it. This lets the sweep wake duplicate waiters
-        // and permits a same-ID retry instead of caching TimedOut as Done.
-        self.try_deliver(outcome, false);
+        self.try_deliver(outcome, true);
     }
 }

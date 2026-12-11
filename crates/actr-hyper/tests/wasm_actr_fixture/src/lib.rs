@@ -220,6 +220,10 @@ impl MessageDispatcher for DoubleDispatcher {
                 .https_stream_open("model", envelope.payload.unwrap_or_default())
                 .await
                 .map(Bytes::from),
+            "test/https-stream-barrier" => {
+                ctx.call_dependency("barrier", "fixture.Barrier.Wait", Bytes::new())
+                    .await
+            }
             "test/https-stream-read" | "test/https-stream-read-pending" => {
                 let payload = envelope.payload.unwrap_or_default();
                 if payload.len() < 8 {

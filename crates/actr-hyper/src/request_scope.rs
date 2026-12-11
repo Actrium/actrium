@@ -241,7 +241,7 @@ impl RequestScope {
         result
     }
 
-    fn reply_timeout(&self) -> ActrError {
+    pub(crate) fn reply_timeout(&self) -> ActrError {
         #[cfg(feature = "wasm-engine")]
         if let Some(operation_id) = self
             .https_stream_activations

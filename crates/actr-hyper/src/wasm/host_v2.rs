@@ -1118,7 +1118,7 @@ async fn instantiate_parts_v2(
     filesystem: &WasiFilesystemCtx,
     deadline: tokio::time::Instant,
     wasi_runtime: Option<Handle>,
-    egress: Option<Arc<crate::egress::EgressBroker>>,
+    mut state: HostState,
 ) -> WasmResult<(Store<HostState>, ActrWorkloadGuestV2)> {
     let mut linker: Linker<HostState> = Linker::new(engine);
     wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|e| {
@@ -1135,9 +1135,7 @@ async fn instantiate_parts_v2(
         ))
     })?;
 
-    let mut state = HostState::new(limits);
     state.set_wasi_runtime_isolation(wasi_runtime.is_some());
-    state.install_egress(egress);
     let scoped = state.egress.is_some();
     state.set_wasi_filesystem(filesystem.clone());
     let mut store = Store::new(engine, state);
@@ -1201,6 +1199,7 @@ pub(crate) struct WasmWorkloadV2 {
     store: Option<Store<HostState>>,
     wasi_filesystem: WasiFilesystemCtx,
     egress: Option<Arc<crate::egress::EgressBroker>>,
+    https_streams: Arc<crate::https_stream::HttpsStreams>,
     wasi_runtime: Option<Handle>,
     bindings: ActrWorkloadGuestV2,
     _epoch_ticker: Arc<EpochTicker>,
@@ -1266,6 +1265,14 @@ impl WasmWorkloadV2 {
         let wasi_runtime = wasi_data.map(|_| wasi_guest_runtime()).transpose()?;
         let store_permit = acquire_store(limits)?;
         let _instantiate_permit = acquire_instantiate(limits)?;
+        let streams =
+            crate::https_stream::HttpsStreams::new(tokio_util::sync::CancellationToken::new());
+        #[cfg(test)]
+        let streams = egress
+            .as_ref()
+            .and_then(|broker| broker.https_fixture())
+            .map_or(streams, crate::https_stream::HttpsStreams::with_fixture);
+        let https_streams = Arc::new(streams);
         let (store, bindings) = instantiate_parts_v2(
             engine,
             component,
@@ -1273,7 +1280,7 @@ impl WasmWorkloadV2 {
             &wasi_filesystem,
             deadline,
             wasi_runtime.clone(),
-            egress.clone(),
+            HostState::with_egress(limits, egress.clone(), https_streams.clone()),
         )
         .await?;
         tracing::info!("wasm Component instantiated (v2 async world)");
@@ -1284,6 +1291,7 @@ impl WasmWorkloadV2 {
             store: Some(store),
             wasi_filesystem,
             egress,
+            https_streams,
             wasi_runtime,
             bindings,
             _epoch_ticker: epoch_ticker,
@@ -1356,7 +1364,11 @@ impl WasmWorkloadV2 {
             &self.wasi_filesystem,
             deadline,
             self.wasi_runtime.clone(),
-            self.egress.clone(),
+            HostState::with_egress(
+                &self.limits,
+                self.egress.clone(),
+                self.https_streams.clone(),
+            ),
         )
         .await
         {
@@ -2367,6 +2379,7 @@ impl WasmWorkloadV2 {
         self.poisoned = true;
         self.serial_wait_since = None;
         if let Some(store) = self.store.as_mut() {
+            self.https_streams.retire_store();
             store.data_mut().clear_invocations();
         }
         drop(self.store.take());

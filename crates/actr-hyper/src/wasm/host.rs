@@ -381,19 +381,22 @@ impl HostState {
         }
     }
 
-    pub(super) fn install_egress(&mut self, egress: Option<Arc<crate::egress::EgressBroker>>) {
-        #[cfg(test)]
-        if let Some(fixture) = egress.as_ref().and_then(|broker| broker.https_fixture()) {
-            self.https_streams = Arc::new(crate::https_stream::HttpsStreams::with_fixture(fixture));
-        }
+    pub(super) fn with_egress(
+        limits: &WasmRuntimeLimits,
+        egress: Option<Arc<crate::egress::EgressBroker>>,
+        https_streams: Arc<crate::https_stream::HttpsStreams>,
+    ) -> Self {
+        let mut state = Self::new(limits);
         if egress.is_some() {
-            self.wasi = WasiCtxBuilder::new()
+            state.wasi = WasiCtxBuilder::new()
                 .allow_tcp(false)
                 .allow_udp(false)
                 .allow_ip_name_lookup(false)
                 .build();
         }
-        self.egress = egress;
+        state.egress = egress;
+        state.https_streams = https_streams;
+        state
     }
 
     pub(super) fn set_egress_token(&mut self, token: Option<u64>) {

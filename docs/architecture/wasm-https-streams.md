@@ -7,6 +7,14 @@ starts the request. An empty nonterminal batch keeps the same cursor; retrying
 the previous cursor replays the last delivered batch. Close the handle after
 completion or cancellation.
 
+If the Host rebuilds a failed WASM Store, it closes active streams. For a
+request that may already have caused upstream side effects, the original
+caller can read its terminal `DeliveryUncertain` result and operation ID for
+up to 30 seconds after the failure.
+
+Streaming grants are supported for foreground `actr run` and embedded Hosts.
+Loran ASP does not provision streaming grants for managed WASM Services.
+
 Rebuild Components that import the old `https-request` function. The current
 WIT exposes `https-request-once` for buffered responses and separate typed
 imports for opening, reading, and closing streams.

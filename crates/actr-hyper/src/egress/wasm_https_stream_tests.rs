@@ -470,6 +470,15 @@ async fn cancelling_the_first_read_reports_dispatched_post_as_uncertain() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reply_writeback_preserves_stream_uncertainty_after_the_guest_returns() {
+    assert_expired_stream_reply(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expiry_sweep_preserves_stream_uncertainty_for_waiters_and_retries() {
+    assert_expired_stream_reply(true).await;
+}
+
+async fn assert_expired_stream_reply(sweep_wins: bool) {
     let (fixture, server, request_received) = local_sse(None, None).await;
     let mut workload = scoped_workload(fixture, CancellationToken::new(), false).await;
     let bridge = reject_legacy_operation();
@@ -506,6 +515,9 @@ async fn reply_writeback_preserves_stream_uncertainty_after_the_guest_returns() 
         pending_writeback.check_or_mark(&key),
         DedupOutcome::Fresh
     ));
+    let DedupOutcome::InFlight(mut waiter) = pending_writeback.check_or_mark(&key) else {
+        panic!("a duplicate arriving before writeback must wait");
+    };
     let outstanding = Arc::new(OutstandingReplies::new());
     let attempt = outstanding.allocate_attempt_id();
     let transport = Arc::new(HostTransport::new());
@@ -532,12 +544,22 @@ async fn reply_writeback_preserves_stream_uncertainty_after_the_guest_returns() 
     outstanding
         .register_with_deliver(key.clone(), attempt, deliver.clone(), None)
         .await;
-    deliver.deliver(ReplyOutcome {
-        request_id: key.request_id.clone(),
-        result: Ok(returned.into()),
-        emit_response: true,
-    });
-    scope.cancel(CancelReason::DeadlineExpired);
+    if sweep_wins {
+        let expired = outstanding
+            .sweep_expired(Duration::ZERO, actr_framework::ReplyDeadline::now())
+            .await;
+        assert!(
+            expired.is_empty(),
+            "the expiry writer owns dedup completion"
+        );
+    } else {
+        deliver.deliver(ReplyOutcome {
+            request_id: key.request_id.clone(),
+            result: Ok(returned.into()),
+            emit_response: true,
+        });
+        scope.cancel(CancelReason::DeadlineExpired);
+    }
     drop(pending_writeback);
 
     let reply = tokio::time::timeout(Duration::from_secs(3), transport.recv_reliable_raw())
@@ -553,9 +575,119 @@ async fn reply_writeback_preserves_stream_uncertainty_after_the_guest_returns() 
     assert_eq!(error.code, 10012);
     assert!(uuid::Uuid::parse_str(&operation_id).is_ok());
     assert!(error.message.contains(&operation_id));
+    waiter.changed().await.unwrap();
+    assert!(matches!(
+        waiter.borrow().as_ref(),
+        Some(Err(ActrError::DeliveryUncertain { operation_id: waited, .. }))
+            if waited == &operation_id
+    ));
     assert_eq!(outstanding.len(), 0);
     tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .expect("expired reply writeback must close the upstream connection")
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn store_rebuild_preserves_the_other_callers_dispatched_stream_outcome() {
+    let (fixture, server, request_received) = local_sse(None, None).await;
+    let mut workload = scoped_workload(fixture, CancellationToken::new(), false).await;
+    let bridge = reject_legacy_operation();
+    let handle = dispatch(
+        &mut workload,
+        "test/https-stream-open",
+        b"request-body".to_vec(),
+        2,
+        &bridge,
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &mut workload,
+        "test/https-stream-read",
+        read_payload(&handle, 0),
+        2,
+        &bridge,
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(4), request_received)
+        .await
+        .expect("the first caller's POST must reach the upstream before the rebuild")
+        .unwrap();
+
+    let scope = RequestScope::root(5_000);
+    let cancel = scope.clone();
+    let pending: HostAbiFn = Arc::new(move |operation| {
+        assert!(matches!(operation, HostOperation::ScopedActrCall { .. }));
+        cancel.cancel(CancelReason::CallerDropped);
+        Box::pin(std::future::pending())
+    });
+    assert!(matches!(
+        dispatch_with_scope(
+            &mut workload,
+            "test/https-stream-barrier",
+            Vec::new(),
+            3,
+            &pending,
+            Some(scope),
+        )
+        .await,
+        Err(WasmError::RequestScopeEnded)
+    ));
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("the old Store must close its upstream connection")
+        .unwrap();
+
+    assert!(matches!(
+        dispatch(
+            &mut workload,
+            "test/https-stream-read",
+            read_payload(&handle, 0),
+            3,
+            &bridge
+        )
+        .await,
+        Err(WasmError::ExecutionFailed(_))
+    ));
+    let result = dispatch(
+        &mut workload,
+        "test/https-stream-read",
+        read_payload(&handle, 0),
+        2,
+        &bridge,
+    )
+    .await;
+    let Err(WasmError::DispatchFailed(ActrError::DeliveryUncertain { operation_id, .. })) = result
+    else {
+        panic!("the original caller must recover the POST operation ID: {result:?}");
+    };
+    assert!(uuid::Uuid::parse_str(&operation_id).is_ok());
+    assert!(matches!(
+        dispatch(&mut workload, "test/https-stream-read", read_payload(&handle, 0), 2, &bridge)
+            .await,
+        Err(WasmError::DispatchFailed(ActrError::DeliveryUncertain { operation_id: replayed, .. }))
+            if replayed == operation_id
+    ));
+    dispatch(
+        &mut workload,
+        "test/https-stream-close",
+        handle.clone(),
+        2,
+        &bridge,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        dispatch(
+            &mut workload,
+            "test/https-stream-read",
+            read_payload(&handle, 0),
+            2,
+            &bridge
+        )
+        .await,
+        Err(WasmError::ExecutionFailed(_))
+    ));
 }
