@@ -17,10 +17,12 @@ import {
   StyleSheet,
   Text,
   View,
+  useColorScheme,
 } from 'react-native';
 import { Engine } from 'keel';
 import Clipboard from '@react-native-clipboard/clipboard';
 import { DefaultComponents, EngineView } from 'keel/host/preset';
+import { LibraryPage } from './actrium-runtime/src/runtime-host/LibraryPage';
 import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
 import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-host/service-events';
@@ -276,6 +278,48 @@ function registeredComponents(manifest, tabId) {
   return selected;
 }
 
+// Built-in about: pages render trusted shared RN components directly in the
+// host Hermes runtime (outside the Keel QuickJS whitelist). Mutations go back
+// to the main process, which re-stages the page with fresh data.
+function SystemPageView({ tabId, frontRevision, profile }) {
+  const dark = useColorScheme() === 'dark';
+  const appType = profile.systemAppType;
+  const invoke = useCallback(
+    (method, payload) => invokeHostCapability(tabId, frontRevision, 'host:system-page', method, payload),
+    [tabId, frontRevision],
+  );
+
+  if (appType === 'history' || appType === 'bookmarks') {
+    return (
+      <LibraryPage
+        kind={appType}
+        tabId={tabId}
+        items={appType === 'history' ? (profile.historyItems ?? []) : (profile.bookmarks ?? [])}
+        page={profile.historyPage}
+        onOpenItem={(id) => {
+          void invoke('open', { id }).catch((e) => console.warn('[SystemPageView] open failed', e));
+        }}
+        onRemoveItem={(id) => {
+          void invoke('remove', { id }).catch((e) => console.warn('[SystemPageView] remove failed', e));
+        }}
+        onSetPage={appType === 'history' ? (index) => {
+          void invoke('setPage', { index }).catch((e) => console.warn('[SystemPageView] setPage failed', e));
+        } : undefined}
+      />
+    );
+  }
+
+  const title = appType === 'debug' ? 'Debug' : 'ACTR Discovery';
+  return (
+    <View style={[styles.systemPlaceholder, { backgroundColor: dark ? '#202124' : '#f6f8fa' }]}>
+      <Text style={[styles.systemPlaceholderTitle, { color: dark ? '#f1f1f4' : '#222329' }]}>{title}</Text>
+      <Text style={[styles.systemPlaceholderSubtitle, { color: dark ? '#b6b6bf' : '#585960' }]}>
+        System page placeholder
+      </Text>
+    </View>
+  );
+}
+
 function ActriumGuestHost({ tabId, frontRevision }) {
   const [source, setSource] = useState(null);
   const [profile, setProfile] = useState(null);
@@ -407,6 +451,9 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       </View>
     );
   }
+  if (profile?.systemAppType) {
+    return <SystemPageView tabId={tabId} frontRevision={frontRevision} profile={profile} />;
+  }
   if (!source || !profile || !engineBundle) return <View style={styles.blank} />;
   return (
     <ScrollRecoveryProvider
@@ -452,6 +499,9 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   errorText: { color: '#FF453A', fontSize: 14, textAlign: 'center' },
+  systemPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  systemPlaceholderTitle: { fontSize: 22, fontWeight: '700', marginBottom: 8 },
+  systemPlaceholderSubtitle: { fontSize: 14 },
 });
 
 AppRegistry.registerComponent('ActriumGuestHost', () => ActriumGuestHost);

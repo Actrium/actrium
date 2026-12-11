@@ -4,7 +4,15 @@ import { historySections, historySiteLabel } from './history-sections';
 import type { BookmarkData, HistoryItemData, HistoryPageData } from './types';
 
 type LibraryItem = HistoryItemData | BookmarkData;
-type LibraryPageProps = { tabId: string; windowId?: string } & (
+type LibraryActionOverrides = {
+  onOpenItem?: (id: string) => void;
+  onRemoveItem?: (id: string) => void;
+  onSetPage?: (index: number) => void;
+};
+type LibraryPageProps = {
+  tabId: string;
+  windowId?: string;
+} & LibraryActionOverrides & (
   | { kind: 'history'; items: readonly HistoryItemData[]; page?: HistoryPageData }
   | { kind: 'bookmarks'; items: readonly BookmarkData[] }
 );
@@ -24,30 +32,37 @@ type ItemActions = {
   setPage?: (index: number) => void;
 };
 
-function itemActions(kind: LibraryPageProps['kind'], tabId: string, windowId?: string): ItemActions {
+function itemActions(
+  kind: LibraryPageProps['kind'],
+  tabId: string,
+  windowId?: string,
+  overrides: LibraryActionOverrides = {},
+): ItemActions {
   if (kind === 'history') {
     const native = NativeModules.HistoryModule;
-    if (!native) return {};
     return {
-      open: (id: string) => windowId && typeof native.openHistoryItemInWindow === 'function'
-        ? native.openHistoryItemInWindow(tabId, windowId, id)
-        : native.openHistoryItem(tabId, id),
-      remove: (id: string) => native.deleteHistoryItem(tabId, id),
-      setPage: typeof native.setHistoryPage === 'function'
+      open: overrides.onOpenItem ?? (native
+        ? (id: string) => (windowId && typeof native.openHistoryItemInWindow === 'function'
+          ? native.openHistoryItemInWindow(tabId, windowId, id)
+          : native.openHistoryItem(tabId, id))
+        : undefined),
+      remove: overrides.onRemoveItem ?? (native
+        ? (id: string) => native.deleteHistoryItem(tabId, id)
+        : undefined),
+      setPage: overrides.onSetPage ?? (native && typeof native.setHistoryPage === 'function'
         ? (index: number) => native.setHistoryPage(tabId, index)
-        : undefined,
+        : undefined),
     };
   }
   const native = NativeModules.BookmarksModule;
-  if (!native) return {};
   return {
-    open: (id: string) => native.openBookmark(tabId, id),
-    remove: (id: string) => native.deleteBookmark(tabId, id),
+    open: overrides.onOpenItem ?? (native ? (id: string) => native.openBookmark(tabId, id) : undefined),
+    remove: overrides.onRemoveItem ?? (native ? (id: string) => native.deleteBookmark(tabId, id) : undefined),
   };
 }
 
 export function LibraryPage(props: LibraryPageProps) {
-  const { kind, items, tabId, windowId } = props;
+  const { kind, items, tabId, windowId, onOpenItem, onRemoveItem, onSetPage } = props;
   const colors = useColorScheme() === 'dark' ? dark : light;
   const isHistory = kind === 'history';
   const title = isHistory ? 'History' : 'Bookmarks';
@@ -58,7 +73,7 @@ export function LibraryPage(props: LibraryPageProps) {
     if (kind === 'history') return historySections(items);
     return items.length ? [{ key: 'bookmarks', data: items }] : [];
   }, [kind, items]);
-  const actions = itemActions(kind, tabId, windowId);
+  const actions = itemActions(kind, tabId, windowId, { onOpenItem, onRemoveItem, onSetPage });
 
   return (
     <SectionList<LibraryItem, { title?: string }>

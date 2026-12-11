@@ -133,6 +133,27 @@ open class RendererService : Service() {
             }
         }
 
+        override fun stageSystemPage(
+            tabId: String,
+            profileJson: String?,
+            frontRevision: String?,
+            attachmentId: String?,
+        ): String? {
+            val key = PackageKey(tabId, attachmentId.orEmpty())
+            return try {
+                val revision = frontRevision?.takeIf { it.isNotEmpty() }
+                    ?: error("The Front revision is missing")
+                require(!attachmentId.isNullOrEmpty()) { "The renderer attachment ID is missing" }
+                val profile = JSONObject(profileJson ?: "{}")
+                require(profile.has("systemAppType")) { "The system page type is missing" }
+                stagedPackages[key] = StagedPackage(revision, "", profile.toString())
+                null
+            } catch (e: Exception) {
+                stagedPackages.remove(key)
+                e.message ?: "Failed to stage the system page"
+            }
+        }
+
         override fun commitPackage(tabId: String, attachmentId: String?): String? = runOnMainAndWait {
             val key = PackageKey(tabId, attachmentId.orEmpty())
             val staged = stagedPackages.remove(key)
