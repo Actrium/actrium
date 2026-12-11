@@ -103,6 +103,15 @@ class HomeActivity : AppCompatActivity() {
             fileImporter = guestFileImporter,
             speechRecognizer = guestSpeech,
             textToSpeech = guestTts,
+            viewStateReporter = KeelCapabilityBroker.ViewStateReporter { tabId, offsets, completion ->
+                runOnUiThread {
+                    GuestTabStore.updateScrollOffsets(
+                        tabId,
+                        offsets.mapValues { GuestTabStore.ScrollOffset(it.value.first, it.value.second) },
+                    )
+                    completion(KeelCapabilityResult.success())
+                }
+            },
             isFrontRevisionCurrent = frontRevisionRegistry::isCurrent,
         )
     }
@@ -177,6 +186,13 @@ class HomeActivity : AppCompatActivity() {
     private var tabReloadGeneration: Int? = null
 
     private fun historyFor(tabId: String): TabHistory = histories.getOrPut(tabId) { TabHistory() }
+
+    /** Feeds the latest saved offsets when a fresh renderer root mounts. */
+    private fun profileWithScrollOffsets(tab: GuestTabStore.GuestTab): String =
+        JSONObject(tab.profileJson!!)
+            .put("scrollOffsets", GuestTabStore.scrollOffsetsJson(tab.tabId))
+            .toString()
+
     private val viewModel: HomeViewModel by viewModels {
         HomeViewModelFactory(
             realmResolver = RealmFrontResolver(applicationContext),
@@ -300,7 +316,7 @@ class HomeActivity : AppCompatActivity() {
                     tabId = restoredActive.tabId,
                     fingerprint = restoredActive.fingerprint!!,
                     packageBytes = restoredActive.packageBytes!!,
-                    profileJson = restoredActive.profileJson!!,
+                    profileJson = profileWithScrollOffsets(restoredActive),
                     frontRevision = restoredActive.frontRevision!!,
                     attachmentId = attachmentId,
                     reuseLoaded = true,
@@ -790,7 +806,7 @@ class HomeActivity : AppCompatActivity() {
                         tabId = active.tabId,
                         fingerprint = active.fingerprint!!,
                         packageBytes = active.packageBytes!!,
-                        profileJson = active.profileJson!!,
+                        profileJson = profileWithScrollOffsets(active),
                         frontRevision = active.frontRevision!!,
                         attachmentId = attachmentId,
                         // The renderer still holds this tab's guest when the slot
@@ -1111,7 +1127,7 @@ class HomeActivity : AppCompatActivity() {
                 tabId = tab.tabId,
                 fingerprint = tab.fingerprint!!,
                 packageBytes = tab.packageBytes!!,
-                profileJson = tab.profileJson!!,
+                profileJson = profileWithScrollOffsets(tab),
                 frontRevision = tab.frontRevision!!,
                 attachmentId = attachmentId,
                 reuseLoaded = true,

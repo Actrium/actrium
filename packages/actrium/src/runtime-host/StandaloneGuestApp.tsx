@@ -12,7 +12,6 @@ import {
 import { EventHandler } from 'askit/host-events';
 import { Engine, type ComponentMap } from 'keel/host';
 import {
-  FlatList,
   ScrollView as NativeScrollView,
   Switch,
   Text,
@@ -20,6 +19,7 @@ import {
 } from 'keel/host/preset';
 
 import { GuestTextInput } from './GuestTextInput';
+import { GuestFlatList } from './GuestFlatList';
 import { ActrErrorPage } from './ActrErrorPage';
 import { describeActrError } from './actr-error';
 import { hasDeclaredCapability } from './capabilities';
@@ -134,11 +134,6 @@ const GuestImage: React.FC<GuestImageProps & { resolveAsset?: ResolveImageAsset 
     />
   );
 };
-
-const GuestFlatList = React.forwardRef<unknown, Record<string, unknown>>((props, ref) =>
-  React.createElement(FlatList as unknown as React.ComponentType<Record<string, unknown>>, {
-    ...props, ref, nativeEndFollowing: Platform.OS === 'macos',
-  }));
 
 const hostComponents: ComponentMap = {
   Button: GuestButton as unknown as React.ComponentType<

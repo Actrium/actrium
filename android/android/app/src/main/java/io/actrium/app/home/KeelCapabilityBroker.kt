@@ -17,8 +17,13 @@ class KeelCapabilityBroker(
     private val fileImporter: FileImporter,
     private val speechRecognizer: SpeechRecognizer,
     private val textToSpeech: TextToSpeech,
+    private val viewStateReporter: ViewStateReporter,
     private val isFrontRevisionCurrent: (tabId: String, frontRevision: String) -> Boolean,
 ) : KeelCapabilityHandler {
+
+    fun interface ViewStateReporter {
+        fun report(tabId: String, offsets: Map<String, Pair<Double, Double>>, completion: (KeelCapabilityResult) -> Unit)
+    }
 
     fun interface FileExporter {
         fun save(
@@ -167,6 +172,15 @@ class KeelCapabilityBroker(
                 authorizer.authorize(request, input.value.getString("capability"), completion)
             } catch (e: Exception) {
                 completion(KeelCapabilityResult.failure(e.message ?: "Invalid authorization input"))
+            }
+            return
+        }
+        // Host-internal ScrollRecoveryProvider report, not a guest-callable capability.
+        if (request.moduleId == "host:tab" && request.method == "reportViewState") {
+            try {
+                viewStateReporter.report(request.tabId, parseScrollOffsets(input.value), completion)
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure(e.message ?: "Invalid view state input"))
             }
             return
         }
@@ -391,12 +405,33 @@ class KeelCapabilityBroker(
         }
     }
 
+    private fun parseScrollOffsets(input: JSONObject): Map<String, Pair<Double, Double>> {
+        val json = input.optJSONObject("scrollOffsets") ?: return emptyMap()
+        require(json.length() <= MAX_SCROLL_CONTAINERS) { "Too many scroll containers" }
+        val offsets = mutableMapOf<String, Pair<Double, Double>>()
+        json.keys().forEach { key ->
+            require(key.isNotBlank() && key.length <= MAX_SCROLL_KEY_LENGTH) {
+                "Invalid scroll container ID"
+            }
+            val value = json.optJSONObject(key) ?: error("Invalid scroll offset")
+            val x = value.optDouble("x", Double.NaN)
+            val y = value.optDouble("y", Double.NaN)
+            require(x.isFinite() && y.isFinite() && kotlin.math.abs(x) <= MAX_SCROLL_OFFSET &&
+                kotlin.math.abs(y) <= MAX_SCROLL_OFFSET) { "Invalid scroll offset" }
+            offsets[key] = x to y
+        }
+        return offsets
+    }
+
     companion object {
         private const val SERVICE_PREFIX = "host:service/"
         private const val HEX = "0123456789abcdef"
         private const val DEFAULT_SERVICE_TIMEOUT_MS = 30_000L
         private const val MAX_SERVICE_TIMEOUT_MS = 300_000L
         private const val MAX_FILE_BYTES = 7 * 1024 * 1024
+        private const val MAX_SCROLL_CONTAINERS = 32
+        private const val MAX_SCROLL_KEY_LENGTH = 128
+        private const val MAX_SCROLL_OFFSET = 10_000_000.0
         private val LOCAL_STORAGE_METHODS = setOf("getItem", "setItem", "removeItem", "replaceItems")
         private val SERVICE_ROUTE = Regex("[A-Za-z_][A-Za-z0-9_-]*(\\.[A-Za-z_][A-Za-z0-9_-]*)+")
     }

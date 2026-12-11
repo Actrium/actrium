@@ -24,6 +24,8 @@ import java.util.concurrent.Executors
  */
 object GuestTabStore {
 
+    data class ScrollOffset(val x: Double, val y: Double)
+
     /** Everything needed to (re)attach a tab's guest. Plain class: the byte
      *  array makes a data class's structural equality meaningless.
      *  fingerprint/packageBytes/profileJson are null for a tab restored from
@@ -36,6 +38,7 @@ object GuestTabStore {
         val packageBytes: ByteArray?,
         val profileJson: String?,
         val frontRevision: String? = null,
+        val scrollOffsets: MutableMap<String, ScrollOffset> = mutableMapOf(),
     ) {
         /** The guest payload is available to show without re-resolving. */
         val isLoaded: Boolean get() = packageBytes != null && profileJson != null &&
@@ -91,6 +94,7 @@ object GuestTabStore {
                     fingerprint = null,
                     packageBytes = null,
                     profileJson = null,
+                    scrollOffsets = parseScrollOffsets(tab.optJSONObject("scrollOffsets")),
                 )
             }
             openTabs.clear()
@@ -176,6 +180,24 @@ object GuestTabStore {
         }
     }
 
+    fun scrollOffsetsJson(tabId: String): JSONObject {
+        val offsets = openTabs.firstOrNull { it.tabId == tabId }?.scrollOffsets.orEmpty()
+        return scrollOffsetsToJson(offsets)
+    }
+
+    fun updateScrollOffsets(tabId: String, offsets: Map<String, ScrollOffset>) {
+        if (offsets.isEmpty()) return
+        val tab = openTabs.firstOrNull { it.tabId == tabId } ?: return
+        var changed = false
+        offsets.forEach { (containerId, offset) ->
+            if (tab.scrollOffsets[containerId] != offset) {
+                tab.scrollOffsets[containerId] = offset
+                changed = true
+            }
+        }
+        if (changed) persist()
+    }
+
     /** Removes the tab and queues its renderer teardown. Closing the active
      *  tab activates its right neighbor, else the new last tab, else none. */
     fun close(tabId: String) {
@@ -209,7 +231,8 @@ object GuestTabStore {
                             JSONObject()
                                 .put("tabId", tab.tabId)
                                 .put("title", tab.title)
-                                .put("address", tab.address),
+                                .put("address", tab.address)
+                                .put("scrollOffsets", scrollOffsetsToJson(tab.scrollOffsets)),
                         )
                     }
                 },
@@ -217,6 +240,27 @@ object GuestTabStore {
         persistExecutor.execute {
             runCatching { file.writeText(snapshot.toString()) }
         }
+    }
+
+    private fun scrollOffsetsToJson(offsets: Map<String, ScrollOffset>): JSONObject =
+        JSONObject().apply {
+            offsets.forEach { (containerId, offset) ->
+                put(containerId, JSONObject().put("x", offset.x).put("y", offset.y))
+            }
+        }
+
+    private fun parseScrollOffsets(json: JSONObject?): MutableMap<String, ScrollOffset> {
+        if (json == null) return mutableMapOf()
+        val result = mutableMapOf<String, ScrollOffset>()
+        json.keys().forEach { key ->
+            val value = json.optJSONObject(key) ?: return@forEach
+            val x = value.optDouble("x", Double.NaN)
+            val y = value.optDouble("y", Double.NaN)
+            if (key.isNotBlank() && key.length <= 128 && x.isFinite() && y.isFinite()) {
+                result[key] = ScrollOffset(x, y)
+            }
+        }
+        return result
     }
 
     private const val SESSION_FILE_NAME = "tab_session.json"

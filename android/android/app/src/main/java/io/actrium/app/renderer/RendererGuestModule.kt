@@ -124,6 +124,25 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
             promise = promise,
         )
     }
+
+    /** Reports host-owned guest scroll positions over the verified tab channel. */
+    @ReactMethod
+    fun reportViewState(
+        tabId: String,
+        frontRevision: String,
+        payloadJson: String,
+        promise: Promise,
+    ) {
+        RendererCapabilityDispatcher.request(
+            cacheDir = reactApplicationContext.cacheDir,
+            tabId = tabId,
+            frontRevision = frontRevision,
+            moduleId = "host:tab",
+            method = "reportViewState",
+            payloadJson = payloadJson,
+            promise = promise,
+        )
+    }
 }
 
 /** Registered only in `:rendererN` processes (see MainApplication). */
