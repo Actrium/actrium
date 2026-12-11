@@ -34,10 +34,13 @@ sealed interface NavigationRequest {
     ) : NavigationRequest
 }
 
-/** One-shot UI events; delivered once, never replayed after rotation. */
+/** One-shot UI events; delivered once, never replayed after rotation.
+ *  [ShowError.navigationGeneration] is the failed navigation's generation,
+ *  or null for input-validation errors that never started a navigation —
+ *  only the former may finish a pending history restore. */
 sealed interface HomeEffect {
-    data class ShowError(val content: ErrorContent) : HomeEffect
-    data class ShowInvitePrompt(val address: String, val domain: String) : HomeEffect
+    data class ShowError(val content: ErrorContent, val navigationGeneration: Int? = null) : HomeEffect
+    data class ShowInvitePrompt(val address: String, val domain: String, val navigationGeneration: Int) : HomeEffect
 }
 
 data class ErrorContent(val title: String, val message: String) {
@@ -115,6 +118,10 @@ class HomeNavigationStateMachine(
     }
 
     fun isNavigationCurrent(navigationGeneration: Int): Boolean = generation == navigationGeneration
+
+    /** The generation of the most recently started navigation. Read on the
+     *  main thread right after [submit] to tokenize that navigation. */
+    fun currentGeneration(): Int = generation
 
     /** Prevents an in-flight verification or attach from replacing a tab that
      *  the user explicitly selected outside the address-bar navigation flow. */
@@ -215,7 +222,7 @@ class HomeNavigationStateMachine(
             }
             .onFailure { error ->
                 if (error is RealmJoinService.InviteRequiredException) {
-                    _effects.tryEmit(HomeEffect.ShowInvitePrompt(error.uri, error.domain))
+                    _effects.tryEmit(HomeEffect.ShowInvitePrompt(error.uri, error.domain, request.generation))
                 } else {
                     logger("Realm loading failed for ${request.address}: $error")
                     val reason = when (error) {
@@ -224,7 +231,7 @@ class HomeNavigationStateMachine(
                             ErrorReason.SIGNATURE_VERIFICATION_FAILED
                         else -> ErrorReason.REALM_LOAD_FAILED
                     }
-                    errorDialog(reason, error.message ?: error.toString())
+                    errorDialog(reason, error.message ?: error.toString(), request.generation)
                 }
             }
     }
@@ -252,11 +259,11 @@ class HomeNavigationStateMachine(
             }
             .onFailure { error ->
                 logger("local package verification failed: ${request.path}: $error")
-                errorDialog(ErrorReason.SIGNATURE_VERIFICATION_FAILED, error.message ?: "The package could not be verified.")
+                errorDialog(ErrorReason.SIGNATURE_VERIFICATION_FAILED, error.message ?: "The package could not be verified.", request.generation)
             }
     }
 
-    private fun errorDialog(reason: ErrorReason, detail: String) {
-        _effects.tryEmit(HomeEffect.ShowError(ErrorContent.of(reason, detail)))
+    private fun errorDialog(reason: ErrorReason, detail: String, navigationGeneration: Int? = null) {
+        _effects.tryEmit(HomeEffect.ShowError(ErrorContent.of(reason, detail), navigationGeneration))
     }
 }
