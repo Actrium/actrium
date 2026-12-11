@@ -1,42 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NativeEventEmitter, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
-  assuranceError, assuranceReasons, effectiveHealth, summarizeLocalAttach, useAssurance,
+  assuranceError, assuranceReasons, effectiveHealth, useAssurance,
   type AssuranceBridge, type AssuranceEvidence, type AssuranceScope, type Health, type NodeHealth,
 } from './discovery-assurance';
-
-type Snapshot = {
-  realm: string;
-  discoveryId?: string;
-  frontType: string;
-  frontId?: string;
-  serviceType: string;
-  serviceId?: string;
-  dependencies: ServiceDependency[];
-};
-
-type ServiceDependency = {
-  alias: string;
-  actrType: string;
-  actrId?: string;
-  errorMessage?: string;
-};
+import {
+  discoveredPackages, summarizeDiscovery,
+  type DiscoveredPackage, type DiscoveryConnection, type DiscoverySnapshot, type InstanceLookup,
+} from './discovery-graph';
 
 type RealmTab = { tabId: string; bindingId: string; title: string; realm: string };
 
 type RealmDiscoveryBridge = {
   listDiscoveryTabs: (tabId: string) => Promise<RealmTab[]>;
-  discover: (tabId: string, sourceTabId: string, sourceBindingId: string, requestId: number) => Promise<Snapshot>;
+  discover: (tabId: string, sourceTabId: string, sourceBindingId: string, requestId: number) => Promise<DiscoverySnapshot>;
 } & AssuranceBridge;
 
 type DiscoveryProgress =
-  | { kind: 'profile'; snapshot: Snapshot }
-  | { kind: 'connected'; frontId: string; serviceId: string }
-  | { kind: 'dependencies'; dependencies: ServiceDependency[] };
+  | { kind: 'profile'; snapshot: DiscoverySnapshot }
+  | { kind: 'connected'; connection: DiscoveryConnection }
+  | { kind: 'instances'; instances: InstanceLookup };
 type GraphContent = {
   kind: 'graph';
-  snapshot: Snapshot;
-  pendingAliases: ReadonlySet<string>;
+  snapshot: DiscoverySnapshot;
   discovering: boolean;
   error?: string;
 };
@@ -51,23 +37,18 @@ type State =
 
 let nextDiscoveryRequestId = 0;
 
-function ActrNode({
-  label, type, id, missing = 'Not discovered', error, health, showDetails,
-}: {
-  label: string; type: string; id?: string; missing?: string; error?: string;
-  health?: Health; showDetails?: () => void;
+function ActrNode({ id, connected, health, showDetails }: {
+  id: string; connected: boolean; health?: Health; showDetails?: () => void;
 }) {
   return (
-    <View style={[styles.node, !id && styles.missingNode]}>
-      <Text style={styles.nodeLabel}>{label}</Text>
-      <Text selectable style={styles.actrType}>{type}</Text>
-      <Text selectable={!!id} style={styles.actrId}>{id ?? missing}</Text>
-      {error && <Text selectable style={styles.actrId}>{error}</Text>}
-      {id && health && (
+    <View style={styles.node}>
+      <Text style={styles.listTitle}>{connected ? 'Authenticated endpoint' : 'Discovered by type'}</Text>
+      <Text selectable style={styles.actrId}>{id}</Text>
+      {health && (
         <View style={styles.nodeHealth}>
           <AssuranceBadge health={health} />
           {showDetails && (
-            <Pressable accessibilityRole="button" onPress={showDetails} style={styles.detailButton}>
+            <Pressable accessibilityRole="button" accessibilityLabel={`Details for ${id}`} onPress={showDetails} style={styles.detailButton}>
               <Text style={styles.refreshText}>Details</Text>
             </Pressable>
           )}
@@ -80,66 +61,51 @@ function ActrNode({
   );
 }
 
-type GraphAssurance = { healthFor(id?: string): Health | undefined; openDetails(id?: string): (() => void) | undefined };
+type GraphAssurance = { healthFor(id: string): Health | undefined; openDetails(id: string): (() => void) | undefined };
 
-function ServiceDependencies({ snapshot, pendingAliases, discovering, healthFor, openDetails }: GraphContent & GraphAssurance) {
-  const { dependencies } = snapshot;
-  if (dependencies.length === 0) {
-    return <Text style={styles.graphNote}>No Service dependencies listed in the App Profile.</Text>;
-  }
-
-  return (
-    <View style={styles.dependencies}>
-      <View style={styles.branchRoot} />
-      {dependencies.map((dependency, index) => (
-        <View key={dependency.alias} style={styles.branch}>
-          <View
-            accessible
-            accessibilityLabel={`App Profile dependency from Service ACTR to ${dependency.alias}`}
-            style={styles.branchConnector}
-          >
-            <View style={[styles.branchStem, index === dependencies.length - 1 && styles.branchStemEnd]} />
-            <View style={styles.branchArrow}>
-              <View style={styles.branchLine} />
-              <View style={styles.branchArrowhead} />
-            </View>
-          </View>
-          <View style={styles.branchNode}>
-            <ActrNode
-              label={dependency.alias}
-              type={dependency.actrType}
-              id={dependency.actrId}
-              missing={pendingAliases.has(dependency.alias)
-                ? (discovering ? 'Discovering…' : 'Not checked')
-                : (dependency.errorMessage ? 'Front could not query this type' : 'Not discovered by Front')}
-              error={dependency.errorMessage}
-              health={healthFor(dependency.actrId)}
-              showDetails={openDetails(dependency.actrId)}
-            />
-          </View>
-        </View>
-      ))}
-      <Text style={styles.graphNote}>Dependencies from App Profile · Instance IDs from Front discovery</Text>
-    </View>
-  );
-}
-
-function DependencyGraph(graph: GraphContent & GraphAssurance) {
-  const { snapshot, discovering } = graph;
-  const missing = discovering ? 'Connecting…' : 'Connection unavailable';
+function PackageList({ packages, connection, discovering, healthFor, openDetails }: GraphAssurance & {
+  packages: DiscoveredPackage[]; connection?: DiscoveryConnection; discovering: boolean;
+}) {
   return (
     <View style={styles.graph}>
-      <ActrNode label="Front Actr" type={snapshot.frontType} id={snapshot.frontId} missing={missing}
-        health={graph.healthFor(snapshot.frontId)} showDetails={graph.openDetails(snapshot.frontId)} />
-      <View style={styles.edgeSlot}>
-        <View accessible accessibilityLabel="App Profile dependency from Front Actr to Service Actr" style={styles.edge}>
-          <View style={styles.edgeLine} />
-          <View style={styles.arrowhead} />
+      {connection && (
+        <View style={styles.package}>
+          <Text accessibilityRole="header" style={styles.tabTitle}>Authenticated connection</Text>
+          <Text selectable style={styles.detailText}>{connection.frontId} → {connection.serviceId}</Text>
+          <Text style={styles.detailText}>{connection.kind === 'attach' ? 'Front → Service Attach' : 'Front → Service RPC channel'}</Text>
         </View>
-      </View>
-      <ActrNode label="Service Actr" type={snapshot.serviceType} id={snapshot.serviceId} missing={missing}
-        health={graph.healthFor(snapshot.serviceId)} showDetails={graph.openDetails(snapshot.serviceId)} />
-      <ServiceDependencies {...graph} />
+      )}
+      {packages.map(item => (
+        <View key={item.reference} style={styles.package}>
+          <Text accessibilityRole="header" style={styles.tabTitle}>{item.reference}{item.role ? ' · ' + item.role : ''}</Text>
+          <Text selectable style={styles.actrType}>{item.actrType}</Text>
+          {item.dependencies.length > 0 && (
+            <View style={styles.declarations}>
+              <Text style={styles.listTitle}>Declared dependencies</Text>
+              {item.dependencies.map(dependency => (
+                <Text key={dependency.alias} selectable style={styles.detailText}>{dependency.alias} → {dependency.targetPackage}</Text>
+              ))}
+            </View>
+          )}
+          {item.instances.map(instance => (
+            <ActrNode
+              key={instance.id}
+              id={instance.id}
+              connected={instance.connected}
+              health={healthFor(instance.id)}
+              showDetails={openDetails(instance.id)}
+            />
+          ))}
+          {item.instances.length === 0 && (
+            <Text style={styles.detailText}>
+              {item.lookup ? (item.lookup.errorMessage ? 'Instance lookup failed' : 'No instances discovered')
+                : (discovering ? 'Discovering instances…' : 'Instances unchecked')}
+            </Text>
+          )}
+          {item.lookup?.errorMessage && <Text selectable style={styles.detailText}>{item.lookup.errorMessage}</Text>}
+          {item.lookup?.limitReached && <Text style={styles.detailText}>Instance lookup limit reached</Text>}
+        </View>
+      ))}
     </View>
   );
 }
@@ -210,7 +176,6 @@ function applyDiscoveryProgress(state: State, update: DiscoveryProgress): State 
         kind: 'graph',
         snapshot: update.snapshot,
         discovering: state.status === 'loading',
-        pendingAliases: new Set(update.snapshot.dependencies.map(dependency => dependency.alias)),
         error: state.status === 'error' ? state.message : undefined,
       },
     };
@@ -220,15 +185,12 @@ function applyDiscoveryProgress(state: State, update: DiscoveryProgress): State 
   }
   const graph = state.content;
   if (update.kind === 'connected') {
-    const snapshot = { ...graph.snapshot, frontId: update.frontId, serviceId: update.serviceId };
+    const snapshot = { ...graph.snapshot, connection: update.connection };
     return { status: 'ready', content: { ...graph, snapshot } };
   }
-  if (update.kind === 'dependencies') {
-    const results = new Map(update.dependencies.map(dependency => [dependency.alias, dependency]));
-    const pendingAliases = new Set(graph.pendingAliases);
-    for (const alias of results.keys()) pendingAliases.delete(alias);
-    const dependencies = graph.snapshot.dependencies.map(dependency => results.get(dependency.alias) ?? dependency);
-    return { status: 'ready', content: { ...graph, pendingAliases, snapshot: { ...graph.snapshot, dependencies } } };
+  if (update.kind === 'instances') {
+    const instances = graph.snapshot.instances.filter(result => result.actrType !== update.instances.actrType);
+    return { status: 'ready', content: { ...graph, snapshot: { ...graph.snapshot, instances: [...instances, update.instances] } } };
   }
   return state;
 }
@@ -242,13 +204,11 @@ function discoveryFailed(state: State, error: unknown): State {
   if ((error as { code?: string } | null)?.code !== 'discovery_service_changed') {
     return { status: 'ready', content: graph };
   }
-  const dependencies = graph.snapshot.dependencies.map(({ alias, actrType }) => ({ alias, actrType }));
   return {
     status: 'ready',
     content: {
       ...graph,
-      snapshot: { ...graph.snapshot, frontId: undefined, serviceId: undefined, dependencies },
-      pendingAliases: new Set(dependencies.map(dependency => dependency.alias)),
+      snapshot: { ...graph.snapshot, connection: undefined, instances: [] },
     },
   };
 }
@@ -275,7 +235,7 @@ function useDiscoveryContent(tabId: string, source: RealmTab | null) {
     );
     const request = source
       ? service.discover(tabId, source.tabId, source.bindingId, requestId).then<Content>(snapshot => ({
-          kind: 'graph', snapshot, pendingAliases: new Set<string>(), discovering: false,
+          kind: 'graph', snapshot, discovering: false,
         }))
       : service.listDiscoveryTabs(tabId).then<Content>(tabs => ({ kind: 'tabs', tabs }));
     void request.then(
@@ -329,12 +289,22 @@ function DiscoveryView({
     : undefined, [tabId, source, discoveryId]);
   const assurance = useAssurance(scope, bridge);
   const review = assurance.review;
+  const application = effectiveHealth(review?.application, assurance.now);
+  const applicationReason = application.unavailableCode ?? assurance.error;
+  const graphInvalidated = applicationReason === 'discovery_service_changed' || applicationReason === 'STATE_CHANGED';
+  const snapshot = graphInvalidated && graph
+    ? { ...graph.snapshot, connection: undefined, instances: [] }
+    : graph?.snapshot;
+  const packages = snapshot ? discoveredPackages(snapshot) : [];
+  const summary = summarizeDiscovery(packages, graphInvalidated ? [] : review?.rows ?? [], assurance.now);
+  const rows = new Map(review?.rows.map(row => [row.actrId, row]));
+  const scroll = useRef<ScrollView>(null);
   const [selection, setSelection] = useState<DetailSelection>();
   const [detail, setDetail] = useState<DetailResult>({});
   const detailRequest = useRef(0);
   const latestReview = useRef(review?.reviewId);
   latestReview.current = review?.reviewId;
-  const rowFor = (id?: string) => id ? review?.rows.find(row => row.actrId === id) : undefined;
+  const rowFor = (id?: string) => id && !graphInvalidated ? rows.get(id) : undefined;
   const isLive = (row?: NodeHealth): row is NodeHealth => !!row?.stateDigestHex
     && (row.validUntilMs ?? 0) > Math.max(assurance.now, Date.now());
   const selectedRow = rowFor(selection?.actrId);
@@ -385,20 +355,13 @@ function DiscoveryView({
         detailRequest.current += 1;
         setDetail({});
         setSelection(chosen);
+        scroll.current?.scrollTo({ y: 0, animated: true });
       };
     },
   };
-  const application = effectiveHealth(review?.application, assurance.now);
-  const applicationReason = application.unavailableCode ?? assurance.error;
-  const localAttachSummary = review
-    && application.unavailableCode === 'MEMBERS_UNCONFIRMED'
-    && graph?.snapshot.frontId
-    && graph?.snapshot.serviceId
-    ? summarizeLocalAttach(rowFor(graph.snapshot.frontId), rowFor(graph.snapshot.serviceId), assurance.now)
-    : undefined;
 
   return (
-    <ScrollView style={styles.page} contentContainerStyle={styles.content}>
+    <ScrollView ref={scroll} style={styles.page} contentContainerStyle={styles.content}>
       <View style={styles.header}>
         <View style={styles.heading}>
           <Text accessibilityRole="header" style={styles.title}>ACTR Discovery</Text>
@@ -422,26 +385,39 @@ function DiscoveryView({
         <Text style={styles.message}>{source ? 'Loading App Profile…' : 'Loading open Realm tabs…'}</Text>
       )}
       {error && <Text accessibilityRole="alert" style={styles.message}>{error}</Text>}
-      {scope && (
+      {graph && (
         <View style={styles.applicationHealth}>
-          <Text style={styles.tabTitle}>Application assurance</Text>
-          <AssuranceBadge health={application} />
-          {applicationReason && <Text style={styles.detailText}>{assuranceReasons[applicationReason]}</Text>}
-          {localAttachSummary && (
-            <View style={styles.localAttachSummary}>
-              <Text style={styles.listTitle}>Local Attach summary</Text>
-              <AssuranceBadge health={localAttachSummary} />
-              {localAttachSummary.unavailableCode && assuranceReasons[localAttachSummary.unavailableCode] && (
-                <Text style={styles.detailText}>{assuranceReasons[localAttachSummary.unavailableCode]}</Text>
+          <Text accessibilityRole="header" style={styles.tabTitle}>Application precheck</Text>
+          <AssuranceBadge health={summary.health} />
+          <Text style={styles.detailText}>
+            {summary.coveredPackages}/{packages.length} packages covered · {summary.currentConclusions}/{summary.totalInstances} instances with signed conclusions
+          </Text>
+          {summary.red.map(({ id, packageReference }) => (
+            <Pressable key={id} accessibilityRole="button" onPress={graphAssurance.openDetails(id)} style={styles.findingButton}>
+              <Text style={styles.refreshText}>View finding · {packageReference} · {id}</Text>
+            </Pressable>
+          ))}
+          {scope && (
+            <View style={styles.membership}>
+              <Text style={styles.listTitle}>Verifier application assurance</Text>
+              <AssuranceBadge health={application} />
+              {applicationReason && applicationReason !== 'MEMBERS_UNCONFIRMED' && (
+                <Text style={styles.detailText}>{assuranceReasons[applicationReason]}</Text>
               )}
             </View>
           )}
         </View>
       )}
-      {state.status === 'ready' && (state.content.kind === 'graph'
-        ? <DependencyGraph {...state.content} {...graphAssurance} />
-        : <RealmTabList tabs={state.content.tabs} onSelect={onSelect} />)}
       {visibleDetail && <AssuranceDetails row={visibleDetail} detail={detail} close={closeDetail} query={showEvidence} />}
+      {graph && (
+        <PackageList
+          packages={packages} connection={snapshot?.connection} discovering={graph.discovering}
+          {...graphAssurance}
+        />
+      )}
+      {state.status === 'ready' && state.content.kind === 'tabs' && (
+        <RealmTabList tabs={state.content.tabs} onSelect={onSelect} />
+      )}
     </ScrollView>
   );
 }
@@ -467,32 +443,18 @@ const styles = StyleSheet.create({
   tabRow: { backgroundColor: '#202735', borderColor: '#4e617e', borderWidth: 1, borderRadius: 8, padding: 14 },
   tabTitle: { color: '#f2f4f8', fontSize: 15, fontWeight: '600' },
   applicationHealth: { width: '100%', maxWidth: 680, marginTop: 24, backgroundColor: '#202735', padding: 14, borderRadius: 8, gap: 8 },
-  localAttachSummary: { borderTopWidth: 1, borderTopColor: '#344156', paddingTop: 10, marginTop: 4, gap: 6 },
+  membership: { borderTopWidth: 1, borderTopColor: '#344156', paddingTop: 10, marginTop: 4, gap: 6 },
+  findingButton: { alignSelf: 'flex-start', borderColor: '#745258', borderWidth: 1, borderRadius: 6, paddingHorizontal: 9, paddingVertical: 6 },
   nodeHealth: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 8 },
   badge: { alignSelf: 'flex-start', borderRadius: 4, paddingHorizontal: 8, paddingVertical: 4, fontSize: 12 },
   detailButton: { borderColor: '#536176', borderWidth: 1, borderRadius: 6, paddingHorizontal: 9, paddingVertical: 5 },
   assuranceDetails: { width: '100%', maxWidth: 680, padding: 16, borderRadius: 8, marginTop: 12, backgroundColor: '#202735', gap: 8 },
   evidence: { gap: 5, marginVertical: 6 },
   detailText: { color: '#c7d1e0', fontSize: 13 },
-  graph: { width: '100%', alignItems: 'center', paddingTop: 40, paddingBottom: 16 },
-  node: { width: '100%', maxWidth: 350, padding: 18, borderRadius: 10, borderWidth: 1, borderColor: '#58719c', backgroundColor: '#202735' },
-  missingNode: { borderColor: '#4e5665', backgroundColor: '#1e2128' },
-  nodeLabel: { color: '#b2c6e5', fontSize: 12, fontWeight: '600' },
-  actrType: { color: '#f2f4f8', fontSize: 15, marginTop: 5 },
-  actrId: { color: '#aab5c8', fontSize: 12, marginTop: 8 },
-  edgeSlot: { height: 46, alignItems: 'center', justifyContent: 'center' },
-  edge: { alignItems: 'center' },
-  edgeLine: { width: 1, height: 28, backgroundColor: '#90aee0' },
-  arrowhead: { width: 0, height: 0, borderLeftWidth: 5, borderRightWidth: 5, borderTopWidth: 7, borderLeftColor: 'transparent', borderRightColor: 'transparent', borderTopColor: '#90aee0' },
-  dependencies: { width: '100%', maxWidth: 400 },
-  branchRoot: { width: '50%', height: 26, borderRightWidth: 1, borderBottomWidth: 1, borderColor: '#778ba9' },
-  branch: { flexDirection: 'row' },
-  branchConnector: { width: 30 },
-  branchStem: { position: 'absolute', top: 0, bottom: 0, left: 0, width: 1, backgroundColor: '#778ba9' },
-  branchStemEnd: { bottom: undefined, height: 26 },
-  branchArrow: { position: 'absolute', top: 21, left: 0, right: 4, flexDirection: 'row', alignItems: 'center' },
-  branchLine: { flex: 1, height: 1, backgroundColor: '#778ba9' },
-  branchArrowhead: { width: 0, height: 0, borderTopWidth: 4, borderBottomWidth: 4, borderLeftWidth: 6, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: '#778ba9' },
-  branchNode: { flex: 1, paddingTop: 6, paddingBottom: 6 },
-  graphNote: { color: '#aab5c8', fontSize: 12, textAlign: 'center', marginTop: 12 },
+  graph: { width: '100%', maxWidth: 680, gap: 12, paddingTop: 16, paddingBottom: 16 },
+  package: { padding: 14, borderRadius: 8, backgroundColor: '#202735', gap: 6 },
+  declarations: { borderLeftWidth: 1, borderColor: '#778ba9', paddingLeft: 10, marginVertical: 4, gap: 3 },
+  node: { padding: 10, borderRadius: 6, borderWidth: 1, borderColor: '#425472', backgroundColor: '#19202d', marginTop: 4 },
+  actrType: { color: '#f2f4f8', fontSize: 13 },
+  actrId: { color: '#aab5c8', fontSize: 12 },
 });

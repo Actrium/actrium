@@ -18,7 +18,7 @@ See architecture and lifecycle in
 
 ### Realm Verifier
 
-An enabled Realm publishes the Verifier HTTPS URL, Ed25519 public key and policy digest in its signed Realm Profile. The Issuer obtains a Realm-specific key from Signer when drafting or publishing the Profile. The Verifier uses that key to sign Actr and application conclusions.
+An enabled Realm publishes the Verifier HTTPS URL, Ed25519 public key and policy digest in its signed App Profile. The Issuer obtains a Realm-specific key from Signer when drafting or publishing the Profile. The Verifier uses that key to sign Actr conclusions.
 
 Generate the WASM capability catalog next to the deployed executable. Use the deployed executable and the final signed macOS bundle to generate the Host manifests.
 
@@ -39,8 +39,8 @@ host_manifest_files = ["verifier/wasm-host.json", "verifier/keel-host.json"]
 
 Use `actr verifier realm-config echo@loran.example` to print the verified Profile's `[verifier]` section for an enrolled Service. The open-Service startup path obtains the section during its existing signed Profile fetch. The macOS Host projects it into each Realm Front's configuration.
 
-Hyper submits state evidence to `POST /verifier/v1/actr-state`. Actrium Discovery uses `POST /verifier/v1/application-assurance/query` for the application and its nodes. The single-node `POST /verifier/v1/actr-assurance/query` can bind a detail query to a previously verified digest. Raw evidence is available to the reporting Actr and to an authorized Owner Front. The digest-bound query is also reserved for future peer authentication.
+Hyper submits state evidence to `POST /verifier/v1/actr-state`. Actrium Discovery reads the package graph from the signed App Profile, discovers exact-version candidates using the Realm's discovery ACL, and batches their Actr IDs in `POST /verifier/v1/application-assurance/query`. The Verifier checks the current Profile sequence, package types and discovery ACL before returning conclusions. The single-node `POST /verifier/v1/actr-assurance/query` can bind a detail query to a previously verified digest. Raw evidence is available to the reporting Actr and to an authorized Owner Front. The digest-bound query is also reserved for future peer authentication.
 
 Assurance validation allows a signed issue time to be up to one second ahead of the local clock. The signed expiry is enforced without a grace period.
 
-The application conclusion covers a verified Keel Front and its single direct WASM Service. Both artifacts must be available in `services.packages.artifacts` under their signed Profile digests. Other graphs can display node conclusions while membership is unconfirmed. Results describe a permissions precheck of the submitted state.
+The Verifier returns `MEMBERS_UNCONFIRMED` for the application. Actrium verifies each signed node conclusion and summarizes the observed packages locally. An authenticated connection identifies its endpoints. The rest of the graph shows Profile declarations and discovered candidates. Missing instances, incomplete discovery or missing conclusions prevent a complete local precheck. Package verification uses the archives in `services.packages.artifacts` and their signed Profile digests.

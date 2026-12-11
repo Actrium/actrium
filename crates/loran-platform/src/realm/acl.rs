@@ -5,6 +5,7 @@ use anyhow::Result;
 
 use prost::Message;
 use serde::{Deserialize, Serialize};
+use sqlx::SqliteConnection;
 
 use super::super::RealmError;
 use super::membership::Signer;
@@ -198,9 +199,17 @@ impl ActrAcl {
         from_type: &str,
         to_type: &str,
     ) -> Result<Option<Self>, RealmError> {
-        let db = get_database();
-        let pool = db.get_pool();
+        let mut conn = get_database().get_pool().acquire().await?;
+        Self::get_by_types_on(&mut conn, target_realm, source_realm, from_type, to_type).await
+    }
 
+    async fn get_by_types_on(
+        conn: &mut SqliteConnection,
+        target_realm: &str,
+        source_realm: &str,
+        from_type: &str,
+        to_type: &str,
+    ) -> Result<Option<Self>, RealmError> {
         let mut result = sqlx::query_as::<_, ActrAcl>(
             "SELECT rowid, realm, source_realm, from_type, to_type, access
              FROM actr_acl
@@ -216,7 +225,7 @@ impl ActrAcl {
         .bind(from_type)
         .bind(to_type)
         .bind(source_realm)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
 
         // A Profile update or slot revocation must not leave an old managed
@@ -226,9 +235,8 @@ impl ActrAcl {
                 "SELECT a.owner_key_id FROM actr_acl a WHERE a.rowid=? AND
                  (EXISTS(SELECT 1 FROM managed_service_client c WHERE c.realm=a.realm AND c.client_key_id=a.owner_key_id)
                   OR EXISTS(SELECT 1 FROM managed_actr_registration r WHERE r.realm=a.realm AND r.client_key_id=a.owner_key_id AND r.managed_service=1))",
-            ).bind(rule.rowid).fetch_optional(pool).await?;
+            ).bind(rule.rowid).fetch_optional(&mut *conn).await?;
             if let Some(key_id) = managed_owner {
-                let mut conn = pool.acquire().await?;
                 let current =
                     super::managed_service::Authorization::load(&mut *conn, target_realm, &key_id)
                         .await?;
@@ -239,7 +247,7 @@ impl ActrAcl {
                             .is_ok_and(|sources| sources.contains(from_type))
                 });
                 rule.access &= allowed
-                    && super::membership::check_key_on(&mut conn, target_realm, &key_id)
+                    && super::membership::check_key_on(conn, target_realm, &key_id)
                         .await
                         .is_ok();
             }
@@ -432,6 +440,17 @@ impl ActrAcl {
         from_type: &str,
         to_type: &str,
     ) -> Result<bool, RealmError> {
+        let mut conn = get_database().get_pool().acquire().await?;
+        Self::can_discover_on(&mut conn, source_realm, target_realm, from_type, to_type).await
+    }
+
+    async fn can_discover_on(
+        conn: &mut SqliteConnection,
+        source_realm: &str,
+        target_realm: &str,
+        from_type: &str,
+        to_type: &str,
+    ) -> Result<bool, RealmError> {
         if source_realm != target_realm {
             crate::recording::debug!(
                 "Cross-Realm discovery denied: source_realm={}, target_realm={}",
@@ -440,7 +459,9 @@ impl ActrAcl {
             );
             return Ok(false);
         }
-        match Self::get_by_types(target_realm, source_realm, from_type, to_type).await? {
+        match Self::get_by_types_on(&mut *conn, target_realm, source_realm, from_type, to_type)
+            .await?
+        {
             Some(acl) => {
                 crate::recording::debug!(
                     "ACL rule found: source_realm={}, target_realm={}, from_type={}, to_type={}, access={}",
@@ -452,13 +473,14 @@ impl ActrAcl {
                 );
                 Ok(acl.access())
             }
-            None => Self::managed_dependency(source_realm, from_type, to_type).await,
+            None => Self::managed_dependency(conn, source_realm, from_type, to_type).await,
         }
     }
 
     /// Signed outbound dependencies supply the discovery default for managed Apps.
     /// An explicit Realm or instance policy still takes precedence.
     async fn managed_dependency(
+        conn: &mut SqliteConnection,
         realm: &str,
         from_type: &str,
         to_type: &str,
@@ -480,7 +502,7 @@ impl ActrAcl {
         .bind(realm)
         .bind(from_type)
         .bind(to_type)
-        .fetch_one(get_database().get_pool())
+        .fetch_one(conn)
         .await?)
     }
 
@@ -516,12 +538,32 @@ impl ActrAcl {
         target: &ActrId,
         to_type: &str,
     ) -> Result<bool, RealmError> {
+        let mut conn = get_database().get_pool().acquire().await?;
+        Self::can_discover_actr_on(&mut conn, source_realm, from_type, target, to_type).await
+    }
+
+    /// Apply the discovery ACL against the same database snapshot as the caller's
+    /// accepted App Profile and target identity checks.
+    pub async fn can_discover_actr_on(
+        conn: &mut SqliteConnection,
+        source_realm: &str,
+        from_type: &str,
+        target: &ActrId,
+        to_type: &str,
+    ) -> Result<bool, RealmError> {
         if source_realm != target.realm {
             return Ok(false);
         }
-        let instance_acl = Self::instance_policy(target).await?;
+        let instance_acl: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT acl FROM actr_instance_acl WHERE realm = ? AND serial_number = ?",
+        )
+        .bind(&target.realm)
+        .bind(target.serial_number as i64)
+        .fetch_optional(&mut *conn)
+        .await?;
         let Some(instance_acl) = instance_acl else {
-            return Self::can_discover(source_realm, &target.realm, from_type, to_type).await;
+            return Self::can_discover_on(conn, source_realm, &target.realm, from_type, to_type)
+                .await;
         };
         let acl = Acl::decode(instance_acl.as_slice())
             .map_err(|error| RealmError::ParseError(format!("invalid instance ACL: {error}")))?;
@@ -540,20 +582,10 @@ impl ActrAcl {
             return Ok(false);
         }
         Ok(
-            Self::get_by_types(&target.realm, source_realm, from_type, to_type)
+            Self::get_by_types_on(conn, &target.realm, source_realm, from_type, to_type)
                 .await?
                 .is_none_or(|acl| acl.access()),
         )
-    }
-
-    async fn instance_policy(target: &ActrId) -> Result<Option<Vec<u8>>, RealmError> {
-        Ok(sqlx::query_scalar(
-            "SELECT acl FROM actr_instance_acl WHERE realm = ? AND serial_number = ?",
-        )
-        .bind(&target.realm)
-        .bind(target.serial_number as i64)
-        .fetch_optional(get_database().get_pool())
-        .await?)
     }
 }
 

@@ -1,70 +1,51 @@
 use super::*;
-use actr_protocol::app_profile::{AppPackageSelection, AppProfilePackage};
+use actr_protocol::app_profile::AppPackageSelection;
+use platform::realm::acl::ActrAcl;
 use std::collections::BTreeMap;
 
-struct Selection<'a> {
-    documents: &'a AppPackageSelection,
-    primary: &'a AppProfilePackage,
-    front: &'a AppProfilePackage,
-    service_manifest: Option<&'a actr_pack::ActrPackageManifest>,
+fn selection_for_front<'a>(
+    context: &'a Context,
+    caller: &Caller,
+) -> Result<&'a AppPackageSelection> {
+    let selection = context.profile.selection.as_ref().ok_or(Error::Forbidden)?;
+    let (_, front) = selection.selected().map_err(|_| Error::Trust)?;
+    if caller.claims.actr_type.to_program_identity() != front.r#type {
+        return Err(Error::Forbidden);
+    }
+    Ok(selection)
 }
 
-impl<'a> Selection<'a> {
-    fn get(server: &'a Verifier, context: &'a Context) -> Option<Self> {
-        let documents = context.profile.selection.as_ref()?;
-        let (primary, front) = documents.selected().ok()?;
-        let service_manifest = server
+async fn authorize_target(
+    conn: &mut SqliteConnection,
+    selection: &AppPackageSelection,
+    caller: &Caller,
+    target: &ActrId,
+    registration: &Identity,
+    is_service: bool,
+) -> Result<()> {
+    let kind = registration.kind.to_program_identity();
+    let listed = if is_service {
+        selection.packages[&selection.primary_package].r#type == kind
+    } else {
+        selection
             .packages
-            .as_ref()
-            .and_then(|packages| packages.verified_manifest(primary.fixed_digest()?))
-            .filter(|manifest| manifest.actr_type() == primary.r#type);
-        Some(Self {
-            documents,
-            primary,
-            front,
-            service_manifest,
-        })
+            .values()
+            .any(|package| package.r#type == kind)
+    };
+    if !listed
+        || !ActrAcl::can_discover_actr_on(
+            conn,
+            &caller.id.realm,
+            &caller.claims.actr_type.to_program_identity(),
+            target,
+            &kind,
+        )
+        .await
+        .map_err(unavailable)?
+    {
+        return Err(Error::Forbidden);
     }
-
-    fn matches_front(&self, kind: &ActrType) -> bool {
-        kind.to_string_repr() == self.front.r#type
-    }
-
-    fn matches_service(&self, kind: &ActrType) -> bool {
-        kind.to_string_repr() == self.primary.r#type
-    }
-
-    fn matches_dependency(&self, kind: &ActrType) -> bool {
-        let exact = kind.to_string_repr();
-        let configured = |alias: &str| {
-            self.primary
-                .dependencies
-                .get(alias)
-                .and_then(|reference| self.documents.packages.get(reference))
-                .is_some_and(|selected| selected.r#type == exact)
-        };
-        if let Some(manifest) = self.service_manifest {
-            let program = format!("{}/{}", kind.publisher, kind.name);
-            return manifest.dependencies.iter().any(|(alias, dependency)| {
-                dependency.actr == program
-                    && if self.primary.dependencies.contains_key(alias) {
-                        configured(alias)
-                    } else {
-                        semver::VersionReq::parse(&dependency.version)
-                            .ok()
-                            .zip(semver::Version::parse(&kind.version).ok())
-                            .is_some_and(|(requirement, version)| requirement.matches(&version))
-                    }
-            });
-        }
-        // Even without a locally verified archive the Profile may identify
-        // explicitly bound dependencies. Only the verified archive can prove
-        // that there are no additional members.
-        self.primary
-            .dependencies
-            .keys()
-            .any(|alias| configured(alias))
-    }
+    Ok(())
 }
 
 async fn current(
@@ -99,21 +80,17 @@ pub(super) async fn actr(
     let context = server
         .context(&mut tx, &caller, &request.policy_digest)
         .await?;
-    if target != caller.id
-        && (!Selection::get(server, &context)
-            .is_some_and(|selected| selected.matches_front(&caller.claims.actr_type))
-            || (request.include_state_data && !context.owner))
-    {
-        return Err(Error::Forbidden);
-    }
+    let selection = if target != caller.id {
+        if request.include_state_data && !context.owner {
+            return Err(Error::Forbidden);
+        }
+        Some(selection_for_front(&context, &caller)?)
+    } else {
+        None
+    };
     let registration = identity(&mut tx, &target).await?.ok_or(Error::Missing)?;
-    if target != caller.id
-        && !Selection::get(server, &context).is_some_and(|selected| {
-            selected.matches_service(&registration.kind)
-                || selected.matches_dependency(&registration.kind)
-        })
-    {
-        return Err(Error::Forbidden);
+    if let Some(selection) = selection {
+        authorize_target(&mut tx, selection, &caller, &target, &registration, false).await?;
     }
     let current = current(&mut tx, &target, &registration).await?;
     if let Some(expected) = request.expected_state_digest
@@ -166,29 +143,27 @@ pub(super) async fn application(
     if context.profile.sequence != request.profile_sequence {
         return Err(Error::Changed);
     }
-    let selected = Selection::get(server, &context).ok_or(Error::Forbidden)?;
-    if !selected.matches_front(&caller.claims.actr_type) {
-        return Err(Error::Forbidden);
+    let selection = selection_for_front(&context, &caller)?;
+    if request.service_actr_id.as_deref() == Some(front_id.as_str()) {
+        return Err(Error::Invalid);
     }
     let now = now_ms();
     let mut rows = Vec::new();
     for (name, id) in ids {
         let is_front = id == caller.id;
         let is_service = !is_front && request.service_actr_id.as_deref() == Some(&name);
-        let item = match identity(&mut tx, &id).await? {
-            Some(registration)
-                if is_front
-                    || (is_service && selected.matches_service(&registration.kind))
-                    || (!is_service && selected.matches_dependency(&registration.kind)) =>
-            {
-                match current(&mut tx, &id, &registration).await {
-                    Ok(state) => state.assurance(&context, now).cloned(),
-                    Err(error) => Err(error),
-                }
+        let item = async {
+            let registration = identity(&mut tx, &id).await?.ok_or(Error::Missing)?;
+            if !is_front {
+                authorize_target(&mut tx, selection, &caller, &id, &registration, is_service)
+                    .await?;
             }
-            Some(_) => Err(Error::Forbidden),
-            None => Err(Error::Missing),
-        };
+            current(&mut tx, &id, &registration)
+                .await?
+                .assurance(&context, now)
+                .cloned()
+        }
+        .await;
         rows.push(ActrAssuranceItem {
             actr_id: name,
             outcome: Some(match item {
@@ -200,8 +175,8 @@ pub(super) async fn application(
     tx.commit().await?;
     // V1 does not yet carry a live Front-Service Attach binding proof or validate
     // the cross-member Principal relationship, so the Verifier leaves server-side
-    // application membership unconfirmed and returns verified per-node conclusions
-    // for the desktop to summarize over its live Attach.
+    // application membership unconfirmed and returns eligible per-node conclusions
+    // for the desktop to summarize over the Profile's observable packages.
     let outcome = ApplicationOutcome::ApplicationUnavailableCode("MEMBERS_UNCONFIRMED".into());
     let now = now_ms();
     for row in &mut rows {

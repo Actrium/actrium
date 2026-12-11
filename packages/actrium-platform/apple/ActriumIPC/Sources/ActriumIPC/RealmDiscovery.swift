@@ -41,45 +41,85 @@ public struct RealmDiscoveryTab: Codable, Sendable {
 
 public struct RealmDiscoverySnapshot: Codable, Equatable, Sendable {
     public let realm: String
-    public let frontType: String
-    public let frontId: String?
-    public let serviceType: String
-    public let serviceId: String?
-    public let dependencies: [RealmDiscoveryDependency]
+    public let frontPackage: String
+    public let primaryPackage: String
+    public let packages: [RealmDiscoveryPackage]
+    public let connection: RealmDiscoveryConnection?
+    public let instances: [RealmDiscoveryInstances]
     public let discoveryId: UUID?
 
     public init(
-        realm: String, frontType: String, frontId: String?,
-        serviceType: String, serviceId: String?, dependencies: [RealmDiscoveryDependency], discoveryId: UUID? = nil
+        realm: String, frontPackage: String, primaryPackage: String, packages: [RealmDiscoveryPackage],
+        connection: RealmDiscoveryConnection? = nil, instances: [RealmDiscoveryInstances] = [],
+        discoveryId: UUID? = nil
     ) {
         self.realm = realm
-        self.frontType = frontType
-        self.frontId = frontId
-        self.serviceType = serviceType
-        self.serviceId = serviceId
-        self.dependencies = dependencies
+        self.frontPackage = frontPackage
+        self.primaryPackage = primaryPackage
+        self.packages = packages
+        self.connection = connection
+        self.instances = instances
         self.discoveryId = discoveryId
+    }
+}
+
+public struct RealmDiscoveryPackage: Codable, Equatable, Sendable {
+    public let reference: String
+    public let actrType: String
+    public let dependencies: [RealmDiscoveryDependency]
+
+    public init(reference: String, actrType: String, dependencies: [RealmDiscoveryDependency]) {
+        self.reference = reference
+        self.actrType = actrType
+        self.dependencies = dependencies
     }
 }
 
 public struct RealmDiscoveryDependency: Codable, Equatable, Sendable {
     public let alias: String
+    public let targetPackage: String
+
+    public init(alias: String, targetPackage: String) {
+        self.alias = alias
+        self.targetPackage = targetPackage
+    }
+}
+
+public struct RealmDiscoveryInstances: Codable, Equatable, Sendable {
     public let actrType: String
-    public let actrId: String?
+    public let actrIds: [String]
+    public let limitReached: Bool
     public let errorMessage: String?
 
-    public init(alias: String, actrType: String, actrId: String?, errorMessage: String?) {
-        self.alias = alias
+    public init(actrType: String, actrIds: [String], limitReached: Bool = false, errorMessage: String? = nil) {
         self.actrType = actrType
-        self.actrId = actrId
+        self.actrIds = actrIds
+        self.limitReached = limitReached
         self.errorMessage = errorMessage
+    }
+}
+
+public struct RealmDiscoveryConnection: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case attach
+        case rpc
+    }
+
+    public let frontId: String
+    public let serviceId: String
+    public let kind: Kind
+
+    public init(frontId: String, serviceId: String, kind: Kind) {
+        self.frontId = frontId
+        self.serviceId = serviceId
+        self.kind = kind
     }
 }
 
 public enum RealmDiscoveryProgress: Codable, Equatable, Sendable {
     case profile(RealmDiscoverySnapshot)
-    case connected(frontId: String, serviceId: String)
-    case dependencies([RealmDiscoveryDependency])
+    case connected(RealmDiscoveryConnection)
+    case instances(RealmDiscoveryInstances)
 }
 
 public struct RealmDiscoveryReply: Codable, Sendable {
