@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 // MARK: - Favorites Grid
 
@@ -39,6 +40,9 @@ private struct StartPageSiteIcon: View {
     let cornerRadius: CGFloat
 
     @State private var icon: NSImage?
+    /// Whether the fetched icon carries its own background. A transparent
+    /// icon gets a light plate behind it; one with a background keeps it.
+    @State private var iconIsTransparent = true
 
     /// The icon reads as the tile's subject, so it sits inset on the plate
     /// rather than filling it: an upscaled favicon edge to edge blurs, and the
@@ -47,8 +51,13 @@ private struct StartPageSiteIcon: View {
 
     var body: some View {
         ZStack {
-            // No tinted plate behind the icon: the icon (or the plain first
-            // letter) sits directly on the page, matching the phone start page.
+            // Only transparent artwork needs a plate: a light grey field keeps
+            // it readable. An icon that brings its own background keeps it.
+            if icon == nil || iconIsTransparent {
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(lightPlate)
+            }
+
             if let icon {
                 Image(nsImage: icon)
                     .resizable()
@@ -66,10 +75,48 @@ private struct StartPageSiteIcon: View {
         .task(id: url?.host) {
             guard let url else {
                 icon = nil
+                iconIsTransparent = true
                 return
             }
             icon = await FaviconCache.shared.image(for: url)
+            if let icon {
+                iconIsTransparent = Self.hasTransparentBackground(icon)
+            }
         }
+    }
+
+    /// The light grey field behind transparent artwork, per appearance.
+    private var lightPlate: Color {
+        AppColors.usesDarkAppearance
+            ? Color(nsColor: NSColor(calibratedWhite: 0.20, alpha: 1))
+            : Color(nsColor: NSColor(calibratedWhite: 0.95, alpha: 1))
+    }
+
+    /// Samples the icon and asks whether a meaningful share of it is
+    /// see-through. A logo on a transparent canvas leaves its corners empty;
+    /// an icon that ships a background covers the whole square.
+    private static func hasTransparentBackground(_ image: NSImage) -> Bool {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return true
+        }
+        let side = 16
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let context = CGContext(
+            data: &pixels,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return true }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        var transparentSamples = 0
+        for index in stride(from: 3, to: pixels.count, by: 4) where pixels[index] < 250 {
+            transparentSamples += 1
+        }
+        return transparentSamples > (side * side) / 20
     }
 }
 
