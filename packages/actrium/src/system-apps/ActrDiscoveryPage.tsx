@@ -1,8 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NativeEventEmitter, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  assuranceError, assuranceReasons, effectiveHealth, summarizeLocalAttach, useAssurance,
+  type AssuranceBridge, type AssuranceEvidence, type AssuranceScope, type Health, type NodeHealth,
+} from './discovery-assurance';
 
 type Snapshot = {
   realm: string;
+  discoveryId?: string;
   frontType: string;
   frontId?: string;
   serviceType: string;
@@ -22,7 +27,7 @@ type RealmTab = { tabId: string; bindingId: string; title: string; realm: string
 type RealmDiscoveryBridge = {
   listDiscoveryTabs: (tabId: string) => Promise<RealmTab[]>;
   discover: (tabId: string, sourceTabId: string, sourceBindingId: string, requestId: number) => Promise<Snapshot>;
-};
+} & AssuranceBridge;
 
 type DiscoveryProgress =
   | { kind: 'profile'; snapshot: Snapshot }
@@ -47,19 +52,37 @@ type State =
 let nextDiscoveryRequestId = 0;
 
 function ActrNode({
-  label, type, id, missing = 'Not discovered', error,
-}: { label: string; type: string; id?: string; missing?: string; error?: string }) {
+  label, type, id, missing = 'Not discovered', error, health, showDetails,
+}: {
+  label: string; type: string; id?: string; missing?: string; error?: string;
+  health?: Health; showDetails?: () => void;
+}) {
   return (
     <View style={[styles.node, !id && styles.missingNode]}>
       <Text style={styles.nodeLabel}>{label}</Text>
       <Text selectable style={styles.actrType}>{type}</Text>
       <Text selectable={!!id} style={styles.actrId}>{id ?? missing}</Text>
       {error && <Text selectable style={styles.actrId}>{error}</Text>}
+      {id && health && (
+        <View style={styles.nodeHealth}>
+          <AssuranceBadge health={health} />
+          {showDetails && (
+            <Pressable accessibilityRole="button" onPress={showDetails} style={styles.detailButton}>
+              <Text style={styles.refreshText}>Details</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+      {health?.unavailableCode && assuranceReasons[health.unavailableCode] && (
+        <Text style={styles.detailText}>{assuranceReasons[health.unavailableCode]}</Text>
+      )}
     </View>
   );
 }
 
-function ServiceDependencies({ snapshot, pendingAliases, discovering }: GraphContent) {
+type GraphAssurance = { healthFor(id?: string): Health | undefined; openDetails(id?: string): (() => void) | undefined };
+
+function ServiceDependencies({ snapshot, pendingAliases, discovering, healthFor, openDetails }: GraphContent & GraphAssurance) {
   const { dependencies } = snapshot;
   if (dependencies.length === 0) {
     return <Text style={styles.graphNote}>No Service dependencies listed in the App Profile.</Text>;
@@ -90,6 +113,8 @@ function ServiceDependencies({ snapshot, pendingAliases, discovering }: GraphCon
                 ? (discovering ? 'Discovering…' : 'Not checked')
                 : (dependency.errorMessage ? 'Front could not query this type' : 'Not discovered by Front')}
               error={dependency.errorMessage}
+              health={healthFor(dependency.actrId)}
+              showDetails={openDetails(dependency.actrId)}
             />
           </View>
         </View>
@@ -99,20 +124,80 @@ function ServiceDependencies({ snapshot, pendingAliases, discovering }: GraphCon
   );
 }
 
-function DependencyGraph(graph: GraphContent) {
+function DependencyGraph(graph: GraphContent & GraphAssurance) {
   const { snapshot, discovering } = graph;
   const missing = discovering ? 'Connecting…' : 'Connection unavailable';
   return (
     <View style={styles.graph}>
-      <ActrNode label="Front ACTR" type={snapshot.frontType} id={snapshot.frontId} missing={missing} />
+      <ActrNode label="Front Actr" type={snapshot.frontType} id={snapshot.frontId} missing={missing}
+        health={graph.healthFor(snapshot.frontId)} showDetails={graph.openDetails(snapshot.frontId)} />
       <View style={styles.edgeSlot}>
-        <View accessible accessibilityLabel="App Profile dependency from Front ACTR to Service ACTR" style={styles.edge}>
+        <View accessible accessibilityLabel="App Profile dependency from Front Actr to Service Actr" style={styles.edge}>
           <View style={styles.edgeLine} />
           <View style={styles.arrowhead} />
         </View>
       </View>
-      <ActrNode label="Service ACTR" type={snapshot.serviceType} id={snapshot.serviceId} missing={missing} />
+      <ActrNode label="Service Actr" type={snapshot.serviceType} id={snapshot.serviceId} missing={missing}
+        health={graph.healthFor(snapshot.serviceId)} showDetails={graph.openDetails(snapshot.serviceId)} />
       <ServiceDependencies {...graph} />
+    </View>
+  );
+}
+
+const assuranceAppearance = {
+  VERIFIED_GREEN: { label: 'Verified controlled', color: '#e6fff0', backgroundColor: '#145c38' },
+  PRECHECK_GREEN: { label: 'Package precheck passed (Host unverified)', color: '#b8ebc6', backgroundColor: '#263e35' },
+  PRECHECK_YELLOW: { label: 'Native workload', color: '#f2d98e', backgroundColor: '#493f28' },
+  PRECHECK_RED: { label: 'Permission precheck failed', color: '#ffc3be', backgroundColor: '#503035' },
+  UNVERIFIED: { label: 'Pending verification', color: '#c5cddb', backgroundColor: '#343b47' },
+};
+
+function AssuranceBadge({ health }: { health: Health }) {
+  const appearance = assuranceAppearance[health.status] ?? assuranceAppearance.UNVERIFIED;
+  const label = health.unavailableCode === 'MEMBERS_UNCONFIRMED' ? 'Members unconfirmed' : appearance.label;
+  return <Text style={[styles.badge, { color: appearance.color, backgroundColor: appearance.backgroundColor }]}>{label}</Text>;
+}
+
+type DetailSelection = { actrId: string; digest: string };
+type DetailResult = { evidence?: AssuranceEvidence; error?: string; loading?: boolean };
+
+function AssuranceDetails({
+  row, detail, close, query,
+}: { row: NodeHealth; detail: DetailResult; close(): void; query(): void }) {
+  const evidence = detail.evidence;
+  return (
+    <View style={styles.assuranceDetails}>
+      <Text accessibilityRole="header" style={styles.tabTitle}>Actr assurance</Text>
+      <Text selectable style={styles.actrId}>{row.actrId}</Text>
+      <AssuranceBadge health={row} />
+      {row.findings.map(finding => (
+        <Text selectable key={finding.code + ':' + (finding.capabilityId ?? '')} style={styles.detailText}>
+          {assuranceReasons[finding.code] ?? finding.code}{finding.capabilityId ? ' · ' + finding.capabilityId : ''}
+        </Text>
+      ))}
+      {evidence && (
+        <View style={styles.evidence}>
+          <Text selectable style={styles.detailText}>{evidence.workloadProfile}{evidence.workloadVersion ? ' · ' + evidence.workloadVersion : ''}</Text>
+          <Text selectable style={styles.detailText}>State digest {evidence.stateDigestHex}</Text>
+          <Text selectable style={styles.detailText}>Verifier {evidence.verifierUrl}</Text>
+          <Text selectable style={styles.detailText}>Valid until {new Date(evidence.expiresAtMs).toLocaleString()}</Text>
+          {evidence.requestedCapabilities.map(capability => (
+            <Text selectable key={capability.id} style={styles.detailText}>{capability.id}{capability.optional ? ' (optional)' : ''}</Text>
+          ))}
+          {evidence.components.length > 0 && <Text selectable style={styles.detailText}>Components {evidence.components.join(', ')}</Text>}
+        </View>
+      )}
+      {detail.error && <Text accessibilityRole="alert" style={styles.detailText}>{assuranceReasons[detail.error]}</Text>}
+      <View style={styles.nodeHealth}>
+        {!evidence && (
+          <Pressable accessibilityRole="button" onPress={query} disabled={detail.loading} style={styles.detailButton}>
+            <Text style={styles.refreshText}>{detail.loading ? 'Checking access…' : 'Show evidence'}</Text>
+          </Pressable>
+        )}
+        <Pressable accessibilityRole="button" onPress={close} style={styles.detailButton}>
+          <Text style={styles.refreshText}>Close</Text>
+        </Pressable>
+      </View>
     </View>
   );
 }
@@ -237,6 +322,80 @@ function DiscoveryView({
   const graph = state.status === 'ready' && state.content.kind === 'graph' ? state.content : undefined;
   const loading = state.status === 'loading' || graph?.discovering === true;
   const error = state.status === 'error' ? state.message : graph?.error;
+  const bridge = NativeModules.RealmService as Partial<RealmDiscoveryBridge> | undefined;
+  const discoveryId = graph?.snapshot.discoveryId;
+  const scope = useMemo<AssuranceScope | undefined>(() => source && discoveryId
+    ? { tabId, sourceTabId: source.tabId, sourceBindingId: source.bindingId, discoveryId }
+    : undefined, [tabId, source, discoveryId]);
+  const assurance = useAssurance(scope, bridge);
+  const review = assurance.review;
+  const [selection, setSelection] = useState<DetailSelection>();
+  const [detail, setDetail] = useState<DetailResult>({});
+  const detailRequest = useRef(0);
+  const latestReview = useRef(review?.reviewId);
+  latestReview.current = review?.reviewId;
+  const rowFor = (id?: string) => id ? review?.rows.find(row => row.actrId === id) : undefined;
+  const isLive = (row?: NodeHealth): row is NodeHealth => !!row?.stateDigestHex
+    && (row.validUntilMs ?? 0) > Math.max(assurance.now, Date.now());
+  const selectedRow = rowFor(selection?.actrId);
+  const visibleDetail = isLive(selectedRow) && selectedRow.stateDigestHex === selection?.digest
+    ? selectedRow
+    : undefined;
+  const closeDetail = () => {
+    detailRequest.current += 1;
+    setSelection(undefined);
+    setDetail({});
+  };
+  useEffect(() => {
+    if (!visibleDetail) closeDetail();
+  }, [visibleDetail?.actrId, visibleDetail?.stateDigestHex, discoveryId]);
+  const showEvidence = async () => {
+    if (!visibleDetail?.stateDigestHex || !scope || !review || !bridge?.queryActrAssuranceDetail) return;
+    const request = ++detailRequest.current;
+    const reviewId = review.reviewId;
+    setDetail({ loading: true });
+    try {
+      const response = await bridge.queryActrAssuranceDetail({
+        ...scope, reviewId, actrId: visibleDetail.actrId, expectedStateDigestHex: visibleDetail.stateDigestHex,
+      });
+      if (detailRequest.current === request && latestReview.current === reviewId) {
+        const evidence = response.evidence;
+        if (response.reviewId === reviewId && evidence.actrId === visibleDetail.actrId
+          && evidence.stateDigestHex === visibleDetail.stateDigestHex && evidence.expiresAtMs > Date.now()) {
+          setDetail({ evidence });
+        } else {
+          setDetail({ error: 'STATE_CHANGED' });
+        }
+      }
+    } catch (error) {
+      if (detailRequest.current === request && latestReview.current === reviewId) {
+        setDetail({ error: assuranceError(error) });
+      }
+    } finally {
+      if (detailRequest.current === request) setDetail(current => ({ ...current, loading: false }));
+    }
+  };
+  const graphAssurance: GraphAssurance = {
+    healthFor: id => scope ? effectiveHealth(rowFor(id), assurance.now) : undefined,
+    openDetails: id => {
+      const row = rowFor(id);
+      if (!isLive(row) || !row.stateDigestHex) return undefined;
+      const chosen = { actrId: row.actrId, digest: row.stateDigestHex };
+      return () => {
+        detailRequest.current += 1;
+        setDetail({});
+        setSelection(chosen);
+      };
+    },
+  };
+  const application = effectiveHealth(review?.application, assurance.now);
+  const applicationReason = application.unavailableCode ?? assurance.error;
+  const localAttachSummary = review
+    && application.unavailableCode === 'MEMBERS_UNCONFIRMED'
+    && graph?.snapshot.frontId
+    && graph?.snapshot.serviceId
+    ? summarizeLocalAttach(rowFor(graph.snapshot.frontId), rowFor(graph.snapshot.serviceId), assurance.now)
+    : undefined;
 
   return (
     <ScrollView style={styles.page} contentContainerStyle={styles.content}>
@@ -263,16 +422,33 @@ function DiscoveryView({
         <Text style={styles.message}>{source ? 'Loading App Profile…' : 'Loading open Realm tabs…'}</Text>
       )}
       {error && <Text accessibilityRole="alert" style={styles.message}>{error}</Text>}
+      {scope && (
+        <View style={styles.applicationHealth}>
+          <Text style={styles.tabTitle}>Application assurance</Text>
+          <AssuranceBadge health={application} />
+          {applicationReason && <Text style={styles.detailText}>{assuranceReasons[applicationReason]}</Text>}
+          {localAttachSummary && (
+            <View style={styles.localAttachSummary}>
+              <Text style={styles.listTitle}>Local Attach summary</Text>
+              <AssuranceBadge health={localAttachSummary} />
+              {localAttachSummary.unavailableCode && assuranceReasons[localAttachSummary.unavailableCode] && (
+                <Text style={styles.detailText}>{assuranceReasons[localAttachSummary.unavailableCode]}</Text>
+              )}
+            </View>
+          )}
+        </View>
+      )}
       {state.status === 'ready' && (state.content.kind === 'graph'
-        ? <DependencyGraph {...state.content} />
+        ? <DependencyGraph {...state.content} {...graphAssurance} />
         : <RealmTabList tabs={state.content.tabs} onSelect={onSelect} />)}
+      {visibleDetail && <AssuranceDetails row={visibleDetail} detail={detail} close={closeDetail} query={showEvidence} />}
     </ScrollView>
   );
 }
 
 export function ActrDiscoveryPage({ tabId }: { tabId: string }) {
   const [source, setSource] = useState<RealmTab | null>(null);
-  return <DiscoveryView key={source?.tabId ?? 'list'} tabId={tabId} source={source} onSelect={setSource} />;
+  return <DiscoveryView key={source ? source.tabId + '/' + source.bindingId : 'list'} tabId={tabId} source={source} onSelect={setSource} />;
 }
 
 const styles = StyleSheet.create({
@@ -290,6 +466,14 @@ const styles = StyleSheet.create({
   listTitle: { color: '#b0b9ca', fontSize: 13, marginBottom: 4 },
   tabRow: { backgroundColor: '#202735', borderColor: '#4e617e', borderWidth: 1, borderRadius: 8, padding: 14 },
   tabTitle: { color: '#f2f4f8', fontSize: 15, fontWeight: '600' },
+  applicationHealth: { width: '100%', maxWidth: 680, marginTop: 24, backgroundColor: '#202735', padding: 14, borderRadius: 8, gap: 8 },
+  localAttachSummary: { borderTopWidth: 1, borderTopColor: '#344156', paddingTop: 10, marginTop: 4, gap: 6 },
+  nodeHealth: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  badge: { alignSelf: 'flex-start', borderRadius: 4, paddingHorizontal: 8, paddingVertical: 4, fontSize: 12 },
+  detailButton: { borderColor: '#536176', borderWidth: 1, borderRadius: 6, paddingHorizontal: 9, paddingVertical: 5 },
+  assuranceDetails: { width: '100%', maxWidth: 680, padding: 16, borderRadius: 8, marginTop: 12, backgroundColor: '#202735', gap: 8 },
+  evidence: { gap: 5, marginVertical: 6 },
+  detailText: { color: '#c7d1e0', fontSize: 13 },
   graph: { width: '100%', alignItems: 'center', paddingTop: 40, paddingBottom: 16 },
   node: { width: '100%', maxWidth: 350, padding: 18, borderRadius: 10, borderWidth: 1, borderColor: '#58719c', backgroundColor: '#202735' },
   missingNode: { borderColor: '#4e5665', backgroundColor: '#1e2128' },

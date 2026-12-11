@@ -6,6 +6,16 @@ import ReactAppDependencyProvider
 
 private let logger = AppLogger.reactNative
 
+extension Notification.Name {
+    /// Posted after a `RuntimeInstance` invalidates its bridge and drops every
+    /// cached root view. The pool rebuilds the bridge on the next `loadContent`
+    /// while the tab metadata stays intact, so observers that hold per-session
+    /// state must treat this as the Guest session ending.
+    static let actriumRuntimeInstanceDidInvalidate = Notification.Name(
+        "ActriumRuntimeInstanceDidInvalidate"
+    )
+}
+
 // Easy Log Functions - Output to os.Logger(and optional remote servers)
 /// Convenience logging helpers.
 ///
@@ -217,6 +227,9 @@ final class RuntimeInstance {
         let bridge = self.bridge
         self.bridge = nil
         bridge?.invalidate()
+        // The pool keeps the tab bindings, so this is the only signal that the
+        // Guest bridge behind those tabs is gone until the next rebuild.
+        NotificationCenter.default.post(name: .actriumRuntimeInstanceDidInvalidate, object: self)
     }
 
     deinit {

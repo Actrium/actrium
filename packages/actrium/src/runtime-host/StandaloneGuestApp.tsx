@@ -244,6 +244,9 @@ type FileImportBridge = {
 };
 type FileExportBridge = {
   save?(tabId: string, reloadKey: number, name: string, base64: string): Promise<FileExportSaveOutput>;
+  saveInWindow?(
+    tabId: string, reloadKey: number, windowId: string, name: string, base64: string
+  ): Promise<FileExportSaveOutput>;
 };
 
 const requestNativeCapabilityGrant = (
@@ -386,7 +389,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     }
     const menus = createGuestMenuComponents(tab.id, tab.reloadKey ?? 0, (error) => {
       logToNative(`[StandaloneGuestApp] Guest menu failed: ${String(error)}`);
-    }, nativeModules?.GuestMenu);
+    }, nativeModules?.GuestMenu, tab.windowId);
     if (v1?.ok && !menus && guestMenuNames.some((name) => v1.manifest.components.includes(name))) {
       failMissingFeature('Native menus are unavailable.');
       return;
@@ -460,7 +463,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
 
     const fileImport = (nativeModules?.GuestFileImport ?? NativeModules.GuestFileImport) as FileImportBridge | undefined;
     const fileExport = (nativeModules?.GuestFileExport ?? NativeModules.GuestFileExport) as FileExportBridge | undefined;
-    const nativeSave = fileExport?.save?.bind(fileExport, tab.id, tab.reloadKey ?? 0);
+    const nativeSave = tab.windowId && fileExport?.saveInWindow
+      ? fileExport.saveInWindow.bind(fileExport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileExport?.save?.bind(fileExport, tab.id, tab.reloadKey ?? 0);
     const nativePick = tab.windowId && fileImport?.pickInWindow
       ? fileImport.pickInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
       : fileImport?.pick?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
@@ -712,7 +717,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         unsubscribeRootError();
         engine.destroy();
       };
-      await engine.loadBundle(guestScript, { containerHeight, containerWidth });
+      await engine.loadBundle(guestScript, { containerHeight, containerWidth, platformOS: Platform.OS });
       update();
       setTimeout(update, 0);
     };

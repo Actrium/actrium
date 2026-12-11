@@ -48,7 +48,11 @@ function useMarkdownSelection(rendererKey) {
     let handle = null;
     return {
       enabled: true,
-      toolbar: false,
+      toolbar: surface?.toolbar === true,
+      onAction(request) {
+        const text = typeof request.payload === 'string' ? request.payload : request.text;
+        if (text) surface?.writeText(text);
+      },
       onHandleReady(next) {
         if (handle) surface?.update(handle, false);
         handle = next;

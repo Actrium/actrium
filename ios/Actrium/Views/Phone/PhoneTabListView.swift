@@ -1,5 +1,6 @@
 import SwiftUI
 import Kingfisher
+import ActriumCore
 
 /// Safari-style tab switcher — the "edit view" of the shell.
 ///
@@ -22,6 +23,9 @@ struct PhoneTabListView: View {
     var onDone: () -> Void
 
     @State private var segment: Segment = .recentlyVisited
+    @State private var isSearchActive = false
+    @State private var searchText = ""
+    @FocusState private var isSearchFieldFocused: Bool
     @Namespace private var segmentNamespace
 
     private let columns = [
@@ -31,8 +35,18 @@ struct PhoneTabListView: View {
 
     private let controlSize: CGFloat = 54
 
-    private var bookmarkedTabs: [Tab] {
-        viewModel.tabs.filter { $0.isBookmarked }
+    /// Bookmarks are URL-keyed and live independently of open tabs, so a
+    /// favorite stays in this list after its tab is closed.
+    private var bookmarks: [AppleBrowserBookmarkItem] {
+        viewModel.bookmarks
+    }
+
+    private var visibleTabs: [Tab] {
+        PhoneTabListFilter.tabs(viewModel.tabs, query: searchText, displayTitle: viewModel.displayTitle(for:))
+    }
+
+    private var visibleBookmarks: [AppleBrowserBookmarkItem] {
+        PhoneTabListFilter.bookmarks(bookmarks, query: searchText)
     }
 
     var body: some View {
@@ -62,45 +76,93 @@ struct PhoneTabListView: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            circleControl("magnifyingglass", accessibility: TM.active.search(), action: openSearch)
+            if isSearchActive {
+                searchField
+                    .frame(maxWidth: .infinity)
 
-            Spacer()
+                Button("Cancel", action: dismissSearch)
+                    .font(.system(size: 16))
+                    .foregroundStyle(ActriumTheme.label)
+            } else {
+                circleControl("magnifyingglass", accessibility: TM.active.search(), action: openSearch)
 
-            Menu {
-                Button {
-                    addTab()
-                } label: {
-                    Label("New Tab", systemImage: "plus.square")
-                }
-                Button {
-                    openSystemTab(.history)
-                } label: {
-                    Label(SystemTabType.history.title, systemImage: SystemTabType.history.icon)
-                }
-                Button {
-                    openSystemTab(.bookmarks)
-                } label: {
-                    Label(SystemTabType.bookmarks.title, systemImage: SystemTabType.bookmarks.icon)
-                }
-                Button {
-                    openSystemTab(.settings)
-                } label: {
-                    Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
-                }
-                if !viewModel.tabs.isEmpty {
-                    Divider()
-                    Button(role: .destructive) {
-                        closeAllTabs()
+                Spacer()
+
+                Menu {
+                    Button {
+                        addTab()
                     } label: {
-                        Label(TM.tabContextMenu.closeOtherTabs(), systemImage: "xmark")
+                        Label("New Tab", systemImage: "plus.square")
                     }
+                    Button {
+                        openSystemTab(.history)
+                    } label: {
+                        Label(SystemTabType.history.title, systemImage: SystemTabType.history.icon)
+                    }
+                    Button {
+                        openSystemTab(.bookmarks)
+                    } label: {
+                        Label(SystemTabType.bookmarks.title, systemImage: SystemTabType.bookmarks.icon)
+                    }
+                    Button {
+                        openSystemTab(.settings)
+                    } label: {
+                        Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
+                    }
+                    if !viewModel.tabs.isEmpty {
+                        Divider()
+                        Button(role: .destructive) {
+                            closeAllTabs()
+                        } label: {
+                            Label(TM.tabContextMenu.closeOtherTabs(), systemImage: "xmark")
+                        }
+                    }
+                } label: {
+                    circleControlLabel("ellipsis")
                 }
-            } label: {
-                circleControlLabel("ellipsis")
             }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 16))
+                .foregroundStyle(ActriumTheme.secondaryLabel)
+
+            TextField("Search", text: $searchText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 16))
+                .foregroundStyle(ActriumTheme.label)
+                .focused($isSearchFieldFocused)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .accessibilityLabel("Search")
+
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(ActriumTheme.secondaryLabel)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear Search")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: controlSize)
+        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 2)
+                .opacity(isSearchFieldFocused ? 1 : 0)
+                .animation(.easeOut(duration: 0.12), value: isSearchFieldFocused)
+        }
     }
 
     // MARK: - Active grid
@@ -110,15 +172,18 @@ struct PhoneTabListView: View {
             ScrollView {
                 if viewModel.tabs.isEmpty {
                     emptyState
+                } else if visibleTabs.isEmpty {
+                    noResultsState
                 } else {
                     LazyVGrid(columns: columns, spacing: 22) {
-                        ForEach(viewModel.tabs) { tab in
+                        ForEach(visibleTabs) { tab in
                             PhoneTabCardView(
                                 tab: tab,
                                 viewModel: viewModel,
                                 historyVM: historyVM,
                                 animation: animation,
                                 onSelect: {
+                                    dismissSearch()
                                     withAnimation(.easeInOut(duration: 0.2)) {
                                         viewModel.currentTabId = tab.id
                                     }
@@ -139,6 +204,7 @@ struct PhoneTabListView: View {
                     Color.clear.frame(height: 24).id("bottomSpacer")
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: viewModel.tabs.count) { oldCount, newCount in
                 if newCount > oldCount {
                     withAnimation {
@@ -153,16 +219,18 @@ struct PhoneTabListView: View {
 
     private var bookmarksList: some View {
         ScrollView {
-            if bookmarkedTabs.isEmpty {
+            if bookmarks.isEmpty {
                 emptyState
+            } else if visibleBookmarks.isEmpty {
+                noResultsState
             } else {
                 LazyVStack(spacing: 0) {
-                    ForEach(bookmarkedTabs) { tab in
+                    ForEach(visibleBookmarks, id: \.id) { bookmark in
                         BookmarkRow(
-                            tab: tab,
-                            snapshotLoader: { viewModel.loadSnapshotIfNeeded(for: tab.id) },
+                            bookmark: bookmark,
                             onOpen: {
-                                viewModel.switchToTab(id: tab.id)
+                                guard let tab = viewModel.openBookmark(bookmark) else { return }
+                                dismissSearch()
                                 onSelect(tab)
                             }
                         )
@@ -174,6 +242,7 @@ struct PhoneTabListView: View {
                 .padding(.horizontal, 20)
             }
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     // MARK: - Bottom bar
@@ -259,6 +328,22 @@ struct PhoneTabListView: View {
         .padding(.vertical, 80)
     }
 
+    private var noResultsState: some View {
+        VStack(spacing: 43) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 44, weight: .light))
+                .foregroundStyle(ActriumTheme.secondaryLabel)
+
+            Text("No Results")
+                .font(.system(size: 20))
+                .foregroundColor(Color(hex: "#565656"))
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 80)
+    }
+
     private func circleControl(
         _ symbol: String,
         accessibility: String,
@@ -287,9 +372,18 @@ struct PhoneTabListView: View {
     }
 
     private func openSearch() {
-        let tab = viewModel.openSystemTab(.globalSearch)
-        viewModel.switchToTab(id: tab.id)
-        onDone()
+        withAnimation(.snappy(duration: 0.22)) {
+            isSearchActive = true
+        }
+        isSearchFieldFocused = true
+    }
+
+    private func dismissSearch() {
+        isSearchFieldFocused = false
+        withAnimation(.snappy(duration: 0.22)) {
+            searchText = ""
+            isSearchActive = false
+        }
     }
 
     private func openSystemTab(_ type: SystemTabType) {
@@ -337,16 +431,7 @@ struct PhoneTabCardView: View {
     }
 
     private func toggleBookmark() {
-        let newBookmarkStatus = !tab.isBookmarked
-        if let index = viewModel.tabs.firstIndex(where: { $0.id == tab.id }) {
-            viewModel.tabs[index].isBookmarked = newBookmarkStatus
-            viewModel.scheduleSaveTabs()
-        }
-        NotificationCenter.default.post(
-            name: .tabBookmarkChangedFromNative,
-            object: nil,
-            userInfo: tab.runtimeBookmarkChangedUserInfo(isBookmarked: newBookmarkStatus)
-        )
+        viewModel.toggleBookmark(for: tab.id)
     }
 
     private func closeOtherTabs() {
@@ -381,7 +466,7 @@ struct PhoneTabCardView: View {
             viewModel.loadSnapshotIfNeeded(for: tab.id)
         }
         .contextMenu {
-            if displayTitle != TM.active.blackTab() {
+            if displayTitle != TM.active.blackTab(), tab.supportsBookmark {
                 Button {
                     toggleBookmark()
                 } label: {
@@ -489,15 +574,14 @@ struct PhoneTabCardView: View {
 // MARK: - Bookmark row
 
 private struct BookmarkRow: View {
-    let tab: Tab
-    let snapshotLoader: () -> Void
+    let bookmark: AppleBrowserBookmarkItem
     let onOpen: () -> Void
 
     var body: some View {
         Button(action: onOpen) {
             HStack(spacing: 12) {
                 ZStack(alignment: .topTrailing) {
-                    if let icon = tab.icon, let url = URL(string: icon) {
+                    if let icon = bookmark.favicon, let url = URL(string: icon) {
                         KFImage(url)
                             .resizable()
                             .scaledToFit()
@@ -505,24 +589,27 @@ private struct BookmarkRow: View {
                             .clipShape(RoundedRectangle(cornerRadius: 7))
                     } else {
                         RoundedRectangle(cornerRadius: 7)
-                            .fill(Color(hslString: tab.backgroundColor))
+                            .fill(ActriumTheme.tabContentBackground)
                             .frame(width: 32, height: 32)
+                            .overlay(
+                                Image(systemName: "globe")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(ActriumTheme.secondaryLabel)
+                            )
                     }
                 }
                 .frame(width: 32, height: 32)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(tab.title)
+                    Text(bookmark.title)
                         .font(.system(size: 16))
                         .foregroundStyle(ActriumTheme.label)
                         .lineLimit(1)
 
-                    if let url = tab.url {
-                        Text(url.absoluteString)
-                            .font(.system(size: 12))
-                            .foregroundStyle(ActriumTheme.secondaryLabel)
-                            .lineLimit(1)
-                    }
+                    Text(bookmark.address)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ActriumTheme.secondaryLabel)
+                        .lineLimit(1)
                 }
 
                 Spacer(minLength: 0)
@@ -531,7 +618,6 @@ private struct BookmarkRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onAppear(perform: snapshotLoader)
     }
 }
 struct PhoneBrowserView: View {
@@ -643,5 +729,34 @@ private extension UIView {
             responder = r.next
         }
         return nil
+    }
+}
+
+// MARK: - Search filtering
+
+enum PhoneTabListFilter {
+    static func tabs(
+        _ tabs: [Tab],
+        query: String,
+        displayTitle: (Tab) -> String
+    ) -> [Tab] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return tabs }
+        return tabs.filter { tab in
+            displayTitle(tab).localizedCaseInsensitiveContains(query)
+                || (tab.url?.absoluteString.localizedCaseInsensitiveContains(query) ?? false)
+        }
+    }
+
+    static func bookmarks(
+        _ bookmarks: [AppleBrowserBookmarkItem],
+        query: String
+    ) -> [AppleBrowserBookmarkItem] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return bookmarks }
+        return bookmarks.filter { bookmark in
+            bookmark.title.localizedCaseInsensitiveContains(query)
+                || bookmark.address.localizedCaseInsensitiveContains(query)
+        }
     }
 }

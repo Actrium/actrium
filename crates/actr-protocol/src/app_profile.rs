@@ -18,7 +18,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use thiserror::Error;
 
+mod connections;
 mod selection;
+pub use connections::ConnectionOverrides;
 pub use selection::{AppPackageSelection, FrontUpdate, PackageSelectionChange};
 pub const MAX_APP_PROFILE_BYTES: usize = 64 * 1024;
 
@@ -59,6 +61,8 @@ pub struct AppProfile {
     pub issuer: RealmIssuer,
     pub provider: ActrFacilityProvider,
     pub policy: RealmPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<crate::verifier::RealmVerifier>,
     /// RFC 3339 signing time, informational only.
     pub issued_at: String,
     pub signature: DetachedSignature,
@@ -695,6 +699,9 @@ impl AppProfile {
             && self.app.status == AppStatus::Active
         {
             return Err("active Realm needs primary_package, front_package and packages".into());
+        }
+        if let Some(verifier) = &self.verifier {
+            verifier.validate()?;
         }
         check_endpoint_url(&self.issuer.url, "https")
             .map_err(|error| format!("issuer.url: {error}"))?;

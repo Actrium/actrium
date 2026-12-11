@@ -25,6 +25,39 @@ const existingDirs = (paths) =>
 const resolveWithDefault = (context, moduleName, platform) =>
   context.resolveRequest(context, moduleName, platform);
 
+// The native Supramark renderer and its SVG backend are linked on both Apple
+// shells. iOS is gated on the staging manifest written by
+// ios/Scripts/install-supramark-ios-local.sh: the published @goaskaway
+// packages ship no iOS binaries, so an unstaged install must keep resolving
+// to the "unavailable" fallback. Every manifest line is re-verified here
+// (podspec sha256, xcframework presence), so a dependency reinstall that
+// replaces a staged package disables the renderer again even when the marker
+// file itself survives. The Podfile applies the same verification.
+const crypto = require('crypto');
+const supramarkIosStagingMarker = path.join(projectNodeModules, '.supramark-ios-staged');
+const supramarkIosPackages = path.join(projectNodeModules, '@goaskaway');
+const supramarkIosStagingValid = () => {
+  let lines;
+  try {
+    lines = fs.readFileSync(supramarkIosStagingMarker, 'utf8')
+      .split('\n').map((line) => line.trim()).filter(Boolean);
+  } catch {
+    return false;
+  }
+  if (lines.length === 0) return false;
+  return lines.every((line) => {
+    if (/^D\s+/.test(line)) {
+      return fs.existsSync(path.join(supramarkIosPackages, line.replace(/^D\s+/, '')));
+    }
+    const [hash, ...rest] = line.split(/\s+/);
+    const file = path.join(supramarkIosPackages, rest.join(' '));
+    if (!hash || rest.length === 0 || !fs.existsSync(file)) return false;
+    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') === hash;
+  });
+};
+const usesSupramarkRenderer = (platform) =>
+  platform === 'macos' || (platform === 'ios' && supramarkIosStagingValid());
+
 const defaultConfig = getDefaultConfig(projectRoot);
 const customConfig = {
   projectRoot,
@@ -65,18 +98,21 @@ const customConfig = {
           filePath: path.join(projectRoot, 'src/runtime-host/shims/keel-native-workers.stub.js'),
         };
       }
-      if (platform === 'macos' && moduleName === './guest-svg-renderer') {
+      // Match the module name first: the staging validation below is
+      // synchronous filesystem work and must only run for these renderer
+      // aliases, never for unrelated imports.
+      if (moduleName === './guest-svg-renderer' && usesSupramarkRenderer(platform)) {
         return {
           type: 'sourceFile',
           filePath: path.join(projectRoot, 'src/runtime-host/guest-svg-renderer.rnsvg.js'),
         };
       }
-      if (platform === 'macos' && (
+      if ((
         moduleName === 'react-native-svg' || moduleName === 'react-native-svg/lib/commonjs/xml'
-      )) {
+      ) && usesSupramarkRenderer(platform)) {
         return { type: 'sourceFile', filePath: path.join(projectRoot, 'src/runtime-host/guest-diagram-svg.js') };
       }
-      if (platform === 'macos' && moduleName === './guest-markdown-renderer') {
+      if (moduleName === './guest-markdown-renderer' && usesSupramarkRenderer(platform)) {
         return {
           type: 'sourceFile',
           filePath: path.join(projectRoot, 'src/runtime-host/guest-markdown-renderer.supramark.js'),

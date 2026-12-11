@@ -32,13 +32,6 @@ try {
   const caps = await (await apiGet("/admin/api/capabilities")).json();
   assert(caps.provider_id && caps.package_verifier_available);
 
-  await page.goto(url("/admin/apps"));
-  await button("Create app").click();
-  assert.equal(await field("App ID").count(), 0);
-  for (let i = 0; i < 3; i++) await button("Add Service package").click();
-  await button("Remove Service package service-4").click();
-  assert.equal(await field("service package service-4 href").count(), 0);
-
   const original = {
     primary_package: "service", front_package: "front",
     packages: {
@@ -48,9 +41,22 @@ try {
       front: fixture("front"),
     },
   };
+  await page.route(url("/admin/api/published-packages"), (route) => route.fulfill({
+    json: Object.entries(original.packages).map(([ref, pkg]) => ({
+      actr_type: pkg.type, sha256: pkg.sha256, href: pkg.href,
+      runtime: ref === "front" ? "keel.guest/1" : "actr.native/1",
+    })),
+  }));
+  await page.goto(url("/admin/apps"));
+  await button("Create app").click();
+  assert.equal(await field("App ID").count(), 0);
+  for (let i = 0; i < 3; i++) await button("Add actr package").click();
+  await button("Remove actr package service-4").click();
+  assert.equal(await button("Select published actr package · service-4").count(), 0);
   for (const [ref, pkg] of Object.entries(original.packages)) {
-    const prefix = ref === "service" || ref === "front" ? ref : "service package " + ref;
-    for (const [key, value] of Object.entries(pkg)) await field(prefix + " " + key).fill(value);
+    const slot = ref === "service" ? "Main actr package" : ref === "front" ? "Front package" : "actr package · " + ref;
+    await button("Select published " + slot).click();
+    await page.getByRole("option").filter({ hasText: pkg.type }).click();
   }
 
   const toggle = field("Edit complete package selection");
@@ -83,12 +89,9 @@ try {
 
   await json.fill(JSON.stringify(changed, null, 2));
   await toggle.uncheck();
-  assert.equal(await field("service type").inputValue(), changed.packages.runtime.type);
-  assert.equal(await field("front type").inputValue(), changed.packages.interface.type);
-  assert.equal(await field("service package service-2 href").inputValue(), changed.packages["service-2"].href);
-  assert(await button("Remove Service package service-2").isDisabled());
-  changed.packages["service-3"].href = "https://packages.example.org/extra-two-updated.actr";
-  await field("service package service-3 href").fill(changed.packages["service-3"].href);
+  await button("Select published Main actr package").getByText(changed.packages.runtime.type, { exact: true }).waitFor();
+  await button("Select published Front package").getByText(changed.packages.interface.type, { exact: true }).waitFor();
+  assert(await button("Remove actr package service-2").isDisabled());
   await toggle.check();
   assert.deepEqual(JSON.parse(await json.inputValue()), changed);
   await toggle.uncheck();

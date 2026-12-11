@@ -658,6 +658,7 @@ fn linked_runtime_config(dir: &TempDir) -> actr_config::RuntimeConfig {
         signaling_url: url::Url::parse("ws://localhost:8081/signaling/ws").unwrap(),
         realm: "test7@example.com".to_string(),
         issuer_endpoint: "http://localhost:8081/issuer".to_string(),
+        verifier: None,
         realm_client_key: None,
         visible_in_discovery: true,
         acl: test_acl(),
@@ -908,6 +909,7 @@ async fn linked_manifest_identity_rejects_actr_type_override() {
         tags: vec![],
         scripts: std::collections::HashMap::new(),
         binary: None,
+        wasm_fuel_per_invocation: None,
         build: None,
         config_dir: dir.path().to_path_buf(),
     };

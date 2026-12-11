@@ -36,7 +36,7 @@ try {
     $helperOutput = Split-Path -Parent (Resolve-Path -LiteralPath $helperExecutable).Path
 
     Invoke-Checked cargo @('build', '--locked', '--release', '-p', 'actrium-core', '-p', 'libactr',
-        '--lib', '--target-dir', $target)
+        '--lib', '--features', 'actrium-core/guest-storage-sqlcipher', '--target-dir', $target)
     $commonBindings = Join-Path $repo 'windows/tests/ffi'
     $core = Join-Path $target 'windows-rnw-package/core'
     $runtime = Join-Path $target 'windows-rnw-package/runtime'

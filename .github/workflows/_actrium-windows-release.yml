@@ -129,6 +129,7 @@ jobs:
             Version = $env:APP_VERSION
           }
           ./windows/packaging/package-rnw.ps1 @packageOptions
+          ./windows/tests/ffi/verify.ps1 -CoreBindgen $packageOptions.CoreBindgen -CoreLibrary (Join-Path $payload 'actrium_core.dll')
 
           $build = Join-Path $env:RUNNER_TEMP 'actrium-installer-build'
           $setup = ./windows/packaging/build-installer.ps1 -PublishDirectory $payload -OutputDirectory $build -Version $env:APP_VERSION

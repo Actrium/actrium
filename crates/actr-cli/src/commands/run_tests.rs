@@ -1,12 +1,79 @@
 use super::{
-    DETACHED_READY_POLL_INTERVAL, DetachedRuntimeStartup, short_wid,
-    wait_for_detached_runtime_ready,
+    DETACHED_READY_POLL_INTERVAL, DetachedRuntimeStartup, RunCommand, configure_wasm_fuel,
+    short_wid, wait_for_detached_runtime_ready,
 };
 use crate::commands::runtime_state::{RuntimeRecord, RuntimeStateStore};
 use chrono::Utc;
+use clap::Parser;
+use std::num::NonZeroU64;
 use std::process::Command as StdCommand;
+use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
+
+#[derive(Parser)]
+struct ManagedRunArgs {
+    #[command(flatten)]
+    run: RunCommand,
+}
+
+#[test]
+fn managed_wasm_fuel_is_explicit_and_nonzero() {
+    let args = ManagedRunArgs::try_parse_from([
+        "actr",
+        "--managed-ready-file",
+        "/tmp/ready",
+        "--wasm-fuel-per-invocation",
+        "100000000",
+    ])
+    .unwrap();
+    assert_eq!(
+        args.run.wasm_fuel_per_invocation.unwrap().get(),
+        100_000_000
+    );
+    assert!(
+        ManagedRunArgs::try_parse_from([
+            "actr",
+            "--managed-ready-file",
+            "/tmp/ready",
+            "--wasm-fuel-per-invocation",
+            "0",
+        ])
+        .is_err()
+    );
+    assert!(
+        ManagedRunArgs::try_parse_from(["actr", "--wasm-fuel-per-invocation", "100000000",])
+            .is_err()
+    );
+}
+
+#[test]
+fn managed_wasm_fuel_override_preserves_other_limits() {
+    let root = TempDir::new().unwrap();
+    let make_config =
+        || actr_hyper::HyperConfig::new(root.path(), Arc::new(actr_hyper::StaticTrust::dev_only()));
+    let original = make_config().resolved_wasm_limits();
+    assert_eq!(
+        configure_wasm_fuel(make_config(), None, None).resolved_wasm_limits(),
+        original
+    );
+    let updated = configure_wasm_fuel(
+        make_config(),
+        NonZeroU64::new(100_000_000),
+        NonZeroU64::new(1),
+    )
+    .resolved_wasm_limits();
+    let mut expected = original;
+    expected.fuel_per_invocation = 100_000_000;
+    assert_eq!(updated, expected);
+    let ceiling = NonZeroU64::new(2_000_000);
+    let configured = configure_wasm_fuel(make_config(), None, ceiling);
+    assert_eq!(
+        configured.wasm_fuel_policy,
+        ceiling.map(actr_hyper::WasmFuelPolicy::PackageCapped)
+    );
+    assert_eq!(configured.resolved_wasm_limits(), original);
+}
 
 #[test]
 fn test_short_wid_handles_short_values() {

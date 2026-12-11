@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 class HomeViewModel(
     private val stateMachine: HomeNavigationStateMachine,
     verifiedFronts: Channel<VerifiedRealmFront>,
+    webNavigations: Channel<WebNavigation>,
 ) : ViewModel() {
 
     val state: StateFlow<HomeUiState> = stateMachine.state
@@ -29,6 +30,10 @@ class HomeViewModel(
     // Verified results remain queued while no Activity is started. Each result
     // is consumed once by the Activity that is current when collection resumes.
     val verifiedFronts = verifiedFronts.receiveAsFlow()
+
+    // Web navigations need no verification; they share the same delivery
+    // channel pattern as verified Fronts.
+    val webNavigations = webNavigations.receiveAsFlow()
 
     private val effectChannel = Channel<HomeEffect>(Channel.BUFFERED)
     val effects: kotlinx.coroutines.flow.Flow<HomeEffect> = effectChannel.receiveAsFlow()
@@ -69,6 +74,8 @@ class HomeViewModel(
     fun displayAddress(text: String) = stateMachine.displayAddress(text)
 
     fun isNavigationCurrent(generation: Int): Boolean = stateMachine.isNavigationCurrent(generation)
+
+    fun currentGeneration(): Int = stateMachine.currentGeneration()
 
     fun invalidateNavigation() = stateMachine.invalidateNavigation()
 

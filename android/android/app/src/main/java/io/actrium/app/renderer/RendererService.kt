@@ -13,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.view.Display
 import android.view.SurfaceControlViewHost
+import android.widget.FrameLayout
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactRootView
 import io.actrium.app.BuildConfig
@@ -58,7 +59,10 @@ open class RendererService : Service() {
 
     private data class TabSurface(
         val scvh: SurfaceControlViewHost,
-        val view: ReactRootView,
+        /** Stable root installed into the SCVH; committed Guests swap in as
+        *  its child because ViewRootImpl installs an SCVH root only once. */
+        val container: FrameLayout,
+        var view: ReactRootView,
         val hostToken: IBinder?,
     )
 
@@ -73,6 +77,7 @@ open class RendererService : Service() {
             val frontRevision = config?.getString("frontRevision")?.takeIf { it.isNotEmpty() }
                 ?: error("The Front revision is missing")
             val existing = tabs[tabId]
+            if (existing != null) RendererGuestMenus.dismiss(tabId)
             if (existing != null && existing.hostToken == hostToken) {
                 existing.scvh.relayout(width, height)
                 return@runOnMainAndWait Bundle().apply {
@@ -86,10 +91,19 @@ open class RendererService : Service() {
                 .getDisplay(Display.DEFAULT_DISPLAY)
             val displayContext = createDisplayContext(display)
             val view = existing?.view ?: buildGuestView(displayContext, tabId, frontRevision)
+            existing?.container?.removeView(view)
             existing?.scvh?.release()
+            val container = FrameLayout(displayContext)
+            container.addView(
+                view,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
-            scvh.setView(view, width, height)
-            tabs[tabId] = TabSurface(scvh, view, hostToken)
+            scvh.setView(container, width, height)
+            tabs[tabId] = TabSurface(scvh, container, view, hostToken)
             AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
         }
@@ -126,10 +140,21 @@ open class RendererService : Service() {
             val tab = tabs[tabId]
                 ?: return@runOnMainAndWait "The Guest renderer tab is no longer available"
             RendererGuestHolder.setGuestCode(tabId, staged.code, staged.profileJson)
-            // Keep the currently mounted Guest untouched until Home commits
-            // this navigation. Only now replace its root and initial props.
+            // Mount the committed Guest in a fresh root view. Unmounting and
+            // restarting the same ReactRootView loses the root when the RN
+            // context is still initializing, leaving the surface blank. Only
+            // the container's child swaps; the SCVH root stays attached.
+            val newView = buildGuestView(tab.view.context, tabId, staged.frontRevision)
+            tab.container.removeAllViews()
+            tab.container.addView(
+                newView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
             tab.view.unmountReactApplication()
-            startGuestApplication(tab.view, tabId, staged.frontRevision)
+            tab.view = newView
             AppLog.i(TAG) { "guest bundle committed for $tabId (pid=${Process.myPid()})" }
             null
         }
@@ -181,7 +206,7 @@ open class RendererService : Service() {
 
         override fun closeTab(tabId: String) {
             mainHandler.post {
-                tabs.remove(tabId)?.let(::releaseTabSurface)
+                tabs.remove(tabId)?.let { releaseTabSurface(tabId, it) }
                 stagedPackages.keys.removeIf { it.tabId == tabId }
                 RendererGuestHolder.remove(tabId)
                 AppLog.i(TAG) { "closeTab $tabId (pid=${Process.myPid()})" }
@@ -228,7 +253,8 @@ open class RendererService : Service() {
     override fun onDestroy() {
         RendererCapabilityDispatcher.setTransport(null)
         mainHandler.post {
-            tabs.values.forEach(::releaseTabSurface)
+            tabs.forEach { (tabId, tab) -> releaseTabSurface(tabId, tab) }
+            RendererGuestMenus.dismissAll()
             tabs.clear()
             stagedPackages.clear()
         }
@@ -237,7 +263,8 @@ open class RendererService : Service() {
 
     /** Runs on the renderer main thread so React can execute JS cleanup before
      *  the embedded surface and its native resources are released. */
-    private fun releaseTabSurface(tab: TabSurface) {
+    private fun releaseTabSurface(tabId: String, tab: TabSurface) {
+        RendererGuestMenus.unregister(tabId, tab.view)
         tab.view.unmountReactApplication()
         tab.scvh.release()
     }
@@ -253,6 +280,7 @@ open class RendererService : Service() {
         // UIManager.createView fails with "Root node ... doesn't exist".
         reactRootView.setIsFabric(BuildConfig.IS_NEW_ARCHITECTURE_ENABLED)
         startGuestApplication(reactRootView, tabId, frontRevision)
+        RendererGuestMenus.register(tabId, reactRootView)
         return reactRootView
     }
 

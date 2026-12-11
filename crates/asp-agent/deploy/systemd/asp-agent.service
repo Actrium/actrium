@@ -1,0 +1,17 @@
+[Unit]
+Description=ASP Agent for this VM
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=asp-agent
+Group=asp-agent
+StateDirectory=asp-agent
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/asp-agent run --config /etc/asp/agent.toml
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

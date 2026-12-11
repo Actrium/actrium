@@ -810,13 +810,22 @@ impl RuntimeContext {
     /// fails with `SERVICE_NOT_FOUND`.
     pub async fn discover_service(&self, package_type: &ActrType) -> ActrResult<ActrId> {
         let candidates = self
-            .discover_candidates(package_type, SERVICE_CANDIDATE_COUNT, false)
+            .discover_service_candidates(package_type, SERVICE_CANDIDATE_COUNT)
             .await?;
         let realm = match &self.session_state {
             Some(session_state) => session_state.actr_id().await.realm,
             None => self.self_id.realm.clone(),
         };
         Ok(select_service(package_type, &realm, candidates)?)
+    }
+
+    /// Discover up to `count` Service instances in one signaling response.
+    pub async fn discover_service_candidates(
+        &self,
+        package_type: &ActrType,
+        count: u32,
+    ) -> ActrResult<Vec<ActrId>> {
+        self.discover_candidates(package_type, count, false).await
     }
 
     /// Internal: Send discovery request to signaling server

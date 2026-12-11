@@ -86,10 +86,19 @@ async fn handle(
         .ok_or_else(unknown)?;
     request.verify(&key.public_key).map_err(|_| unknown())?;
     let signer = membership::authenticate(key).await?;
+    if membership::is_managed_service_client(&signer.realm, &signer.key_id).await? {
+        return Err(MembershipError::new(
+            Code::Forbidden,
+            "managed Service keys cannot manage Realm membership",
+        ));
+    }
     use_nonce(&request.nonce, expires_at).await?;
 
     match request.op {
         MembershipOp::Join => unreachable!("handled above"),
+        MembershipOp::AuthorizeManagedServices | MembershipOp::RedeemManagedServiceInvite => {
+            Err(invalid(&"use the managed application admission endpoint"))
+        }
         MembershipOp::CreateInvite => {
             let invite_expires_at = request
                 .invite_expires_at

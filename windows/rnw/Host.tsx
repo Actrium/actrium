@@ -12,6 +12,7 @@ interface RendererModule extends TurboModule {
 }
 
 type Props = { view: string; tab: TabConfig };
+type GuestPermissions = { revision: number; grants: Record<string, string> };
 
 const renderer = TurboModuleRegistry.get<RendererModule>('ActriumRenderer');
 
@@ -41,7 +42,10 @@ function RuntimeApp({ view, tab }: Props) {
   const [bounds, setBounds] = React.useState<{ width: number; height: number }>();
   const [installed] = React.useState(() => renderer?.installSandbox() === true);
   const [bridgeError, setBridgeError] = React.useState(false);
-  const [permissions, setPermissions] = React.useState<{ revision: number; grants: Record<string, string> }>();
+  const [permissions, setPermissions] = React.useState<GuestPermissions>();
+  const applyPermissions = React.useCallback((updated: GuestPermissions) => {
+    setPermissions(previous => previous && previous.revision >= updated.revision ? previous : updated);
+  }, []);
   const request = React.useCallback(async (method: string, payload: object) => {
     if (!renderer) throw new Error('The ACTR renderer transport is unavailable.');
     return JSON.parse(await renderer.request(JSON.stringify({ view, method, payload })));
@@ -58,8 +62,7 @@ function RuntimeApp({ view, tab }: Props) {
   const nativeModules = React.useMemo(() => ({
     CapabilityPermission: {
       requestGrant: async (_tab: string, capability: string) => {
-        const updated = await request('permission.request', { capability });
-        setPermissions(previous => previous && previous.revision >= updated.revision ? previous : updated);
+        applyPermissions(await request('permission.request', { capability }));
       },
     },
     Clipboard: {
@@ -108,19 +111,24 @@ function RuntimeApp({ view, tab }: Props) {
       perform: (_tab: string, documentId: string, operation: string, inputJson: string) =>
         request('storage.perform', { documentId, operation, inputJson }),
     },
-  }), [request]);
+  }), [applyPermissions, request]);
 
   React.useEffect(() => {
     if (!installed) report('The Windows Keel sandbox is unavailable.', 'ACTR_HOST_FEATURE_MISSING');
   }, [installed, report]);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const listener = DeviceEventEmitter.addListener('actriumWindowsEvent', (raw: string) => {
       const event = JSON.parse(raw);
-      if (event.view === view) DeviceEventEmitter.emit(event.kind, { ...event.value, tabId: tab.id });
+      if (event.view !== view) return;
+      if (event.kind === 'guestPermissions') {
+        applyPermissions(event.value);
+        return;
+      }
+      DeviceEventEmitter.emit(event.kind, { ...event.value, tabId: tab.id });
     });
     return () => listener.remove();
-  }, [tab.id, view]);
+  }, [applyPermissions, tab.id, view]);
 
   return (
     <View style={{ flex: 1, backgroundColor: tab.backgroundColor }} onLayout={({ nativeEvent: { layout } }) => {

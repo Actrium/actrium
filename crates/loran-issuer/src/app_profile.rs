@@ -40,6 +40,7 @@ use crate::signer_client_wrapper::SignerClientWrapper;
 
 mod connections;
 mod package_verification;
+use connections::ConnectionOverridesExt;
 pub use connections::{ConnectionDefaults, ConnectionOverrides, provider_signaling_endpoint};
 
 /// Signer key name, and descriptor key id, of a domain's Realm signing key.
@@ -125,7 +126,7 @@ pub async fn list_issuer_key(
 }
 
 /// The Actr Facility Provider endpoints a Loran-signed App Profile names.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProviderEndpoints {
     /// Actr Facility Provider ID, also the domain whose Realm signing key Loran holds.
     pub provider_id: String,
@@ -146,6 +147,9 @@ pub struct ProfileChange {
     /// Template used at creation. Retain the signed ID on later revisions.
     pub application_template_id: Option<String>,
     pub connection_overrides: ConnectionOverrides,
+    /// Trusted, persisted endpoint snapshot for the first managed Profile only.
+    /// Never accepted as public API input; retries must not read new defaults.
+    pub creation_endpoints: Option<ProviderEndpoints>,
     pub retire: bool,
     /// The owner who requested the change. The Profile is stored only if,
     /// in the storing transaction, it still is the owner.
@@ -183,6 +187,7 @@ pub struct AppProfiles {
     member: OnceCell<(u32, RealmSigningKeys)>,
     /// One Profile signed at a time, so sequences never collide.
     signing: Mutex<()>,
+    verifier: Option<Arc<platform::config::verifier::VerifierPolicies>>,
 }
 
 impl AppProfiles {
@@ -199,7 +204,97 @@ impl AppProfiles {
             sqlite_path,
             member: OnceCell::new(),
             signing: Mutex::new(()),
+            verifier: None,
         }
+    }
+
+    pub fn with_verifier(
+        mut self,
+        verifier: Option<Arc<platform::config::verifier::VerifierPolicies>>,
+    ) -> Self {
+        self.verifier = verifier;
+        self
+    }
+
+    pub fn verifier(&self) -> Option<&Arc<platform::config::verifier::VerifierPolicies>> {
+        self.verifier.as_ref()
+    }
+
+    async fn ensure_verifier_key(&self, realm: &str) -> Result<(u32, [u8; 32]), ProfileError> {
+        self.signer
+            .ensure_named_key(&format!("realm-verifier:{realm}"))
+            .await
+            .map_err(|error| ProfileError::Unavailable(format!("Verifier Signer: {error}")))
+    }
+
+    pub async fn sign_verifier_assurance(
+        &self,
+        realm: &str,
+        public_key: &[u8; 32],
+        message: &[u8],
+    ) -> Result<Option<Vec<u8>>, ProfileError> {
+        let (key, actual) = self.ensure_verifier_key(realm).await?;
+        if &actual != public_key {
+            return Ok(None);
+        }
+        self.signer
+            .sign(key, message)
+            .await
+            .map(Some)
+            .map_err(|error| ProfileError::Unavailable(format!("Verifier Signer: {error}")))
+    }
+
+    async fn verifier_config(
+        &self,
+        realm: &str,
+    ) -> Result<Option<actr_protocol::verifier::RealmVerifier>, ProfileError> {
+        let Some(settings) = &self.verifier else {
+            return Ok(None);
+        };
+        let Some(Some(policy)) = settings.realms.get(realm) else {
+            return Ok(None);
+        };
+        let (_, key) = self.ensure_verifier_key(realm).await?;
+        let config = actr_protocol::verifier::RealmVerifier {
+            url: settings.url.clone(),
+            public_key: hex::encode(key),
+            policy_digest: hex::encode(policy.digest),
+        };
+        config.validate().map_err(ProfileError::Invalid)?;
+        Ok(Some(config))
+    }
+
+    async fn publish_verifier_updates(&self) -> Result<(), ProfileError> {
+        let Some(settings) = &self.verifier else {
+            return Ok(());
+        };
+        for (realm, policy) in &settings.realms {
+            if policy.is_none() || !self.holds_key_for(realm) {
+                continue;
+            }
+            let result = async {
+                let Some(record) = AppProfileRecord::get(realm).await? else {
+                    return Ok(());
+                };
+                let profile: AppProfile = serde_json::from_str(&record.document)
+                    .map_err(|error| ProfileError::Invalid(error.to_string()))?;
+                if profile.app.status != ProfileStatus::Active {
+                    return Ok(());
+                }
+                let current = self.verifier_config(realm).await?;
+                if current != profile.verifier {
+                    self.republish(realm).await?;
+                }
+                Ok::<(), ProfileError>(())
+            }
+            .await;
+            if let Err(error) = result {
+                platform::recording::warn!(
+                    "Could not publish Verifier Profile for {realm}: {error}"
+                );
+            }
+        }
+        Ok(())
     }
 
     pub fn provider_id(&self) -> &str {
@@ -208,6 +303,10 @@ impl AppProfiles {
 
     pub fn connection_defaults(&self) -> ConnectionDefaults {
         self.endpoints.connection_defaults()
+    }
+
+    pub fn provider_endpoints(&self) -> ProviderEndpoints {
+        self.endpoints.clone()
     }
 
     /// Whether Loran holds the Realm signing key of `realm`'s domain.
@@ -318,7 +417,7 @@ impl AppProfiles {
             .map(|record| record.verify_for_update(keys))
             .transpose()?;
         let connection_overrides = if let Some(previous) = &previous {
-            if !change.connection_overrides.is_empty() {
+            if !change.connection_overrides.is_empty() || change.creation_endpoints.is_some() {
                 return Err(ProfileError::Invalid(
                     "connection overrides can only be set when creating an app".into(),
                 ));
@@ -380,7 +479,19 @@ impl AppProfiles {
                 change.retire,
             )
             .await?;
-        connection_overrides.apply(&mut document, &self.endpoints);
+        let endpoints = change
+            .creation_endpoints
+            .as_ref()
+            .unwrap_or(&self.endpoints);
+        if change.creation_endpoints.is_some() {
+            document["issuer"]["url"] = json!(endpoints.issuer_url);
+            document["provider"] = json!(ActrFacilityProvider {
+                id: endpoints.provider_id.clone(),
+                signaling: endpoints.signaling.clone(),
+                ice: endpoints.ice.clone(),
+            });
+        }
+        connection_overrides.apply(&mut document, endpoints);
         document["policy"] = json!(change.policy.unwrap_or(current.policy));
         let signature = self
             .signer
@@ -463,6 +574,27 @@ impl AppProfiles {
         });
         if let Some(id) = application_template_id {
             document["app"]["application_template_id"] = json!(id);
+        }
+        if !retire {
+            let accepted = AppProfileRecord::get(realm)
+                .await?
+                .map(|record| serde_json::from_str::<AppProfile>(&record.document))
+                .transpose()
+                .map_err(|error| ProfileError::Invalid(error.to_string()))?
+                .and_then(|profile| profile.verifier);
+            if let Some(verifier) = self.verifier_config(realm).await? {
+                if accepted
+                    .as_ref()
+                    .is_some_and(|old| old.public_key != verifier.public_key)
+                {
+                    return Err(ProfileError::Invalid(
+                        "Realm Verifier Signer key differs from the accepted Profile".into(),
+                    ));
+                }
+                document["verifier"] = json!(verifier);
+            } else if let Some(accepted) = accepted {
+                document["verifier"] = json!(accepted);
+            }
         }
         if let Some(selection) = selection {
             document["primary_package"] = json!(selection.primary_package);
@@ -852,6 +984,9 @@ impl AppProfiles {
                 let fetch = |url: String| async move { fetcher.get(&url).await };
                 if let Err(error) = profiles.refresh(fetch).await {
                     platform::recording::warn!("App Profile refresh failed: {error}");
+                }
+                if let Err(error) = profiles.publish_verifier_updates().await {
+                    platform::recording::warn!("Verifier Profile publication failed: {error}");
                 }
                 let now = chrono::Utc::now().timestamp();
                 if let Err(error) = profiles.maintain_issuer_keys(now).await {

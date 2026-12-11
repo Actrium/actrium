@@ -1,0 +1,58 @@
+{
+  "assurance_ttl_ms": "300000",
+  "host_catalogs": [
+    {
+      "workload_profile": "actr.component/1",
+      "host_build_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "catalog_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+      "capability_classes": {
+        "actor.call": "NO_EGRESS",
+        "actor.receive": "NO_EGRESS",
+        "net.https": "POSSIBLE_EGRESS",
+        "wasi.data.read-only": "NO_EGRESS",
+        "wasi.data.read-write": "POSSIBLE_EGRESS"
+      }
+    },
+    {
+      "workload_profile": "keel.guest/1",
+      "host_build_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+      "catalog_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+      "capability_classes": {
+        "service.call": "NO_EGRESS",
+        "service.on": "NO_EGRESS",
+        "service.tell": "UNIMPLEMENTED_HOST_CAPABILITY",
+        "host:service-stream.send": "NO_EGRESS",
+        "host:service-stream.closeUpload": "NO_EGRESS",
+        "host:service-stream.register": "NO_EGRESS",
+        "host:service-stream.unregister": "NO_EGRESS",
+        "host:service-stream.onChunk": "NO_EGRESS",
+        "host:assets.read": "UNIMPLEMENTED_HOST_CAPABILITY",
+        "host:clipboard.write": "POSSIBLE_EGRESS",
+        "host:tab.setTitle": "POSSIBLE_EGRESS",
+        "host:local-storage.getItem": "NO_EGRESS",
+        "host:local-storage.removeItem": "NO_EGRESS",
+        "host:local-storage.setItem": "POSSIBLE_EGRESS",
+        "host:local-storage.replaceItems": "POSSIBLE_EGRESS",
+        "host:notifications.show": "UNIMPLEMENTED_HOST_CAPABILITY",
+        "host:camera.capturePhoto": "UNIMPLEMENTED_HOST_CAPABILITY",
+        "host:microphone.record": "UNIMPLEMENTED_HOST_CAPABILITY",
+        "host:speech.recognize": "POSSIBLE_EGRESS",
+        "host:speech.onInterimResult": "NO_EGRESS",
+        "host:speech.stop": "NO_EGRESS",
+        "host:speech.onStateChange": "NO_EGRESS",
+        "host:tts.speak": "POSSIBLE_EGRESS",
+        "host:tts.stop": "NO_EGRESS",
+        "host:location.getCurrentPosition": "UNIMPLEMENTED_HOST_CAPABILITY",
+        "host:external-link.open": "UNIMPLEMENTED_HOST_CAPABILITY",
+        "host:navigate.navigate": "UNIMPLEMENTED_HOST_CAPABILITY",
+        "host:file-import.pick": "NO_EGRESS",
+        "host:file-import.openPreview": "POSSIBLE_EGRESS",
+        "host:file-import.release": "NO_EGRESS",
+        "host:file-export.save": "POSSIBLE_EGRESS",
+        "host:share.share": "UNIMPLEMENTED_HOST_CAPABILITY",
+        "host:net.request": "UNIMPLEMENTED_HOST_CAPABILITY",
+        "system:diagnostics.view": "UNIMPLEMENTED_HOST_CAPABILITY"
+      }
+    }
+  ]
+}

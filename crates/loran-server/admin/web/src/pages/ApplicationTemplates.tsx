@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ApplicationPublisherLayout } from "../components/layout/ApplicationPublisherLayout";
-import { emptyPackageSelection, PackageSelectionFields, parseSelection } from "../components/apps/PackageSelectionFields";
+import { emptyPackageSelection, PackageSelectionFields, parseSelection, selectionComplete } from "../components/apps/PackageSelectionFields";
 import { ConfirmModal } from "../components/ui/ConfirmModal";
 import { ManagementDialog } from "../components/ui/ManagementDialog";
 import { ManagementTable, managementButton, managementCard, managementCell, managementRow } from "../components/ui/ManagementControls";
+import { TablePagination, usePagination } from "../components/ui/TablePagination";
 import { api, type ApplicationTemplate, type ApplicationTemplateInput } from "../lib/api";
 
 const field = "rounded-lg border border-gray-300 px-3 py-2 text-sm";
@@ -46,14 +47,13 @@ function TemplateEditor({ existing, onClose, onSaved }: {
     setError("");
     if (next) {
       setSource(JSON.stringify({ name, selection }, null, 2));
-    } else {
+    } else if (source.trim()) {
       try {
         const parsed = readTemplate(source, existing?.id);
         setName(parsed.name);
         setSelection(parsed.selection);
       } catch (err) {
-        setError((err as Error).message);
-        return;
+        setError("Could not apply JSON. The visual draft was kept. " + (err as Error).message);
       }
     }
     setEditingJson(next);
@@ -62,6 +62,10 @@ function TemplateEditor({ existing, onClose, onSaved }: {
   async function save(event: FormEvent) {
     event.preventDefault();
     setError("");
+    if (!editingJson && !selectionComplete(selection)) {
+      setError("Please select all required .actr packages.");
+      return;
+    }
     setSaving(true);
     try {
       const template = readTemplate(editingJson ? source : JSON.stringify({ name, selection }), existing?.id);
@@ -76,8 +80,8 @@ function TemplateEditor({ existing, onClose, onSaved }: {
   return (
     <ManagementDialog title={title} busy={saving} onClose={onClose}>
       <div role="group" aria-label="Template editor mode" className="mb-4 flex gap-2">
-        <button type="button" aria-pressed={!editingJson} disabled={saving} className={editingJson ? managementButton.secondary : managementButton.primary} onClick={() => setMode(false)}>Form</button>
-        <button type="button" aria-pressed={editingJson} disabled={saving} className={editingJson ? managementButton.primary : managementButton.secondary} onClick={() => setMode(true)}>JSON</button>
+        <button type="button" aria-pressed={!editingJson} disabled={saving} className={editingJson ? managementButton.secondary : managementButton.primary} onClick={() => setMode(false)}>Visual configuration</button>
+        <button type="button" aria-pressed={editingJson} disabled={saving} className={editingJson ? managementButton.primary : managementButton.secondary} onClick={() => setMode(true)}>Edit JSON</button>
       </div>
       <form onSubmit={save} className="space-y-4">
         <fieldset disabled={saving} className="grid gap-3">
@@ -85,6 +89,7 @@ function TemplateEditor({ existing, onClose, onSaved }: {
             <label className="grid gap-1 text-sm font-medium text-gray-700">
               Application template JSON
               <textarea rows={16} aria-invalid={Boolean(error)} className={field + " font-mono"} value={source} onChange={(event) => setSource(event.target.value)} required spellCheck={false} />
+              <small className="text-gray-500">An empty editor keeps your visual draft.</small>
             </label>
           ) : (
             <>
@@ -113,6 +118,7 @@ export function ApplicationTemplates() {
   const [editing, setEditing] = useState<ApplicationTemplate | null | undefined>();
   const [deleting, setDeleting] = useState<ApplicationTemplate | null>(null);
   const [removing, setRemoving] = useState(false);
+  const pagination = usePagination(templates ?? [], 20);
 
   useEffect(() => {
     let active = true;
@@ -153,8 +159,8 @@ export function ApplicationTemplates() {
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {templates && (
         <div className={managementCard + " overflow-hidden"}>
-          <ManagementTable label="Application Templates" columns={["Template", "Service packages", "Front package", "Actions"]}>
-            {templates.map((item) => (
+          <ManagementTable label="Application Templates" columns={["Template", "actr packages", "Front package", "Actions"]}>
+            {pagination.pagedItems.map((item) => (
               <tr key={item.id} className={managementRow}>
                 <td className={managementCell}>
                   <span className="font-medium text-gray-900">{item.name}</span>
@@ -176,6 +182,15 @@ export function ApplicationTemplates() {
             ))}
             {templates.length === 0 && <tr><td colSpan={4} className={managementCell + " text-gray-500"}>No application templates yet.</td></tr>}
           </ManagementTable>
+          <TablePagination
+            label="Application Templates pagination"
+            page={pagination.page}
+            pageSize={pagination.pageSize}
+            totalItems={pagination.totalItems}
+            totalPages={pagination.totalPages}
+            onPageChange={pagination.setPage}
+            onPageSizeChange={pagination.setPageSize}
+          />
         </div>
       )}
       {editing !== undefined && <TemplateEditor existing={editing} onClose={() => setEditing(undefined)} onSaved={saved} />}

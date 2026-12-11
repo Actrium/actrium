@@ -655,6 +655,21 @@ impl AppProfileRecord {
             )));
         }
 
+        if previous_digest.is_none() {
+            // Freeze the exact first signed bytes with publication, not in a
+            // later HTTP/outbox step. A crash or a subsequent Profile revision
+            // must not change the managed operation's dispatch on replay.
+            sqlx::query(
+                "UPDATE asp_application_plan SET signed_profile=?1
+                 WHERE signed_profile IS NULL AND operation_id IN (
+                     SELECT operation_id FROM asp_application_dispatch WHERE realm=?2
+                 )",
+            )
+            .bind(document)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+        }
         let mut activated = false;
         let mut owner_invite = None;
         match profile.app.status {
