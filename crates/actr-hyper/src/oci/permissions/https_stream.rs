@@ -72,6 +72,30 @@ struct TransferProgress {
     access_lost: Option<ActrError>,
 }
 
+/// Activations started by one WASM RPC. The request scope keeps them alive
+/// until the RPC reply is committed, even after the Guest returns.
+#[cfg(feature = "wasm-engine")]
+#[derive(Default)]
+pub(crate) struct StreamActivations(Mutex<Vec<Arc<StreamAccess>>>);
+
+#[cfg(feature = "wasm-engine")]
+impl StreamActivations {
+    pub(crate) fn track(&self, access: &Arc<StreamAccess>) {
+        self.0.lock().unwrap().push(Arc::clone(access));
+    }
+
+    pub(crate) fn abort(&self) -> Option<String> {
+        let mut first_dispatch = None;
+        for access in self.0.lock().unwrap().iter() {
+            let dispatched = access.abort_activation();
+            if first_dispatch.is_none() {
+                first_dispatch = dispatched;
+            }
+        }
+        first_dispatch
+    }
+}
+
 impl StreamAccess {
     fn prepare_dispatch(&self, may_have_side_effects: bool) -> ActrResult<Option<String>> {
         let operation_id = may_have_side_effects.then(|| uuid::Uuid::new_v4().to_string());
@@ -82,7 +106,7 @@ impl StreamAccess {
     }
 
     #[cfg(feature = "wasm-engine")]
-    pub(crate) fn abort_activation(&self) -> Option<String> {
+    fn abort_activation(&self) -> Option<String> {
         // The same lock protects the final access check and the dispatch ID.
         // Either cancellation wins before dispatch, or the caller sees the ID.
         let progress = self.progress.lock().unwrap();

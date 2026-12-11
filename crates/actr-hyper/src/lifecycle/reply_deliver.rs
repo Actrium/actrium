@@ -284,11 +284,11 @@ impl ReplyDeliver {
                 _ => result.clone(),
             };
             dedup.complete(&self.shared.dedup_key, cached);
+        } else {
+            result = RequestScope::check_reply(self.shared.scope.as_deref(), result);
         }
 
-        // Release the outstanding-reply registry slot (RFC-0323 §5/§7 gauge).
-        // Idempotent: if a sweep already evicted this attempt, this is a no-op.
-        // The attempt ID is essential when the same request ID is retried.
+        // Release the outstanding-reply slot after committing the result.
         if let Some(outstanding_replies) = self.shared.outstanding_replies.upgrade() {
             outstanding_replies
                 .complete_attempt(self.shared.attempt_id)
@@ -298,8 +298,8 @@ impl ReplyDeliver {
         // Send the RESPONSE envelope (if emit_response). The mailbox ACK is
         // NOT done here: per RFC-0323 §4 the EXPLICIT pump ACKs at
         // dispatch-completion (handler return), which already ran before this
-        // spawned task fires. Only the reply half runs here.
-        let result = RequestScope::check_reply(self.shared.scope.as_deref(), result);
+        // spawned task fires. Use the committed result so delivery and dedup
+        // agree even if the deadline passes while releasing the slot.
         if let Some(_msg_id) = &self.sink.msg_id {
             // Mailbox path
             let caller = self

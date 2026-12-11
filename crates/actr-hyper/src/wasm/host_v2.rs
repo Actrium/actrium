@@ -399,11 +399,7 @@ impl HostWithStore<HostState> for HostState {
                 let (batch, access) =
                     streams.read_with_activation(&entry.ctx, &handle, cursor, |access| {
                         check_https_stream_scope(entry)?;
-                        entry
-                            .stream_activations
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .push(Arc::clone(access));
+                        entry.stream_activations.track(access);
                         Ok(())
                     })?;
                 access.check()?;
@@ -1574,19 +1570,9 @@ impl WasmWorkloadV2 {
             }
         };
         let uncertain = || {
-            let mut stream_dispatch = None;
-            if let Some(activations) = &stream_activations {
-                for access in activations
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .iter()
-                {
-                    let dispatch = access.abort_activation();
-                    if stream_dispatch.is_none() {
-                        stream_dispatch = dispatch;
-                    }
-                }
-            }
+            let stream_dispatch = stream_activations
+                .as_deref()
+                .and_then(|streams| streams.abort());
             active_egress
                 .as_ref()
                 .and_then(|active| {

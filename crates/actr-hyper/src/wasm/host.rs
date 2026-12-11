@@ -50,6 +50,7 @@ use wasmtime_wasi::p2::bindings::filesystem::preopens::Host as WasiPreopens;
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use crate::config::{WasiDataGrant, WasmRuntimeLimits};
+use crate::https_stream::StreamActivations;
 use crate::request_scope::RequestScope;
 use crate::workload::{HostAbiFn, InvocationContext};
 
@@ -189,8 +190,6 @@ impl<F: std::future::Future + ?Sized> Drop for CallerRuntimeFuture<F> {
 /// [`HostState::invocations`].
 pub(super) type ActiveEgress = Arc<std::sync::Mutex<Vec<Arc<OnceLock<String>>>>>;
 pub(super) type EgressIds = Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>;
-pub(super) type StreamActivations =
-    Arc<std::sync::Mutex<Vec<Arc<crate::https_stream::StreamAccess>>>>;
 
 pub(crate) struct InvocationEntry {
     pub(crate) ctx: InvocationContext,
@@ -199,7 +198,7 @@ pub(crate) struct InvocationEntry {
     pub(super) active_egress: ActiveEgress,
     pub(super) uncertain_egress: EgressIds,
     pub(super) cancelled_egress: EgressIds,
-    pub(super) stream_activations: StreamActivations,
+    pub(super) stream_activations: Arc<StreamActivations>,
     pub(super) pending_reply: Option<ReplyOutcome>,
     pub(crate) host_abi: HostAbiFn,
     pub(crate) reply_deliver: Option<Arc<dyn Deliver>>,
@@ -619,6 +618,9 @@ impl HostState {
                 .as_ref()
                 .map(|_| Arc::new(AtomicBool::new(false)))
         });
+        let stream_activations = request_scope
+            .as_deref()
+            .map_or_else(Arc::default, RequestScope::https_stream_activations);
         self.invocations.insert(
             token,
             InvocationEntry {
@@ -628,7 +630,7 @@ impl HostState {
                 active_egress: Arc::default(),
                 uncertain_egress: Arc::default(),
                 cancelled_egress: Arc::default(),
-                stream_activations: Arc::default(),
+                stream_activations,
                 pending_reply: None,
                 host_abi,
                 reply_deliver,
@@ -916,7 +918,10 @@ impl HostState {
             .map(|entry| entry.cancelled_egress.clone())
     }
 
-    pub(super) fn invocation_stream_activations(&self, token: u64) -> Option<StreamActivations> {
+    pub(super) fn invocation_stream_activations(
+        &self,
+        token: u64,
+    ) -> Option<Arc<StreamActivations>> {
         self.invocations
             .get(&token)
             .map(|entry| entry.stream_activations.clone())
