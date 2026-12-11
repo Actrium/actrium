@@ -83,6 +83,7 @@ struct BrowserWindowView: View {
             // Handle clear history from RN
             .onReceive(NotificationCenter.default.publisher(for: .clearHistoryFromRN)) { _ in
                 historyVM.clearHistory()
+                BrowserViewModel.reloadHistorySystemTabsInAllWindows()
             }
             // Handle open system tab from RN
             .onReceive(NotificationCenter.default.publisher(for: .openTabFromRN)) { notification in

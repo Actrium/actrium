@@ -275,4 +275,185 @@ final class SystemAboutPageTests: XCTestCase {
         XCTAssertEqual(viewModel.tabs.first?.id, webId)
         XCTAssertEqual(viewModel.tabs.first?.url?.absoluteString, "https://persisted.example")
     }
+
+    func testSubmitAddressOverlaySystemPagesKeepCurrentTab() {
+        let (viewModel, guestTab) = makeViewModelWithGuestTab()
+
+        viewModel.submitAddress("about:settings")
+
+        XCTAssertEqual(viewModel.tabs.count, 1)
+        XCTAssertEqual(viewModel.tabs[0].id, guestTab.id)
+        XCTAssertNil(viewModel.tabs[0].systemTabType)
+        XCTAssertEqual(viewModel.tabs[0].unifiedScript, "console.log('guest')")
+        XCTAssertFalse(viewModel.canGoBack(for: guestTab.id))
+        XCTAssertNotNil(viewModel.systemTabs[.settings])
+
+        viewModel.submitAddress("about:globalSearch")
+
+        XCTAssertEqual(viewModel.tabs.count, 1)
+        XCTAssertEqual(viewModel.tabs[0].id, guestTab.id)
+        XCTAssertNil(viewModel.tabs[0].systemTabType)
+        XCTAssertEqual(viewModel.tabs[0].unifiedScript, "console.log('guest')")
+        XCTAssertFalse(viewModel.canGoBack(for: guestTab.id))
+        XCTAssertNotNil(viewModel.systemTabs[.globalSearch])
+        XCTAssertEqual(viewModel.currentSystemTabType, .globalSearch)
+    }
+
+    func testBackToWebAfterAboutSeedsCommittedURLForPersistence() throws {
+        let (viewModel, guestTab) = makeViewModelWithGuestTab()
+        let webURL = try XCTUnwrap(URL(string: "https://restored-web.example/docs"))
+
+        // RN `onTabUpdated` records settled web addresses in the tab's stack.
+        viewModel.recordVisitedURL(webURL, for: guestTab.id)
+        viewModel.submitAddress("about:history")
+
+        XCTAssertEqual(viewModel.tabs[0].systemTabType, .history)
+        XCTAssertTrue(viewModel.canGoBack(for: guestTab.id))
+
+        viewModel.goBack()
+
+        XCTAssertNil(viewModel.tabs[0].systemTabType)
+        XCTAssertEqual(viewModel.tabs[0].url, webURL)
+
+        // Simulate backgrounding before the recreated WKWebView commits.
+        viewModel.saveTabs()
+        let data = try XCTUnwrap(UserDefaults.standard.data(forKey: "persistedTabs"))
+        let persisted = try JSONDecoder().decode([PersistedTab].self, from: data)
+        XCTAssertEqual(persisted.first?.appUrl?.absoluteString, webURL.absoluteString)
+    }
+
+    func testSwitchToOpenLibraryTabRefreshesDataAndReloadsNonce() {
+        let historyVM = HistoryViewModel()
+        let viewModel = BrowserViewModel(historyVM: historyVM)
+        let historyTab = viewModel.openSystemTab(.history)
+        let bookmarksTab = viewModel.openSystemTab(.bookmarks)
+        viewModel.switchToTab(id: historyTab.id)
+        let bookmarksNonce = viewModel.tabs.first(where: { $0.id == bookmarksTab.id })?.reloadNonce ?? 0
+
+        let address = "https://switch-refresh-\(UUID().uuidString.lowercased()).example/docs"
+        XCTAssertTrue(
+            BrowserDataRepository.shared.setBookmark(
+                title: "Switch Refresh",
+                address: address,
+                favicon: nil,
+                bookmarked: true
+            )
+        )
+        let historyItem = HistoryItem(
+            id: UUID(),
+            title: "Switch Refresh Visit",
+            appURL: URL(string: "https://switch-refresh-history-\(UUID().uuidString.lowercased()).example"),
+            visitTime: Date()
+        )
+        HistoryRepository().addVisit(id: historyItem.id, title: historyItem.title, appURL: historyItem.appURL, appId: nil)
+        defer {
+            _ = BrowserDataRepository.shared.deleteBookmark(address: address)
+            BrowserViewModel.refreshBookmarksInAllWindows()
+        }
+        XCTAssertFalse(viewModel.bookmarks.contains { $0.address == address })
+        XCTAssertFalse(historyVM.allItems.contains { $0.id == historyItem.id })
+
+        viewModel.switchToTab(id: bookmarksTab.id)
+
+        XCTAssertTrue(viewModel.bookmarks.contains { $0.address == address })
+        XCTAssertEqual(
+            viewModel.tabs.first(where: { $0.id == bookmarksTab.id })?.reloadNonce,
+            bookmarksNonce &+ 1
+        )
+
+        let historyNonce = viewModel.tabs.first(where: { $0.id == historyTab.id })?.reloadNonce ?? 0
+        viewModel.switchToTab(id: historyTab.id)
+
+        XCTAssertTrue(historyVM.allItems.contains { $0.id == historyItem.id })
+        XCTAssertEqual(
+            viewModel.tabs.first(where: { $0.id == historyTab.id })?.reloadNonce,
+            historyNonce &+ 1
+        )
+    }
+
+    func testLibraryMutationsReloadOpenTabsAcrossWindows() {
+        let historyVM = HistoryViewModel()
+        let firstWindow = BrowserViewModel(historyVM: historyVM)
+        let secondWindow = BrowserViewModel(historyVM: historyVM)
+        let firstBookmarks = firstWindow.openSystemTab(.bookmarks)
+        let secondBookmarks = secondWindow.openSystemTab(.bookmarks)
+        let firstHistory = firstWindow.openSystemTab(.history)
+        let secondHistory = secondWindow.openSystemTab(.history)
+
+        let address = "https://cross-window-\(UUID().uuidString.lowercased()).example/docs"
+        XCTAssertTrue(
+            BrowserDataRepository.shared.setBookmark(
+                title: "Cross Window",
+                address: address,
+                favicon: nil,
+                bookmarked: true
+            )
+        )
+        BrowserViewModel.refreshBookmarksInAllWindows()
+        guard let bookmark = firstWindow.bookmarks.first(where: { $0.address == address }) else {
+            return XCTFail("Expected inserted bookmark to load")
+        }
+
+        let historyItem = HistoryItem(
+            id: UUID(),
+            title: "Cross Window Visit",
+            appURL: URL(string: "https://cross-window-history-\(UUID().uuidString.lowercased()).example"),
+            visitTime: Date()
+        )
+        HistoryRepository().addVisit(id: historyItem.id, title: historyItem.title, appURL: historyItem.appURL, appId: nil)
+        BrowserViewModel.reloadHistorySystemTabsInAllWindows()
+
+        let firstBookmarksNonce = firstWindow.tabs.first(where: { $0.id == firstBookmarks.id })?.reloadNonce ?? 0
+        let secondBookmarksNonce = secondWindow.tabs.first(where: { $0.id == secondBookmarks.id })?.reloadNonce ?? 0
+        let firstHistoryNonce = firstWindow.tabs.first(where: { $0.id == firstHistory.id })?.reloadNonce ?? 0
+        let secondHistoryNonce = secondWindow.tabs.first(where: { $0.id == secondHistory.id })?.reloadNonce ?? 0
+
+        firstWindow.deleteBookmarkFromLibrary(tabId: firstBookmarks.id, bookmarkId: bookmark.id)
+        secondWindow.deleteHistoryItemFromLibrary(tabId: secondHistory.id, itemId: historyItem.id.uuidString)
+
+        XCTAssertFalse(secondWindow.bookmarks.contains { $0.address == address })
+        XCTAssertEqual(
+            firstWindow.tabs.first(where: { $0.id == firstBookmarks.id })?.reloadNonce,
+            firstBookmarksNonce &+ 1
+        )
+        XCTAssertEqual(
+            secondWindow.tabs.first(where: { $0.id == secondBookmarks.id })?.reloadNonce,
+            secondBookmarksNonce &+ 1
+        )
+        XCTAssertFalse(firstWindow.historyVM?.allItems.contains { $0.id == historyItem.id } ?? true)
+        XCTAssertEqual(
+            firstWindow.tabs.first(where: { $0.id == firstHistory.id })?.reloadNonce,
+            firstHistoryNonce &+ 1
+        )
+        XCTAssertEqual(
+            secondWindow.tabs.first(where: { $0.id == secondHistory.id })?.reloadNonce,
+            secondHistoryNonce &+ 1
+        )
+    }
+
+    func testBackFromBookmarksPreservesHistoryPageIndex() {
+        let (viewModel, guestTab) = makeViewModelWithGuestTab()
+
+        viewModel.submitAddress("about:history")
+        viewModel.tabs[0].historyPageIndex = 2
+        viewModel.submitAddress("about:bookmarks")
+
+        XCTAssertEqual(viewModel.tabs[0].systemTabType, .bookmarks)
+        XCTAssertEqual(viewModel.tabs[0].historyPageIndex, 2)
+
+        viewModel.goBack()
+
+        XCTAssertEqual(viewModel.tabs[0].systemTabType, .history)
+        XCTAssertEqual(viewModel.tabs[0].historyPageIndex, 2)
+
+        // Out-of-range pages are clamped by the payload builder when history shrinks.
+        let config = LibraryTabData.configuration(
+            for: .history,
+            history: [],
+            bookmarks: [],
+            historyPage: viewModel.tabs[0].historyPageIndex
+        )
+        XCTAssertEqual((config["historyPage"] as? [String: Int])?["index"], 0)
+        XCTAssertEqual((config["historyPage"] as? [String: Int])?["count"], 1)
+    }
 }
