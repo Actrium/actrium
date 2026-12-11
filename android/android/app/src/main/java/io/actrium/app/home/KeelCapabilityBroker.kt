@@ -56,10 +56,19 @@ class KeelCapabilityBroker(
             val size: Long,
             val name: String,
             private val descriptor: android.os.ParcelFileDescriptor,
+            private val expectedStat: android.system.StructStat? = null,
         ) : java.io.Closeable {
             @Throws(java.io.IOException::class)
-            fun read(offset: Long, count: Int): ByteArray =
-                GuestSelectedFile.readAt(descriptor.fileDescriptor, offset, size, count)
+            fun read(offset: Long, count: Int): ByteArray {
+                expectedStat?.let { GuestSelectedFile.checkUnchanged(descriptor.fileDescriptor, it) }
+                val data = GuestSelectedFile.readAt(descriptor.fileDescriptor, offset, size, count)
+                expectedStat?.let { GuestSelectedFile.checkUnchanged(descriptor.fileDescriptor, it) }
+                return data
+            }
+
+            /** Bounded stream for BitmapFactory bounds probing and downsampling. */
+            fun openStream(): java.io.InputStream =
+                GuestSelectedFile.stream(descriptor.fileDescriptor, size)
 
             override fun close() {
                 descriptor.close()

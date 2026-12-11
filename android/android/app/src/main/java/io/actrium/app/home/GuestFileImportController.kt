@@ -135,15 +135,14 @@ class GuestFileImportController(
                     if (reference) {
                         val id = UUID.fromString(fileId)
                         openSource(request, id).use { source ->
-                            val extension = source.name.substringAfterLast('.', "").lowercase()
-                            if (extension in RASTER_EXTENSIONS) {
-                                buildPreview(source.read(0, source.size.toInt()))?.let { source.name to it }
-                            } else null
+                            buildPreview(source)?.let { source.name to it }
                         }
                     } else {
                         val cached = ownedCachedFile(request, fileId)
                         require(cached.canPreview) { "The attachment cannot be previewed" }
-                        buildPreview(cached.file.readBytes())?.let { cached.name to it }
+                        openSource(request, UUID.fromString(fileId)).use { source ->
+                            buildPreview(source)?.let { source.name to it }
+                        }
                     }
                 } ?: error("The attachment preview is unavailable")
                 val (name, bitmap) = loaded
@@ -249,20 +248,32 @@ class GuestFileImportController(
     /** Borrow a seekable descriptor for a referenced or cached attachment. */
     private fun openSource(request: KeelCapabilityRequest, id: UUID): KeelCapabilityBroker.FileImporter.UploadSource {
         val fileId = id.toString()
-        val borrowed: Triple<Long, String, ParcelFileDescriptor> = synchronized(registryLock) {
+        val reference = synchronized(registryLock) {
             check(!closed) { "The browser closed" }
-            val reference = references[request.tabId]?.get(id)
-            if (reference != null) {
-                Triple(reference.size, reference.name, reference.borrow())
-            } else {
-                val cached = cachedFiles[fileId]
-                require(cached != null && cached.tabId == request.tabId && cached.file.isFile) {
-                    "The attachment is unavailable"
-                }
-                Triple(cached.file.length(), cached.name, GuestSelectedFile.openCached(cached.file))
-            }
+            references[request.tabId]?.get(id)
         }
-        return KeelCapabilityBroker.FileImporter.UploadSource(borrowed.first, borrowed.second, borrowed.third)
+        if (reference != null) {
+            // openBorrowed opens a fresh fd, so release() cannot close it mid-read.
+            return KeelCapabilityBroker.FileImporter.UploadSource(
+                reference.size,
+                reference.name,
+                reference.openBorrowed(),
+                reference.initialStat,
+            )
+        }
+        val borrowed: Pair<String, Pair<Long, ParcelFileDescriptor>> = synchronized(registryLock) {
+            check(!closed) { "The browser closed" }
+            val cached = cachedFiles[fileId]
+            require(cached != null && cached.tabId == request.tabId && cached.file.isFile) {
+                "The attachment is unavailable"
+            }
+            cached.name to (cached.file.length() to GuestSelectedFile.openCached(cached.file))
+        }
+        return KeelCapabilityBroker.FileImporter.UploadSource(
+            borrowed.second.first,
+            borrowed.first,
+            borrowed.second.second,
+        )
     }
 
     fun closeTab(tabId: String) {
@@ -452,14 +463,39 @@ class GuestFileImportController(
         if (source.size > MAX_IMAGE_BYTES || source.size > Int.MAX_VALUE) return null
         val extension = source.name.substringAfterLast('.', "").lowercase()
         if (extension !in RASTER_EXTENSIONS) return null
-        return buildBoundedImage(source.read(0, source.size.toInt()), 128, MAX_THUMBNAIL_BYTES)
+        val bounds = readBounds(source) ?: return null
+        val options = sampleOptions(bounds, 128)
+        val decoded = source.openStream().use { BitmapFactory.decodeStream(it, null, options) } ?: return null
+        val scale = minOf(128f / decoded.width, 128f / decoded.height, 1f)
+        val bitmap = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * scale).toInt().coerceAtLeast(1),
+                (decoded.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else decoded
+        try {
+            for (quality in listOf(70, 42)) {
+                val output = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+                if (output.size() <= MAX_THUMBNAIL_BYTES) return output.toByteArray()
+            }
+            return null
+        } finally {
+            if (bitmap !== decoded) bitmap.recycle()
+            decoded.recycle()
+        }
     }
 
-    private fun buildPreview(bytes: ByteArray): Bitmap? {
-        if (bytes.size > MAX_IMAGE_BYTES) return null
+    private fun buildPreview(source: KeelCapabilityBroker.FileImporter.UploadSource): Bitmap? {
+        if (source.size > MAX_IMAGE_BYTES || source.size > Int.MAX_VALUE) return null
+        val extension = source.name.substringAfterLast('.', "").lowercase()
+        if (extension !in RASTER_EXTENSIONS) return null
+        val bounds = readBounds(source) ?: return null
         for (maxDimension in PREVIEW_DIMENSIONS) {
-            val options = decodeOptions(bytes, maxDimension) ?: return null
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+            val options = sampleOptions(bounds, maxDimension)
+            val bitmap = source.openStream().use { BitmapFactory.decodeStream(it, null, options) } ?: return null
             val fits = try {
                 val formats = buildList {
                     if (bitmap.hasAlpha()) add(Bitmap.CompressFormat.PNG to 100)
@@ -479,6 +515,24 @@ class GuestFileImportController(
             bitmap.recycle()
         }
         return null
+    }
+
+    private fun readBounds(source: KeelCapabilityBroker.FileImporter.UploadSource): BitmapFactory.Options? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        source.openStream().use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth !in 1..MAX_IMAGE_DIMENSION || bounds.outHeight !in 1..MAX_IMAGE_DIMENSION) {
+            return null
+        }
+        return bounds
+    }
+
+    private fun sampleOptions(bounds: BitmapFactory.Options, maxDimension: Int): BitmapFactory.Options {
+        return BitmapFactory.Options().apply {
+            inSampleSize = 1
+            while (bounds.outWidth / inSampleSize > maxDimension || bounds.outHeight / inSampleSize > maxDimension) {
+                inSampleSize *= 2
+            }
+        }
     }
 
     private fun buildBoundedImage(bytes: ByteArray, maxDimension: Int, maxBytes: Int): ByteArray? {

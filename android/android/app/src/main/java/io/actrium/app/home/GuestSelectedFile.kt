@@ -13,54 +13,49 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileDescriptor
 import java.io.IOException
+import java.io.InputStream
 import java.util.UUID
 
 /**
  * A document-scoped reference to a single file the user selected.
  *
- * Mirrors the macOS RendererLocalFile semantics: the host owns an open file
- * descriptor, exposes only metadata through the contract, and validates that
- * the file has not changed before every read. References are released either
- * explicitly or when the owning tab reloads or closes.
+ * Mirrors the macOS RendererLocalFile semantics: the host pins a file handle,
+ * exposes only metadata through the contract, and validates that the file has
+ * not changed before every read. References are released either explicitly or
+ * when the owning tab reloads or closes.
  *
- * SAF document Uris keep the transient picker grant and an open
- * ParcelFileDescriptor; no persistable grant is taken because the reference
- * never reopens the Uri. Photo-picker Uris cannot be persisted, and cloud
- * providers may hand back non-seekable pipe descriptors, so both are spooled
- * into a private cache file up front and held open like any other reference.
+ * Each operation opens its own descriptor via [openBorrowed] so release() or
+ * closeTab() cannot close the fd underneath an in-flight read or upload.
+ * SAF document Uris keep the transient picker grant for the activity lifetime;
+ * photo-picker Uris and pipe-backed SAF providers are spooled into a private
+ * cache file up front.
  */
 class GuestSelectedFile private constructor(
     val fileId: UUID,
     val name: String,
     val size: Long,
     val type: String,
-    private val descriptor: ParcelFileDescriptor,
-    private val initialStat: StructStat,
+    private val pinned: ParcelFileDescriptor,
+    val initialStat: StructStat,
+    private val openSource: () -> ParcelFileDescriptor,
     private val temporaryCopy: File?,
 ) : Closeable {
 
+    /** Open a fresh descriptor validated against the selection-time stat. */
     @Throws(IOException::class)
-    fun read(offset: Long, count: Int): ByteArray {
-        checkUnchanged()
-        val data = readAt(descriptor.fileDescriptor, offset, size, count)
-        checkUnchanged()
-        return data
-    }
-
-    /** Duplicate the descriptor so an in-flight read survives release(). */
-    fun borrow(): ParcelFileDescriptor = ParcelFileDescriptor(descriptor)
-
-    private fun checkUnchanged() {
-        val current = Os.fstat(descriptor.fileDescriptor)
-        check(current.st_size == initialStat.st_size &&
-            current.st_mtim.tv_sec == initialStat.st_mtim.tv_sec &&
-            current.st_mtim.tv_nsec == initialStat.st_mtim.tv_nsec) {
-            "The selected file changed. Select it again"
+    fun openBorrowed(): ParcelFileDescriptor {
+        val fresh = openSource()
+        return try {
+            checkUnchanged(fresh.fileDescriptor, initialStat)
+            fresh
+        } catch (e: Exception) {
+            runCatching { fresh.close() }
+            throw e
         }
     }
 
     override fun close() {
-        runCatching { descriptor.close() }
+        runCatching { pinned.close() }
         temporaryCopy?.delete()
     }
 
@@ -78,27 +73,31 @@ class GuestSelectedFile private constructor(
         ): GuestSelectedFile {
             val name = displayName(resolver, uri)
             val type = resolver.getType(uri) ?: mimeFromName(name)
-            val descriptor = resolver.openFileDescriptor(uri, "r")
-                ?: throw IOException("The selected file is unavailable")
-            try {
-                val stat = Os.fstat(descriptor.fileDescriptor)
+            val opener: () -> ParcelFileDescriptor = {
+                resolver.openFileDescriptor(uri, "r")
+                    ?: throw IOException("The selected file is unavailable")
+            }
+            val pinned = opener()
+            return try {
+                val stat = Os.fstat(pinned.fileDescriptor)
                 if (!OsConstants.S_ISREG(stat.st_mode) ||
                     (stat.st_size == 0L && reportedSize(resolver, uri) != 0L)
                 ) {
-                    descriptor.close()
+                    pinned.close()
                     return copyToCache(resolver, uri, directory, name, type)
                 }
-                return GuestSelectedFile(
+                GuestSelectedFile(
                     fileId = UUID.randomUUID(),
                     name = name,
                     size = stat.st_size,
                     type = type,
-                    descriptor = descriptor,
+                    pinned = pinned,
                     initialStat = stat,
+                    openSource = opener,
                     temporaryCopy = null,
                 )
             } catch (e: Exception) {
-                runCatching { descriptor.close() }
+                runCatching { pinned.close() }
                 throw e
             }
         }
@@ -122,29 +121,42 @@ class GuestSelectedFile private constructor(
                 throw IOException("Could not create the attachment cache")
             }
             val target = File(directory, UUID.randomUUID().toString())
+            val opener: () -> ParcelFileDescriptor = {
+                ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
             return try {
                 resolver.openInputStream(uri)?.use { input ->
                     target.outputStream().use { output -> input.copyTo(output) }
                 } ?: throw IOException("Could not read a selected item")
-                val descriptor = ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY)
+                val pinned = opener()
                 try {
-                    val stat = Os.fstat(descriptor.fileDescriptor)
+                    val stat = Os.fstat(pinned.fileDescriptor)
                     GuestSelectedFile(
                         fileId = UUID.randomUUID(),
                         name = name,
                         size = stat.st_size,
                         type = type,
-                        descriptor = descriptor,
+                        pinned = pinned,
                         initialStat = stat,
+                        openSource = opener,
                         temporaryCopy = target,
                     )
                 } catch (e: Exception) {
-                    runCatching { descriptor.close() }
+                    runCatching { pinned.close() }
                     throw e
                 }
             } catch (e: Exception) {
                 target.delete()
                 throw e
+            }
+        }
+
+        fun checkUnchanged(fd: FileDescriptor, expected: StructStat) {
+            val current = Os.fstat(fd)
+            check(current.st_size == expected.st_size &&
+                current.st_mtim.tv_sec == expected.st_mtim.tv_sec &&
+                current.st_mtim.tv_nsec == expected.st_mtim.tv_nsec) {
+                "The selected file changed. Select it again"
             }
         }
 
@@ -155,10 +167,25 @@ class GuestSelectedFile private constructor(
             val wanted = minOf(count.toLong(), size - offset).toInt()
             if (wanted == 0) return ByteArray(0)
             val buffer = ByteArray(wanted)
+            readInto(fd, buffer, 0, offset, size, count)
+            return buffer
+        }
+
+        /** Positioned read into an existing buffer, with EINTR retry. */
+        @Throws(IOException::class)
+        fun readInto(
+            fd: FileDescriptor,
+            target: ByteArray,
+            targetOffset: Int,
+            offset: Long,
+            size: Long,
+            count: Int,
+        ): Int {
+            val wanted = minOf(count.toLong(), size - offset).toInt()
             var total = 0
             while (total < wanted) {
                 val received = try {
-                    Os.pread(fd, buffer, total, wanted - total, offset + total)
+                    Os.pread(fd, target, targetOffset + total, wanted - total, offset + total)
                 } catch (e: ErrnoException) {
                     if (e.errno == OsConstants.EINTR) continue
                     throw e
@@ -167,7 +194,49 @@ class GuestSelectedFile private constructor(
                 total += received
             }
             check(total == wanted) { "The selected file changed during the read" }
-            return buffer
+            return total
+        }
+
+        /**
+         * Seekable InputStream backed by pread so BitmapFactory can probe
+         * bounds and downsample without loading the whole file into memory.
+         */
+        fun stream(fd: FileDescriptor, size: Long): InputStream = object : InputStream() {
+            private var position = 0L
+            private var markPosition = 0L
+            private val single = ByteArray(1)
+
+            override fun read(): Int {
+                val count = read(single, 0, 1)
+                return if (count < 0) -1 else single[0].toInt() and 0xFF
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                if (position >= size) return -1
+                val count = minOf(len.toLong(), size - position).toInt()
+                val read = readInto(fd, b, off, position, size, count)
+                position += read
+                return read
+            }
+
+            override fun skip(n: Long): Long {
+                if (n <= 0L) return 0L
+                val target = minOf(size, position + n)
+                val skipped = target - position
+                position = target
+                return skipped
+            }
+
+            override fun mark(readlimit: Int) {
+                markPosition = position
+            }
+
+            override fun reset() {
+                position = markPosition
+            }
+
+            override fun markSupported(): Boolean = true
         }
 
         private fun displayName(resolver: ContentResolver, uri: Uri): String {
