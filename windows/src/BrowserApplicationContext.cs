@@ -4,13 +4,10 @@ namespace Actrium.Windows;
 
 internal sealed class BrowserApplicationContext : ApplicationContext
 {
-    private readonly ActrSupramarkRuntime supramark = new();
-    private readonly ActrRendererPool rendererPool;
     private int openWindowCount;
 
     public BrowserApplicationContext(WindowsStartupOptions startupOptions)
     {
-        rendererPool = new(supramark.ProcessAsync);
         var isPrivateStartup = startupOptions.IsPrivate;
         OpenWindow(
             startupOptions,
@@ -42,8 +39,7 @@ internal sealed class BrowserApplicationContext : ApplicationContext
             persistSession,
             restoreWindowState,
             persistWindowState,
-            isPrivateWindow,
-            rendererPool);
+            isPrivateWindow);
         window.NewWindowRequested += OnNewWindowRequested;
         window.NewPrivateWindowRequested += OnNewPrivateWindowRequested;
         window.FormClosed += OnWindowClosed;
@@ -94,11 +90,5 @@ internal sealed class BrowserApplicationContext : ApplicationContext
             if (openWindowCount == 0)
                 ExitThread();
         }
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing) supramark.Dispose();
-        base.Dispose(disposing);
     }
 }

@@ -163,15 +163,14 @@ struct PackageProvider : winrt::implements<PackageProvider, rn::IReactPackagePro
   }
 };
 
-rn::IReactPackageProvider LoadSvgPackage() {
-  static const auto module = LoadLibraryExW(L"RNSVG.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+rn::IReactPackageProvider LoadNativePackage(const wchar_t *library, const winrt::hstring &runtimeClass) {
+  const auto module = LoadLibraryExW(library, nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
   if (!module) winrt::throw_last_error();
   using GetActivationFactory = HRESULT(WINAPI *)(HSTRING, IActivationFactory **);
   const auto getFactory = reinterpret_cast<GetActivationFactory>(GetProcAddress(module, "DllGetActivationFactory"));
   if (!getFactory) winrt::throw_last_error();
-  const winrt::hstring name{L"RNSVG.ReactPackageProvider"};
   winrt::com_ptr<IActivationFactory> factory;
-  winrt::check_hresult(getFactory(static_cast<HSTRING>(winrt::get_abi(name)), factory.put()));
+  winrt::check_hresult(getFactory(static_cast<HSTRING>(winrt::get_abi(runtimeClass)), factory.put()));
   winrt::com_ptr<IInspectable> provider;
   winrt::check_hresult(factory->ActivateInstance(provider.put()));
   return provider.as<rn::IReactPackageProvider>();
@@ -193,8 +192,14 @@ class Renderer {
     settings.JavaScriptBundleFile(L"actrium.windows");
     settings.UseFastRefresh(false);
     settings.UseDeveloperSupport(false);
-    settings.PackageProviders().Append(winrt::make<PackageProvider>());
-    settings.PackageProviders().Append(LoadSvgPackage());
+    auto packages = settings.PackageProviders();
+    packages.Append(winrt::make<PackageProvider>());
+    packages.Append(LoadNativePackage(L"RNSVG.dll", L"RNSVG.ReactPackageProvider"));
+    packages.Append(LoadNativePackage(L"SupramarkMarkdownNative.dll", L"SupramarkMarkdownNative.ReactPackageProvider"));
+    packages.Append(LoadNativePackage(L"SupramarkD2Native.dll", L"SupramarkD2Native.ReactPackageProvider"));
+    packages.Append(LoadNativePackage(L"SupramarkMermaidNative.dll", L"SupramarkMermaidNative.ReactPackageProvider"));
+    packages.Append(LoadNativePackage(L"SupramarkPlantumlNative.dll", L"SupramarkPlantumlNative.ReactPackageProvider"));
+    packages.Append(LoadNativePackage(L"GraphvizNative.dll", L"GraphvizNative.ReactPackageProvider"));
     settings.Properties().Set(rn::ReactDispatcherHelper::UIDispatcherProperty(), rn::ReactDispatcherHelper::UIThreadDispatcher());
     rn::ReactCoreInjection::SetTopLevelWindowId(settings.Properties(), reinterpret_cast<uint64_t>(bootstrap));
     rn::Composition::CompositionUIService::SetCompositor(settings, compositor);

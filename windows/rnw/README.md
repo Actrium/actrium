@@ -103,9 +103,10 @@ For a signed package with these capabilities, use the Chinese IME in its
 input, open the native menus and check that the clipboard, file picker and
 save dialog prompt for the active tab. Check packaged images and the
 dynamic tab title. Windows renders the Guest's full Markdown with the SupraMark
-React Native component. Check headings, lists, tables, and code, inline `$...$`
+React Native component. The Helper loads the parser and native diagram modules
+from the Windows libraries shipped in the SupraMark npm packages. Check headings, lists, tables, and code, inline `$...$`
 math, math between standalone `$$` lines, and `:::weather` cards with supplied
-YAML or JSON data. Its offline engines support `echarts`, `vega`, `vega-lite`, `chart`, `chartjs`, `dot`,
+YAML or JSON data. Its local engines support `echarts`, `vega`, `vega-lite`, `chart`, `chartjs`, `dot`,
 `graphviz`, `d2`, `mermaid`, and basic `plantuml` declarations and relationships.
 Closed fences render as they arrive. Pass `sourceState="complete"` to render an
 unclosed final fence. Other PlantUML syntax appears as source.

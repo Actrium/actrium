@@ -1,18 +1,22 @@
-import { TurboModuleRegistry } from 'react-native';
-import { registerNativeParserAdapter } from '@goaskaway/supramark-core/rn';
-import { registerNativeEngineAdapter } from '@goaskaway/supramark-engines/rn';
-import { guestDiagramEngines } from '../../packages/actrium/src/runtime-host/guest-diagram-policy.mjs';
-import { createSupramarkRequests } from './supramark-requests.mjs';
+import '@goaskaway/supramark-markdown-native-rn';
+import '@goaskaway/supramark-d2-native-rn';
+import '@goaskaway/supramark-mermaid-native-rn';
+import '@goaskaway/supramark-plantuml-native-rn';
+import { getNativeEngineAdapter, registerNativeEngineAdapter } from '@goaskaway/supramark-engines/rn';
+import structuredClone from '@ungap/structured-clone';
+import { canRenderGuestDiagram } from '../../packages/actrium/src/runtime-host/guest-diagram-policy.mjs';
 
-// The adapter registry and this connection both belong to the Helper process.
-const requests = createSupramarkRequests((message) => {
-  const renderer = TurboModuleRegistry.get('ActriumRenderer');
-  if (!renderer) throw new Error('The Windows SupraMark runtime is unavailable.');
-  return renderer.request(message);
+// Vega-Lite requires structuredClone when its module is first loaded.
+globalThis.structuredClone ??= structuredClone;
+
+const plantuml = getNativeEngineAdapter('plantuml');
+registerNativeEngineAdapter({
+  ...plantuml,
+  engine: 'plantuml',
+  render(source, options) {
+    if (!canRenderGuestDiagram({ engine: 'plantuml', code: source })) {
+      throw new Error('Unsupported Guest PlantUML diagram.');
+    }
+    return plantuml.render(source, options);
+  },
 });
-
-registerNativeParserAdapter({ parseJson: requests.parse, parseJsonWithOptions: requests.parse });
-
-for (const engine of guestDiagramEngines) {
-  registerNativeEngineAdapter({ engine, render: (source, options) => requests.render(engine, source, options) });
-}

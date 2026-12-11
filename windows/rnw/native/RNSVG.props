@@ -1,6 +1,0 @@
-<Project>
-  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'RNSVG'">
-    <!-- Keep RNSVG.winmd out of the React Native metadata reference directory. -->
-    <OutDir>$(MSBuildProjectDirectory)\$(Platform)\$(Configuration)\</OutDir>
-  </PropertyGroup>
-</Project>

@@ -34,7 +34,7 @@
   },
   "pnpm": {
     "patchedDependencies": {
-      "@goaskaway/supramark-rn@0.1.0-rc.5": "patches/@goaskaway__supramark-rn@0.1.0-rc.5.patch"
+      "@goaskaway/supramark-rn@0.1.0-rc.6": "patches/@goaskaway__supramark-rn@0.1.0-rc.6.patch"
     }
   }
 }

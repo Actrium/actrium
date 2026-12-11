@@ -4,7 +4,7 @@ import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import { InitialScrollContent } from 'keel/host/preset';
 import { renderWeatherCard } from '../../packages/actrium/src/runtime-host/guest-weather-card';
 import { useGuestSelection } from './GuestSelection';
-import { createMarkdownParseScheduler } from './supramark-requests.mjs';
+import { createMarkdownParseScheduler } from './markdown-parse-scheduler.mjs';
 
 const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
 const containerRenderers = { weather: renderWeatherCard };

@@ -12,7 +12,6 @@ internal sealed class ActrTabSession : IDisposable
     private readonly TaskCompletionSource<string> guestFailed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Func<JsonElement, CancellationToken, Task<object?>>? broker;
     private readonly Func<ValueTask>? closeBroker;
-    private readonly ActrRendererPool rendererPool;
     private readonly ActrTabStorage? storage;
     private readonly Action? deactivate;
     private ActrRendererView? renderer;
@@ -21,7 +20,7 @@ internal sealed class ActrTabSession : IDisposable
 
     public ActrTabSession(IActrTabPresentation presentation, VerifiedActrLaunch package, string address,
         Func<JsonElement, CancellationToken, Task<object?>>? broker = null, Func<ValueTask>? closeBroker = null,
-        ActrTabStorage? storage = null, Action? deactivate = null, ActrRendererPool? rendererPool = null)
+        ActrTabStorage? storage = null, Action? deactivate = null)
     {
         Presentation = presentation;
         Package = package;
@@ -31,7 +30,6 @@ internal sealed class ActrTabSession : IDisposable
         this.closeBroker = closeBroker;
         this.storage = storage;
         this.deactivate = deactivate;
-        this.rendererPool = rendererPool ?? ActrRendererPool.Shared;
     }
 
     public IActrTabPresentation Presentation { get; }
@@ -55,7 +53,7 @@ internal sealed class ActrTabSession : IDisposable
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            var view = rendererPool.Rent(Package.Fingerprint, profile, tabId, generation, ReceiveAsync);
+            var view = ActrRendererPool.Shared.Rent(Package.Fingerprint, profile, tabId, generation, ReceiveAsync);
             renderer = view;
             RendererStopped = ObservePresentationAsync(view.Stopped);
             var props = BuildProps(view.Id, tabId, generation);

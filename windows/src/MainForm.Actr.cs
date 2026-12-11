@@ -71,7 +71,7 @@ internal sealed partial class MainForm
                 {
                     try { windowsHost.Dispose(); }
                     finally { if (close is not null) await close(); }
-                }, storage, windowsHost.Deactivate, rendererPool);
+                }, storage, windowsHost.Deactivate);
             startingActrSessions.Add(session);
             bindPublisher?.Invoke(session.PublishAsync);
             presentation.Content.Dock = DockStyle.Fill;
