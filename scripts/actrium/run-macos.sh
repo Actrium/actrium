@@ -52,41 +52,6 @@ resolve_signing_identity() {
   printf '%s\n' "$identity"
 }
 
-app_is_stopped() {
-  local status=0
-  pgrep -x Actrium >/dev/null || status=$?
-  case "$status" in
-    0) return 1 ;;
-    1) return 0 ;;
-    *) die "Could not check whether Actrium is running." ;;
-  esac
-}
-
-quit_actrium() {
-  local attempt
-  if app_is_stopped; then return; fi
-  swift -e '
-    import AppKit
-    for app in NSRunningApplication.runningApplications(withBundleIdentifier: "io.actrium.actro") {
-        _ = app.terminate()
-    }
-  '
-  for attempt in {1..20}; do
-    if app_is_stopped; then return; fi
-    sleep 1
-  done
-  die "Actrium did not quit normally. Close it before restarting."
-}
-
-wait_for_actrium() {
-  local attempt
-  for attempt in {1..10}; do
-    if ! app_is_stopped; then return; fi
-    sleep 1
-  done
-  die "Actrium did not start. Check $log_dir/stderr.log."
-}
-
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd "$repo_root"
 derived_data="$repo_root/macos/build/DerivedData"
@@ -108,7 +73,7 @@ if (( initialize_dependencies )); then
   pod install --project-directory=macos
 fi
 
-quit_actrium
+swift "$repo_root/scripts/actrium/macos-app-instance.swift" quit io.actrium.actro
 printf 'Building and signing Actrium Debug...\n'
 build_started="$log_dir/build.started"
 : > "$build_started"
@@ -139,6 +104,7 @@ trap 'exit 143' TERM
 open -n --stdout "$log_dir/stdout.log" --stderr "$log_dir/stderr.log" \
   --env 'RUST_LOG=warn,actr_hyper::wire::relay=debug,actr_hyper::transport::wire_pool=debug,actr_hyper::actrium=debug,actr_hyper::lifecycle::hooks=info' \
   -a "$app"
-wait_for_actrium
+swift "$repo_root/scripts/actrium/macos-app-instance.swift" wait "$app" ||
+  die "Could not confirm startup of $app. Check $log_dir/stderr.log."
 printf 'Actrium is running. Press Ctrl+C to stop collecting logs.\n'
 wait "$log_pid"
