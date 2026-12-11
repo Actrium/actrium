@@ -56,7 +56,7 @@ A trusted Actr Host can still have vulnerabilities; "trusted" means it sits insi
 
 - Workspace content;
 - Actr long-term private keys;
-- Realm client keys, unused Realm invitations and renewal tokens;
+- Realm client keys, unused App invitations and renewal tokens;
 - Service state and snapshots;
 - Workspace Provider credentials;
 - User identity and application permissions;
@@ -108,12 +108,12 @@ A trusted Actr Host can still have vulnerabilities; "trusted" means it sits insi
 | Workspace path traversal | brokered root handle, path canonicalization, symlink policy |
 | Multiple Services writing at once | exclusive writer lease |
 | Bulk instance creation | User confirmation, idempotent creation intent, source rate limiting and quota |
-| A link leaking permissions | Neither the Realm link nor the ActrId is a credential; the URI contains no token |
+| A link leaking permissions | Neither the App link nor the ActrId is a credential; the URI contains no token |
 | Actr impersonation | Actr credential, Actr key proof, challenge |
-| Realm invitation leak | One-time, expiring, redeemed only with a signature by a new Realm client key and consumed atomically; the issuer can revoke an unused invitation and the owner can remove anyone who got in by mistake; invitations never enter URIs |
-| Lost or stolen client | A separate Realm client key per client, revocable on its own by the member or the owner; revocation immediately refuses new Actr credentials and disconnects its signaling/TURN; an owner who lost all clients recovers through an owner invite issued by the Realm signing key holder or the Actr Facility Provider's operator |
+| App invitation leak | One-time, expiring, redeemed only with a signature by a new Realm client key and consumed atomically; the issuer can revoke an unused invitation and the owner can remove anyone who got in by mistake; invitations never enter URIs |
+| Lost or stolen client | A separate Realm client key per client, revocable on its own by the member or the owner; revocation immediately refuses new Actr credentials and disconnects its signaling/TURN; an owner who lost all clients recovers through an owner invite issued by the App signing key holder or the Actr Facility Provider's operator |
 | Low-privilege member impersonating the Service or rewriting its connection ACL | Actrs of the instance's program (the publisher and program name of the App Profile's `packages[primary_package].type`, in any version) are registered only from the owner's clients; the connection ACL carried by a registration applies only to the registering Actr's own type |
-| Forging or rolling back the App Profile | The App Profile must be signed by the pinned Realm signing key; first trust goes through Web PKI or an enterprise pin; a Realm signing key change requires a valid rotation chain; `sequence` is monotonic, `provider.id` is immutable, a retired Realm is rejected; the App Profile never expires and the client refreshes it periodically; when the App Profile cannot be fetched, fails verification, or is retired, no Actr Facility Provider other than the one it specifies may be used |
+| Forging or rolling back the App Profile | The App Profile must be signed by the pinned App signing key; first trust goes through Web PKI or an enterprise pin; an App signing key change requires a valid rotation chain; `sequence` is monotonic, `provider.id` is immutable, a retired App is rejected; the App Profile never expires and the client refreshes it periodically; when the App Profile cannot be fetched, fails verification, or is retired, no Actr Facility Provider other than the one it specifies may be used |
 | A client impersonating the official Actrium Front | The Actr credential does not prove the peer's code; the platform offers optional platform/runtime attestation |
 | A malicious Actr self-reporting "no leak" | The subject being assessed must not self-sign the final `ActrAssurance`; the effective declaration is closed by the Actr Host |
 | A Service concealing other Actrs in the Realm | The rootless graph must discover inbound edges; a missed assessment must not be green |
@@ -338,7 +338,7 @@ Secret classification:
 | TURN credential | Memory | ICE stack, short-lived |
 | Workspace credential | OS secure storage | Workspace broker |
 | session secret | Front/Service Host memory | Invisible to the Guest |
-| Unused Realm invitation | Out-of-band channel; invalid after one redemption | The recipient; the Actr Facility Provider stores only its hash |
+| Unused App invitation | Out-of-band channel; invalid after one redemption | The recipient; the Actr Facility Provider stores only its hash |
 
 Forbidden:
 
@@ -388,7 +388,7 @@ Excluded by default:
 
 - An Actrium Host security update may require restarting the Front;
 - Package revocation is handled by level;
-- Revoking a Realm issuer key or Realm signing key immediately affects new connections;
+- Revoking a Realm issuer key or App signing key immediately affects new connections;
 - Revoking a Realm client key or removing a member immediately refuses new Actr credentials and closes its Actrs' signaling connections and TURN allocations;
 - An established session terminates at the latest when its credential/lease expires;
 - A compromised Publisher key's historically trusted versions are judged by signing time and revocation scope;
@@ -408,7 +408,7 @@ Actrium should not establish a centralized account or sync service by default. W
 
 The install page and the Security Center must provide a layered explanation of "where the data goes", rather than a single overall privacy switch.
 
-The Realm name appearing in a shared Realm link exposes the Realm domain and RealmId (`realm_id`). Actrium generates a fully random RealmId for an instance by default (containing no program name or user input), with the readable name placed in `display_name`, never entering the ActrId; when a user explicitly chooses a readable RealmId, the confirmation page and the pre-share UI should warn that it will be exposed in the link. A Realm name and an ActrId resemble an email address (`k7m2q9xh@acme.com`); Actrium must not render them as a `mailto:` link, and should clearly label them as an instance address. Each Realm uses a separate Realm client key, never reused across Realms, so different instances cannot correlate the same client through it. An Actr Facility Provider and a holder's signing service know which instances they created for whom (they are the signers anyway), but the instance's members cannot see this; client names are chosen by the client and contain no personal information by default.
+The Realm name appearing in a shared App link exposes the App domain and RealmId (`realm_id`). Actrium generates a fully random RealmId for an instance by default (containing no program name or user input), with the readable name placed in `display_name`, never entering the ActrId; when a user explicitly chooses a readable RealmId, the confirmation page and the pre-share UI should warn that it will be exposed in the link. A Realm name and an ActrId resemble an email address (`k7m2q9xh@acme.com`); Actrium must not render them as a `mailto:` link, and should clearly label them as an instance address. Each Realm uses a separate Realm client key, never reused across Realms, so different instances cannot correlate the same client through it. An Actr Facility Provider and a holder's signing service know which instances they created for whom (they are the signers anyway), but the instance's members cannot see this; client names are chosen by the client and contain no personal information by default.
 
 ## 17. Security development requirements
 
@@ -417,7 +417,7 @@ The Realm name appearing in a shared Realm link exposes the Realm domain and Rea
 - WASM import validation;
 - archive extraction property tests;
 - session replay/lease tests;
-- Tests for the Realm signing key rotation chain, App Profile `sequence` rollback and Realm issuer key rotation;
+- Tests for the App signing key rotation chain, App Profile `sequence` rollback and Realm issuer key rotation;
 - signaling/TURN credential leakage tests;
 - capability policy differential tests;
 - Multi-Tab resource isolation fault injection;

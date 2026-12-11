@@ -18,10 +18,10 @@
 
 1. Service ActrId 的持久身份；
 2. Publisher domain 与 package key 的正式信任链；
-3. Realm 域名与签名 key、按实例创建的 App Profile 与 Actr Facility Provider 委派；
+3. App 域名与签名 key、按实例创建的 App Profile 与 Actr Facility Provider 委派；
 4. Program/Service/Workspace 分离；
 5. 固定 Front Native Host 和受控 Keel Guest；
-6. 新建实例事务与 Realm 链接打开流程；
+6. 新建实例事务与 App 链接打开流程；
 7. Front–Service Attach/session 协议；
 8. 安全组件与 capability broker；
 9. per-instance storage；
@@ -67,10 +67,10 @@ flowchart LR
 
 ### 交付物
 
-- `actr://` Realm 链接的测试向量；
+- `actr://` App 链接的测试向量；
 - Publisher Profile schema；
 - Realm 选包和包签名验证向量。
-- Realm 签名 key（authority descriptor 的 `app_signing_keys` 成员与 core relation `apps`，已在 Actr Authority Discovery §4.3–4.4 定义）与 App Profile schema；
+- App 签名 key（authority descriptor 的 `app_signing_keys` 成员与 core relation `apps`，已在 Actr Authority Discovery §4.3–4.4 定义）与 App Profile schema；
 - persistent Actr identity lifecycle ADR；
 - Front–Service session proto；
 - ActrAssurance / ApplicationAssurance / EncGraph schema；
@@ -98,10 +98,10 @@ flowchart LR
 5. hard re-auth 保持同一 ActrId；
 6. Realm 内 Actr serial 永不复用；
 7. current endpoint/presence 与 logical ActrId 分离；
-8. Realm 签名 key、由其签名的 App Profile 和 Realm issuer key discovery；
+8. App 签名 key、由其签名的 App Profile 和 Realm issuer key discovery；
 9. Actr credential 绑定 public key，并以 transcript/SDP challenge 证明私钥持有；
 10. signaling 一次性 ticket/header；
-11. Actr Facility Provider 委派与 failover；一个 Actr Facility Provider 承载多个 Realm，Realm 创建经 Realm 签名 key 签名授权；
+11. Actr Facility Provider 委派与 failover；一个 Actr Facility Provider 承载多个 Realm，Realm 创建经 App 签名 key 签名授权；
 12. per-Realm/TURN-pool key id 与轮换；
 13. Publisher DNS 长度和规范化；
 14. Actr store namespace 接受 instance identity；
@@ -261,10 +261,10 @@ flowchart LR
 ### 交付物
 
 - 域名信任与按实例创建联网 Realm；
-- 经 Realm 邀请加入实例 Realm 并取得 Realm membership；
+- 经 App 邀请加入实例 Realm 并取得 Realm membership；
 - signaling Actr Facility Provider failover；
 - P2P/TURN；
-- 从 Realm 链接解析 Realm 名并取得 App Profile；
+- 从 App 链接解析 Realm 名并取得 App Profile；
 - Actr/peer handshake；
 - Attach challenge；
 - exclusive lease/takeover；
@@ -299,7 +299,7 @@ flowchart LR
 - 网络切换；
 - 移动端 suspend/kill；
 - package cache corruption；
-- Realm 签名 key 与 Realm issuer key rotation；
+- App 签名 key 与 Realm issuer key rotation；
 - 大规模 Tab/Service；
 - 长时间 lease；
 - 迁移/回滚；
@@ -335,7 +335,7 @@ flowchart LR
 - 不进入新公共模型；
 - 不继续扩展双轨 API；
 - 迁移期 UI 清楚标记 legacy；
-- 最终以 Program Release + Service 替换。
+- 最终以 Actr Package（`ActrType`）+ Service Actr 替换。
 
 ## 12. 风险清单
 
@@ -400,7 +400,7 @@ flowchart LR
 4. 一个与 Service 发布版本配套的独立签名 Keel JS Guest `.actr` 包。
 5. managed Workspace；
 6. 从本地包新建实例；
-7. 地址栏显示 Realm 链接；
+7. 地址栏显示 App 链接；
 8. 关闭/重启后同 ActrId恢复；
 9. fixed QuickJS；
 10. 只开放 Service RPC。

@@ -19,15 +19,15 @@
 
 | ID | 需求 |
 |---|---|
-| FR-URI-001 | 必须支持 Realm 链接 `actr://<Realm 域名>/<realm_id>[/<页面路径>][?…][#…]`；RealmId 之后的部分原样交给应用。 |
+| FR-URI-001 | 必须支持 App 链接 `actr://<App 域名>/<realm_id>[/<页面路径>][?…][#…]`；RealmId 之后的部分原样交给应用。 |
 | FR-URI-002 | 打开已有 Realm 时，Actrium 必须验证签名 Profile，只获取并验证选定的 Front 归档，按签名的 Service 引用核对 Front 的必需依赖，并在 Attach 时与通过身份验证的 Service 核对 RPC 契约。 |
 | FR-URI-003 | Attach 失败不得 LB、降级版本、换 Realm 或创建替代实例。 |
 | FR-URI-004 | Service 的 Actr 类型必须匹配主包的 manifest。 |
-| FR-URI-005 | Realm 链接不得包含 credential、session secret、Workspace secret 或 bearer invite。 |
-| FR-URI-006 | Realm 链接不得含端口；开发来源只通过包地址（localhost、回环地址或私有 CA）区分。 |
-| FR-URI-007 | Realm 链接的输入与分享只能使用 `actr://`；`https://` 输入必须以 `URI_SCHEME_INVALID` 拒绝，不得通过 `links` 转换。 |
+| FR-URI-005 | App 链接不得包含 credential、session secret、Workspace secret 或 bearer invite。 |
+| FR-URI-006 | App 链接不得含端口；开发来源只通过包地址（localhost、回环地址或私有 CA）区分。 |
+| FR-URI-007 | App 链接的输入与分享只能使用 `actr://`；`https://` 输入必须以 `URI_SCHEME_INVALID` 拒绝，不得通过 `links` 转换。 |
 | FR-URI-008 | Parser 必须实施 IDNA、非法编码和控制字符检查。 |
-| FR-URI-009 | 新建实例是 Actrium 本地操作，不由链接触发；成功后地址栏显示该实例的 Realm 链接。 |
+| FR-URI-009 | 新建实例是 Actrium 本地操作，不由链接触发；成功后地址栏显示该实例的 App 链接。 |
 
 ### 1.3 Program Catalog 与分发
 
@@ -79,7 +79,7 @@
 |---|---|
 | FR-SVC-001 | 本地新建必须创建持久 Service ActrId。 |
 | FR-SVC-002 | Service 重启、续期、signaling 切换后必须保留 ActrId。 |
-| FR-SVC-003 | Service 实例必须固定 Program Release 和它所运行的 Service 包摘要。 |
+| FR-SVC-003 | Service Actr 实例必须固定 Actr Type（`ActrType`）和它所运行的 Service 包摘要。 |
 | FR-SVC-004 | Service 必须有独立于 ActrType 的 per-instance store。 |
 | FR-SVC-005 | Workspace 必须由 Service Host broker 持有，Front 不得获得路径/credential。 |
 | FR-SVC-006 | v1 默认 Workspace 写入模式为 exclusive writer。 |
@@ -99,7 +99,7 @@
 | ID | 需求 |
 |---|---|
 | FR-NET-001 | Actrium 必须内置 signaling client 和本机 Realm 支持，不写死唯一全球服务器。 |
-| FR-NET-002 | 域名的 Realm 签名 key（authority descriptor 的 `app_signing_keys` 成员，已在 Actr Authority Discovery §4.4 定义）必须通过 HTTPS 获取；App Profile 必须由已信任的 Realm 签名 key 签名，其有效性不取决于获取位置。 |
+| FR-NET-002 | 域名的 App 签名 key（authority descriptor 的 `app_signing_keys` 成员，已在 Actr Authority Discovery §4.4 定义）必须通过 HTTPS 获取；App Profile 必须由已信任的 App 签名 key 签名，其有效性不取决于获取位置。 |
 | FR-NET-003 | 一个 Realm 必须可委派多个 signaling/TURN endpoint。 |
 | FR-NET-004 | v1 Front 与 Service 必须处于同一 Realm，即同一应用实例的 Realm；类型发现只在本 Realm 内进行。 |
 | FR-NET-005 | Actr credential 必须绑定 ActrId、Actr key、Actr 类型、Realm 和有效期。 |
@@ -111,16 +111,16 @@
 | FR-NET-011 | Service offline 必须是可区分状态，不能退化为同类型发现。 |
 | FR-NET-012 | v1 的多个 signaling endpoint 只能作为同一 Realm 控制面的 failover，不支持隐式跨控制面 federation。 |
 | FR-NET-013 | 本机 Realm 的 ActrId 必须使用本机伪域名 `<installation-id>.actr.alt`，禁止复制为跨设备链接。 |
-| FR-NET-015 | Realm 域名 bootstrap（`https://<domain>/.well-known/actr`）必须固定 HTTPS 443，并以 Realm 签名 key 轮换链与 App Profile 序号防回滚（App Profile 不设过期时间）。 |
-| FR-NET-016 | Actrium 必须提供域名信任、经 Realm 邀请加入实例 Realm、添加客户端、重新认证、客户端撤销、成员管理（仅 owner）、离开、owner 恢复和 Realm 签名 key 变化处置流程。 |
+| FR-NET-015 | App 域名 bootstrap（`https://<domain>/.well-known/actr`）必须固定 HTTPS 443，并以 App 签名 key 轮换链与 App Profile 序号防回滚（App Profile 不设过期时间）。 |
+| FR-NET-016 | Actrium 必须提供域名信任、经 App 邀请加入实例 Realm、添加客户端、重新认证、客户端撤销、成员管理（仅 owner）、离开、owner 恢复和 App 签名 key 变化处置流程。 |
 | FR-NET-017 | 新建实例必须在所选域名下新建一个 Realm；RealmId 在域名内唯一、创建后不可修改、退役后不复用。 |
 | FR-NET-018 | Service 升级时，须在更高 `sequence` 的签名 Profile 中发布含新主包的完整包选择，并在同一 Realm 创建 Service。迁移到其他 Realm 必须产生新 ActrId。 |
 | FR-NET-019 | 取不到、验不过或已退役的 App Profile 时，Actrium 不得使用 App Profile 以外的任何 Actr Facility Provider（包括 authority descriptor `services` 中的服务）与该 Realm 通信。 |
-| FR-NET-020 | 新建实例所选的 Realm 域名必须已受信，或在新建确认页完成首次信任；没有域名不分配 Realm（本机 Realm 除外）；创建须经该 Realm 域名的 Realm 签名 key 持有方授权：其他 Realm 域名由持有方的签名服务签署 Actr 管理信封，确认页显示信任根为该 Realm 域名；Realm 域名等于或属于 Actr Facility Provider ID 时，v1 只由该 Actr Facility Provider 的运营者创建，用户以其交付的 owner 邀请加入，确认页显示其为信任根。 |
+| FR-NET-020 | 新建实例所选的 App 域名必须已受信，或在新建确认页完成首次信任；没有域名不分配 Realm（本机 Realm 除外）；创建须经该 App 域名的 App 签名 key 持有方授权：其他 App 域名由持有方的签名服务签署 Actr 管理信封，确认页显示信任根为该 App 域名；App 域名等于或属于 Actr Facility Provider ID 时，v1 只由该 Actr Facility Provider 的运营者创建，用户以其交付的 owner 邀请加入，确认页显示其为信任根。 |
 | FR-NET-021 | 每个联网 Realm 必须恰好一个 owner（创建者或经转让得到者）；owner 转让必须原子完成，原 owner 默认改为 editor；owner 离开前必须先转让，且不能撤销自己最后一个客户端；多 owner 不属于 v1。 |
 | FR-NET-022 | 每个客户端必须在每个 Realm 登记独立的 Realm 客户端 key；注册、重签与续期 Actr credential 都必须以该 key 签名证明持有，Issuer 只对已登记、未撤销、属于 active 成员的 key 签发；不得使用 Realm 共享注册 secret。 |
 | FR-NET-023 | 撤销 Realm 客户端 key 必须立即拒绝其新 Actr credential、撤销它签发的未用邀请、停用绑定到它的 Actr 并关闭它们的 signaling 连接与 TURN allocation；移除成员与离开 Realm 必须撤销该成员全部客户端 key；改角色只改应用权限，在该成员下一份 Actr credential 生效。 |
-| FR-NET-024 | 创建 Realm 与 owner 恢复必须以一次性 owner 邀请交付管理权，不设 Realm 管理 token；owner 邀请由 Realm 签名 key 持有方（激活响应、`reissue_owner_invite`）或 Actr Facility Provider 运营者签发，新签发的使此前未用的失效。Actr Facility Provider 账号自助创建属于后续能力。 |
+| FR-NET-024 | 创建 Realm 与 owner 恢复必须以一次性 owner 邀请交付管理权，不设 Realm 管理 token；owner 邀请由 App 签名 key 持有方（激活响应、`reissue_owner_invite`）或 Actr Facility Provider 运营者签发，新签发的使此前未用的失效。Actr Facility Provider 账号自助创建属于后续能力。 |
 
 ### 1.7 Permission、安全与隐私
 
@@ -137,7 +137,7 @@
 | FR-SEC-009 | 回收站、隔离或彻底清除 Service 均不得自动删除 Workspace。 |
 | FR-SEC-010 | 遥测必须默认关闭；用户或管理员启用后仍必须最小化敏感标识。 |
 | FR-SEC-011 | 撤销 grant 必须立即失效对应 capability handle，并终止或降权活跃会话。 |
-| FR-SEC-012 | Realm 邀请必须一次性、可过期、可撤销，兑换时由新 Realm 客户端 key 签名并原子消耗，且不得作为 bearer secret 进入实例 URI；过期、已使用、已撤销与 Realm 不匹配必须是不同错误。 |
+| FR-SEC-012 | App 邀请必须一次性、可过期、可撤销，兑换时由新 Realm 客户端 key 签名并原子消耗，且不得作为 bearer secret 进入实例 URI；过期、已使用、已撤销与 Realm 不匹配必须是不同错误。 |
 | FR-SEC-013 | 应用权限至少支持 owner/editor/viewer 角色，并把 Realm membership 与实例授权分开：membership 只决定能否进入该实例的网络（取得 Actr credential、连接 signaling、Attach 握手的前提），实例内角色与权限仍由应用权限与会话授权决定；成员角色由 Actr Facility Provider 保存并写入 Actr credential，由 Service 执行，会话不超过 Front credential 的有效期。 |
 | FR-SEC-014 | 应用颜色必须与 lifecycle、reachability、health 和 enforcement 分字段表达。 |
 | FR-SEC-015 | 应用图必须是无根有效依赖连通分量，并包含全部有效 `Transfer(ActrId)` 成员。 |
@@ -280,7 +280,7 @@
 
 **Given** 用户在 Program Catalog 选中未安装的 `notes.example/team-notes@1.4.2`<br>
 **When** 新建实例并确认权限/Workspace<br>
-**Then** Actrium 分别验证 Service 包和 Front 包，只创建一个 Realm 与一个 Service，获得持久 ActrId，地址栏显示该实例的 Realm 链接，Attach 并显示已验证的 Guest。
+**Then** Actrium 分别验证 Service 包和 Front 包，只创建一个 Realm 与一个 Service，获得持久 ActrId，地址栏显示该实例的 App 链接，Attach 并显示已验证的 Guest。
 
 ### AC-002：刷新不重复创建
 
@@ -290,7 +290,7 @@
 
 ### AC-003：精确实例 offline
 
-**Given** Realm 链接所指实例的 Service offline<br>
+**Given** App 链接所指实例的 Service offline<br>
 **When** 打开该链接<br>
 **Then** 本地 Inventory 已知 stopped 时显示启动入口；远端没有宿主状态证明时显示 offline/unreachable；两者均不得创建同类型实例或调用类型发现。
 
@@ -328,7 +328,7 @@
 
 **Given** 本地 Service 已创建<br>
 **When** 完全退出并重启 Actrium<br>
-**Then** Service 用同一 ActrId恢复；收藏和历史中的 Realm 链接仍可连接。
+**Then** Service 用同一 ActrId恢复；收藏和历史中的 App 链接仍可连接。
 
 ### AC-010：独占会话
 
@@ -384,23 +384,23 @@
 **When** 用户打开已有实例<br>
 **Then** Guest/Service 不加载，Workspace 导出和安全说明仍可用。
 
-### AC-019：Local Realm 链接
+### AC-019：Local App 链接
 
-**Given** Realm 链接使用另一安装的本机伪域名 `<installation-id>.actr.alt`<br>
+**Given** App 链接使用另一安装的本机伪域名 `<installation-id>.actr.alt`<br>
 **When** 当前设备打开或尝试分享<br>
 **Then** 以 `URI_LOCAL_REALM_FOREIGN` 拒绝连接，并禁用分享；不得把它解释为某个 DNS 域名下的 Realm。
 
 ### AC-021：App Profile 回滚
 
-**Given** 本地已固定 Realm 签名 key 轮换链，并接受 sequence 31 的 App Profile<br>
-**When** endpoint 返回仍有效但 sequence 30 的 App Profile，或由未经旧 Realm 签名 key 授权的新 key 签名的 App Profile<br>
+**Given** 本地已固定 App 签名 key 轮换链，并接受 sequence 31 的 App Profile<br>
+**When** endpoint 返回仍有效但 sequence 30 的 App Profile，或由未经旧 App 签名 key 授权的新 key 签名的 App Profile<br>
 **Then** 以稳定安全错误拒绝，不切换 Issuer/signaling endpoint。
 
 ### AC-022：邀请不是 URL 权限
 
 **Given** owner 给成员签发一次性 editor 邀请<br>
-**When** 成员接受后再次使用邀请，或第三方只获得相同的 Realm 链接<br>
-**Then** 邀请重放失败；第三方仍无应用权限；Realm 链接中不存在邀请 secret。
+**When** 成员接受后再次使用邀请，或第三方只获得相同的 App 链接<br>
+**Then** 邀请重放失败；第三方仍无应用权限；App 链接中不存在邀请 secret。
 
 ### AC-023：远端管理边界
 
@@ -573,32 +573,32 @@
 ### AC-051：新建实例即新建 Realm
 
 **Given** 用户已信任域名 `team.example`<br>
-**When** 选择 `notes.example/team-notes@1.4.2`，以 `team.example` 为 Realm 域名新建实例并确认<br>
+**When** 选择 `notes.example/team-notes@1.4.2`，以 `team.example` 为 App 域名新建实例并确认<br>
 **Then** 在 `team.example` 下新建一个 Realm（如 `k7m2q9xh@team.example`），其 App Profile 指定所选 Service 和 Front 包，地址栏显示 `actr://team.example/k7m2q9xh`；再次新建得到另一个 Realm，而不是复用前者。
 
 ### AC-052：Realm 与 Actr Facility Provider 绑定
 
-**Given** 已接受某 Realm 的 App Profile，随后收到一份 Realm 签名 key 签名有效、`sequence` 更高但 `provider.id` 不同的 App Profile<br>
+**Given** 已接受某 Realm 的 App Profile，随后收到一份 App 签名 key 签名有效、`sequence` 更高但 `provider.id` 不同的 App Profile<br>
 **When** Service 与 Front 重连<br>
 **Then** 拒绝该 App Profile 并报 `ACTR_FACILITY_PROVIDER_MISMATCH`，不连接新 Actr Facility Provider；同一 Actr Facility Provider 内轮换 Realm issuer key 的更高 `sequence` App Profile 正常生效，Realm 名与 ActrId 不变。
 
 ### AC-053：已退役 Realm
 
 **Given** 域名所有者发布了 `status = retired` 的 App Profile<br>
-**When** 打开该 Realm 的 Realm 链接<br>
+**When** 打开该 Realm 的 App 链接<br>
 **Then** 以稳定错误拒绝连接；同一 RealmId 不能被重新用于新 Realm。
 
 ### AC-054：App Profile 不可用不回退
 
 **Given** 实例 Realm 的 App Profile 无法获取或签名验证失败，而该域名的 authority descriptor 在 `services` 中声明了 signaling 等服务<br>
-**When** 用户打开该实例的 Realm 链接<br>
+**When** 用户打开该实例的 App 链接<br>
 **Then** 显示 Realm 不可达或安全错误，不连接这些服务或任何其他 Actr Facility Provider，也不创建替代实例。
 
 ### AC-055：新建事务失败与重试
 
-**Given** 用户在某个 Realm 域名下确认新建实例<br>
-**When** Realm 签名 key 持有方不可达，或 Actr Facility Provider 激活 Realm 失败，随后用户以同一 `idempotency_key` 重试<br>
-**Then** 失败时不产生 Service；重试继续同一个 pending Realm（同一 RealmId，Actr Facility Provider 以 `(realm, 请求方)` 识别），不重复创建 Realm；过期的 pending Realm 被自动清理。
+**Given** 用户在某个 App 域名下确认新建实例<br>
+**When** App 签名 key 持有方不可达，或 Actr Facility Provider 激活 Realm 失败，随后用户以同一 `idempotency_key` 重试<br>
+**Then** 失败时不产生 Service；重试继续同一个 pending App（同一 RealmId，Actr Facility Provider 以 `(realm, 请求方)` 识别），不重复创建 Realm；过期的 pending App 被自动清理。
 
 ### AC-056：邀请错误分明
 
@@ -615,7 +615,7 @@
 ### AC-058：owner 转让与恢复
 
 **Given** owner 只有一个客户端，Realm 另有 editor B<br>
-**When** owner 试图撤销自己的客户端或离开；随后把 owner 转让给 B；之后 B 丢失全部客户端，Realm 签名 key 持有方签发新的 owner 邀请并被兑换<br>
+**When** owner 试图撤销自己的客户端或离开；随后把 owner 转让给 B；之后 B 丢失全部客户端，App 签名 key 持有方签发新的 owner 邀请并被兑换<br>
 **Then** 撤销与离开以 `owner_last_client`、`owner_must_transfer` 拒绝；转让后 B 为唯一 owner、原 owner 为 editor；兑换恢复邀请的客户端成为 B 的新客户端，B 原有客户端 key 全部撤销，此前未用的 owner 邀请失效。
 
 ## 4. 兼容性验收矩阵

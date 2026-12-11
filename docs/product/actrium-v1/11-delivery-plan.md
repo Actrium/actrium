@@ -18,7 +18,7 @@ What is really missing are product-level invariants and several key semantics:
 
 1. Service ActrId's durable identity;
 2. the formal trust chain between the Publisher domain and the package key;
-3. Realm domains and signing keys, per-instance App Profiles, and Actr Facility Provider delegation;
+3. App domains and signing keys, per-instance App Profiles, and Actr Facility Provider delegation;
 4. separation of Program/Service/Workspace;
 5. a fixed Front Native Host and a controlled Keel Guest;
 6. the create-instance transaction and the Realm-link open flow;
@@ -67,10 +67,10 @@ Turn this document's product semantics into a cross-repository, testable contrac
 
 ### Deliverables
 
-- test vectors for the `actr://` Realm link;
+- test vectors for the `actr://` App link;
 - Publisher Profile schema;
 - Realm selection and package signature verification vectors.
-- the Realm signing key (the authority descriptor's `app_signing_keys` member and the core `apps` relation, already defined in Actr Authority Discovery §4.3–4.4) and the App Profile schema;
+- the App signing key (the authority descriptor's `app_signing_keys` member and the core `apps` relation, already defined in Actr Authority Discovery §4.3–4.4) and the App Profile schema;
 - persistent Actr identity lifecycle ADR;
 - Front–Service session proto;
 - ActrAssurance / ApplicationAssurance / EncGraph schema;
@@ -98,10 +98,10 @@ Turn this document's product semantics into a cross-repository, testable contrac
 5. hard re-auth keeps the same ActrId;
 6. the Actr serial is never reused within a Realm;
 7. separating the current endpoint/presence from the logical ActrId;
-8. the Realm signing key, the App Profile it signs, and Realm issuer key discovery;
+8. the App signing key, the App Profile it signs, and Realm issuer key discovery;
 9. the Actr credential binds a public key, and holding the private key is proven with a transcript/SDP challenge;
 10. a one-time signaling ticket/header;
-11. Actr Facility Provider delegation and failover; one Actr Facility Provider hosts multiple Realms, and Realm creation is authorized by a Realm signing key signature;
+11. Actr Facility Provider delegation and failover; one Actr Facility Provider hosts multiple Realms, and Realm creation is authorized by an App signing key signature;
 12. per-Realm/TURN-pool key id and rotation;
 13. Publisher DNS length and normalization;
 14. the Actr store namespace accepts instance identity;
@@ -261,10 +261,10 @@ Turn this document's product semantics into a cross-repository, testable contrac
 ### Deliverables
 
 - domain trust and creating a networked Realm per instance;
-- joining an instance's Realm via a Realm invitation and obtaining Realm membership;
+- joining an instance's Realm via an App invitation and obtaining Realm membership;
 - signaling Actr Facility Provider failover;
 - P2P/TURN;
-- resolving the Realm name from the Realm link and obtaining the App Profile;
+- resolving the Realm name from the App link and obtaining the App Profile;
 - Actr/peer handshake;
 - Attach challenge;
 - exclusive lease/takeover;
@@ -299,7 +299,7 @@ Turn this document's product semantics into a cross-repository, testable contrac
 - network switchover;
 - suspend/kill on mobile;
 - package cache corruption;
-- Realm signing key and Realm issuer key rotation;
+- App signing key and Realm issuer key rotation;
 - large-scale Tab/Service counts;
 - long-lived leases;
 - migration/rollback;
@@ -335,7 +335,7 @@ The historical `.actr` URL, remote app API, and multi-Tab legacy runtime:
 - do not enter the new public model;
 - the dual-track API is not extended further;
 - the UI clearly marks legacy items during migration;
-- and are ultimately replaced by Program Release + Service.
+- and are ultimately replaced by Actr Package (`ActrType`) + Service Actr.
 
 ## 12. Risk list
 
@@ -400,7 +400,7 @@ The first demonstrable vertical slice does only:
 4. one separately signed `.actr` Keel JS Guest paired with the Service release.
 5. managed Workspace;
 6. creating an instance from a local package;
-7. the address bar shows the Realm link;
+7. the address bar shows the App link;
 8. the same ActrId recovers after close/restart;
 9. fixed QuickJS;
 10. only the Service RPC is exposed.

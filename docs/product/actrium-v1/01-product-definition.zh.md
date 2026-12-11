@@ -61,25 +61,29 @@ Actrium 要把 Actr 程序变成普通用户可以理解、安装、创建、打
 - 用自己的域名发布不可变 `.actr` 包；
 - 在本地开发模式快速调试。
 
-### 3.3 Publisher
+### 3.3 Actr Publisher（Actr 发布方）
 
-通过域名发布程序，维护 Publisher 签名 key、版本和撤销信息。Realm 按实例创建，Publisher 无法预先指定某个 Realm。
+通过域名发布 `Actr Package`（`.actr` 包），维护 Actr Publisher 签名 key、版本和撤销信息。Realm 按 Application 创建，Actr Publisher 无法预先指定某个 Realm。
 
-### 3.4 Realm 签名 key 持有方与 Realm 所有者
+### 3.4 Application Publisher（应用发布方）与 Actr Service Provider
 
-Realm 域名的所有者即 Realm 签名 key 持有方：在 authority descriptor 中发布 Realm 签名 key，按自己的策略认证请求方后授权在该域名下创建 Realm，决定使用哪个 Actr Facility Provider，并负责 Realm 签名 key 轮换；也可以委托 Actr Facility Provider 代持 key。没有域名就不分配 Realm（本机 Realm 除外）。
+Application Publisher 负责将所需的 Actr Package 组合成 `Application Template`，并基于模板或直接选择 `Front / Service` 组合创建 `Application`（直接选择的组合也可保存为模板）。Actr Service Provider 负责 Actr 服务的部署、启动和运行管理，向应用提供可选服务实例（每个服务实例仅供一个 Application 使用）。
 
-Realm 所有者即应用实例的创建者，管理该实例 Realm 的成员身份、Actr 准入、连接 ACL、Realm 邀请、客户端撤销与审计。
+### 3.5 App 签名 key 持有方与 Realm Owner
 
-### 3.5 Marketplace 运营者
+App 域名的所有者即 App 签名 key 持有方：在 authority descriptor 中发布 `app_signing_keys`，按自己的策略认证请求方后授权在该域名下创建 Application / Realm，决定使用哪个 Actr Facility Provider，并负责 App 签名 key 轮换；也可以委托 Actr Facility Provider 代持 key。没有域名就不分配 Realm（本机 Realm 除外）。
 
-提供程序发现、分类、审核、风险标注和撤销信息，但不拥有 Publisher 的命名权。
+Realm Owner（每个 Realm 唯一）负责管理该 Application 对应 Realm 的成员身份（Realm Member）、Actr 准入、连接 ACL、App 邀请、客户端撤销与审计，同时拥有应用内的 Owner 角色。
+
+### 3.6 Marketplace 运营者
+
+提供 Actr Package 与 Application Template 的发现、分类、审核、风险标注和撤销信息，但不拥有 Actr Publisher 的命名权。
 
 ## 4. 核心用户故事
 
 ### 4.1 新建实例
 
-> 作为用户，我在程序库里选一个程序点「创建实例」，Actrium 应先验证程序、展示权限、Workspace 与 Realm 域名选择，在所选域名下新建一个 Realm 并在其中创建 Service（默认创建本机 Realm），然后在地址栏显示这个新实例的地址。
+> 作为用户，我在程序库里选一个程序点「创建实例」，Actrium 应先验证程序、展示权限、Workspace 与 App 域名选择，在所选域名下新建一个 Realm 并在其中创建 Service（默认创建本机 Realm），然后在地址栏显示这个新实例的地址。
 
 ### 4.2 连接已有实例
 
@@ -99,7 +103,7 @@ Realm 所有者即应用实例的创建者，管理该实例 Realm 的成员身�
 
 ### 4.6 Realm 与网络
 
-> 作为用户，我不需要手填信令和 TURN 地址；Actrium 根据已信任的 Realm 签名 key 签名的 App Profile 选择端点和短期凭据，同时让我看见当前实例的 Realm、其域名和连接状态。
+> 作为用户，我不需要手填信令和 TURN 地址；Actrium 根据已信任的 App 签名 key 签名的 App Profile 选择端点和短期凭据，同时让我看见当前实例的 Realm、其域名和连接状态。
 
 ### 4.7 多 Actr 隐私状态
 
@@ -126,7 +130,7 @@ UI-only 程序也使用平台提供的最小 Service，而不是再创造第二�
 
 ### G-03：让地址可读、可复制、可恢复
 
-- Realm 链接 `actr://<Realm 域名>/<realm_id>` 回答「哪个实例」，也就是去哪里验证和寻址；
+- App 链接 `actr://<App 域名>/<realm_id>` 回答「哪个实例」，也就是去哪里验证和寻址；
 - 由签名 App Profile 选择本实例的 Service 与 Front。
 - 地址不携带秘密。
 
@@ -198,13 +202,13 @@ Actrium 接受 `publisher/program@version` 后，该精确 Actr 类型的整包�
 
 - macOS/Windows 桌面端完整闭环；
 - iOS/Android 前台运行与恢复闭环；
-- `actr://` Realm 链接的打开与分享；程序库中新建实例；
+- `actr://` App 链接的打开与分享；程序库中新建实例；
 - Program Catalog 与 Service Inventory；
 - 域名 Publisher、HTTPS 下载、签名和 digest 校验；
 - 固定 Native Front Host + Keel JS Guest；
 - 本地 Service 创建、停止、启动、连接、回收站和彻底清除；
 - Workspace 绑定；
-- Realm 签名 key、按实例创建的 Realm 及其 App Profile、身份、信令与 TURN 短期凭据；
+- App 签名 key、按实例创建的 Realm 及其 App Profile、身份、信令与 TURN 短期凭据；
 - `ActrAssurance` / `ApplicationAssurance`、无根依赖图、最弱项汇聚与 `Ready` 展示；
 - 权限、配额、审计和错误页面；
 - 本地开发来源。

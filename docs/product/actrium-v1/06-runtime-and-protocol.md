@@ -116,7 +116,7 @@ The following must hold:
 - capabilities are set up before the Guest executes;
 - on close/crash, session capabilities are revoked first, then the Engine is destroyed;
 - a background `pause` is not the same as a Service detach;
-- a Front reclaimed from memory can be rebuilt from the Realm link and the Service state.
+- a Front reclaimed from memory can be rebuilt from the App link and the Service state.
 
 ## 3. Keel v1 baseline
 
@@ -319,7 +319,7 @@ A Service workload's dependencies and network capabilities must be declared in t
 
 A Realm corresponds to one application instance, so the Front and the Service are naturally in the same Realm; the other Actrs the Service orchestrates are also in that Realm:
 
-- the Front obtains that instance's Realm membership before Attach (usually by joining through a Realm invitation);
+- the Front obtains that instance's Realm membership before Attach (usually by joining through an App invitation);
 - the connection ACL decides whether a Front type may connect to a Service type;
 - type discovery happens only within this Realm (this instance's Actrs); the Front also finds the Service by the package's Actr type;
 - cross-instance (cross-Realm) calls are handled by the Service's back end: the Service's host obtains a client identity in the target Realm according to that Realm's join policy; the Front never federates directly, and v1 has no federation.

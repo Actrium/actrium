@@ -5,10 +5,9 @@
 
 ## 边界
 
-一个 Loran 实例是共享 Actr Facility Provider（AFP），承载来自多个 Realm 域名的多个 Realm；Realm 对应
-一次应用实例部署，以 Realm 名 `<realm_id>@<domain>`（如 `k7m2q9xh@acme.com`）标识，以
-该 Realm 域名的 Realm 签名 key 为长期信任根。v1 是单节点、SQLite、单一 Actr Facility Provider，
-不提供 HA 或跨 Realm federation。管理权限分实例运营者、Realm 签名 key 持有方发起的 Realm
+一个 Loran 实例是共享 Actr Facility Provider（AFP），承担应用的创建与管理及平台基础设施职责，承载来自多个 App 域名的多个 Realm；Realm 是内部身份与信任治理边界，v1 中与上层 Application 一一对应，以 Realm 名 `<realm_id>@<domain>`（如 `k7m2q9xh@acme.com`，上层亦作 App ID）标识，以
+该 App 域名的 App 签名 key 为长期信任根。v1 是单节点、SQLite、单一 Actr Facility Provider，
+不提供 HA 或跨 Realm federation。管理权限分实例运营者、App 签名 key 持有方发起的 App
 管理请求、成员用 Realm 客户端 key 签名的 membership 请求（按角色，owner 管理成员）三类；尚未
 落地的部分见
 [`REALM_V1_ARCHITECTURE.zh.md`](REALM_V1_ARCHITECTURE.zh.md) 第 9 节。
@@ -24,7 +23,7 @@
 │       ├────────► Rendezvous: Signaling                   │
 │       └────────► Relay: STUN / TURN                      │
 │ Publisher identity: Publisher Registry                         │
-│ Management: Admin UI/API + Realm 管理请求 + Realm 生命周期 │
+│ Management: Admin UI/API + App 管理请求 + Realm 生命周期 │
 └────────────────────────┬─────────────────────────────────┘
                          ▼
                     SQLite schema v10
@@ -37,13 +36,13 @@ Actr Facility Provider、audience 与 endpoint scope。
 ## 身份与信任
 
 - 每个 Realm 的 Realm issuer key（Ed25519）签发短期 Actr credential；Realm issuer key 由
-  Realm 签名 key 签名的 App Profile 委派，Loran 未经委托不持有第三方域名的 Realm 签名 key。
+  App 签名 key 签名的 App Profile 委派，Loran 未经委托不持有第三方域名的 App 签名 key。
 - ActrId 表示实例身份，形式为 `<serial_hex>.<realm_id>@<domain>`，不含程序类型；
   程序类型由注册与 Actr credential 携带。Actr credential 的 issuer 即 Realm 名。
 - Service 通过 renewal possession proof 在重启后保留 ID。
-- 程序身份规范写作 `publisher/program@version`。
-- Publisher 是规范化 DNS 域名，其 Publisher Profile 是 authority descriptor
-  `https://<publisher>/.well-known/actr` 中带签名的可选成员 `publisher`。
+- Actr 类型规范写作 `publisher/name@version`（`ActrType`）。
+- Actr Publisher 是规范化 DNS 域名，其 Publisher Profile 是 authority descriptor
+  `https://<publisher>/.well-known/actr` 中带签名的可选成员 `publisher`；Loran Admin 同时区分面向应用编排的 Application Publisher（管理 Application 与 Application Template）和面向包发布的 Actr Publisher。
 - HTTPS 证明域名控制与安全传输；长期包真实性由 publisher key、signature、
   digest 和 revocation 状态决定。
 - Signaling 只做已认证 Actr 的 rendezvous，不签发身份，也不是信任根。
@@ -71,13 +70,13 @@ Workspace 不属于 Loran。一个 Service 至多绑定一个 Workspace，同一
 
 ### Realm 创建
 
-1. 调用方提交经 Realm 签名 key 持有方授权的 `create_realm` 请求（Actr 管理信封）。
+1. 调用方提交经 App 签名 key 持有方授权的 `create_realm` 请求（Actr 管理信封）。
 2. Loran 按 authority-discovery 获取 `https://<domain>/.well-known/actr` 中的
    `app_signing_keys` 并验签，创建 `pending` Realm，在 Issuer Signer 生成 Realm
    issuer key，返回待签 App Profile payload。
 3. 调用方签名 App Profile，以 `publish_profile` 提交；Loran 验证 App Profile 指向自己
    后转为 `active`，在响应中一次性返回 owner 邀请，此后才签发 Actr credential。
-   Actr Facility Provider 域名下的 Realm 由 Loran 自签、首份 App Profile 在 `create_realm` 响应中
+   Actr Facility Provider 域名下的 App 由 Loran 自签、首份 App Profile 在 `create_realm` 响应中
    直接返回，无需 `publish_profile` 这一步；v1 只由实例运营者经 Admin API 创建（Actr Facility Provider
    账号自助创建属后续能力），owner 邀请同样在创建响应中一次性返回。
    非 Actr Facility Provider 部署（未启用 authority 或 Issuer 无 Signer）仍允许运营者直接创建任意
@@ -123,7 +122,7 @@ relay port range。端口可配置，descriptor 发布实际 endpoint。公网�
 
 - 配置未知字段、占位 secret、明文 admin 密码、生产无 TLS/KEK：拒绝启动。
 - SQLite schema 不是 v10：拒绝启动，需停机后重建数据库。
-- 请求所属 Realm 不存在或不是 `active`：拒绝，不猜测默认 Realm；Realm 签名 key 生成完成前
+- 请求所属 Realm 不存在或不是 `active`：拒绝，不猜测默认 Realm；App 签名 key 生成完成前
   `GET /.well-known/actr` 返回 503。
 - Actr credential scope、连接 ACL 或 envelope identity 不一致：拒绝。
 - Publisher DNS 指向非公网或发生重绑定：拒绝。

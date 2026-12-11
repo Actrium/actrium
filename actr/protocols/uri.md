@@ -10,19 +10,19 @@ the IANA `actr` URI scheme registration.
 
 ## 1. Purpose
 
-An `actr:` URI points to an application instance (a Realm) or to one Actr in
+An `actr:` URI points to an Application (backed 1:1 by an internal Realm) or to one Actr in
 it. The first segment is the part of the Realm name or ActrId left of the
 `@`, optionally followed by an in-app path:
 
 ```text
-actr://acme.com/k7m2q9xh                    ; instance k7m2q9xh@acme.com
-actr://acme.com/k7m2q9xh/today?view=week    ; same instance, with a path
+actr://acme.com/k7m2q9xh                    ; Application / Realm k7m2q9xh@acme.com
+actr://acme.com/k7m2q9xh/today?view=week    ; same Application, with a path
 actr://acme.com/2af01.k7m2q9xh              ; Actr 2af01.k7m2q9xh@acme.com
 ```
 
-Opening an instance means: fetch the Realm's App Profile, start the
-application from the package it names, then connect to the instance's Service
-(Section 4). Where the program is downloaded from is stated in the App
+Opening an Application means: fetch its App Profile, start the
+Application from the Actr Packages it names, then connect to its Service Actr
+(Section 4). Where each Actr Package is downloaded from is stated in the App
 Profile, not in the URI.
 
 An `actr:` URI is not a transport address for signaling, WebSocket, WebRTC,
@@ -42,7 +42,7 @@ path        = *( "/" segment-nz )
 `domain`, `realm-id`, and `serial` are defined in Section 5; `segment-nz`, `query`, and
 `fragment` are from RFC 3986.
 
-- `domain` is the Realm domain. It has no port or userinfo and is not an IP
+- `domain` is the App domain. It has no port or userinfo and is not an IP
   literal.
 - If the first path segment contains no `.`, it is a RealmId and
   `<realm_id>@<domain>` is the Realm name; if it contains a `.`, it is
@@ -60,11 +60,11 @@ secrets.
 
 ## 3. https form
 
-A Realm link can also be written as an https address, so it can be clicked in
+An App link can also be written as an https address, so it can be clicked in
 any chat tool or web page; on a device without an Actr Host, the same address
 opens an ordinary web page.
 
-The Realm domain lists path prefixes in `links` in its authority descriptor
+The App domain lists path prefixes in `links` in its authority descriptor
 ([Actr Authority Discovery](authority-discovery.md), Section 4.6). When the
 path of an https address starts with one of these prefixes, removing the
 prefix gives the corresponding `actr:` URI:
@@ -102,7 +102,7 @@ When an Actr Host opens `actr://<domain>/<realm_id>[…]` (an instance), it:
    App Profile: there is exactly one Actr in this Realm whose Actr type
    equals the Service package's; finding none or more than one is an error, and the
    Actr Host does not choose. Connecting requires Realm membership; without
-   it, the Actr Host starts a join flow (for example a Realm invitation). Confirm the RPC contract
+   it, the Actr Host starts a join flow (for example an App invitation). Confirm the RPC contract
    with the authenticated Service during Attach before running the Guest.
 
 Opening `actr://<domain>/<serial>.<realm_id>[…]` (one Actr) follows the same
@@ -199,12 +199,12 @@ silently accept them as conforming URIs:
 
 - URIs appear in logs, history, clipboards, and messages, so they must not
   contain secrets.
-- A Realm link reveals the Realm domain and RealmId. An Actr Host
+- An App link reveals the App domain and RealmId. An Actr Host
   **SHOULD** generate a random RealmId by default and put the human-readable
   name in the App Profile's `display_name`.
 - The https form is converted only as `links` declares, so an arbitrary web
-  path cannot be taken for a Realm link.
-- Displays should emphasize the Realm domain (it is the trust root) and guard
+  path cannot be taken for an App link.
+- Displays should emphasize the App domain (it is the trust root) and guard
   against homographs in internationalized domain names.
 
 ## 9. IANA considerations

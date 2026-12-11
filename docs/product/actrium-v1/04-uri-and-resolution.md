@@ -1,8 +1,8 @@
-# 04. Realm links and the address bar
+# 04. App links and the address bar
 
 ## 1. Purpose
 
-An application instance is a Realm, and its address is the Realm link. This chapter only covers
+An application instance is a Realm, and its address is the App link. This chapter only covers
 how Actrium displays, opens, saves, and shares that address; the link syntax and opening procedure
 are defined in [Actr URI](../../../actr/protocols/uri.md) and are not repeated here.
 
@@ -21,7 +21,7 @@ actr://acme.com/k7m2q9xh
 actr://acme.com/k7m2q9xh/today?view=week#item-3
 ```
 
-- `acme.com` is the Realm domain, and also the trust root the user sees; `k7m2q9xh` is the
+- `acme.com` is the App domain, and also the trust root the user sees; `k7m2q9xh` is the
   RealmId;
 - The path, query, and fragment after the RealmId are handed to the app unchanged, for
   positioning within the page; they do not affect which instance is opened;
@@ -44,12 +44,12 @@ the selected Service type and confirms the RPC contract with the authenticated S
 Product-level requirements:
 
 - **Confirm first, then go online**: for a link from a web page, a QR code, an email, or another
-  app, show the Realm domain and `display_name` first, and only show the program (Publisher,
-  program name, version) after download and verification; first-time trust of a Realm domain must
-  be confirmed. When the Realm domain equals or belongs to the Actr Facility Provider ID, the trust root
+  app, show the App domain and `display_name` first, and only show the program (Publisher,
+  program name, version) after download and verification; first-time trust of an App domain must
+  be confirmed. When the App domain equals or belongs to the Actr Facility Provider ID, the trust root
   is displayed as that Actr Facility Provider.
 - **Fail closed.** Stop opening if the Profile is unavailable, invalid or retired, the Front archive fails verification, or Attach fails.
-- **No membership yet**: enter the join flow (e.g., a Realm invitation) instead of failing
+- **No membership yet**: enter the join flow (e.g., an App invitation) instead of failing
   silently.
 - The user may choose "open in browser" for an external https link; when navigating within a page
   on the same domain, Actrium does not force a takeover.
@@ -59,7 +59,7 @@ Product-level requirements:
 ## 4. Address bar, history, favorites, and copy link
 
 - The address bar shows the normalized `actr://` address (normalization rules in Actr URI §6),
-  with the Realm domain highlighted;
+  with the App domain highlighted;
 - After a new instance is created successfully, the address bar switches to the new instance's
   address with a replace (not a push): back does not return to the create-confirmation page,
   refresh connects to the new instance, and history holds only the final address;
@@ -98,7 +98,7 @@ See [12 §10](12-reference-spec.md) for the full list. Those related to links:
 | Code | Meaning |
 |---|---|
 | `URI_SCHEME_INVALID` | Not a supported scheme |
-| `URI_DOMAIN_INVALID` | Realm domain is invalid (contains a port, an IP literal, etc.) |
+| `URI_DOMAIN_INVALID` | App domain is invalid (contains a port, an IP literal, etc.) |
 | `URI_LABEL_INVALID` | RealmId is invalid |
 | `URI_LEGACY_FORM` | Legacy form; needs the migration tool to import |
 | `URI_LOCAL_REALM_FOREIGN` | Local Realm address does not belong to this installation |

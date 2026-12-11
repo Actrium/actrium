@@ -109,7 +109,7 @@ Allocated
 - capability 在 Guest 执行前完成；
 - close/crash 先撤销 session capability，再销毁 Engine；
 - background `pause` 不等于 Service detach；
-- 内存回收后的 Front 可以从 Realm 链接和 Service 状态重建。
+- 内存回收后的 Front 可以从 App 链接和 Service 状态重建。
 
 ## 3. Keel v1 基线
 
@@ -312,7 +312,7 @@ Service workload 的依赖和网络能力必须在 package manifest 中声明。
 
 Realm 对应一个应用实例，因此 Front 与 Service 天然在同一 Realm；Service 编排的其他 Actr 也在该 Realm 内：
 
-- Front 在 Attach 前取得该实例的 Realm membership（通常经 Realm 邀请加入）；
+- Front 在 Attach 前取得该实例的 Realm membership（通常经 App 邀请加入）；
 - 连接 ACL 决定 Front type 能否连接 Service type；
 - 类型发现只在本 Realm（本实例的 Actr）内进行，Front 也按包的 Actr 类型找到 Service；
 - 跨实例（跨 Realm）调用由 Service 后台处理：Service 的宿主按目标 Realm 的加入策略在该 Realm 取得客户端身份；Front 不直接联邦，v1 没有 federation。

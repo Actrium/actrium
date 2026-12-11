@@ -9,17 +9,17 @@
 
 ## 1. 目的
 
-`actr:` URI 指向一个应用实例（Realm），或实例里的某个 Actr。第一段就是 Realm 名或
+`actr:` URI 指向一个 Application（对应一个内部 Realm），或其中的某个 Actr。第一段就是 Realm 名或
 ActrId 在 `@` 左边的部分，后面可以跟页面路径：
 
 ```text
-actr://acme.com/k7m2q9xh                    ; 实例 k7m2q9xh@acme.com
-actr://acme.com/k7m2q9xh/today?view=week    ; 同一实例，带页面路径
+actr://acme.com/k7m2q9xh                    ; Application / Realm k7m2q9xh@acme.com
+actr://acme.com/k7m2q9xh/today?view=week    ; 同一 Application，带页面路径
 actr://acme.com/2af01.k7m2q9xh              ; Actr 2af01.k7m2q9xh@acme.com
 ```
 
-打开实例时，Actr Host 取得该 Realm 的 App Profile，按其中的包启动应用并连接该实例的
-Service（第 4 节）。程序从哪里下载写在 App Profile 里，不写在 URI 里。
+打开 Application 时，Actr Host 取得对应的 App Profile，按其中选定的 Actr Package 启动应用并连接其
+Service Actr（第 4 节）。程序包从哪里下载写在 App Profile 里，不写在 URI 里。
 
 `actr:` URI 不是 signaling、WebSocket、WebRTC、STUN 或 TURN 的传输地址。
 
@@ -36,7 +36,7 @@ path        = *( "/" segment-nz )
 
 `domain`、`realm-id` 与 `serial` 见第 5 节；`segment-nz`、`query`、`fragment` 引自 RFC 3986。
 
-- `domain` 是 Realm 域名。它不含端口、userinfo，也不是 IP literal。
+- `domain` 是 App 域名。它不含端口、userinfo，也不是 IP literal。
 - 第一个 path segment 不含 `.` 时是 RealmId，`<realm_id>@<domain>` 即 Realm 名；含 `.` 时是
   `<serial>.<realm_id>`，加上 `@<domain>` 即 ActrId。RealmId 不含 `.`，因此两者不会混淆。
 - 其余 path、query 和 fragment 原样交给应用，用于页面内定位。本协议不赋予它们任何含义。
@@ -47,10 +47,10 @@ URI **MUST NOT** 携带 credential、access token、私钥或其他秘密。
 
 ## 3. https 形式
 
-Realm 链接也可以写成 https 地址，便于在任何聊天工具和网页中点击；设备上没有 Actr Host
+App 链接也可以写成 https 地址，便于在任何聊天工具和网页中点击；设备上没有 Actr Host
 时，同一地址打开的是普通网页。
 
-Realm 域名在 authority descriptor（[Actr Authority Discovery](authority-discovery.zh.md)
+App 域名在 authority descriptor（[Actr Authority Discovery](authority-discovery.zh.md)
 第 4.6 节）的 `links` 中列出若干路径前缀。https 地址的 path 以其中某个前缀开头时，去掉该
 前缀即得到对应的 `actr:` URI：
 
@@ -81,7 +81,7 @@ Actr Host 打开 `actr://<domain>/<realm_id>[…]`（实例）时：
    引用检查 Front 的必需依赖。Attach 后将余下的 path、query 和 fragment 交给选定的 Front。
 5. 经 App Profile 指定的 Actr Facility Provider 连接该实例的 Service：本 Realm 内 Actr 类型与 Service 包
    相同的 Actr 恰好一个；找到零个或多于一个都是错误，Actr Host 不做选择。连接需要 Realm
-   membership；没有时进入加入流程（例如 Realm 邀请）。运行 Guest 前，在 Attach 时与通过身份验证的 Service 核对 RPC 契约。
+   membership；没有时进入加入流程（例如 App 邀请）。运行 Guest 前，在 Attach 时与通过身份验证的 Service 核对 RPC 契约。
 
 打开 `actr://<domain>/<serial>.<realm_id>[…]`（某个 Actr）时流程相同，只是第 5 步直接连接该
 ActrId，不按类型查找；它的 Actr 类型必须与 Service 包相同，否则以 `SERVICE_ACTR_TYPE_MISMATCH`
@@ -159,10 +159,10 @@ serial 精确值（包括十进制预期值）均使用字符串，避免 JSON �
 ## 8. 安全与隐私考虑
 
 - URI 会出现在日志、历史记录、剪贴板和消息中，因此不得包含秘密。
-- Realm 链接会暴露 Realm 域名与 RealmId。Actr Host **SHOULD** 默认随机生成 RealmId，
+- App 链接会暴露 App 域名与 RealmId。Actr Host **SHOULD** 默认随机生成 RealmId，
   把可读名称放在 App Profile 的 `display_name` 中。
-- https 形式只按 `links` 声明转换，防止任意网站路径被当成 Realm 链接。
-- 显示时应突出 Realm 域名（它是信任根），并提防国际化域名的同形异义。
+- https 形式只按 `links` 声明转换，防止任意网站路径被当成 App 链接。
+- 显示时应突出 App 域名（它是信任根），并提防国际化域名的同形异义。
 
 ## 9. IANA 考虑
 
