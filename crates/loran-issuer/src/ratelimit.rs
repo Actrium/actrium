@@ -1,24 +1,58 @@
 //! Per-IP rate limiting for Issuer and Realm management routes.
 
 use axum::{body::Body, http::Request};
-use governor::middleware::NoOpMiddleware;
+use governor::{
+    RateLimiter, clock::DefaultClock, middleware::NoOpMiddleware,
+    state::keyed::DefaultKeyedStateStore,
+};
 use platform::config::issuer::IssuerRateLimitConfig;
-use std::{net::IpAddr, time::Duration};
+use std::{
+    net::IpAddr,
+    sync::{Arc, Weak},
+    time::Duration,
+};
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
+use tokio_util::sync::CancellationToken;
 use tower_governor::{
     GovernorLayer,
     errors::GovernorError,
-    governor::GovernorConfigBuilder,
+    governor::{GovernorConfig, GovernorConfigBuilder},
     key_extractor::{KeyExtractor, PeerIpKeyExtractor},
 };
 
+const KEY_CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
+const KEY_SHRINK_INTERVAL: Duration = Duration::from_secs(300);
+
+type IssuerLimiter =
+    RateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock, NoOpMiddleware>;
+
 /// Realm management retains the default transport-peer limit.
 pub fn ip_rate_limiter() -> GovernorLayer<PeerIpKeyExtractor, NoOpMiddleware, Body> {
-    rate_limiter(&IssuerRateLimitConfig::default(), PeerIpKeyExtractor)
+    GovernorLayer::new(limiter_config(
+        &IssuerRateLimitConfig::default(),
+        PeerIpKeyExtractor,
+    ))
 }
 
 pub(crate) fn issuer_rate_limiter(
     limits: &IssuerRateLimitConfig,
+    cleanup_cancel: Option<&CancellationToken>,
 ) -> GovernorLayer<ClientIpKeyExtractor, NoOpMiddleware, Body> {
+    let config = issuer_limiter_config(limits);
+    if let Some(cancel) = cleanup_cancel {
+        // The route services retain the limiter after the layer configuration is dropped.
+        tokio::spawn(cleanup_idle_keys(
+            Arc::downgrade(config.limiter()),
+            cancel.clone(),
+            KEY_CLEANUP_INTERVAL,
+        ));
+    }
+    GovernorLayer::new(config)
+}
+
+fn issuer_limiter_config(
+    limits: &IssuerRateLimitConfig,
+) -> GovernorConfig<ClientIpKeyExtractor, NoOpMiddleware> {
     let extractor = ClientIpKeyExtractor {
         trusted_proxies: limits
             .trusted_proxies
@@ -26,21 +60,57 @@ pub(crate) fn issuer_rate_limiter(
             .map(IpAddr::to_canonical)
             .collect(),
     };
-    rate_limiter(limits, extractor)
+    limiter_config(limits, extractor)
 }
 
-fn rate_limiter<K: KeyExtractor>(
+fn limiter_config<K: KeyExtractor>(
     limits: &IssuerRateLimitConfig,
     extractor: K,
-) -> GovernorLayer<K, NoOpMiddleware, Body> {
+) -> GovernorConfig<K, NoOpMiddleware> {
     let refill_interval = Duration::from_secs(60) / limits.requests_per_minute.get();
-    let config = GovernorConfigBuilder::default()
+    GovernorConfigBuilder::default()
         .period(refill_interval)
         .burst_size(limits.burst_size.get())
         .key_extractor(extractor)
         .finish()
-        .expect("nonzero rate limits must produce a valid quota");
-    GovernorLayer::new(config)
+        .expect("nonzero rate limits must produce a valid quota")
+}
+
+async fn cleanup_idle_keys(
+    limiter: Weak<IssuerLimiter>,
+    cancel: CancellationToken,
+    interval: Duration,
+) {
+    let now = Instant::now();
+    let mut ticker = interval_at(now + interval, interval);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut next_shrink = now + KEY_SHRINK_INTERVAL;
+
+    loop {
+        let tick = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return,
+            tick = ticker.tick() => tick,
+        };
+        let Some(limiter) = limiter.upgrade() else {
+            return;
+        };
+        let shrink = tick >= next_shrink;
+        if shrink {
+            next_shrink = tick + KEY_SHRINK_INTERVAL;
+        }
+
+        // Scanning many client buckets can block a Tokio worker.
+        let cleanup = tokio::task::spawn_blocking(move || {
+            limiter.retain_recent();
+            if shrink {
+                limiter.shrink_to_fit();
+            }
+        });
+        if cleanup.await.is_err() {
+            return;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -131,7 +201,7 @@ mod tests {
         };
         let app = Router::new()
             .route("/", get(|| async { StatusCode::NO_CONTENT }))
-            .layer(issuer_rate_limiter(&limits));
+            .layer(issuer_rate_limiter(&limits, None));
 
         for (client, expected) in [
             ("203.0.113.1", StatusCode::NO_CONTENT),
@@ -145,5 +215,83 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn prunes_replenished_buckets_without_refilling_active_quotas() {
+        let limits = IssuerRateLimitConfig {
+            requests_per_minute: NonZeroU32::new(6_000).unwrap(),
+            burst_size: NonZeroU32::new(1_000).unwrap(),
+            ..IssuerRateLimitConfig::default()
+        };
+        let config = issuer_limiter_config(&limits);
+        let limiter = config.limiter();
+        let idle = IpAddr::from([203, 0, 113, 1]);
+        let active = IpAddr::from([203, 0, 113, 2]);
+        limiter.check_key(&idle).unwrap();
+        limiter
+            .check_key_n(&active, limits.burst_size)
+            .unwrap()
+            .unwrap();
+        assert_eq!(limiter.len(), 2);
+        let weak = Arc::downgrade(limiter);
+        let app = Router::<()>::new()
+            .route("/", get(|| async { StatusCode::NO_CONTENT }))
+            .layer(GovernorLayer::new(config));
+
+        let cancel = CancellationToken::new();
+        let cleanup = tokio::spawn(cleanup_idle_keys(
+            weak.clone(),
+            cancel.clone(),
+            Duration::from_millis(5),
+        ));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while weak
+                .upgrade()
+                .expect("the router still owns the limiter")
+                .len()
+                > 1
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("cleanup did not remove the idle bucket");
+        let limiter = weak.upgrade().expect("the router still owns the limiter");
+        assert_eq!(limiter.len(), 1);
+        assert!(
+            limiter
+                .check_key_n(&active, limits.burst_size)
+                .unwrap()
+                .is_err()
+        );
+
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(1), cleanup)
+            .await
+            .expect("cleanup did not stop after cancellation")
+            .unwrap();
+        drop(app);
+    }
+
+    #[tokio::test]
+    async fn cleanup_stops_after_the_limiter_is_dropped() {
+        let config = issuer_limiter_config(&IssuerRateLimitConfig::default());
+        let weak = Arc::downgrade(config.limiter());
+        let app = Router::<()>::new()
+            .route("/", get(|| async { StatusCode::NO_CONTENT }))
+            .layer(GovernorLayer::new(config));
+        assert!(weak.upgrade().is_some());
+        drop(app);
+
+        let cleanup = tokio::spawn(cleanup_idle_keys(
+            weak,
+            CancellationToken::new(),
+            Duration::from_millis(5),
+        ));
+        tokio::time::timeout(Duration::from_secs(1), cleanup)
+            .await
+            .expect("cleanup did not stop after the limiter was dropped")
+            .unwrap();
     }
 }

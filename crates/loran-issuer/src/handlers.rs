@@ -32,6 +32,7 @@ use platform::realm::{AppProfileRecord, Realm as RealmEntity, acl::ActrAcl};
 use prost::Message;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 use tower_http::cors::{Any, CorsLayer};
 
 /// Issuer service state
@@ -42,6 +43,7 @@ pub struct IssuerState {
     /// Service-level counters for metrics collection.
     pub counters: Option<Arc<ServiceCounters>>,
     pub(crate) rate_limit: IssuerRateLimitConfig,
+    pub(crate) rate_limit_cleanup: Option<CancellationToken>,
     /// Membership limits (`[realm]`).
     pub(crate) limits: Limits,
     pub(crate) invite_mode: platform::config::realm::DevJoinMode,
@@ -66,6 +68,7 @@ impl IssuerState {
             idempotency,
             counters: None,
             rate_limit: IssuerRateLimitConfig::default(),
+            rate_limit_cleanup: None,
             limits: Limits::from(&platform::config::RealmConfig::default()),
             invite_mode: Default::default(),
             profiles: None,
@@ -113,7 +116,10 @@ pub fn create_router(state: IssuerState) -> Router {
         .route("/reissue", post(reissue_credential))
         .route("/membership", post(crate::membership::post_membership))
         .route("/health", axum::routing::get(health_check))
-        .layer(issuer_rate_limiter(&state.rate_limit))
+        .layer(issuer_rate_limiter(
+            &state.rate_limit,
+            state.rate_limit_cleanup.as_ref(),
+        ))
         // These public APIs authenticate signed client proofs, not cookies.
         // Browser clients may be hosted on any origin; keep CORS scoped to
         // this router so it never exposes the admin/control plane.
