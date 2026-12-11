@@ -1,3 +1,4 @@
+import enum ActrBindings.RealmMembershipError
 import ActriumCore
 import Foundation
 
@@ -6,6 +7,12 @@ enum ActrOpenFailure: String, Error {
     case realmRetired = "ACTR_REALM_RETIRED"
     case instanceNotFound = "ACTR_INSTANCE_NOT_FOUND"
     case realmUnverified = "ACTR_REALM_UNVERIFIED"
+    case inviteRequired = "ACTR_INVITE_REQUIRED"
+    case inviteUsed = "ACTR_INVITE_USED"
+    case inviteExpired = "ACTR_INVITE_EXPIRED"
+    case inviteRevoked = "ACTR_INVITE_REVOKED"
+    case inviteRealmMismatch = "ACTR_INVITE_REALM_MISMATCH"
+    case admissionFailed = "ACTR_REALM_ADMISSION_FAILED"
     case packageNotFound = "PACKAGE_NOT_FOUND"
     case invalidPackage = "PACKAGE_INVALID"
     case downloadFailed = "PACKAGE_DOWNLOAD_FAILED"
@@ -21,6 +28,11 @@ enum ActrOpenFailure: String, Error {
     init(_ error: Error, fallback: Self = .unknown) {
         switch error {
         case let failure as Self: self = failure
+        case RealmMembershipError.Rejected(_, "invite_used"): self = .inviteUsed
+        case RealmMembershipError.Rejected(_, "invite_expired"): self = .inviteExpired
+        case RealmMembershipError.Rejected(_, "invite_revoked"): self = .inviteRevoked
+        case RealmMembershipError.Rejected(_, "invite_realm_mismatch"): self = .inviteRealmMismatch
+        case is RealmMembershipError: self = .admissionFailed
         case is AppleActrPackageSignatureError: self = .signatureInvalid
         case is ActrPackageVerificationError: self = .verificationFailed
         case ActrPackageDownloadError.sizeExceeded: self = .packageTooLarge
