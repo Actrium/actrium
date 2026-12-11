@@ -47,16 +47,7 @@ fn top_level_has_expected_commands() {
         );
     }
     // Resource groups
-    for name in [
-        "deps",
-        "pkg",
-        "oci",
-        "registry",
-        "dlq",
-        "app",
-        "realm",
-        "publisher",
-    ] {
+    for name in ["deps", "pkg", "oci", "registry", "dlq", "app", "publisher"] {
         assert!(names.contains(&name.to_string()), "missing group `{name}`");
     }
     // Meta
@@ -68,8 +59,15 @@ fn top_level_has_expected_commands() {
 #[test]
 fn legacy_commands_are_gone() {
     let names = top_level_names();
-    // `install` moved under `deps`; `ops`/`fingerprint` no longer top-level.
-    for gone in ["install", "ops", "fingerprint", "discover", "discovery"] {
+    // `install` moved under `deps`; `realm` moved under `app`; `ops`/`fingerprint` no longer top-level.
+    for gone in [
+        "install",
+        "ops",
+        "fingerprint",
+        "discover",
+        "discovery",
+        "realm",
+    ] {
         assert!(
             !names.contains(&gone.to_string()),
             "`{gone}` should not be a top-level command anymore"
@@ -125,11 +123,6 @@ fn registry_group_has_discover_fingerprint() {
 }
 
 #[test]
-fn realm_group_exposes_signing_keys() {
-    assert_eq!(subcommand_names("realm"), ["keygen"]);
-}
-
-#[test]
 fn publisher_group_exposes_profile_registration_and_developer_tools() {
     assert_eq!(
         subcommand_names("publisher"),
@@ -150,6 +143,7 @@ fn app_group_exposes_membership_package_and_profile_tools() {
             "fetch-packages",
             "invite",
             "join",
+            "keygen",
             "leave",
             "members",
             "reissue-request",

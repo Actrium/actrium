@@ -1168,7 +1168,7 @@ mod tests {
         assert_eq!(sent["provider_id"], url_authority(&issuer).unwrap());
     }
 
-    /// A Realm signing key's self-signed `app_signing_keys` member in an
+    /// An App signing key's self-signed `app_signing_keys` member in an
     /// authority descriptor of `acme.com` whose `apps` link is
     /// `https://acme.com/actr/apps/`.
     fn descriptor(key: &SigningKey) -> Value {

@@ -298,7 +298,7 @@ PY
             "$descriptor" >"$descriptor.new"
         mv "$descriptor.new" "$descriptor"
     else
-        run_actr realm keygen --key-id realm-e2e --output "$RUN_DIR/domain-key.json" \
+        run_actr app keygen --key-id realm-e2e --output "$RUN_DIR/domain-key.json" \
             >"$RUN_DIR/domain-keys.json"
         jq -n --slurpfile keys "$RUN_DIR/domain-keys.json" \
             '{version:1,authority:"actr://tenant.realm-e2e.test",app_signing_keys:$keys[0],services:[{rel:"apps",href:"https://tenant.realm-e2e.test/apps",protocol:"actr-app-profile/1"}]}' >"$descriptor"

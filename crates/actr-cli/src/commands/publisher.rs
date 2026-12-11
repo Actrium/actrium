@@ -36,21 +36,21 @@ pub struct PublisherArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum PublisherCommand {
-    /// Generate Profile signing keys and sign a domain's Publisher Profile
+    /// Generate Profile signing keys and sign a domain's Actr Publisher Profile
     Profile(ProfileArgs),
-    /// Register a Publisher Profile with an Actr Facility Provider
+    /// Register an Actr Publisher Profile with an Actr Facility Provider
     Register(RegisterPublisherArgs),
-    /// Manage developer keys for signing package submissions
+    /// Manage Actr Publisher developer keys for signing Actr Package submissions
     Developer(DeveloperArgs),
 }
 
 #[derive(Args, Debug)]
 pub struct RegisterPublisherArgs {
-    /// Active Publisher Profile key from `actr publisher profile keygen`
-    /// (also accepts the realm keygen format)
+    /// Active Actr Publisher Profile key from `actr publisher profile keygen`
+    /// (also accepts the app keygen format)
     #[arg(long, value_name = "FILE")]
     pub key: PathBuf,
-    /// Publisher ID: the normalized domain whose `/.well-known/actr` carries
+    /// Actr Publisher ID: the normalized domain whose `/.well-known/actr` carries
     /// the Publisher Profile
     #[arg(long, value_name = "DOMAIN")]
     pub publisher: String,
@@ -74,13 +74,13 @@ pub struct DeveloperArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum DeveloperCommand {
-    /// Generate a Publisher-bound Ed25519 key pair for Actr Package submissions
+    /// Generate an Actr Publisher-bound Ed25519 key pair for Actr Package submissions
     Keygen(DeveloperKeygenArgs),
 }
 
 #[derive(Args, Debug)]
 pub struct DeveloperKeygenArgs {
-    /// Publisher domain to bind the developer key to
+    /// Actr Publisher domain to bind the developer key to
     #[arg(long, value_name = "DOMAIN")]
     pub publisher: String,
     /// Private key file path, for example ./ed25519-key.json

@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    realm::{RealmKeyFile, new_request},
+    realm::{KeygenArgs, RealmKeyFile, keygen, new_request},
     realm_members::{
         self, InviteArgs, InviteIdArgs, JoinArgs, KeyArgs, MemberArgs, RevokeClientArgs,
         SetRoleArgs, TransferOwnerArgs, UpdateArgs,
@@ -31,6 +31,8 @@ pub struct AppArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum AppCommand {
+    /// Create an App signing key and print its self-signed `app_signing_keys` member for the domain's authority descriptor.
+    Keygen(KeygenArgs),
     /// Join an app by invitation or App ID, saving a key for this device.
     Join(JoinArgs),
     /// Invite a new app member or add a device for an existing member.
@@ -72,7 +74,7 @@ pub enum AppCommand {
 
 #[derive(Args, Debug)]
 pub struct CreateRequestArgs {
-    /// Realm signing key file from `actr realm keygen`
+    /// App signing key file from `actr app keygen`
     #[arg(long, value_name = "FILE")]
     pub key: PathBuf,
     /// App ID in `<realm_id>@<domain>` form
@@ -100,7 +102,7 @@ pub struct CreateRequestArgs {
 
 #[derive(Args, Debug)]
 pub struct SignProfileArgs {
-    /// Realm signing key file from `actr realm keygen`
+    /// App signing key file from `actr app keygen`
     #[arg(long, value_name = "FILE")]
     pub key: PathBuf,
     /// App Profile JSON, or a `create_realm` reply carrying one (`-` reads
@@ -120,7 +122,7 @@ pub struct SignProfileArgs {
 
 #[derive(Args, Debug)]
 pub struct RetireRequestArgs {
-    /// Realm signing key file from `actr realm keygen`
+    /// App signing key file from `actr app keygen`
     #[arg(long, value_name = "FILE")]
     pub key: PathBuf,
     /// Current signed App Profile JSON (`-` reads stdin)
@@ -130,7 +132,7 @@ pub struct RetireRequestArgs {
 
 #[derive(Args, Debug)]
 pub struct ReissueRequestArgs {
-    /// Realm signing key file from `actr realm keygen`
+    /// App signing key file from `actr app keygen`
     #[arg(long, value_name = "FILE")]
     pub key: PathBuf,
     /// App ID in `<realm_id>@<domain>` form
@@ -145,6 +147,7 @@ pub struct ReissueRequestArgs {
 impl Command for AppArgs {
     async fn execute(&self, _ctx: &CommandContext) -> Result<CommandResult> {
         let output = match &self.command {
+            AppCommand::Keygen(args) => keygen(args)?,
             AppCommand::CreateRequest(args) => {
                 let (key_id, key) = RealmKeyFile::load(&args.key)?;
                 let mut request = new_request(ManagementOp::CreateRealm, &args.app, &args.provider);
@@ -227,7 +230,7 @@ impl Command for AppArgs {
 
 #[derive(Deserialize)]
 struct SelectionFile {
-    /// Template ID supplied by the Realm domain holder at first activation.
+    /// Template ID supplied by the App domain holder at first activation.
     application_template_id: Option<String>,
     #[serde(flatten)]
     selection: AppPackageSelection,

@@ -163,7 +163,7 @@ private final class ExpectedFrontApproval {
         guard count == 0, let view = NSApp.modalWindow?.contentView else { return }
         let views = descendants(of: view)
         let captions = views.compactMap { ($0 as? NSTextField)?.stringValue ?? ($0 as? NSTextView)?.string }
-        guard captions.contains("Open this local Realm Front?"),
+        guard captions.contains("Open this local Application Front?"),
               captions.contains(where: { $0.contains(front) }),
               let button = views.compactMap({ $0 as? NSButton }).first(where: { $0.title == "Allow and Open" }) else { return }
         count += 1

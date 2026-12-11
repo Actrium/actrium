@@ -111,7 +111,7 @@ internal sealed class ActrRealmAdmission(string root)
     {
         cancellation.ThrowIfCancellationRequested();
         if (!trust.IsCurrent(realm))
-            throw new InvalidOperationException("The Realm Profile changed during admission. Open the Realm again.");
+            throw new InvalidOperationException("The App Profile changed during admission. Open the Application again.");
     }
 
     private static void RequireInviteForRealm(string invite, string realm)
@@ -119,23 +119,23 @@ internal sealed class ActrRealmAdmission(string root)
         try
         {
             if (Core.DecodeActrInvite(invite).realmName != realm)
-                throw new ActrOpenException(ActrOpenFailure.InviteRealmMismatch, "The invite belongs to a different ACTR Realm.");
+                throw new ActrOpenException(ActrOpenFailure.InviteRealmMismatch, "The invite belongs to a different Actr Application.");
         }
         catch (CoreException)
         {
-            throw new ActrOpenException(ActrOpenFailure.InvalidLink, "The Realm invite code is invalid.");
+            throw new ActrOpenException(ActrOpenFailure.InvalidLink, "The Application invite code is invalid.");
         }
     }
 
     private static InvalidDataException AdmissionError(RealmMembershipException error) => error switch
     {
-        RealmMembershipException.Uncertain => new InvalidDataException("The Realm Issuer did not confirm the result. Retry with the same invite.", error),
-        RealmMembershipException.Rejected { code: "invite_used" } => new InvalidDataException("This Realm invite has already been used.", error),
-        RealmMembershipException.Rejected { code: "invite_expired" } => new InvalidDataException("This Realm invite has expired.", error),
-        RealmMembershipException.Rejected { code: "invite_revoked" } => new InvalidDataException("This Realm invite has been revoked.", error),
-        RealmMembershipException.Rejected { code: "invite_realm_mismatch" } => new InvalidDataException("This invite belongs to a different Realm.", error),
-        RealmMembershipException.Rejected rejection => new InvalidDataException($"The Realm Issuer refused admission (HTTP {rejection.status}).", error),
-        _ => new InvalidDataException("The ACTR Realm membership request failed.", error),
+        RealmMembershipException.Uncertain => new InvalidDataException("The Issuer did not confirm the result. Retry with the same invite.", error),
+        RealmMembershipException.Rejected { code: "invite_used" } => new InvalidDataException("This Application invite has already been used.", error),
+        RealmMembershipException.Rejected { code: "invite_expired" } => new InvalidDataException("This Application invite has expired.", error),
+        RealmMembershipException.Rejected { code: "invite_revoked" } => new InvalidDataException("This Application invite has been revoked.", error),
+        RealmMembershipException.Rejected { code: "invite_realm_mismatch" } => new InvalidDataException("This invite belongs to a different Application.", error),
+        RealmMembershipException.Rejected rejection => new InvalidDataException($"The Issuer refused admission (HTTP {rejection.status}).", error),
+        _ => new InvalidDataException("The Application membership request failed.", error),
     };
 }
 #endif

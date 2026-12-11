@@ -61,8 +61,8 @@ final class StorageMigrationConsent {
     private static func presentAlert(origin: String, window: NSWindow) async -> Bool {
         let alert = NSAlert()
         let program = origin.split(separator: ":").last.map(String.init) ?? "this application"
-        alert.messageText = "Copy existing saved data to this Publisher?"
-        alert.informativeText = "\(program) has saved data without verified Publisher history. Copy it only if you trust the current Publisher. The original data is kept. After this one-time copy, the original and Publisher storage stay separate and do not share later changes."
+        alert.messageText = "Copy existing saved data to this Actr Publisher?"
+        alert.informativeText = "\(program) has saved data without verified Actr Publisher history. Copy it only if you trust the current Actr Publisher. The original data is kept. After this one-time copy, the original and Actr Publisher storage stay separate and do not share later changes."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Keep Separate")
         alert.addButton(withTitle: "Copy Saved Data")

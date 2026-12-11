@@ -124,10 +124,10 @@ internal static class RealmProbe
         handler.NotFoundPath = "/.well-known/actr";
         await RejectAsync(() => discovery.LoadProfileAsync(link), "The Realm Authority server returned HTTP 404.");
         handler.NotFoundPath = "/apps/echo";
-        await RejectAsync(() => discovery.LoadProfileAsync(link), "The Realm Profile server returned HTTP 404.");
+        await RejectAsync(() => discovery.LoadProfileAsync(link), "The App Profile server returned HTTP 404.");
         handler.NotFoundPath = null;
         var mismatch = discovery.ParseAddress("actr://realm.example/other");
-        await RejectAsync(() => discovery.LoadProfileAsync(mismatch), "The Realm Profile could not be verified.");
+        await RejectAsync(() => discovery.LoadProfileAsync(mismatch), "The App Profile could not be verified.");
         handler.InsecureRedirect = true;
         await RejectAsync(() => discovery.LoadProfileAsync(link));
         using var cancel = new CancellationTokenSource();

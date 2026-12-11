@@ -31,7 +31,7 @@
       "$ref": "#/$defs/app_signing_keys"
     },
     "publisher": {
-      "description": "Optional signed Publisher Profile carried inline (snake_case, schema actr.publisher/v1), verified by its own signature. 'domain' must equal the authority host. profile_signing_keys and rotations follow the rules of app_signing_keys; package signing key ids are actr-pub-<first 16 hex of SHA-256(public key)>.",
+      "description": "Optional signed Actr Publisher Profile carried inline (snake_case, schema actr.publisher/v1), verified by its own signature. 'domain' must equal the authority host. profile_signing_keys and rotations follow the rules of app_signing_keys; package signing key ids are actr-pub-<first 16 hex of SHA-256(public key)>.",
       "type": "object",
       "required": [
         "schema",
@@ -116,7 +116,7 @@
       "additionalProperties": true
     },
     "links": {
-      "description": "Optional https path prefixes that are Realm links: https://<domain><prefix><realm_id>... corresponds to actr://<domain>/<realm_id>.... No default; clients convert only what is declared here.",
+      "description": "Optional https path prefixes that are App links: https://<domain><prefix><app_id>... corresponds to actr://<domain>/<app_id>.... No default; clients convert only what is declared here.",
       "type": "array",
       "uniqueItems": true,
       "items": {
@@ -190,7 +190,7 @@
       "additionalProperties": true
     },
     "app_signing_keys": {
-      "description": "Realm signing keys for Realms named <realm_id>@<domain>. Signed as a whole by an active key over the JCS form without 'signature'.",
+      "description": "App signing keys for Applications / Realms named <realm_id>@<domain>. Signed as a whole by an active key over the JCS form without 'signature'.",
       "type": "object",
       "required": [
         "sequence",

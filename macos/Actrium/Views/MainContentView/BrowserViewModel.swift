@@ -2410,7 +2410,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 if front.href.hasPrefix("/") {
                     let alert = NSAlert()
                     alert.alertStyle = .warning
-                    alert.messageText = "Open this local Realm Front?"
+                    alert.messageText = "Open this local Application Front?"
                     alert.informativeText = message
                     alert.addButton(withTitle: "Allow and Open")
                     alert.addButton(withTitle: "Cancel")
@@ -2426,7 +2426,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         throw RealmServiceError(message: "The local Front file type is unavailable.")
                     }
                     let panel = NSOpenPanel()
-                    panel.title = "Choose the local Realm Front"
+                    panel.title = "Choose the local Application Front"
                     panel.message = message
                     panel.prompt = "Allow and Open"
                     panel.canChooseDirectories = false

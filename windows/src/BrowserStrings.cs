@@ -159,13 +159,13 @@ internal static class BrowserStrings
             ["status.savingPdf"] = "Saving PDF...",
             ["status.savePdfFailed"] = "Save as PDF failed",
             ["status.fileOpenRejected"] = "Selected file cannot be opened",
-            ["status.actr.verifying"] = "Verifying ACTR package...",
-            ["status.actr.verified"] = "Verified ACTR package: {0}",
-            ["status.actr.discoveringRealm"] = "Discovering ACTR Realm...",
-            ["status.actr.realmVerified"] = "Verified ACTR Realm: {0}",
-            ["status.actr.frontVerified"] = "Verified ACTR Realm package: {0}",
-            ["status.actr.restartingRenderer"] = "Restarting the ACTR tab...",
-            ["status.actr.realmDiscoveryFailed"] = "ACTR Realm discovery failed: {0}",
+            ["status.actr.verifying"] = "Verifying Actr Package...",
+            ["status.actr.verified"] = "Verified Actr Package: {0}",
+            ["status.actr.discoveringRealm"] = "Discovering Actr Application...",
+            ["status.actr.realmVerified"] = "Verified Actr Application: {0}",
+            ["status.actr.frontVerified"] = "Verified Actr Package: {0}",
+            ["status.actr.restartingRenderer"] = "Restarting the Actr tab...",
+            ["status.actr.realmDiscoveryFailed"] = "Actr Application discovery failed: {0}",
 
             // Browser data sync settings dialog (the product sync surface;
             // the endpoint-token dialog below is the development-only

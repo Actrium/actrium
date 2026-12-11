@@ -32,15 +32,15 @@ internal sealed class ActrRealmDiscovery(string root, HttpClient? client = null)
         }
         catch (CoreException.RealmRetired error)
         {
-            throw new InvalidDataException("This Realm has been retired.", error);
+            throw new InvalidDataException("This Application has been retired.", error);
         }
         catch (CoreException error)
         {
-            throw new InvalidDataException("The Realm Profile could not be verified.", error);
+            throw new InvalidDataException("The App Profile could not be verified.", error);
         }
         catch (Exception error) when (IsDownloadFailure(error, cancellation))
         {
-            throw DownloadFailure("The Realm Profile", error);
+            throw DownloadFailure("The App Profile", error);
         }
     }
 

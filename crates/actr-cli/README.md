@@ -82,9 +82,9 @@ actr publisher register --key publisher-profile-key.json \
 
 ## Application package selection
 
-`actr app` manages applications, their members, and their signed App Profiles.
-Pass the full Realm name (`<realm_id>@<domain>`) as the App ID. Use
-`actr realm keygen` to generate the Realm domain signing key.
+`actr app` manages applications, their signing keys, members, and signed App Profiles.
+Pass the full App ID (`<app_id>@<domain>`) as `--app`. Use
+`actr app keygen` to generate the App signing key.
 
 Use a JSON file with `primary_package`, `front_package` and the complete `packages` map. The [signed Echo example](../../actr/protocols/examples/app-profile.json) shows the two references and archive fields. Replace its example addresses and digests with the ones supplied by your Publishers.
 

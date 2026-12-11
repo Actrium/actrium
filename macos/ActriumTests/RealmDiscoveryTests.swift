@@ -36,7 +36,7 @@ struct RealmDiscoveryTests {
             .discover(sourceTabId: second.tabId, sourceBindingId: second.bindingId), from: discovery.id, to: bindings
         )
         guard case .failure(let failure) = selection else { Issue.record("Expected a closed source failure"); return }
-        #expect(failure.message == "The source Realm tab is no longer available.")
+        #expect(failure.message == "The source Application tab is no longer available.")
 
         let unauthorized = try await send(.listTabs, from: firstSource.id, to: bindings)
         guard case .failure = unauthorized else { Issue.record("Expected a non-Discovery tab to be rejected"); return }
@@ -78,7 +78,7 @@ struct RealmDiscoveryTests {
             Issue.record("Expected a stale selection failure")
             return
         }
-        #expect(failure.message == "The selected Realm Front changed. Return to Realm Tabs and select it again.")
+        #expect(failure.message == "The selected Application Front changed. Return to App Tabs and select it again.")
 
         let refreshed = try await send(.listTabs, from: discovery.id, to: bindings)
         guard case .tabs(let currentSources) = refreshed else {

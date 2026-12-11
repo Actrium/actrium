@@ -238,7 +238,7 @@ export function PublisherRegistryPage() {
   };
 
   return (
-    <ServicePageLayout title="Publisher Registry" description="Review registered publishers and their signing keys.">
+    <ServicePageLayout title="Publisher Registry" description="Review registered Actr Publishers and their signing keys.">
       {loading ? <p role="status" className="text-sm text-gray-600">Loading publishers…</p> : <>
         {detail ? <ServiceAccessCard service="publishers" data={detail} publisher={selectedPublisher?.name} /> :
           <p role="status" className="text-sm text-gray-600">{detailError || "Loading service access…"}</p>}
@@ -266,16 +266,16 @@ export function PublisherRegistryPage() {
         {/* Publisher Registry Table */}
         <div className={managementCard + " overflow-hidden"}>
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3">
-            <h2 className="font-semibold text-gray-800">Publishers</h2>
+            <h2 className="font-semibold text-gray-800">Actr Publishers</h2>
             {selectedPublisher && (
               <button type="button" onClick={() => setSelectedId(null)} className={managementButton.secondary}>
                 Close key history
               </button>
             )}
           </div>
-          <ManagementTable label="Publishers" columns={["Name", "Status", "Key ID", "Key Expires", "Actions"]}>
+          <ManagementTable label="Actr Publishers" columns={["Actr Publisher", "Status", "Key ID", "Key Expires", "Actions"]}>
               {publishers.length === 0 && (
-                <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-400">No publishers registered</td></tr>
+                <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-400">No Actr Publishers registered</td></tr>
               )}
               {publishers.map(publisher => {
                 const isSelected = selectedId === publisher.id;

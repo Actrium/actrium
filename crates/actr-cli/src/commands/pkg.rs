@@ -39,18 +39,18 @@ pub struct PkgArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum PkgCommand {
-    /// Pack and sign one actr-package/2 archive from prebuilt payloads.
+    /// Pack and sign one Actr Package (actr-package/2) archive from prebuilt payloads.
     Pack(PkgPackArgs),
-    /// Publish a signed package to an operator-managed package server.
+    /// Publish a signed Actr Package to an operator-managed package server.
     Publish(publish::Args),
-    /// Write and sign a flat package manifest from a workload project configuration.
+    /// Write and sign a flat Actr Package manifest from a workload project configuration.
     Sign(PkgSignArgs),
-    /// Verify the signature and contents of one .actr archive.
+    /// Verify the signature and contents of one .actr Actr Package archive.
     ///
     /// The result covers this archive and its applicable Workload Profile checks.
     /// Product v1 Service manifests supported here omit [workspace].
     Verify(PkgVerifyArgs),
-    /// Generate an Ed25519 Publisher signing key pair.
+    /// Generate an Ed25519 Actr Publisher signing key pair.
     Keygen(PkgKeygenArgs),
 }
 
