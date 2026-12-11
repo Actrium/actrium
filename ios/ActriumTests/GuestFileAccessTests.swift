@@ -159,6 +159,49 @@ final class GuestFileAccessTests: XCTestCase {
         XCTAssertLessThanOrEqual(preview.count, GuestFileAccess.previewBytes)
     }
 
+    func testPreviewRendersAreBounded() throws {
+        let tabId = UUID()
+        let windowId = UUID()
+        let fileId = try seed(
+            jpegData(), name: "photo.jpg", tabId: tabId, windowId: windowId
+        )
+        defer { GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: windowId) }
+        let module = GuestFileImportModule()
+        let total = GuestFileImportModule.maxRendersInFlight + 1
+
+        // Issue every request before draining the main queue so the first
+        // `maxRendersInFlight` reservations fill the cap before any render can
+        // finish and release a slot.
+        var resolved = 0
+        var busy = 0
+        let settled = expectation(description: "preview renders settle")
+        settled.expectedFulfillmentCount = total
+        for _ in 0..<total {
+            module.accessFileInWindow(
+                tabId.uuidString,
+                reloadKey: NSNumber(value: 7),
+                windowId: windowId.uuidString,
+                operation: "thumbnail",
+                fileId: fileId,
+                offset: NSNumber(value: 0),
+                resolver: { _ in
+                    resolved += 1
+                    settled.fulfill()
+                },
+                rejecter: { code, message, _ in
+                    XCTAssertEqual(code, "file_access_failed")
+                    XCTAssertEqual(message, "Too many attachment previews are loading. Try again.")
+                    busy += 1
+                    settled.fulfill()
+                }
+            )
+        }
+        wait(for: [settled], timeout: 10)
+
+        XCTAssertEqual(busy, 1, "One request beyond the in-flight cap must be rejected.")
+        XCTAssertEqual(resolved, total - 1)
+    }
+
     func testImageReturnsNilForNonRasterAttachment() throws {
         let tabId = UUID()
         let windowId = UUID()

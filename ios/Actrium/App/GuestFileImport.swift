@@ -27,6 +27,7 @@ private enum GuestFileImportFailure: LocalizedError {
     case unreadableItem
     case cacheFull
     case notAnImage
+    case previewsBusy
 
     var errorDescription: String? {
         switch self {
@@ -38,6 +39,7 @@ private enum GuestFileImportFailure: LocalizedError {
         case .unreadableItem: "Could not read a selected item."
         case .cacheFull: "The attachment cache is full. Remove an attachment or close an unused tab."
         case .notAnImage: "This attachment has no image preview."
+        case .previewsBusy: "Too many attachment previews are loading. Try again."
         }
     }
 }
@@ -59,6 +61,18 @@ final class GuestFileImportModule: NSObject {
 
     private static var cachedFiles: [UUID: CachedFile] = [:]
     private static var activePicker: GuestFileImportPicker?
+
+    /// Serial queue so only one preview is decoded/encoded at a time. A view
+    /// that mounts several large attachments must not decode them in parallel.
+    private static let renderQueue = DispatchQueue(
+        label: "io.actrium.guest-file-access.render", qos: .userInitiated
+    )
+    /// Caps the total number of in-flight preview renders: one active on
+    /// `renderQueue` plus a bounded set waiting for it. Internal so tests can
+    /// assert the rejection boundary.
+    static let maxRendersInFlight = 4
+    /// In-flight renders (active + queued). Mutated only on the main queue.
+    private static var rendersInFlight = 0
 
     @objc(pick:reloadKey:source:accept:multiple:resolver:rejecter:)
     func pick(
@@ -241,13 +255,22 @@ final class GuestFileImportModule: NSObject {
                 // Decoding and resizing a preview can take long enough to stall
                 // input, so snapshot the bytes on the main actor and render them
                 // off the main thread.
+                guard Self.rendersInFlight < Self.maxRendersInFlight else {
+                    reject(
+                        "file_access_failed",
+                        GuestFileImportFailure.previewsBusy.localizedDescription, nil
+                    )
+                    return
+                }
+                Self.rendersInFlight += 1
                 let snapshot = file.data
                 let cachedThumbnail = file.thumbnail
                 let isThumbnail = action == .thumbnail
-                DispatchQueue.global(qos: .userInitiated).async {
+                Self.renderQueue.async {
                     let rendered = (isThumbnail ? cachedThumbnail : nil)
                         ?? GuestFileAccess.image(snapshot, thumbnail: isThumbnail)
                     DispatchQueue.main.async {
+                        Self.rendersInFlight -= 1
                         // The attachment may have been released or replaced while
                         // the render ran, so only resolve a still-owned snapshot.
                         guard (try? Self.cachedFile(
