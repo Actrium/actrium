@@ -15,8 +15,8 @@ pub struct PackagesConfig {
     /// Publisher domain to dedicated package-signing key ID in the configured Signer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub release_signers: BTreeMap<String, u32>,
-    /// Dedicated Signer key for package deployment profiles.
-    pub deployment_profile_signer: Option<u32>,
+    /// Dedicated Signer key for package profiles.
+    pub package_profile_signer: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]

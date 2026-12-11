@@ -1285,7 +1285,7 @@ pub fn build_admin_api_router(
         )
         .route(
             "/admin/api/services/asp/package-profile",
-            get(asp::deployment_profile),
+            get(asp::package_profile),
         )
         .route(
             "/admin/api/services/asp/applications",

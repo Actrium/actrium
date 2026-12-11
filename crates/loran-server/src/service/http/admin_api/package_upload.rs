@@ -85,7 +85,7 @@ impl PackageUploads {
             );
             return Ok(Some(directory.clone()));
         }
-        if packages.release_signers.is_empty() && packages.deployment_profile_signer.is_none() {
+        if packages.release_signers.is_empty() && packages.package_profile_signer.is_none() {
             return Ok(None);
         }
         Ok(Some(std::path::absolute(

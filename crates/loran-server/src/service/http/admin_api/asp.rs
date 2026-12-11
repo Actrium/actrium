@@ -162,14 +162,14 @@ pub(super) async fn profile_keys(State(state): State<Arc<AdminApiState>>) -> Jso
     )
 }
 
-pub(super) async fn deployment_profile(
+pub(super) async fn package_profile(
     State(state): State<Arc<AdminApiState>>,
     axum::extract::Query(query): axum::extract::Query<ProfileQuery>,
 ) -> Result<Response, ApiError> {
     let uploads = package_store(&state)?;
     let asp = hosted_asp(&state)?.clone();
     match uploads
-        .deployment_profile(asp, query.service_digest, query.publisher_id)
+        .package_profile(asp, query.service_digest, query.publisher_id)
         .await?
     {
         Some(profile) => Ok(Json(profile).into_response()),

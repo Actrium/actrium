@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Plus, RefreshCw } from "lucide-react";
 import { api, type AspInventory, type AspResources, type PublishedPackage } from "../../lib/api";
-import { readWorkloadConfig, verifyDeploymentProfile, type DeploymentField } from "../../lib/deployment-profile";
+import { readWorkloadConfig, verifyPackageProfile, type PackageProfileField } from "../../lib/package-profile";
 import { formatAspResources } from "../../lib/asp-resources";
 import { operationId } from "../../lib/utils";
 import { ManagementDialog } from "../../components/ui/ManagementDialog";
@@ -79,7 +79,7 @@ export function PublishedServices({
   const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [releaseRefresh, setReleaseRefresh] = useState(0);
-  const [formProfile, setFormProfile] = useState<{ selection: string; fields: DeploymentField[] } | null>(null);
+  const [formProfile, setFormProfile] = useState<{ selection: string; fields: PackageProfileField[] } | null>(null);
   const [profileError, setProfileError] = useState("");
   const [profileRetry, setProfileRetry] = useState(0);
   const selection = `${source}/${release}`;
@@ -141,13 +141,13 @@ export function PublishedServices({
         return;
       }
       async function fetchProfile() {
-        const document = await api.aspDeploymentProfile(release, source, controller.signal);
+        const document = await api.aspPackageProfile(release, source, controller.signal);
         if (controller.signal.aborted) return;
         if (!document) {
           timer = setTimeout(() => void fetchProfile().catch(failed), 1000);
           return;
         }
-        const fields = await verifyDeploymentProfile(document, release, keys);
+        const fields = await verifyPackageProfile(document, release, keys);
         if (!controller.signal.aborted) setFormProfile({ selection, fields });
       }
       await fetchProfile();
@@ -155,7 +155,7 @@ export function PublishedServices({
 
     function failed(error: unknown) {
       if (!controller.signal.aborted) setProfileError(
-        error instanceof Error ? error.message : "Could not load the deployment Profile.",
+        error instanceof Error ? error.message : "Could not load the Package Profile.",
       );
     }
     void load().catch(failed);

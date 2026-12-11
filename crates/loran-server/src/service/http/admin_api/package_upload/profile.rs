@@ -24,7 +24,7 @@ impl ProfileSigner {
             .services
             .packages
             .as_ref()
-            .and_then(|config| config.deployment_profile_signer)
+            .and_then(|config| config.package_profile_signer)
         else {
             return Ok(None);
         };
@@ -35,16 +35,14 @@ impl ProfileSigner {
                     .values()
                     .any(|key| *key == signer_id)
             }),
-            "the deployment Profile signer must be separate from Publisher package signers"
+            "the Package Profile signer must be separate from Publisher package signers"
         );
         let signer_config = config
             .services
             .issuer
             .as_ref()
             .and_then(|config_issuer| config_issuer.get_signer_client_config(config))
-            .ok_or_else(|| {
-                anyhow::anyhow!("deployment Profile signing requires the Loran Signer")
-            })?;
+            .ok_or_else(|| anyhow::anyhow!("Package Profile signing requires the Loran Signer"))?;
         let signer = create_signer_client(&signer_config, &config.loran_shared_key).await?;
         let key = VerifyingKey::from_bytes(&signer.get_verifying_key(signer_id).await?)?;
         let key_id = actr_pack::compute_key_id(key.as_bytes());
@@ -84,7 +82,7 @@ pub(super) fn document(file: &File, package_sha256: &str) -> Result<Value, ApiEr
     let (manifest, privacy, manifest_sha256) = read_verified(file).map_err(invalid_package)?;
     let fields = profile_fields(&manifest, privacy.as_ref().map(|contract| &contract.egress));
     Ok(json!({
-        "kind": "actr.package.deployment-profile",
+        "kind": "actr.package.profile",
         "schema_version": 1,
         "package": {
             "actr_type": manifest.actr_type(), "sha256": package_sha256,
@@ -123,7 +121,7 @@ impl PackageUploads {
         }
     }
 
-    pub(in crate::service::http::admin_api) async fn deployment_profile(
+    pub(in crate::service::http::admin_api) async fn package_profile(
         self: &Arc<Self>,
         asp: loran_asp::server::Server,
         digest: String,
@@ -132,7 +130,7 @@ impl PackageUploads {
         if self.profile_signer.is_none() {
             return Err(error(
                 StatusCode::NOT_IMPLEMENTED,
-                "Deployment Profile signing is disabled.",
+                "Package Profile signing is disabled.",
             ));
         }
         if !actr_pack::oci::delta::valid_digest(&digest) {
@@ -147,7 +145,7 @@ impl PackageUploads {
         };
         let path = self
             .directory
-            .join("deployment-profiles")
+            .join("package-profiles")
             .join(format!("{job_id}.json"));
         if (publisher.is_some() || self.store.index(&digest).is_ok())
             && let Some(profile) = read_profile(&path)?
@@ -216,7 +214,7 @@ impl PackageUploads {
         let signer = self.profile_signer.as_ref().ok_or_else(|| {
             error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Deployment Profile signing is not configured.",
+                "Package Profile signing is not configured.",
             )
         })?;
         let (profile, digest) = tokio::task::spawn_blocking(move || {
@@ -227,7 +225,7 @@ impl PackageUploads {
         let profile = signer.sign(profile).await?;
         let path = self
             .directory
-            .join("deployment-profiles")
+            .join("package-profiles")
             .join(format!("{digest}.json"));
         write_profile(&path, &profile)
     }

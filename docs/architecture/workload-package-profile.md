@@ -1,6 +1,6 @@
-# ACTR deployment profiles and managed workload configuration
+# ACTR package profiles and managed workload configuration
 
-An ACTR deployment profile is a small signed JSON document that the Admin UI
+An ACTR package profile is a small signed JSON document that the Admin UI
 uses to render the Prepare Service form. It identifies the final .actr by
 archive SHA-256 and records the manifest SHA-256. The browser verifies the Loran
 Ed25519 signature and compares the package digest with the selected release.
@@ -44,7 +44,7 @@ and Bearer authentication requirement.
 
 ## Loran and ASP configuration
 
-Set `services.packages.deployment_profile_signer` to a dedicated Ed25519 key
+Set `services.packages.package_profile_signer` to a dedicated Ed25519 key
 ID in the configured Loran Signer. The authenticated Admin interface
 supplies the corresponding public key to the browser.
 

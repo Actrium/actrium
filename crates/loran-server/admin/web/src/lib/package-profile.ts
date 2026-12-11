@@ -1,6 +1,6 @@
 export type WorkloadValue = string | number | boolean;
 
-export interface DeploymentField {
+export interface PackageProfileField {
   name: string;
   type: "string" | "integer" | "boolean";
   required: boolean;
@@ -9,16 +9,16 @@ export interface DeploymentField {
   constraints?: { allowed_schemes: ("http" | "https")[] };
 }
 
-export interface DeploymentProfile {
-  kind: "actr.package.deployment-profile";
+export interface PackageProfile {
+  kind: "actr.package.profile";
   schema_version: 1;
   package: { sha256: string; actr_type: string; workload_profile: string };
   manifest_sha256: string;
-  fields: DeploymentField[];
+  fields: PackageProfileField[];
   signature: { algorithm: string; key_id: string; value: string };
 }
 
-export interface DeploymentProfileKey {
+export interface PackageProfileKey {
   key_id: string;
   public_key: string;
 }
@@ -39,27 +39,27 @@ function decode(value: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/")), (byte) => byte.charCodeAt(0));
 }
 
-export async function verifyDeploymentProfile(
-  document: DeploymentProfile,
+export async function verifyPackageProfile(
+  document: PackageProfile,
   digest: string,
-  keys: DeploymentProfileKey[],
-): Promise<DeploymentField[]> {
+  keys: PackageProfileKey[],
+): Promise<PackageProfileField[]> {
   const { signature, ...payload } = document;
-  if (payload.kind !== "actr.package.deployment-profile" || payload.schema_version !== 1
+  if (payload.kind !== "actr.package.profile" || payload.schema_version !== 1
       || payload.package.sha256 !== digest || signature.algorithm !== "ed25519") {
-    throw new Error("Deployment Profile does not match the selected release.");
+    throw new Error("Package Profile does not match the selected release.");
   }
   const trusted = keys.find((key) => key.key_id === signature.key_id);
-  if (!trusted) throw new Error("Deployment Profile signing key is not trusted.");
+  if (!trusted) throw new Error("Package Profile signing key is not trusted.");
   const key = await crypto.subtle.importKey("raw", decode(trusted.public_key), "Ed25519", false, ["verify"]);
   if (!await crypto.subtle.verify("Ed25519", key, decode(signature.value), new TextEncoder().encode(canonical(payload)))) {
-    throw new Error("Invalid Deployment Profile signature.");
+    throw new Error("Invalid Package Profile signature.");
   }
   return payload.fields;
 }
 
 export function readWorkloadConfig(
-  fields: DeploymentField[],
+  fields: PackageProfileField[],
   form: FormData,
 ): Record<string, WorkloadValue> {
   return Object.fromEntries(fields.flatMap((field): [string, WorkloadValue][] => {

@@ -1,4 +1,4 @@
-import type { DeploymentProfile, DeploymentProfileKey, WorkloadValue } from "./deployment-profile";
+import type { PackageProfile, PackageProfileKey, WorkloadValue } from "./package-profile";
 
 const BASE = "/admin/api";
 const TOKEN_KEY = "loran_admin_token";
@@ -583,13 +583,13 @@ export const api = {
     }),
 
   aspProfileKeys: (signal?: AbortSignal) =>
-    request<{ keys: DeploymentProfileKey[] }>("/services/asp/profile-keys", { signal, cache: "no-store" }),
+    request<{ keys: PackageProfileKey[] }>("/services/asp/profile-keys", { signal, cache: "no-store" }),
 
-  aspDeploymentProfile: async (digest: string, publisher: string, signal: AbortSignal) => {
+  aspPackageProfile: async (digest: string, publisher: string, signal: AbortSignal) => {
     const query = new URLSearchParams({ service_digest: digest });
     if (publisher !== "local") query.set("publisher_id", publisher);
     const response = await apiResponse(`/services/asp/package-profile?${query}`, { signal, cache: "no-store" });
-    return response.status === 202 ? null : await response.json() as DeploymentProfile;
+    return response.status === 202 ? null : await response.json() as PackageProfile;
   },
 
   prepareAspService: (service: { request_id: string; name: string; service_digest: string; pool_id: string; resources: AspResources; workload_config: Record<string, WorkloadValue> }) =>
