@@ -63,6 +63,8 @@ struct RendererFileImportLifecycleTests {
         let deadline = ContinuousClock.now + .seconds(1)
         while finishReply == nil && .now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         try #require(finishReply != nil)
+        #expect(broker.hasPendingAccess(tabId))
+        #expect(!broker.hasPendingAccess(UUID()))
 
         let second = GuestFileAccessCall(reloadKey: 1, fileId: original.reference.fileId, operation: .thumbnail)
         let denied = await access(broker, second, tabId: tabId)
@@ -77,6 +79,7 @@ struct RendererFileImportLifecycleTests {
         let cancelDeadline = ContinuousClock.now + .seconds(1)
         while replyCancelled == nil && .now < cancelDeadline { try await Task.sleep(for: .milliseconds(5)) }
         #expect(replyCancelled == true)
+        #expect(!broker.hasPendingAccess(tabId))
     }
 
     @Test func readsAndDecodesAnUnlinkedProviderFileThroughItsDescriptor() throws {

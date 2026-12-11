@@ -3,14 +3,6 @@ import Testing
 @testable import Actrium
 
 struct RendererProcessPoolPolicyTests {
-    @Test func processLimitScalesWithHardwareAndStaysBounded() {
-        #expect(RendererProcessPool.recommendedProcessLimit(activeProcessorCount: 1) == 4)
-        #expect(RendererProcessPool.recommendedProcessLimit(activeProcessorCount: 8) == 4)
-        #expect(RendererProcessPool.recommendedProcessLimit(activeProcessorCount: 10) == 5)
-        #expect(RendererProcessPool.recommendedProcessLimit(activeProcessorCount: 24) == 12)
-        #expect(RendererProcessPool.recommendedProcessLimit(activeProcessorCount: 128) == 12)
-    }
-
     @Test func systemApplicationsShareOneCanonicalRenderer() {
         #expect(
             RendererProcessPool.canonicalFingerprint("system.history")

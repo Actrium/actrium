@@ -187,6 +187,8 @@ struct Tab: Identifiable {
 
     /// Reload counter passed to React Native as a remount key.
     var reloadNonce: Int
+    /// Most recent time this tab left the foreground, carried across window transfers.
+    var lastForegroundUse = Date.distantPast
     var historyPageIndex = 0
 
     /// Whether the left panel is visible by default.

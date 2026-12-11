@@ -17,6 +17,7 @@
 //
 
 import AppKit
+import Observation
 
 // MARK: - Tab Snapshot Cache
 
@@ -37,6 +38,7 @@ struct TabSnapshotCache {
 /// Global manager for tab snapshot caches
 /// Thread-safe singleton that manages one latest snapshot per tab
 @MainActor
+@Observable
 final class TabSnapshotCacheManager {
     static let shared = TabSnapshotCacheManager()
 

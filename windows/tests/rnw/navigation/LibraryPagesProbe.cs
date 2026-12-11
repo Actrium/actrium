@@ -103,6 +103,8 @@ internal static partial class Program
         await VerifyBookmarkRefreshFromAnotherStoreAsync(form, bookmarks, bookmarksSession);
 #endif
 
+        await VerifyDiscoveryReplacesLibraryAsync(form, bookmarks);
+
         form.GetType().GetMethod("ActivateTab", PrivateInstance)!.Invoke(form, [Value(history, "Id")]);
         form.GetType().GetMethod("ClearLocalHistory", PrivateInstance)!.Invoke(form, null);
         await WaitForAsync(() => LibraryItems(historySession).Length == 0,
@@ -112,6 +114,34 @@ internal static partial class Program
         CheckLibrary(!helper.HasExited, "The shared Helper should remain available to the history tab.");
         await CloseLibraryProbeTabAsync(form, history);
         await WaitForAsync(() => helper.HasExited, "The shared Helper should exit after both system tabs close.");
+    }
+
+    private static async Task VerifyDiscoveryReplacesLibraryAsync(Form form, object tab)
+    {
+        const string discoveryAddress = "about:actr-discovery";
+        var formType = form.GetType();
+        var navigate = formType.GetMethod("TryNavigateTabAddress", PrivateInstance)!;
+        formType.GetMethod("ActivateTab", PrivateInstance)!.Invoke(form, [Value(tab, "Id")]);
+
+        void Open(string address)
+        {
+            object?[] args = [tab, address, null];
+            CheckLibrary(navigate.Invoke(form, args) is true, $"Could not navigate to {address}: {args[2]}");
+        }
+
+        Open(discoveryAddress);
+        await WaitForAsync(() =>
+        {
+            CheckLibrary(Value(tab, "IsShowingErrorPage") is not true, "ACTR Discovery did not load.");
+            return (string?)Value(tab, "Address") == discoveryAddress
+                && Value(tab, "ActrContent") is not null && Value(tab, "LibraryContent") is null;
+        }, "ACTR Discovery should replace the RN bookmarks view in the same tab.");
+
+        Open(BookmarksAddress);
+        var restored = await WaitForLibraryAsync(form, BookmarksAddress);
+        CheckLibrary(ReferenceEquals(tab, restored) && Value(tab, "ActrContent") is null,
+            "Returning to bookmarks should replace Discovery in the same tab.");
+        Console.WriteLine("[ok] ACTR Discovery and RN bookmarks replace each other in the same tab");
     }
 
 #if ACTRIUM_CORE_BINDINGS
