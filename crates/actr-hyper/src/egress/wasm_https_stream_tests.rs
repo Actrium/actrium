@@ -14,6 +14,9 @@ use actr_protocol::{Direction, RpcEnvelope, prost::Message};
 const TOKEN_ENV: &str = "ACTR_WASM_HTTPS_TEST_TOKEN";
 const CHILD_ENV: &str = "ACTR_WASM_HTTPS_TEST_CHILD";
 const TOKEN: &str = "fixture-token";
+const FIRST_EVENT: &[u8] = b"data: first\n\n";
+const SECOND_EVENT: &[u8] = b"data: second\n\n";
+const BETWEEN_EVENTS: Duration = Duration::from_millis(5_250);
 
 struct Policy {
     url: String,
@@ -68,7 +71,7 @@ impl EgressPolicy for Policy {
 
 async fn local_sse(
     expected_auth: Option<&'static str>,
-    respond: bool,
+    first_event_read: Option<oneshot::Receiver<()>>,
 ) -> (HttpsFixture, JoinHandle<()>, oneshot::Receiver<()>) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
@@ -110,16 +113,20 @@ async fn local_sse(
         reader.read_exact(&mut body).await.unwrap();
         assert_eq!(body, b"request-body");
         let _ = request_seen.send(());
-        if !respond {
+        let Some(first_event_read) = first_event_read else {
             let _ = reader.read(&mut [0]).await;
             return;
-        }
-        let response = b"data: first\n\ndata: second\n\n";
+        };
         reader.get_mut().write_all(format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            response.len()
+            FIRST_EVENT.len() + SECOND_EVENT.len()
         ).as_bytes()).await.unwrap();
-        reader.get_mut().write_all(response).await.unwrap();
+        reader.get_mut().write_all(FIRST_EVENT).await.unwrap();
+        reader.get_mut().flush().await.unwrap();
+        // A reader that waits for EOF cannot release the second event.
+        first_event_read.await.unwrap();
+        tokio::time::sleep(BETWEEN_EVENTS).await;
+        reader.get_mut().write_all(SECOND_EVENT).await.unwrap();
         reader.get_mut().shutdown().await.unwrap();
     });
     (HttpsFixture { address, root }, server, request_received)
@@ -280,7 +287,10 @@ fn wasm_https_stream_authentication_and_caller_scope() {
         .build()
         .unwrap()
         .block_on(async {
-            let (fixture, server, _) = local_sse(Some("Bearer fixture-token"), true).await;
+            let (first_event_seen, first_event_read) = oneshot::channel();
+            let (fixture, server, _) =
+                local_sse(Some("Bearer fixture-token"), Some(first_event_read)).await;
+            let mut first_event_seen = Some(first_event_seen);
             let revocation = CancellationToken::new();
             let mut workload = scoped_workload(fixture, revocation.clone(), true).await;
             let bridge = reject_legacy_operation();
@@ -320,7 +330,8 @@ fn wasm_https_stream_authentication_and_caller_scope() {
 
             let mut cursor = 0;
             let mut received = Vec::new();
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let started = Instant::now();
+            let deadline = started + Duration::from_secs(15);
             loop {
                 assert!(Instant::now() < deadline, "stream did not finish");
                 let batch = dispatch(
@@ -347,6 +358,12 @@ fn wasm_https_stream_authentication_and_caller_scope() {
                     assert_eq!(batch, replay);
                     cursor = next;
                     received.extend_from_slice(&batch[9..]);
+                    if received == FIRST_EVENT
+                        && let Some(first_event_seen) = first_event_seen.take()
+                    {
+                        assert!(!finished);
+                        first_event_seen.send(()).unwrap();
+                    }
                 } else {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
@@ -354,7 +371,9 @@ fn wasm_https_stream_authentication_and_caller_scope() {
                     break;
                 }
             }
+            assert!(first_event_seen.is_none());
             assert_eq!(received, b"data: first\n\ndata: second\n\n");
+            assert!(started.elapsed() >= BETWEEN_EVENTS);
             revocation.cancel();
             assert!(matches!(
                 dispatch(
@@ -395,7 +414,7 @@ fn wasm_https_stream_authentication_and_caller_scope() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_the_first_read_reports_dispatched_post_as_uncertain() {
-    let (fixture, server, request_received) = local_sse(None, false).await;
+    let (fixture, server, request_received) = local_sse(None, None).await;
     let mut workload = scoped_workload(fixture, CancellationToken::new(), false).await;
     let bridge: HostAbiFn = Arc::new(|operation| {
         assert!(matches!(operation, HostOperation::ScopedActrCall { .. }));

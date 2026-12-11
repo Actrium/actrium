@@ -210,6 +210,28 @@ fn probe_world_accepts_current_v08_component() {
 }
 
 #[test]
+fn probe_world_rejects_retired_https_import_with_rebuild_hint() {
+    let src = r#"
+        (component
+          (import "actr:workload/host@0.8.0" (instance
+            (export "https-request" (func async
+              (param "ctx-token" u64) (param "alias" string) (param "body" (list u8))
+              (result (list u8))))
+          ))
+          (instance $v08)
+          (export "actr:workload/workload@0.8.0" (instance $v08))
+        )
+    "#;
+    let err = probe_wat(src).unwrap_err();
+    assert!(
+        matches!(&err, WasmError::LoadFailed(message)
+            if message.contains("https-request")
+                && message.contains("rebuild the package with the current SDK")),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
 fn probe_world_rejects_retired_v06_component_with_rebuild_hint() {
     let src = r#"
         (component

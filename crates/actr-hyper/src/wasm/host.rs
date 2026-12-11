@@ -1108,8 +1108,8 @@ impl WasmHost {
     /// Probes the component's exported world and rejects anything that is not
     /// the sole supported `actr:workload@0.8.0` async world, then instantiates
     /// it on the `run_concurrent` async path via [`WasmWorkloadV2::instantiate`].
-    /// Retired `@0.1.0` through `@0.5.0` packages (or an unrecognised world)
-    /// are rejected with an actionable rebuild hint rather than loaded.
+    /// Retired worlds and the removed `https-request` import are rejected
+    /// with a rebuild hint.
     ///
     /// Builds a fresh [`Linker`] per instance (cheap) inside the V2
     /// instantiation helper, registers WASI p2 as well as the generated
@@ -1146,9 +1146,8 @@ impl WasmHost {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Reject a compiled [`Component`] unless it implements the sole supported
-/// `actr:workload@0.8.0` async world. The decision is grounded purely in the
-/// component's exported instance types — never reads the `.actr` manifest —
-/// so it reflects what the binary actually exports.
+/// `actr:workload@0.8.0` async world. Inspect the binary's exports and its
+/// Host imports directly, without relying on the `.actr` manifest.
 ///
 /// A component exporting a retired world (`@0.1.0` synchronous, the
 /// `@0.2.0`/`@0.3.0` async worlds, the pre-state-hook `@0.4.0`, or the
@@ -1156,6 +1155,7 @@ impl WasmHost {
 /// with an actionable rebuild hint. Older packages must be rebuilt with the
 /// current SDK, which emits only the 0.8.0 async-world ABI.
 fn probe_world(component: &Component, engine: &Engine) -> WasmResult<()> {
+    let component_type = component.component_type();
     let mut saw_v08 = false;
     let mut saw_v07 = false;
     let mut saw_v06 = false;
@@ -1164,7 +1164,7 @@ fn probe_world(component: &Component, engine: &Engine) -> WasmResult<()> {
     let mut saw_v3 = false;
     let mut saw_v2 = false;
     let mut saw_v1 = false;
-    for (name, _item) in component.component_type().exports(engine) {
+    for (name, _item) in component_type.exports(engine) {
         if name == "actr:workload/workload@0.8.0" {
             saw_v08 = true;
         } else if name.starts_with("actr:workload/workload@0.7.0") {
@@ -1192,6 +1192,25 @@ fn probe_world(component: &Component, engine: &Engine) -> WasmResult<()> {
         + u8::from(saw_v07)
         + u8::from(saw_v08);
     if saw_v08 && recognized_worlds == 1 {
+        // Released 0.8.0 components share this export even when they use the
+        // retired import. Check it before scoped instantiation sanitizes errors.
+        let imports_retired_https = component_type.imports(engine).any(|(name, import)| {
+            name == "actr:workload/host@0.8.0"
+                && matches!(
+                    &import.ty,
+                    ComponentItem::ComponentInstance(interface)
+                        if interface.get_export(engine, "https-request").is_some()
+                )
+        });
+        if imports_retired_https {
+            return Err(WasmError::LoadFailed(
+                concat!(
+                    "component imports the retired actr:workload/host@0.8.0#https-request function; ",
+                    "rebuild the package with the current SDK"
+                )
+                .to_string(),
+            ));
+        }
         return Ok(());
     }
     if recognized_worlds > 1 {
