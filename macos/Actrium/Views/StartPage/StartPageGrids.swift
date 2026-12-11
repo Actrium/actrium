@@ -92,7 +92,7 @@ private struct StartPageSiteIcon: View {
             : Color(nsColor: NSColor(calibratedWhite: 0.95, alpha: 1))
     }
 
-    /// Samples the icon and asks whether a meaningful share of it is
+    /// Samples the icon and reports whether a meaningful share of it is
     /// see-through. A logo on a transparent canvas leaves its corners empty;
     /// an icon that ships a background covers the whole square.
     private static func hasTransparentBackground(_ image: NSImage) -> Bool {

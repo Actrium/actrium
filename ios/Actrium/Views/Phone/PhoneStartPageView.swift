@@ -391,7 +391,7 @@ private struct PhoneStartPageTile: View {
         }
     }
 
-    /// Samples the icon into a small bitmap and asks whether a meaningful
+    /// Samples the icon into a small bitmap and reports whether a meaningful
     /// share of it is see-through. A logo drawn on a transparent canvas
     /// leaves its corners and margins empty; an icon that ships a background
     /// covers the whole square, so almost no sample is transparent.

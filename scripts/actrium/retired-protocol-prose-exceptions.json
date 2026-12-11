@@ -53,5 +53,20 @@
     "source": "vendor/webrtc/src/runtime/mod.rs",
     "line_sha256": "cceec98301726485edfbdbae5bbf0f7634d98e22bfa39f3852765553ce08962c",
     "reason": "Unmodified RTC/WebRTC 0.21.1 English comment uses a verb, not a package protocol identifier."
+  },
+  {
+    "source": "macos/Actrium/Views/StartPage/StartPageGrids.swift",
+    "line_sha256": "40335e716f14a82237aa3d70346d52f380761632c9d53d74cac55a2e89383a2a",
+    "reason": "Start page prose retained in this branch's history; the current tree rewords it."
+  },
+  {
+    "source": "ios/Actrium/Views/Phone/PhoneStartPageView.swift",
+    "line_sha256": "2d71bb4c0e184ebad5f464e5493c3ebc5400fe8615e1455c242b12e55ecde9b9",
+    "reason": "Start page prose retained in this branch's history; the current tree rewords it."
+  },
+  {
+    "source": "commit accf4d8b6b3072f65f2f941b75561a676ddfe228",
+    "line_sha256": "45758e60c2532a2f9c49b7b5fb22a8aac90ef31cc4a1171c9f0d08c2d736c936",
+    "reason": "Commit message retained in this branch's history; the word is ordinary English prose, not a package protocol identifier."
   }
 ]
