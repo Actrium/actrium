@@ -1,8 +1,10 @@
 import React from 'react';
-import { AppRegistry, DeviceEventEmitter, Text, TurboModuleRegistry, View, type TurboModule } from 'react-native';
+import { AppRegistry, DeviceEventEmitter, NativeModules, Text, TurboModuleRegistry, View, type TurboModule } from 'react-native';
 import { ActrErrorPage } from '../../packages/actrium/src/runtime-host/ActrErrorPage';
 import { StandaloneGuestApp } from '../../packages/actrium/src/runtime-host/StandaloneGuestApp';
 import type { TabConfig } from '../../packages/actrium/src/runtime-host/types';
+import { GuestSelectionSurface } from './GuestSelection';
+import './supramark-runtime';
 
 interface RendererModule extends TurboModule {
   installSandbox(): boolean;
@@ -13,6 +15,10 @@ type Props = { view: string; tab: TabConfig };
 type GuestPermissions = { revision: number; grants: Record<string, string> };
 
 const renderer = TurboModuleRegistry.get<RendererModule>('ActriumRenderer');
+
+function copySelectedText(text: string) {
+  NativeModules.Clipboard.setString(text);
+}
 
 class GuestErrorBoundary extends React.Component<
   React.PropsWithChildren<{ report: (error: string, code: string) => void }>, { crashed: boolean }
@@ -135,15 +141,17 @@ function RuntimeApp({ view, tab }: Props) {
       {bridgeError && <Text>The ACTR renderer transport could not complete the request.</Text>}
       {installed && bounds && (
         <GuestErrorBoundary report={report}>
-          <StandaloneGuestApp
-            tab={{ ...tab, capabilitySnapshotJSON }}
-            isOverviewMode={false}
-            containerWidth={bounds.width}
-            containerHeight={bounds.height}
-            onLoadState={report}
-            nativeModules={nativeModules}
-            nativeServiceCallReplyGraceMs={5_000}
-          />
+          <GuestSelectionSurface writeText={copySelectedText}>
+            <StandaloneGuestApp
+              tab={{ ...tab, capabilitySnapshotJSON }}
+              isOverviewMode={false}
+              containerWidth={bounds.width}
+              containerHeight={bounds.height}
+              onLoadState={report}
+              nativeModules={nativeModules}
+              nativeServiceCallReplyGraceMs={5_000}
+            />
+          </GuestSelectionSurface>
         </GuestErrorBoundary>
       )}
     </View>

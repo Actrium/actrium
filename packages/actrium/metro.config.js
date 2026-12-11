@@ -180,7 +180,7 @@ const customConfig = {
       if (moduleName === 'tslib' && context.originModulePath !== tslibShimPath) {
         return { type: 'sourceFile', filePath: tslibShimPath };
       }
-      if (platform === 'macos' && moduleName === 'vega-loader' &&
+      if ((platform === 'macos' || platform === 'windows') && moduleName === 'vega-loader' &&
           context.originModulePath !== vegaLoaderShimPath) {
         return { type: 'sourceFile', filePath: vegaLoaderShimPath };
       }
