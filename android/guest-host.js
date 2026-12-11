@@ -33,7 +33,6 @@ import { GuestTextInput } from './actrium-runtime/src/runtime-host/GuestTextInpu
 import { DocumentSelectionSurface } from './actrium-runtime/src/runtime-host/DocumentSelectionSurface';
 import { CachedImagePreview } from './actrium-runtime/src/runtime-host/CachedImagePreview';
 import { createFilePreviewRequests } from './actrium-runtime/src/runtime-host/image-asset';
-import { readCachedImage } from './actrium-runtime/src/runtime-host/cached-file-preview';
 
 const { RendererGuestModule, KeelSandboxNative } = NativeModules;
 const guestInitialProps = { platformOS: Platform.OS };
@@ -297,7 +296,13 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       openFilePreview: async (fileId) => {
         await previewRequests.open(
           fileId,
-          () => readCachedImage(fileId, native.adapters.readFile),
+          async () => {
+            const uri = await native.adapters.openFilePreview(fileId);
+            if (typeof uri !== 'string' || !uri.startsWith('data:image/')) {
+              throw new Error('The attachment preview is unavailable.');
+            }
+            return uri;
+          },
           (uri) => setPreview({ fileId, uri }),
         );
       },
