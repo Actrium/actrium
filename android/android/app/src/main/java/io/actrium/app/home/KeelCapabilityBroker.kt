@@ -44,6 +44,8 @@ class KeelCapabilityBroker(
 
     interface FileImporter {
         fun pick(request: KeelCapabilityRequest, input: JSONObject, completion: (KeelCapabilityResult) -> Unit)
+        fun read(request: KeelCapabilityRequest, fileId: String, offset: Long, completion: (KeelCapabilityResult) -> Unit)
+        fun thumbnail(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
         fun openPreview(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
         fun release(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
     }
@@ -186,7 +188,7 @@ class KeelCapabilityBroker(
             "${request.moduleId}.${request.method}"
         request.moduleId == "host:tts" && request.method in setOf("speak", "stop") ->
             "${request.moduleId}.${request.method}"
-        request.moduleId == "host:file-import" && request.method in setOf("pick", "openPreview", "release") ->
+        request.moduleId == "host:file-import" && request.method in setOf("pick", "read", "thumbnail", "openPreview", "release") ->
             "${request.moduleId}.${request.method}"
         request.moduleId == "host:file-export" && request.method == "save" -> "host:file-export.save"
         else -> null
@@ -223,6 +225,12 @@ class KeelCapabilityBroker(
             }
             request.moduleId == "host:file-import" && request.method == "pick" -> {
                 fileImporter.pick(request, input, completion)
+            }
+            request.moduleId == "host:file-import" && request.method == "read" -> {
+                fileImporter.read(request, input.getString("fileId"), input.getLong("offset"), completion)
+            }
+            request.moduleId == "host:file-import" && request.method == "thumbnail" -> {
+                fileImporter.thumbnail(request, input.getString("fileId"), completion)
             }
             request.moduleId == "host:file-import" && request.method == "openPreview" -> {
                 fileImporter.openPreview(request, input.getString("fileId"), completion)
