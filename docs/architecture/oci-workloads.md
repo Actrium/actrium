@@ -142,10 +142,13 @@ Use the SHA-256 of the whole signed archive for the host grant. The
 `[workload.oci].digest` field holds the OCI image manifest digest. Open Join
 uses the same verified archive digest as the host grant.
 
-For a Service serving an Actrium Front with Actr channel authentication
-disabled, set `[service_authorization].front_package` to the signed Front
-archive. The runtime verifies the Front and checks its Service binding against
-the same verified OCI archive digest.
+For a Service serving an Actrium Front, set
+`[service_authorization].front_package` to the signed Front archive. The
+runtime verifies the Front and checks its Service binding against the same
+verified OCI archive digest. Ordinary Front traffic is admitted only on a
+verified Actr channel whose peer type matches that package: the Actr type
+Signaling claims for a connection is not an authorization input. Replies are
+pinned to the channel generation that carried the request.
 
 ## Capabilities
 
@@ -191,9 +194,10 @@ send = false
 grant, or the sole eligible receive peer otherwise. Register the stream before
 requesting data from that peer. The sender must also pass Hyper's inbound
 stream policy. With `[service_authorization]`, the policy accepts streams only
-from the selected Front type and requires its package to grant stream sending
-or attachment uploads. An OCI receive grant for a separate inference Actr
-still requires an inbound policy that accepts that Actr.
+from the selected Front type on that Front's verified Actr channel, and
+requires its package to grant stream sending or attachment uploads. An OCI
+receive grant for a separate inference Actr still requires an inbound policy
+that accepts that Actr.
 
 Hyper delivers callbacks independently of RPC replies. A subscription can
 outlive its registering invocation. Unregister stops new chunks from joining
