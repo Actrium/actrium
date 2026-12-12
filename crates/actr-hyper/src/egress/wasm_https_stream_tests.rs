@@ -25,6 +25,7 @@ const BETWEEN_EVENTS: Duration = Duration::from_millis(5_250);
 
 struct Policy {
     url: String,
+    alias: String,
     revocation: CancellationToken,
     bearer: bool,
 }
@@ -37,7 +38,7 @@ impl EgressPolicy for Policy {
                 method: "POST",
                 streaming: true,
                 ..
-            } if request.alias == "model"
+            } if request.alias == self.alias
                 && url == self.url
                 && request.data_classes == ["private"] =>
             {
@@ -196,13 +197,14 @@ async fn scoped_workload(
     fixture: HttpsFixture,
     revocation: CancellationToken,
     bearer: bool,
+    alias: &str,
 ) -> WasmWorkloadV2 {
     let url = format!("https://localhost:{}/responses", fixture.address.port());
     let contract = PackagePrivacyContract {
         sha256: "cc".repeat(32),
         egress: EgressPermissions {
             https: BTreeMap::from([(
-                "model".into(),
+                alias.into(),
                 HttpsPermission {
                     url: url.clone(),
                     method: "POST".into(),
@@ -241,6 +243,7 @@ async fn scoped_workload(
     let mut broker = EgressBroker::new(
         Arc::new(Policy {
             url,
+            alias: alias.into(),
             revocation,
             bearer,
         }),
@@ -297,12 +300,14 @@ fn wasm_https_stream_authentication_and_caller_scope() {
                 local_sse(Some("Bearer fixture-token"), Some(first_event_read)).await;
             let mut first_event_seen = Some(first_event_seen);
             let revocation = CancellationToken::new();
-            let mut workload = scoped_workload(fixture, revocation.clone(), true).await;
+            // The signed alias is valid even when it exceeds 128 bytes.
+            let alias = "a".repeat(129);
+            let mut workload = scoped_workload(fixture, revocation.clone(), true, &alias).await;
             let bridge = reject_legacy_operation();
             let handle = dispatch(
                 &mut workload,
-                "test/https-stream-open",
-                b"request-body".to_vec(),
+                "test/https-stream-open-by-alias",
+                alias.into_bytes(),
                 2,
                 &bridge,
             )
@@ -420,7 +425,7 @@ fn wasm_https_stream_authentication_and_caller_scope() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_the_first_read_reports_dispatched_post_as_uncertain() {
     let (fixture, server, request_received) = local_sse(None, None).await;
-    let mut workload = scoped_workload(fixture, CancellationToken::new(), false).await;
+    let mut workload = scoped_workload(fixture, CancellationToken::new(), false, "model").await;
     let bridge: HostAbiFn = Arc::new(|operation| {
         assert!(matches!(operation, HostOperation::ScopedActrCall { .. }));
         // Hold the RPC open without submitting a second outbound operation.
@@ -480,7 +485,7 @@ async fn expiry_sweep_preserves_stream_uncertainty_for_waiters_and_retries() {
 
 async fn assert_expired_stream_reply(sweep_wins: bool) {
     let (fixture, server, request_received) = local_sse(None, None).await;
-    let mut workload = scoped_workload(fixture, CancellationToken::new(), false).await;
+    let mut workload = scoped_workload(fixture, CancellationToken::new(), false, "model").await;
     let bridge = reject_legacy_operation();
     let handle = dispatch(
         &mut workload,
@@ -591,7 +596,7 @@ async fn assert_expired_stream_reply(sweep_wins: bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn store_rebuild_preserves_the_other_callers_dispatched_stream_outcome() {
     let (fixture, server, request_received) = local_sse(None, None).await;
-    let mut workload = scoped_workload(fixture, CancellationToken::new(), false).await;
+    let mut workload = scoped_workload(fixture, CancellationToken::new(), false, "model").await;
     let bridge = reject_legacy_operation();
     let handle = dispatch(
         &mut workload,

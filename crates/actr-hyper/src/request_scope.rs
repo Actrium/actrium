@@ -243,15 +243,12 @@ impl RequestScope {
 
     pub(crate) fn reply_timeout(&self) -> ActrError {
         #[cfg(feature = "wasm-engine")]
-        if let Some(operation_id) = self
+        if let Some(error) = self
             .https_stream_activations
             .get()
             .and_then(|activations| activations.abort())
         {
-            return ActrError::DeliveryUncertain {
-                operation_id,
-                cause: "RPC expired before the reply to HTTPS stream activation".into(),
-            };
+            return error;
         }
         ActrError::TimedOut
     }

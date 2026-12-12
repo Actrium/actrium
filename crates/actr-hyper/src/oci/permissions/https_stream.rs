@@ -49,7 +49,7 @@ struct RetiredStream {
     handle: String,
     owner: ActrId,
     caller: ActrId,
-    operation_id: String,
+    error: ActrError,
     expires_at: Instant,
 }
 
@@ -90,6 +90,14 @@ struct TransferProgress {
     access_lost: Option<ActrError>,
 }
 
+impl TransferProgress {
+    fn recorded_error(&self) -> Option<&ActrError> {
+        self.access_lost
+            .as_ref()
+            .or_else(|| self.outcome.as_ref()?.as_ref().err())
+    }
+}
+
 /// Activations started by one WASM RPC. The request scope keeps them alive
 /// until the RPC reply is committed, even after the Guest returns.
 #[cfg(feature = "wasm-engine")]
@@ -102,15 +110,22 @@ impl StreamActivations {
         self.0.lock().unwrap().push(Arc::clone(access));
     }
 
-    pub(crate) fn abort(&self) -> Option<String> {
-        let mut first_dispatch = None;
+    pub(crate) fn abort(&self) -> Option<ActrError> {
+        let mut failure = None;
+        let mut uncertain = None;
         for access in self.0.lock().unwrap().iter() {
-            let dispatched = access.abort_activation();
-            if first_dispatch.is_none() {
-                first_dispatch = dispatched;
+            match access.abort_activation() {
+                Some(error @ ActrError::DeliveryUncertain { .. }) => {
+                    uncertain.get_or_insert(error);
+                }
+                Some(error) => {
+                    failure.get_or_insert(error);
+                }
+                None => {}
             }
         }
-        first_dispatch
+        // One known failure cannot rule out side effects from another POST.
+        uncertain.or(failure)
     }
 }
 
@@ -124,12 +139,21 @@ impl StreamAccess {
     }
 
     #[cfg(feature = "wasm-engine")]
-    fn abort_activation(&self) -> Option<String> {
-        // The same lock protects the final access check and the dispatch ID.
-        // Either cancellation wins before dispatch, or the caller sees the ID.
+    fn abort_activation(&self) -> Option<ActrError> {
+        // Serialize cancellation with dispatch and completion. The ID is
+        // reserved before connecting, so a recorded failure takes precedence.
         let progress = self.progress.lock().unwrap();
         self.abort.cancel();
-        progress.dispatch_id.clone()
+        let operation_id = progress.dispatch_id.as_ref()?;
+        Some(
+            progress
+                .recorded_error()
+                .cloned()
+                .unwrap_or_else(|| ActrError::DeliveryUncertain {
+                    operation_id: operation_id.clone(),
+                    cause: "HTTPS stream interrupted after dispatch".into(),
+                }),
+        )
     }
 
     pub(crate) fn check(&self) -> ActrResult<()> {
@@ -151,10 +175,7 @@ impl StreamAccess {
             return Ok(());
         };
 
-        if let Some(recorded) = &progress.access_lost {
-            return Err(recorded.clone());
-        }
-        if let Some(Err(recorded)) = &progress.outcome {
+        if let Some(recorded) = progress.recorded_error() {
             return Err(recorded.clone());
         }
         let error = match &progress.dispatch_id {
@@ -205,8 +226,7 @@ impl HttpsStreams {
         streams
     }
 
-    /// End this Store's transfers. Keep only short-lived evidence of requests
-    /// that could have caused upstream side effects, scoped to their owners.
+    /// End this Store's transfers and retain caller-scoped dispatch outcomes.
     #[cfg(feature = "wasm-engine")]
     pub(crate) fn retire_store(&self) {
         let mut entries = self.entries.lock().unwrap();
@@ -214,7 +234,7 @@ impl HttpsStreams {
         let now = Instant::now();
         retired.retain(|entry| now < entry.expires_at);
         for (handle, stream) in entries.drain() {
-            if let Some(operation_id) = stream.access.abort_activation() {
+            if let Some(error) = stream.access.abort_activation() {
                 if retired.len() >= MAX_HANDLES {
                     retired.pop_front();
                 }
@@ -222,7 +242,7 @@ impl HttpsStreams {
                     handle,
                     owner: stream.owner.clone(),
                     caller: stream.caller.clone(),
-                    operation_id,
+                    error,
                     expires_at: now + OUTCOME_RETENTION,
                 });
             }
@@ -372,10 +392,7 @@ impl HttpsStreams {
                 && entry.owned_by(invocation)
                 && Instant::now() < entry.expires_at
         }) {
-            return Err(ActrError::DeliveryUncertain {
-                operation_id: retired.operation_id.clone(),
-                cause: "WASM Store was discarded after the HTTPS request was dispatched".into(),
-            });
+            return Err(retired.error.clone());
         }
         let stream = entries
             .get_mut(handle)
@@ -467,14 +484,17 @@ impl StreamReader {
         if cursor != self.next_cursor {
             return Err(denied("HTTPS stream cursor is invalid"));
         }
-        if let Some((deadline, start)) = self.activation.take() {
-            if Instant::now() >= deadline {
+        if let Some((deadline, _)) = &self.activation {
+            if Instant::now() >= *deadline {
                 return Err(denied("HTTPS stream activation expired"));
             }
             on_activate()?;
-            start
-                .send(())
-                .map_err(|_| denied("HTTPS stream activation expired"))?;
+        }
+        if let Some((_, start)) = self.activation.take()
+            && start.send(()).is_err()
+        {
+            access.abort.cancel();
+            return Err(denied("HTTPS stream activation expired"));
         }
         let (data, finished) = match self.chunks.try_recv() {
             Ok(data) => (data, false),

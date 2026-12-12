@@ -368,7 +368,7 @@ impl HostWithStore<HostState> for HostState {
             accessor,
             ctx_token,
             |broker, streams, entry| {
-                if alias.len() > 128 || body.len() > 3 * 1024 * 1024 {
+                if body.len() > 3 * 1024 * 1024 {
                     return Err(ActrError::PermissionDenied(
                         "HTTPS stream request exceeds its limit".into(),
                     ));
@@ -1582,7 +1582,7 @@ impl WasmWorkloadV2 {
             }
         };
         let uncertain = || {
-            let stream_dispatch = stream_activations
+            let stream_error = stream_activations
                 .as_deref()
                 .and_then(|streams| streams.abort());
             active_egress
@@ -1614,13 +1614,12 @@ impl WasmWorkloadV2 {
                             .cloned()
                     })
                 })
-                .or(stream_dispatch)
-                .map(|operation_id| {
-                    WasmError::DispatchFailed(ActrError::DeliveryUncertain {
-                        operation_id,
-                        cause: "WASM invocation ended with uncertain egress delivery".into(),
-                    })
+                .map(|operation_id| ActrError::DeliveryUncertain {
+                    operation_id,
+                    cause: "WASM invocation ended with uncertain egress delivery".into(),
                 })
+                .or(stream_error)
+                .map(WasmError::DispatchFailed)
         };
         if scope.as_ref().is_some_and(|scope| !scope.is_active()) {
             let error = uncertain();

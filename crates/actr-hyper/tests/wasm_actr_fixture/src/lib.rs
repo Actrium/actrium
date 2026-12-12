@@ -220,6 +220,14 @@ impl MessageDispatcher for DoubleDispatcher {
                 .https_stream_open("model", envelope.payload.unwrap_or_default())
                 .await
                 .map(Bytes::from),
+            "test/https-stream-open-by-alias" => {
+                let payload = envelope.payload.unwrap_or_default();
+                let alias = std::str::from_utf8(&payload)
+                    .map_err(|error| ActrError::InvalidArgument(error.to_string()))?;
+                ctx.https_stream_open(alias, Bytes::from_static(b"request-body"))
+                    .await
+                    .map(Bytes::from)
+            }
             "test/https-stream-barrier" => {
                 ctx.call_dependency("barrier", "fixture.Barrier.Wait", Bytes::new())
                     .await

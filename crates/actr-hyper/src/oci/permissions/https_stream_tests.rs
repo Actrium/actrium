@@ -106,6 +106,30 @@ async fn first_valid_read_starts_the_request_and_unread_handles_expire() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn expired_activation_stays_expired_until_worker_cleanup() {
+    let (start, mut activated) = oneshot::channel();
+    let (_sender, chunks) = mpsc::channel(1);
+    let mut reader = StreamReader {
+        activation: Some((Instant::now() + ACTIVATION_TIMEOUT, start)),
+        chunks,
+        previous: None,
+        next_cursor: 0,
+    };
+    let access = access(permit());
+    tokio::time::advance(ACTIVATION_TIMEOUT).await;
+    for _ in 0..2 {
+        assert!(matches!(
+            reader.read(&access, 0, || panic!("expired handles cannot start a request")),
+            Err(ActrError::PermissionDenied(message)) if message == "HTTPS stream activation expired"
+        ));
+    }
+    assert!(matches!(
+        activated.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
 async fn close_releases_a_reservation_only_after_its_worker_exits() {
     let invocation = invocation();
     let disconnect = CancellationToken::new();
@@ -396,6 +420,50 @@ fn cancelled_rpc_only_allows_owned_close_with_the_current_token() {
         assert_eq!(dispatch(&request, &token, &caller).unwrap(), None);
     }
     assert!(access.abort.is_cancelled());
+}
+
+#[test]
+#[cfg(feature = "wasm-engine")]
+fn known_pre_send_failure_survives_reply_expiry_and_store_retirement() {
+    let invocation = invocation();
+    let streams = HttpsStreams::new(CancellationToken::new());
+    let failed = access(permit());
+    failed.prepare_dispatch(true).unwrap().unwrap();
+    failed.finish(Err(denied("HTTPS request failed before sending")));
+    streams.entries.lock().unwrap().insert(
+        "failed".into(),
+        Stream {
+            caller: invocation.caller_id.clone().unwrap(),
+            owner: invocation.self_id.clone(),
+            access: failed.clone(),
+            reader: None,
+            retained_until: Some(Instant::now() + OUTCOME_RETENTION),
+        },
+    );
+
+    let scope = crate::request_scope::RequestScope::root(5_000);
+    scope.https_stream_activations().track(&failed);
+    assert!(matches!(
+        scope.reply_timeout(),
+        ActrError::PermissionDenied(message) if message == "HTTPS request failed before sending"
+    ));
+    streams.retire_store();
+    for _ in 0..2 {
+        assert!(matches!(
+            streams.read(&invocation, "failed", 0),
+            Err(ActrError::PermissionDenied(message)) if message == "HTTPS request failed before sending"
+        ));
+    }
+
+    let sent = access(permit());
+    let id = sent.prepare_dispatch(true).unwrap().unwrap();
+    let mixed = StreamActivations::default();
+    mixed.track(&failed);
+    mixed.track(&sent);
+    assert!(matches!(
+        mixed.abort(),
+        Some(ActrError::DeliveryUncertain { operation_id, .. }) if operation_id == id
+    ));
 }
 
 #[test]
