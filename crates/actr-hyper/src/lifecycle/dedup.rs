@@ -82,7 +82,7 @@ enum CachedResult {
 /// Entry stored per request_id.
 #[derive(Debug)]
 struct Entry {
-    received_at: Instant,
+    updated_at: Instant,
     result: CachedResult,
 }
 
@@ -156,7 +156,7 @@ impl DedupState {
                 self.entries.insert(
                     key.clone(),
                     Entry {
-                        received_at: now,
+                        updated_at: now,
                         result: CachedResult::InFlight { completion_tx },
                     },
                 );
@@ -179,6 +179,7 @@ impl DedupState {
             if let CachedResult::InFlight { completion_tx } = &entry.result {
                 let _ = completion_tx.send(Some(result.clone()));
             }
+            entry.updated_at = Instant::now();
             entry.result = CachedResult::Done(result);
         }
     }
@@ -194,7 +195,7 @@ impl DedupState {
         let ttl = self.ttl;
         self.entries.retain(|_, e| match &e.result {
             CachedResult::InFlight { .. } => true,
-            CachedResult::Done(_) => now.duration_since(e.received_at) < ttl,
+            CachedResult::Done(_) => now.saturating_duration_since(e.updated_at) < ttl,
         });
     }
 
@@ -213,7 +214,7 @@ impl DedupState {
         self.entries.retain(|id, e| match &mut e.result {
             CachedResult::InFlight { completion_tx } => {
                 let is_explicit = explicit_ids.iter().any(|s| s == id);
-                if is_explicit && now.duration_since(e.received_at) >= inflight_ttl {
+                if is_explicit && now.duration_since(e.updated_at) >= inflight_ttl {
                     let _ = completion_tx.send(Some(Err(ActrError::TimedOut)));
                     false
                 } else {
@@ -224,22 +225,29 @@ impl DedupState {
         });
     }
 
-    /// Expire the exact EXPLICIT entries whose reply boundary has already
-    /// timed out. Unlike [`sweep_inflight_explicit`], this does not apply the
-    /// generic in-flight TTL again: the outstanding-reply registry has
-    /// already applied either the caller deadline or that TTL. Requiring both
-    /// would leave a short-deadline request parked in dedup until 60 seconds
-    /// after its caller was told it timed out.
+    /// Expire entries for which the sweep could not start a reply task.
     pub(crate) fn expire_inflight_explicit(&mut self, expired_ids: &[DedupKey]) {
-        self.entries.retain(|id, e| match &mut e.result {
-            CachedResult::InFlight { completion_tx }
-                if expired_ids.iter().any(|expired| expired == id) =>
-            {
-                let _ = completion_tx.send(Some(Err(ActrError::TimedOut)));
-                false
-            }
-            _ => true,
-        });
+        for id in expired_ids {
+            self.finish_explicit_timeout(id, ActrError::TimedOut);
+        }
+    }
+
+    /// Apply the timeout writer's result to the waiters and the retry cache.
+    /// Keep uncertain deliveries so a same-ID retry cannot repeat the effect.
+    pub(crate) fn finish_explicit_timeout(&mut self, key: &DedupKey, error: ActrError) {
+        let Some(Entry {
+            result: CachedResult::InFlight { completion_tx },
+            ..
+        }) = self.entries.get(key)
+        else {
+            return;
+        };
+        if matches!(&error, ActrError::DeliveryUncertain { .. }) {
+            self.complete(key, Err(error));
+        } else {
+            let _ = completion_tx.send(Some(Err(error)));
+            self.entries.remove(key);
+        }
     }
 
     /// Clock-reading form of [`evict_done_expired`] for the background sweep

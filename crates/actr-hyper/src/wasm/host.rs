@@ -50,6 +50,7 @@ use wasmtime_wasi::p2::bindings::filesystem::preopens::Host as WasiPreopens;
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use crate::config::{WasiDataGrant, WasmRuntimeLimits};
+use crate::https_stream::StreamActivations;
 use crate::request_scope::RequestScope;
 use crate::workload::{HostAbiFn, InvocationContext};
 
@@ -126,6 +127,7 @@ fn build_engine(limits: &WasmRuntimeLimits) -> WasmResult<Engine> {
 pub(crate) struct HostState {
     wasi: WasiCtx,
     pub(super) egress: Option<Arc<crate::egress::EgressBroker>>,
+    pub(super) https_streams: Arc<crate::https_stream::HttpsStreams>,
     egress_token: Option<u64>,
     isolate_wasi_runtime: bool,
     table: ResourceTable,
@@ -196,6 +198,7 @@ pub(crate) struct InvocationEntry {
     pub(super) active_egress: ActiveEgress,
     pub(super) uncertain_egress: EgressIds,
     pub(super) cancelled_egress: EgressIds,
+    pub(super) stream_activations: Arc<StreamActivations>,
     pub(super) pending_reply: Option<ReplyOutcome>,
     pub(crate) host_abi: HostAbiFn,
     pub(crate) reply_deliver: Option<Arc<dyn Deliver>>,
@@ -364,6 +367,9 @@ impl HostState {
         Self {
             wasi: WasiCtxBuilder::new().inherit_stdio().build(),
             egress: None,
+            https_streams: Arc::new(crate::https_stream::HttpsStreams::new(
+                tokio_util::sync::CancellationToken::new(),
+            )),
             egress_token: None,
             isolate_wasi_runtime: false,
             table: ResourceTable::new(),
@@ -375,15 +381,22 @@ impl HostState {
         }
     }
 
-    pub(super) fn install_egress(&mut self, egress: Option<Arc<crate::egress::EgressBroker>>) {
+    pub(super) fn with_egress(
+        limits: &WasmRuntimeLimits,
+        egress: Option<Arc<crate::egress::EgressBroker>>,
+        https_streams: Arc<crate::https_stream::HttpsStreams>,
+    ) -> Self {
+        let mut state = Self::new(limits);
         if egress.is_some() {
-            self.wasi = WasiCtxBuilder::new()
+            state.wasi = WasiCtxBuilder::new()
                 .allow_tcp(false)
                 .allow_udp(false)
                 .allow_ip_name_lookup(false)
                 .build();
         }
-        self.egress = egress;
+        state.egress = egress;
+        state.https_streams = https_streams;
+        state
     }
 
     pub(super) fn set_egress_token(&mut self, token: Option<u64>) {
@@ -608,6 +621,9 @@ impl HostState {
                 .as_ref()
                 .map(|_| Arc::new(AtomicBool::new(false)))
         });
+        let stream_activations = request_scope
+            .as_deref()
+            .map_or_else(Arc::default, RequestScope::https_stream_activations);
         self.invocations.insert(
             token,
             InvocationEntry {
@@ -617,6 +633,7 @@ impl HostState {
                 active_egress: Arc::default(),
                 uncertain_egress: Arc::default(),
                 cancelled_egress: Arc::default(),
+                stream_activations,
                 pending_reply: None,
                 host_abi,
                 reply_deliver,
@@ -904,6 +921,15 @@ impl HostState {
             .map(|entry| entry.cancelled_egress.clone())
     }
 
+    pub(super) fn invocation_stream_activations(
+        &self,
+        token: u64,
+    ) -> Option<Arc<StreamActivations>> {
+        self.invocations
+            .get(&token)
+            .map(|entry| entry.stream_activations.clone())
+    }
+
     pub(super) fn flush_pending_reply(&mut self, token: u64) {
         if let Some(entry) = self.invocations.get_mut(&token)
             && let Some(outcome) = entry.pending_reply.take()
@@ -1090,8 +1116,8 @@ impl WasmHost {
     /// Probes the component's exported world and rejects anything that is not
     /// the sole supported `actr:workload@0.8.0` async world, then instantiates
     /// it on the `run_concurrent` async path via [`WasmWorkloadV2::instantiate`].
-    /// Retired `@0.1.0` through `@0.5.0` packages (or an unrecognised world)
-    /// are rejected with an actionable rebuild hint rather than loaded.
+    /// Retired worlds and the removed `https-request` import are rejected
+    /// with a rebuild hint.
     ///
     /// Builds a fresh [`Linker`] per instance (cheap) inside the V2
     /// instantiation helper, registers WASI p2 as well as the generated
@@ -1128,9 +1154,8 @@ impl WasmHost {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Reject a compiled [`Component`] unless it implements the sole supported
-/// `actr:workload@0.8.0` async world. The decision is grounded purely in the
-/// component's exported instance types — never reads the `.actr` manifest —
-/// so it reflects what the binary actually exports.
+/// `actr:workload@0.8.0` async world. Inspect the binary's exports and its
+/// Host imports directly, without relying on the `.actr` manifest.
 ///
 /// A component exporting a retired world (`@0.1.0` synchronous, the
 /// `@0.2.0`/`@0.3.0` async worlds, the pre-state-hook `@0.4.0`, or the
@@ -1138,6 +1163,7 @@ impl WasmHost {
 /// with an actionable rebuild hint. Older packages must be rebuilt with the
 /// current SDK, which emits only the 0.8.0 async-world ABI.
 fn probe_world(component: &Component, engine: &Engine) -> WasmResult<()> {
+    let component_type = component.component_type();
     let mut saw_v08 = false;
     let mut saw_v07 = false;
     let mut saw_v06 = false;
@@ -1146,7 +1172,7 @@ fn probe_world(component: &Component, engine: &Engine) -> WasmResult<()> {
     let mut saw_v3 = false;
     let mut saw_v2 = false;
     let mut saw_v1 = false;
-    for (name, _item) in component.component_type().exports(engine) {
+    for (name, _item) in component_type.exports(engine) {
         if name == "actr:workload/workload@0.8.0" {
             saw_v08 = true;
         } else if name.starts_with("actr:workload/workload@0.7.0") {
@@ -1174,6 +1200,25 @@ fn probe_world(component: &Component, engine: &Engine) -> WasmResult<()> {
         + u8::from(saw_v07)
         + u8::from(saw_v08);
     if saw_v08 && recognized_worlds == 1 {
+        // Released 0.8.0 components share this export even when they use the
+        // retired import. Check it before scoped instantiation sanitizes errors.
+        let imports_retired_https = component_type.imports(engine).any(|(name, import)| {
+            name == "actr:workload/host@0.8.0"
+                && matches!(
+                    &import.ty,
+                    ComponentItem::ComponentInstance(interface)
+                        if interface.get_export(engine, "https-request").is_some()
+                )
+        });
+        if imports_retired_https {
+            return Err(WasmError::LoadFailed(
+                concat!(
+                    "component imports the retired actr:workload/host@0.8.0#https-request function; ",
+                    "rebuild the package with the current SDK"
+                )
+                .to_string(),
+            ));
+        }
         return Ok(());
     }
     if recognized_worlds > 1 {

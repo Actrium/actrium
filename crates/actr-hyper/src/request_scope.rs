@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actr_protocol::RpcEnvelope;
+use actr_protocol::{ActrError, RpcEnvelope};
 use tokio_util::sync::CancellationToken;
 
 /// Envelope metadata key carrying the in-process scope handoff marker.
@@ -118,6 +118,8 @@ pub(crate) struct RequestScope {
     token: CancellationToken,
     state: AtomicU8,
     reason: Mutex<Option<CancelReason>>,
+    #[cfg(feature = "wasm-engine")]
+    https_stream_activations: std::sync::OnceLock<Arc<crate::https_stream::StreamActivations>>,
 }
 
 impl RequestScope {
@@ -134,6 +136,8 @@ impl RequestScope {
             token,
             state: AtomicU8::new(STATE_PENDING),
             reason: Mutex::new(None),
+            #[cfg(feature = "wasm-engine")]
+            https_stream_activations: std::sync::OnceLock::new(),
         })
     }
 
@@ -216,15 +220,37 @@ impl RequestScope {
         !self.is_cancelled() && !self.deadline_passed()
     }
 
+    #[cfg(feature = "wasm-engine")]
+    pub(crate) fn https_stream_activations(&self) -> Arc<crate::https_stream::StreamActivations> {
+        self.https_stream_activations
+            .get_or_init(Arc::default)
+            .clone()
+    }
+
+    /// Choose the RPC outcome at reply writeback, after the Guest may already
+    /// have relinquished ownership of its invocation state.
     pub(crate) fn check_reply<T>(
         scope: Option<&Self>,
         result: actr_protocol::ActrResult<T>,
     ) -> actr_protocol::ActrResult<T> {
-        if result.is_ok() && scope.is_some_and(|scope| !scope.is_active()) {
-            Err(actr_protocol::ActrError::TimedOut)
-        } else {
-            result
+        if let Some(scope) = scope.filter(|scope| !scope.is_active())
+            && (result.is_ok() || matches!(&result, Err(ActrError::TimedOut)))
+        {
+            return Err(scope.reply_timeout());
         }
+        result
+    }
+
+    pub(crate) fn reply_timeout(&self) -> ActrError {
+        #[cfg(feature = "wasm-engine")]
+        if let Some(error) = self
+            .https_stream_activations
+            .get()
+            .and_then(|activations| activations.abort())
+        {
+            return error;
+        }
+        ActrError::TimedOut
     }
 
     /// Remaining absolute budget, rounded up to whole milliseconds with a

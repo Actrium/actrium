@@ -361,9 +361,36 @@ impl Context for WasmContext {
     }
 
     async fn https_request(&self, alias: &str, body: Bytes) -> ActrResult<Bytes> {
-        wit_host::https_request(self.ctx_token, alias.to_owned(), body.to_vec())
+        wit_host::https_request_once(self.ctx_token, alias.to_owned(), body.to_vec())
             .await
             .map(Bytes::from)
+            .map_err(wit_actr_error_to_proto)
+    }
+
+    async fn https_stream_open(&self, alias: &str, body: Bytes) -> ActrResult<String> {
+        wit_host::https_stream_open(self.ctx_token, alias.to_owned(), body.to_vec())
+            .await
+            .map_err(wit_actr_error_to_proto)
+    }
+
+    async fn https_stream_read(
+        &self,
+        handle: &str,
+        cursor: u64,
+    ) -> ActrResult<crate::HttpsStreamBatch> {
+        let batch = wit_host::https_stream_read(self.ctx_token, handle.to_owned(), cursor)
+            .await
+            .map_err(wit_actr_error_to_proto)?;
+        Ok(crate::HttpsStreamBatch {
+            data: Bytes::from(batch.data),
+            next_cursor: batch.next_cursor,
+            finished: batch.finished,
+        })
+    }
+
+    async fn https_stream_close(&self, handle: &str) -> ActrResult<()> {
+        wit_host::https_stream_close(self.ctx_token, handle.to_owned())
+            .await
             .map_err(wit_actr_error_to_proto)
     }
 

@@ -22,7 +22,7 @@ use crate::request_scope::RequestScope;
 use crate::transport::RpcDeadline;
 use crate::workload::InvocationContext;
 
-mod https_stream;
+pub(crate) mod https_stream;
 use https_stream::STREAM_LIFETIME;
 pub(super) use https_stream::{HttpsStreams, StreamAccess};
 
@@ -44,6 +44,11 @@ pub(super) fn read_https_stream(
     request: &HostRequest,
 ) -> ActrResult<(Vec<u8>, Arc<StreamAccess>)> {
     let (batch, access) = https_streams.read(invocation, &request.stream_id, request.cursor)?;
+    let batch = actr_protocol::oci::HttpsStreamBatch {
+        data: batch.data,
+        next_cursor: batch.next_cursor,
+        finished: batch.finished,
+    };
     Ok((batch.encode_to_vec(), access))
 }
 
@@ -394,7 +399,7 @@ fn stream_headers(
         &rule.data_classes,
         true,
     )?;
-    https_stream::headers(rule, grant)
+    https_stream::headers(rule, grant.bearer_token_env.as_deref())
 }
 
 fn matching_https_grant<'a>(

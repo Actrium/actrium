@@ -157,9 +157,9 @@ impl OutstandingReplies {
     ///
     /// The deliver's atomic first-write-wins gate is the arbitration point
     /// between a late `Reply::send` and the TTL timeout. Entries whose normal
-    /// reply already won remain registered until that delivery task completes;
-    /// only an entry whose deliver successfully wins the timeout race is
-    /// removed and returned for the dedup-side InFlight eviction.
+    /// reply or timeout already won remain registered until that delivery task
+    /// commits its result. Only entries without a reply task are returned for
+    /// fallback InFlight eviction.
     pub(crate) async fn sweep_expired(&self, ttl: Duration, now: ReplyDeadline) -> Vec<DedupKey> {
         let mut expired_ids = Vec::new();
         let mut remove = Vec::new();
@@ -171,20 +171,14 @@ impl OutstandingReplies {
                     continue;
                 }
 
-                let timeout_won = entry
-                    .deliver
-                    .as_ref()
-                    .map(|deliver| deliver.try_deliver_timeout())
-                    .unwrap_or(true);
-                if timeout_won
-                    || entry
-                        .deliver
-                        .as_ref()
-                        .is_some_and(|deliver| deliver.is_pending())
-                {
-                    remove.push(*attempt_id);
-                    expired_ids.push(entry.dedup_key.clone());
+                if let Some(deliver) = &entry.deliver {
+                    deliver.deliver_expired();
+                    if !deliver.is_pending() {
+                        continue;
+                    }
                 }
+                remove.push(*attempt_id);
+                expired_ids.push(entry.dedup_key.clone());
             }
             for attempt_id in remove {
                 entries.remove(&attempt_id);

@@ -42,13 +42,15 @@ use super::component_bindings_v2::actr::workload::types::{
     self as wit2, ActrError as WitActrError, ActrId as WitActrId, ActrType as WitActrType,
     BackpressureEvent as WitBackpressureEvent, CredentialEvent as WitCredentialEvent,
     DataChunk as WitDataChunk, Dest as WitDest, Host as TypesHostV2,
-    InvocationCtx as WitInvocationCtx, PayloadType as WitPayloadType, PeerEvent as WitPeerEvent,
-    RpcEnvelope as WitRpcEnvelope, WebrtcNetworkPath as WitWebrtcNetworkPath,
-    WebrtcPeerState as WitWebrtcPeerState, WebrtcPeerStatus as WitWebrtcPeerStatus,
-    WebrtcUnavailableReason as WitWebrtcUnavailableReason,
+    HttpsStreamBatch as WitHttpsStreamBatch, InvocationCtx as WitInvocationCtx,
+    PayloadType as WitPayloadType, PeerEvent as WitPeerEvent, RpcEnvelope as WitRpcEnvelope,
+    WebrtcNetworkPath as WitWebrtcNetworkPath, WebrtcPeerState as WitWebrtcPeerState,
+    WebrtcPeerStatus as WitWebrtcPeerStatus, WebrtcUnavailableReason as WitWebrtcUnavailableReason,
 };
 use super::error::{WasmError, WasmResult};
-use super::host::{ActiveEgress, CallerRuntimeFuture, EgressIds, HostState, epoch_deadline_ticks};
+use super::host::{
+    ActiveEgress, CallerRuntimeFuture, EgressIds, HostState, InvocationEntry, epoch_deadline_ticks,
+};
 use super::runtime_limits::{
     EpochTicker, QuotaPermit, StorePermit, acquire_instantiate, acquire_invocation, acquire_store,
     quota_release_snapshot, record_instantiate_failure, record_timeout,
@@ -209,6 +211,47 @@ impl Drop for EgressInFlight {
     }
 }
 
+fn check_https_stream_scope(entry: &InvocationEntry) -> ActrResult<()> {
+    if entry
+        .request_scope
+        .as_ref()
+        .is_some_and(|scope| !scope.is_active())
+    {
+        return Err(ActrError::TimedOut);
+    }
+    Ok(())
+}
+
+fn with_https_streams<T>(
+    accessor: &Accessor<HostState, HostState>,
+    ctx_token: u64,
+    operation: impl FnOnce(
+        &crate::egress::EgressBroker,
+        &crate::https_stream::HttpsStreams,
+        &InvocationEntry,
+    ) -> ActrResult<T>,
+) -> Result<T, WitActrError> {
+    accessor
+        .with(|mut access| {
+            let state = access.get();
+            let (broker, entry) = state.egress_invocation(ctx_token).ok_or_else(|| {
+                ActrError::PermissionDenied("no scoped egress for this invocation".into())
+            })?;
+            let _runtime = entry.caller_runtime.as_ref().map(Handle::enter);
+            check_https_stream_scope(entry)?;
+            let result = operation(broker, &state.https_streams, entry);
+            if let Err(ActrError::DeliveryUncertain { operation_id, .. }) = &result {
+                entry
+                    .uncertain_egress
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .insert(operation_id.clone());
+            }
+            result
+        })
+        .map_err(actr_error_to_wit)
+}
+
 impl HostWithStore<HostState> for HostState {
     async fn call_dependency(
         accessor: &Accessor<HostState, Self>,
@@ -265,7 +308,7 @@ impl HostWithStore<HostState> for HostState {
         Ok(result.map_err(actr_error_to_wit))
     }
 
-    async fn https_request(
+    async fn https_request_once(
         accessor: &Accessor<HostState, Self>,
         ctx_token: u64,
         alias: String,
@@ -313,6 +356,73 @@ impl HostWithStore<HostState> for HostState {
         guard.complete(&result);
         tracing::info!(succeeded = result.is_ok(), "scoped HTTPS egress result");
         Ok(result.map_err(actr_error_to_wit))
+    }
+
+    async fn https_stream_open(
+        accessor: &Accessor<HostState, Self>,
+        ctx_token: u64,
+        alias: String,
+        body: Vec<u8>,
+    ) -> wasmtime::Result<Result<String, WitActrError>> {
+        Ok(with_https_streams(
+            accessor,
+            ctx_token,
+            |broker, streams, entry| {
+                if body.len() > 3 * 1024 * 1024 {
+                    return Err(ActrError::PermissionDenied(
+                        "HTTPS stream request exceeds its limit".into(),
+                    ));
+                }
+                let rule = broker.streaming_rule(&alias)?;
+                let permit = broker.authorize_https(&entry.ctx, &alias, rule, true)?;
+                let headers = broker.stream_headers(&entry.ctx, &alias, rule)?;
+                let handle = streams.open(&entry.ctx, rule.clone(), headers, permit, body)?;
+                if let Err(error) = check_https_stream_scope(entry) {
+                    let _ = streams.close(&entry.ctx, &handle);
+                    return Err(error);
+                }
+                Ok(handle)
+            },
+        ))
+    }
+
+    async fn https_stream_read(
+        accessor: &Accessor<HostState, Self>,
+        ctx_token: u64,
+        handle: String,
+        cursor: u64,
+    ) -> wasmtime::Result<Result<WitHttpsStreamBatch, WitActrError>> {
+        Ok(with_https_streams(
+            accessor,
+            ctx_token,
+            |_, streams, entry| {
+                let (batch, access) =
+                    streams.read_with_activation(&entry.ctx, &handle, cursor, |access| {
+                        check_https_stream_scope(entry)?;
+                        entry.stream_activations.track(access);
+                        Ok(())
+                    })?;
+                access.check()?;
+                check_https_stream_scope(entry)?;
+                Ok(WitHttpsStreamBatch {
+                    data: batch.data.to_vec(),
+                    next_cursor: batch.next_cursor,
+                    finished: batch.finished,
+                })
+            },
+        ))
+    }
+
+    async fn https_stream_close(
+        accessor: &Accessor<HostState, Self>,
+        ctx_token: u64,
+        handle: String,
+    ) -> wasmtime::Result<Result<(), WitActrError>> {
+        Ok(with_https_streams(
+            accessor,
+            ctx_token,
+            |_, streams, entry| streams.close(&entry.ctx, &handle),
+        ))
     }
 
     async fn call(
@@ -1008,7 +1118,7 @@ async fn instantiate_parts_v2(
     filesystem: &WasiFilesystemCtx,
     deadline: tokio::time::Instant,
     wasi_runtime: Option<Handle>,
-    egress: Option<Arc<crate::egress::EgressBroker>>,
+    mut state: HostState,
 ) -> WasmResult<(Store<HostState>, ActrWorkloadGuestV2)> {
     let mut linker: Linker<HostState> = Linker::new(engine);
     wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|e| {
@@ -1025,9 +1135,7 @@ async fn instantiate_parts_v2(
         ))
     })?;
 
-    let mut state = HostState::new(limits);
     state.set_wasi_runtime_isolation(wasi_runtime.is_some());
-    state.install_egress(egress);
     let scoped = state.egress.is_some();
     state.set_wasi_filesystem(filesystem.clone());
     let mut store = Store::new(engine, state);
@@ -1091,6 +1199,7 @@ pub(crate) struct WasmWorkloadV2 {
     store: Option<Store<HostState>>,
     wasi_filesystem: WasiFilesystemCtx,
     egress: Option<Arc<crate::egress::EgressBroker>>,
+    https_streams: Arc<crate::https_stream::HttpsStreams>,
     wasi_runtime: Option<Handle>,
     bindings: ActrWorkloadGuestV2,
     _epoch_ticker: Arc<EpochTicker>,
@@ -1156,6 +1265,14 @@ impl WasmWorkloadV2 {
         let wasi_runtime = wasi_data.map(|_| wasi_guest_runtime()).transpose()?;
         let store_permit = acquire_store(limits)?;
         let _instantiate_permit = acquire_instantiate(limits)?;
+        let streams =
+            crate::https_stream::HttpsStreams::new(tokio_util::sync::CancellationToken::new());
+        #[cfg(test)]
+        let streams = egress
+            .as_ref()
+            .and_then(|broker| broker.https_fixture())
+            .map_or(streams, crate::https_stream::HttpsStreams::with_fixture);
+        let https_streams = Arc::new(streams);
         let (store, bindings) = instantiate_parts_v2(
             engine,
             component,
@@ -1163,7 +1280,7 @@ impl WasmWorkloadV2 {
             &wasi_filesystem,
             deadline,
             wasi_runtime.clone(),
-            egress.clone(),
+            HostState::with_egress(limits, egress.clone(), https_streams.clone()),
         )
         .await?;
         tracing::info!("wasm Component instantiated (v2 async world)");
@@ -1174,6 +1291,7 @@ impl WasmWorkloadV2 {
             store: Some(store),
             wasi_filesystem,
             egress,
+            https_streams,
             wasi_runtime,
             bindings,
             _epoch_ticker: epoch_ticker,
@@ -1246,7 +1364,11 @@ impl WasmWorkloadV2 {
             &self.wasi_filesystem,
             deadline,
             self.wasi_runtime.clone(),
-            self.egress.clone(),
+            HostState::with_egress(
+                &self.limits,
+                self.egress.clone(),
+                self.https_streams.clone(),
+            ),
         )
         .await
         {
@@ -1392,6 +1514,12 @@ impl WasmWorkloadV2 {
             .expect("serviceable wasm instance must have a Store")
             .data()
             .invocation_cancelled_egress(token);
+        let stream_activations = self
+            .store
+            .as_ref()
+            .expect("serviceable wasm instance must have a Store")
+            .data()
+            .invocation_stream_activations(token);
         let inv = invocation_ctx_to_wit(&ctx, token, expects_response, reply_enabled);
         let wasi_runtime = self.wasi_runtime.clone();
         let caller_runtime = wasi_runtime.as_ref().map(|_| Handle::current());
@@ -1454,6 +1582,9 @@ impl WasmWorkloadV2 {
             }
         };
         let uncertain = || {
+            let stream_error = stream_activations
+                .as_deref()
+                .and_then(|streams| streams.abort());
             active_egress
                 .as_ref()
                 .and_then(|active| {
@@ -1483,12 +1614,12 @@ impl WasmWorkloadV2 {
                             .cloned()
                     })
                 })
-                .map(|operation_id| {
-                    WasmError::DispatchFailed(ActrError::DeliveryUncertain {
-                        operation_id,
-                        cause: "WASM invocation ended with uncertain egress delivery".into(),
-                    })
+                .map(|operation_id| ActrError::DeliveryUncertain {
+                    operation_id,
+                    cause: "WASM invocation ended with uncertain egress delivery".into(),
                 })
+                .or(stream_error)
+                .map(WasmError::DispatchFailed)
         };
         if scope.as_ref().is_some_and(|scope| !scope.is_active()) {
             let error = uncertain();
@@ -2247,6 +2378,7 @@ impl WasmWorkloadV2 {
         self.poisoned = true;
         self.serial_wait_since = None;
         if let Some(store) = self.store.as_mut() {
+            self.https_streams.retire_store();
             store.data_mut().clear_invocations();
         }
         drop(self.store.take());

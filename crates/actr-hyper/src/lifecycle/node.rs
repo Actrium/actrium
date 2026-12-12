@@ -5072,13 +5072,10 @@ impl Inner {
                             break;
                         }
                         _ = ticker.tick() => {
-                            // Couple the two sweeps on the same tick so a
-                            // leaked EXPLICIT reply is freed on both sides
-                            // together. Only EXPLICIT-originated InFlight
-                            // entries (exactly the ids in the
-                            // outstanding_replies registry) are swept from
-                            // dedup — RETURN InFlight entries are retained
-                            // until `complete` (RFC-0323 §5: retain RETURN).
+                            // Expired EXPLICIT writers commit their outcome
+                            // to dedup before sending the reply. The sweep
+                            // returns only entries for which no writer could
+                            // be started. RETURN entries are never swept here.
                             // The clock reads stay inside the exempt
                             // dedup/outstanding_replies modules.
                             let leaked =
