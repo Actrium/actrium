@@ -15,6 +15,10 @@ struct PhoneMainView: View {
     @ObservedObject var viewModel: BrowserViewModel
     @ObservedObject var historyVM: HistoryViewModel
 
+    /// History rows fetched for the start page; enough to fill several day
+    /// folds, where the tiles needed only a couple of rows.
+    static let startPageHistoryLimit = 120
+
     @State private var isTabSwitcherPresented = false
     /// Favorites shown on the phone start page; loaded on the page's appear so
     /// the body itself never reads the database.
@@ -40,12 +44,24 @@ struct PhoneMainView: View {
                         historyItems: historyVM.recentItems,
                         onOpen: { url in
                             viewModel.openHistoryEntry(url)
+                        },
+                        onOpenInNewTab: { url in
+                            viewModel.openHistoryEntry(url, inNewTab: true)
+                        },
+                        onDeleteBookmark: { address in
+                            _ = BrowserDataRepository.shared.deleteBookmark(address: address)
+                            viewModel.refreshBookmarks()
+                            startPageBookmarks = BrowserDataRepository.shared.loadBookmarks(limit: 24)
+                        },
+                        onDeleteHistory: { item in
+                            BrowserDataRepository.shared.removeHistory(item: item)
+                            historyVM.loadRecent(limit: Self.startPageHistoryLimit)
                         }
                     )
                     .id(tab.id)
                     .onAppear {
                         startPageBookmarks = BrowserDataRepository.shared.loadBookmarks(limit: 24)
-                        historyVM.loadRecent(limit: 24)
+                        historyVM.loadRecent(limit: Self.startPageHistoryLimit)
                     }
                 } else {
                     // Stay inside the safe area (which already includes
