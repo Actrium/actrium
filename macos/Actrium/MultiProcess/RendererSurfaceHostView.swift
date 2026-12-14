@@ -104,7 +104,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     /// Change-detection identity of `lastConfig` with the size keys removed.
     /// Size flows through `apply(size:)` → `updateViewport`; a pure resize
     /// must not restart the prepareTab/loadContent sequence.
-    private var lastConfigIdentityData: Data?
+    private var lastConfigIdentity: RendererConfigIdentity?
     private var lastConfiguredFingerprint: String?
     private var lastSentSize: CGSize?
     private var recoveryAttempts = RendererRecoveryAttempts()
@@ -271,7 +271,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
             guard let self, let tabId = self.tabId,
                   notification.userInfo?["tabId"] as? UUID == tabId else { return }
             self.configureTask?.cancel()
-            self.lastConfigIdentityData = nil
+            self.lastConfigIdentity = nil
             self.lastConfiguredFingerprint = nil
             self.coordinator?.allocatedServiceId = nil
             self.coordinator?.hasConnection = false
@@ -317,19 +317,10 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
         // Viewport updates already carry live geometry. A size-only change must
         // neither reload the Guest nor override a newer viewport during a resize.
-        var identity = config
-        identity["containerWidth"] = nil
-        identity["containerHeight"] = nil
-        guard JSONSerialization.isValidJSONObject(identity),
-              let identityData = try? JSONSerialization.data(
-                  withJSONObject: identity,
-                  options: [.sortedKeys]
-              ) else {
-            return
-        }
+        guard let identity = RendererConfigIdentity(config) else { return }
 
         let requestedFingerprint = fingerprint
-        let identityUnchanged = identityData == lastConfigIdentityData
+        let identityUnchanged = identity == lastConfigIdentity
             && requestedFingerprint == lastConfiguredFingerprint
 
         let isNewLoad = requestedFingerprint != lastConfiguredFingerprint
@@ -346,7 +337,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         }
         if contextId == 0 && isFocusedTab { showLoadingIndicator() }
         guard !identityUnchanged else { return }
-        lastConfigIdentityData = identityData
+        lastConfigIdentity = identity
         lastConfiguredFingerprint = requestedFingerprint
 
         configureTask?.cancel()
@@ -387,7 +378,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                 // captures the tab from the first SwiftUI render, so it would
                 // resend stale unifiedScript/reloadKey over the new config.
             } catch RendererProcessPoolError.tabUnloaded {
-                self.lastConfigIdentityData = nil
+                self.lastConfigIdentity = nil
                 self.hideLoadingIndicator()
             } catch is CancellationError {
                 return
@@ -670,7 +661,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                     fingerprint: self.fingerprint
                 )
                 self.coordinator?.allocatedServiceId = rendererId
-                self.lastConfigIdentityData = nil
+                self.lastConfigIdentity = nil
                 self.apply(config: config)
                 NSLog(
                     "Renderer recovery scheduled: tab=%@ attempt=%d renderer=%@",
