@@ -338,8 +338,14 @@ separate, package-scoped Realm client key. Send an Echo message through the
 Front in Actrium.
 
 Record the selected pool, Realm, Actr ID and echoed message. Stop and restart
-the instance to verify the same identity and retained state. Then delete it
-and check that reclamation and Realm retirement complete in its Operation.
+the instance to verify the same identity and retained state.
+
+To release the budget, open **Services → ASP → Managed actrs**, select
+**Destroy actr** on the deployment row and verify the application and actr
+before confirming. The ASP Agent removes the workload and its dedicated data.
+Cleanup waits for an offline Agent to reconnect. Dependent actrs may
+stop working. Destroying the last actr also retires its application. Check
+**Resource pools** for the returned budget after cleanup.
 
 The managed Issuer endpoint replays the same signed registration body with a
 fresh Realm proof to recover the same Actr ID. Use the Actrium CLI built with

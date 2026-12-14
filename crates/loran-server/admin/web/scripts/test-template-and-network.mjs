@@ -25,6 +25,9 @@ const defaults = {
   stun_urls: ["stun:stun.example.test"], turn_urls: ["turn:turn.example.test"],
 };
 const inventory = { pools: [], prepared_services: [], services: [], pending_applications: [] };
+const actions = [];
+const appId = "notes@afp.example.test";
+const appPath = "/apps/" + encodeURIComponent(appId);
 const capabilities = {
   realm_writes_enabled: true, max_members_per_realm: 20, provider_id: "afp.example.test",
   package_verifier_available: false, connection_defaults: defaults, wss_relay_url: "wss://afp.example.test/relay",
@@ -34,6 +37,13 @@ let appRequest;
 await page.route("**/admin/api/**", async (route) => {
   const request = route.request();
   const path = new URL(request.url()).pathname.slice("/admin/api".length);
+  if (request.method() === "POST" && path.startsWith("/asp-management/services/")) {
+    actions.push({ path, body: request.postDataJSON() });
+    if (actions.length === 1) return route.fulfill({ status: 503, json: { error: "ASP unavailable" } });
+    const id = path.split("/")[3];
+    inventory.services = inventory.services.filter((s) => s.id !== id);
+    return route.fulfill({ status: 202, json: { service_id: id, phase: "queued" } });
+  }
   if (request.method() === "POST" && path === "/application-templates") {
     template = { id: "tpl-test", ...request.postDataJSON() };
     return route.fulfill({ status: 201, json: template });
@@ -47,6 +57,10 @@ await page.route("**/admin/api/**", async (route) => {
     "/application-templates": template ? [template] : [],
     "/published-packages": catalog,
     "/apps": { apps: [] },
+    [appPath]: { app: { app_id: appId, status: "active", enabled: true, policy: { membership: "invite-only" } } },
+    [appPath + "/profile"]: { profile: null },
+    [appPath + "/members"]: { members: [], invites: [] },
+    [appPath + "/management-client"]: { connected: false },
     "/services/asp": { status: "configured", url: "https://asp.example.test" },
     "/services/asp/inventory": inventory,
     "/asp-management/dashboard": { ...inventory, publishers: [], packages: {}, operations: [] },
@@ -136,6 +150,12 @@ try {
   await appCreated;
   assert.deepEqual(appRequest.connection_overrides, { stun_urls: [], turn_urls: ["turns:custom.example.test"] });
 
+  inventory.services = ["running", "stopped", "pending", "failed"].map((state, index) => ({
+    id: "service-" + index, name: "Notes " + index, app_id: appId, state,
+    service_type: catalog[index + 1].actr_type, service_digest: catalog[index + 1].sha256,
+    application_managed: true, dependency_service_ids: [], profile_sequence: index === 3 ? null : 1,
+    pool_online: true, health: index === 0 ? "ready" : "unknown", actr_id: index < 2 ? "actr-" + index : null,
+  }));
   await page.goto(base + "/admin/services/asp?tab=prepared");
   await button(page, "Prepare actr").click();
   const prepare = page.getByRole("dialog", { name: "Prepare actr" });
@@ -144,8 +164,50 @@ try {
   await button(prepare, "Cancel").click();
   await page.getByRole("tab", { name: "Managed actrs" }).click();
   await page.getByRole("heading", { name: "Managed actrs" }).waitFor();
+  const row = (name) => page.getByRole("row").filter({ hasText: name });
+  const destroy = page.getByRole("dialog", { name: "Destroy actr", exact: true });
+  await button(row("Notes 0"), "Destroy actr").click();
+  assert.match(await destroy.innerText(), /Notes 0.*notes@afp\.example\.test/);
+  assert.match(await destroy.innerText(), /last actr.*retires the application/);
+  await button(destroy, "Cancel").click();
+  assert.equal(actions.length, 0);
+  assert.equal(await button(row("Notes 2"), "Destroy actr").count(), 0);
+  assert.equal(await button(row("Notes 3"), "Destroy actr").count(), 0);
+  await button(row("Notes 0"), "Destroy actr").click();
+  await button(destroy, "Confirm destruction").click();
+  await page.getByRole("alert").filter({ hasText: "ASP unavailable" }).waitFor();
+  assert.equal(actions.length, 1);
+
+  // The confirmation must be usable above the native Details dialog.
+  await button(row("Notes 0"), "Details").click();
+  const details = page.getByRole("dialog", { name: "Notes 0" });
+  await button(details, "Destroy actr").click();
+  await button(destroy, "Confirm destruction").click();
+  await details.waitFor({ state: "hidden" });
+  await row("Notes 0").waitFor({ state: "hidden" });
+  assert.equal(actions.length, 2);
+  assert.deepEqual(actions[1], actions[0]);
+  assert.equal(actions[0].path, "/asp-management/services/service-0/actions");
+  assert.equal(actions[0].body.action, "delete");
+  assert.match(actions[0].body.request_id, /^[0-9a-f-]{36}$/);
+
+  capabilities.realm_writes_enabled = false;
+  await page.reload();
+  await button(row("Notes 1"), "Destroy actr").waitFor();
+  assert(await button(row("Notes 1"), "Destroy actr").isDisabled());
+  capabilities.realm_writes_enabled = true;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(base + "/admin" + appPath);
+  const managed = page.getByRole("region", { name: "Managed actrs" });
+  await button(managed, "Destroy actr").click();
+  assert(await destroy.evaluate(d => d.scrollWidth <= d.clientWidth));
+  await button(destroy, "Confirm destruction").click();
+  await managed.getByText(/Notes 1/).waitFor({ state: "hidden" });
+  assert.equal(actions.length, 3);
+  assert.equal(actions[2].path, "/asp-management/services/service-1/actions");
+  assert.equal(actions[2].body.action, "delete");
   assert.deepEqual(errors, []);
-  console.log("PASS Loran dependency tree, JSON switch, network restore and ASP labels");
+  console.log("PASS Loran dependency tree, JSON switch, network restore and ASP actr destruction");
 } finally {
   await browser.close();
   await vite.close();
