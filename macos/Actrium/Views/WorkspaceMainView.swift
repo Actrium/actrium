@@ -2439,6 +2439,19 @@ private struct FocusableTextField: NSViewRepresentable {
 
 // MARK: - Tab Card View
 
+extension TabContentType {
+    func panelBackground(_ color: String) -> Color {
+        switch self {
+        case .empty, .reactNative:
+            return AppColors.workspaceBackgroundColor
+        case .native:
+            return AppColors.overviewCardBackgroundColor
+        case .web:
+            return Color(hslString: color)
+        }
+    }
+}
+
 private struct TabPanel: View {
     let tab: Tab
     let cardWidth: CGFloat
@@ -2464,8 +2477,7 @@ private struct TabPanel: View {
     private var floatingTitleBarHeight: CGFloat { CardStyle.titleBarHeight }
 
     private var tabBackgroundColor: Color {
-        if case .native = tab.contentType { return AppColors.overviewCardBackgroundColor }
-        return Color(hslString: tab.backgroundColor)
+        tab.contentType.panelBackground(tab.backgroundColor)
     }
 
     var body: some View {
@@ -2609,7 +2621,6 @@ private struct TabPanel: View {
                       renderSize.width, renderSize.height)
 
         return ZStack(alignment: .topLeading) {
-            // Bottom Background - Use Tab Random background colour
             // 🔑 React Native Tab in Overview Mode uses transparent background
             //    Because... UnifiedReactNativeLayer Yes. actrium External zIndex(50) Render
             //    It needs to be seen in a transparent context. RN Contents
