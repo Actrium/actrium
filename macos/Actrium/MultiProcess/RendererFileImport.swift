@@ -31,7 +31,21 @@ final class RendererFileImport {
         let timeout: Task<Void, Never>
     }
 
-    var previewWindow: ((UUID, Int) -> NSWindow?)?
+    enum PreviewFailure: LocalizedError {
+        case inactive, busy, undeclared, revoked, unsupported
+
+        var errorDescription: String? {
+            switch self {
+            case .inactive: "Switch to the attachment's tab before previewing it."
+            case .busy: "Close the current dialog before previewing another attachment."
+            case .undeclared: "The application did not declare file preview."
+            case .revoked: "File access was revoked. Select the attachment again."
+            case .unsupported: "This file type is not supported for preview."
+            }
+        }
+    }
+
+    var previewWindow: ((UUID, Int) throws -> NSWindow)?
     private let makePicker: () -> any FileImportPicking
     private let timeout: TimeInterval
     private let fileIO: RendererFileIO
@@ -62,7 +76,7 @@ final class RendererFileImport {
     }
 
     static func declaresPreview(manifest: String?, permissions: [String]) -> Bool {
-        guard permissions.contains("host:file-import.openPreview") || permissions.contains("host:file-import"),
+        guard permissions.contains(GuestFileImportCall.previewCapability) || permissions.contains("host:file-import"),
               let manifest, let usage = try? JSONDecoder().decode(Manifest.self, from: Data(manifest.utf8)) else {
             return false
         }
@@ -173,9 +187,8 @@ final class RendererFileImport {
 
     private func presentDocument(_ url: URL, call: GuestFileAccessCall, tabId: UUID) throws {
         let selected = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
-        guard let window = previewWindow?(tabId, call.reloadKey), window.attachedSheet == nil else {
-            throw RendererLocalFile.Failure.unavailable
-        }
+        guard let window = try previewWindow?(tabId, call.reloadKey) else { throw PreviewFailure.inactive }
+        guard window.attachedSheet == nil else { throw PreviewFailure.busy }
         guard Self.isOfficeDocument(selected.reference.name),
               let view = QLPreviewView(frame: NSRect(x: 0, y: 0, width: 700, height: 480), style: .normal) else {
             try Self.openExternal(url)
@@ -189,9 +202,9 @@ final class RendererFileImport {
         sheet.accessoryView = view
         sheet.beginSheetModal(for: window) { [weak self] result in
             view.close()
-            guard result == .alertSecondButtonReturn, let self,
-                  self.previewWindow?(tabId, call.reloadKey) === window else { return }
+            guard result == .alertSecondButtonReturn, let self else { return }
             do {
+                guard try self.previewWindow?(tabId, call.reloadKey) === window else { return }
                 let current = try self.file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
                 try Self.openExternal(current.documentURL())
             } catch {
@@ -200,11 +213,25 @@ final class RendererFileImport {
         }
     }
 
+    private static let externalExtensions: Set<String> = [
+        "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "rtf",
+        "odt", "ods", "odp", "pages", "numbers", "key", "epub", "mp4",
+        "mov", "m4v", "webm", "mkv", "avi", "mpeg", "mpg", "3gp",
+        "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aif",
+        "aiff", "zip", "7z", "rar", "tar", "gz", "tgz", "bz2",
+        "xz",
+    ]
+
+    static func allowsExternalPreview(_ name: String) -> Bool {
+        isOfficeDocument(name) || externalExtensions.contains((name as NSString).pathExtension.lowercased())
+    }
+
     private static func openExternal(_ url: URL) throws {
+        guard allowsExternalPreview(url.lastPathComponent) else { throw PreviewFailure.unsupported }
         let type = try url.resourceValues(forKeys: [.contentTypeKey]).contentType
         guard !FileManager.default.isExecutableFile(atPath: url.path),
               type?.conforms(to: .executable) != true, type?.conforms(to: .script) != true,
-              !["command", "workflow", "webloc", "url", "terminal"].contains(url.pathExtension.lowercased()),
+              type?.conforms(to: .diskImage) != true, type?.conforms(to: .html) != true,
               NSWorkspace.shared.urlForApplication(toOpen: url) != nil,
               NSWorkspace.shared.open(url) else {
             throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnsupportedSchemeError,

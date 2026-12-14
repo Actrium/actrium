@@ -96,24 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         RendererProcessPool.shared.documentWindow = { [weak self] tabId, reloadKey in
             self?.documentController(tabId: tabId, reloadKey: reloadKey)?.window
         }
-        RendererProcessPool.shared.fileImportWindow = { [weak self] tabId, reloadKey in
-            self?.guestFileWindow(
-                tabId: tabId, reloadKey: reloadKey, capability: GuestFileImportCall.capability,
-                isDeclared: RendererFileImport.isDeclared
-            )
-        }
-        RendererProcessPool.shared.filePreviewWindow = { [weak self] tabId, reloadKey in
-            self?.guestFileWindow(
-                tabId: tabId, reloadKey: reloadKey, capability: GuestFileImportCall.capability,
-                isDeclared: RendererFileImport.declaresPreview
-            )
-        }
-        RendererProcessPool.shared.fileExportWindow = { [weak self] tabId, reloadKey in
-            self?.guestFileWindow(
-                tabId: tabId, reloadKey: reloadKey, capability: GuestFileExportCall.capability,
-                isDeclared: RendererFileExport.isDeclared
-            )
-        }
+        configureGuestFileWindows()
         Task { @MainActor in
             _ = RendererProcessPool.shared.verifyRendererHelper()
             await RendererProcessPool.shared.prewarmInitialRenderersAsync()
@@ -130,6 +113,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         Task.detached(priority: .utility) {
             ActrPackageDownloadService.cleanupOrphanedTemporaryDownloads()
+        }
+    }
+
+    private func configureGuestFileWindows() {
+        RendererProcessPool.shared.fileImportWindow = { [weak self] tabId, reloadKey in
+            self?.guestFileWindow(
+                tabId: tabId, reloadKey: reloadKey, capability: GuestFileImportCall.capability,
+                isDeclared: RendererFileImport.isDeclared
+            )
+        }
+        RendererProcessPool.shared.filePreviewWindow = { [weak self] tabId, reloadKey in
+            guard let controller = self?.documentController(tabId: tabId, reloadKey: reloadKey),
+                  controller.viewModel.currentTabId == tabId,
+                  controller.viewModel.actriumMode == .focus(tabId: tabId),
+                  let tab = controller.viewModel.currentTab, let window = controller.window else {
+                throw RendererFileImport.PreviewFailure.inactive
+            }
+            guard RendererFileImport.declaresPreview(manifest: tab.capabilityManifestJSON, permissions: tab.permissions) else {
+                throw RendererFileImport.PreviewFailure.undeclared
+            }
+            // Preview is declaration-only. Revoking the picker grant also revokes external access to its references.
+            guard CapabilityPermissionStore.shared.hasGrant(
+                tabId: tabId, appId: tab.appId, capability: GuestFileImportCall.capability
+            ) else { throw RendererFileImport.PreviewFailure.revoked }
+            return window
+        }
+        RendererProcessPool.shared.fileExportWindow = { [weak self] tabId, reloadKey in
+            self?.guestFileWindow(
+                tabId: tabId, reloadKey: reloadKey, capability: GuestFileExportCall.capability,
+                isDeclared: RendererFileExport.isDeclared
+            )
         }
     }
 

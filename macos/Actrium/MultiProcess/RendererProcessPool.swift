@@ -172,7 +172,7 @@ final class RendererProcessPool: ObservableObject {
         }
     }()
     var documentWindow: ((UUID, Int) -> NSWindow?)?
-    var filePreviewWindow: ((UUID, Int) -> NSWindow?)? {
+    var filePreviewWindow: ((UUID, Int) throws -> NSWindow)? {
         didSet { fileImport.previewWindow = filePreviewWindow }
     }
     var fileImportWindow: ((UUID, Int) -> NSWindow?)?

@@ -10,6 +10,10 @@ internal static class ActrFileReferenceTests
             Check(ActrFileReferences.IsOfficeDocument("Budget.XLSX"));
             Check(ActrFileReferences.IsOfficeDocument("deck.ppt"));
             Check(!ActrFileReferences.IsOfficeDocument("letter.docx.exe"));
+            foreach (var name in new[] { "report.DOCX", "book.pdf", "notes.txt", "data.json", "clip.mp4" })
+                Check(ActrFileReferences.AllowsExternalPreview(name));
+            foreach (var name in new[] { "setup.msi", "run.exe", "doc.pdf.bat", "run.ps1", "link.lnk", "a.html", "unknown" })
+                Check(!ActrFileReferences.AllowsExternalPreview(name));
             var path = Path.Combine(root.FullName, "attachment.txt");
             const int size = 16 * 1024 * 1024;
             await using (var file = File.Create(path))

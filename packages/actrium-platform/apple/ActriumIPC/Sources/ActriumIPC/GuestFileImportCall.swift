@@ -2,6 +2,7 @@ import Foundation
 
 public struct GuestFileImportCall: Codable, Sendable {
     public static let capability = "host:file-import.pick"
+    public static let previewCapability = "host:file-import.openPreview"
     public static let requestEvent = "com.actrium.fileImport.request"
     public static let responseEvent = "com.actrium.fileImport.response"
     public static let timeoutSeconds = 300

@@ -207,9 +207,7 @@ class GuestFileImportController(
             "The preview requires an active tab"
         }
         val type = previewMime(file.name, file.type)
-        require(type != "application/vnd.android.package-archive" && !file.name.endsWith(".apk", ignoreCase = true)) {
-            "An application package cannot be previewed"
-        }
+            ?: error("This file type is not supported for preview")
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(file.previewUri(activity), type)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -646,13 +644,58 @@ private fun JSONObject.putThumbnail(thumbnail: ByteArray?): JSONObject = apply {
     if (thumbnail != null) put("thumbnailBase64", Base64.encodeToString(thumbnail, Base64.NO_WRAP))
 }
 
-internal fun previewMime(name: String, reported: String): String =
-    when (name.substringAfterLast('.', "").lowercase()) {
-        "doc" -> "application/msword"
-        "xls" -> "application/vnd.ms-excel"
-        "ppt" -> "application/vnd.ms-powerpoint"
-        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-        else -> reported.ifBlank { "application/octet-stream" }
-    }
+// Derive the outgoing Intent type from the allowed extension, never from provider metadata.
+private val previewTypes = mapOf(
+    "doc" to "application/msword",
+    "xls" to "application/vnd.ms-excel",
+    "ppt" to "application/vnd.ms-powerpoint",
+    "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "pdf" to "application/pdf",
+    "txt" to "text/plain",
+    "md" to "text/markdown",
+    "markdown" to "text/markdown",
+    "json" to "application/json",
+    "csv" to "text/csv",
+    "tsv" to "text/tab-separated-values",
+    "rtf" to "application/rtf",
+    "odt" to "application/vnd.oasis.opendocument.text",
+    "ods" to "application/vnd.oasis.opendocument.spreadsheet",
+    "odp" to "application/vnd.oasis.opendocument.presentation",
+    "pages" to "application/vnd.apple.pages",
+    "numbers" to "application/vnd.apple.numbers",
+    "key" to "application/vnd.apple.keynote",
+    "epub" to "application/epub+zip",
+    "mp4" to "video/mp4",
+    "mov" to "video/quicktime",
+    "m4v" to "video/x-m4v",
+    "webm" to "video/webm",
+    "mkv" to "video/x-matroska",
+    "avi" to "video/x-msvideo",
+    "mpeg" to "video/mpeg",
+    "mpg" to "video/mpeg",
+    "3gp" to "video/3gpp",
+    "mp3" to "audio/mpeg",
+    "m4a" to "audio/mp4",
+    "aac" to "audio/aac",
+    "wav" to "audio/wav",
+    "flac" to "audio/flac",
+    "ogg" to "audio/ogg",
+    "opus" to "audio/opus",
+    "aif" to "audio/aiff",
+    "aiff" to "audio/aiff",
+    "zip" to "application/zip",
+    "7z" to "application/x-7z-compressed",
+    "rar" to "application/vnd.rar",
+    "tar" to "application/x-tar",
+    "gz" to "application/gzip",
+    "tgz" to "application/gzip",
+    "bz2" to "application/x-bzip2",
+    "xz" to "application/x-xz",
+)
+
+internal fun previewMime(name: String, reported: String): String? {
+    if (reported.equals("application/vnd.android.package-archive", ignoreCase = true)) return null
+    return previewTypes[name.substringAfterLast('.', "").lowercase()]
+}

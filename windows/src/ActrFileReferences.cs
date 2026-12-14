@@ -155,6 +155,15 @@ internal sealed class ActrFileReferences : IDisposable
             throw new IOException("The selected ACTR path must be a regular file.");
     }
 
+    internal static bool AllowsExternalPreview(string path) =>
+        IsOfficeDocument(path) || Path.GetExtension(path).ToLowerInvariant() is
+            ".pdf" or ".txt" or ".md" or ".markdown" or ".json" or ".csv" or ".tsv" or ".rtf" or
+            ".odt" or ".ods" or ".odp" or ".pages" or ".numbers" or ".key" or ".epub" or ".mp4" or
+            ".mov" or ".m4v" or ".webm" or ".mkv" or ".avi" or ".mpeg" or ".mpg" or ".3gp" or
+            ".mp3" or ".m4a" or ".aac" or ".wav" or ".flac" or ".ogg" or ".opus" or ".aif" or
+            ".aiff" or ".zip" or ".7z" or ".rar" or ".tar" or ".gz" or ".tgz" or ".bz2" or
+            ".xz";
+
     internal static bool IsOfficeDocument(string path) =>
         Path.GetExtension(path).ToLowerInvariant() is ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx";
 

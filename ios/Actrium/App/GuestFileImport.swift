@@ -30,6 +30,7 @@ private enum GuestFileImportFailure: LocalizedError {
     case unsupportedFilter
     case unreadableItem
     case cacheFull
+    case unsupportedPreview
     case notAnImage
     case previewsBusy
 
@@ -42,6 +43,7 @@ private enum GuestFileImportFailure: LocalizedError {
         case .unsupportedFilter: "The requested file type filter is invalid."
         case .unreadableItem: "Could not read a selected item."
         case .cacheFull: "The attachment cache is full. Remove an attachment or close an unused tab."
+        case .unsupportedPreview: "This file type is not supported for preview."
         case .notAnImage: "This attachment has no image preview."
         case .previewsBusy: "Too many attachment previews are loading. Try again."
         }
@@ -487,6 +489,16 @@ final class GuestFileImportModule: NSObject {
         discard(id)
     }
 
+    private static let officeExtensions: Set<String> = ["doc", "docx", "xls", "xlsx", "ppt", "pptx"]
+    private static let externalExtensions: Set<String> = [
+        "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "rtf",
+        "odt", "ods", "odp", "pages", "numbers", "key", "epub", "mp4",
+        "mov", "m4v", "webm", "mkv", "avi", "mpeg", "mpg", "3gp",
+        "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aif",
+        "aiff", "zip", "7z", "rar", "tar", "gz", "tgz", "bz2",
+        "xz",
+    ]
+
     @MainActor
     private static func previewDocument(
         _ id: UUID, tabId: String, reloadKey: Int, windowId: String?,
@@ -494,18 +506,20 @@ final class GuestFileImportModule: NSObject {
     ) async {
         do {
             let file = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
+            let ext = (file.name as NSString).pathExtension.lowercased()
+            guard officeExtensions.contains(ext) || externalExtensions.contains(ext) else {
+                throw GuestFileImportFailure.unsupportedPreview
+            }
             let url = try await documentURL(id, file: file)
             guard let window = owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey, requireActive: true),
                   let presenter = presenter(in: window), !(presenter is QLPreviewController),
                   !presenter.isBeingDismissed else { throw GuestFileImportFailure.unavailable }
             let item = url as NSURL
-            if ["doc", "docx", "xls", "xlsx", "ppt", "pptx"].contains(url.pathExtension.lowercased()),
+            if officeExtensions.contains(ext),
                QLPreviewController.canPreview(item) {
                 let source = GuestOfficePreview(item: item)
                 cachedFiles[id]?.officeSource = source
-                let controller = QLPreviewController()
-                controller.dataSource = source
-                presenter.present(controller, animated: true)
+                source.present(in: presenter)
             } else {
                 let interaction = UIDocumentInteractionController(url: url)
                 interaction.name = file.name
@@ -583,7 +597,22 @@ final class GuestFileImportModule: NSObject {
     @MainActor
     private static func discard(_ id: UUID) {
         guard let file = cachedFiles.removeValue(forKey: id) else { return }
-        if let url = file.previewURL { try? FileManager.default.removeItem(at: url) }
+        file.interaction?.dismissMenu(animated: false)
+        guard let url = file.previewURL else { return }
+        if let source = file.officeSource {
+            source.dismiss { removePreview(url) }
+        } else {
+            removePreview(url)
+        }
+    }
+
+    @MainActor
+    private static func removePreview(_ url: URL) {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            AppLogger.reactNative.error("Could not remove attachment preview: \(error.localizedDescription)")
+        }
     }
 
     /// Shapes cached-attachment metadata as the reference reply consumed by
@@ -810,7 +839,40 @@ extension GuestFileImportPicker: PHPickerViewControllerDelegate {
 private final class GuestOfficePreview: NSObject, QLPreviewControllerDataSource {
     let item: NSURL
 
+    private weak var controller: QLPreviewController?
+
     init(item: NSURL) { self.item = item }
+
+    func present(in presenter: UIViewController) {
+        let preview = QLPreviewController()
+        preview.dataSource = self
+        controller = preview
+        presenter.present(preview, animated: true)
+    }
+
+    func dismiss(completion: @escaping () -> Void) {
+        guard let controller, controller.presentingViewController != nil else {
+            completion()
+            return
+        }
+        // A release may arrive during presentation or interactive dismissal.
+        if let transition = controller.transitionCoordinator,
+           transition.animate(alongsideTransition: nil, completion: { [self] _ in
+               close(controller, completion: completion)
+           }) { return }
+        close(controller, completion: completion)
+    }
+
+    private func close(_ preview: QLPreviewController, completion: @escaping () -> Void) {
+        guard preview.presentingViewController != nil else {
+            completion()
+            return
+        }
+        // Quick Look holds its data source weakly. Keep it alive until dismissal finishes.
+        preview.dismiss(animated: false) { [self] in
+            withExtendedLifetime(self) { completion() }
+        }
+    }
 
     func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
 

@@ -26,6 +26,16 @@ struct RendererFileImportTests {
         #expect(!RendererFileImport.isOfficeDocument("attachment.docx.command"))
     }
 
+    @Test func externalPreviewRequiresAnAllowedDocumentExtension() {
+        for name in ["report.DOCX", "notes.txt", "readme.Md", "data.json", "book.pdf", "clip.mp4"] {
+            #expect(RendererFileImport.allowsExternalPreview(name))
+        }
+        for name in ["profile.mobileconfig", "setup.pkg", "image.dmg", "index.html", "doc.pdf.command",
+                     "run.sh", "app.exe", "script.ps1", "file.bat", "link.webloc", "unknown", "data.bin"] {
+            #expect(!RendererFileImport.allowsExternalPreview(name))
+        }
+    }
+
     @Test func rejectsTheRequestForAnUnavailableDocument() async throws {
         let call = GuestFileImportCall(reloadKey: 4, source: .photos, accept: [], multiple: true)
         let json = String(decoding: try JSONEncoder().encode(call), as: UTF8.self)

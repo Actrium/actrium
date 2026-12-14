@@ -219,6 +219,8 @@ internal sealed class ActrWindowsHost(
         RequireActiveGrant("host:file-import.pick");
         using var selected = FileReferences.Acquire(id);
         using var guard = selected.LockPreviewPath(out var path);
+        if (!ActrFileReferences.AllowsExternalPreview(path))
+            throw new InvalidDataException("This file type is not supported for preview.");
         if (ActrFileReferences.IsOfficeDocument(path))
         {
             try
@@ -233,7 +235,7 @@ internal sealed class ActrWindowsHost(
             return null;
         }
 
-        // Use the system's restricted document launcher for unrecognized extensions.
+        // Use the system's restricted document launcher for allowed non-Office documents.
         var document = await global::Windows.Storage.StorageFile.GetFileFromPathAsync(path);
         cancellation.ThrowIfCancellationRequested();
         RequireActiveGrant("host:file-import.pick");
