@@ -165,6 +165,13 @@ RCT_EXTERN_METHOD(cachedAttachment:(NSString *)tabId
 
 @end
 
+@interface RCT_EXTERN_MODULE(RendererActivity, NSObject)
+RCT_EXTERN_METHOD(begin:(NSString *)tab reloadKey:(NSNumber *)reloadKey
+                  resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(end:(NSString *)tab reloadKey:(NSNumber *)reloadKey token:(NSString *)token
+                  resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+@end
+
 @interface RCT_EXTERN_MODULE(GuestTTS, NSObject)
 
 RCT_EXTERN_METHOD(speak:(NSString *)sessionId

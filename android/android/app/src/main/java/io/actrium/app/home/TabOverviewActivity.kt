@@ -32,10 +32,15 @@ class TabOverviewActivity : AppCompatActivity() {
     private lateinit var binding: ActivityTabOverviewBinding
     private lateinit var tabAdapter: TabOverviewAdapter
     private val favoriteAdapter = FavoriteAdapter(::onOpenFavorite, ::onRemoveFavorite)
+    private val favoritesListener: () -> Unit = {
+        if (showingFavorites) refreshCurrentSection()
+    }
     private var showingFavorites = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FavoriteStore.init(applicationContext)
+        FavoriteStore.addListener(favoritesListener)
         binding = ActivityTabOverviewBinding.inflate(layoutInflater)
         setContentView(binding.root)
         configureSystemBars()
@@ -64,6 +69,11 @@ class TabOverviewActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshCurrentSection()
+    }
+
+    override fun onDestroy() {
+        FavoriteStore.removeListener(favoritesListener)
+        super.onDestroy()
     }
 
     /** The page is light; keep system bars readable and pad for them. */

@@ -86,6 +86,8 @@ final class RendererFileImport {
         return RendererUploadFile(file: selected, lease: try fileIO.reserve(tabId: tabId))
     }
 
+    func hasPendingAccess(_ tabId: UUID) -> Bool { accesses[tabId] != nil }
+
     func startAccess(
         _ call: GuestFileAccessCall, tabId: UUID,
         deliver: @escaping (GuestFileAccessReply, RendererFileIO.Lease) async -> Void,

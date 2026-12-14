@@ -6,6 +6,7 @@ internal static class NavigationPolicy
     private const string LegacyHomeAddress = "actro://home";
     public const string HistoryAddress = "about:history";
     public const string BookmarksAddress = "about:bookmarks";
+    public const string ActrDiscoveryAddress = "about:actr-discovery";
 
     public static bool TryNormalizeAddress(string address, out string normalizedAddress)
     {
@@ -16,7 +17,7 @@ internal static class NavigationPolicy
             return false;
         }
 
-        if (TryGetLibraryAddress(trimmed, out normalizedAddress))
+        if (TryGetSystemPageAddress(trimmed, out normalizedAddress))
         {
             return true;
         }
@@ -130,10 +131,19 @@ internal static class NavigationPolicy
         return canonicalAddress.Length != 0;
     }
 
-    public static bool IsInternalAddress(string address)
+    public static bool TryGetSystemPageAddress(string address, out string canonicalAddress)
     {
-        return IsHomeAddress(address) || IsHistoryAddress(address) || IsBookmarksAddress(address);
+        if (string.Equals(address.Trim(), ActrDiscoveryAddress, StringComparison.OrdinalIgnoreCase))
+        {
+            canonicalAddress = ActrDiscoveryAddress;
+            return true;
+        }
+
+        return TryGetLibraryAddress(address, out canonicalAddress);
     }
+
+    public static bool IsInternalAddress(string address) =>
+        IsHomeAddress(address) || TryGetSystemPageAddress(address, out _);
 
     internal static bool IsInternalHistoryAddress(string address)
     {

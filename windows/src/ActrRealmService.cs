@@ -55,7 +55,7 @@ internal sealed record ActrRealmServicePlan(
         var stun = ice.Where(url => url.StartsWith("stun:", StringComparison.Ordinal) || url.StartsWith("stuns:", StringComparison.Ordinal));
         var turn = ice.Where(url => url.StartsWith("turn:", StringComparison.Ordinal) || url.StartsWith("turns:", StringComparison.Ordinal));
         string Literal<T>(T value) => JsonSerializer.Serialize(value, LiteralOptions);
-        return $"""
+        var configuration = $"""
             edition = 1
             [signaling]
             url = {Literal(signaling)}
@@ -77,6 +77,15 @@ internal sealed record ActrRealmServicePlan(
             [[trust]]
             kind = "static"
             pubkey_b64 = {Literal(Front.SigningKey.publicKeyBase64)}
+            """;
+        if (Realm.Profile.verifier is not { } verifier)
+            return configuration;
+        return configuration + "\n" + $"""
+            [verifier]
+            url = {Literal(verifier.url)}
+            public_key = {Literal(verifier.publicKey)}
+            policy_digest = {Literal(verifier.policyDigest)}
+            profile_sequence = {Realm.Profile.sequence.ToString(System.Globalization.CultureInfo.InvariantCulture)}
             """;
     }
 }

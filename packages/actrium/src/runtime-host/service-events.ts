@@ -272,6 +272,7 @@ export function createNativeServiceEventSource(
 }
 
 export interface HttpServiceEventSourceOptions {
+  runActivity?: (consume: () => Promise<void>) => Promise<void>;
   /** Maximum SSE frame size, measured in decoded UTF-16 units. Applies to
    * complete frames and to an incomplete buffered frame alike. */
   maxBufferedCharacters?: number;
@@ -703,7 +704,15 @@ export function createHttpServiceEventSource(
         }
       };
 
-      void consume();
+      if (options.runActivity) {
+        void options.runActivity(consume).catch((error) => {
+          stream.stop();
+          if (activeStream === stream) activeStream = undefined;
+          console.error('[Actrium] Service event stream activity failed:', error);
+        });
+      } else {
+        void consume();
+      }
   };
 
   return {

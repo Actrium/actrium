@@ -34,6 +34,7 @@ import {
 import { createHostModules, type ActrCall } from './host-modules';
 import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
 import { GuestPressable } from './GuestPressable';
+import { runWithRendererActivity } from './renderer-activity';
 import { GuestTTS, type GuestTTSBridge } from './guest-tts';
 import { guestImage } from './GuestFileImage';
 import {
@@ -401,12 +402,14 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     }
 
     let disposed = false;
+    const runActivity = runWithRendererActivity(nativeModules?.RendererActivity ?? NativeModules.RendererActivity,
+      tab.id, tab.reloadKey ?? 0, () => !disposed);
     const callLegacyActr: ActrCall = (request) => {
       const gatewayUrl =
         globalThis.__ACTRIUM_ACTR_GATEWAY_URL__ ??
         'http://127.0.0.1:8391/v1/call';
       logToNative(`[StandaloneGuestApp] legacy actr call ${request.route}`);
-      return callHttpService(gatewayUrl, request);
+      return runActivity(() => callHttpService(gatewayUrl, request));
     };
     const callServiceActr: ActrCall = (request) => {
       // The global echo gateway is legacy-bridge only. New service calls must
@@ -415,7 +418,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         return callNativeService(serviceBridge, tab.id, request, tab.reloadKey ?? 0, tab.windowId);
       }
       logToNative(`[StandaloneGuestApp] service call ${request.route}`);
-      return callHttpService(tab.serviceCallUrl, request);
+      const url = tab.serviceCallUrl;
+      return runActivity(() => callHttpService(url, request));
     };
     const localStorage = bindNativeLocalStorage(
       storageBridge, tab.id, tab.localStorageDocumentId
@@ -432,7 +436,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         const events = serviceEventsFromManifest(manifest);
         if (events.length > 0) {
           serviceEventSource = tab.serviceEventsUrl
-            ? createHttpServiceEventSource(tab.serviceEventsUrl, events)
+            ? createHttpServiceEventSource(tab.serviceEventsUrl, events, { runActivity })
             : createNativeServiceEventSource(
                 serviceBridge,
                 tab.id,
@@ -498,7 +502,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const ttsAvailable = typeof ttsBridge?.speak === 'function' && typeof ttsBridge.stop === 'function';
     const tts = ttsLinked && ttsAvailable
       ? new GuestTTS({
-          bridge: ttsBridge,
+          bridge: ttsBridge, runActivity,
           authorize: (capability) => authorizer.authorize(capability),
           onRevoked: (capability, listener) => authorizer.onRevoked(capability, listener),
           onCleanupError: reportTTSCleanupError,
@@ -592,7 +596,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       },
       recognizeSpeech: speechAvailable ? (input, onInterim, onState) => {
         if (disposed) throw new Error('The speech recognition session has ended.');
-        return recognizeSpeech(input, onInterim, onState);
+        return recognizeSpeech(input, onInterim, onState, runActivity);
       } : undefined,
       stopSpeech: speechAvailable ? async () => {
         if (!disposed) await stopSpeech();
