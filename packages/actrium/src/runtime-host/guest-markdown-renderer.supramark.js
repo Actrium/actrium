@@ -10,7 +10,7 @@ import structuredClone from '@ungap/structured-clone';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext } from './DocumentSelectionSurface';
 import { canRenderGuestDiagram } from './guest-diagram-policy.mjs';
-import { htmlPageHandler } from './guest-html-page';
+import { useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
 
 // Vega-Lite requires structuredClone when its module is first loaded.
@@ -120,7 +120,7 @@ function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, var
   ), [paddingHorizontal]);
   const literal = useMemo(() => error ? errorDocument(markdown) : null, [error, markdown]);
   const parsed = result.document;
-  const openPage = htmlPageHandler(onOpenHtmlPage);
+  const openPage = useHtmlPageHandler(onOpenHtmlPage);
   const allowHtml = !!openPage;
   const ast = useMemo(() => parsed && displayNodes(parsed.ast, allowHtml)[0], [parsed, allowHtml]);
   const matchingDocument = parsed && markdown.startsWith(parsed.markdown) ? { markdown: parsed.markdown, ast } : null;

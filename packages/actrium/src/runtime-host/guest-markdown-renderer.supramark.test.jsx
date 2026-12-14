@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import React, { act, useEffect, useRef } from 'react';
 import { create } from 'react-test-renderer';
 import { shouldDeferDiagramRender } from '@goaskaway/supramark-core';
@@ -373,6 +373,9 @@ test('HTML cards opt in without reparsing and send only the tapped page to the c
   await render({ markdown, onOpenHtmlPage: first });
   expect(props().ast.children).toEqual([node]);
   expect(first).not.toHaveBeenCalled();
+  const handler = props().onOpenHtmlPage;
+  await render({ markdown, theme: 'dark', onOpenHtmlPage: first });
+  expect(props().onOpenHtmlPage).toBe(handler);
   props().onOpenHtmlPage(props().ast.children[0]);
   expect(first.mock.calls).toEqual([[{ title: 'Demo', html }]]);
 
@@ -382,11 +385,32 @@ test('HTML cards opt in without reparsing and send only the tapped page to the c
   expect(next.mock.calls).toEqual([[{ title: 'Page', html }]]);
   props().onOpenHtmlPage({ ...node, params: undefined });
   expect(next).toHaveBeenLastCalledWith({ title: '', html });
-  expect(() => props().onOpenHtmlPage({ data: { html: 123 } })).toThrow('Invalid Supramark HTML page body');
   expect(next).toHaveBeenCalledTimes(2);
   expect(first).toHaveBeenCalledTimes(1);
   await render({ markdown, onOpenHtmlPage: true });
   expect(props().onOpenHtmlPage).toBeUndefined();
   expect(props().ast.children).toEqual([]);
   expect(parse).toHaveBeenCalledTimes(1);
+});
+
+test('invalid HTML and failed Guest handlers report errors without leaking page content or blocking later taps', async () => {
+  const html = '<p>private</p>';
+  const onOpenHtmlPage = mock()
+    .mockImplementationOnce(() => { throw new Error(html); })
+    .mockImplementationOnce(async () => { throw new Error(html); });
+  await render({ markdown: 'Demo', onOpenHtmlPage });
+  const open = renderer.root.findByType(Renderer).props.onOpenHtmlPage;
+  const report = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await open({ data: { html: 123 } });
+    expect(onOpenHtmlPage).not.toHaveBeenCalled();
+    await open({ data: { html } });
+    await open({ data: { html } });
+    await open({ data: { html } });
+    expect(onOpenHtmlPage).toHaveBeenCalledTimes(3);
+    expect(report).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(report.mock.calls)).not.toContain(html);
+  } finally {
+    report.mockRestore();
+  }
 });
