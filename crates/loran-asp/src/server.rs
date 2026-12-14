@@ -174,7 +174,12 @@ impl ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
-        Self(StatusCode::CONFLICT, error.to_string())
+        let status = if error.is::<crate::store::InlineCapacityUnavailable>() {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::CONFLICT
+        };
+        Self(status, error.to_string())
     }
 }
 
@@ -781,15 +786,12 @@ impl Server {
     ) -> Api<InlineBindings> {
         let state = &self.state;
         let invalid = |message: &str| ApiError(StatusCode::UNPROCESSABLE_ENTITY, message.into());
-        if specs.is_empty()
-            || specs.len() > 16
-            || specs.len() + 1 != selection.packages.len()
-            || specs.contains_key(&selection.front_package)
-        {
-            return Err(invalid(
-                "Provide one deployment for each Service in the template",
-            ));
+        selection.check().map_err(|message| invalid(&message))?;
+        if specs.len() > 16 {
+            return Err(invalid("An application supports at most 16 Services"));
         }
+        // Check the entire graph before downloading archives or debiting a pool.
+        service_order(selection, &specs).map_err(|cause| invalid(&cause.to_string()))?;
         let mut types = HashSet::new();
         let mut services = BTreeMap::new();
         for (alias, spec) in specs {
@@ -799,10 +801,6 @@ impl Server {
                 .ok_or_else(|| invalid("Unknown Service reference"))?;
             if reference.fixed_digest() != Some(&spec.service_digest)
                 || !types.insert(reference.r#type.clone())
-                || reference
-                    .dependencies
-                    .values()
-                    .any(|target| target == &selection.front_package)
             {
                 return Err(invalid("Invalid Service binding in the selected template"));
             }
@@ -844,6 +842,10 @@ impl Server {
                 .reserve_inline(operation, &fingerprint, &primary, services)
         })
         .await
+    }
+
+    pub fn release_inline(&self, operation: Uuid, fingerprint: &str) -> Result<()> {
+        self.state.store.release_inline(operation, fingerprint)
     }
 
     pub async fn dispatch_application(
@@ -1113,6 +1115,54 @@ async fn accept_dispatch(
     ))
 }
 
+/// Both inline and prepared deployments must resolve the same Service DAG.
+fn service_order<'a, T>(
+    selection: &actr_protocol::app_profile::AppPackageSelection,
+    services: &'a BTreeMap<String, T>,
+) -> Result<Vec<&'a str>> {
+    ensure!(
+        selection.packages.contains_key(&selection.front_package)
+            && services.contains_key(&selection.primary_package)
+            && !services.contains_key(&selection.front_package)
+            && services.len() + 1 == selection.packages.len(),
+        "select one Service for each Service package in the template"
+    );
+    for (name, package) in &selection.packages {
+        ensure!(
+            name == &selection.front_package || services.contains_key(name),
+            "unknown Service reference"
+        );
+        ensure!(
+            package
+                .dependencies
+                .values()
+                .all(|target| services.contains_key(target)),
+            "managed Services must depend on other managed Services"
+        );
+    }
+    let mut resolved = HashSet::new();
+    let mut order = Vec::with_capacity(services.len());
+    while order.len() < services.len() {
+        let prior = order.len();
+        for name in services.keys() {
+            if !resolved.contains(name)
+                && selection.packages[name]
+                    .dependencies
+                    .values()
+                    .all(|target| resolved.contains(target))
+            {
+                resolved.insert(name);
+                order.push(name.as_str());
+            }
+        }
+        ensure!(
+            order.len() > prior,
+            "managed Service dependencies contain a cycle"
+        );
+    }
+    Ok(order)
+}
+
 fn application_services(
     store: &Store,
     selection: &actr_protocol::app_profile::AppPackageSelection,
@@ -1123,70 +1173,40 @@ fn application_services(
     // Invite-only clients are independently scoped by signed package reference.
     // Admission mode does not change the deployment graph or placement checks.
     let mut ids = dependencies.clone();
-    anyhow::ensure!(
+    ensure!(
         ids.insert(selection.primary_package.clone(), primary)
-            .is_none()
-            && !ids.contains_key(&selection.front_package)
-            && ids.len() + 1 == selection.packages.len(),
-        "select one prepared Service for each Service package in the template"
+            .is_none(),
+        "primary Service cannot also be a dependency binding"
     );
     let mut types = HashSet::new();
     let mut used_ids = HashSet::new();
-    let mut resolved = HashSet::new();
     let mut services = Vec::with_capacity(ids.len());
-    while resolved.len() < ids.len() {
-        let prior = resolved.len();
-        for (name, id) in &ids {
-            if resolved.contains(name) {
-                continue;
-            }
-            let package = selection
-                .packages
-                .get(name)
-                .context("unknown Service reference")?;
-            anyhow::ensure!(
-                package
-                    .dependencies
-                    .values()
-                    .all(|name| ids.contains_key(name)),
-                "managed Services must depend on other managed Services"
-            );
-            if !package
-                .dependencies
-                .values()
-                .all(|name| resolved.contains(name))
-            {
-                continue;
-            }
-            let prepared = store.service(*id)?;
-            anyhow::ensure!(
-                used_ids.insert(*id) && types.insert(package.r#type.clone()),
-                "managed Services require distinct prepared instances and Actr types"
-            );
-            anyhow::ensure!(
-                package.fixed_digest() == Some(prepared.package.service.sha256.as_str())
-                    && package.r#type == prepared.package.service.actor_type,
-                "prepared Service does not match the application template"
-            );
-            anyhow::ensure!(
-                package.dependencies.is_empty() || prepared.package.profile == "actr.component/1",
-                "managed dependency egress requires a WASM component Service"
-            );
-            services.push(ApplicationService {
-                id: *id,
-                artifact: prepared.package.service,
-                dependencies: package
-                    .dependencies
-                    .iter()
-                    .map(|(alias, reference)| (alias.clone(), ids[reference]))
-                    .collect(),
-            });
-            resolved.insert(name.clone());
-        }
-        anyhow::ensure!(
-            resolved.len() > prior,
-            "managed Service dependencies contain a cycle"
+    for name in service_order(selection, &ids)? {
+        let id = ids[name];
+        let package = &selection.packages[name];
+        let prepared = store.service(id)?;
+        ensure!(
+            used_ids.insert(id) && types.insert(package.r#type.clone()),
+            "managed Services require distinct prepared instances and Actr types"
         );
+        ensure!(
+            package.fixed_digest() == Some(prepared.package.service.sha256.as_str())
+                && package.r#type == prepared.package.service.actor_type,
+            "prepared Service does not match the application template"
+        );
+        ensure!(
+            package.dependencies.is_empty() || prepared.package.profile == "actr.component/1",
+            "managed dependency egress requires a WASM component Service"
+        );
+        services.push(ApplicationService {
+            id,
+            artifact: prepared.package.service,
+            dependencies: package
+                .dependencies
+                .iter()
+                .map(|(alias, reference)| (alias.clone(), ids[reference]))
+                .collect(),
+        });
     }
     Ok(services)
 }
@@ -1838,6 +1858,34 @@ mod tests {
         assert!(admin.get("http_terminals").is_none());
         assert!(!admin.to_string().contains("private-endpoint"));
         assert!(!admin.to_string().contains("test-credential"));
+        Ok(())
+    }
+
+    #[test]
+    fn inline_graph_is_checked_before_reserving_services() -> Result<()> {
+        let mut selection: actr_protocol::app_profile::AppPackageSelection =
+            serde_json::from_value(json!({
+                "primary_package":"api", "front_package":"ui", "packages":{
+                    "ui":{"href":"https://acme.com/ui.actr","type":"acme.com/ui@1.0.0","sha256":"a".repeat(64),"dependencies":{"service":"api"}},
+                    "api":{"href":"https://acme.com/api.actr","type":"acme.com/api@1.0.0","sha256":"b".repeat(64),"dependencies":{"job":"worker"}},
+                    "worker":{"href":"https://acme.com/worker.actr","type":"acme.com/worker@1.0.0","sha256":"c".repeat(64)}
+                }
+            }))?;
+        let specs = BTreeMap::from([("api".to_owned(), ()), ("worker".to_owned(), ())]);
+        assert_eq!(service_order(&selection, &specs)?, ["worker", "api"]);
+        for target in ["api", "worker", "ui", "missing"] {
+            selection
+                .packages
+                .get_mut("worker")
+                .unwrap()
+                .dependencies
+                .insert("next".into(), target.into());
+            if target == "api" {
+                // The generic App Profile contract allows this graph.
+                selection.check().unwrap();
+            }
+            assert!(service_order(&selection, &specs).is_err(), "{target}");
+        }
         Ok(())
     }
 

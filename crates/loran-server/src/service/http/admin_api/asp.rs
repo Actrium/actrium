@@ -320,6 +320,59 @@ async fn stored_application_plan(
     .map_err(storage_error)
 }
 
+// Persist only resolved Service IDs. ASP checks the original inline request's
+// keyed digest, which covers the configuration and its secret values.
+fn application_fingerprint(input: &CreatePublishedApplication) -> Result<String, ApiError> {
+    serde_json::to_string(input)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid Application request."))
+}
+
+async fn persist_application_plan(
+    db: &sqlx::SqlitePool,
+    input: &CreatePublishedApplication,
+    realm: &str,
+    selection: &AppPackageSelection,
+    endpoints: &ProviderEndpoints,
+    owner_key: Option<[u8; 32]>,
+) -> Result<(), ApiError> {
+    let operation = input.request_id.to_string();
+    let mut tx = db.begin().await.map_err(storage_error)?;
+    sqlx::query(
+        "INSERT INTO asp_application_dispatch(operation_id, fingerprint, realm) VALUES (?1,?2,?3)",
+    )
+    .bind(&operation)
+    .bind(application_fingerprint(input)?)
+    .bind(realm)
+    .execute(&mut *tx)
+    .await
+    .map_err(storage_error)?;
+    sqlx::query(
+        "INSERT INTO asp_application_plan(operation_id, selection, creation_endpoints) VALUES (?1, ?2, ?3)",
+    )
+    .bind(&operation)
+    .bind(
+        serde_json::to_string(selection)
+            .map_err(|_| unavailable("Could not serialize the Application selection."))?,
+    )
+    .bind(serde_json::to_string(endpoints)
+        .map_err(|_| unavailable("Could not serialize Application endpoints."))?)
+    .execute(&mut *tx)
+    .await
+    .map_err(storage_error)?;
+    if let Some(key) = owner_key {
+        sqlx::query(
+            "INSERT INTO asp_application_owner(operation_id,public_key,key_id) VALUES (?1,?2,?3)",
+        )
+        .bind(&operation)
+        .bind(key.as_slice())
+        .bind(client_key_id(&key))
+        .execute(&mut *tx)
+        .await
+        .map_err(storage_error)?;
+    }
+    tx.commit().await.map_err(storage_error)
+}
+
 fn validate_application_replay(
     saved: &StoredApplicationPlan,
     fingerprint: &str,
@@ -400,55 +453,6 @@ pub(super) async fn create_application(
     let operation = input.request_id.to_string();
     let guard = CREATE_APPLICATION.lock().await;
     let existing = stored_application_plan(db, &operation).await?;
-    let mut snapshot = None;
-    if let Some((snapshot_id, specs, hash)) = inline {
-        let bindings = match asp
-            .inline_bindings(input.request_id, hash.clone())
-            .await
-            .map_err(|cause| error(StatusCode::CONFLICT, cause.into_parts().1))?
-        {
-            Some(bindings) => bindings,
-            None => {
-                if existing.is_some() {
-                    return Err(error(
-                        StatusCode::CONFLICT,
-                        "Application request already exists.",
-                    ));
-                }
-                let endpoints = state
-                    .creation_endpoints
-                    .as_ref()
-                    .ok_or_else(|| unavailable("Managed Profile signing is unavailable."))?;
-                validate_managed_connections(input.connection_overrides.as_ref(), endpoints)?;
-                managed_owner::public_key(
-                    &state,
-                    &format!("app-{}@{}", input.request_id.simple(), asp.provider()),
-                    input.owner_device_public_key.as_deref(),
-                )
-                .await
-                .map_err(owner_error)?;
-                let template = super::application_templates::find(db, &snapshot_id).await?;
-                let bindings = asp
-                    .reserve_inline(input.request_id, hash, &template.selection, specs)
-                    .await
-                    .map_err(|cause| {
-                        let (status, message) = cause.into_parts();
-                        error(status, message)
-                    })?;
-                snapshot = Some(template);
-                bindings
-            }
-        };
-        input.service_id = bindings.service_id;
-        input.dependency_services = bindings.dependency_services;
-        if existing.is_none() && snapshot.is_none() {
-            snapshot = Some(super::application_templates::find(db, &snapshot_id).await?);
-        }
-    }
-    // Retry storage contains only the resolved Service IDs. The ASP checks the
-    // keyed digest of the original inline request, including instance secrets.
-    let fingerprint = serde_json::to_string(&input)
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid Application request."))?;
     let realm = format!("app-{}@{}", input.request_id.simple(), asp.provider());
     if (input.open || input.use_afp_owner) && input.owner_device_public_key.is_some()
         || input.open && input.use_afp_owner
@@ -473,7 +477,18 @@ pub(super) async fn create_application(
         .map_or(!input.open, |plan| plan.managed_owner);
     let (dispatch, selection, creation_endpoints, signed_profile) = match existing {
         Some(saved) => {
-            validate_application_replay(&saved, &fingerprint, &realm)?;
+            if let Some((_, _, hash)) = inline {
+                let bindings = asp
+                    .inline_bindings(input.request_id, hash)
+                    .await
+                    .map_err(|cause| error(StatusCode::CONFLICT, cause.into_parts().1))?
+                    .ok_or_else(|| {
+                        error(StatusCode::CONFLICT, "Application request already exists.")
+                    })?;
+                input.service_id = bindings.service_id;
+                input.dependency_services = bindings.dependency_services;
+            }
+            validate_application_replay(&saved, &application_fingerprint(&input)?, &realm)?;
             if let Some(failure) = saved.creation_failure {
                 return Err(error(StatusCode::CONFLICT, failure));
             }
@@ -501,45 +516,61 @@ pub(super) async fn create_application(
             (saved.dispatch, selection, endpoints, saved.signed_profile)
         }
         None => {
-            let owner_key = if agent_redeems_invite {
-                Some(
-                    managed_owner::public_key(
-                        &state,
-                        &realm,
-                        input.owner_device_public_key.as_deref(),
+            let inline_hash = inline.as_ref().map(|(_, _, hash)| hash.clone());
+            let mut prepared_reserved = false;
+            let result: Result<_, ApiError> = async {
+                let owner_key = if agent_redeems_invite {
+                    Some(
+                        managed_owner::public_key(
+                            &state,
+                            &realm,
+                            input.owner_device_public_key.as_deref(),
+                        )
+                        .await
+                        .map_err(owner_error)?,
                     )
+                } else {
+                    None
+                };
+                let endpoints = state
+                    .creation_endpoints
+                    .clone()
+                    .ok_or_else(|| unavailable("Managed Profile signing is unavailable."))?;
+                validate_managed_connections(input.connection_overrides.as_ref(), &endpoints)?;
+                let snapshot = inline.as_ref().map_or(&input.template_id, |(id, _, _)| id);
+                let template = super::application_templates::find(db, snapshot).await?;
+                if state
+                    .service
+                    .get_app_profile_direct(&realm)
                     .await
-                    .map_err(owner_error)?,
-                )
-            } else {
-                None
-            };
-            let endpoints = state
-                .creation_endpoints
-                .clone()
-                .ok_or_else(|| unavailable("Managed Profile signing is unavailable."))?;
-            validate_managed_connections(input.connection_overrides.as_ref(), &endpoints)?;
-            let template = match snapshot {
-                Some(template) => template,
-                None => super::application_templates::find(db, &input.template_id).await?,
-            };
-            if state
-                .service
-                .get_app_profile_direct(&realm)
-                .await
-                .map_err(|_| unavailable("Could not check the App."))?
-                .is_some()
-            {
-                return Err(error(
-                    StatusCode::CONFLICT,
-                    "The planned App ID is already in use.",
-                ));
-            }
-            {
-                let asp_owned = asp.clone();
-                let input_owned = input.clone();
-                let selection_owned = template.selection.clone();
-                spawn_asp(move || asp_owned.reserve_application(&input_owned, &selection_owned))
+                    .map_err(|_| unavailable("Could not check the App."))?
+                    .is_some()
+                {
+                    return Err(error(
+                        StatusCode::CONFLICT,
+                        "The planned App ID is already in use.",
+                    ));
+                }
+
+                if let Some((_, specs, hash)) = inline {
+                    // All Admin checks precede placement. ASP validates the full graph
+                    // and reserves all inline Services in a single transaction.
+                    let bindings = asp
+                        .reserve_inline(input.request_id, hash, &template.selection, specs)
+                        .await
+                        .map_err(|cause| {
+                            let (status, message) = cause.into_parts();
+                            error(status, message)
+                        })?;
+                    input.service_id = bindings.service_id;
+                    input.dependency_services = bindings.dependency_services;
+                } else {
+                    let asp_owned = asp.clone();
+                    let input_owned = input.clone();
+                    let selection_owned = template.selection.clone();
+                    spawn_asp(move || {
+                        asp_owned.reserve_application(&input_owned, &selection_owned)
+                    })
                     .await
                     .map_err(|cause| {
                         if is_transient_store_error(&cause) {
@@ -548,51 +579,36 @@ pub(super) async fn create_application(
                             error(StatusCode::CONFLICT, cause.to_string())
                         }
                     })?;
-            }
-            let persist_result: Result<(), ApiError> = async {
-                let mut tx = db.begin().await.map_err(storage_error)?;
-                sqlx::query("INSERT INTO asp_application_dispatch(operation_id, fingerprint, realm) VALUES (?1,?2,?3)")
-                    .bind(&operation)
-                    .bind(&fingerprint)
-                    .bind(&realm)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(storage_error)?;
-                sqlx::query(
-                    "INSERT INTO asp_application_plan(operation_id, selection, creation_endpoints) VALUES (?1, ?2, ?3)",
-                )
-                .bind(&operation)
-                .bind(
-                    serde_json::to_string(&template.selection)
-                        .map_err(|_| unavailable("Could not serialize the Application selection."))?,
-                )
-                .bind(serde_json::to_string(&endpoints)
-                    .map_err(|_| unavailable("Could not serialize Application endpoints."))?)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage_error)?;
-                if let Some(key) = owner_key {
-                    sqlx::query(
-                        "INSERT INTO asp_application_owner(operation_id,public_key,key_id) VALUES (?1,?2,?3)",
-                    )
-                    .bind(&operation)
-                    .bind(key.as_slice())
-                    .bind(client_key_id(&key))
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(storage_error)?;
+                    prepared_reserved = true;
                 }
-                tx.commit().await.map_err(storage_error)?;
-                Ok(())
+                persist_application_plan(
+                    db,
+                    &input,
+                    &realm,
+                    &template.selection,
+                    &endpoints,
+                    owner_key,
+                )
+                .await?;
+                Ok((template.selection, endpoints))
             }
             .await;
-            if let Err(err) = persist_result {
-                let asp_owned = asp.clone();
+            if result.is_err() && (inline_hash.is_some() || prepared_reserved) {
+                let asp = asp.clone();
                 let request_id = input.request_id;
-                let _ = spawn_asp(move || asp_owned.cancel_application(request_id)).await;
-                return Err(err);
+                // Dropping a provisional lease is retryable. Explicit cancellation
+                // would permanently fence this request ID, even after a DB outage.
+                if let Err(cause) = spawn_asp(move || match inline_hash {
+                    Some(hash) => asp.release_inline(request_id, &hash),
+                    None => asp.cancel_application(request_id),
+                })
+                .await
+                {
+                    tracing::warn!(%cause, %operation, "Could not release the Application reservation");
+                }
             }
-            (None, Some(template.selection), Some(endpoints), None)
+            let (selection, endpoints) = result?;
+            (None, Some(selection), Some(endpoints), None)
         }
     };
     let dispatch = match dispatch {
