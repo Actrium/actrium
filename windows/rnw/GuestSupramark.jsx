@@ -2,6 +2,7 @@ import React from 'react';
 import { Text } from 'react-native';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import { InitialScrollContent } from 'keel/host/preset';
+import { htmlPageHandler } from '../../packages/actrium/src/runtime-host/guest-html-page';
 import { renderWeatherCard } from '../../packages/actrium/src/runtime-host/guest-weather-card';
 import { useGuestSelection } from './GuestSelection';
 import { createMarkdownParseScheduler } from './markdown-parse-scheduler.mjs';
@@ -12,7 +13,7 @@ const containerRenderers = { weather: renderWeatherCard };
 const textLineHeight = 26;
 const createMessageScheduler = createMarkdownParseScheduler();
 
-export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant }) {
+export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant, onOpenHtmlPage }) {
   const selection = useGuestSelection();
   const scheduleDocumentParse = React.useMemo(createMessageScheduler, []);
   const styles = React.useMemo(() => ({
@@ -37,7 +38,8 @@ export function Supramark({ markdown, sourceState = 'streaming', theme, paddingH
     ) : (
       <SupramarkRenderer markdown={markdown} sourceState={sourceState}
         scheduleDocumentParse={scheduleDocumentParse} theme={dark ? 'dark' : 'light'}
-        config={config} styles={styles} selection={selection} containerRenderers={containerRenderers} />
+        config={config} styles={styles} selection={selection} containerRenderers={containerRenderers}
+        onOpenHtmlPage={htmlPageHandler(onOpenHtmlPage)} />
     )}
   </InitialScrollContent>;
 }

@@ -224,7 +224,8 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
           <View onMouseEnter={() => writeText({ text: 'hover-in' })} onMouseLeave={() => writeText({ text: 'hover-out' })}>
             Hello
           </View>
-          {'Standalone text'}<Supramark markdown="# Hello" />
+          {'Standalone text'}<Supramark markdown="# Hello"
+            onOpenHtmlPage={({ title, html }) => writeText({ text: title + html })} />
           <Select value="zh" options={[{ value: 'zh', label: 'Chinese' }]} onValueChange={(text) => writeText({ text })} />
           <Menu title="More" items={[{ value: 'rename', label: 'Rename' }]} onSelect={(text) => writeText({ text })} />
           <Svg width={48} height={32} viewBox="0 0 24 16" paths={[{ d: 'M2 2 L22 14', stroke: '#123456' }]} />
@@ -307,6 +308,7 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
     expect(calls).toEqual([route]);
     // Check rendered children, since protocol text nodes can exist without a renderer.
     type GuestCallbacks = {
+      onOpenHtmlPage?: (page: { title: string; html: string }) => Promise<void>;
       onMouseEnter?: () => Promise<void>;
       onMouseLeave?: () => Promise<void>;
       onValueChange?: (value: string) => Promise<void>;
@@ -334,6 +336,9 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
       ],
     }).failed).toBe(2);
     expect(receiver.getStats().nodeCount).toBe(7);
+    const openPage = rendered.props.children[2]?.props.onOpenHtmlPage;
+    expect(openPage).toBeFunction();
+    await openPage?.({ title: 'Demo', html: '<p>\u4f60\u597d</p>' });
     const select = rendered.props.children[3]?.props.onValueChange;
     const choose = rendered.props.children[4]?.props.onSelect;
     expect(select).toBeFunction();
@@ -345,7 +350,7 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
     expect(hover?.onMouseLeave).toBeFunction();
     await hover?.onMouseEnter?.();
     await hover?.onMouseLeave?.();
-    expect(selections).toEqual(['Echo received, speech finished', 'zh', 'rename', 'hover-in', 'hover-out']);
+    expect(selections).toEqual(['Echo received, speech finished', 'Demo<p>\u4f60\u597d</p>', 'zh', 'rename', 'hover-in', 'hover-out']);
   } finally {
     engine?.destroy();
     fs.rmSync(root, { recursive: true, force: true });

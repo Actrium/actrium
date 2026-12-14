@@ -358,3 +358,35 @@ test('reports the new selection to the Host after error text changes', async () 
   expect(copy.mock.calls).toEqual([['First error'], ['Updated error']]);
   expect(parse).not.toHaveBeenCalled();
 });
+
+test('HTML cards opt in without reparsing and send only the tapped page to the current callback', async () => {
+  const html = '<html>\n<body>\u4f60\u597d &amp; hello</body>\n</html>';
+  const markdown = `:::html Demo\n${html}\n:::`;
+  const node = { type: 'container', name: 'html', mode: 'opaque', params: 'Demo', data: { html }, children: [] };
+  parse.mockResolvedValueOnce({ type: 'root', children: [node] });
+  const props = () => renderer.root.findByType(Renderer).props;
+  await render({ markdown });
+  expect(props().ast.children).toEqual([]);
+  expect(props().onOpenHtmlPage).toBeUndefined();
+
+  const first = mock();
+  await render({ markdown, onOpenHtmlPage: first });
+  expect(props().ast.children).toEqual([node]);
+  expect(first).not.toHaveBeenCalled();
+  props().onOpenHtmlPage(props().ast.children[0]);
+  expect(first.mock.calls).toEqual([[{ title: 'Demo', html }]]);
+
+  const next = mock();
+  await render({ markdown, onOpenHtmlPage: next });
+  props().onOpenHtmlPage({ ...node, data: { title: 'Page', html } });
+  expect(next.mock.calls).toEqual([[{ title: 'Page', html }]]);
+  props().onOpenHtmlPage({ ...node, params: undefined });
+  expect(next).toHaveBeenLastCalledWith({ title: '', html });
+  expect(() => props().onOpenHtmlPage({ data: { html: 123 } })).toThrow('Invalid Supramark HTML page body');
+  expect(next).toHaveBeenCalledTimes(2);
+  expect(first).toHaveBeenCalledTimes(1);
+  await render({ markdown, onOpenHtmlPage: true });
+  expect(props().onOpenHtmlPage).toBeUndefined();
+  expect(props().ast.children).toEqual([]);
+  expect(parse).toHaveBeenCalledTimes(1);
+});

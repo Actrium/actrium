@@ -10,6 +10,7 @@ import structuredClone from '@ungap/structured-clone';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext } from './DocumentSelectionSurface';
 import { canRenderGuestDiagram } from './guest-diagram-policy.mjs';
+import { htmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
 
 // Vega-Lite requires structuredClone when its module is first loaded.
@@ -18,13 +19,13 @@ globalThis.structuredClone ??= structuredClone;
 const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
 const containerRenderers = { weather: renderWeatherCard };
 
-function displayNodes(node) {
-  const children = node.children?.flatMap(displayNodes);
+function displayNodes(node, allowHtml) {
+  const children = node.children?.flatMap((child) => displayNodes(child, allowHtml));
   switch (node.type) {
     case 'link':
       return children ?? [];
     case 'container':
-      return node.name === 'weather' ? [node] : children ?? [];
+      return node.name === 'weather' || (allowHtml && node.name === 'html') ? [node] : children ?? [];
     case 'image':
       return [{ type: 'text', value: node.alt ?? '' }];
     case 'diagram':
@@ -72,7 +73,7 @@ async function parseMarkdownRevisions(worker, setResult) {
   worker.running = true;
   for (let markdown = worker.latest; markdown !== null; markdown = worker.latest) {
     try {
-      const ast = displayNodes(await parse(markdown, { config }))[0];
+      const ast = await parse(markdown, { config });
       if (worker.latest?.startsWith(markdown)) {
         setResult({ document: { markdown, ast }, failedMarkdown: null });
       }
@@ -110,7 +111,7 @@ function useParsedMarkdown(markdown, error) {
   return result;
 }
 
-function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, variant }) {
+function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, variant, onOpenHtmlPage }) {
   const error = variant === 'error';
   const result = useParsedMarkdown(markdown, error);
   const literalKey = error ? markdown : undefined;
@@ -119,7 +120,10 @@ function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, var
   ), [paddingHorizontal]);
   const literal = useMemo(() => error ? errorDocument(markdown) : null, [error, markdown]);
   const parsed = result.document;
-  const matchingDocument = parsed && markdown.startsWith(parsed.markdown) ? parsed : null;
+  const openPage = htmlPageHandler(onOpenHtmlPage);
+  const allowHtml = !!openPage;
+  const ast = useMemo(() => parsed && displayNodes(parsed.ast, allowHtml)[0], [parsed, allowHtml]);
+  const matchingDocument = parsed && markdown.startsWith(parsed.markdown) ? { markdown: parsed.markdown, ast } : null;
   const document = literal ? { markdown, ast: literal } : matchingDocument;
   const failed = !literal && result.failedMarkdown === markdown;
   const selection = useMarkdownSelection(!failed && document ? literalKey : null);
@@ -132,11 +136,11 @@ function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, var
     {document ? <SupramarkRenderer key={literalKey} markdown={document.markdown} ast={document.ast}
       sourceState={document.markdown === markdown ? sourceState : 'streaming'}
       config={config} theme={theme} selection={selection} styles={styles}
-      containerRenderers={containerRenderers} /> : null}
+      onOpenHtmlPage={openPage} containerRenderers={containerRenderers} /> : null}
   </InitialScrollContent>;
 }
 
-export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant }) {
+export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant, onOpenHtmlPage }) {
   if (typeof markdown !== 'string' || (variant !== 'error' && markdown.length > 64 * 1024)) {
     return <Text>Invalid Markdown source.</Text>;
   }
@@ -150,5 +154,6 @@ export function Supramark({ markdown, sourceState = 'streaming', theme, paddingH
     return <Text>Invalid Markdown variant.</Text>;
   }
   return <MarkdownDocument key={variant} markdown={markdown} sourceState={sourceState}
-    theme={theme === 'dark' ? 'dark' : 'light'} paddingHorizontal={paddingHorizontal} variant={variant} />;
+    theme={theme === 'dark' ? 'dark' : 'light'} paddingHorizontal={paddingHorizontal} variant={variant}
+    onOpenHtmlPage={onOpenHtmlPage} />;
 }
