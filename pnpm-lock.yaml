@@ -30,6 +30,9 @@ importers:
       '@goaskaway/supramark-d2-native-rn':
         specifier: 0.1.0-rc.6
         version: 0.1.0-rc.6(@goaskaway/supramark-engines@0.1.0-rc.6(react-native-macos@0.81.1(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@react-native/metro-config@0.79.6(@babel/core@7.29.7))(@types/react@19.0.0)(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
+      '@goaskaway/supramark-engines':
+        specifier: 0.1.0-rc.6
+        version: 0.1.0-rc.6(react-native-macos@0.81.1(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@react-native/metro-config@0.79.6(@babel/core@7.29.7))(@types/react@19.0.0)(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
       '@goaskaway/supramark-markdown-native-rn':
         specifier: 0.1.0-rc.6
         version: 0.1.0-rc.6(@goaskaway/supramark-core@0.1.0-rc.6)(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
