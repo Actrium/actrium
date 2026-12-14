@@ -1,6 +1,7 @@
 import ActriumIPC
 import AppKit
 import PhotosUI
+import Quartz
 import UniformTypeIdentifiers
 
 @MainActor
@@ -30,6 +31,21 @@ final class RendererFileImport {
         let timeout: Task<Void, Never>
     }
 
+    enum PreviewFailure: LocalizedError {
+        case inactive, busy, undeclared, revoked, unsupported
+
+        var errorDescription: String? {
+            switch self {
+            case .inactive: "Switch to the attachment's tab before previewing it."
+            case .busy: "Close the current dialog before previewing another attachment."
+            case .undeclared: "The application did not declare file preview."
+            case .revoked: "File access was revoked. Select the attachment again."
+            case .unsupported: "This file type is not supported for preview."
+            }
+        }
+    }
+
+    var previewWindow: ((UUID, Int) throws -> NSWindow)?
     private let makePicker: () -> any FileImportPicking
     private let timeout: TimeInterval
     private let fileIO: RendererFileIO
@@ -57,6 +73,18 @@ final class RendererFileImport {
             return false
         }
         return usage.hostModules["file-import"]?.rpc?.contains("pick") == true
+    }
+
+    static func declaresPreview(manifest: String?, permissions: [String]) -> Bool {
+        guard permissions.contains(GuestFileImportCall.previewCapability) || permissions.contains("host:file-import"),
+              let manifest, let usage = try? JSONDecoder().decode(Manifest.self, from: Data(manifest.utf8)) else {
+            return false
+        }
+        return usage.hostModules["file-import"]?.rpc?.contains("openPreview") == true
+    }
+
+    static func isOfficeDocument(_ name: String) -> Bool {
+        ["doc", "docx", "xls", "xlsx", "ppt", "pptx"].contains((name as NSString).pathExtension.lowercased())
     }
 
     func update(tabId: UUID, reloadKey: Int) {
@@ -137,17 +165,77 @@ final class RendererFileImport {
         _ call: GuestFileAccessCall, tabId: UUID, selected: RendererLocalFile, lease: RendererFileIO.Lease
     ) async -> GuestFileAccessReply {
         do {
+            if call.operation == .preview {
+                let url = try await lease.perform { try selected.documentURL() }
+                try Task.checkCancellation()
+                try presentDocument(url, call: call, tabId: tabId)
+                return .init(id: call.id)
+            }
             let data = try await lease.perform { () throws -> Data? in
                 switch call.operation {
                 case .read: try selected.read(offset: call.offset ?? -1, count: GuestFileAccessCall.chunkBytes)
                 case .image, .thumbnail: try selected.image(thumbnail: call.operation == .thumbnail)
-                case .release: nil
+                case .release, .preview: nil
                 }
             }
             _ = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
             return .init(id: call.id, data: data)
         } catch {
             return .init(id: call.id, error: error.localizedDescription)
+        }
+    }
+
+    private func presentDocument(_ url: URL, call: GuestFileAccessCall, tabId: UUID) throws {
+        let selected = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
+        guard let window = try previewWindow?(tabId, call.reloadKey) else { throw PreviewFailure.inactive }
+        guard window.attachedSheet == nil else { throw PreviewFailure.busy }
+        guard Self.isOfficeDocument(selected.reference.name),
+              let view = QLPreviewView(frame: NSRect(x: 0, y: 0, width: 700, height: 480), style: .normal) else {
+            try Self.openExternal(url)
+            return
+        }
+        let sheet = NSAlert()
+        sheet.messageText = selected.reference.name
+        sheet.addButton(withTitle: "Done")
+        sheet.addButton(withTitle: "Open Externally")
+        view.previewItem = url as NSURL
+        sheet.accessoryView = view
+        sheet.beginSheetModal(for: window) { [weak self] result in
+            view.close()
+            guard result == .alertSecondButtonReturn, let self else { return }
+            do {
+                guard try self.previewWindow?(tabId, call.reloadKey) === window else { return }
+                let current = try self.file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
+                try Self.openExternal(current.documentURL())
+            } catch {
+                NSAlert(error: error).beginSheetModal(for: window)
+            }
+        }
+    }
+
+    private static let externalExtensions: Set<String> = [
+        "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "rtf",
+        "odt", "ods", "odp", "pages", "numbers", "key", "epub", "mp4",
+        "mov", "m4v", "webm", "mkv", "avi", "mpeg", "mpg", "3gp",
+        "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aif",
+        "aiff", "zip", "7z", "rar", "tar", "gz", "tgz", "bz2",
+        "xz",
+    ]
+
+    static func allowsExternalPreview(_ name: String) -> Bool {
+        isOfficeDocument(name) || externalExtensions.contains((name as NSString).pathExtension.lowercased())
+    }
+
+    private static func openExternal(_ url: URL) throws {
+        guard allowsExternalPreview(url.lastPathComponent) else { throw PreviewFailure.unsupported }
+        let type = try url.resourceValues(forKeys: [.contentTypeKey]).contentType
+        guard !FileManager.default.isExecutableFile(atPath: url.path),
+              type?.conforms(to: .executable) != true, type?.conforms(to: .script) != true,
+              type?.conforms(to: .diskImage) != true, type?.conforms(to: .html) != true,
+              NSWorkspace.shared.urlForApplication(toOpen: url) != nil,
+              NSWorkspace.shared.open(url) else {
+            throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnsupportedSchemeError,
+                          userInfo: [NSLocalizedDescriptionKey: "No suitable application can open this document."])
         }
     }
 

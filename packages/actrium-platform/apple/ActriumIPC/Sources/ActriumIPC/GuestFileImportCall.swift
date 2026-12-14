@@ -2,6 +2,7 @@ import Foundation
 
 public struct GuestFileImportCall: Codable, Sendable {
     public static let capability = "host:file-import.pick"
+    public static let previewCapability = "host:file-import.openPreview"
     public static let requestEvent = "com.actrium.fileImport.request"
     public static let responseEvent = "com.actrium.fileImport.response"
     public static let timeoutSeconds = 300
@@ -93,7 +94,7 @@ public struct GuestFileAccessCall: Codable, Sendable {
     public static let chunkBytes = 256 * 1024
     public static let previewBytes = 2 * 1024 * 1024
 
-    public enum Operation: String, Codable, Sendable { case read, image, thumbnail, release }
+    public enum Operation: String, Codable, Sendable { case read, image, thumbnail, preview, release }
 
     public struct Cancellation: Codable, Sendable {
         public static let event = "com.actrium.fileAccess.cancel"

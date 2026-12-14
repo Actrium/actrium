@@ -39,6 +39,25 @@ struct RendererFileImportLifecycleTests {
         #expect(throws: RendererLocalFile.Failure.unavailable) { try broker.file(fileId, tabId: tabId, reloadKey: 1) }
     }
 
+    @Test func inactiveAndRevokedPreviewsDoNotReportAStaleFile() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).pdf")
+        try Data([1]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = try RendererLocalFile(url: url)
+        let picker = ControlledPicker(result: .success([.reference(original)]))
+        let broker = RendererFileImport(makePicker: { picker })
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let tabId = UUID()
+        _ = try await request(broker, tabId: tabId, reloadKey: 1, reference: true) { window }
+        for error in [RendererFileImport.PreviewFailure.inactive, .revoked, .busy, .undeclared] {
+            broker.previewWindow = { _, _ in throw error }
+            let call = GuestFileAccessCall(reloadKey: 1, fileId: original.reference.fileId, operation: .preview)
+            let reply = await access(broker, call, tabId: tabId)
+            #expect(reply.error == error.errorDescription)
+            #expect(reply.error != RendererLocalFile.Failure.unavailable.errorDescription)
+        }
+    }
+
     @Test func fileAccessKeepsItsDocumentQuotaWhileAReplyIsWaiting() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data([1]).write(to: url)
@@ -93,6 +112,16 @@ struct RendererFileImportLifecycleTests {
         #expect(try file.read(offset: 0, count: file.reference.size) == png)
         #expect(try file.image(thumbnail: true) != nil)
         #expect(try file.image(thumbnail: false) != nil)
+    }
+
+    @Test func documentPreviewRejectsAReplacementAtTheSelectedPath() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).docx")
+        try Data([1]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = try RendererLocalFile(url: url)
+        #expect(try file.documentURL() == url)
+        try Data([2]).write(to: url, options: .atomic)
+        #expect(throws: RendererLocalFile.Failure.changed) { try file.documentURL() }
     }
 
     @Test func rejectsAnOriginalEditedAfterSelection() throws {

@@ -1,3 +1,4 @@
+import QuickLook
 import React
 import UIKit
 import XCTest
@@ -5,8 +6,7 @@ import XCTest
 
 /// Covers the iOS `GuestFileImport.accessFile` implementation of the shared
 /// `host:file-import.read` / `.thumbnail` contract. The attachment cache is
-/// seeded directly because presenting a document picker is not required to
-/// exercise the access path.
+/// seeded directly so tests can exercise file access without a document picker.
 @MainActor
 final class GuestFileAccessTests: XCTestCase {
     func testReadReturnsBoundedChunks() throws {
@@ -112,6 +112,11 @@ final class GuestFileAccessTests: XCTestCase {
             module, tabId: tabId, windowId: otherWindow, operation: "release", fileId: fileId
         )
         XCTAssertEqual(crossRelease.rejected?.0, "file_access_failed")
+
+        let preview = access(
+            module, tabId: tabId, windowId: otherWindow, operation: "preview", fileId: fileId
+        )
+        XCTAssertEqual(preview.rejected?.0, "file_access_failed")
 
         // The owning window still reads and releases its snapshot.
         let ownRead = access(
@@ -266,6 +271,61 @@ final class GuestFileAccessTests: XCTestCase {
         XCTAssertTrue(outcome.resolved)
         XCTAssertNil(outcome.rejected)
         XCTAssertNil(outcome.value)
+    }
+
+    func testUnsupportedDocumentIsRejectedBeforePresentation() throws {
+        let tabId = UUID()
+        let windowId = UUID()
+        defer { GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: windowId) }
+        for name in ["profile.mobileconfig", "setup.pkg", "page.html", "photo.pdf.sh", "unknown"] {
+            let id = try seed(Data([1]), name: name, tabId: tabId, windowId: windowId)
+            let result = access(GuestFileImportModule(), tabId: tabId, windowId: windowId,
+                                operation: "preview", fileId: id)
+            XCTAssertEqual(result.rejected?.1, "This file type is not supported for preview.")
+        }
+    }
+
+    func testReleaseDismissesOfficePreviewBeforeRemovingItsDocument() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let tabId = UUID()
+        let model = BrowserViewModel()
+        model.tabs = [Tab(id: tabId, title: "Preview", reloadNonce: 7)]
+        model.currentTabId = tabId
+        let root = RuntimeInstancePool.shared.instance(
+            for: tabId, windowId: model.windowId, fingerprint: "script.preview-test"
+        ).loadContent(tabId: tabId, windowId: model.windowId, config: [:], rootViewProvider: { _ in UIView() })
+        let window = UIWindow(windowScene: scene)
+        let presenter = UIViewController()
+        window.rootViewController = presenter
+        window.addSubview(root)
+        window.makeKeyAndVisible()
+        defer {
+            GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: model.windowId)
+            presenter.presentedViewController?.dismiss(animated: false)
+            model.tabs = []
+            RuntimeInstancePool.shared.destroyTab(tabId: tabId, windowId: model.windowId)
+            window.isHidden = true
+        }
+
+        let id = try seed(Data([1]), name: "sample.docx", tabId: tabId, windowId: model.windowId)
+        let module = GuestFileImportModule()
+        let opened = access(module, tabId: tabId, windowId: model.windowId, operation: "preview", fileId: id)
+        XCTAssertTrue(opened.resolved)
+        let controller = try XCTUnwrap(presenter.presentedViewController as? QLPreviewController)
+        let url = try XCTUnwrap(controller.dataSource?.previewController(controller, previewItemAt: 0).previewItemURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        let released = access(module, tabId: tabId, windowId: model.windowId, operation: "release", fileId: id)
+        XCTAssertTrue(released.resolved)
+        if presenter.presentedViewController === controller {
+            XCTAssertNotNil(controller.dataSource)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while FileManager.default.fileExists(atPath: url.path) && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertNil(presenter.presentedViewController)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
     func testReleaseDiscardsAttachment() throws {

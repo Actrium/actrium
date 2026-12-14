@@ -120,7 +120,7 @@ internal sealed class ActrFileReferences : IDisposable
             if (size is < 0 or > MaximumFileSize)
                 throw new IOException("The selected ACTR file size is unavailable.");
             var info = new Metadata(Guid.NewGuid(), Path.GetFileName(path), size, MediaType(path));
-            var selected = new SelectedFile(handle, info, File.GetLastWriteTimeUtc(handle));
+            var selected = new SelectedFile(handle, info, File.GetLastWriteTimeUtc(handle), Path.GetFullPath(path));
             opened = true;
             return selected;
         }
@@ -154,6 +154,25 @@ internal sealed class ActrFileReferences : IDisposable
         if ((info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device)) != 0)
             throw new IOException("The selected ACTR path must be a regular file.");
     }
+
+    internal static bool AllowsExternalPreview(string path) =>
+        IsOfficeDocument(path) || Path.GetExtension(path).ToLowerInvariant() is
+            ".pdf" or ".txt" or ".md" or ".markdown" or ".json" or ".csv" or ".tsv" or ".rtf" or
+            ".odt" or ".ods" or ".odp" or ".pages" or ".numbers" or ".key" or ".epub" or ".mp4" or
+            ".mov" or ".m4v" or ".webm" or ".mkv" or ".avi" or ".mpeg" or ".mpg" or ".3gp" or
+            ".mp3" or ".m4a" or ".aac" or ".wav" or ".flac" or ".ogg" or ".opus" or ".aif" or
+            ".aiff" or ".zip" or ".7z" or ".rar" or ".tar" or ".gz" or ".tgz" or ".bz2" or
+            ".xz";
+
+    internal static bool IsOfficeDocument(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx";
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle ReOpenFile(SafeFileHandle original, uint access, FileShare share, uint flags);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", ExactSpelling = true,
+        CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint FinalPath(SafeFileHandle handle, System.Text.StringBuilder path, uint length, uint flags);
 
     private const uint GenericRead = 0x80000000;
     private const uint OpenReparsePoint = 0x00200000;
@@ -212,10 +231,11 @@ internal sealed class ActrFileReferences : IDisposable
         _ => "",
     };
 
-    internal sealed class SelectedFile(SafeFileHandle handle, Metadata info, DateTime lastWrite)
+    internal sealed class SelectedFile(SafeFileHandle handle, Metadata info, DateTime lastWrite, string path)
     {
         internal SafeFileHandle Handle { get; } = handle;
         internal Metadata Info { get; } = info;
+        internal string OriginalPath { get; } = path;
         internal int Uses { get; set; }
         internal bool Removed { get; set; }
 
@@ -236,6 +256,30 @@ internal sealed class ActrFileReferences : IDisposable
         public Stream OpenImageStream(CancellationToken cancellation) => new SelectedFileStream(Current, cancellation);
 
         public void CheckUnchanged() => Current.CheckUnchanged();
+
+        // Pin the original file against rename/delete until the shell accepts the request.
+        internal SafeFileHandle LockPreviewPath(out string path)
+        {
+            CheckUnchanged();
+            path = Current.OriginalPath;
+            var guard = ReOpenFile(Current.Handle, GenericRead, FileShare.Read, 0);
+            try
+            {
+                if (guard.IsInvalid)
+                    throw new IOException("The document is unavailable.", new Win32Exception(Marshal.GetLastPInvokeError()));
+                var buffer = new System.Text.StringBuilder(32768);
+                var count = FinalPath(guard, buffer, (uint)buffer.Capacity, 0);
+                if (count == 0 || count >= buffer.Capacity ||
+                    !string.Equals(buffer.ToString(), WindowsFilePath(path), StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("The selected file moved. Select it again.");
+                return guard;
+            }
+            catch
+            {
+                guard.Dispose();
+                throw;
+            }
+        }
 
         public async Task<byte[]> ReadAsync(long offset, int count, CancellationToken cancellation)
         {

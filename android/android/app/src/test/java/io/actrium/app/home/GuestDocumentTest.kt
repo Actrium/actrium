@@ -1,0 +1,28 @@
+package io.actrium.app.home
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class GuestDocumentTest {
+    @Test
+    fun resolvesOfficeTypesWhenThePickerReportsGenericBytes() {
+        assertEquals("application/msword", previewMime("report.DOC", "application/octet-stream"))
+        assertEquals("application/vnd.ms-excel", previewMime("report.xls", ""))
+        assertEquals("application/vnd.ms-powerpoint", previewMime("report.ppt", ""))
+        assertEquals("application/vnd.openxmlformats-officedocument.wordprocessingml.document", previewMime("a.docx", ""))
+        assertEquals("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", previewMime("a.xlsx", ""))
+        assertEquals("application/vnd.openxmlformats-officedocument.presentationml.presentation", previewMime("a.pptx", ""))
+        assertEquals("application/pdf", previewMime("a.docx.pdf", "application/pdf"))
+        assertEquals("text/plain", previewMime("notes.TXT", "text/html"))
+        assertEquals("video/mp4", previewMime("clip.mp4", ""))
+    }
+
+    @Test
+    fun rejectsUnknownAndInstallableTypesEvenWithMisleadingMetadata() {
+        for (name in listOf("a.apk", "a.apks", "a.xapk", "a.aab", "a.sh", "a.py", "a.html", "a.pdf.exe", "unknown")) {
+            assertNull(previewMime(name, "application/pdf"))
+        }
+        assertNull(previewMime("notes.txt", "application/vnd.android.package-archive"))
+    }
+}

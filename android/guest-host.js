@@ -347,6 +347,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
           fileId,
           async () => {
             const uri = await native.adapters.openFilePreview(fileId, reference);
+            if (reference && uri === null) return null;
             if (typeof uri !== 'string' || !uri.startsWith('data:image/')) {
               throw new Error('The attachment preview is unavailable.');
             }

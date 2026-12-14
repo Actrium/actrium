@@ -214,6 +214,38 @@ internal sealed class ActrWindowsHost(
         return files.Cached(action, ReadString(input, "fileId", 40));
     }
 
+    private async Task<object?> PreviewDocumentAsync(Guid id, CancellationToken cancellation)
+    {
+        RequireActiveGrant("host:file-import.pick");
+        using var selected = FileReferences.Acquire(id);
+        using var guard = selected.LockPreviewPath(out var path);
+        if (!ActrFileReferences.AllowsExternalPreview(path))
+            throw new InvalidDataException("This file type is not supported for preview.");
+        if (ActrFileReferences.IsOfficeDocument(path))
+        {
+            try
+            {
+                using var process = System.Diagnostics.Process.Start(
+                    new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true, Verb = "open" });
+            }
+            catch (Win32Exception error) when (error.NativeErrorCode is 1155 or 31)
+            {
+                throw new IOException("No application can open this document.", error);
+            }
+            return null;
+        }
+
+        // Use the system's restricted document launcher for allowed non-Office documents.
+        var document = await global::Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+        cancellation.ThrowIfCancellationRequested();
+        RequireActiveGrant("host:file-import.pick");
+        FileReferences.RequireCurrent(id);
+        var options = new global::Windows.System.LauncherOptions { TreatAsUntrusted = true };
+        if (!await global::Windows.System.Launcher.LaunchFileAsync(document, options))
+            throw new IOException("No application could open this document.");
+        return null;
+    }
+
     private async Task<object?> AccessFileAsync(JsonElement input, CancellationToken cancellation)
     {
         var operation = ReadString(input, "operation", 9);
@@ -221,7 +253,7 @@ internal sealed class ActrWindowsHost(
         RequireCapability(operation switch
         {
             "read" => "host:file-import.read",
-            "image" => "host:file-import.openPreview",
+            "image" or "preview" => "host:file-import.openPreview",
             "thumbnail" => "host:file-import.thumbnail",
             "release" => "host:file-import.release",
             _ => throw new InvalidDataException("Unknown ACTR file reference operation."),
@@ -231,6 +263,9 @@ internal sealed class ActrWindowsHost(
             FileReferences.Release(fileId);
             return null;
         }
+
+        if (operation == "preview")
+            return await OnUiAsync(() => PreviewDocumentAsync(fileId, cancellation), cancellation);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));

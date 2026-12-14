@@ -19,6 +19,7 @@ nonisolated final class RendererLocalFile: Sendable {
 
     let reference: GuestFileImportReply.Reference
     private let descriptor: Int32
+    private let selectedURL: URL
     private let scopedURL: URL?
     private let modificationSeconds: Int
     private let modificationNanoseconds: Int
@@ -36,6 +37,7 @@ nonisolated final class RendererLocalFile: Sendable {
             throw Failure.unavailable
         }
         descriptor = fd
+        selectedURL = url
         scopedURL = scoped ? url : nil
         modificationSeconds = info.st_mtimespec.tv_sec
         modificationNanoseconds = info.st_mtimespec.tv_nsec
@@ -62,6 +64,17 @@ nonisolated final class RendererLocalFile: Sendable {
         }
         try checkUnchanged()
         return data
+    }
+
+    func documentURL() throws -> URL {
+        try checkUnchanged()
+        var original = stat()
+        var current = stat()
+        guard fstat(descriptor, &original) == 0, lstat(selectedURL.path, &current) == 0,
+              original.st_dev == current.st_dev, original.st_ino == current.st_ino else {
+            throw Failure.changed
+        }
+        return selectedURL
     }
 
     func image(thumbnail: Bool) throws -> Data? {

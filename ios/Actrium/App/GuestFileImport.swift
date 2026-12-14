@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 import PhotosUI
+import QuickLook
 import React
 import UIKit
 import UniformTypeIdentifiers
@@ -29,6 +30,7 @@ private enum GuestFileImportFailure: LocalizedError {
     case unsupportedFilter
     case unreadableItem
     case cacheFull
+    case unsupportedPreview
     case notAnImage
     case previewsBusy
 
@@ -41,6 +43,7 @@ private enum GuestFileImportFailure: LocalizedError {
         case .unsupportedFilter: "The requested file type filter is invalid."
         case .unreadableItem: "Could not read a selected item."
         case .cacheFull: "The attachment cache is full. Remove an attachment or close an unused tab."
+        case .unsupportedPreview: "This file type is not supported for preview."
         case .notAnImage: "This attachment has no image preview."
         case .previewsBusy: "Too many attachment previews are loading. Try again."
         }
@@ -60,6 +63,9 @@ final class GuestFileImportModule: NSObject {
         let thumbnail: Data?
         let canPreview: Bool
         var previewURL: URL?
+        var interaction: UIDocumentInteractionController?
+        var officeSource: GuestOfficePreview?
+        var preparingPreview = false
     }
 
     private static var cachedFiles: [UUID: CachedFile] = [:]
@@ -262,6 +268,11 @@ final class GuestFileImportModule: NSObject {
                 } catch {
                     reject("file_access_failed", error.localizedDescription, error as NSError)
                 }
+            case .preview:
+                Task { @MainActor in
+                    await Self.previewDocument(id, tabId: tabId, reloadKey: revision, windowId: windowId,
+                                               resolve: resolve, reject: reject)
+                }
             case .read, .image, .thumbnail:
                 let file: CachedFile
                 do {
@@ -379,7 +390,9 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
-    private static func owningWindow(tabId: String, windowId: String?, reloadKey: Int) -> UIWindow? {
+    private static func owningWindow(
+        tabId: String, windowId: String?, reloadKey: Int, requireActive: Bool = false
+    ) -> UIWindow? {
         let parsedWindowId: UUID?
         if let windowId {
             guard let id = UUID(uuidString: windowId) else { return nil }
@@ -393,6 +406,7 @@ final class GuestFileImportModule: NSObject {
                 containingTabId: id,
                 reloadNonce: reloadKey
               ),
+              !requireActive || viewModel.currentTabId == id,
               let window = ActriumReactNativeHost.shared.cachedViewForTab(
                   tabId: id, windowId: viewModel.windowId
               )?.window
@@ -475,6 +489,73 @@ final class GuestFileImportModule: NSObject {
         discard(id)
     }
 
+    private static let officeExtensions: Set<String> = ["doc", "docx", "xls", "xlsx", "ppt", "pptx"]
+    private static let externalExtensions: Set<String> = [
+        "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "rtf",
+        "odt", "ods", "odp", "pages", "numbers", "key", "epub", "mp4",
+        "mov", "m4v", "webm", "mkv", "avi", "mpeg", "mpg", "3gp",
+        "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aif",
+        "aiff", "zip", "7z", "rar", "tar", "gz", "tgz", "bz2",
+        "xz",
+    ]
+
+    @MainActor
+    private static func previewDocument(
+        _ id: UUID, tabId: String, reloadKey: Int, windowId: String?,
+        resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+    ) async {
+        do {
+            let file = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
+            let ext = (file.name as NSString).pathExtension.lowercased()
+            guard officeExtensions.contains(ext) || externalExtensions.contains(ext) else {
+                throw GuestFileImportFailure.unsupportedPreview
+            }
+            let url = try await documentURL(id, file: file)
+            guard let window = owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey, requireActive: true),
+                  let presenter = presenter(in: window), !(presenter is QLPreviewController),
+                  !presenter.isBeingDismissed else { throw GuestFileImportFailure.unavailable }
+            let item = url as NSURL
+            if officeExtensions.contains(ext),
+               QLPreviewController.canPreview(item) {
+                let source = GuestOfficePreview(item: item)
+                cachedFiles[id]?.officeSource = source
+                source.present(in: presenter)
+            } else {
+                let interaction = UIDocumentInteractionController(url: url)
+                interaction.name = file.name
+                let bounds = presenter.view.bounds
+                let anchor = CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
+                guard interaction.presentOpenInMenu(from: anchor, in: presenter.view, animated: true) else {
+                    reject("file_access_failed", "No application can open this document.", nil)
+                    return
+                }
+                cachedFiles[id]?.interaction = interaction
+            }
+            resolve(nil)
+        } catch {
+            reject("file_access_failed", error.localizedDescription, error as NSError)
+        }
+    }
+
+    @MainActor
+    private static func documentURL(_ id: UUID, file: CachedFile) async throws -> URL {
+        if let url = file.previewURL { return url }
+        guard !file.preparingPreview else { throw GuestFileImportFailure.previewsBusy }
+        cachedFiles[id]?.preparingPreview = true
+        defer { cachedFiles[id]?.preparingPreview = false }
+        let name = file.name
+        let data = file.data
+        let url = try await Task.detached(priority: .userInitiated) {
+            try writePreview(id, name: name, data: data)
+        }.value
+        guard cachedFiles[id] != nil else {
+            try FileManager.default.removeItem(at: url)
+            throw GuestFileImportFailure.unavailable
+        }
+        cachedFiles[id]?.previewURL = url
+        return url
+    }
+
     @MainActor
     private static func previewURL(
         _ id: UUID, tabId: String, reloadKey: Int, windowId: String?
@@ -483,17 +564,22 @@ final class GuestFileImportModule: NSObject {
         guard file.canPreview else { throw GuestFileImportFailure.notAnImage }
         if let url = file.previewURL { return url }
 
+        let url = try writePreview(id, name: file.name, data: file.data)
+        cachedFiles[id]?.previewURL = url
+        return url
+    }
+
+    nonisolated private static func writePreview(_ id: UUID, name: String, data: Data) throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ActriumGuestFileImport", isDirectory: true)
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
         )
-        let pathExtension = (file.name as NSString).pathExtension
+        let pathExtension = (name as NSString).pathExtension
         let safeExtension = pathExtension.range(of: "^[a-zA-Z0-9]{1,12}$", options: .regularExpression) != nil
             ? ".\(pathExtension)" : ""
         let url = directory.appendingPathComponent(id.uuidString + safeExtension)
-        try file.data.write(to: url, options: .atomic)
-        cachedFiles[id]?.previewURL = url
+        try data.write(to: url, options: .atomic)
         return url
     }
 
@@ -511,7 +597,22 @@ final class GuestFileImportModule: NSObject {
     @MainActor
     private static func discard(_ id: UUID) {
         guard let file = cachedFiles.removeValue(forKey: id) else { return }
-        if let url = file.previewURL { try? FileManager.default.removeItem(at: url) }
+        file.interaction?.dismissMenu(animated: false)
+        guard let url = file.previewURL else { return }
+        if let source = file.officeSource {
+            source.dismiss { removePreview(url) }
+        } else {
+            removePreview(url)
+        }
+    }
+
+    @MainActor
+    private static func removePreview(_ url: URL) {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            AppLogger.reactNative.error("Could not remove attachment preview: \(error.localizedDescription)")
+        }
     }
 
     /// Shapes cached-attachment metadata as the reference reply consumed by
@@ -731,5 +832,51 @@ extension GuestFileImportPicker: PHPickerViewControllerDelegate {
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
         readPhotos(results)
+    }
+}
+
+@MainActor
+private final class GuestOfficePreview: NSObject, QLPreviewControllerDataSource {
+    let item: NSURL
+
+    private weak var controller: QLPreviewController?
+
+    init(item: NSURL) { self.item = item }
+
+    func present(in presenter: UIViewController) {
+        let preview = QLPreviewController()
+        preview.dataSource = self
+        controller = preview
+        presenter.present(preview, animated: true)
+    }
+
+    func dismiss(completion: @escaping () -> Void) {
+        guard let controller, controller.presentingViewController != nil else {
+            completion()
+            return
+        }
+        // A release may arrive during presentation or interactive dismissal.
+        if let transition = controller.transitionCoordinator,
+           transition.animate(alongsideTransition: nil, completion: { [self] _ in
+               close(controller, completion: completion)
+           }) { return }
+        close(controller, completion: completion)
+    }
+
+    private func close(_ preview: QLPreviewController, completion: @escaping () -> Void) {
+        guard preview.presentingViewController != nil else {
+            completion()
+            return
+        }
+        // Quick Look holds its data source weakly. Keep it alive until dismissal finishes.
+        preview.dismiss(animated: false) { [self] in
+            withExtendedLifetime(self) { completion() }
+        }
+    }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+        item
     }
 }
