@@ -102,6 +102,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 isDeclared: RendererFileImport.isDeclared
             )
         }
+        RendererProcessPool.shared.filePreviewWindow = { [weak self] tabId, reloadKey in
+            self?.guestFileWindow(
+                tabId: tabId, reloadKey: reloadKey, capability: GuestFileImportCall.capability,
+                isDeclared: RendererFileImport.declaresPreview
+            )
+        }
         RendererProcessPool.shared.fileExportWindow = { [weak self] tabId, reloadKey in
             self?.guestFileWindow(
                 tabId: tabId, reloadKey: reloadKey, capability: GuestFileExportCall.capability,

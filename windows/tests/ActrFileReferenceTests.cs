@@ -7,6 +7,9 @@ internal static class ActrFileReferenceTests
         var root = Directory.CreateTempSubdirectory("actrium-selected-files-");
         try
         {
+            Check(ActrFileReferences.IsOfficeDocument("Budget.XLSX"));
+            Check(ActrFileReferences.IsOfficeDocument("deck.ppt"));
+            Check(!ActrFileReferences.IsOfficeDocument("letter.docx.exe"));
             var path = Path.Combine(root.FullName, "attachment.txt");
             const int size = 16 * 1024 * 1024;
             await using (var file = File.Create(path))
@@ -41,12 +44,19 @@ internal static class ActrFileReferenceTests
             cancelled.Cancel();
             await RejectAsync<OperationCanceledException>(() => upload.ReadAsync(0, 1, cancelled.Token));
 
+            if (OperatingSystem.IsWindows())
+            {
+                using var guard = upload.LockPreviewPath(out var verified);
+                Check(string.Equals(verified, path, StringComparison.OrdinalIgnoreCase));
+            }
             document.Release(selected.FileId);
             document.Release(selected.FileId);
             Reject<FileNotFoundException>(() => document.Acquire(selected.FileId));
             var renamed = Path.Combine(root.FullName, "renamed.txt");
             File.Move(path, renamed);
             await File.WriteAllTextAsync(path, "Replacement");
+            if (OperatingSystem.IsWindows())
+                Reject<IOException>(() => upload.LockPreviewPath(out _));
             Check((await upload.ReadAsync(size - 1, 1, default)).Single() == 42);
             if (OperatingSystem.IsWindows())
                 Reject<IOException>(() => RewriteLastByte(renamed, size));

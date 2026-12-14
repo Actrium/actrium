@@ -15,6 +15,17 @@ struct RendererFileImportTests {
         #expect(!RendererFileImport.isDeclared(manifest: #"{"hostModules":{}}"#, permissions: [capability]))
     }
 
+    @Test func previewRequiresItsOwnDeclarationAndRecognizesOffice() {
+        let manifest = #"{"hostModules":{"file-import":{"rpc":["pick","openPreview"]}}}"#
+        #expect(!RendererFileImport.declaresPreview(manifest: manifest, permissions: ["host:file-import.pick"]))
+        #expect(RendererFileImport.declaresPreview(manifest: manifest, permissions: ["host:file-import.openPreview"]))
+        #expect(!RendererFileImport.declaresPreview(manifest: nil, permissions: ["host:file-import.openPreview"]))
+        for ext in ["DOC", "docx", "xls", "XLSX", "ppt", "Pptx"] {
+            #expect(RendererFileImport.isOfficeDocument("attachment." + ext))
+        }
+        #expect(!RendererFileImport.isOfficeDocument("attachment.docx.command"))
+    }
+
     @Test func rejectsTheRequestForAnUnavailableDocument() async throws {
         let call = GuestFileImportCall(reloadKey: 4, source: .photos, accept: [], multiple: true)
         let json = String(decoding: try JSONEncoder().encode(call), as: UTF8.self)

@@ -23,6 +23,7 @@ function createTestHostModules(options?: {
   trackServiceEventSubscription?: (cleanup: () => void) => () => void;
   writeClipboardText?: (text: string) => Promise<void>;
   setTabTitle?: (title: string) => void;
+  openFilePreview?: (fileId: string, reference?: boolean) => Promise<void>;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
   saveFile?: HostModules['host:file-export']['save'];
   recognizeSpeech?: Parameters<typeof createHostModules>[0]['recognizeSpeech'];
@@ -40,6 +41,7 @@ function createTestHostModules(options?: {
     trackServiceEventSubscription: options?.trackServiceEventSubscription,
     writeClipboardText: options?.writeClipboardText ?? (async () => {}),
     setTabTitle: options?.setTabTitle,
+    openFilePreview: options?.openFilePreview,
     pickFiles: options?.pickFiles,
     saveFile: options?.saveFile,
     recognizeSpeech: options?.recognizeSpeech,
@@ -876,4 +878,16 @@ describe('placeholder host modules', () => {
       );
     });
   }
+});
+
+test('preview checks its own capability before invoking the native adapter', async () => {
+  const calls: string[] = [];
+  const modules = createTestHostModules({
+    authorizeCapability: async capability => { calls.push(capability); throw Error('denied'); },
+    openFilePreview: async () => { calls.push('native'); },
+  });
+  await expect(modules['host:file-import'].openPreview({
+    fileId: '12345678-1234-1234-1234-123456789abc', reference: true,
+  })).rejects.toThrow('denied');
+  expect(calls).toEqual(['host:file-import.openPreview']);
 });

@@ -95,6 +95,16 @@ struct RendererFileImportLifecycleTests {
         #expect(try file.image(thumbnail: false) != nil)
     }
 
+    @Test func documentPreviewRejectsAReplacementAtTheSelectedPath() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).docx")
+        try Data([1]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = try RendererLocalFile(url: url)
+        #expect(try file.documentURL() == url)
+        try Data([2]).write(to: url, options: .atomic)
+        #expect(throws: RendererLocalFile.Failure.changed) { try file.documentURL() }
+    }
+
     @Test func rejectsAnOriginalEditedAfterSelection() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data([1]).write(to: url)

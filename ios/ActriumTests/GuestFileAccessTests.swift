@@ -113,6 +113,11 @@ final class GuestFileAccessTests: XCTestCase {
         )
         XCTAssertEqual(crossRelease.rejected?.0, "file_access_failed")
 
+        let preview = access(
+            module, tabId: tabId, windowId: otherWindow, operation: "preview", fileId: fileId
+        )
+        XCTAssertEqual(preview.rejected?.0, "file_access_failed")
+
         // The owning window still reads and releases its snapshot.
         let ownRead = access(
             module, tabId: tabId, windowId: ownerWindow, operation: "read", fileId: fileId

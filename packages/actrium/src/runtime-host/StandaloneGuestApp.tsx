@@ -229,12 +229,12 @@ type FileImportBridge = {
   pickReferenced?: NativePick;
   pickReferencedInWindow?: WindowedNativePick;
   accessFile?(
-    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail',
+    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview',
     fileId: string, offset: number
   ): Promise<string | null>;
   accessFileInWindow?(
     tabId: string, reloadKey: number, windowId: string,
-    operation: 'read' | 'release' | 'image' | 'thumbnail', fileId: string, offset: number
+    operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview', fileId: string, offset: number
   ): Promise<string | null>;
   cachedAttachment?<Action extends keyof CachedFileResult>(
     tabId: string, reloadKey: number, action: Action, fileId: string
@@ -573,14 +573,17 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         await previewRequests.open(fileId, async () => {
           if (reference) {
             const base64 = await resolveFileImage(fileId, 'image');
-            if (!base64) throw new Error('The selected file cannot be displayed as an image.');
+            if (!base64) return null;
             return selectedFileImageURI(base64);
           }
           if (!cachedAttachment) throw new Error('The attachment preview is unavailable.');
           const uri = await cachedAttachment('preview', fileId);
           if (typeof uri !== 'string' || !uri.startsWith('file:///')) throw new Error('Invalid native attachment preview.');
           return uri;
-        }, (uri) => setPreview({ fileId, uri }));
+        }, (uri) => setPreview({ fileId, uri }), async () => {
+          if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
+          await accessReferencedFile('preview', fileId, 0);
+        });
       },
       releaseCachedFile: async (fileId, reference) => {
         if (reference) {

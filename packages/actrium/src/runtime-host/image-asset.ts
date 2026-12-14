@@ -4,12 +4,17 @@ import type { FileImageSource } from 'keel/guest';
 export function createFilePreviewRequests() {
   let latest: { fileId: string } | undefined;
   return {
-    async open(fileId: string, load: () => Promise<string>, show: (uri: string) => void) {
+    async open(
+      fileId: string, load: () => Promise<string | null>, show: (uri: string) => void,
+      openDocument?: () => Promise<void>,
+    ) {
       const request = { fileId };
       latest = request;
       try {
         const uri = await load();
-        if (latest === request) show(uri);
+        if (latest !== request) return;
+        if (uri !== null) show(uri);
+        else if (openDocument) await openDocument();
       } catch (error) {
         if (latest === request) throw error;
       } finally {

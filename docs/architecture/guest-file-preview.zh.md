@@ -1,0 +1,41 @@
+# Guest 文件预览方案（首版）
+
+Guest 调用 `file.preview()`。Keel Host 复用 `host:file-import.openPreview`，根据文件类型和平台选择预览方式，负责展示、关闭和资源释放。首版只读，不新增 Guest 自定义预览组件。PDF 和视频均不依赖 WebView。
+
+首阶段支持图片内置预览和 Office 分发。TXT、Markdown、JSON、PDF 和视频在对应阶段交付前，先交给外部应用打开。
+
+## 四端选型（四阶段完成后）
+
+| 文件类型 | 常见扩展名 | macOS | iOS | Windows | Android |
+| --- | --- | --- | --- | --- | --- |
+| 图片 | 现有支持格式 | 保留现有内置预览 | 保留现有内置预览 | 保留现有内置预览 | 保留现有内置预览 |
+| Word | .doc、.docx | Quick Look | Quick Look | 外部应用 | 外部应用 |
+| Excel | .xls、.xlsx | Quick Look | Quick Look | 外部应用 | 外部应用 |
+| PowerPoint | .ppt、.pptx | Quick Look | Quick Look | 外部应用 | 外部应用 |
+| TXT | .txt | RN 文本组件 | RN 文本组件 | RN Windows 文本组件 | RN 文本组件 |
+| Markdown | .md、.markdown | Supramark | Supramark | Supramark | Supramark |
+| JSON | .json | RN 格式化与高亮 | RN 格式化与高亮 | RN Windows 格式化与高亮 | RN 格式化与高亮 |
+| PDF | .pdf | PDFKit · PDFView | PDFKit · PDFView | Windows.Data.Pdf | PdfRenderer |
+| 视频 | .mp4、.mov、.m4v、.webm 等 | AVPlayerView | AVPlayerViewController | WinForms ElementHost + WPF MediaElement | Media3 ExoPlayer + PlayerView |
+| 其他文件 | 包括音频、压缩包等 | 外部应用 | 外部应用 | 外部应用 | 外部应用 |
+
+视频扩展名仅作示例。实际播放能力取决于设备支持的容器和编解码器。外部打开时，macOS 使用 `NSWorkspace.open`，iOS 使用 `UIDocumentInteractionController`，Windows 对 Office 使用 `Process.Start` 配合 `UseShellExecute`，其他类型走 `Launcher.LaunchFileAsync`。Android 通过 `ACTION_VIEW` 只读分享所选文档的内容 URI，私有缓存副本使用 `FileProvider`。只允许打开文档，避免将可执行文件或脚本当作普通附件运行。
+
+## 权限和 Guest 接入
+
+四阶段统一使用 `host:file-import.openPreview`。Guest 通过 `createFilePicker(pick, { read, release, openPreview })` 注入已声明的能力。预览只传当前文件引用，Host 校验归属和有效期。读取、缩略图和释放仍按各自能力授权。
+
+第一阶段在 DeepSeek Chat 中只接入输入框内用户自己选择的附件，沿用现有的 `openPreview({ fileId, reference: true })`。验收时点击待发送的图片和 Office 文档，检查预览、上传、重试、移除相互独立，已发送的消息不增加入口。后续三个阶段共用这个入口。
+
+## 四个交付阶段
+
+每部分覆盖四端。先写对应的分发和失败场景测试，再实现并用同一批样例在各端验收。
+
+| 顺序 | 交付内容 | 验收重点 |
+| --- | --- | --- |
+| 1. 统一入口、图片、Office 和外部打开 | Host 校验文件引用并按类型分发。保留图片预览。Apple 两端接 Quick Look，Windows 和 Android 用外部应用打开 Office。其他文件走外部打开。 | 同一 Guest 调用能在四端走到表中对应路径。图片体验不变。Quick Look 不支持时可转外部打开。没有关联应用时明确提示。失效引用无法打开。 |
+| 2. TXT、Markdown 和 JSON | 共用文本读取和预览窗口。TXT 支持换行、滚动、选择和复制。Markdown 复用 Supramark。JSON 支持格式化和高亮。 | 中文和长文本可读。无效 JSON 或 Markdown 渲染失败时显示原文。超过预览大小限制时提供外部打开选项。 |
+| 3. PDF | Apple 两端使用 PDFKit。Windows 和 Android 按需渲染可见页，补齐滚动、缩放和页面缓存。 | 多页文件可连续滚动、翻页和缩放。反复打开、关闭后释放文件和缓存。渲染失败时提供外部打开选项。 |
+| 4. 视频 | 接入四端播放器，提供播放、暂停、进度拖动和全屏。Windows 通过 ElementHost 承载 WPF 播放控件。 | 验证播放、拖动、退出全屏和关闭后停止播放。设备无法解码时可转外部打开。 |
+
+先做外部打开，后续每部分都能复用同一条失败处理路径。PDF 和视频可以在第一部分完成后独立推进。
