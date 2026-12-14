@@ -10,6 +10,41 @@ permissions:
   contents: read
 
 jobs:
+  build-macos:
+    name: Build ASP Agent (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ github.token }}
+          version: ${{ vars.PROTOC_VERSION || '29.3' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: asp-agent-macos
+      - name: Build Agent
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          test "$TAG" = "v$version"
+          cargo build --locked --release -p asp-agent
+          target/release/asp-agent --help
+          mkdir -p assets
+          cp target/release/asp-agent assets/asp-agent-macos-arm64
+          (cd assets && shasum -a 256 asp-agent-macos-arm64 > asp-agent-macos-arm64.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asp-agent-release-macos-arm64
+          path: assets/
+          if-no-files-found: error
+
   build:
     name: Build ASP Agent (${{ matrix.goarch }})
     strategy:
