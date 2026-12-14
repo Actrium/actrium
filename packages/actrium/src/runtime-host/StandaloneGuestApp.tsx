@@ -18,6 +18,7 @@ import {
   View,
 } from 'keel/host/preset';
 
+import { guestLoadingColors } from './guest-loading';
 import { GuestTextInput } from './GuestTextInput';
 import { GuestFlatList } from './GuestFlatList';
 import { ActrErrorPage } from './ActrErrorPage';
@@ -788,7 +789,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
               flex: 1,
               alignItems: 'center',
               justifyContent: 'center',
-              backgroundColor: '#101827',
+              backgroundColor: guestLoadingColors(Platform.OS).guest,
             }}
           >
             <NativeActivityIndicator color='#60a5fa' />

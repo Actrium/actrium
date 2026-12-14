@@ -29,6 +29,7 @@ try {
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { AppRegistry, LogBox, View, Text, NativeModules, Platform, StyleSheet, DeviceEventEmitter, LayoutChangeEvent } from 'react-native';
+import { guestLoadingColors } from './src/runtime-host/guest-loading';
 import { StandaloneGuestApp } from './src/runtime-host/StandaloneGuestApp';
 import { ActrErrorPage } from './src/runtime-host/ActrErrorPage';
 import { LibraryPage, type LibraryPageActions } from './src/runtime-host/LibraryPage';
@@ -60,7 +61,7 @@ if (Platform.OS === 'macos') {
 }
 
 // Loading fallback
-const LoadingFallback = () => <View style={styles.loading} />;
+const LoadingFallback = () => <View style={styles.guestWaiting} />;
 
 // Error boundary
 class ErrorBoundary extends React.Component<
@@ -297,7 +298,7 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
   // No systemAppType and no script - waiting for config
   if (!tab?.systemAppType) {
     return (
-      <View style={styles.loading} onLayout={handleLayout}>
+      <View style={styles.guestWaiting} onLayout={handleLayout}>
         <Text style={styles.loadingText}>Waiting for tab config...</Text>
       </View>
     );
@@ -315,6 +316,12 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+  },
+  guestWaiting: {
+    flex: 1,
+    backgroundColor: guestLoadingColors(Platform.OS).waiting,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   loading: {
     flex: 1,
