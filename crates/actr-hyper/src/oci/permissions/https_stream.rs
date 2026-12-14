@@ -87,6 +87,8 @@ pub(crate) struct StreamAccess {
 
 #[derive(Default)]
 struct TransferProgress {
+    #[cfg(feature = "wasm-engine")]
+    activation_closed: Option<Arc<Mutex<bool>>>,
     dispatch_id: Option<String>,
     outcome: Option<ActrResult<()>>,
     access_lost: Option<ActrError>,
@@ -104,34 +106,40 @@ impl TransferProgress {
 /// until the RPC reply is committed, even after the Guest returns.
 #[cfg(feature = "wasm-engine")]
 #[derive(Default)]
-pub(crate) struct StreamActivations(Mutex<ActivationState>);
-
-#[cfg(feature = "wasm-engine")]
-#[derive(Default)]
-struct ActivationState {
-    closed: bool,
-    accesses: Vec<Arc<StreamAccess>>,
+pub(crate) struct StreamActivations {
+    closed: Arc<Mutex<bool>>,
+    accesses: Mutex<Vec<Arc<StreamAccess>>>,
 }
 
 #[cfg(feature = "wasm-engine")]
 impl StreamActivations {
     pub(crate) fn track(&self, access: &Arc<StreamAccess>) -> ActrResult<()> {
-        let mut state = self.0.lock().unwrap();
-        if state.closed {
+        let mut accesses = self.accesses.lock().unwrap();
+        if *self.closed.lock().unwrap() {
             return Err(ActrError::TimedOut);
         }
-        state.accesses.push(Arc::clone(access));
+        access.progress.lock().unwrap().activation_closed = Some(self.closed.clone());
+        accesses.push(Arc::clone(access));
         Ok(())
     }
 
+    /// Serialize the reply ownership decision with the last pre-send check.
+    /// A losing timeout must leave the normal reply's streams running.
+    pub(crate) fn claim_expiry(&self, claim: impl FnOnce() -> bool) -> bool {
+        let mut closed = self.closed.lock().unwrap();
+        if !claim() {
+            return false;
+        }
+        *closed = true;
+        true
+    }
+
     pub(crate) fn abort(&self) -> Option<ActrError> {
-        // A first read either registers before this point or fails before
-        // signaling the worker, even if it already passed the scope check.
-        let mut state = self.0.lock().unwrap();
-        state.closed = true;
+        // Release the gate before taking any transfer's progress lock.
+        *self.closed.lock().unwrap() = true;
         let mut failure = None;
         let mut uncertain = None;
-        for access in &state.accesses {
+        for access in self.accesses.lock().unwrap().iter() {
             match access.abort_activation() {
                 Some(error @ ActrError::DeliveryUncertain { .. }) => {
                     uncertain.get_or_insert(error);
@@ -152,6 +160,16 @@ impl StreamAccess {
         let operation_id = may_have_side_effects.then(|| uuid::Uuid::new_v4().to_string());
         let mut progress = self.progress.lock().unwrap();
         self.check_locked(&mut progress)?;
+        // Holding progress until the ID is recorded ensures a timeout that
+        // loses this check observes the dispatch when it aborts the transfer.
+        #[cfg(feature = "wasm-engine")]
+        if progress
+            .activation_closed
+            .as_ref()
+            .is_some_and(|closed| *closed.lock().unwrap())
+        {
+            return Err(ActrError::TimedOut);
+        }
         progress.dispatch_id.clone_from(&operation_id);
         Ok(operation_id)
     }

@@ -187,16 +187,21 @@ impl ReplyDeliver {
     }
 
     fn try_deliver(&self, outcome: ReplyOutcome, timed_out: bool) {
-        if self
-            .state
-            .compare_exchange(
-                DELIVER_PENDING,
-                DELIVERED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_err()
-        {
+        let claim = || {
+            self.state
+                .compare_exchange(
+                    DELIVER_PENDING,
+                    DELIVERED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+        };
+        let claimed = match (timed_out, self.shared.scope.as_deref()) {
+            (true, Some(scope)) => scope.claim_reply_expiry(claim),
+            _ => claim(),
+        };
+        if !claimed {
             tracing::debug!(
                 request_id = %self.shared.dedup_key.request_id,
                 "explicit reply: late deliver degraded to no-op (RFC §5 first-write-wins)"
@@ -204,6 +209,14 @@ impl ReplyDeliver {
             return;
         }
         self.delivered.store(true, Ordering::Release);
+        // Stop pending transfers synchronously. Neither spawning the writer
+        // nor waiting for dedup may extend the window for a new POST.
+        let timeout_error = timed_out.then(|| {
+            self.shared
+                .scope
+                .as_deref()
+                .map_or(ActrError::TimedOut, RequestScope::reply_timeout)
+        });
 
         // Spawn off the current task so the sync `Deliver` call (fired inside
         // the `Completer` mutex or the pump continuation) never blocks. Prefer
@@ -220,7 +233,7 @@ impl ReplyDeliver {
                 }
                 let me = self.clone();
                 handle.spawn(async move {
-                    me.deliver_async(outcome, timed_out).await;
+                    me.deliver_async(outcome, timeout_error).await;
                 });
             }
             None => {
@@ -242,7 +255,7 @@ impl ReplyDeliver {
         }
     }
 
-    async fn deliver_async(self, outcome: ReplyOutcome, timed_out: bool) {
+    async fn deliver_async(self, outcome: ReplyOutcome, timeout_error: Option<ActrError>) {
         let ReplyOutcome {
             request_id: _,
             mut result,
@@ -251,14 +264,7 @@ impl ReplyDeliver {
 
         {
             let mut dedup = self.shared.dedup_state.lock().await;
-            if timed_out {
-                // The expiry scan has already won reply ownership. Compute
-                // the terminal error once and share it with every retry.
-                let error = self
-                    .shared
-                    .scope
-                    .as_deref()
-                    .map_or(ActrError::TimedOut, RequestScope::reply_timeout);
+            if let Some(error) = timeout_error {
                 dedup.finish_explicit_timeout(&self.shared.dedup_key, error.clone());
                 result = Err(error);
             } else {

@@ -241,6 +241,17 @@ impl RequestScope {
         result
     }
 
+    pub(crate) fn claim_reply_expiry(&self, claim: impl FnOnce() -> bool) -> bool {
+        #[cfg(feature = "wasm-engine")]
+        {
+            self.https_stream_activations().claim_expiry(claim)
+        }
+        #[cfg(not(feature = "wasm-engine"))]
+        {
+            claim()
+        }
+    }
+
     pub(crate) fn reply_timeout(&self) -> ActrError {
         #[cfg(feature = "wasm-engine")]
         // Expiry can win before the runner even allocates its invocation.

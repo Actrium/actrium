@@ -165,6 +165,90 @@ fn expiry_before_invocation_allocation_closes_future_registrations() {
     ));
 }
 
+#[cfg(feature = "wasm-engine")]
+#[test]
+fn only_the_winning_expiry_blocks_a_registered_dispatch() {
+    let scope = crate::request_scope::RequestScope::root(5_000);
+    let sent = access(permit());
+    let pending = access(permit());
+    let activations = scope.https_stream_activations();
+    activations.track(&sent).unwrap();
+    activations.track(&pending).unwrap();
+    assert!(!scope.claim_reply_expiry(|| false));
+    let id = sent.prepare_dispatch(true).unwrap().unwrap();
+    assert!(scope.claim_reply_expiry(|| true));
+    // The worker runs after ownership changed but before transfer cleanup.
+    assert!(matches!(
+        pending.prepare_dispatch(true),
+        Err(ActrError::TimedOut)
+    ));
+    assert!(matches!(
+        scope.reply_timeout(),
+        ActrError::DeliveryUncertain { operation_id, .. } if operation_id == id
+    ));
+}
+
+#[cfg(feature = "wasm-engine")]
+#[tokio::test]
+async fn reply_expiry_stops_registered_post_before_dedup_writeback() {
+    use crate::lifecycle::dedup::{DedupKey, DedupOutcome, DedupState};
+    use crate::lifecycle::outstanding_replies::OutstandingReplies;
+    use crate::lifecycle::reply_deliver::{ReplyDeliver, ReplySink};
+    use crate::transport::HostTransport;
+
+    let scope = crate::request_scope::RequestScope::root(5_000);
+    let dedup = Arc::new(tokio::sync::Mutex::new(DedupState::new()));
+    let mut writeback = dedup.lock().await;
+    let key = DedupKey::test_request("pending-post");
+    assert!(matches!(writeback.check_or_mark(&key), DedupOutcome::Fresh));
+    let DedupOutcome::InFlight(mut waiter) = writeback.check_or_mark(&key) else {
+        panic!("duplicate must wait for expiry");
+    };
+    let outstanding = Arc::new(OutstandingReplies::new());
+    let (deliver, _) = ReplyDeliver::new(
+        None,
+        None,
+        dedup.clone(),
+        outstanding.clone(),
+        outstanding.allocate_attempt_id(),
+        key,
+        None,
+        None,
+        None,
+        Vec::new(),
+        None,
+        ReplySink::Inproc {
+            response_tx: Arc::new(HostTransport::new()),
+            span: tracing::Span::none(),
+        },
+        true,
+        Some(scope.clone()),
+    );
+    let streams = HttpsStreams::new(CancellationToken::new());
+    let caller = invocation();
+    let handle = open(&streams, &caller).unwrap();
+    // The current-thread worker has been signaled but has not run yet.
+    let (_, pending) = streams
+        .read_with_activation(&caller, &handle, 0, |access| {
+            scope.https_stream_activations().track(access)
+        })
+        .unwrap();
+    deliver.deliver_expired();
+    assert!(pending.abort.is_cancelled());
+    assert!(pending.prepare_dispatch(true).is_err());
+    assert!(pending.progress.lock().unwrap().dispatch_id.is_none());
+    assert!(waiter.borrow().is_none());
+    drop(writeback);
+    tokio::time::timeout(Duration::from_secs(3), waiter.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        waiter.borrow().as_ref(),
+        Some(Err(ActrError::TimedOut))
+    ));
+}
+
 #[tokio::test(start_paused = true)]
 async fn close_releases_a_reservation_only_after_its_worker_exits() {
     let invocation = invocation();
