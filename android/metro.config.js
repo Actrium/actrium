@@ -82,6 +82,22 @@ const config = {
         };
       }
 
+      // pnpm resolves @goaskaway/supramark-engines into multiple peer variants
+      // (one per peer context). Metro bundles each variant separately, which
+      // splits the registerNativeEngineAdapter registry: d2/mermaid/plantuml
+      // register into one instance while supramark-rn's DiagramNode reads from
+      // another, so native diagram adapters are never found. Pin every
+      // supramark-engines import to the single project-level instance.
+      if (
+        moduleName === '@goaskaway/supramark-engines' ||
+        moduleName.startsWith('@goaskaway/supramark-engines/')
+      ) {
+        return {
+          type: 'sourceFile',
+          filePath: resolveFromProject(moduleName),
+        };
+      }
+
       return defaultResolve(context, moduleName, platform);
     },
   },
