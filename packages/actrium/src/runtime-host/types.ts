@@ -9,6 +9,8 @@ export type HistoryItemData = {
   title: string;
   appURL?: string;
   visitTime: number; // timestamp
+  visitDay?: { key: string; title: string };
+  visitTimeLabel?: string;
 };
 
 export type HistoryPageData = {

@@ -28,13 +28,14 @@ required_files=(
   "windows/src/BrowserExternalProtocolPolicy.cs"
   "windows/src/BrowserFindBar.cs"
   "windows/src/BrowserFindPolicy.cs"
-  "windows/src/BrowserBookmarksDocumentPolicy.cs"
   "windows/src/BrowserBookmarkStore.cs"
-  "windows/src/BrowserHistoryDocumentPolicy.cs"
   "windows/src/BrowserHistoryStore.cs"
+  "windows/src/BrowserLibrarySession.cs"
+  "windows/src/BrowserLibrarySnapshot.cs"
   "windows/src/BrowserStartPagePolicy.cs"
   "windows/src/BrowserStartPage.cs"
-  "windows/src/BrowserLocalListDocumentPolicy.cs"
+  "windows/src/MainForm.Library.cs"
+  "windows/rnw/LibraryTab.tsx"
   "windows/src/BrowserAppMenu.cs"
   "windows/src/BrowserEscapePolicy.cs"
   "windows/src/BrowserMenuCommand.cs"
@@ -516,11 +517,6 @@ for document_style_symbol in RootCss 'prefers-color-scheme: dark' ':root'; do
 done
 
 if ! rg -q 'BrowserDocumentStylePolicy.RootCss' \
-  windows/src/BrowserLocalListDocumentPolicy.cs; then
-  print_failure "Windows local list documents do not embed the shared stylesheet"
-fi
-
-if ! rg -q 'BrowserDocumentStylePolicy.RootCss' \
   windows/src/BrowserNavigationErrorPolicy.cs; then
   print_failure "Windows navigation error document does not embed the shared stylesheet"
 fi
@@ -798,7 +794,7 @@ if ! rg -q 'BrowserZoomPolicy' windows/tests/Program.cs; then
   print_failure "Windows tests do not exercise browser zoom policy"
 fi
 
-for navigation_call in GoBack GoForward Reload Stop NavigationPolicy HandleNavigationStarting HandleWebResourceRequested SyncStatusBarText NavigateBack NavigateForward NavigateHistoryDocument NavigateBookmarksDocument OpenNewWindowRequestAsync ReloadOrStopActiveTab ReloadActiveTab StopLoadingActiveTab OpenDeveloperTools OpenDownloadsFolder OpenLastDownload RevealLastDownloadInFolder TryGetLastCompletedDownloadPath SetLastCompletedDownload HasCompletedDownload ToggleActivePageBookmark RemoveBookmarkFromHostAsync RemoveHistoryEntryFromHostAsync IsAddressBookmarked RecordHistoryVisit ClearLocalHistory CopyActivePageAddress OpenActivePageInDefaultBrowser OpenLocalFile PrintActiveTab ClearBrowsingDataAsync SaveActiveTabAsPdfAsync ToggleContentBlocking PersistContentBlockingSettings SetSearchEngine SetRestorePreviousSession ZoomInActiveTab ZoomOutActiveTab ResetActiveTabZoom ToggleBrowserFullScreen OpenFindBar CloseFindBar FindInActiveTabAsync RepeatFind ReopenClosedTab DuplicateActiveTab RequestNewWindow TryHandleTabShortcut ProcessCmdKey; do
+for navigation_call in GoBack GoForward Reload Stop NavigationPolicy HandleNavigationStarting HandleWebResourceRequested SyncStatusBarText NavigateBack NavigateForward NavigateLibraryTab OpenNewWindowRequestAsync ReloadOrStopActiveTab ReloadActiveTab StopLoadingActiveTab OpenDeveloperTools OpenDownloadsFolder OpenLastDownload RevealLastDownloadInFolder TryGetLastCompletedDownloadPath SetLastCompletedDownload HasCompletedDownload ToggleActivePageBookmark IsAddressBookmarked RecordHistoryVisit ClearLocalHistory CopyActivePageAddress OpenActivePageInDefaultBrowser OpenLocalFile PrintActiveTab ClearBrowsingDataAsync SaveActiveTabAsPdfAsync ToggleContentBlocking PersistContentBlockingSettings SetSearchEngine SetRestorePreviousSession ZoomInActiveTab ZoomOutActiveTab ResetActiveTabZoom ToggleBrowserFullScreen OpenFindBar CloseFindBar FindInActiveTabAsync RepeatFind ReopenClosedTab DuplicateActiveTab RequestNewWindow TryHandleTabShortcut ProcessCmdKey; do
   if ! rg -q "$navigation_call" windows/src/MainForm.cs; then
     print_failure "Windows shell is missing browser navigation behavior: $navigation_call"
   fi
@@ -910,37 +906,40 @@ if ! rg -q 'BrowserStorageDatabase' windows/src/BrowserBookmarkStore.cs; then
   print_failure "Windows browser bookmark store does not use the shared browser storage database"
 fi
 
-for bookmarks_document_symbol in BuildDocument Title BrowserBookmarkItemSnapshot data-remove-bookmark; do
-  if ! rg -q "$bookmarks_document_symbol" windows/src/BrowserBookmarksDocumentPolicy.cs; then
-    print_failure "Windows bookmarks document policy is missing symbol: $bookmarks_document_symbol"
+for library_call in NavigateLibraryTab RefreshLibraryAsync RemoveLibraryBookmark RemoveLibraryHistoryVisit; do
+  if ! rg -q "$library_call" windows/src/MainForm.Library.cs; then
+    print_failure "Windows shell is missing RN library behavior: $library_call"
   fi
 done
 
-for local_list_document_symbol in BuildDocument BrowserLocalListDocumentOptions BrowserLocalListDocumentItem data-page-size data-page-number removeHostMethod; do
-  if ! rg -q "$local_list_document_symbol" windows/src/BrowserLocalListDocumentPolicy.cs; then
-    print_failure "Windows local list document policy is missing symbol: $local_list_document_symbol"
+for library_snapshot_file in windows/src/MainForm.Library.cs "$test_project" windows/tests/Program.cs; do
+  if ! rg -q 'BrowserLibrarySnapshot' "$library_snapshot_file"; then
+    print_failure "Windows library is missing RN snapshot wiring: $library_snapshot_file"
   fi
 done
 
-for local_list_document_call in BrowserLocalListDocumentPolicy BrowserLocalListDocumentOptions; do
-  if ! rg -q "$local_list_document_call" windows/src/BrowserBookmarksDocumentPolicy.cs windows/src/BrowserHistoryDocumentPolicy.cs "$test_project"; then
-    print_failure "Windows generated list pages do not use shared local list behavior: $local_list_document_call"
-  fi
-done
+if ! rg -q 'LibraryPage' windows/rnw/LibraryTab.tsx; then
+  print_failure "Windows renderer does not use the shared RN library page"
+fi
+
+if rg -q 'NavigateToString|NavigateGeneratedDocument|BuildDocument' \
+  windows/src/MainForm.Library.cs windows/src/BrowserLibrarySnapshot.cs; then
+  print_failure "Windows library still generates HTML"
+fi
 
 if ! rg -q 'BrowserBookmark' "$test_project"; then
-  print_failure "Windows tests do not link browser bookmark store and document policy"
+  print_failure "Windows tests do not link the browser bookmark store"
 fi
 
 if ! rg -q 'BrowserBookmark' windows/tests/Program.cs; then
-  print_failure "Windows tests do not exercise browser bookmark store and document policy"
+  print_failure "Windows tests do not exercise the browser bookmark store"
 fi
 
 if ! rg -q 'migrates legacy browser bookmark json to sqlite' windows/tests/Program.cs; then
   print_failure "Windows tests do not cover bookmark JSON-to-SQLite migration"
 fi
 
-for bookmark_call in BookmarkPage ShowBookmarks NavigateBookmarksDocument ToggleActivePageBookmark RemoveBookmarkFromHostAsync BrowserBookmarksDocumentPolicy BrowserBookmarkStore IsAddressBookmarked; do
+for bookmark_call in BookmarkPage ShowBookmarks ToggleActivePageBookmark BrowserBookmarkStore IsAddressBookmarked; do
   if ! rg -q "$bookmark_call" windows/src/MainForm.cs; then
     print_failure "Windows shell is missing browser bookmark behavior: $bookmark_call"
   fi
@@ -964,25 +963,19 @@ if ! rg -q 'BrowserStorageDatabase' windows/src/BrowserHistoryStore.cs; then
   print_failure "Windows browser history store does not use the shared browser storage database"
 fi
 
-for history_document_symbol in BuildDocument Title BrowserHistoryVisit data-remove-history; do
-  if ! rg -q "$history_document_symbol" windows/src/BrowserHistoryDocumentPolicy.cs; then
-    print_failure "Windows history document policy is missing symbol: $history_document_symbol"
-  fi
-done
-
 if ! rg -q 'BrowserHistory' "$test_project"; then
-  print_failure "Windows tests do not link browser history store and document policy"
+  print_failure "Windows tests do not link the browser history store"
 fi
 
 if ! rg -q 'BrowserHistory' windows/tests/Program.cs; then
-  print_failure "Windows tests do not exercise browser history store and document policy"
+  print_failure "Windows tests do not exercise the browser history store"
 fi
 
 if ! rg -q 'migrates legacy browser history json to sqlite' windows/tests/Program.cs; then
   print_failure "Windows tests do not cover history JSON-to-SQLite migration"
 fi
 
-for history_call in ShowHistory NavigateHistoryDocument BrowserHistoryDocumentPolicy BrowserHistoryStore RecordHistoryVisit RemoveHistoryEntryFromHostAsync ClearLocalHistory; do
+for history_call in ShowHistory BrowserHistoryStore RecordHistoryVisit ClearLocalHistory; do
   if ! rg -q "$history_call" windows/src/MainForm.cs; then
     print_failure "Windows shell is missing browser history behavior: $history_call"
   fi
@@ -1350,9 +1343,7 @@ for host_method in \
   'actro\.host\.selectTab' \
 	  'actro\.host\.navigate' \
 	  'actro\.host\.getTabs' \
-	  'actro\.host\.getActiveTab' \
-	  'actro\.host\.removeBookmark' \
-	  'actro\.host\.removeHistoryEntry'
+	  'actro\.host\.getActiveTab'
 do
   if ! rg -q "$host_method" windows/src/HostMessageBridge.cs windows/src/HostBridgeProtocol.cs; then
     print_failure "Windows host bridge does not expose method: $host_method"
@@ -1371,9 +1362,7 @@ for host_action in \
   SelectTabFromHostAsync \
 	  NavigateFromHostAsync \
 	  GetTabsForHost \
-	  GetActiveTabForHost \
-	  RemoveBookmarkFromHostAsync \
-	  RemoveHistoryEntryFromHostAsync
+	  GetActiveTabForHost
 do
   if ! rg -q "$host_action" windows/src/MainForm.cs; then
     print_failure "Windows shell is missing host bridge action: $host_action"

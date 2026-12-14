@@ -31,7 +31,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { AppRegistry, LogBox, View, Text, NativeModules, Platform, StyleSheet, DeviceEventEmitter, LayoutChangeEvent } from 'react-native';
 import { StandaloneGuestApp } from './src/runtime-host/StandaloneGuestApp';
 import { ActrErrorPage } from './src/runtime-host/ActrErrorPage';
-import { LibraryPage } from './src/runtime-host/LibraryPage';
+import { LibraryPage, type LibraryPageActions } from './src/runtime-host/LibraryPage';
 import type { BookmarkData, HistoryGroupData, HistoryItemData, HistoryPageData, SystemAppType } from './src/runtime-host/types';
 
 // System apps share one Renderer runtime and are already present in this
@@ -140,6 +140,28 @@ const SystemPlaceholder: React.FC<{ appType: string }> = ({ appType }) => (
   </View>
 );
 
+function nativeLibraryActions(kind: 'history' | 'bookmarks', tabId: string, windowId?: string): LibraryPageActions {
+  if (kind === 'history') {
+    const native = NativeModules.HistoryModule;
+    if (!native) return {};
+    return {
+      open: (id: string) => windowId && typeof native.openHistoryItemInWindow === 'function'
+        ? native.openHistoryItemInWindow(tabId, windowId, id)
+        : native.openHistoryItem(tabId, id),
+      remove: (id: string) => native.deleteHistoryItem(tabId, id),
+      setPage: typeof native.setHistoryPage === 'function'
+        ? (index: number) => native.setHistoryPage(tabId, index)
+        : undefined,
+    };
+  }
+  const native = NativeModules.BookmarksModule;
+  if (!native) return {};
+  return {
+    open: (id: string) => native.openBookmark(tabId, id),
+    remove: (id: string) => native.deleteBookmark(tabId, id),
+  };
+}
+
 const SystemAppContent: React.FC<{ tab: NonNullable<SystemAppProps['tab']> }> = ({ tab }) => {
   const appType: string | undefined = tab.systemAppType;
   switch (appType) {
@@ -155,9 +177,11 @@ const SystemAppContent: React.FC<{ tab: NonNullable<SystemAppProps['tab']> }> = 
         </View>
       );
     case 'history':
-      return <LibraryPage kind="history" tabId={tab.id} windowId={tab.windowId} items={tab.historyItems ?? []} page={tab.historyPage} />;
+      return <LibraryPage kind="history" items={tab.historyItems ?? []} page={tab.historyPage}
+        actions={nativeLibraryActions('history', tab.id, tab.windowId)} />;
     case 'bookmarks':
-      return <LibraryPage kind="bookmarks" tabId={tab.id} items={tab.bookmarks ?? []} />;
+      return <LibraryPage kind="bookmarks" items={tab.bookmarks ?? []}
+        actions={nativeLibraryActions('bookmarks', tab.id)} />;
     case 'bookmarkTags':
     case 'settings':
     case 'globalSearch':

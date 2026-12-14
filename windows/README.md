@@ -33,18 +33,14 @@ Native Windows WebView2 browser shell for Actrium.
   blocking toggle state.
 - `src/BrowserBookmarkStore.cs` owns Windows-local browser bookmark snapshots for
   explicit page bookmarks, backed by the shared browser SQLite schema.
-- `src/BrowserBookmarksDocumentPolicy.cs` generates the `about:bookmarks` list
-  with controls to open and remove bookmarks.
-- `src/BrowserLocalListDocumentPolicy.cs` owns shared generated-list chrome for
-  the Windows history and bookmarks pages.
+- `src/BrowserLibrarySnapshot.cs` supplies history and bookmarks to the shared
+  React Native `LibraryPage`.
 - `src/BrowserHistoryStore.cs` owns Windows-local browser history snapshots for
   successful non-private external navigations, backed by the shared browser
   SQLite schema.
 - `src/BrowserStorageDatabase.cs` adapts the Rust-owned `actro_browser.db`
   schema and repository SQL to Windows through `Microsoft.Data.Sqlite`, including
   one-time import from the older JSON files.
-- `src/BrowserHistoryDocumentPolicy.cs` generates `about:history` with visits
-  grouped by local date and 200 entries per page.
 - `src/BrowserMenuCommand.cs`, `src/BrowserMenuModel.cs` and
   `src/BrowserAppMenu.cs` own the compact application menu (Chrome/Edge
   three-dot style): the command enum, the menu tree with shortcuts and aliases
@@ -131,11 +127,10 @@ Keep Windows-owned behavior in this app:
   `--url`, `--private`, `--private-window`, and `--incognito`.
 - Browser chrome, Windows-local navigation policy, address bar search fallback,
   native home-page document generation, navigation failure pages, navigation
-  state, page title/status sync, and generated local history/bookmarks-page
-  rendering.
+  state, page title/status sync, and RNW rendering for history and bookmarks.
 - Address-bar search engine selection and its persisted Windows-local setting.
 - Browser bookmarks, explicit bookmark/unbookmark commands, bookmark menu state,
-  and local bookmark-page rendering.
+  and the shared RN bookmark page.
 - Browser history recording for non-private external navigations and local
   history clearing from normal windows.
 - Lightweight content blocking for WebView2 subresources and its persisted
@@ -265,24 +260,19 @@ store. The operation intentionally does not clear profile settings, autofill, or
 saved passwords. Prompt and status text stay testable through
 `BrowserBrowsingDataPolicy`; the profile operation remains in `MainForm`.
 
-Browser history is Windows-owned in this first slice. `MainForm` records
-successful non-private external navigations and handles the generated page's
-remove action, `BrowserHistoryStore` persists through `BrowserStorageDatabase`
-into the Rust-owned `actro_browser.db` schema, and
-`BrowserHistoryDocumentPolicy` renders `about:history` through
-`BrowserLocalListDocumentPolicy`. Older
-`browser-history.json` files are imported once. WebView2 event timing,
-private-window rules, generated document routing, and host-bridge action
-dispatch stay in the Windows shell.
+`MainForm` records successful non-private navigations and handles bookmark
+commands. The Windows stores persist browser history and bookmarks through
+`BrowserStorageDatabase` into the Rust-owned `actro_browser.db` schema and import
+older JSON files once. The shell applies the private-window rules and resolves
+entry actions through the existing tab navigation and storage APIs.
 
-Browser bookmarks are Windows-owned in this first slice too. `MainForm` handles
-the explicit bookmark/unbookmark command and the generated page's remove action,
-`BrowserBookmarkStore` persists through `BrowserStorageDatabase` into the
-Rust-owned `actro_browser.db` schema, and `BrowserBookmarksDocumentPolicy`
-renders `about:bookmarks`. Older `browser-bookmarks.json` files are imported
-once. The History and Bookmarks commands select an existing system tab or open
-a new one. Entries open in a new tab. Legacy `actro://history` and
-`actro://bookmarks` addresses resolve to the corresponding `about:` pages.
+`about:history` and `about:bookmarks` use the `LibraryPage` component shared
+with macOS. System tabs in the same browser profile use one RNW Helper, started
+when the first system tab opens and released when the last system tab closes.
+Each tab has its own list and history uses 200 visits per page. The History and
+Bookmarks commands select an existing system tab or open a new one. Entries
+open in a new tab. Legacy `actro://history` and `actro://bookmarks` addresses
+resolve to the corresponding `about:` pages.
 
 The navigation policy is also Windows-owned. It is extracted from `MainForm` so
 toolbar entry, local file opening, startup URLs, host-bridge navigation, and
