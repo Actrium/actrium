@@ -898,8 +898,10 @@ pub(crate) struct WebSocketDataLane<S = WsWrite> {
     /// Direct-session retirement cancels writers before the sink is dropped.
     session: Option<super::SecureCell>,
 
-    /// Receive channel (independent, routed by dispatcher, uses Bytes for zero-copy)
-    rx: Arc<Mutex<mpsc::Receiver<bytes::Bytes>>>,
+    /// Receive channel (independent, routed by dispatcher, uses Bytes for zero-copy).
+    /// Wrapped in `Option` so connection teardown can drop buffered frames
+    /// immediately even if another handle still holds a clone of this lane.
+    rx: Arc<Mutex<Option<mpsc::Receiver<bytes::Bytes>>>>,
 }
 
 // Cloning a lane shares the sink; the sink itself need not implement Clone.
@@ -938,7 +940,15 @@ impl<S> WebSocketDataLane<S> {
             sink,
             payload_type,
             session: None,
-            rx: Arc::new(Mutex::new(rx)),
+            rx: Arc::new(Mutex::new(Some(rx))),
+        }
+    }
+
+    /// Drop any buffered inbound frames immediately when the owning connection
+    /// tears down, even if another handle still holds a clone of this lane.
+    pub(crate) fn try_close_receive_queue(&self) {
+        if let Ok(mut receiver) = self.rx.try_lock() {
+            receiver.take();
         }
     }
 }
@@ -1040,15 +1050,24 @@ where
 
     async fn recv(&self) -> NetworkResult<bytes::Bytes> {
         let mut receiver = self.rx.lock().await;
-        receiver
-            .recv()
+        let Some(rx) = receiver.as_mut() else {
+            return Err(NetworkError::ChannelClosed(
+                "DataLane receiver closed".to_string(),
+            ));
+        };
+        rx.recv()
             .await
             .ok_or_else(|| NetworkError::ChannelClosed("DataLane receiver closed".to_string()))
     }
 
     async fn try_recv(&self) -> NetworkResult<Option<bytes::Bytes>> {
         let mut receiver = self.rx.lock().await;
-        match receiver.try_recv() {
+        let Some(rx) = receiver.as_mut() else {
+            return Err(NetworkError::ChannelClosed(
+                "Lane receiver closed".to_string(),
+            ));
+        };
+        match rx.try_recv() {
             Ok(data) => Ok(Some(data)),
             Err(mpsc::error::TryRecvError::Empty) => Ok(None),
             Err(mpsc::error::TryRecvError::Disconnected) => Err(NetworkError::ChannelClosed(

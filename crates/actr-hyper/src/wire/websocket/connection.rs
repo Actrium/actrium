@@ -98,6 +98,10 @@ pub(crate) struct WebSocketConnection {
     /// Lane Cache: PayloadType -> Lane (using array index, 5 fixed elements)
     lane_cache: LaneCache<5>,
 
+    /// Underlying WebSocketDataLane handles so teardown can drop buffered
+    /// inbound frames even if another caller still holds a cloned DataLane.
+    raw_lanes: Arc<RwLock<[Option<Arc<WebSocketDataLane>>; 5]>>,
+
     /// connection status
     connected: Arc<AtomicBool>,
 
@@ -121,6 +125,7 @@ impl WebSocketConnection {
             sink: Arc::new(Mutex::new(None)), // initial begin as None
             router: Arc::new(RwLock::new([None, None, None, None, None])),
             lane_cache: Arc::new(RwLock::new([None, None, None, None, None])),
+            raw_lanes: Arc::new(RwLock::new([None, None, None, None, None])),
             connected: Arc::new(AtomicBool::new(false)),
             secure: SecureCell::new(SecureChannelState::New),
             teardown: Arc::new(CancelOnDrop(CancellationToken::new())),
@@ -175,12 +180,15 @@ impl WebSocketConnection {
     ) -> Self {
         let router: Arc<RwLock<[Option<mpsc::Sender<bytes::Bytes>>; 5]>> =
             Arc::new(RwLock::new([None, None, None, None, None]));
+        let raw_lanes: Arc<RwLock<[Option<Arc<WebSocketDataLane>>; 5]>> =
+            Arc::new(RwLock::new([None, None, None, None, None]));
         let connected = Arc::new(AtomicBool::new(true));
 
         let teardown = Arc::new(CancelOnDrop(CancellationToken::new()));
         Self::spawn_dispatcher(
             stream,
             router.clone(),
+            raw_lanes.clone(),
             connected.clone(),
             secure.clone(),
             teardown.0.clone(),
@@ -192,6 +200,7 @@ impl WebSocketConnection {
             sink: Arc::new(Mutex::new(Some(sink))),
             router,
             lane_cache: Arc::new(RwLock::new([None, None, None, None, None])),
+            raw_lanes,
             connected,
             secure,
             teardown,
@@ -216,6 +225,7 @@ impl WebSocketConnection {
         + Send
         + 'static,
         router: Arc<RwLock<[Option<mpsc::Sender<bytes::Bytes>>; 5]>>,
+        raw_lanes: Arc<RwLock<[Option<Arc<WebSocketDataLane>>; 5]>>,
         connected: Arc<AtomicBool>,
         secure: SecureCell,
         shutdown: CancellationToken,
@@ -291,6 +301,10 @@ impl WebSocketConnection {
             connected.store(false, Ordering::Release);
             secure.drive_terminal(SecureChannelState::Closed);
             *router.write().await = [None, None, None, None, None];
+            let drained = std::mem::take(&mut *raw_lanes.write().await);
+            for lane in drained.into_iter().flatten() {
+                lane.try_close_receive_queue();
+            }
 
             tracing::debug!("📡 WebSocket dispatcher rollback exit ");
         })
@@ -396,10 +410,9 @@ impl WebSocketConnection {
         // Create WebSocketDataLane, wrapped in `SecureDataLane` so the cached
         // lane gates both outbound `send()` and the response-reader `recv()`
         // on this session's `SecureCell` (RFC-0563 review point 3).
-        let lane: Arc<dyn DataLane> = Arc::new(SecureDataLane::new(
-            Arc::new(WebSocketDataLane::new(sink, payload_type, rx)),
-            self.secure.clone(),
-        ));
+        let raw_lane = Arc::new(WebSocketDataLane::new(sink, payload_type, rx));
+        self.raw_lanes.write().await[payload_type as usize] = Some(Arc::clone(&raw_lane));
+        let lane: Arc<dyn DataLane> = Arc::new(SecureDataLane::new(raw_lane, self.secure.clone()));
         Ok(lane)
     }
 
@@ -431,6 +444,14 @@ impl WebSocketConnection {
         // clear blank Lane Cache
         let mut cache = self.lane_cache.write().await;
         *cache = [None, None, None, None, None];
+
+        // Drop any buffered inbound lane frames immediately so shared Relay
+        // receive permits are released even if another handle still holds a
+        // cloned DataLane.
+        let drained = std::mem::take(&mut *self.raw_lanes.write().await);
+        for lane in drained.into_iter().flatten() {
+            lane.try_close_receive_queue();
+        }
 
         tracing::info!("WebSocketConnection closed");
         Ok(())

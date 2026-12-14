@@ -474,8 +474,13 @@ async fn relay_seven_mib_upload_survives_stalled_service_receiver_and_preserves_
         .await
         .expect("Service receiver should stall on chunk 1");
 
-    // Wait until well over 16 chunks have been pushed onto Relay while the
-    // Service stream consumer is still stalled.
+    // Wait until the uploader has pushed more than 16 chunks while the Service
+    // stream callback is still stalled. With default node capacities (64 stream
+    // worker slots + 100 lane slots), downstream queues can absorb these chunks;
+    // Relay-queue backlog past 16 slots is exercised deterministically by the
+    // 200-frame unit test in `wire/relay_tests.rs`, while this E2E test verifies
+    // 7 MiB Relay upload integrity, ordered delivery, `FinishUpload`, and
+    // concurrent second-peer RPC progress.
     tokio::time::timeout(Duration::from_secs(10), async {
         while *sent_rx.borrow_and_update() < 32 {
             sent_rx.changed().await.unwrap();

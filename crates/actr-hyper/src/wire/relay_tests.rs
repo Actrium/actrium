@@ -1481,16 +1481,218 @@ async fn noisy_peer_cannot_exhaust_shared_receive_budget_for_other_peers() {
     );
     assert!(healthy_conn.is_connected());
 
-    // Tearing down the noisy channel returns its buffered reservations to the shared budget.
+    // Tearing down the noisy channel must return all shared receive permits even
+    // while the stalled stream callback has NOT been released yet.
     fixture.client.close_channel(42).await;
-    noisy_release.notify_one();
     tokio::time::timeout(Duration::from_secs(3), async {
         while shared_budget.available_permits() != SHARED_RECEIVE_BUDGET_BYTES {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("closing noisy channel must return shared receive permits");
+    .expect("closing noisy channel must return shared receive permits before callback resumes");
+    noisy_release.notify_one();
+}
+
+#[tokio::test]
+async fn stalled_lane_releases_shared_permits_on_channel_teardown_and_reconnect() {
+    let mut fixture =
+        Fixture::new_with_registry(true, Arc::new(DataChunkRegistry::with_capacity(1))).await;
+    let shared_budget = Arc::new(Semaphore::new(SHARED_RECEIVE_BUDGET_BYTES));
+    let noisy_peer = fixture.remote.clone();
+    let other_peer = ActrId::from_string_repr("3.test@example.com").unwrap();
+    let (mut noisy_remote, noisy_conn) = fixture
+        .connect_peer_channel(42, noisy_peer.clone(), &shared_budget)
+        .await;
+    let (mut other_remote, other_conn) = fixture
+        .connect_peer_channel(43, other_peer, &shared_budget)
+        .await;
+
+    // Even if another caller still holds a cloned DataLane handle for the
+    // channel being torn down, buffered inbound frames must still be dropped.
+    let _held_lane = noisy_conn
+        .get_lane(PayloadType::StreamReliable)
+        .await
+        .unwrap();
+
+    let stalled = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    {
+        let stalled = stalled.clone();
+        let release = release.clone();
+        fixture.registry.register(
+            "stalled-teardown-stream".into(),
+            Arc::new(move |chunk, _| {
+                let stalled = stalled.clone();
+                let release = release.clone();
+                Box::pin(async move {
+                    if chunk.sequence == 1 {
+                        stalled.notify_one();
+                        release.notified().await;
+                    }
+                    Ok(())
+                })
+            }),
+        );
+    }
+
+    let other_received = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+    let other_done = Arc::new(Notify::new());
+    {
+        let other_received = other_received.clone();
+        let other_done = other_done.clone();
+        fixture.registry.register(
+            "other-peer-stream".into(),
+            Arc::new(move |chunk, _| {
+                let other_received = other_received.clone();
+                let other_done = other_done.clone();
+                Box::pin(async move {
+                    let mut seqs = other_received.lock().unwrap();
+                    seqs.push(chunk.sequence);
+                    if seqs.len() == 20 {
+                        other_done.notify_one();
+                    }
+                    Ok(())
+                })
+            }),
+        );
+    }
+
+    // Stall the stream worker on chunk 1, then fill the 100-slot DataLane and
+    // block the WebSocketGate lane reader inside `dispatch_with_context`.
+    let big_chunk = vec![0xCD; 60 * 1024];
+    for record in noisy_remote
+        .send(
+            &encode_stream_reliable_frame("stalled-teardown-stream", 1, &big_chunk),
+            fixture.now,
+        )
+        .unwrap()
+    {
+        fixture
+            .client
+            .receive_secure(42, Bytes::from(record), &fixture.transport, &shared_budget)
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(3), stalled.notified())
+        .await
+        .expect("consumer should stall on chunk 1");
+
+    // Push 115 more 60 KiB chunks (~6.9 MiB): fills the 1-slot stream worker,
+    // blocks the lane reader in `dispatch_with_context`, fills all 100 lane slots,
+    // and leaves additional frames buffered in the Relay channel queue.
+    for seq in 2..=116u64 {
+        for record in noisy_remote
+            .send(
+                &encode_stream_reliable_frame("stalled-teardown-stream", seq, &big_chunk),
+                fixture.now,
+            )
+            .unwrap()
+        {
+            fixture
+                .client
+                .receive_secure(42, Bytes::from(record), &fixture.transport, &shared_budget)
+                .await
+                .unwrap();
+        }
+    }
+    // Let the dispatcher drain frames from the Relay queue into the 100-slot lane
+    // so the lane itself is filled and the gate reader is blocked in dispatch.
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    assert!(
+        shared_budget.available_permits() < SHARED_RECEIVE_BUDGET_BYTES - 6 * 1024 * 1024,
+        "shared budget should be heavily occupied by buffered lane + relay frames"
+    );
+
+    // Tear down channel 42 while the callback stays stalled. Shared permits
+    // must fully recover BEFORE releasing the stalled callback.
+    fixture.client.close_channel(42).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while shared_budget.available_permits() != SHARED_RECEIVE_BUDGET_BYTES {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("tearing down channel must recover all shared permits while callback stays stalled");
+
+    // Reconnect the SAME peer on a fresh channel (fresh 9 MiB per-peer budget)
+    // while the old stream callback is still stalled, saturate its new per-peer
+    // budget as well, and verify the other peer still makes progress on the
+    // shared transport.
+    let (mut reconnected_remote, _reconnected_conn) = fixture
+        .connect_peer_channel(44, noisy_peer, &shared_budget)
+        .await;
+    let mut reconnected_overload = None;
+    for seq in 1..=200u64 {
+        let records = reconnected_remote
+            .send(
+                &encode_stream_reliable_frame("stalled-teardown-stream", seq, &big_chunk),
+                fixture.now,
+            )
+            .unwrap();
+        for record in records {
+            if let Err(err) = fixture
+                .client
+                .receive_secure(44, Bytes::from(record), &fixture.transport, &shared_budget)
+                .await
+            {
+                reconnected_overload = Some(err);
+                break;
+            }
+        }
+        if reconnected_overload.is_some() {
+            break;
+        }
+    }
+    assert!(
+        reconnected_overload
+            .expect("reconnected noisy peer should hit its own per-peer budget")
+            .to_string()
+            .contains("per-peer receive byte budget exhausted"),
+        "reconnected peer should hit per-peer limit rather than shared transport exhaustion"
+    );
+    assert!(
+        shared_budget.available_permits()
+            >= SHARED_RECEIVE_BUDGET_BYTES - PEER_RECEIVE_BUDGET_BYTES,
+        "shared budget must still have room for other peers after reconnect"
+    );
+
+    for seq in 1..=20u64 {
+        for record in other_remote
+            .send(
+                &encode_stream_reliable_frame("other-peer-stream", seq, b"still-healthy"),
+                fixture.now,
+            )
+            .unwrap()
+        {
+            fixture
+                .client
+                .receive_secure(43, Bytes::from(record), &fixture.transport, &shared_budget)
+                .await
+                .unwrap();
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(3), other_done.notified())
+        .await
+        .expect("second peer must continue making progress after noisy peer reconnect");
+    assert_eq!(
+        *other_received.lock().unwrap(),
+        (1..=20).collect::<Vec<_>>()
+    );
+    assert!(other_conn.is_connected());
+
+    // Closing the reconnected channel also recovers all shared permits while
+    // the callback is still stalled.
+    fixture.client.close_channel(44).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while shared_budget.available_permits() != SHARED_RECEIVE_BUDGET_BYTES {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("closing reconnected channel must recover all shared permits while stalled");
+
+    release.notify_one();
 }
 
 #[tokio::test]
