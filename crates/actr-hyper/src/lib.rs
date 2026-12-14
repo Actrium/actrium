@@ -83,6 +83,23 @@ pub mod config;
 ))]
 pub mod egress;
 pub mod error;
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    feature = "wasm-engine",
+    not(all(
+        feature = "oci-engine",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))
+))]
+#[path = "oci/permissions/https_stream.rs"]
+mod https_stream;
+#[cfg(all(
+    feature = "oci-engine",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) use oci::https_stream;
 
 // Runtime error re-exports (from actr_protocol, distinct from HyperError)
 pub mod runtime_error;

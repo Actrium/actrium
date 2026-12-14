@@ -2350,6 +2350,7 @@ async fn workload(
             source_sha256: deployment.package.service.sha256,
             dependencies: deployment.dependencies,
             public_https: deployment.public_https,
+            streaming_https: BTreeMap::new(),
             http_terminals: deployment.http_terminals,
         };
         let path = state.join("managed-egress.json");

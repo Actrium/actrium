@@ -12,7 +12,7 @@ import {
   tell as hostTell,
   unregisterStream as hostUnregisterStream,
   workloadConfig as hostWorkloadConfig,
-} from 'actr:workload/host@0.8.0';
+} from 'actr:workload/host@0.9.0';
 
 export type PayloadBytes = Uint8Array | ArrayBuffer | ArrayLike<number>;
 

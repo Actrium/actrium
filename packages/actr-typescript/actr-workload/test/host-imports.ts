@@ -142,7 +142,7 @@ export async function replyError(
 
 export async function discover(
   ctxToken: bigint,
-  targetType: ActrType,
+  _targetType: ActrType,
 ): Promise<ActrId> {
   record(ctxToken, 'discover');
   return {

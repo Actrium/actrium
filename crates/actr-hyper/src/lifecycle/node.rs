@@ -1251,9 +1251,9 @@ pub(crate) struct Inner {
     #[cfg(feature = "dynclib-engine")]
     native_reply_modes: Option<crate::dynclib::DynclibReplyModes>,
 
-    /// Component packages opt into the explicit reply boundary only when the
-    /// compiled component imports `actr:workload/host@0.6.0`. V2 components
-    /// with no such import retain the direct dispatch-return contract.
+    /// Components opt into the explicit reply boundary by importing `reply`
+    /// or `reply-sync` from `actr:workload/host@0.9.0`. Other components
+    /// return their response bytes directly from dispatch.
     pub(crate) package_uses_explicit_reply_boundary: bool,
 
     /// In-memory conflict-key dispatch scheduler (B2). `None` = the scheduler is
@@ -2533,9 +2533,18 @@ impl Inner {
         #[cfg(feature = "wasm-engine")]
         let broker = self.workload_dispatch.egress_broker().cloned();
         #[cfg(feature = "wasm-engine")]
-        let scope = if scope.is_none() && broker.is_some() && envelope.timeout_ms > 0 {
-            // A regular remote call has a wire budget but no request scope.
-            let budget = Duration::from_millis(envelope.timeout_ms as u64);
+        let scope = if scope.is_none()
+            && broker.is_some()
+            && (arrival_reply_deadline.is_some()
+                || (self.package_uses_explicit_reply_boundary && reply_sink.is_some()))
+        {
+            // Share the activation gate with the reply writer even for a TELL
+            // whose only expiry is the outstanding-reply TTL. Admission time
+            // has already consumed part of a regular caller's wire budget.
+            let budget = arrival_reply_deadline.map_or(
+                crate::lifecycle::dedup::INFLIGHT_TTL,
+                crate::lifecycle::dedup::remaining_reply_budget,
+            );
             let Some(deadline) = tokio::time::Instant::now().checked_add(budget) else {
                 return ready_continuation(Err(ActrError::InvalidArgument(
                     "RPC timeout exceeds the supported deadline range".into(),
@@ -5072,13 +5081,10 @@ impl Inner {
                             break;
                         }
                         _ = ticker.tick() => {
-                            // Couple the two sweeps on the same tick so a
-                            // leaked EXPLICIT reply is freed on both sides
-                            // together. Only EXPLICIT-originated InFlight
-                            // entries (exactly the ids in the
-                            // outstanding_replies registry) are swept from
-                            // dedup — RETURN InFlight entries are retained
-                            // until `complete` (RFC-0323 §5: retain RETURN).
+                            // Expired EXPLICIT writers commit their outcome
+                            // to dedup before sending the reply. The sweep
+                            // returns only entries for which no writer could
+                            // be started. RETURN entries are never swept here.
                             // The clock reads stay inside the exempt
                             // dedup/outstanding_replies modules.
                             let leaked =
