@@ -1,4 +1,4 @@
-//! WasmWorkloadV2 — the `actr:workload@0.8.0` async-world execution path.
+//! WasmWorkloadV2 — the `actr:workload@0.9.0` async-world execution path.
 //!
 //! The sole actr:workload execution path (the 0.1.0 synchronous serial
 //! world is retired — a component exporting it is rejected at load by
@@ -399,8 +399,7 @@ impl HostWithStore<HostState> for HostState {
                 let (batch, access) =
                     streams.read_with_activation(&entry.ctx, &handle, cursor, |access| {
                         check_https_stream_scope(entry)?;
-                        entry.stream_activations.track(access);
-                        Ok(())
+                        entry.stream_activations.track(access)
                     })?;
                 access.check()?;
                 check_https_stream_scope(entry)?;
@@ -693,9 +692,9 @@ impl HostWithStore<HostState> for HostState {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// WIT (0.6.0) ↔ actr_protocol / actr_framework translation
+// WIT (0.9.0) ↔ actr_protocol / actr_framework translation
 //
-// The 0.6.0 bindgen emits its own type namespace. These helpers translate
+// The 0.9.0 bindgen emits its own type namespace. These helpers translate
 // that namespace to the protocol/framework types and the native host-operation
 // payloads still shared with DynClib.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1110,7 +1109,7 @@ async fn run_wasi_preopen(
 }
 
 /// Build a fresh async-world [`Store`] + component instance. Registers WASI
-/// p2 and the Accessor-based `actr:workload/host` (0.6.0) linker imports.
+/// p2 and the Accessor-based `actr:workload/host` (0.9.0) linker imports.
 async fn instantiate_parts_v2(
     engine: &Engine,
     component: &Component,
@@ -1131,7 +1130,7 @@ async fn instantiate_parts_v2(
     )
     .map_err(|e| {
         WasmError::LoadFailed(format!(
-            "failed to register actr:workload/host@0.6.0 linker imports: {e}"
+            "failed to register actr:workload/host@0.9.0 linker imports: {e}"
         ))
     })?;
 
@@ -1183,7 +1182,7 @@ async fn instantiate_parts_v2(
 // WasmWorkloadV2
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Single 0.6.0 async-world wasm actr instance.
+/// Single 0.9.0 async-world wasm actr instance.
 ///
 /// Owns the engine/component/store lifecycle (plus poison/rebuild); every
 /// guest entry runs inside a single-task `Store::run_concurrent` region. The

@@ -199,35 +199,29 @@ fn probe_world_rejects_retired_v1_component_with_rebuild_hint() {
 }
 
 #[test]
-fn probe_world_accepts_current_v08_component() {
+fn probe_world_accepts_current_v09_component() {
     let src = r#"
         (component
-          (instance $v08)
-          (export "actr:workload/workload@0.8.0" (instance $v08))
+          (instance $v09)
+          (export "actr:workload/workload@0.9.0" (instance $v09))
         )
     "#;
     probe_wat(src).expect("current workload ABI should be accepted");
 }
 
 #[test]
-fn probe_world_rejects_retired_https_import_with_rebuild_hint() {
-    let src = r#"
-        (component
-          (import "actr:workload/host@0.8.0" (instance
-            (export "https-request" (func async
-              (param "ctx-token" u64) (param "alias" string) (param "body" (list u8))
-              (result (list u8))))
-          ))
-          (instance $v08)
-          (export "actr:workload/workload@0.8.0" (instance $v08))
-        )
-    "#;
-    let err = probe_wat(src).unwrap_err();
+fn probe_world_rejects_v08_even_without_https_imports() {
+    let src = r#"(component
+      (instance $old)
+      (export "actr:workload/workload@0.8.0" (instance $old))
+    )"#;
+    let err = probe_wat(src).unwrap_err().to_string();
     assert!(
-        matches!(&err, WasmError::LoadFailed(message)
-            if message.contains("https-request")
-                && message.contains("rebuild the package with the current SDK")),
-        "unexpected error: {err}"
+        err.contains("retired")
+            && err.contains("@0.8.0")
+            && err.contains("@0.9.0")
+            && err.contains("rebuild"),
+        "{err}"
     );
 }
 
@@ -243,7 +237,7 @@ fn probe_world_rejects_retired_v06_component_with_rebuild_hint() {
     assert!(matches!(err, WasmError::LoadFailed(_)));
     assert!(
         err.to_string().contains("@0.6.0")
-            && err.to_string().contains("@0.8.0")
+            && err.to_string().contains("@0.9.0")
             && err
                 .to_string()
                 .contains("rebuild the package with the current SDK"),
@@ -261,7 +255,7 @@ fn probe_world_rejects_retired_v07_actr_identity_with_rebuild_hint() {
     assert!(
         err.contains("retired")
             && err.contains("@0.7.0")
-            && err.contains("@0.8.0")
+            && err.contains("@0.9.0")
             && err.contains("rebuild"),
         "{err}"
     );
@@ -279,7 +273,7 @@ fn probe_world_rejects_retired_v5_component_with_rebuild_hint() {
     assert!(matches!(err, WasmError::LoadFailed(_)));
     assert!(
         err.to_string().contains("EXPLICIT reply")
-            && err.to_string().contains("@0.8.0")
+            && err.to_string().contains("@0.9.0")
             && err
                 .to_string()
                 .contains("rebuild the package with the current SDK"),
@@ -299,7 +293,7 @@ fn probe_world_rejects_retired_v4_component_with_rebuild_hint() {
     assert!(matches!(err, WasmError::LoadFailed(_)));
     assert!(
         err.to_string().contains("on-webrtc-state-changed")
-            && err.to_string().contains("@0.8.0")
+            && err.to_string().contains("@0.9.0")
             && err
                 .to_string()
                 .contains("rebuild the package with the current SDK"),
@@ -319,7 +313,7 @@ fn probe_world_rejects_retired_v3_component_with_rebuild_hint() {
     assert!(matches!(err, WasmError::LoadFailed(_)));
     assert!(
         err.to_string().contains("payload-type lane")
-            && err.to_string().contains("@0.8.0")
+            && err.to_string().contains("@0.9.0")
             && err
                 .to_string()
                 .contains("rebuild the package with the current SDK"),
@@ -338,7 +332,7 @@ fn probe_world_rejects_retired_v2_component_with_rebuild_hint() {
     let err = probe_wat(src).unwrap_err();
     assert!(matches!(err, WasmError::LoadFailed(_)));
     assert!(
-        err.to_string().contains("caller-selected timeout") && err.to_string().contains("@0.8.0"),
+        err.to_string().contains("caller-selected timeout") && err.to_string().contains("@0.9.0"),
         "unexpected message: {err}"
     );
 }
@@ -349,10 +343,10 @@ fn probe_world_rejects_component_exporting_multiple_worlds() {
     // be a clean `LoadFailed`, never a panic.
     let src = r#"
         (component
-          (instance $v1)
-          (instance $v3)
-          (export "actr:workload/workload@0.1.0" (instance $v1))
-          (export "actr:workload/workload@0.3.0" (instance $v3))
+          (instance $v08)
+          (instance $v09)
+          (export "actr:workload/workload@0.8.0" (instance $v08))
+          (export "actr:workload/workload@0.9.0" (instance $v09))
         )
     "#;
     let err = probe_wat(src).unwrap_err();

@@ -1,5 +1,9 @@
 // actr workload contract — Component Model WIT, lane-aware async world
 //
+// `actr:workload@0.9.0` renames the buffered HTTPS import to
+// `https-request-once` and adds typed HTTPS stream operations. Rebuild all
+// components for this world, including those that do not use HTTPS.
+//
 // `actr:workload@0.8.0` replaces the numeric Realm and embedded Actr type
 // with a Realm name and a separately carried Publisher/program identity. These
 // record changes break 0.7.0 components; rebuild them with the current SDK.
@@ -64,7 +68,7 @@
 // stdlib-ish names during binding generation (e.g. `actr-error` rather
 // than bare `error`, which clashes with `wasi:io/error`).
 
-package actr:workload@0.8.0;
+package actr:workload@0.9.0;
 
 // ─────────────────────────────────────────────────────────────────────────
 // Shared value types

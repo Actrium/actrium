@@ -15,9 +15,10 @@ up to 30 seconds after the failure.
 Streaming grants are supported for foreground `actr run` and embedded Hosts.
 Loran ASP does not provision streaming grants for managed WASM Services.
 
-Rebuild Components that import the old `https-request` function. The current
-WIT exposes `https-request-once` for buffered responses and separate typed
-imports for opening, reading, and closing streams.
+The Host requires `actr:workload@0.9.0`. Rebuild and redeploy all older
+Components with the current SDK, including those that do not use HTTPS.
+The WIT replaces `https-request` with `https-request-once` for buffered
+responses and adds typed imports for opening, reading, and closing streams.
 
 The signed package must request `net.https` and declare an exact terminal in
 its Privacy Contract. For example:

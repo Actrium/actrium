@@ -442,35 +442,40 @@ async fn cancelling_the_first_read_reports_dispatched_post_as_uncertain() {
     .unwrap();
 
     let scope = RequestScope::root(5_000);
-    let read = dispatch_with_scope(
-        &mut workload,
-        "test/https-stream-read-pending",
-        read_payload(&handle, 0),
-        2,
-        &bridge,
-        Some(scope.clone()),
-    );
-    tokio::pin!(read);
-    let outcome = tokio::select! {
-        result = &mut read => panic!("first read RPC finished before cancellation: {result:?}"),
-        received = tokio::time::timeout(Duration::from_secs(4), request_received) => {
-            received.expect("upstream should receive the POST before cancellation").unwrap();
-            scope.cancel(CancelReason::CallerDropped);
-            read.await
+    let outcome = {
+        let read = dispatch_with_scope(
+            &mut workload,
+            "test/https-stream-read-pending",
+            read_payload(&handle, 0),
+            2,
+            &bridge,
+            Some(scope.clone()),
+        );
+        tokio::pin!(read);
+        tokio::select! {
+            result = &mut read => panic!("first read RPC finished before cancellation: {result:?}"),
+            received = tokio::time::timeout(Duration::from_secs(4), request_received) => {
+                received.expect("upstream should receive the POST before cancellation").unwrap();
+                scope.cancel(CancelReason::CallerDropped);
+                read.await
+            }
         }
     };
-    assert!(
-        matches!(
-            &outcome,
-            Err(WasmError::DispatchFailed(ActrError::DeliveryUncertain { operation_id, .. }))
-                if uuid::Uuid::parse_str(operation_id).is_ok()
-        ),
-        "unexpected cancellation result: {outcome:?}"
-    );
+    let Err(WasmError::DispatchFailed(ActrError::DeliveryUncertain { operation_id, .. })) = outcome
+    else {
+        panic!("unexpected cancellation result: {outcome:?}");
+    };
+    assert!(uuid::Uuid::parse_str(&operation_id).is_ok());
     tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .expect("cancellation should close the upstream connection")
         .unwrap();
+    assert!(matches!(
+        dispatch(&mut workload, "test/https-stream-read", read_payload(&handle, 0), 2, &bridge)
+            .await,
+        Err(WasmError::DispatchFailed(ActrError::DeliveryUncertain { operation_id: id, .. }))
+            if id == operation_id
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

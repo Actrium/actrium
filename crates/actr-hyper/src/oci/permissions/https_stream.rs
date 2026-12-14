@@ -76,9 +76,11 @@ struct StreamReader {
 }
 
 pub(crate) struct StreamAccess {
+    // Closing a handle also discards its outcome. Stopping just the transfer
+    // leaves the worker responsible for retaining the caller's terminal error.
     abort: CancellationToken,
     disconnect: CancellationToken,
-    revocation: CancellationToken,
+    stop_transfer: CancellationToken,
     deadline: Instant,
     progress: Mutex<TransferProgress>,
 }
@@ -102,18 +104,34 @@ impl TransferProgress {
 /// until the RPC reply is committed, even after the Guest returns.
 #[cfg(feature = "wasm-engine")]
 #[derive(Default)]
-pub(crate) struct StreamActivations(Mutex<Vec<Arc<StreamAccess>>>);
+pub(crate) struct StreamActivations(Mutex<ActivationState>);
+
+#[cfg(feature = "wasm-engine")]
+#[derive(Default)]
+struct ActivationState {
+    closed: bool,
+    accesses: Vec<Arc<StreamAccess>>,
+}
 
 #[cfg(feature = "wasm-engine")]
 impl StreamActivations {
-    pub(crate) fn track(&self, access: &Arc<StreamAccess>) {
-        self.0.lock().unwrap().push(Arc::clone(access));
+    pub(crate) fn track(&self, access: &Arc<StreamAccess>) -> ActrResult<()> {
+        let mut state = self.0.lock().unwrap();
+        if state.closed {
+            return Err(ActrError::TimedOut);
+        }
+        state.accesses.push(Arc::clone(access));
+        Ok(())
     }
 
     pub(crate) fn abort(&self) -> Option<ActrError> {
+        // A first read either registers before this point or fails before
+        // signaling the worker, even if it already passed the scope check.
+        let mut state = self.0.lock().unwrap();
+        state.closed = true;
         let mut failure = None;
         let mut uncertain = None;
-        for access in self.0.lock().unwrap().iter() {
+        for access in &state.accesses {
             match access.abort_activation() {
                 Some(error @ ActrError::DeliveryUncertain { .. }) => {
                     uncertain.get_or_insert(error);
@@ -142,18 +160,25 @@ impl StreamAccess {
     fn abort_activation(&self) -> Option<ActrError> {
         // Serialize cancellation with dispatch and completion. The ID is
         // reserved before connecting, so a recorded failure takes precedence.
-        let progress = self.progress.lock().unwrap();
-        self.abort.cancel();
-        let operation_id = progress.dispatch_id.as_ref()?;
-        Some(
+        let mut progress = self.progress.lock().unwrap();
+        let error = progress.recorded_error().cloned().or_else(|| {
             progress
-                .recorded_error()
-                .cloned()
-                .unwrap_or_else(|| ActrError::DeliveryUncertain {
+                .dispatch_id
+                .as_ref()
+                .map(|operation_id| ActrError::DeliveryUncertain {
                     operation_id: operation_id.clone(),
                     cause: "HTTPS stream interrupted after dispatch".into(),
-                }),
-        )
+                })
+        });
+        if let Some(error) = &error {
+            // Publish the result before waking the worker. If it reclaims the
+            // reader first, retire_store can still move the error to the new Store.
+            progress.access_lost = Some(error.clone());
+            self.stop_transfer.cancel();
+        } else {
+            self.abort.cancel();
+        }
+        error
     }
 
     pub(crate) fn check(&self) -> ActrResult<()> {
@@ -164,7 +189,7 @@ impl StreamAccess {
         if self.disconnect.is_cancelled() || self.abort.is_cancelled() {
             return Err(denied("HTTPS stream handle is unavailable"));
         }
-        let (cause, error) = if self.revocation.is_cancelled() {
+        let (cause, error) = if self.stop_transfer.is_cancelled() {
             (
                 "HTTPS stream grant was revoked",
                 denied("HTTPS stream grant is inactive"),
@@ -281,7 +306,8 @@ impl HttpsStreams {
         let access = Arc::new(StreamAccess {
             abort: CancellationToken::new(),
             disconnect: self.disconnect.clone(),
-            revocation: permit.revocation,
+            // A reply timeout must not revoke the policy grant for other streams.
+            stop_transfer: permit.revocation.child_token(),
             deadline,
             progress: Mutex::default(),
         });
@@ -312,7 +338,7 @@ impl HttpsStreams {
                 biased;
                 _ = access.abort.cancelled() => false,
                 _ = access.disconnect.cancelled() => false,
-                _ = access.revocation.cancelled() => false,
+                _ = access.stop_transfer.cancelled() => false,
                 ready = activated => ready.is_ok(),
                 _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_ACTIVATION, activation_deadline) => false,
             };
@@ -323,7 +349,7 @@ impl HttpsStreams {
                     biased;
                     _ = access.abort.cancelled() => {},
                     _ = access.disconnect.cancelled() => {},
-                    _ = access.revocation.cancelled() => {},
+                    _ = access.stop_transfer.cancelled() => {},
                     _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_LIFETIME, deadline) => {},
                     outcome = transfer(&access, rule, body, headers, &sender, #[cfg(test)] fixture.as_deref()) => {
                         access.finish(outcome);
@@ -336,7 +362,7 @@ impl HttpsStreams {
                     biased;
                     _ = access.abort.cancelled() => {},
                     _ = access.disconnect.cancelled() => {},
-                    _ = access.revocation.cancelled() => {},
+                    _ = access.stop_transfer.cancelled() => {},
                     _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_LIFETIME, deadline) => {},
                 }
             } else {

@@ -243,11 +243,8 @@ impl RequestScope {
 
     pub(crate) fn reply_timeout(&self) -> ActrError {
         #[cfg(feature = "wasm-engine")]
-        if let Some(error) = self
-            .https_stream_activations
-            .get()
-            .and_then(|activations| activations.abort())
-        {
+        // Expiry can win before the runner even allocates its invocation.
+        if let Some(error) = self.https_stream_activations().abort() {
             return error;
         }
         ActrError::TimedOut
