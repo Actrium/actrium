@@ -1,11 +1,14 @@
-import React, { useState } from 'react';
+import React, { createContext, useContext, useState } from 'react';
 import { Platform, PlatformColor, Pressable, View } from 'react-native';
+
+export const GuestKeyboardFocus = createContext(true);
 
 export const GuestPressable = React.forwardRef<
   React.ElementRef<typeof Pressable>,
   React.ComponentPropsWithoutRef<typeof Pressable>
 >((props, ref) => {
   const [focused, setFocused] = useState(false);
+  const keyboard = useContext(GuestKeyboardFocus);
   if (Platform.OS !== 'windows') return <Pressable {...props} ref={ref} />;
 
   const { children, onFocus, onBlur, ...pressableProps } = props;
@@ -13,11 +16,10 @@ export const GuestPressable = React.forwardRef<
   const withFocusIndicator = (content: React.ReactNode) => (
     <>
       {content}
-      {focused && !props.disabled && (
+      {keyboard && focused && !props.disabled && (
         <View accessible={false} pointerEvents="none" style={{
-          position: 'absolute', left: 2, top: '25%', bottom: '25%', width: 4, borderRadius: 2,
-          backgroundColor: PlatformColor('FocusVisualPrimary'),
-          borderColor: PlatformColor('FocusVisualSecondary'), borderWidth: 1,
+          position: 'absolute', left: 2, right: 2, top: 2, bottom: 2, borderRadius: 6,
+          borderColor: PlatformColor('FocusVisualPrimary'), borderWidth: 2,
         }} />
       )}
     </>

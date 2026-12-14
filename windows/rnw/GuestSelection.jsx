@@ -1,4 +1,5 @@
-import React, { useContext, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { GuestKeyboardFocus } from '../../packages/actrium/src/runtime-host/GuestPressable';
 import { UIManager, View, findNodeHandle } from 'react-native';
 import { DocumentSelectionContext } from '../../packages/actrium/src/runtime-host/DocumentSelectionSurface';
 import { createDocumentSelection } from '../../packages/actrium/src/runtime-host/document-selection';
@@ -10,11 +11,13 @@ function primaryMouse(event) {
 
 export function GuestSelectionSurface({ children, writeText }) {
   const view = useRef(null);
+  const [keyboard, setKeyboard] = useState(true);
   const available = useRef(false);
   const selection = useMemo(() => createDocumentSelection(selected => { available.current = selected; }), []);
 
   function onKeyDown(event) {
     const { key, ctrlKey, altKey, shiftKey, metaKey } = event.nativeEvent;
+    if (key === 'Tab' && !ctrlKey && !altKey && !metaKey) setKeyboard(true);
     if (available.current && ctrlKey && !altKey && !shiftKey && !metaKey && key?.toLowerCase() === 'c') {
       selection.copy(writeText);
     }
@@ -28,9 +31,12 @@ export function GuestSelectionSurface({ children, writeText }) {
 
   return <DocumentSelectionContext.Provider value={selection}>
     <View ref={view} collapsable={false} focusable enableFocusRing={false} style={{ flex: 1 }} onKeyDown={onKeyDown}
-      onPointerDownCapture={(event) => { if (primaryMouse(event)) selection.clear(); }}
+      onPointerDownCapture={(event) => {
+        setKeyboard(false);
+        if (primaryMouse(event)) selection.clear();
+      }}
       onPointerUp={focusSelection}>
-      {children}
+      <GuestKeyboardFocus.Provider value={keyboard}>{children}</GuestKeyboardFocus.Provider>
     </View>
   </DocumentSelectionContext.Provider>;
 }
