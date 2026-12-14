@@ -22,37 +22,53 @@ struct SingleTabRootView: View {
     let containerSize: CGSize
 
     var body: some View {
-        if tab.isWebPage {
-            // Ordinary http/https pages render in WKWebView. The identity is
-            // fixed per tab id so URL/title updates never recreate the view;
-            // it also stays clear of the RN pool's fingerprint space.
-            WebTabRepresentable(
-                tab: tab,
-                viewModel: viewModel,
-                historyVM: historyVM,
-                containerSize: containerSize
-            )
-            .id(SingleTabRootIdentity(
-                tabId: tab.id,
-                windowId: viewModel.windowId,
-                runtimeFingerprint: "web.\(tab.id.uuidString)",
-                rebuildGeneration: 0
-            ))
-        } else {
-            let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
-            SingleTabRootRepresentable(
-                tab: tab,
-                viewModel: viewModel,
-                historyVM: historyVM,
-                containerSize: containerSize
-            )
-            .id(SingleTabRootIdentity(
-                tabId: tab.id,
-                windowId: viewModel.windowId,
-                runtimeFingerprint: fingerprint,
-                rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
-            ))
+        Group {
+            if tab.isWebPage {
+                // Ordinary http/https pages render in WKWebView. The identity is
+                // fixed per tab id so URL/title updates never recreate the view;
+                // it also stays clear of the RN pool's fingerprint space.
+                WebTabRepresentable(
+                    tab: tab,
+                    viewModel: viewModel,
+                    historyVM: historyVM,
+                    containerSize: containerSize
+                )
+                .id(SingleTabRootIdentity(
+                    tabId: tab.id,
+                    windowId: viewModel.windowId,
+                    runtimeFingerprint: "web.\(tab.id.uuidString)",
+                    rebuildGeneration: 0
+                ))
+            } else {
+                let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
+                SingleTabRootRepresentable(
+                    tab: tab,
+                    viewModel: viewModel,
+                    historyVM: historyVM,
+                    containerSize: containerSize
+                )
+                .id(SingleTabRootIdentity(
+                    tabId: tab.id,
+                    windowId: viewModel.windowId,
+                    runtimeFingerprint: fingerprint,
+                    rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
+                ))
+            }
         }
+        // The cached React root outlives this SwiftUI view. Push the native
+        // foreground transition so a running Guest speech session stops when
+        // the user switches tabs or leaves fullscreen.
+        .onAppear { updateForeground(true) }
+        .onDisappear { updateForeground(false) }
+    }
+
+    private func updateForeground(_ isForeground: Bool) {
+        guard !tab.isWebPage else { return }
+        ActriumReactNativeHost.shared.updateTabForeground(
+            tabId: tab.id,
+            windowId: viewModel.windowId,
+            isForeground: isForeground
+        )
     }
 }
 
@@ -335,6 +351,10 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
 
         var props = runtimeProperties.root
         props[RuntimeRootPropsContract.tab] = tabDict
+        // iOS only mounts this root while the tab is on screen. A cached root
+        // receives `isOverviewMode = true` through `updateTabForeground` when
+        // the tab leaves the foreground.
+        props["isOverviewMode"] = false
         // Preserve the previous UIKit-provided numeric values for iOS layout.
         props[RuntimeBridgeContract.containerWidth] = containerSize.width
         props[RuntimeBridgeContract.containerHeight] = containerSize.height
