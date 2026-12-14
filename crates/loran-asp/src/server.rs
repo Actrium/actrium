@@ -11,8 +11,9 @@ use crate::{
     loran::Loran,
     protocol::{
         Action, DeliveredTask, DeploymentReceipt, DispatchApplication, Enroll, Enrollment,
-        ManagedInventory, ManagedPool, ManagedService, Poll, PreparePublished, PreparedService,
-        RenewEnrollment, ServiceAdmission, ServiceAdmissionReceipt, StartPublished, Task,
+        InlineApplication, InlineBindings, ManagedInventory, ManagedPool, ManagedService, Poll,
+        PreparePublished, PreparedService, RenewEnrollment, ServiceAdmission,
+        ServiceAdmissionReceipt, StartPublished, Task,
     },
     publishers::{ConsolePublishers, PublisherSummary, PublisherTrust, RegisterPublisher, Release},
     store::{ApplicationService, Operation, Pool, Service, Store, now},
@@ -613,6 +614,8 @@ impl Server {
                 let (health, health_reason, health_observed_at) = service.workload_health(now());
                 Some(ManagedService {
                     agent_redeems_invite: service.agent_redeems_invite(),
+                    pool_id: service.pool_id,
+                    resources: service.resources(),
                     id: service.id,
                     name: service.name,
                     state: service.state,
@@ -748,6 +751,99 @@ impl Server {
             }
         };
         Ok(prepared_service(&service))
+    }
+
+    pub fn supports_inline_services(&self) -> bool {
+        self.state.store.workload_key().is_ok()
+    }
+
+    pub fn inline_fingerprint(&self, input: &InlineApplication) -> Api<String> {
+        Ok(self.state.store.workload_key()?.fingerprint(input)?)
+    }
+
+    pub async fn inline_bindings(
+        &self,
+        operation: Uuid,
+        fingerprint: String,
+    ) -> Api<Option<InlineBindings>> {
+        let state = self.state.clone();
+        store_blocking(move || state.store.inline_bindings(operation, &fingerprint)).await
+    }
+
+    /// Verify archives before taking the placement write lock. Resource and
+    /// configuration changes become visible together, already held by this App.
+    pub async fn reserve_inline(
+        &self,
+        operation: Uuid,
+        fingerprint: String,
+        selection: &actr_protocol::app_profile::AppPackageSelection,
+        specs: BTreeMap<String, crate::protocol::InlineService>,
+    ) -> Api<InlineBindings> {
+        let state = &self.state;
+        let invalid = |message: &str| ApiError(StatusCode::UNPROCESSABLE_ENTITY, message.into());
+        if specs.is_empty()
+            || specs.len() > 16
+            || specs.len() + 1 != selection.packages.len()
+            || specs.contains_key(&selection.front_package)
+        {
+            return Err(invalid(
+                "Provide one deployment for each Service in the template",
+            ));
+        }
+        let mut types = HashSet::new();
+        let mut services = BTreeMap::new();
+        for (alias, spec) in specs {
+            let reference = selection
+                .packages
+                .get(&alias)
+                .ok_or_else(|| invalid("Unknown Service reference"))?;
+            if reference.fixed_digest() != Some(&spec.service_digest)
+                || !types.insert(reference.r#type.clone())
+                || reference
+                    .dependencies
+                    .values()
+                    .any(|target| target == &selection.front_package)
+            {
+                return Err(invalid("Invalid Service binding in the selected template"));
+            }
+            let package = state
+                .loran
+                .prepare_package(&spec.service_digest, None, &state.catalog)
+                .await?;
+            if package.service.actor_type != reference.r#type
+                || (!reference.dependencies.is_empty() && package.profile != "actr.component/1")
+            {
+                return Err(invalid(
+                    "Service type or dependencies do not match the selected package",
+                ));
+            }
+            let app = state.clone();
+            let service = tokio::task::spawn_blocking(move || {
+                let configuration = Self::validate_configuration(
+                    &app,
+                    &package,
+                    spec.pool_id,
+                    spec.workload_config,
+                )?;
+                Ok::<_, ApiError>(crate::store::NewService {
+                    package,
+                    pool: spec.pool_id,
+                    resources: spec.resources,
+                    configuration,
+                })
+            })
+            .await
+            .map_err(anyhow::Error::from)??;
+            services.insert(alias, service);
+        }
+        let primary = selection.primary_package.clone();
+        let state = state.clone();
+        store_blocking(move || {
+            state
+                .store
+                .reserve_inline(operation, &fingerprint, &primary, services)
+        })
+        .await
     }
 
     pub async fn dispatch_application(

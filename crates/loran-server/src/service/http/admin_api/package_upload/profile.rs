@@ -14,8 +14,7 @@ use axum::http::StatusCode;
 pub(super) struct ProfileSigner {
     signer: SignerClientWrapper,
     signer_id: u32,
-    key: VerifyingKey,
-    key_id: String,
+    key: tokio::sync::OnceCell<VerifyingKey>,
 }
 
 impl ProfileSigner {
@@ -44,21 +43,37 @@ impl ProfileSigner {
             .and_then(|config_issuer| config_issuer.get_signer_client_config(config))
             .ok_or_else(|| anyhow::anyhow!("Package Profile signing requires the Loran Signer"))?;
         let signer = create_signer_client(&signer_config, &config.loran_shared_key).await?;
-        let key = VerifyingKey::from_bytes(&signer.get_verifying_key(signer_id).await?)?;
-        let key_id = actr_pack::compute_key_id(key.as_bytes());
         Ok(Some(Self {
             signer,
             signer_id,
-            key,
-            key_id,
+            key: Default::default(),
         }))
     }
 
-    fn public_key(&self) -> Value {
-        json!({"key_id": self.key_id, "public_key": URL_SAFE_NO_PAD.encode(self.key.as_bytes())})
+    // The Admin router is constructed before an embedded Signer starts serving
+    // RPCs. Cache only successful lookups so a transient outage is retryable.
+    async fn verifying_key(&self) -> Result<&VerifyingKey, ApiError> {
+        self.key
+            .get_or_try_init(|| async {
+                let bytes = self
+                    .signer
+                    .get_verifying_key(self.signer_id)
+                    .await
+                    .map_err(internal)?;
+                VerifyingKey::from_bytes(&bytes).map_err(internal)
+            })
+            .await
+    }
+
+    async fn public_key(&self) -> Result<Value, ApiError> {
+        let key = self.verifying_key().await?;
+        Ok(
+            json!({"key_id": actr_pack::compute_key_id(key.as_bytes()), "public_key": URL_SAFE_NO_PAD.encode(key.as_bytes())}),
+        )
     }
 
     async fn sign(&self, mut profile: Value) -> Result<Value, ApiError> {
+        let key = self.verifying_key().await?;
         let payload = jcs(&profile);
         let signature = self
             .signer
@@ -66,12 +81,11 @@ impl ProfileSigner {
             .await
             .map_err(internal)?;
         let signature = Signature::from_slice(&signature).map_err(internal)?;
-        self.key
-            .verify_strict(payload.as_bytes(), &signature)
+        key.verify_strict(payload.as_bytes(), &signature)
             .map_err(internal)?;
         profile["signature"] = json!({
             "algorithm": "ed25519",
-            "key_id": self.key_id,
+            "key_id": actr_pack::compute_key_id(key.as_bytes()),
             "value": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
         });
         Ok(profile)
@@ -114,10 +128,12 @@ fn write_profile(path: &Path, profile: &Value) -> Result<(), ApiError> {
 pub(super) type ProfileJobs = tokio::sync::Mutex<BTreeMap<String, Option<Result<Value, ApiError>>>>;
 
 impl PackageUploads {
-    pub(in crate::service::http::admin_api) fn profile_keys(&self) -> Value {
+    pub(in crate::service::http::admin_api) async fn profile_keys(
+        &self,
+    ) -> Result<Value, ApiError> {
         match &self.profile_signer {
-            Some(signer) => json!({ "keys": [signer.public_key()] }),
-            None => json!({ "keys": [] }),
+            Some(signer) => Ok(json!({ "keys": [signer.public_key().await?] })),
+            None => Ok(json!({ "keys": [] })),
         }
     }
 
@@ -127,12 +143,12 @@ impl PackageUploads {
         digest: String,
         publisher: Option<uuid::Uuid>,
     ) -> Result<Option<Value>, ApiError> {
-        if self.profile_signer.is_none() {
+        let Some(signer) = &self.profile_signer else {
             return Err(error(
                 StatusCode::NOT_IMPLEMENTED,
                 "Package Profile signing is disabled.",
             ));
-        }
+        };
         if !actr_pack::oci::delta::valid_digest(&digest) {
             return Err(error(
                 StatusCode::BAD_REQUEST,
@@ -149,11 +165,8 @@ impl PackageUploads {
             .join(format!("{job_id}.json"));
         if (publisher.is_some() || self.store.index(&digest).is_ok())
             && let Some(profile) = read_profile(&path)?
-            && profile["signature"]["key_id"].as_str()
-                == self
-                    .profile_signer
-                    .as_ref()
-                    .map(|signer| signer.key_id.as_str())
+            && profile["signature"]["key_id"]
+                == actr_pack::compute_key_id(signer.verifying_key().await?.as_bytes())
         {
             return Ok(Some(profile));
         }

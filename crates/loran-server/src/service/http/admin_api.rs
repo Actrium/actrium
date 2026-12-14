@@ -263,6 +263,9 @@ async fn get_admin_capabilities(State(state): State<Arc<AdminApiState>>) -> impl
             "wss_relay_url":state.relay["config"]["public_url"],
             "owner_device_registration":state.app_management.is_some(),
             "package_verifier_available":package_verifier_available,
+            "managed_application_inline_services": state.realm_writes_enabled
+                && state.asp.as_ref().is_some_and(|asp| asp.supports_inline_services())
+                && state.app_management.is_some() && state.creation_endpoints.is_some(),
             "managed_application_invite_only_multi_service": state.realm_writes_enabled
                 && state.asp.is_some() && state.app_management.is_some(),
             "managed_owner_generated_invites": state.realm_writes_enabled

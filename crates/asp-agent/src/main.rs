@@ -705,6 +705,7 @@ async fn run(config: Config) -> Result<()> {
     };
     let config = Arc::new(config);
     let (samples, mut observations) = watch::channel(None);
+    let mut completed_starts = BTreeMap::new();
     tokio::spawn(observe_workloads(config.clone(), samples));
     let mut next_refresh_attempt = tokio::time::Instant::now();
     loop {
@@ -738,7 +739,7 @@ async fn run(config: Config) -> Result<()> {
             .json(&Poll {
                 capacity: capacity.clone(),
                 reports: report.iter().cloned().collect(),
-                observations: fresh_observations(&mut observations),
+                observations: fresh_observations(&mut observations, &mut completed_starts),
                 busy: false,
                 managed_service_invite_v1: true,
             })
@@ -800,7 +801,7 @@ async fn run(config: Config) -> Result<()> {
                     _ = tokio::time::sleep(Duration::from_secs(25)) => {
                         let heartbeat = client.post(endpoint.clone()).json(&Poll {
                             capacity: capacity.clone(), reports: Vec::new(),
-                            observations: fresh_observations(&mut observations), busy: true,
+                            observations: fresh_observations(&mut observations, &mut completed_starts), busy: true,
                             managed_service_invite_v1: true,
                         }).send();
                         if let Ok(Err(error)) = tokio::time::timeout(Duration::from_secs(5), heartbeat).await {
@@ -809,6 +810,14 @@ async fn run(config: Config) -> Result<()> {
                     }
                 }
             };
+            if result.phase == Phase::Succeeded
+                && matches!(task.action, Action::Start | Action::Restart)
+            {
+                completed_starts.insert(
+                    (task.service_id, task.revision),
+                    tokio::time::Instant::now(),
+                );
+            }
             private_write(&pending_path, &serde_json::to_vec(&result)?)?;
             report = Some(result);
         }
@@ -963,16 +972,29 @@ type ObservationBatch = Option<(tokio::time::Instant, Vec<WorkloadObservation>)>
 
 fn fresh_observations(
     receiver: &mut watch::Receiver<ObservationBatch>,
+    completed_starts: &mut BTreeMap<(Uuid, u64), tokio::time::Instant>,
 ) -> Vec<WorkloadObservation> {
     if !receiver.has_changed().unwrap_or(false) {
         return Vec::new();
     }
-    receiver
-        .borrow_and_update()
-        .as_ref()
-        .filter(|(time, _)| time.elapsed() < Duration::from_secs(30))
-        .map(|(_, observations)| observations.clone())
-        .unwrap_or_default()
+    let batch = receiver.borrow_and_update();
+    let Some((sampled_at, observations)) = batch.as_ref() else {
+        return Vec::new();
+    };
+    // Each backend samples the whole pool serially. Once a scan starts after
+    // completion, no older batch for this revision can arrive later.
+    completed_starts.retain(|_, completed| *completed >= *sampled_at);
+    if sampled_at.elapsed() >= Duration::from_secs(30) {
+        return Vec::new();
+    }
+    observations
+        .iter()
+        .filter(|sample| {
+            sample.health != WorkloadHealth::NotReady
+                || !completed_starts.contains_key(&(sample.service_id, sample.revision))
+        })
+        .cloned()
+        .collect()
 }
 
 async fn observe_workloads(config: Arc<Config>, samples: watch::Sender<ObservationBatch>) {
@@ -980,6 +1002,7 @@ async fn observe_workloads(config: Arc<Config>, samples: watch::Sender<Observati
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
+        let sampled_at = tokio::time::Instant::now();
         let observe = async {
             match config.capacity.backend {
                 Backend::Kubernetes => {
@@ -1023,10 +1046,7 @@ async fn observe_workloads(config: Arc<Config>, samples: watch::Sender<Observati
         };
         match tokio::time::timeout(Duration::from_secs(10), observe).await {
             Ok(Ok(observations)) => {
-                if samples
-                    .send(Some((tokio::time::Instant::now(), observations)))
-                    .is_err()
-                {
+                if samples.send(Some((sampled_at, observations))).is_err() {
                     return;
                 }
             }
@@ -2802,6 +2822,39 @@ mod tests {
         );
         pod["status"]["containerStatuses"][0]["ready"] = json!(false);
         assert!(ready_pod_identity(&pod, service, 7, operation).is_err());
+    }
+
+    #[test]
+    fn stale_startup_sample_cannot_override_readiness_or_hide_other_failures() {
+        let (tx, mut rx) = watch::channel(None);
+        let start = tokio::time::Instant::now();
+        let sample = WorkloadObservation {
+            service_id: Uuid::new_v4(),
+            revision: 3,
+            health: WorkloadHealth::NotReady,
+            reason: Some("systemd unit is activating (start)".into()),
+        };
+        let other = WorkloadObservation {
+            service_id: Uuid::new_v4(),
+            ..sample.clone()
+        };
+        let mut completed = BTreeMap::from([((sample.service_id, sample.revision), start)]);
+        // The scan was in flight when the task finished, and came back later.
+        tx.send(Some((
+            start - Duration::from_secs(1),
+            vec![sample.clone(), other.clone()],
+        )))
+        .unwrap();
+        let batch = fresh_observations(&mut rx, &mut completed);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].service_id, other.service_id);
+        assert!(fresh_observations(&mut rx, &mut completed).is_empty());
+        tx.send(Some((start + Duration::from_secs(1), vec![sample.clone()])))
+            .unwrap();
+        let batch = fresh_observations(&mut rx, &mut completed);
+        assert_eq!(batch[0].service_id, sample.service_id);
+        assert_eq!(batch[0].health, WorkloadHealth::NotReady);
+        assert!(completed.is_empty());
     }
 
     #[test]

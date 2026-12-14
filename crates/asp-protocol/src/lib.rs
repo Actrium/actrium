@@ -149,6 +149,38 @@ pub struct PreparePublished {
     pub workload_config: WorkloadConfig,
 }
 
+/// Deployment values for one non-Front package, keyed by template reference.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InlineService {
+    pub service_digest: String,
+    pub pool_id: Uuid,
+    pub resources: Resources,
+    #[serde(default)]
+    pub workload_config: WorkloadConfig,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InlineApplication {
+    pub request_id: Uuid,
+    pub name: String,
+    pub template_id: String,
+    /// Console freezes the package selection under a per-operation snapshot.
+    #[serde(default)]
+    pub snapshot_id: Option<String>,
+    pub services: BTreeMap<String, InlineService>,
+    pub owner_device_public_key: String,
+    #[serde(default)]
+    pub connection_overrides: Option<actr_protocol::app_profile::ConnectionOverrides>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct InlineBindings {
+    pub service_id: Uuid,
+    pub dependency_services: BTreeMap<String, Uuid>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreatePublishedApplication {
@@ -246,6 +278,10 @@ pub struct WorkloadObservation {
 #[derive(Deserialize, Serialize)]
 pub struct ManagedService {
     pub id: Uuid,
+    #[serde(default)]
+    pub pool_id: Option<Uuid>,
+    #[serde(default)]
+    pub resources: Resources,
     pub name: String,
     pub state: String,
     pub app_id: String,

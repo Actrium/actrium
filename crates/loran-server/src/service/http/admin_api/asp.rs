@@ -18,9 +18,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use loran_asp::protocol::{
-    Artifact, CreatePublishedApplication, DeploymentReceipt, DispatchApplication, ManagedInventory,
-    PendingApplicationDeployment, PreparePublished, PreparedService, PublishedRelease,
-    StartPublished,
+    Artifact, CreatePublishedApplication, DeploymentReceipt, DispatchApplication,
+    InlineApplication, ManagedInventory, PendingApplicationDeployment, PreparePublished,
+    PreparedService, PublishedRelease, StartPublished,
 };
 use loran_publisher_registry::{PublisherRegistryManager, manager::PackageSigningKey};
 use platform::storage::db::get_database;
@@ -153,13 +153,13 @@ pub(super) struct ProfileQuery {
     publisher_id: Option<Uuid>,
 }
 
-pub(super) async fn profile_keys(State(state): State<Arc<AdminApiState>>) -> Json<Value> {
-    Json(
-        state
-            .package_uploads
-            .as_ref()
-            .map_or_else(|| json!({ "keys": [] }), |store| store.profile_keys()),
-    )
+pub(super) async fn profile_keys(
+    State(state): State<Arc<AdminApiState>>,
+) -> Result<Json<Value>, ApiError> {
+    match &state.package_uploads {
+        Some(store) => Ok(Json(store.profile_keys().await?)),
+        None => Ok(Json(json!({ "keys": [] }))),
+    }
 }
 
 pub(super) async fn package_profile(
@@ -334,9 +334,16 @@ fn validate_application_replay(
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub(super) enum ApplicationRequest {
+    Prepared(CreatePublishedApplication),
+    Inline(InlineApplication),
+}
+
 pub(super) async fn create_application(
     State(state): State<Arc<AdminApiState>>,
-    Json(input): Json<CreatePublishedApplication>,
+    Json(request): Json<ApplicationRequest>,
 ) -> Result<Response, ApiError> {
     if !state.realm_writes_enabled {
         return Err(error(
@@ -344,13 +351,46 @@ pub(super) async fn create_application(
             "Application changes are disabled on this node.",
         ));
     }
+    let asp = hosted_asp(&state)?;
+    let (mut input, inline) = match request {
+        ApplicationRequest::Prepared(input) => (input, None),
+        ApplicationRequest::Inline(request) => {
+            actr_protocol::app_profile::check_application_template_id(&request.template_id)
+                .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+            let fingerprint = asp
+                .inline_fingerprint(&request)
+                .map_err(|_| unavailable("Inline Service configuration is unavailable."))?;
+            let snapshot = request
+                .snapshot_id
+                .unwrap_or_else(|| request.template_id.clone());
+            if snapshot != request.template_id
+                && snapshot != format!("console-{}", request.request_id.simple())
+            {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid application template snapshot.",
+                ));
+            }
+            let input = CreatePublishedApplication {
+                request_id: request.request_id,
+                template_id: request.template_id,
+                name: request.name,
+                service_id: Uuid::nil(),
+                dependency_services: Default::default(),
+                open: false,
+                owner_device_public_key: Some(request.owner_device_public_key),
+                use_afp_owner: false,
+                connection_overrides: request.connection_overrides,
+            };
+            (input, Some((snapshot, request.services, fingerprint)))
+        }
+    };
     if input.name.trim().is_empty()
         || input.name.len() > 128
         || input.name.chars().any(char::is_control)
     {
         return Err(error(StatusCode::BAD_REQUEST, "Invalid application name."));
     }
-    let asp = hosted_asp(&state)?;
     if let Some(overrides) = &input.connection_overrides {
         overrides
             .validate()
@@ -358,10 +398,57 @@ pub(super) async fn create_application(
     }
     let db = get_database().get_pool();
     let operation = input.request_id.to_string();
-    let fingerprint = serde_json::to_string(&input)
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid Application request."))?;
     let guard = CREATE_APPLICATION.lock().await;
     let existing = stored_application_plan(db, &operation).await?;
+    let mut snapshot = None;
+    if let Some((snapshot_id, specs, hash)) = inline {
+        let bindings = match asp
+            .inline_bindings(input.request_id, hash.clone())
+            .await
+            .map_err(|cause| error(StatusCode::CONFLICT, cause.into_parts().1))?
+        {
+            Some(bindings) => bindings,
+            None => {
+                if existing.is_some() {
+                    return Err(error(
+                        StatusCode::CONFLICT,
+                        "Application request already exists.",
+                    ));
+                }
+                let endpoints = state
+                    .creation_endpoints
+                    .as_ref()
+                    .ok_or_else(|| unavailable("Managed Profile signing is unavailable."))?;
+                validate_managed_connections(input.connection_overrides.as_ref(), endpoints)?;
+                managed_owner::public_key(
+                    &state,
+                    &format!("app-{}@{}", input.request_id.simple(), asp.provider()),
+                    input.owner_device_public_key.as_deref(),
+                )
+                .await
+                .map_err(owner_error)?;
+                let template = super::application_templates::find(db, &snapshot_id).await?;
+                let bindings = asp
+                    .reserve_inline(input.request_id, hash, &template.selection, specs)
+                    .await
+                    .map_err(|cause| {
+                        let (status, message) = cause.into_parts();
+                        error(status, message)
+                    })?;
+                snapshot = Some(template);
+                bindings
+            }
+        };
+        input.service_id = bindings.service_id;
+        input.dependency_services = bindings.dependency_services;
+        if existing.is_none() && snapshot.is_none() {
+            snapshot = Some(super::application_templates::find(db, &snapshot_id).await?);
+        }
+    }
+    // Retry storage contains only the resolved Service IDs. The ASP checks the
+    // keyed digest of the original inline request, including instance secrets.
+    let fingerprint = serde_json::to_string(&input)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid Application request."))?;
     let realm = format!("app-{}@{}", input.request_id.simple(), asp.provider());
     if (input.open || input.use_afp_owner) && input.owner_device_public_key.is_some()
         || input.open && input.use_afp_owner
@@ -432,7 +519,10 @@ pub(super) async fn create_application(
                 .clone()
                 .ok_or_else(|| unavailable("Managed Profile signing is unavailable."))?;
             validate_managed_connections(input.connection_overrides.as_ref(), &endpoints)?;
-            let template = super::application_templates::find(db, &input.template_id).await?;
+            let template = match snapshot {
+                Some(template) => template,
+                None => super::application_templates::find(db, &input.template_id).await?,
+            };
             if state
                 .service
                 .get_app_profile_direct(&realm)
@@ -750,6 +840,8 @@ pub(super) async fn create_application(
                 Json(json!({
                     "id": dispatch.operation_id,
                     "service_id": dispatch.service_id,
+                    "dependency_services": dispatch.dependency_services,
+                    "template_id": input.template_id,
                     "app_id": receipt.app_id,
                     "status": "awaiting_owner",
                     "owner_invite": receipt.owner_invite,
@@ -828,7 +920,9 @@ async fn dispatch_receipt(
         },
         Err(error) => return Err(error),
     };
-    Ok((StatusCode::ACCEPTED, Json(json!(receipt))).into_response())
+    let mut body = json!(receipt);
+    body["dependency_services"] = json!(dispatch.dependency_services);
+    Ok((StatusCode::ACCEPTED, Json(body)).into_response())
 }
 
 async fn record_unpublished_rejection(
@@ -1146,8 +1240,11 @@ async fn retry_dispatches(state: Weak<AdminApiState>) {
                 }
                 match serde_json::from_str::<CreatePublishedApplication>(&fingerprint) {
                     Ok(input) => {
-                        if let Err(error) =
-                            create_application(State(Arc::clone(&state)), Json(input)).await
+                        if let Err(error) = create_application(
+                            State(Arc::clone(&state)),
+                            Json(ApplicationRequest::Prepared(input)),
+                        )
+                        .await
                         {
                             tracing::warn!(?error, %operation, "Application creation retry failed");
                         }
