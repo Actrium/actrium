@@ -42,6 +42,22 @@ terminal can declare a fixed `url` or use `destination = "deployment"` with
 an explicit `scheme`. Each terminal declares its method, allowed data classes
 and Bearer authentication requirement.
 
+## Creating an application with inline Services
+
+The authenticated `POST /admin/api/services/asp/applications` endpoint also
+accepts an invite-only request with `request_id`, `name`, `template_id`,
+`owner_device_public_key` and `services`. Each non-Front template reference
+maps to a Service digest, pool ID, resource budget and optional workload
+configuration. Console can supply `snapshot_id` as `console-<operation UUID
+without hyphens>` to freeze its selection and keep the source template ID in
+the signed App Profile.
+
+ASP verifies each archive, reserves all placements in one transaction and
+encrypts instance values. An identical retry recovers the same Service IDs.
+The creation receipt includes the primary `service_id` and the
+`dependency_services` map used for Owner authorization. Existing prepared
+deployments use the original ID-based request.
+
 ## Loran and ASP configuration
 
 Set `services.packages.package_profile_signer` to a dedicated Ed25519 key
