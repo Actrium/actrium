@@ -45,6 +45,10 @@ mod package_verification;
 use connections::ConnectionOverridesExt;
 pub use connections::{ConnectionDefaults, ConnectionOverrides, provider_signaling_endpoint};
 
+fn verifier_key_name(realm: &str) -> String {
+    format!("realm-verifier:{realm}")
+}
+
 /// Signer key name, and descriptor key id, of a domain's Realm signing key.
 pub fn realm_signing_key_id(domain: &str) -> String {
     format!("realm-signing:{domain}")
@@ -240,9 +244,30 @@ impl AppProfiles {
         }))
     }
 
+    /// Read the same named keys used for signing, without provisioning keys.
+    pub async fn current_verifier_keys(
+        &self,
+        realms: &[&str],
+    ) -> Result<BTreeMap<String, [u8; 32]>, ProfileError> {
+        let names: Vec<_> = realms
+            .iter()
+            .map(|realm| verifier_key_name(realm))
+            .collect();
+        let mut keys = self
+            .signer
+            .lookup_named_keys(&names)
+            .await
+            .map_err(|error| ProfileError::Unavailable(format!("Verifier Signer: {error}")))?;
+        Ok(realms
+            .iter()
+            .zip(names)
+            .filter_map(|(realm, name)| keys.remove(&name).map(|key| ((*realm).to_owned(), key)))
+            .collect())
+    }
+
     async fn ensure_verifier_key(&self, realm: &str) -> Result<(u32, [u8; 32]), ProfileError> {
         self.signer
-            .ensure_named_key(&format!("realm-verifier:{realm}"))
+            .ensure_named_key(&verifier_key_name(realm))
             .await
             .map_err(|error| ProfileError::Unavailable(format!("Verifier Signer: {error}")))
     }

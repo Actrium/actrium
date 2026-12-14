@@ -1,18 +1,37 @@
 //! Signer gRPC client
 
 use crate::error::SignerError;
-use crate::types::{ensure_named_key_payload, retire_named_key_payload, sign_request_payload};
+use crate::types::{
+    NAMED_KEY_BATCH_LIMIT, ensure_named_key_payload, lookup_named_keys_payload,
+    retire_named_key_payload, sign_request_payload,
+};
 use base64::prelude::*;
 use ed25519_dalek::VerifyingKey;
 use loran_proto::admin::v1::NonceCredential;
 use loran_proto::signer::v1::{
-    EnsureNamedKeyRequest, GetVerifyingKeyRequest, HealthCheckRequest, RetireNamedKeyRequest,
-    SignRequest, signer_client::SignerClient,
+    EnsureNamedKeyRequest, GetVerifyingKeyRequest, HealthCheckRequest, LookupNamedKeysRequest,
+    RetireNamedKeyRequest, SignRequest, signer_client::SignerClient,
 };
 use nonce_auth::CredentialBuilder;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
+
+fn decode_verifying_key(encoded: &str) -> Result<[u8; 32], SignerError> {
+    let key_bytes = BASE64_STANDARD
+        .decode(encoded)
+        .map_err(|e| SignerError::Internal(format!("Invalid verifying key base64: {e}")))?;
+
+    let key_array: [u8; 32] = key_bytes
+        .try_into()
+        .map_err(|_| SignerError::Internal("Verifying key must be 32 bytes".to_string()))?;
+
+    // Validate as a valid Ed25519 public key
+    VerifyingKey::from_bytes(&key_array)
+        .map_err(|e| SignerError::Internal(format!("Invalid verifying key: {e}")))?;
+
+    Ok(key_array)
+}
 
 /// Signer gRPC client configuration
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -214,19 +233,39 @@ impl GrpcClient {
 
         let resp = response.into_inner();
 
-        let key_bytes = BASE64_STANDARD
-            .decode(&resp.verifying_key)
-            .map_err(|e| SignerError::Internal(format!("Invalid verifying key base64: {e}")))?;
+        decode_verifying_key(&resp.verifying_key)
+    }
 
-        let key_array: [u8; 32] = key_bytes
-            .try_into()
-            .map_err(|_| SignerError::Internal("Verifying key must be 32 bytes".to_string()))?;
-
-        // Validate as a valid Ed25519 public key
-        VerifyingKey::from_bytes(&key_array)
-            .map_err(|e| SignerError::Internal(format!("Invalid verifying key: {e}")))?;
-
-        Ok(key_array)
+    /// Return active public keys only. Older servers reject the read-only RPC.
+    pub async fn lookup_named_keys(
+        &mut self,
+        names: &[String],
+    ) -> Result<std::collections::BTreeMap<String, [u8; 32]>, SignerError> {
+        let mut keys = std::collections::BTreeMap::new();
+        for batch in names.chunks(NAMED_KEY_BATCH_LIMIT) {
+            let proof = CredentialBuilder::new(self.loran_shared_key.as_bytes())
+                .sign(lookup_named_keys_payload(batch).as_bytes())?;
+            let response = self
+                .client
+                .lookup_named_keys(LookupNamedKeysRequest {
+                    names: batch.to_vec(),
+                    credential: NonceCredential {
+                        timestamp: proof.timestamp,
+                        nonce: proof.nonce,
+                        signature: proof.signature,
+                    },
+                })
+                .await
+                .map_err(|e| SignerError::Internal(format!("gRPC LookupNamedKeys failed: {e}")))?
+                .into_inner();
+            for (name, encoded) in response.verifying_keys {
+                if !batch.contains(&name) {
+                    return Err(SignerError::Internal("Unexpected named key".into()));
+                }
+                keys.insert(name, decode_verifying_key(&encoded)?);
+            }
+        }
+        Ok(keys)
     }
 
     /// Return the key named `name`, generating it if missing.
@@ -252,15 +291,7 @@ impl GrpcClient {
             .map_err(|e| SignerError::Internal(format!("gRPC EnsureNamedKey failed: {e}")))?
             .into_inner();
 
-        let key_array: [u8; 32] = BASE64_STANDARD
-            .decode(&resp.verifying_key)
-            .map_err(|e| SignerError::Internal(format!("Invalid verifying key base64: {e}")))?
-            .try_into()
-            .map_err(|_| SignerError::Internal("Verifying key must be 32 bytes".to_string()))?;
-        VerifyingKey::from_bytes(&key_array)
-            .map_err(|e| SignerError::Internal(format!("Invalid verifying key: {e}")))?;
-
-        Ok((resp.key_id, key_array))
+        Ok((resp.key_id, decode_verifying_key(&resp.verifying_key)?))
     }
 
     /// Retire the named key so it never signs again. Returns its key id.

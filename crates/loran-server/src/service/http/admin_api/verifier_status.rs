@@ -18,7 +18,11 @@ use platform::{
     storage::db::get_database,
 };
 use serde::Serialize;
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 #[derive(Clone)]
 pub(in crate::service::http) struct VerifierAdmin {
@@ -112,6 +116,16 @@ impl VerifierAdmin {
             .keys()
             .chain(bindings.keys())
             .collect::<BTreeSet<_>>();
+        // Bound the whole lookup, including retries, independently of Realm count.
+        // An unavailable or older Signer cannot attest to any current key.
+        let names: Vec<_> = realms.iter().map(|realm| realm.as_str()).collect();
+        let current_keys = tokio::time::timeout(
+            Duration::from_secs(2),
+            profiles.current_verifier_keys(&names),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok);
         for realm in realms {
             let binding = bindings.get(realm);
             let loaded = match policies.for_realm(realm, binding) {
@@ -121,8 +135,14 @@ impl VerifierAdmin {
             let expected_digest = binding
                 .map(|binding| binding.policy_digest.as_slice())
                 .or_else(|| loaded.map(|policy| policy.digest.as_slice()));
-            let (profile_status, profile_sequence) =
-                profile_status(profiles, realm, &policies.url, expected_digest).await?;
+            let (profile_status, profile_sequence) = profile_status(
+                profiles,
+                realm,
+                &policies.url,
+                expected_digest,
+                current_keys.as_ref(),
+            )
+            .await?;
             let enabled = loaded.is_some()
                 && active.contains(realm)
                 && profile_status == ProfileStatus::Published;
@@ -193,6 +213,8 @@ enum ProfileStatus {
     Inactive,
     MissingVerifier,
     OutOfDate,
+    KeyMissing,
+    KeyUnverified,
     Published,
 }
 
@@ -201,6 +223,7 @@ async fn profile_status(
     realm: &str,
     endpoint: &str,
     expected_digest: Option<&[u8]>,
+    current_keys: Option<&BTreeMap<String, [u8; 32]>>,
 ) -> Result<(ProfileStatus, Option<u64>), RealmError> {
     let Some(record) = AppProfileRecord::get(realm).await? else {
         return Ok((ProfileStatus::MissingProfile, None));
@@ -229,7 +252,20 @@ async fn profile_status(
         {
             ProfileStatus::OutOfDate
         }
-        Some(_) => ProfileStatus::Published,
+        Some(verifier) => match current_keys {
+            None => ProfileStatus::KeyUnverified,
+            Some(keys) => match keys.get(realm) {
+                None => ProfileStatus::KeyMissing,
+                Some(key)
+                    if verifier
+                        .key()
+                        .is_ok_and(|published| published.as_bytes() == key) =>
+                {
+                    ProfileStatus::Published
+                }
+                Some(_) => ProfileStatus::OutOfDate,
+            },
+        },
     };
     Ok((status, Some(profile.sequence)))
 }

@@ -107,6 +107,17 @@ impl SignerClientWrapper {
         .await
     }
 
+    pub async fn lookup_named_keys(
+        &self,
+        names: &[String],
+    ) -> Result<std::collections::BTreeMap<String, [u8; 32]>, signer::SignerError> {
+        self.call_with_rebuild("lookup_named_keys", true, move |client| {
+            let names = names.to_vec();
+            Box::pin(async move { client.lookup_named_keys(&names).await })
+        })
+        .await
+    }
+
     /// Return the key named `name`, generating it if missing;
     /// returns (key_id, verifying_key_bytes[32]). Idempotent, so it retries.
     pub async fn ensure_named_key(

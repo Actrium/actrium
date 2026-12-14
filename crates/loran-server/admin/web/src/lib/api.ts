@@ -66,7 +66,7 @@ export interface VerifierStatus {
     policy_loaded: boolean;
     policy_version: string | null;
     policy_digest: string | null;
-    profile_status: "missing_profile" | "unverified" | "inactive" | "missing_verifier" | "out_of_date" | "published";
+    profile_status: "missing_profile" | "unverified" | "inactive" | "missing_verifier" | "out_of_date" | "key_missing" | "key_unverified" | "published";
     profile_sequence: number | null;
   }[];
 }

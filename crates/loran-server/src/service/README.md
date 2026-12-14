@@ -47,6 +47,8 @@ host_manifest_files = ["verifier/v1/wasm-host.json", "verifier/v1/keel-host.json
 
 ASP and AFP Admin bind the default version and policy digest when they create a Realm. The first signed App Profile advertises the HTTPS URL, the bound policy digest and the Realm-specific public key. The running service can accept evidence as soon as the App Profile is published and the Actr has valid credentials. Realm creation can be retried if the selected default or Signer is unavailable. The Verifier admin page shows the loaded default separately from the HTTPS service readiness, Realm bindings and signed Profile publication.
 
+The admin page counts an active Realm as enabled only when its policy is loaded and its verified Profile matches the configured endpoint, provider, policy digest and current Signer public key. The authenticated `LookupNamedKeys` RPC never creates or rotates keys. Upgrade the Signer alongside the admin service. If the RPC is unavailable, key status is unverified and the Realm is excluded from the enabled count.
+
 To change the default, add a new version, select it and retain the files and configuration entries for versions used by existing bindings. The new default applies to later creation. A Realm's binding is unavailable if its version is removed or its digest changes. For external domains, Loran can include the default in the unsigned creation draft. The domain key holder still signs and publishes the App Profile under the existing protocol.
 
 Existing Realms and signed Profiles keep their configuration. Legacy per-Realm entries still work for Realms without a versioned binding. Without a selected default, only explicit per-Realm policies are used.

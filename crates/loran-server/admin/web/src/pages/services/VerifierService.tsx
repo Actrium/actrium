@@ -13,7 +13,9 @@ const profileLabels: Record<VerifierStatus["realms"][number]["profile_status"], 
   unverified: "App Profile could not be verified",
   inactive: "App Profile inactive",
   missing_verifier: "Verifier configuration absent",
-  out_of_date: "Published configuration differs",
+  out_of_date: "Published Verifier configuration or public key differs",
+  key_missing: "Verifier signing key missing or retired",
+  key_unverified: "Could not confirm the current Verifier key with Signer",
   published: "Verifier configuration published",
 };
 

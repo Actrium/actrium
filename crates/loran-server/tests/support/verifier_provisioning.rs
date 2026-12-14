@@ -333,16 +333,20 @@ async fn admin_token(client: &reqwest::Client, base: &str) -> String {
         .to_owned()
 }
 
+async fn admin_status(client: &reqwest::Client, base: &str, token: &str) -> Value {
+    let response = client
+        .get(format!("{base}/admin/api/services/verifier"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    json_response(response, StatusCode::OK).await
+}
+
 async fn admin_ready(client: &reqwest::Client, base: &str, token: &str) -> Value {
     tokio::time::timeout(START_TIMEOUT, async {
         loop {
-            let response = client
-                .get(format!("{base}/admin/api/services/verifier"))
-                .bearer_auth(token)
-                .send()
-                .await
-                .unwrap();
-            let status = json_response(response, StatusCode::OK).await;
+            let status = admin_status(client, base, token).await;
             if status["ready"] == true {
                 return status;
             }
@@ -372,9 +376,31 @@ async fn profile_bytes(client: &reqwest::Client, base: &str, realm: &str) -> Vec
         .to_vec()
 }
 
-#[tokio::test]
-#[serial]
-async fn new_realms_serve_verifier_from_the_first_profile_through_asp_and_afp() {
+fn package_selection(base: &str, front_archive: &[u8], service_archive: &[u8]) -> Value {
+    let archive_ref = |name: &str, archive: &[u8]| {
+        let digest = hex::encode(hash_bytes(archive));
+        json!({ "type": format!("{PUBLISHER}/{name}@1.0.0"), "sha256": digest,
+                "href": format!("{base}/actr/packages/artifact?sha256={digest}") })
+    };
+    let mut front = archive_ref(FRONT, front_archive);
+    front["dependencies"] = json!({"service":"service"});
+    json!({
+        "front_package": "front", "primary_package": "service",
+        "packages": {"front": front, "service": archive_ref(SERVICE, service_archive)},
+    })
+}
+
+struct DefaultFixture {
+    instance: Instance,
+    publisher: SigningKey,
+    front_archive: Vec<u8>,
+    service_archive: Vec<u8>,
+    keel: HostManifest,
+    rules: PrecheckPolicy,
+    next_rules: PrecheckPolicy,
+}
+
+async fn start_with_default() -> DefaultFixture {
     let publisher = SigningKey::from_bytes(&[91; 32]);
     let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &publisher);
     let service_archive = signed_service_archive(SERVICE, &["actr.receive"], true, &publisher);
@@ -392,7 +418,7 @@ async fn new_realms_serve_verifier_from_the_first_profile_through_asp_and_afp() 
         assurance_ttl_ms: "40000".into(),
         ..rules.clone()
     };
-    let mut instance = Instance::start(
+    let instance = Instance::start(
         &rules,
         &next_rules,
         std::slice::from_ref(&keel),
@@ -400,6 +426,158 @@ async fn new_realms_serve_verifier_from_the_first_profile_through_asp_and_afp() 
         &publisher,
     )
     .await;
+
+    DefaultFixture {
+        instance,
+        publisher,
+        front_archive,
+        service_archive,
+        keel,
+        rules,
+        next_rules,
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn verifier_admin_requires_the_current_signer_key_without_creating_it() {
+    let DefaultFixture {
+        instance,
+        front_archive: front,
+        service_archive: service,
+        ..
+    } = start_with_default().await;
+    let client = test_http_client();
+    let base = instance.harness.base_url();
+    let token = admin_token(&client, &base).await;
+    admin_ready(&client, &base, &token).await;
+    for realm in [REALM, AFP_REALM] {
+        let mut body = package_selection(&base, &front, &service);
+        body["app_id"] = json!(realm);
+        body["application_template_id"] = json!("precheck");
+        create_provider_realm_with(&client, &base, &token, body).await;
+    }
+    let read = || admin_status(&client, &base, &token);
+    let assert_status = |status: Value, expected: &str, count: usize| {
+        let row = status["realms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["realm"] == REALM)
+            .unwrap();
+        assert_eq!(row["profile_status"], expected, "{status}");
+        assert_eq!(row["enabled"], expected == "published");
+        assert_eq!(status["enabled_realm_count"], count, "{status}");
+    };
+    assert_status(read().await, "published", 2);
+    instance.signer.set_online(false);
+    assert_status(read().await, "key_unverified", 0);
+    instance.signer.set_online(true);
+    assert_status(admin_ready(&client, &base, &token).await, "published", 2);
+
+    // Simulate a valid domain signature over another Realm's Verifier key.
+    let descriptor: Value = client
+        .get(format!("{base}/.well-known/actr"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let (keys, _) = RealmSigningKeys::accept(&descriptor["app_signing_keys"], None).unwrap();
+    let original = profile_bytes(&client, &base, REALM).await;
+    let other = AppProfile::verify(
+        &profile_bytes(&client, &base, AFP_REALM).await,
+        AFP_REALM,
+        &keys,
+    )
+    .unwrap();
+    let mut doc: Value = serde_json::from_slice(&original).unwrap();
+    let other_key = other.verifier.unwrap().public_key;
+    assert_ne!(doc["verifier"]["public_key"], other_key);
+    doc["verifier"]["public_key"] = json!(other_key);
+    let mut signature = doc.as_object_mut().unwrap().remove("signature").unwrap();
+    let dir = &instance.harness.data_dir;
+    let signer_db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(dir.join("signer_keys.db")),
+    )
+    .await
+    .unwrap();
+    let key_id: i64 = sqlx::query_scalar("SELECT key_id FROM key_names WHERE name = ?")
+        .bind(signature["key_id"].as_str().unwrap())
+        .fetch_one(&signer_db)
+        .await
+        .unwrap();
+    let mut signer = GrpcClient::new(&GrpcClientConfig {
+        endpoint: format!("http://127.0.0.1:{}", instance.harness.signer_port),
+        loran_shared_key: LORAN_SHARED_KEY.into(),
+        timeout_seconds: 2,
+        enable_tls: false,
+        tls_domain: None,
+        ca_cert: None,
+        client_cert: None,
+        client_key: None,
+    })
+    .await
+    .unwrap();
+    let signed = signer
+        .sign(
+            key_id as u32,
+            actr_protocol::app_profile::jcs(&doc).as_bytes(),
+        )
+        .await
+        .unwrap();
+    signature["value"] = json!(base64::engine::general_purpose::STANDARD.encode(signed));
+    doc["signature"] = signature;
+    let db = Database::new(dir).await.unwrap();
+    let install = async |raw: Vec<u8>| {
+        AppProfile::verify(&raw, REALM, &keys).unwrap();
+        let result =
+            sqlx::query("UPDATE realm_profile SET digest = ?, document = ? WHERE realm = ?")
+                .bind(hex::encode(hash_bytes(&raw)))
+                .bind(String::from_utf8(raw).unwrap())
+                .bind(REALM)
+                .execute(db.get_pool())
+                .await
+                .unwrap();
+        assert_eq!(result.rows_affected(), 1);
+    };
+    install(doc.to_string().into_bytes()).await;
+    assert_status(read().await, "out_of_date", 1);
+    install(original).await;
+    assert_status(read().await, "published", 2);
+
+    // Hide the name in this disposable Signer. Status reads must not restore it.
+    let name = format!("realm-verifier:{REALM}");
+    let changed = sqlx::query("UPDATE key_names SET name = 'hidden' WHERE name = ?")
+        .bind(&name)
+        .execute(&signer_db)
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    assert_status(read().await, "key_missing", 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM key_names WHERE name = ?")
+            .bind(&name)
+            .fetch_one(&signer_db)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn new_realms_serve_verifier_from_the_first_profile_through_asp_and_afp() {
+    let DefaultFixture {
+        mut instance,
+        publisher,
+        front_archive,
+        service_archive,
+        keel,
+        rules,
+        next_rules,
+    } = start_with_default().await;
     let original_pid = instance.harness.child.id();
     let original_config = fs::read(&instance.config).unwrap();
     let original_mtime = fs::metadata(&instance.config).unwrap().modified().unwrap();
@@ -424,17 +602,7 @@ async fn new_realms_serve_verifier_from_the_first_profile_through_asp_and_afp() 
     assert_eq!(ready["realms"], json!([]));
     let endpoint = format!("https://localhost:{}{VERIFIER_PATH}", instance.harness.port);
 
-    let archive_ref = |name: &str, archive: &[u8]| {
-        let digest = hex::encode(hash_bytes(archive));
-        json!({ "type": format!("{PUBLISHER}/{name}@1.0.0"), "sha256": digest,
-                "href": format!("{base}/actr/packages/artifact?sha256={digest}") })
-    };
-    let mut front = archive_ref(FRONT, &front_archive);
-    front["dependencies"] = json!({"service":"service"});
-    let selection = json!({
-        "front_package": "front", "primary_package": "service",
-        "packages": {"front": front, "service": archive_ref(SERVICE, &service_archive)},
-    });
+    let selection = package_selection(&base, &front_archive, &service_archive);
     let template = json_response(
         client
             .post(format!("{base}/admin/api/application-templates"))
