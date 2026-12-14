@@ -321,6 +321,10 @@ interface host {
     call-dependency: async func(
         ctx-token: u64, alias: string, route-key: string, payload: list<u8>,
     ) -> result<list<u8>, actr-error>;
+    workload-config: func(ctx-token: u64) -> result<list<u8>, actr-error>;
+    http-request: async func(
+        ctx-token: u64, alias: string, body: list<u8>,
+    ) -> result<list<u8>, actr-error>;
     https-request: async func(
         ctx-token: u64, alias: string, body: list<u8>,
     ) -> result<list<u8>, actr-error>;

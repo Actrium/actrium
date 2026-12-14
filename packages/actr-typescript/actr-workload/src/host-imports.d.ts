@@ -1,14 +1,22 @@
 declare module 'actr:workload/host@0.8.0' {
-  // V2 host imports are real WIT `async func`. Every import takes a
+  // Every V2 host import takes a
   // `ctx-token: u64` first parameter (surfaced to JS as a `bigint`) that keys
   // the host's per-invocation table so it can recover the correct bridge even
   // when multiple dispatches interleave on one instance.
   //
   // WIT `result<T, E>` is surfaced by the jco/StarlingMonkey guest runtime as a
   // thrown JS `Error` for the `err` arm and a resolved value for the `ok` arm
-  // (matching the generated `jco guest-types` definitions, which type these as
-  // `Promise<T>` rather than a tagged union). The thrown error carries the WIT
+  // (matching the generated `jco guest-types` definitions). Asynchronous
+  // imports return a promise. The thrown error carries the WIT
   // `actr-error` variant; callers may catch and inspect `error.actrError`.
+
+  export function workloadConfig(ctxToken: bigint): Uint8Array;
+
+  export function httpRequest(
+    ctxToken: bigint,
+    alias: string,
+    body: Uint8Array,
+  ): Promise<Uint8Array>;
 
   export function call(
     ctxToken: bigint,

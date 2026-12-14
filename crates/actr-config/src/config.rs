@@ -37,6 +37,12 @@ pub struct ManifestConfig {
     /// Requested fuel budget for each Component guest entry.
     pub wasm_fuel_per_invocation: Option<NonZeroU64>,
 
+    /// Workload parameter declarations validated by the package manifest schema.
+    pub workload_config: toml::Table,
+
+    /// Workload HTTP bindings validated by the package manifest schema.
+    pub workload_http: toml::Table,
+
     /// Source build configuration
     pub build: Option<BuildConfig>,
 
@@ -118,6 +124,8 @@ pub struct RuntimeConfig {
     /// default (`<data_dir>/storage`). Actr storage uses a fixed hashed layout
     /// under this root (CWE-22 / CWE-73).
     pub storage_root: Option<PathBuf>,
+
+    pub workload_config: crate::actr_raw::WorkloadValues,
 
     /// Absolute host directory exposed to a WASM workload at `/data`.
     pub wasi_data_dir: Option<PathBuf>,
@@ -649,6 +657,8 @@ mod tests {
             scripts: HashMap::new(),
             binary: None,
             wasm_fuel_per_invocation: None,
+            workload_config: Default::default(),
+            workload_http: Default::default(),
             build: None,
             config_dir: PathBuf::from("."),
         };
@@ -704,6 +714,7 @@ mod tests {
             package_path: None,
             web: None,
             storage_root: None,
+            workload_config: Default::default(),
             wasi_data_dir: None,
             wasi_data_access: WasiDataAccess::default(),
             oci: None,

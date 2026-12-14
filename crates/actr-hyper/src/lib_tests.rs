@@ -678,6 +678,7 @@ fn linked_runtime_config(dir: &TempDir) -> actr_config::RuntimeConfig {
         package_path: None,
         web: None,
         storage_root: None,
+        workload_config: Default::default(),
         wasi_data_dir: None,
         wasi_data_access: actr_config::WasiDataAccess::default(),
         oci: None,
@@ -910,6 +911,8 @@ async fn linked_manifest_identity_rejects_actr_type_override() {
         scripts: std::collections::HashMap::new(),
         binary: None,
         wasm_fuel_per_invocation: None,
+        workload_config: Default::default(),
+        workload_http: Default::default(),
         build: None,
         config_dir: dir.path().to_path_buf(),
     };

@@ -2,6 +2,7 @@ import {
   call as hostCall,
   callRaw as hostCallRaw,
   discover as hostDiscover,
+  httpRequest as hostHttpRequest,
   logMessage as hostLogMessage,
   registerStream as hostRegisterStream,
   reply as hostReply,
@@ -10,6 +11,7 @@ import {
   sendDataChunk as hostSendDataChunk,
   tell as hostTell,
   unregisterStream as hostUnregisterStream,
+  workloadConfig as hostWorkloadConfig,
 } from 'actr:workload/host@0.8.0';
 
 export type PayloadBytes = Uint8Array | ArrayBuffer | ArrayLike<number>;
@@ -370,6 +372,20 @@ function fromWitActrId(id: WitActrId): ActrId {
 // through another invocation's token. V2 imports surface WIT `result<T, E>`
 // as a resolved value on success and a thrown JS `Error` on the `err` arm, so
 // the wrappers simply await and let errors propagate.
+
+/** Read the workload-visible instance configuration as JSON bytes. */
+export function workloadConfig(ctx?: InvocationCtx): Uint8Array {
+  return hostWorkloadConfig(resolveCtxToken(ctx));
+}
+
+/** Send an HTTP or HTTPS request to an alias authorized by the host. */
+export async function httpRequest(
+  alias: string,
+  body: PayloadBytes,
+  ctx?: InvocationCtx,
+): Promise<Uint8Array> {
+  return hostHttpRequest(resolveCtxToken(ctx), alias, toUint8Array(body));
+}
 
 export async function call(
   target: Dest,

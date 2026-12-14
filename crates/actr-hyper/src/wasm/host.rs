@@ -53,7 +53,7 @@ use crate::config::{WasiDataGrant, WasmRuntimeLimits};
 use crate::request_scope::RequestScope;
 use crate::workload::{HostAbiFn, InvocationContext};
 
-use super::host_v2::WasmWorkloadV2;
+use super::host_v2::{GuestBindings, WasmWorkloadV2};
 use super::runtime_limits::{
     EpochTicker, StoreResourceLimiter, acquire_compile, record_compile_failure,
     record_resource_denial,
@@ -125,6 +125,7 @@ fn build_engine(limits: &WasmRuntimeLimits) -> WasmResult<Engine> {
 /// - issue #346 per-store resource limits (memory/table/instance caps).
 pub(crate) struct HostState {
     wasi: WasiCtx,
+    pub(super) workload_config: Arc<[u8]>,
     pub(super) egress: Option<Arc<crate::egress::EgressBroker>>,
     egress_token: Option<u64>,
     isolate_wasi_runtime: bool,
@@ -363,6 +364,7 @@ impl HostState {
     pub(crate) fn new(limits: &WasmRuntimeLimits) -> Self {
         Self {
             wasi: WasiCtxBuilder::new().inherit_stdio().build(),
+            workload_config: Arc::from(b"{}".as_slice()),
             egress: None,
             egress_token: None,
             isolate_wasi_runtime: false,
@@ -1104,10 +1106,21 @@ impl WasmHost {
         self.instantiate_scoped(wasi_data, None).await
     }
 
+    #[cfg(any(test, feature = "test-utils"))]
     pub(crate) async fn instantiate_scoped(
         &self,
         wasi_data: Option<WasiDataGrant<'_>>,
         egress: Option<Arc<crate::egress::EgressBroker>>,
+    ) -> WasmResult<WasmWorkloadV2> {
+        self.instantiate_configured(wasi_data, egress, Arc::from(b"{}".as_slice()))
+            .await
+    }
+
+    pub(crate) async fn instantiate_configured(
+        &self,
+        wasi_data: Option<WasiDataGrant<'_>>,
+        egress: Option<Arc<crate::egress::EgressBroker>>,
+        workload_config: Arc<[u8]>,
     ) -> WasmResult<WasmWorkloadV2> {
         probe_world(&self.component, &self.engine)?;
         WasmWorkloadV2::instantiate(
@@ -1117,7 +1130,10 @@ impl WasmHost {
             Arc::clone(&self.epoch_ticker),
             self.uses_explicit_reply_boundary,
             wasi_data,
-            egress,
+            GuestBindings {
+                egress,
+                workload_config,
+            },
         )
         .await
     }
