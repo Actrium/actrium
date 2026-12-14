@@ -98,6 +98,17 @@ struct PhoneMainView: View {
         .onChange(of: viewModel.currentTabId) { _, newValue in
             viewModel.fullscreenTabId = newValue
         }
+        // A cached Guest root survives the switcher, so forward the visible
+        // tab's foreground state explicitly instead of relying on SwiftUI's
+        // disappear lifecycle, which differs between sheets and covers.
+        .onChange(of: isTabSwitcherPresented) { _, presented in
+            guard let tab = currentTab, !tab.isWebPage else { return }
+            ActriumReactNativeHost.shared.updateTabForeground(
+                tabId: tab.id,
+                windowId: viewModel.windowId,
+                isForeground: !presented
+            )
+        }
         .onReceive(NotificationCenter.default.publisher(for: .exitFullscreenFromRN)) { _ in
             // RN requests to leave the page: on iOS that surface is the tab switcher.
             // Capture the page first so the card shows fresh content.

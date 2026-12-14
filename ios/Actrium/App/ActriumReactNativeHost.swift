@@ -56,4 +56,18 @@ final class ActriumReactNativeHost {
     func evaluateScript(_ code: String, tabId: UUID, windowId: UUID? = nil) {
         RuntimeInstancePool.shared.executeJS(tabId: tabId, windowId: windowId, code: code)
     }
+
+    /// Pushes the tab's native foreground state into its cached React root.
+    /// The root view survives the user switching away, so the Guest cannot
+    /// infer that it lost the foreground from a remount or a prop refresh.
+    func updateTabForeground(tabId: UUID, windowId: UUID, isForeground: Bool) {
+        guard let instance = RuntimeInstancePool.shared.instance(
+            hosting: tabId,
+            windowId: windowId
+        ) else { return }
+        instance.emitDeviceEvent("onPropsUpdate", body: [
+            "tabId": tabId.uuidString,
+            "isOverviewMode": !isForeground,
+        ])
+    }
 }
