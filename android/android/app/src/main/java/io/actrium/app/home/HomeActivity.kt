@@ -15,6 +15,7 @@ import android.view.ViewGroup
 import android.view.SurfaceView
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
@@ -595,6 +596,25 @@ class HomeActivity : AppCompatActivity() {
             allowContentAccess = false
         }
         webView.webViewClient = object : WebViewClient() {
+            /** Only web pages may replace the document. A page that hands a
+             *  custom scheme to the WebView (Baidu's baiduboxapp:// app-launch
+             *  on load, weixin://, intent://) would otherwise navigate to a
+             *  scheme Chromium cannot render and replace the page the user is
+             *  reading with net::ERR_UNKNOWN_URL_SCHEME. Cancel those
+             *  navigations instead, the way iOS WKWebView ignores schemes it
+             *  cannot load. Nothing is handed to another app: launching
+             *  arbitrary external handlers from page content is not a
+             *  capability this shell grants. */
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest,
+            ): Boolean {
+                val scheme = request.url.scheme?.lowercase()
+                if (scheme != null && scheme in WEB_VIEW_SCHEMES) return false
+                AppLog.i(TAG) { "blocked web navigation with scheme '$scheme'" }
+                return true
+            }
+
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 updateWebAddress(url, isReload)
             }
@@ -1459,5 +1479,10 @@ class HomeActivity : AppCompatActivity() {
          *  address submitted inside an existing tab converts that tab in
          *  place instead, keeping its ID (macOS navigateCurrentTab). */
         private const val WEB_TAB_PREFIX = "web:"
+
+        /** Schemes the content-area WebView navigates itself. Address-bar
+         *  input never reaches the WebView with any other scheme; this list
+         *  only guards in-page and redirect navigations. */
+        private val WEB_VIEW_SCHEMES = setOf("http", "https", "about", "data", "blob")
     }
 }
