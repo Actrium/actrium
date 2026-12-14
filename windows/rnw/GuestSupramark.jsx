@@ -2,15 +2,13 @@ import React from 'react';
 import { Text } from 'react-native';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import { InitialScrollContent } from 'keel/host/preset';
-import { useHtmlPageHandler } from '../../packages/actrium/src/runtime-host/guest-html-page';
+import { renderHtmlCard, useHtmlPageHandler } from '../../packages/actrium/src/runtime-host/guest-html-page';
 import { renderWeatherCard } from '../../packages/actrium/src/runtime-host/guest-weather-card';
 import { useGuestSelection } from './GuestSelection';
 import { createMarkdownParseScheduler } from './markdown-parse-scheduler.mjs';
 
 const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
-const containerRenderers = { weather: renderWeatherCard };
-// Windows delegates parsing to Supramark, so suppress its built-in inactive card here.
-const withoutHtml = { ...containerRenderers, html: () => null };
+const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 // RNW uses an 80% baseline for fixed lines. Leave room for the inline MathJax view.
 const textLineHeight = 26;
 const createMessageScheduler = createMarkdownParseScheduler();
@@ -41,7 +39,7 @@ export function Supramark({ markdown, sourceState = 'streaming', theme, paddingH
     ) : (
       <SupramarkRenderer markdown={markdown} sourceState={sourceState}
         scheduleDocumentParse={scheduleDocumentParse} theme={dark ? 'dark' : 'light'}
-        config={config} styles={styles} selection={selection} containerRenderers={openPage ? containerRenderers : withoutHtml}
+        config={config} styles={styles} selection={selection} containerRenderers={containerRenderers}
         onOpenHtmlPage={openPage} />
     )}
   </InitialScrollContent>;

@@ -10,14 +10,14 @@ import structuredClone from '@ungap/structured-clone';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext } from './DocumentSelectionSurface';
 import { canRenderGuestDiagram } from './guest-diagram-policy.mjs';
-import { useHtmlPageHandler } from './guest-html-page';
+import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
 
 // Vega-Lite requires structuredClone when its module is first loaded.
 globalThis.structuredClone ??= structuredClone;
 
 const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
-const containerRenderers = { weather: renderWeatherCard };
+const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 
 function displayNodes(node, allowHtml) {
   const children = node.children?.flatMap((child) => displayNodes(child, allowHtml));

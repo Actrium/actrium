@@ -12,9 +12,15 @@ const range = {
   focus: { unitId: 'text', offset: 1 },
 };
 
-function Renderer({ ast, selection, theme, containerRenderers }) {
+function Renderer({ ast, selection, theme, containerRenderers, onOpenHtmlPage }) {
   const text = ast.children.find((node) => node.type === 'paragraph')?.children[0]?.value;
-  const styles = { paragraph: { color: theme === 'dark' ? '#ffffff' : '#222329' }, table: { borderWidth: 1 } };
+  const dark = theme === 'dark';
+  const styles = {
+    paragraph: { color: dark ? '#ffffff' : '#222329' },
+    h2: { color: dark ? '#ffffff' : undefined },
+    codeBlock: { backgroundColor: dark ? '#2d2d2d' : '#f5f5f5' },
+    table: { borderWidth: 1, borderColor: dark ? '#444' : '#ddd' },
+  };
   const currentText = useRef(text);
   currentText.current = text;
   // Supramark provides a stable handle for the lifetime of the renderer.
@@ -25,12 +31,12 @@ function Renderer({ ast, selection, theme, containerRenderers }) {
   return <>
     {text !== undefined && <paragraph theme={theme} onSelect={() => selection.onSelectionChange(range)}>{text}</paragraph>}
     {ast.children.map((node, key) => node.type === 'container'
-      ? containerRenderers?.[node.name]?.({ node, key, styles })
+      ? containerRenderers?.[node.name]?.({ node, key, styles, onOpenHtmlPage })
       : null)}
   </>;
 }
 
-mock.module('react-native', () => ({ Text: 'text', View: 'view' }));
+mock.module('react-native', () => ({ Text: 'text', View: 'view', Pressable: 'pressable' }));
 mock.module('@goaskaway/supramark-d2-native-rn', () => ({}));
 mock.module('@goaskaway/supramark-markdown-native-rn', () => ({}));
 mock.module('@goaskaway/supramark-mermaid-native-rn', () => ({}));
@@ -368,6 +374,7 @@ test('HTML cards opt in without reparsing and send only the tapped page to the c
   await render({ markdown });
   expect(props().ast.children).toEqual([]);
   expect(props().onOpenHtmlPage).toBeUndefined();
+  expect(props().containerRenderers.html({ node })).toBeNull();
 
   const first = mock();
   await render({ markdown, onOpenHtmlPage: first });
@@ -413,4 +420,22 @@ test('invalid HTML and failed Guest handlers report errors without leaking page 
   } finally {
     report.mockRestore();
   }
+});
+
+test.each(['light', 'dark'])('HTML card shows a compact %s label and opens only the tapped page', async (theme) => {
+  const page = (params, html) => ({ type: 'container', name: 'html', params, data: { html }, children: [] });
+  const pages = [page('Report', '<p>private</p>'), page(undefined, '<p>other</p>')];
+  parse.mockResolvedValueOnce({ type: 'root', children: pages });
+  const onOpenHtmlPage = mock();
+  await render({ markdown: 'Two pages', theme, onOpenHtmlPage });
+  const [report, untitled] = renderer.root.findAllByType('pressable');
+  expect(report.props.accessibilityRole).toBe('button');
+  expect(report.props.accessibilityLabel).toBe('Report, HTML');
+  expect(untitled.props.accessibilityLabel).toBe('HTML');
+  const labels = report.findAllByType('text').map(({ props }) => props.children);
+  expect(labels).toEqual(['</>', 'Report', 'HTML', '\u2197']);
+  expect(report.props.style({ pressed: false }).backgroundColor).toBe(theme === 'dark' ? '#2d2d2d' : '#f5f5f5');
+  expect(onOpenHtmlPage).not.toHaveBeenCalled();
+  await untitled.props.onPress();
+  expect(onOpenHtmlPage.mock.calls).toEqual([[{ title: '', html: '<p>other</p>' }]]);
 });
