@@ -50,8 +50,11 @@ supplies the corresponding public key to the browser.
 
 Set `services.asp.workload_config_key_file` to a private file containing a
 32-byte key encoded as hex. Keep the key available for prepared and running
-instances. ASP encrypts instance configuration before storing it and uses a
-separate, derived HMAC key for idempotency.
+instances. ASP encrypts the instance values and matching HTTP grants together
+in the Service record. It uses a separate, derived HMAC key for idempotency.
+The ASP Service API reports whether the Service is configured and omits both
+the values and the grants. Protect the operator configuration file separately
+because it contains the authorized URLs.
 
 Grant each outbound terminal by resource pool, package digest and alias:
 
@@ -74,6 +77,13 @@ HTTPS. Bearer credentials are only sent over HTTPS. OCI Hosts must also allow
 the requested network capabilities in the resource pool’s OCI host template.
 
 The Prepare Service form submits the fields with the selected release, pool
-and resource budget. ASP preserves these values per Service instance.
-Creating the Application dispatches the Service to its Agent, which writes
-the private `actr.toml` and managed egress file used by Hyper.
+and resource budget. Before Loran publishes the Realm, ASP decrypts each
+selected Service’s configuration and verifies that its grants still match
+the pool’s current grants. ASP repeats these checks during provisioning and
+when an Agent claims a start or restart task.
+
+ASP adds the values and grants to the Agent response in memory. The Agent
+writes the private `actr.toml` and managed egress file used by Hyper. ASP
+clears the encrypted configuration when the Service reaches `deleted` or
+`canceled`. Releasing a temporary Application reservation leaves the prepared
+Service and its configuration available for reuse.

@@ -136,7 +136,6 @@ struct App {
     dispatch_cert_fingerprint: String,
     enroll_permits: Arc<tokio::sync::Semaphore>,
     public_https: BTreeMap<String, BTreeMap<String, String>>,
-    http_terminals: actr_protocol::managed_egress::ManagedHttpGrants,
     admission: Arc<dyn ServiceInviteAuthority>,
 }
 
@@ -221,12 +220,10 @@ impl Server {
             .map_err(anyhow::Error::msg)?;
         let (dispatch_identity_pem, dispatch_cert_fingerprint) =
             crate::tls::new_internal_client_identity(&config.agent_ca, &config.agent_ca_key)?;
-        let mut http_terminals = config.http_terminals;
-        crate::workload_config::normalize_grants(&mut http_terminals)?;
         let state = Arc::new(App {
             store: Store::open(&config.database)?.with_workload_config(
                 config.workload_config_key_file.as_deref(),
-                http_terminals.clone(),
+                config.http_terminals,
             )?,
             catalog: config
                 .catalog
@@ -250,7 +247,6 @@ impl Server {
             dispatch_cert_fingerprint,
             enroll_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             public_https: config.public_https,
-            http_terminals,
             admission,
         });
         let listener = Listener::bind(
@@ -427,17 +423,8 @@ async fn reconcile(state: Shared) {
                             continue;
                         }
                     };
-                    let allowed = service
-                        .pool_id
-                        .and_then(|pool| state.http_terminals.get(&pool))
-                        .and_then(|grants| grants.get(&service.package.service.sha256));
-                    let grants_match = service.http_terminals.iter().all(|(alias, grant)| {
-                        allowed.and_then(|grants| grants.get(alias)) == Some(grant)
-                    });
-                    let result = if !grants_match {
-                        Err(anyhow::anyhow!(
-                            "resource pool HTTP grant changed before provisioning"
-                        ))
+                    let result = if let Err(error) = state.store.check_workload_config(&service) {
+                        Err(error)
                     } else {
                         state
                             .loran
@@ -564,13 +551,13 @@ async fn reconcile(state: Shared) {
 }
 
 // ASP Admin uses App IDs for full Realm names. The store keeps its existing document format.
-fn admin_service(service: Service) -> Result<Value> {
+fn admin_service(mut service: Service) -> Result<Value> {
+    let configured = service.workload_config.take().is_some();
     let mut view = serde_json::to_value(service)?;
     let fields = view
         .as_object_mut()
         .context("Service must serialize as a JSON object")?;
     let app_id = fields.remove("realm").unwrap_or(Value::Null);
-    let configured = fields.remove("workload_config").is_some();
     fields.insert("workload_configured".into(), Value::Bool(configured));
     fields.insert("app_id".into(), app_id);
     Ok(view)
@@ -714,10 +701,7 @@ impl Server {
     ) -> Api<crate::workload_config::PreparedConfig> {
         let file = std::fs::File::open(state.catalog.path(&package.service.sha256)?)
             .map_err(anyhow::Error::from)?;
-        let grants = state
-            .http_terminals
-            .get(&pool)
-            .and_then(|rules| rules.get(&package.service.sha256));
+        let grants = state.store.http_grants(pool, &package.service.sha256);
         let terminals = crate::workload_config::validate(&file, &values, grants)
             .map_err(|error| ApiError(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
         Ok(crate::workload_config::PreparedConfig { values, terminals })
@@ -1731,8 +1715,19 @@ mod tests {
             .pool_id;
         store.enable_pool(pool, true)?;
         store.poll(pool, "fingerprint", &capacity, &[], &[], true)?;
-        let mut service =
-            store.prepare(package, "Notes".into(), pool, resources, "test", "test")?;
+        let key = directory.path().join("workload-key");
+        std::fs::write(&key, "ab".repeat(32))?;
+        let config = crate::workload_config::test_config();
+        let grants = BTreeMap::from([(package.service.sha256.clone(), config.terminals.clone())]);
+        let store = store.with_workload_config(Some(&key), BTreeMap::from([(pool, grants)]))?;
+        let mut service = store.prepare_configured(
+            package,
+            "Notes".into(),
+            pool,
+            resources,
+            ("test", "test"),
+            config,
+        )?;
         assert_eq!(admin_service(service.clone())?["app_id"], Value::Null);
 
         service.realm = Some("notes@acme.com".into());
@@ -1742,6 +1737,11 @@ mod tests {
         assert_eq!(admin["app_id"], stored["realm"]);
         assert_eq!(admin["id"], stored["id"]);
         assert!(admin.get("realm").is_none());
+        assert_eq!(admin["workload_configured"], true);
+        assert!(admin.get("workload_config").is_none());
+        assert!(admin.get("http_terminals").is_none());
+        assert!(!admin.to_string().contains("private-endpoint"));
+        assert!(!admin.to_string().contains("test-credential"));
         Ok(())
     }
 

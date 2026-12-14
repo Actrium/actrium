@@ -16,7 +16,8 @@ use uuid::Uuid;
 
 use crate::protocol::WorkloadConfig;
 
-#[derive(Default)]
+// Seal the exact grants with the submitted values. A terminal URL can itself be sensitive.
+#[derive(Default, Deserialize, Serialize)]
 pub(crate) struct PreparedConfig {
     pub(crate) values: WorkloadConfig,
     pub(crate) terminals: BTreeMap<String, ManagedHttpTerminal>,
@@ -68,11 +69,11 @@ impl ConfigKey {
         &self,
         service: Uuid,
         digest: &str,
-        values: &WorkloadConfig,
+        config: &PreparedConfig,
     ) -> Result<SealedConfig> {
         let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
         let aad = format!("workload-config/v1/{service}/{digest}");
-        let data = serde_json::to_vec(values)?;
+        let data = serde_json::to_vec(config)?;
         let ciphertext = self
             .encryption
             .encrypt(
@@ -94,7 +95,7 @@ impl ConfigKey {
         service: Uuid,
         digest: &str,
         sealed: &SealedConfig,
-    ) -> Result<WorkloadConfig> {
+    ) -> Result<PreparedConfig> {
         let aad = format!("workload-config/v1/{service}/{digest}");
         let plaintext = self
             .encryption
@@ -184,6 +185,26 @@ pub(crate) fn validate(
 }
 
 #[cfg(test)]
+pub(crate) fn test_config() -> PreparedConfig {
+    let url = "https://search.example.com/private-endpoint";
+    PreparedConfig {
+        values: WorkloadConfig(BTreeMap::from([
+            ("url".into(), url.into()),
+            ("token".into(), "test-credential".into()),
+        ])),
+        terminals: BTreeMap::from([(
+            "search".into(),
+            ManagedHttpTerminal {
+                url: url.into(),
+                method: "GET".into(),
+                data_classes: vec!["public".into()],
+                bearer: true,
+            },
+        )]),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -194,22 +215,19 @@ mod tests {
         std::fs::write(&path, "ab".repeat(32)).unwrap();
         let key = ConfigKey::read(&path).unwrap();
         let service = Uuid::new_v4();
-        let values = WorkloadConfig(BTreeMap::from([(
-            "token".into(),
-            serde_json::json!("test-credential"),
-        )]));
-        let sealed = key.seal(service, "package", &values).unwrap();
-        assert!(
-            !serde_json::to_string(&sealed)
-                .unwrap()
-                .contains("test-credential")
-        );
-        assert_eq!(key.open(service, "package", &sealed).unwrap().0, values.0);
+        let config = test_config();
+        let sealed = key.seal(service, "package", &config).unwrap();
+        let stored = serde_json::to_string(&sealed).unwrap();
+        assert!(!stored.contains("test-credential"));
+        assert!(!stored.contains("private-endpoint"));
+        let opened = key.open(service, "package", &sealed).unwrap();
+        assert_eq!(opened.values.0, config.values.0);
+        assert_eq!(opened.terminals, config.terminals);
         assert!(key.open(Uuid::new_v4(), "package", &sealed).is_err());
         assert!(key.open(service, "other", &sealed).is_err());
         assert_eq!(
-            key.fingerprint(&values).unwrap(),
-            key.fingerprint(&values).unwrap()
+            key.fingerprint(&config.values).unwrap(),
+            key.fingerprint(&config.values).unwrap()
         );
     }
 }
