@@ -27,7 +27,7 @@ struct GuestUpdateTests {
     }
 
     @Test func onlyGeometryIsIgnoredDuringConfigurationComparison() throws {
-        var config: [String: Any] = ["unifiedScript": "é", "leftPanelScript": "left",
+        var config: [String: Any] = ["unifiedScript": "\u{00E9}", "leftPanelScript": "left",
                                      "containerWidth": 100, "containerHeight": 300,
                                      "permissions": ["read"], "reloadKey": 0, "isOverviewMode": false]
         let original = try #require(RendererConfigIdentity(config))
