@@ -14,6 +14,7 @@
   <ItemGroup>
     <Compile Include="$(CoreBindingsFile)" />
     <Compile Include="..\..\src\ActrPackageLoader.cs" />
+    <Compile Include="..\..\src\ActrDiscoverySession.cs" />
     <Compile Include="..\..\src\ActrOpenFailure.cs" />
     <Compile Include="..\..\src\ActrRealm*.cs" />
     <Compile Include="..\..\src\ActrTabService*.cs" />

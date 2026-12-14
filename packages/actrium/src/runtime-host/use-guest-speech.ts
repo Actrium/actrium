@@ -59,7 +59,8 @@ export function useGuestSpeech(allowed: boolean) {
   }, []);
 
   const request = React.useCallback(async (
-    input: SpeechRecognizeInput, onInterim?: SpeechInterimHandler, onState?: SpeechStateHandler
+    input: SpeechRecognizeInput, onInterim?: SpeechInterimHandler, onState?: SpeechStateHandler,
+    runActivity?: <T>(operation: () => Promise<T>) => Promise<T>
   ) => {
     if (!canRecognize.current) throw new Error('Speech recognition requires the active, authorized tab.');
     if (currentRequest.current) throw new Error('Speech recognition is already in progress.');
@@ -67,10 +68,11 @@ export function useGuestSpeech(allowed: boolean) {
     currentRequest.current = session;
     setActive(true);
     try {
-      return await getRecognizer()(input, session.controller.signal, onInterim, {
+      const start = () => getRecognizer()(input, session.controller.signal, onInterim, {
         onStarted: (finish) => { session.finish = finish; onState?.({ state: 'recording' }); },
         onFinalizing: () => onState?.({ state: 'finalizing' }),
       });
+      return await (runActivity ? runActivity(start) : start());
     } finally {
       if (currentRequest.current === session) {
         currentRequest.current = null;

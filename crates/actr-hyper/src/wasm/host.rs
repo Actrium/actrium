@@ -54,7 +54,7 @@ use crate::https_stream::StreamActivations;
 use crate::request_scope::RequestScope;
 use crate::workload::{HostAbiFn, InvocationContext};
 
-use super::host_v2::WasmWorkloadV2;
+use super::host_v2::{GuestBindings, WasmWorkloadV2};
 use super::runtime_limits::{
     EpochTicker, StoreResourceLimiter, acquire_compile, record_compile_failure,
     record_resource_denial,
@@ -126,6 +126,7 @@ fn build_engine(limits: &WasmRuntimeLimits) -> WasmResult<Engine> {
 /// - issue #346 per-store resource limits (memory/table/instance caps).
 pub(crate) struct HostState {
     wasi: WasiCtx,
+    pub(super) workload_config: Arc<[u8]>,
     pub(super) egress: Option<Arc<crate::egress::EgressBroker>>,
     pub(super) https_streams: Arc<crate::https_stream::HttpsStreams>,
     egress_token: Option<u64>,
@@ -366,6 +367,7 @@ impl HostState {
     pub(crate) fn new(limits: &WasmRuntimeLimits) -> Self {
         Self {
             wasi: WasiCtxBuilder::new().inherit_stdio().build(),
+            workload_config: Arc::from(b"{}".as_slice()),
             egress: None,
             https_streams: Arc::new(crate::https_stream::HttpsStreams::new(
                 tokio_util::sync::CancellationToken::new(),
@@ -381,20 +383,21 @@ impl HostState {
         }
     }
 
-    pub(super) fn with_egress(
+    pub(super) fn with_guest(
         limits: &WasmRuntimeLimits,
-        egress: Option<Arc<crate::egress::EgressBroker>>,
+        guest: GuestBindings,
         https_streams: Arc<crate::https_stream::HttpsStreams>,
     ) -> Self {
         let mut state = Self::new(limits);
-        if egress.is_some() {
+        if guest.egress.is_some() {
             state.wasi = WasiCtxBuilder::new()
                 .allow_tcp(false)
                 .allow_udp(false)
                 .allow_ip_name_lookup(false)
                 .build();
         }
-        state.egress = egress;
+        state.workload_config = guest.workload_config;
+        state.egress = guest.egress;
         state.https_streams = https_streams;
         state
     }
@@ -1129,10 +1132,21 @@ impl WasmHost {
         self.instantiate_scoped(wasi_data, None).await
     }
 
+    #[cfg(any(test, feature = "test-utils"))]
     pub(crate) async fn instantiate_scoped(
         &self,
         wasi_data: Option<WasiDataGrant<'_>>,
         egress: Option<Arc<crate::egress::EgressBroker>>,
+    ) -> WasmResult<WasmWorkloadV2> {
+        self.instantiate_configured(wasi_data, egress, Arc::from(b"{}".as_slice()))
+            .await
+    }
+
+    pub(crate) async fn instantiate_configured(
+        &self,
+        wasi_data: Option<WasiDataGrant<'_>>,
+        egress: Option<Arc<crate::egress::EgressBroker>>,
+        workload_config: Arc<[u8]>,
     ) -> WasmResult<WasmWorkloadV2> {
         probe_world(&self.component, &self.engine)?;
         WasmWorkloadV2::instantiate(
@@ -1142,7 +1156,10 @@ impl WasmHost {
             Arc::clone(&self.epoch_ticker),
             self.uses_explicit_reply_boundary,
             wasi_data,
-            egress,
+            GuestBindings {
+                egress,
+                workload_config,
+            },
         )
         .await
     }

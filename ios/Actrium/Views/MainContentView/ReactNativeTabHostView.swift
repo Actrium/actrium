@@ -144,18 +144,15 @@ struct ReactNativeRootRepresentable: UIViewRepresentable {
                 // Pass data for system apps
                 switch systemType {
                 case .history:
+                    dict.merge(
+                        LibraryTabData.configuration(
+                            for: .history,
+                            history: historyVM?.allItems ?? [],
+                            bookmarks: [],
+                            historyPage: tab.historyPageIndex
+                        )
+                    ) { _, new in new }
                     if let historyVM = historyVM {
-                        dict["historyItems"] = historyVM.allItems.map { item in
-                            var itemDict: [String: Any] = [
-                                "id": item.id.uuidString,
-                                "title": item.title,
-                                "visitTime": item.visitTime.timeIntervalSince1970 * 1000
-                            ]
-                            if let url = item.appURL {
-                                itemDict["appURL"] = url.absoluteString
-                            }
-                            return itemDict
-                        }
                         dict["historyGroups"] = historyVM.closedGroups.map { group in
                             [
                                 "id": group.id.uuidString,
@@ -173,16 +170,14 @@ struct ReactNativeRootRepresentable: UIViewRepresentable {
                         }
                     }
                 case .bookmarks:
-                    break
-                case .login:
-                    // Login tab currently doesn't need extra data from native,
-                    // context info (clientId) is handled via JS store using tabId.
-                    break
-                case .settings:
-                    // Settings tab currently doesn't need extra data from native
-                    break
-                case .globalSearch:
-                    // Global search tab currently doesn't need extra data from native
+                    dict.merge(
+                        LibraryTabData.configuration(
+                            for: .bookmarks,
+                            history: [],
+                            bookmarks: viewModel.bookmarks
+                        )
+                    ) { _, new in new }
+                case .login, .settings, .globalSearch:
                     break
                 }
                 return dict

@@ -174,3 +174,20 @@ test('does not call native stop when disposed during authorization', async () =>
   await stop;
   expect(bridge.stop).toHaveBeenCalledTimes(1);
 });
+
+test('stopping speech before the Host grants residency never starts playback', async () => {
+  const grant = deferred<void>();
+  const requested = deferred<void>();
+  const playback = mock(async () => finished);
+  const tts = new GuestTTS({
+    bridge: { speak: playback, stop: async () => {} },
+    authorize: async () => {}, onRevoked: () => () => {}, onCleanupError: () => {},
+    runActivity: async (operation) => { requested.resolve(); await grant.promise; return operation(); },
+  });
+  const result = tts.speak(input);
+  await requested.promise;
+  await tts.stop();
+  grant.resolve();
+  await expect(result).resolves.toEqual(cancelled);
+  expect(playback).not.toHaveBeenCalled();
+});

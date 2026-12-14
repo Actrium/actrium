@@ -79,16 +79,54 @@ class BrowserDataRepository(
         )
     }
 
-    suspend fun recordVisit(activeModel: ActiveModel) = withContext(Dispatchers.IO) {
-        val address = browserAddress(activeModel.url) ?: return@withContext
+    suspend fun recordVisit(activeModel: ActiveModel) = recordVisit(activeModel.name, activeModel.url)
+
+    /** Mirrors macOS BrowserDataRepository.recordVisit(title:url:): only
+     *  http(s) pages enter the shared history table, never about: or actr:. */
+    suspend fun recordVisit(title: String, address: String) = withContext(Dispatchers.IO) {
+        val browserAddress = browserAddress(address) ?: return@withContext
         val succeeded = database.recordHistoryVisit(
             BrowserHistoryItem(
-                title = normalizedTitle(activeModel.name, address),
-                address = address,
+                title = normalizedTitle(title, browserAddress),
+                address = browserAddress,
                 visitedAtUnixSeconds = currentUnixSeconds()
             )
         )
         if (succeeded) onLocalMutation()
+    }
+
+    /** Refreshes only the history page title once the document title arrives
+     *  (WebChromeClient.onReceivedTitle). Unlike [recordVisit] this upserts
+     *  the page without inserting another browser_history_visits event, so a
+     *  navigation still produces exactly one visit. */
+    suspend fun updateHistoryTitle(title: String, address: String) = withContext(Dispatchers.IO) {
+        val browserAddress = browserAddress(address) ?: return@withContext
+        val succeeded = database.upsertHistoryItem(
+            BrowserHistoryItem(
+                title = normalizedTitle(title, browserAddress),
+                address = browserAddress,
+                visitedAtUnixSeconds = currentUnixSeconds()
+            )
+        )
+        if (succeeded) onLocalMutation()
+    }
+
+    /** Mirrors macOS BrowserDataRepository.upsertBookmark: one user-owned row
+     *  per http(s) address (SQLite keeps the original id/created_at on address
+     *  conflict), scheduling a sync round on success. */
+    suspend fun upsertBookmark(title: String, address: String): Boolean = withContext(Dispatchers.IO) {
+        val browserAddress = browserAddress(address) ?: return@withContext false
+        val now = currentUnixSeconds()
+        val succeeded = database.upsertBookmarkItem(
+            BrowserBookmarkItem(
+                title = normalizedTitle(title, browserAddress),
+                address = browserAddress,
+                createdAtUnixSeconds = now,
+                updatedAtUnixSeconds = now
+            )
+        )
+        if (succeeded) onLocalMutation()
+        succeeded
     }
 
     suspend fun saveActiveSnapshot(

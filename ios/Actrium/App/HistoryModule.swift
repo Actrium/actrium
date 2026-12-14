@@ -42,7 +42,11 @@ class HistoryModule: NSObject {
 
             logger.info("[HistoryModule] Opening history item: \(itemId), url: \(url.absoluteString)")
 
-            var userInfo: [String: Any] = ["itemId": itemId, "url": url]
+            var userInfo: [String: Any] = [
+                RuntimeBridgeContract.tabId: tabId,
+                "itemId": itemId,
+                "url": url
+            ]
             if let windowId {
                 userInfo[RuntimeBridgeContract.windowId] = windowId
             }
@@ -55,14 +59,27 @@ class HistoryModule: NSObject {
     }
 
     @objc
-    func deleteHistoryItem(_ itemId: String) {
-        logger.notice("[HistoryModule] Delete history item: \(itemId)")
+    func deleteHistoryItem(_ tabId: String, _ itemId: String) {
+        logger.notice("[HistoryModule] Delete history item: \(itemId) from tab: \(tabId)")
 
         DispatchQueue.main.async {
             NotificationCenter.default.post(
                 name: .deleteHistoryItemFromRN,
                 object: nil,
-                userInfo: ["itemId": itemId]
+                userInfo: [RuntimeBridgeContract.tabId: tabId, "itemId": itemId]
+            )
+        }
+    }
+
+    @objc
+    func setHistoryPage(_ tabId: String, _ page: NSNumber) {
+        logger.debug("[HistoryModule] Set history page: \(page.intValue) for tab: \(tabId)")
+
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(
+                name: .setHistoryPageFromRN,
+                object: nil,
+                userInfo: [RuntimeBridgeContract.tabId: tabId, "page": page]
             )
         }
     }
@@ -109,6 +126,7 @@ class HistoryModule: NSObject {
 extension Notification.Name {
     static let openHistoryItemFromRN = Notification.Name("openHistoryItemFromRN")
     static let deleteHistoryItemFromRN = Notification.Name("deleteHistoryItemFromRN")
+    static let setHistoryPageFromRN = Notification.Name("setHistoryPageFromRN")
     static let restoreHistoryGroupFromRN = Notification.Name("restoreHistoryGroupFromRN")
     static let clearHistoryFromRN = Notification.Name("clearHistoryFromRN")
 }

@@ -61,11 +61,12 @@ class GuestSurfaceController(
     fun showGuest(
         tabId: String,
         fingerprint: String,
-        packageBytes: ByteArray,
+        packageBytes: ByteArray?,
         profileJson: String,
         frontRevision: String,
         attachmentId: String,
         reuseLoaded: Boolean = false,
+        isSystemPage: Boolean = false,
         shouldEmbed: () -> Boolean = { true },
         beforeCommit: () -> Unit = {},
         onComplete: (result: RendererAttachResult, errorMessage: String?) -> Unit = { _, _ -> },
@@ -83,6 +84,7 @@ class GuestSurfaceController(
                 frontRevision = frontRevision,
                 attachmentId = attachmentId,
                 reuseLoaded = reuseLoaded,
+                isSystemPage = isSystemPage,
                 shouldEmbed = {
                     val pending = pendingGuest
                     pending != null && pending.tabId == tabId &&

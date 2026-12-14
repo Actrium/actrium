@@ -153,9 +153,16 @@ impl ActrRef {
             .get()
             .ok_or(VerifierError(NOT_CONFIGURED))?;
         let identity = identity(&self.shared).await?;
-        if identity.id != expected_front || dependencies.len() > MAX_TARGETS {
+        if identity.id != expected_front {
             return Err(VerifierError(CHANGED));
         }
+        let mut candidates: BTreeSet<_> = dependencies.into_iter().collect();
+        candidates.remove(&identity.id);
+        if let Some(id) = &service {
+            candidates.remove(id);
+        }
+        let mut candidates = candidates.into_iter();
+        let dependencies: Vec<_> = candidates.by_ref().take(MAX_TARGETS).collect();
         let ids: BTreeSet<_> = std::iter::once(identity.id.clone())
             .chain(service.clone())
             .chain(dependencies.iter().cloned())
@@ -273,6 +280,7 @@ impl ActrRef {
                 rows.remove(&id)
                     .unwrap_or_else(|| ActrRow::unavailable(id, INVALID))
             })
+            .chain(candidates.map(|id| ActrRow::unavailable(id, "ASSURANCE_QUERY_LIMIT")))
             .collect();
         Ok(AssuranceReview { application, rows })
     }

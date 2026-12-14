@@ -237,6 +237,8 @@ async fn notebook_scoped_egress_wasm() {
     weather_contract.egress.https.insert(
         "tokyo-weather".into(),
         HttpsPermission {
+            destination: None,
+            scheme: None,
             streaming: false,
             bearer: false,
             url: weather_url,

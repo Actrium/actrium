@@ -32,6 +32,11 @@ sealed interface NavigationRequest {
         val url: String,
         override val generation: Int,
     ) : NavigationRequest
+
+    data class System(
+        val page: SystemPage,
+        override val generation: Int,
+    ) : NavigationRequest
 }
 
 /** One-shot UI events; delivered once, never replayed after rotation.
@@ -93,6 +98,7 @@ class HomeNavigationStateMachine(
     private val guestLoader: GuestLoader = GuestLoader { },
     private val localGuestLoader: LocalGuestLoader = LocalGuestLoader { _, _ -> },
     private val webLoader: WebPageLoader = WebPageLoader { },
+    private val systemPageLoader: SystemPageLoader = SystemPageLoader { },
 ) {
 
     @Volatile
@@ -140,6 +146,7 @@ class HomeNavigationStateMachine(
                 startNavigation { NavigationRequest.LocalPackage(entry.path, it) }
             }
             is AddressEntry.Web -> openWeb(entry.url)
+            is AddressEntry.System -> openSystemPage(entry.page)
             is AddressEntry.Unsupported -> errorDialog(ErrorReason.UNRECOGNIZED_ADDRESS, entry.input)
         }
     }
@@ -160,6 +167,7 @@ class HomeNavigationStateMachine(
                 is NavigationRequest.Realm -> runRealm(request, logger)
                 is NavigationRequest.LocalPackage -> runLocalPackage(request, logger)
                 is NavigationRequest.Web -> runWeb(request, logger)
+                is NavigationRequest.System -> runSystemPage(request, logger)
             }
         } finally {
             _state.update { it.copy(loading = false) }
@@ -183,6 +191,11 @@ class HomeNavigationStateMachine(
     private fun openWeb(url: String) {
         _state.update { it.copy(addressBarText = url) }
         startNavigation { NavigationRequest.Web(url, it) }
+    }
+
+    private fun openSystemPage(page: SystemPage) {
+        _state.update { it.copy(addressBarText = if (page == SystemPage.StartPage) "" else page.aboutUrl) }
+        startNavigation { NavigationRequest.System(page, it) }
     }
 
     private fun openStandaloneInvite(code: String) {
@@ -243,6 +256,15 @@ class HomeNavigationStateMachine(
             return
         }
         webLoader.load(WebNavigation(request.url, request.generation))
+    }
+
+    private fun runSystemPage(request: NavigationRequest.System, logger: (String) -> Unit) {
+        logger("loading system page ${request.page.aboutUrl} (generation=${request.generation})")
+        if (request.generation != generation) {
+            logger("dropping stale system navigation for ${request.page.aboutUrl} (superseded by generation $generation)")
+            return
+        }
+        systemPageLoader.load(SystemPageNavigation(request.page, request.generation))
     }
 
     private suspend fun runLocalPackage(request: NavigationRequest.LocalPackage, logger: (String) -> Unit) {

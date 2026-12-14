@@ -511,6 +511,9 @@
     "scripts/actrium/package-windows.sh": {
       "%LOCALAPPDATA%\\Actrium\\Actro\\Windows": 1
     },
+    "scripts/actrium/run-macos.sh": {
+      "io.actrium.actro": 2
+    },
     "scripts/actrium/verify-windows.sh": {
       "ACTRO_USER_DATA_ROOT": 1,
       "actro\\.host\\.closeTab": 1,

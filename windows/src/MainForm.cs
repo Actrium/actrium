@@ -1082,13 +1082,13 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        if (!isGeneratedDocument && NavigationPolicy.TryGetLibraryAddress(args.Uri, out var libraryAddress))
+        if (!isGeneratedDocument && NavigationPolicy.TryGetSystemPageAddress(args.Uri, out var systemAddress))
         {
             args.Cancel = true;
             BeginInvoke(() =>
             {
                 if (tabs.Contains(tab) && tab.ActrContent is null)
-                    NavigateLibraryDocument(tab, libraryAddress);
+                    NavigateSystemDocument(tab, systemAddress);
             });
             return;
         }
@@ -1172,8 +1172,8 @@ internal sealed partial class MainForm : Form
             tab.WebView.Hide();
             webViewHost.Controls.Add(tab.WebView);
         }
-        if (initialAddress is not null && NavigationPolicy.TryGetLibraryAddress(initialAddress, out var libraryAddress))
-            tab.Address = libraryAddress;
+        if (initialAddress is not null && NavigationPolicy.TryGetSystemPageAddress(initialAddress, out var systemAddress))
+            tab.Address = systemAddress;
         tabs.Add(tab);
         ActivateTab(tab.Id);
 
@@ -1582,9 +1582,9 @@ internal sealed partial class MainForm : Form
             _ = VerifyLocalActrPackageAsync(package, tab, recordVisit: recordActrVisit);
             return;
         }
-        if (initialAddress is not null && NavigationPolicy.TryGetLibraryAddress(initialAddress, out var libraryAddress))
+        if (initialAddress is not null && NavigationPolicy.TryGetSystemPageAddress(initialAddress, out var systemAddress))
         {
-            NavigateLibraryDocument(tab, libraryAddress);
+            NavigateSystemDocument(tab, systemAddress);
             return;
         }
 
@@ -1679,6 +1679,14 @@ internal sealed partial class MainForm : Form
         }
     }
 
+    private void NavigateSystemDocument(BrowserTab tab, string address)
+    {
+        if (address == NavigationPolicy.ActrDiscoveryAddress)
+            _ = OpenActrDiscoveryAsync(tab);
+        else
+            NavigateLibraryDocument(tab, address);
+    }
+
     private void NavigateLibraryDocument(BrowserTab tab, string address)
     {
         if (address == NavigationPolicy.HistoryAddress)
@@ -1754,11 +1762,16 @@ internal sealed partial class MainForm : Form
             NavigateAddress(target.PendingRealmAddress ?? target.Address, recordActrVisit: target.ActrContent is null);
             return;
         }
-        if (activeTab?.ActrContent is { } actr)
+        if (activeTab is { Address: NavigationPolicy.ActrDiscoveryAddress } discovery)
+        {
+            _ = OpenActrDiscoveryAsync(discovery);
+            return;
+        }
+        if (activeTab?.ActrContent is { Package: { } launch } actr)
         {
             if (TryGetActrFile(actr.Address, out _))
-                _ = VerifyLocalActrPackageAsync(actr.Package.ArchivePath, activeTab, actr.Address,
-                    actr.Package.Digest, recordVisit: false);
+                _ = VerifyLocalActrPackageAsync(launch.ArchivePath, activeTab, actr.Address,
+                    launch.Digest, recordVisit: false);
             return;
         }
         if (activeTab is { IsShowingStartPage: true } home)
@@ -2833,7 +2846,7 @@ internal sealed partial class MainForm : Form
             isCurrent, cancellation, recordVisit, service.ReceiveAsync, service.DisposeAsync, service.BindPublisher,
             (front.PublisherIdentity, realm.Profile.applicationTemplateId),
             () => loader.CommitInstalledProfile(realm, front, remember: !isPrivateWindow),
-            realm.Profile.realmName);
+            realm.Profile.realmName, discoverySource: service);
     }
 #endif
 #else
@@ -2853,7 +2866,7 @@ internal sealed partial class MainForm : Form
     private void ShowActrOpenFailure(BrowserTab tab, string? address, string code, Exception? error = null)
     {
         code = BrowserActrErrorPolicy.KnownCode(code);
-        var safeAddress = ActrOpenFailure.SafeAddress(address);
+        var safeAddress = address == NavigationPolicy.ActrDiscoveryAddress ? address : ActrOpenFailure.SafeAddress(address);
         Trace.TraceWarning("ACTR tab {0} reported {1} ({2}).", tab.Id, code, error?.GetType().Name ?? "Host");
         var sameAddress = safeAddress.Length != 0 && tab.ActrContent is { } running
             && ActrOpenFailure.SafeAddress(running.Address) == safeAddress;
@@ -2898,9 +2911,9 @@ internal sealed partial class MainForm : Form
             errorMessage = null;
             return true;
         }
-        if (NavigationPolicy.TryGetLibraryAddress(address, out var libraryAddress))
+        if (NavigationPolicy.TryGetSystemPageAddress(address, out var systemAddress))
         {
-            NavigateLibraryDocument(tab, libraryAddress);
+            NavigateSystemDocument(tab, systemAddress);
             errorMessage = null;
             return true;
         }

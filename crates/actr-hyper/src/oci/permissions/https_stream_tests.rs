@@ -18,6 +18,8 @@ fn rule() -> HttpsPermission {
     HttpsPermission {
         // Fail immediately if the transfer begins, without contacting a server.
         url: "invalid URL".into(),
+        destination: None,
+        scheme: None,
         method: "POST".into(),
         required: false,
         data_classes: vec!["public".into()],

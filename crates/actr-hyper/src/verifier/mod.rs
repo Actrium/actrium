@@ -17,7 +17,9 @@ use tokio_util::sync::CancellationToken;
 
 mod facts;
 mod view;
-pub use facts::{CATALOG_FILE, keel_host_manifest, wasm_catalog, wasm_host_manifest};
+pub use facts::{
+    CATALOG_FILE, keel_host_manifest, keel_windows_host_manifest, wasm_catalog, wasm_host_manifest,
+};
 pub(crate) use facts::{Snapshot, keel_components};
 pub use view::{ActrAssuranceDetail, AssuranceReview};
 
@@ -483,6 +485,7 @@ mod tests {
     fn wasm_catalog_and_snapshots_include_effective_implicit_capabilities() {
         let catalog = wasm_catalog();
         for name in [
+            actr_pack::egress::HTTP_CAPABILITY,
             WASM_DATA_STREAM_CAPABILITY,
             WASM_LEGACY_RPC_CAPABILITY,
             WASM_GUEST_LOG_CAPABILITY,

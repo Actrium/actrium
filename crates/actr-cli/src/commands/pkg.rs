@@ -25,7 +25,7 @@ use ed25519_dalek::SigningKey;
 use crate::commands::package_build::{
     PackageBuildInput, ensure_publisher_matches, load_signing_key_with_publisher,
     load_verifying_key, load_verifying_key_from_dev_key, pack_verified_package, prepare_package,
-    resolve_key_path,
+    project_privacy_contract_path, resolve_key_path,
 };
 use crate::core::{Command, CommandContext, CommandResult, ComponentType};
 
@@ -288,7 +288,7 @@ fn output_identity(path: &Path) -> Result<Option<same_file::Handle>> {
     }
 }
 
-fn same_output(left: &Path, right: &Path) -> Result<bool> {
+pub(super) fn same_output(left: &Path, right: &Path) -> Result<bool> {
     if left == right {
         return Ok(true);
     }
@@ -668,6 +668,13 @@ async fn execute_sign(args: &PkgSignArgs, config_keychain: Option<&str>) -> Resu
             && !same_output(&sig_path, &binary_path)?,
         "signed manifest and signature must differ from each other and from the key and binary paths"
     );
+    if !config.workload_http.is_empty() {
+        let privacy_path = project_privacy_contract_path(&args.manifest_path);
+        ensure!(
+            !same_output(&manifest_path, &privacy_path)? && !same_output(&sig_path, &privacy_path)?,
+            "signed manifest and signature must differ from the Privacy Contract"
+        );
+    }
     let resources = super::build::authenticated_wasm_bindgen_resources(&binary_path, &target)?;
     for (_, path) in &resources {
         ensure!(

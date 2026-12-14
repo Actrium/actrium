@@ -207,6 +207,8 @@ async fn scoped_workload(
                 alias.into(),
                 HttpsPermission {
                     url: url.clone(),
+                    destination: None,
+                    scheme: None,
                     method: "POST".into(),
                     required: true,
                     data_classes: vec!["private".into()],

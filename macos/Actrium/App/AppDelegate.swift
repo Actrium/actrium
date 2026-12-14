@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var focusedViewModel: BrowserViewModel?
 
     private var cancellables = Set<AnyCancellable>()
-    private var pendingCapabilityPrompts: Set<String> = []
+    private var pendingCapabilityPrompts: [UUID: Set<String>] = [:]
 
     /// Restart restore (15-B B7) is a one-shot launch restore: only the first
     /// window created after launch rebuilds the persisted session. Windows
@@ -86,6 +86,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         _ = TabProcessManager.shared
 
         // Prewarm the browser-style homogeneous Renderer pool.
+        RendererProcessPool.shared.isTabFocused = { [weak self] tabId in
+            self?.windowControllers.contains { $0.viewModel.actriumMode == .focus(tabId: tabId) } == true
+        }
+        RendererProcessPool.shared.reloadableBackgroundTabLastUse = { [weak self] tabId in
+            guard let self, self.pendingCapabilityPrompts[tabId] == nil else { return nil }
+            return BrowserViewModel.backgroundLastUse(of: tabId, in: self.windowControllers.map(\.viewModel))
+        }
         RendererProcessPool.shared.documentWindow = { [weak self] tabId, reloadKey in
             self?.documentController(tabId: tabId, reloadKey: reloadKey)?.window
         }
@@ -163,7 +170,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         NotificationCenter.default.publisher(
             for: XPCNotificationBridge.capabilityPermissionRequest
         )
-        .receive(on: RunLoop.main)
         .sink { [weak self] notification in
             self?.handleCapabilityPermissionRequest(notification)
         }
@@ -191,12 +197,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             return
         }
 
-        let promptKey = "\(tabId.uuidString):\(capability)"
-        guard !pendingCapabilityPrompts.contains(promptKey),
+        guard pendingCapabilityPrompts[tabId]?.contains(capability) != true,
               let window = controller.window else {
             return
         }
-        pendingCapabilityPrompts.insert(promptKey)
+        pendingCapabilityPrompts[tabId, default: []].insert(capability)
 
         let alert = NSAlert()
         alert.alertStyle = .informational
@@ -212,7 +217,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         alert.beginSheetModal(for: window) { [weak self, weak controller] response in
             guard let self else { return }
-            self.pendingCapabilityPrompts.remove(promptKey)
+            self.pendingCapabilityPrompts[tabId]?.remove(capability)
+            if self.pendingCapabilityPrompts[tabId]?.isEmpty == true {
+                self.pendingCapabilityPrompts.removeValue(forKey: tabId)
+            }
             let choice: CapabilityPermissionChoice
             switch response {
             case .alertFirstButtonReturn:

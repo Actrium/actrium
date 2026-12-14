@@ -113,7 +113,17 @@ pub trait Context: Clone + MaybeSendSync + 'static {
         ))
     }
 
-    /// Execute the fixed HTTPS request declared for this alias.
+    /// Read the workload-visible instance parameters as a JSON object.
+    async fn workload_config(&self) -> ActrResult<bytes::Bytes> {
+        Ok(bytes::Bytes::from_static(b"{}"))
+    }
+
+    /// Ask the host to send the authorized HTTP or HTTPS request for this alias.
+    async fn http_request(&self, alias: &str, body: bytes::Bytes) -> ActrResult<bytes::Bytes> {
+        self.https_request(alias, body).await
+    }
+
+    /// Execute the scoped request declared for this alias.
     async fn https_request(&self, _alias: &str, _body: bytes::Bytes) -> ActrResult<bytes::Bytes> {
         Err(ActrError::PermissionDenied(
             "scoped HTTPS is unavailable".into(),

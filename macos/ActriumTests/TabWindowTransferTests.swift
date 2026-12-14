@@ -174,7 +174,7 @@ private final class TransferWindow: TabWindowTransferOwner {
         pendingLocalInstanceVisits.contains(id)
     }
 
-    func insertTabFromCrossWindow(_ tab: Tab, at index: Int, groupId: UUID?, recordLocalInstanceVisit: Bool) {
+    func insertTabFromCrossWindow(_ tab: Tab, at index: Int, groupId: UUID?, select: Bool, recordLocalInstanceVisit: Bool) {
         var tab = tab
         tab.groupId = groupId
         tabs.insert(tab, at: min(index, tabs.count))

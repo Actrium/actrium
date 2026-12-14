@@ -753,6 +753,19 @@ impl ActrRefWrapper {
         }
     }
 
+    /// Read ACL-filtered candidates for an App Profile type from the host view.
+    pub async fn discover_profile_candidates(
+        &self,
+        target_type: ActrType,
+        count: u32,
+    ) -> ActrResult<Vec<ActrId>> {
+        self.inner
+            .discover_profile_candidates(&target_type.into(), count)
+            .await
+            .map(|ids| ids.into_iter().map(Into::into).collect())
+            .map_err(ActrError::from)
+    }
+
     /// Attach to a peer Service over the verified Actr channel.
     pub async fn attach_actrium(
         &self,

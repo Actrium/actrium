@@ -43,6 +43,7 @@ export const hostCalls = {
   registerStream: [] as string[],
   unregisterStream: [] as string[],
   replyPayloads: [] as Uint8Array[],
+  httpRequests: [] as Array<{ alias: string; body: Uint8Array }>,
   replyErrors: [] as unknown[],
   sendDataChunk: [] as SendDataChunkCall[],
 };
@@ -55,6 +56,7 @@ export function resetHostCalls(): void {
   hostCalls.registerStream.length = 0;
   hostCalls.unregisterStream.length = 0;
   hostCalls.replyPayloads.length = 0;
+  hostCalls.httpRequests.length = 0;
   hostCalls.replyErrors.length = 0;
   hostCalls.sendDataChunk.length = 0;
 }
@@ -66,6 +68,21 @@ export function resetHostCalls(): void {
 function record(ctxToken: bigint, operation: string): void {
   hostCalls.ctxTokens.push(ctxToken);
   hostCalls.operations.push(operation);
+}
+
+export function workloadConfig(ctxToken: bigint): Uint8Array {
+  record(ctxToken, 'workloadConfig');
+  return new TextEncoder().encode('{"max_tokens":1024,"enabled":false}');
+}
+
+export async function httpRequest(
+  ctxToken: bigint,
+  alias: string,
+  body: Uint8Array,
+): Promise<Uint8Array> {
+  record(ctxToken, 'httpRequest');
+  hostCalls.httpRequests.push({ alias, body });
+  return body;
 }
 
 export async function call(

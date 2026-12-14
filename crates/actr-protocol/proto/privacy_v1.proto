@@ -92,6 +92,8 @@ message ActrAssurance {
 message GetApplicationAssuranceRequest {
   bytes policy_digest = 1;
   optional string service_actr_id = 2;
+  // Other discovered instances of any exact package type selected by the App Profile.
+  // The Verifier applies the current discovery ACL to each requested peer.
   repeated string dependency_actr_ids = 3;
   uint64 profile_sequence = 4;
 }

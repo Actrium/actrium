@@ -45,16 +45,16 @@ Renderer 身份是 Broker 生成的 UUID，不再是 XPC Bundle ID。Broker 保�
 - tabId -> rendererId
 - rendererId -> Process、IPC connection、PID、状态、引用计数
 
-池的最大容量是运行时策略，不影响安装包体积。初始策略继续保留系统 Renderer 和
-一个普通 Renderer 的预热能力。当前上限为：
+共享系统 Renderer 单独占一个名额。普通 Renderer 按需启动。在正常内存压力下，
+普通进程上限为物理内存的整 GiB 数，最低 10、最高 32。这些数值是初始策略。
+例如一台 16 GiB 的 Mac 最多保留 16 个不同普通 Front 的 Renderer，另加系统
+Renderer。同指纹的多个 Tab 可以共用一个进程。
 
-```text
-min(12, max(4, ceil(activeProcessorCount / 2)))
-```
-
-例如 10 核机器上限为 5。上限只是防止失控的安全阀，不会预先创建这些进程；
-实际数量按 fingerprint 需求动态增长，收到内存压力时优先回收无 Tab 的普通
-Renderer。
+池优先复用匹配的进程、预热进程和空闲进程。收到内存警告时会停止预热并清理
+空闲普通进程，只有普通进程数量少于 10 时才允许增加；严重压力下只允许复用或
+替换。需要腾出进程时，池选择所有 Tab 均在后台且没有宿主任务正在进行的 Renderer，
+按其中最近使用过的 Tab 排序，最久未使用的一组先回收。Tab 保留在标签栏，选中
+时自动重新加载。所有候选均受保护时，可在释放容量后按 ⌘R 刷新页面。
 
 ## 4. 启动与 IPC
 
@@ -114,6 +114,12 @@ Overview 在主进程处理，不依赖远程 NSView。
 完整 NSView 语义；这是最小可用 AX 代理，不是完整远程 AX 树同步。
 
 ## 6. 生命周期与故障恢复
+
+### 后台 Front 的生命周期
+
+普通 Front 的本次加载结束后即可参与回收，包括加载失败或取消的情况。只要同一个 Renderer 中有一个 Tab 仍然可见，或有宿主正在处理的操作，整个 Renderer 就会保留。宿主按实际的 Service 请求、订阅、上传等工作判断。上传在分块间隙仍受保护，直到会话关闭或到期。并发的其他任务各自保持保护。
+
+概览优先显示已卸载 Tab 的缓存缩略图，没有缩略图时显示重载提示。切回该 Tab 后，进程池在分配 Renderer 时确认它仍被选中。Tab 身份和导航历史保留。只存在 Guest 内存里的状态和手动刷新时一样会丢失。需要恢复的草稿应在编辑时保存。
 
 Renderer 状态：
 
@@ -178,7 +184,7 @@ Bundle 中；主程序不再链接 RN/Hermes。运行 N 个实例时，磁盘仍
 - 全新 DerivedData 的无签名 Debug 构建成功。
 - `ActriumIPC` 传输测试 5/5 通过，覆盖多路 Tab、HostEvent 和关闭对端不触发
   `SIGPIPE`。
-- URL 路由与进程池策略测试通过；策略包含硬件核数边界、`system.*` 归一化、
+- URL 路由与进程池策略测试通过；策略包含当时的进程数边界、`system.*` 归一化、
   普通 fingerprint 精确共享和跨身份禁止共享。
 - History 与 Bookmarks 实测同一 Renderer PID、不同 `CAContext`。
 - 人工终止 system Renderer 后，两个 Tab 均在替代进程恢复，主进程及普通预热

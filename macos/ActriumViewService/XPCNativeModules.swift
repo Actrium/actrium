@@ -243,7 +243,7 @@ final class RealmService: RCTEventEmitter {
                         ]
                     })
                 case .snapshot(let snapshot):
-                    resolve(Self.discoveryResult(snapshot))
+                    resolve(Self.assuranceObject(snapshot))
                 case .assurance(let review):
                     resolve(Self.assuranceObject(review))
                 case .assuranceDetail(let detail):
@@ -260,35 +260,15 @@ final class RealmService: RCTEventEmitter {
         }
     }
 
-    private static func discoveryResult(_ snapshot: RealmDiscoverySnapshot) -> [String: Any] {
-        var result: [String: Any] = [
-            "realm": snapshot.realm,
-            "frontType": snapshot.frontType,
-            "serviceType": snapshot.serviceType,
-            "dependencies": snapshot.dependencies.map(discoveryDependency),
-        ]
-        result["frontId"] = snapshot.frontId
-        result["serviceId"] = snapshot.serviceId
-        result["discoveryId"] = snapshot.discoveryId?.uuidString
-        return result
-    }
-
     private static func discoveryProgress(_ update: RealmDiscoveryProgress) -> [String: Any] {
         switch update {
         case .profile(let snapshot):
-            return ["kind": "profile", "snapshot": discoveryResult(snapshot)]
-        case .connected(let frontId, let serviceId):
-            return ["kind": "connected", "frontId": frontId, "serviceId": serviceId]
-        case .dependencies(let dependencies):
-            return ["kind": "dependencies", "dependencies": dependencies.map(discoveryDependency)]
+            return ["kind": "profile", "snapshot": assuranceObject(snapshot) ?? NSNull()]
+        case .connected(let connection):
+            return ["kind": "connected", "connection": assuranceObject(connection) ?? NSNull()]
+        case .instances(let instances):
+            return ["kind": "instances", "instances": assuranceObject(instances) ?? NSNull()]
         }
-    }
-
-    private static func discoveryDependency(_ dependency: RealmDiscoveryDependency) -> [String: String] {
-        var fields = ["alias": dependency.alias, "actrType": dependency.actrType]
-        fields["actrId"] = dependency.actrId
-        fields["errorMessage"] = dependency.errorMessage
-        return fields
     }
 
     @objc(subscribeServiceEvents:events:resolver:rejecter:)

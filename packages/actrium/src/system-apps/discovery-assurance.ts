@@ -57,6 +57,7 @@ export const assuranceReasons: Record<string, string> = {
   ASSURANCE_PENDING: 'Waiting for a signed conclusion',
   ASSURANCE_EXPIRED: 'The signed conclusion has expired',
   ASSURANCE_INVALID: 'The signed conclusion could not be verified',
+  ASSURANCE_QUERY_LIMIT: 'The batch limit was reached before this instance could be checked',
   MEMBERS_UNCONFIRMED: 'Application members are unconfirmed',
   MEMBER_ASSURANCE_UNAVAILABLE: 'A member lacks a current signed conclusion',
   VERIFIER_NOT_CONFIGURED: 'This Realm does not configure a Verifier',
@@ -91,44 +92,6 @@ export function effectiveHealth<T extends Health>(health: T | null | undefined, 
   return health;
 }
 
-const statusWeakness: Record<AssuranceStatus, number> = {
-  VERIFIED_GREEN: 0,
-  PRECHECK_GREEN: 1,
-  PRECHECK_YELLOW: 2,
-  UNVERIFIED: 3,
-  PRECHECK_RED: 4,
-};
-
-/**
- * Summarize the desktop's live Front + Service Attach from their already
- * verified, expiry-checked node conclusions when the Verifier leaves
- * server-side application membership unconfirmed.
- */
-export function summarizeLocalAttach(
-  front: Health | null | undefined,
-  service: Health | null | undefined,
-  now: number,
-): Health {
-  const f = effectiveHealth(front, now);
-  const s = effectiveHealth(service, now);
-  const validDeadlines = [f, s]
-    .filter(item => item.status !== 'UNVERIFIED' && typeof item.validUntilMs === 'number')
-    .map(item => item.validUntilMs as number);
-  const validUntilMs = validDeadlines.length > 0 ? Math.min(...validDeadlines) : null;
-
-  if (f.status === 'PRECHECK_RED' || s.status === 'PRECHECK_RED') {
-    return { status: 'PRECHECK_RED', validUntilMs };
-  }
-  if (f.status === 'UNVERIFIED' || s.status === 'UNVERIFIED') {
-    const unavailableCode =
-      (f.status === 'UNVERIFIED' ? f.unavailableCode : undefined)
-      ?? (s.status === 'UNVERIFIED' ? s.unavailableCode : undefined);
-    return { status: 'UNVERIFIED', unavailableCode, validUntilMs: null };
-  }
-  const status = statusWeakness[s.status] > statusWeakness[f.status] ? s.status : f.status;
-  return { status, validUntilMs };
-}
-
 export function assuranceError(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' && Object.hasOwn(assuranceReasons, code) ? code : 'VERIFIER_UNAVAILABLE';
@@ -161,7 +124,8 @@ export function useAssurance(scope: AssuranceScope | undefined, bridge: Partial<
           setReview(result);
           setError(undefined);
           setNow(Date.now());
-          repeat = result.application?.unavailableCode !== 'VERIFIER_NOT_CONFIGURED';
+          const code = result.application?.unavailableCode;
+          repeat = code !== 'VERIFIER_NOT_CONFIGURED' && code !== 'STATE_CHANGED';
         }
       } catch (failure) {
         if (active && round === generation) {

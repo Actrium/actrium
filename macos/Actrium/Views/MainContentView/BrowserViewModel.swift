@@ -71,7 +71,15 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     /// Actrium display mode (Overview vs Focus)
     /// Stored here to survive view recreation when DevTools layout changes
-    @Published var actriumMode: ActriumMode = .overview
+    @Published var actriumMode: ActriumMode = .overview {
+        didSet {
+            guard oldValue != actriumMode else { return }
+            if case .focus(let previous) = oldValue,
+               let index = tabs.firstIndex(where: { $0.id == previous }) {
+                tabs[index].lastForegroundUse = Date()
+            }
+        }
+    }
 
     enum AddressBarFocusPresentation: Equatable {
         case immediate
@@ -422,6 +430,11 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         tabs[index].capabilityRevision += 1
         objectWillChange.send()
         persistBrowserPageSession()
+    }
+
+    func releaseRuntimeForWindowClose() {
+        invalidateRealmNavigationForWindowClose()
+        for tab in tabs { releaseTabRuntime(tab.id) }
     }
 
     private func releaseTabRuntime(_ id: UUID, preserveRealmLoad: Bool = false) {
@@ -3903,9 +3916,5 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 extension BrowserViewModel: TabWindowTransferOwner {
     func hasPendingLocalInstanceVisit(for id: UUID) -> Bool {
         realmRefreshes[id]?.localInstance?.recordVisit == true
-    }
-
-    func insertTabFromCrossWindow(_ tab: Tab, at index: Int, groupId: UUID?, recordLocalInstanceVisit: Bool) {
-        insertTabFromCrossWindow(tab, at: index, groupId: groupId, select: true, recordLocalInstanceVisit: recordLocalInstanceVisit)
     }
 }
