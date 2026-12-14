@@ -64,6 +64,11 @@ open class RendererService : Service() {
         val container: FrameLayout,
         var view: ReactRootView,
         val hostToken: IBinder?,
+        var width: Int,
+        var height: Int,
+        /** Set when the host recreated its surface and the child still needs a
+         *  real re-configuration before its frames reach the screen. Main thread only. */
+        var needsReconfigure: Boolean = false,
     )
 
     private val binder = object : IRendererService.Stub() {
@@ -79,6 +84,8 @@ open class RendererService : Service() {
             val existing = tabs[tabId]
             if (existing != null) RendererGuestMenus.dismiss(tabId)
             if (existing != null && existing.hostToken == hostToken) {
+                existing.width = width
+                existing.height = height
                 existing.scvh.relayout(width, height)
                 return@runOnMainAndWait Bundle().apply {
                     putParcelable(KEY_SURFACE_PACKAGE, existing.scvh.surfacePackage)
@@ -103,7 +110,7 @@ open class RendererService : Service() {
             )
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
             scvh.setView(container, width, height)
-            tabs[tabId] = TabSurface(scvh, container, view, hostToken)
+            tabs[tabId] = TabSurface(scvh, container, view, hostToken, width, height)
             AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
         }
@@ -185,7 +192,16 @@ open class RendererService : Service() {
         }
 
         override fun setViewport(tabId: String, width: Int, height: Int) {
-            mainHandler.post { tabs[tabId]?.scvh?.relayout(width, height) }
+            mainHandler.post {
+                val tab = tabs[tabId] ?: return@post
+                tab.width = width
+                tab.height = height
+                tab.scvh.relayout(width, height)
+            }
+        }
+
+        override fun surfaceRecreated(tabId: String) {
+            mainHandler.post { tabs[tabId]?.needsReconfigure = true }
         }
 
         override fun captureTab(tabId: String, maxWidth: Int): ParcelFileDescriptor? =
@@ -263,6 +279,7 @@ open class RendererService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        active = this
         RendererCapabilityDispatcher.setTransport { tabId, frontRevision, requestId, moduleId, method, payloadFd ->
             val currentHost = host ?: throw IllegalStateException("The host callback is not registered")
             currentHost.onCapabilityRequest(tabId, frontRevision, requestId, moduleId, method, payloadFd)
@@ -272,6 +289,7 @@ open class RendererService : Service() {
     override fun onBind(intent: Intent): IBinder = binder
 
     override fun onDestroy() {
+        if (active === this) active = null
         RendererCapabilityDispatcher.setTransport(null)
         mainHandler.post {
             tabs.forEach { (tabId, tab) -> releaseTabSurface(tabId, tab) }
@@ -280,6 +298,39 @@ open class RendererService : Service() {
             stagedPackages.clear()
         }
         super.onDestroy()
+    }
+
+    /** Runs the pending re-configuration for a tab marked by surfaceRecreated.
+     *  No-op unless the host actually recreated the surface, so the Guest
+     *  Host can call it after every settled update. */
+    private fun requestSurfaceReconfigure(tabId: String) {
+        mainHandler.post {
+            val tab = tabs[tabId] ?: return@post
+            if (!tab.needsReconfigure) return@post
+            tab.needsReconfigure = false
+            reconfigureSurface(tab)
+        }
+    }
+
+    /** Re-configures a tab's embedded surface after the host rebuilt it.
+     *
+     *  An overlay Activity (the system file picker) destroys and recreates the
+     *  host SurfaceView. It comes back at the same size, and SurfaceControlViewHost
+     *  ignores relayout() when the size is unchanged, so the child stays
+     *  configured against the old surface: Guest commits keep landing in the
+     *  view tree while every frame is dropped, until a real size change (the
+     *  IME opening) happens to re-configure it. Stepping the size once forces
+     *  the re-configuration; the second relayout restores the true size.
+     *  Main thread only. */
+    private fun reconfigureSurface(tab: TabSurface) {
+        val w = tab.width
+        val h = tab.height
+        if (w <= 0 || h <= 1) return
+        tab.scvh.relayout(w, h - 1)
+        mainHandler.post {
+            tab.scvh.relayout(w, h)
+            tab.view.requestLayout()
+        }
     }
 
     /** Runs on the renderer main thread so React can execute JS cleanup before
@@ -373,6 +424,16 @@ open class RendererService : Service() {
         private const val GUEST_COMPONENT_NAME = "ActriumGuestHost"
         private const val DEFAULT_GUEST_ENTRY = "guest.bundle.js"
         const val KEY_SURFACE_PACKAGE = "surfacePackage"
+
+        /** The renderer process runs exactly one service instance. */
+        @Volatile
+        private var active: RendererService? = null
+
+        /** In-process entry point for the Guest Host's settle repaint. The
+         *  Guest Host runs in this process, so no binder hop is needed. */
+        fun requestSurfaceReconfigure(tabId: String) {
+            active?.requestSurfaceReconfigure(tabId)
+        }
     }
 }
 
