@@ -67,7 +67,14 @@ class RealmServiceInvoker(
                     "continue" -> {
                         val id = uploadId ?: error("The Service upload ID is missing")
                         val upload = activeUpload(request.tabId, id)
-                        require(upload.route == route) { "The Service upload route does not match" }
+                        // A continued upload legitimately moves on to a different
+                        // declared route: Guests open with BeginUpload, then
+                        // continue on FinishUpload or CancelStream. Only the
+                        // Front's declared routes are in scope here, matching
+                        // macOS RealmServiceBinding.callUpload.
+                        require(route in upload.runtime.routes) {
+                            "The Service route is not declared by this Front"
+                        }
                         callResult(upload.runtime.reference.callPeer(upload.runtime.target, route, payload, timeoutMs))
                     }
                     "call", "open" -> {
@@ -78,7 +85,7 @@ class RealmServiceInvoker(
                         } else {
                             val id = UUID.randomUUID().toString()
                             val key = uploadKey(request.tabId, id)
-                            val upload = Upload(request.tabId, runtime, route, System.currentTimeMillis())
+                            val upload = Upload(request.tabId, runtime, System.currentTimeMillis())
                             synchronized(uploads) {
                                 require(uploads.values.count { it.tabId == request.tabId } < MAX_UPLOADS_PER_TAB) {
                                     "Too many active Service uploads"
@@ -335,13 +342,10 @@ class RealmServiceInvoker(
         scope.launch {
             try {
                 checkRequestRevision(request)
-                val upload = activeUpload(request.tabId, uploadId)
-                upload.runtime.reference.callPeer(
-                    upload.runtime.target,
-                    upload.route,
-                    ByteArray(0),
-                    UPLOAD_CLOSE_TIMEOUT_MS,
-                )
+                activeUpload(request.tabId, uploadId)
+                // Guests already settled the upload through FinishUpload or
+                // CancelStream; macOS RealmServiceBinding.closeUpload only
+                // releases the pin, so no extra RPC goes to the Service.
                 uploads.remove(uploadKey(request.tabId, uploadId))
                 completion(KeelCapabilityResult.success())
             } catch (e: Exception) {
@@ -730,7 +734,6 @@ class RealmServiceInvoker(
     private data class Upload(
         val tabId: String,
         val runtime: Runtime,
-        val route: String,
         val createdAtMs: Long,
     )
 
@@ -744,7 +747,6 @@ class RealmServiceInvoker(
         private const val DISCOVERY_RETRY_MS = 500L
         private const val PEER_PREPARATION_TIMEOUT_MS = 5_000L
         private const val UPLOAD_SEND_TIMEOUT_MS = 120_000L
-        private const val UPLOAD_CLOSE_TIMEOUT_MS = 5_000L
         private const val UPLOAD_LIFETIME_MS = 300_000L
         private val STREAM_ID = Regex("[A-Za-z0-9_-]{1,128}")
         private val UUID_REGEX = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
