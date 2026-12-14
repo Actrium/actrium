@@ -1,37 +1,52 @@
 import React from 'react';
-import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
 import type { SpeechInterimHandler, SpeechRecognizeInput, SpeechStateHandler } from './contract';
 import { availableGuestSpeechModule } from './guest-speech-platform';
 import { createSpeechRecognizer, type SpeechRecognitionBackend } from './speech-recognition';
 
+type NativeEventEmitterClass = typeof import('react-native').NativeEventEmitter;
 type NativeSpeechModule = SpeechRecognitionBackend &
-  NonNullable<ConstructorParameters<typeof NativeEventEmitter>[0]>;
+  NonNullable<ConstructorParameters<NativeEventEmitterClass>[0]>;
 type SpeechRequest = { controller: AbortController; finish?: () => void };
+type Recognize = ReturnType<typeof createSpeechRecognizer>;
 
-let recognize: ReturnType<typeof createSpeechRecognizer> | undefined;
+let recognize: Recognize | undefined;
+
+// Loaded lazily so tests and non-native callers can import this module without
+// pulling in the React Native runtime.
+function reactNative() {
+  return require('react-native') as typeof import('react-native');
+}
 
 export function isGuestSpeechAvailable(): boolean {
   return nativeSpeechModule() !== undefined;
 }
 
 function nativeSpeechModule(): NativeSpeechModule | undefined {
+  const { NativeModules, Platform } = reactNative();
   return availableGuestSpeechModule(
     Platform.OS,
     NativeModules.ExpoSpeechRecognition as NativeSpeechModule | undefined,
   );
 }
 
-function getRecognizer() {
+function getRecognizer(): Recognize {
   if (!recognize) {
     const module = nativeSpeechModule();
     if (!module) throw new Error('Speech recognition is unavailable.');
+    const { NativeEventEmitter } = reactNative();
     // Bridgeless native methods are populated on access. Copying the module misses lazy methods.
     recognize = createSpeechRecognizer(module, new NativeEventEmitter(module));
   }
   return recognize;
 }
 
-export function useGuestSpeech(allowed: boolean) {
+export type GuestSpeechOptions = {
+  /** Test seam: replace the platform adapter while keeping the hook contract. */
+  recognize?: Recognize;
+};
+
+export function useGuestSpeech(allowed: boolean, options?: GuestSpeechOptions) {
+  const recognizeWith = options?.recognize;
   const currentRequest = React.useRef<SpeechRequest | null>(null);
   const canRecognize = React.useRef(false);
   const [active, setActive] = React.useState(false);
@@ -68,7 +83,7 @@ export function useGuestSpeech(allowed: boolean) {
     currentRequest.current = session;
     setActive(true);
     try {
-      const start = () => getRecognizer()(input, session.controller.signal, onInterim, {
+      const start = () => (recognizeWith ?? getRecognizer())(input, session.controller.signal, onInterim, {
         onStarted: (finish) => { session.finish = finish; onState?.({ state: 'recording' }); },
         onFinalizing: () => onState?.({ state: 'finalizing' }),
       });
@@ -79,7 +94,7 @@ export function useGuestSpeech(allowed: boolean) {
         setActive(false);
       }
     }
-  }, []);
+  }, [recognizeWith]);
 
   return { active, request, stop, cancel };
 }
