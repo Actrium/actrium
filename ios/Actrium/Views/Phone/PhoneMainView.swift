@@ -54,8 +54,7 @@ struct PhoneMainView: View {
                             startPageBookmarks = BrowserDataRepository.shared.loadBookmarks(limit: 24)
                         },
                         onDeleteHistory: { item in
-                            BrowserDataRepository.shared.removeHistory(item: item)
-                            historyVM.loadRecent(limit: Self.startPageHistoryLimit)
+                            historyVM.deleteItem(item, limit: Self.startPageHistoryLimit)
                         }
                     )
                     .id(tab.id)

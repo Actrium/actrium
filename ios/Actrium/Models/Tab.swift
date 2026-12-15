@@ -262,6 +262,7 @@ struct PersistedTab: Identifiable, Codable {
     var icon: String?
     var appUrl: URL?
     var appId: String?
+    var groupId: UUID?
     var hasUnreadMessage: Bool
     var isBookmarked: Bool
     var status: TabStatus
@@ -273,6 +274,7 @@ struct PersistedTab: Identifiable, Codable {
         icon: String?,
         appUrl: URL?,
         appId: String? = nil,
+        groupId: UUID? = nil,
         hasUnreadMessage: Bool = false,
         isBookmarked: Bool = false,
         status: TabStatus = .unknown,
@@ -283,6 +285,7 @@ struct PersistedTab: Identifiable, Codable {
         self.icon = icon
         self.appUrl = appUrl
         self.appId = appId
+        self.groupId = groupId
         self.hasUnreadMessage = hasUnreadMessage
         self.isBookmarked = isBookmarked
         self.status = status
@@ -295,6 +298,7 @@ struct PersistedTab: Identifiable, Codable {
         self.icon = tab.icon
         self.appUrl = tab.url
         self.appId = tab.appId
+        self.groupId = tab.groupId
         self.hasUnreadMessage = tab.hasUnreadMessage
         self.isBookmarked = tab.isBookmarked
         self.status = tab.status
@@ -302,7 +306,7 @@ struct PersistedTab: Identifiable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, icon, appUrl, appId, hasUnreadMessage, isBookmarked, status, scrollOffsets
+        case id, title, icon, appUrl, appId, groupId, hasUnreadMessage, isBookmarked, status, scrollOffsets
     }
 
     init(from decoder: Decoder) throws {
@@ -312,6 +316,8 @@ struct PersistedTab: Identifiable, Codable {
         icon = try container.decodeIfPresent(String.self, forKey: .icon)
         appUrl = try container.decodeIfPresent(URL.self, forKey: .appUrl)
         appId = try container.decodeIfPresent(String.self, forKey: .appId)
+        // Sessions written before tab groups were persisted have no such field.
+        groupId = try container.decodeIfPresent(UUID.self, forKey: .groupId)
         hasUnreadMessage = try container.decode(Bool.self, forKey: .hasUnreadMessage)
         isBookmarked = try container.decode(Bool.self, forKey: .isBookmarked)
         status = try container.decode(TabStatus.self, forKey: .status)

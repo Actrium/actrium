@@ -30,6 +30,14 @@ struct PhoneSafariToolbar: View {
         ActriumTheme.Metrics.iosControlHeight
     }
 
+    /// Width of the left control. Expanded shows the back/forward pair with a
+    /// hairline between them; collapsed is a single circle.
+    private var navigationControlWidth: CGFloat {
+        isNavigationExpanded ? controlHeight * 2 + Self.navigationDividerWidth : controlHeight
+    }
+
+    private static let navigationDividerWidth: CGFloat = 0.5
+
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             // A tap anywhere outside the card dismisses it.
@@ -67,7 +75,7 @@ struct PhoneSafariToolbar: View {
                 // frame was eating the capsule's width and wrapping the rows.
                 pageMenuCapsule
                     .frame(width: menuWidth, alignment: .leading)
-                    .padding(.leading, 14 + controlHeight + ActriumTheme.Metrics.iosControlSpacing)
+                    .padding(.leading, 14 + navigationControlWidth + ActriumTheme.Metrics.iosControlSpacing)
                     .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                     .zIndex(10)
@@ -110,7 +118,7 @@ struct PhoneSafariToolbar: View {
                         }
                         Rectangle()
                             .fill(ActriumTheme.separator)
-                            .frame(width: 0.5, height: controlHeight * 0.45)
+                            .frame(width: Self.navigationDividerWidth, height: controlHeight * 0.45)
                         navigationGlyph("chevron.right", enabled: canGoForward) {
                             viewModel.goForward()
                             collapseNavigation()
@@ -267,7 +275,8 @@ struct PhoneSafariToolbar: View {
             200,
             UIScreen.main.bounds.width
                 - 14 * 2
-                - controlHeight * 2
+                - navigationControlWidth
+                - controlHeight
                 - ActriumTheme.Metrics.iosControlSpacing * 2
         )
     }

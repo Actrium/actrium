@@ -486,6 +486,10 @@ struct PhoneTabCardView: View {
         viewModel.openHistoryEntry(url, inNewTab: true)
     }
 
+    private func duplicateTab() {
+        viewModel.duplicateTab(tab)
+    }
+
     private func closeOtherTabs() {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
             viewModel.closeOtherTabs(keepTabId: tab.id)
@@ -547,7 +551,7 @@ struct PhoneTabCardView: View {
             .disabled(tab.url == nil)
 
             Button {
-                openInNewTab()
+                duplicateTab()
             } label: {
                 Label("Copy Tab", systemImage: "square.on.square")
             }
