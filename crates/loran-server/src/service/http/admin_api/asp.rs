@@ -1218,6 +1218,48 @@ pub(in crate::service::http) fn start_dispatch_retry(state: &Arc<AdminApiState>)
     tokio::spawn(retry_dispatches(state));
 }
 
+async fn record_retry_attempt(db: &sqlx::SqlitePool, operation: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO asp_application_plan(operation_id, last_attempt)
+         VALUES (?1, unixepoch())
+         ON CONFLICT(operation_id) DO UPDATE SET last_attempt=excluded.last_attempt",
+    )
+    .bind(operation)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn next_dispatch_batch(
+    db: &sqlx::SqlitePool,
+) -> Result<Vec<DispatchApplication>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT d.operation_id, d.dispatch FROM asp_application_dispatch d
+         JOIN realm r ON r.name=d.realm AND r.status='active' AND r.enabled
+          AND (r.expires_at IS NULL OR r.expires_at>unixepoch())
+         LEFT JOIN asp_application_plan p ON p.operation_id=d.operation_id
+         WHERE d.dispatch IS NOT NULL AND d.queued=0 AND d.retryable=1
+           AND COALESCE(p.canceled, 0)=0
+         ORDER BY COALESCE(p.last_attempt, 0), d.rowid LIMIT 8",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut batch = Vec::with_capacity(rows.len());
+    for (operation, document) in rows {
+        // Rotate even when decoding or a pre-dispatch check (e.g. the current
+        // pool allowlist) fails before ASP can record a result.
+        if let Err(error) = record_retry_attempt(db, &operation).await {
+            tracing::warn!(%error, %operation, "could not record Application retry");
+            continue;
+        }
+        match serde_json::from_str(&document) {
+            Ok(request) => batch.push(request),
+            Err(_) => tracing::warn!(%operation, "stored Application dispatch is malformed"),
+        }
+    }
+    Ok(batch)
+}
+
 async fn retry_dispatches(state: Weak<AdminApiState>) {
     let mut tick = tokio::time::interval(Duration::from_secs(10));
     loop {
@@ -1236,21 +1278,14 @@ async fn retry_dispatches(state: Weak<AdminApiState>) {
                 tracing::debug!(status=?error.0, "Could not refresh AFP-owned actr invitations");
             }
         }
-        let rows = sqlx::query_scalar::<_, String>(
-            "SELECT d.dispatch FROM asp_application_dispatch d
-             JOIN realm r ON r.name=d.realm AND r.status='active'
-             LEFT JOIN asp_application_plan p ON p.operation_id=d.operation_id
-             WHERE d.dispatch IS NOT NULL AND d.queued=0 AND d.retryable=1
-             ORDER BY COALESCE(p.last_attempt, 0), d.rowid LIMIT 8",
-        )
-        .fetch_all(get_database().get_pool())
-        .await;
-        if let Ok(rows) = rows {
-            for document in rows {
-                if let Ok(request) = serde_json::from_str::<DispatchApplication>(&document) {
+        let db = get_database().get_pool();
+        match next_dispatch_batch(db).await {
+            Ok(batch) => {
+                for request in batch {
                     let _ = send_dispatch(asp, &request).await;
                 }
             }
+            Err(error) => tracing::warn!(%error, "could not read pending Application dispatches"),
         }
 
         let cleanup = sqlx::query_scalar::<_, String>(
@@ -1258,17 +1293,15 @@ async fn retry_dispatches(state: Weak<AdminApiState>) {
              WHERE creation_failure IS NOT NULL AND canceled=0
              ORDER BY last_attempt, rowid LIMIT 8",
         )
-        .fetch_all(get_database().get_pool())
+        .fetch_all(db)
         .await;
         if let Ok(cleanup) = cleanup {
             for raw_id in cleanup {
                 let Ok(id) = raw_id.parse() else { continue };
-                if let Err(error) =
-                    finish_creation_cleanup_asp(get_database().get_pool(), id, asp).await
-                {
+                if let Err(error) = finish_creation_cleanup_asp(db, id, asp).await {
                     let _ = sqlx::query("UPDATE asp_application_plan SET last_attempt=unixepoch() WHERE operation_id=?1")
                         .bind(raw_id)
-                        .execute(get_database().get_pool())
+                        .execute(db)
                         .await;
                     tracing::warn!(?error, operation=%id, "Application binding cleanup is pending");
                 }
@@ -1283,19 +1316,11 @@ async fn retry_dispatches(state: Weak<AdminApiState>) {
              WHERE d.dispatch IS NULL AND d.retryable=1
              ORDER BY COALESCE(p.last_attempt, 0), d.rowid LIMIT 8",
         )
-        .fetch_all(get_database().get_pool())
+        .fetch_all(db)
         .await;
         if let Ok(reservations) = reservations {
             for (operation, fingerprint) in reservations {
-                let updated = sqlx::query(
-                    "INSERT INTO asp_application_plan(operation_id, last_attempt)
-                     VALUES (?1, unixepoch())
-                     ON CONFLICT(operation_id) DO UPDATE SET last_attempt=excluded.last_attempt",
-                )
-                .bind(&operation)
-                .execute(get_database().get_pool())
-                .await;
-                if let Err(error) = updated {
+                if let Err(error) = record_retry_attempt(db, &operation).await {
                     tracing::warn!(%error, %operation, "could not record Application retry");
                     continue;
                 }
@@ -1313,7 +1338,7 @@ async fn retry_dispatches(state: Weak<AdminApiState>) {
                     Err(error) => {
                         tracing::warn!(%error, %operation, "stored Application reservation is malformed");
                         let _ = record_unpublished_rejection(
-                            get_database().get_pool(),
+                            db,
                             &operation,
                             "Stored Application creation request is invalid.",
                         )
@@ -1559,12 +1584,8 @@ mod tests {
         validate_managed_connections(None, &endpoints).unwrap();
     }
 
-    #[tokio::test]
-    async fn only_the_reserved_managed_plan_can_issue_a_development_profile() {
+    fn development_selections() -> (AppPackageSelection, AppPackageSelection) {
         use actr_protocol::app_profile::{DevelopmentFront, DevelopmentGrant};
-        let dir = tempfile::tempdir().unwrap();
-        let database = Database::new(dir.path()).await.unwrap();
-        let db = database.get_pool();
         let selection:AppPackageSelection=serde_json::from_value(json!({
             "primary_package":"main","front_package":"guest",
             "packages":{
@@ -1580,6 +1601,15 @@ mod tests {
             },
         };
         let overridden = selection.with_development_front(&request).unwrap();
+        (selection, overridden)
+    }
+
+    #[tokio::test]
+    async fn only_the_reserved_managed_plan_can_issue_a_development_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::new(dir.path()).await.unwrap();
+        let db = database.get_pool();
+        let (selection, overridden) = development_selections();
         let realm = "development@provider.example";
         let input:CreatePublishedApplication=serde_json::from_value(json!({
             "request_id":Uuid::new_v4(),"name":"Echo","template_id":"tmpl","service_id":Uuid::new_v4(),
@@ -1609,6 +1639,112 @@ mod tests {
             .await
             .unwrap();
         assert!(check_plan(&mut conn, realm, &overridden).await.is_err());
+    }
+
+    async fn insert_pending_dispatch(db: &sqlx::SqlitePool, pool: Uuid) -> Uuid {
+        let operation = Uuid::new_v4();
+        let realm = format!("app-{}@provider.example", operation.simple());
+        let service = Uuid::new_v4();
+        let dispatch = DispatchApplication {
+            operation_id: operation,
+            service_id: service,
+            dependency_services: Default::default(),
+            placements: [(service, pool)].into(),
+            realm_profile: serde_json::to_string(&development_selections().1).unwrap(),
+            agent_redeems_invite: false,
+        };
+        sqlx::query("INSERT INTO realm(name,created_at) VALUES (?,1)")
+            .bind(&realm)
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO asp_application_dispatch(operation_id,realm,fingerprint,dispatch)
+             VALUES (?,?,'original',?)",
+        )
+        .bind(operation.to_string())
+        .bind(realm)
+        .bind(serde_json::to_string(&dispatch).unwrap())
+        .execute(db)
+        .await
+        .unwrap();
+        operation
+    }
+
+    #[tokio::test]
+    async fn dispatch_retry_skips_disabled_and_expired_realms_before_limiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::new(dir.path()).await.unwrap();
+        let db = database.get_pool();
+        let pool = Uuid::new_v4();
+        for _ in 0..8 {
+            insert_pending_dispatch(db, pool).await;
+        }
+        sqlx::query(
+            "UPDATE realm SET enabled=rowid%2,
+             expires_at=CASE WHEN rowid%2=1 THEN unixepoch()-1 END",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        let eligible = insert_pending_dispatch(db, pool).await;
+        let batch = next_dispatch_batch(db).await.unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].operation_id, eligible);
+        sqlx::query("UPDATE realm SET enabled=1,expires_at=NULL")
+            .execute(db)
+            .await
+            .unwrap();
+        let restored = next_dispatch_batch(db).await.unwrap();
+        assert_eq!(restored.len(), 8);
+        assert!(
+            restored
+                .iter()
+                .all(|request| request.operation_id != eligible)
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_retry_rotates_a_full_batch_of_disallowed_pools_and_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::new(dir.path()).await.unwrap();
+        let db = database.get_pool();
+        let blocked = Uuid::new_v4();
+        let allowed = Uuid::new_v4();
+        let mut earlier = Vec::new();
+        for _ in 0..8 {
+            earlier.push(insert_pending_dispatch(db, blocked).await);
+        }
+        let eligible = insert_pending_dispatch(db, allowed).await;
+
+        // Model the early return before the ASP call, without changing process-wide
+        // pool settings. No plan exists yet for these legacy outbox entries.
+        let mut sent = Vec::new();
+        let mut pools = std::collections::BTreeSet::from([allowed]);
+        for pass in 0..3 {
+            if pass == 2 {
+                pools.insert(blocked);
+            }
+            for request in next_dispatch_batch(db).await.unwrap() {
+                if development::check_pools(request.placements.values().copied(), &pools).is_err() {
+                    continue;
+                }
+                sent.push(request.operation_id);
+                sqlx::query("UPDATE asp_application_dispatch SET queued=1 WHERE operation_id=?")
+                    .bind(request.operation_id.to_string())
+                    .execute(db)
+                    .await
+                    .unwrap();
+            }
+            match pass {
+                0 => assert!(sent.is_empty()),
+                1 => assert_eq!(sent, [eligible]),
+                _ => {
+                    assert_eq!(sent.len(), 9);
+                    assert!(earlier.iter().all(|id| sent.contains(id)));
+                }
+            }
+        }
     }
 
     #[tokio::test]
