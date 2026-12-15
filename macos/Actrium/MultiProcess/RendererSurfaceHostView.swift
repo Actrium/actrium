@@ -73,8 +73,10 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
             documentInteraction.updateOutsidePressMonitor()
             if allowsInput {
                 scheduleKeyboardFocusRestore()
-            } else if let window, window.firstResponder === self {
+            } else if let window, let responder = window.firstResponder,
+                      responder === self || responder === imeCompositionView {
                 window.makeFirstResponder(nil)
+                if responder === imeCompositionView { syncKeyboardFocus() }
             }
         }
     }
@@ -1065,7 +1067,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     /// Makes the IME client first responder so real key events compose here.
     func activateIMEComposition() {
-        guard window?.isKeyWindow == true else { return }
+        guard allowsInput, window?.isKeyWindow == true else { return }
         let view = imeCompositionView ?? makeIMECompositionView()
         if view.superview == nil {
             window?.contentView?.addSubview(view)
@@ -1183,7 +1185,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     /// the remote input, the pending focus=false report hands first
     /// responder back here through the focus observer.
     func imeCompositionDidHandoffToSurface() {
-        guard hasUserInteraction, lastRendererTextFocus else { return }
+        guard allowsInput, hasUserInteraction, lastRendererTextFocus else { return }
         window?.makeFirstResponder(imeCompositionView)
     }
 
