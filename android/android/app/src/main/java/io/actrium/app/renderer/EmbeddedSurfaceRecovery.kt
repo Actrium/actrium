@@ -98,14 +98,18 @@ internal class EmbeddedSurfaceRecovery(
         if (width <= 0 || height <= 1) return
         tab.needsReconfigure = false
         tab.relayout(width, height - 1)
-        post {
+        // The restore must wait for the shrunk traversal to commit: posting it
+        // immediately lets ViewRootImpl coalesce the two relayouts back into
+        // the original size, which is a no-op to the window manager and never
+        // reconfigures the surface.
+        postDelayed({
             // A newer viewport or a replacement tab owns the surface by now;
             // its relayout is the final state, so leave the size alone.
-            if (currentTab(tabId) !== tab) return@post
-            if (tab.width != width || tab.height != height) return@post
+            if (currentTab(tabId) !== tab) return@postDelayed
+            if (tab.width != width || tab.height != height) return@postDelayed
             tab.relayout(width, height)
             tab.requestLayout()
-        }
+        }, RECOVERY_RESTORE_DELAY_MS)
     }
 
     companion object {
@@ -113,5 +117,9 @@ internal class EmbeddedSurfaceRecovery(
          *  Longer than the settle path's debounce so the settle triggers first
          *  in the common case and this only catches a quiet or busy Guest. */
         const val RECOVERY_DEADLINE_MS = 3_000L
+
+        /** Lets the shrunk relayout commit its own traversal before the
+         *  restore is posted; without this the pair coalesces into a no-op. */
+        private const val RECOVERY_RESTORE_DELAY_MS = 100L
     }
 }

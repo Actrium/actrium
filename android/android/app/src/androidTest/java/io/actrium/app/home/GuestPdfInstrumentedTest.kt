@@ -36,13 +36,16 @@ class GuestPdfInstrumentedTest {
         }
         var bound = false
         try {
-            PdfDocument().use { doc ->
+            val doc = PdfDocument()
+            try {
                 for (index in 1..2) {
                     val page = doc.startPage(PdfDocument.PageInfo.Builder(400, 600, index).create())
                     page.canvas.drawColor(if (index == 1) Color.RED else Color.BLUE)
                     doc.finishPage(page)
                 }
                 file.outputStream().use { doc.writeTo(it) }
+            } finally {
+                doc.close()
             }
             bound = context.bindIsolatedService(
                 Intent(context, GuestPdfService::class.java), Context.BIND_AUTO_CREATE,
