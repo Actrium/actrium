@@ -54,9 +54,7 @@ struct OverviewNavigationBar: View {
                     viewModel.currentSystemTabType = nil
                 },
                 onOption2: {
-                    viewModel.reloadSystemTab(.bookmarks)
-                    viewModel.openSystemTab(.bookmarks, additionalProps: nil, replaceAdditionalProps: true)
-                    viewModel.currentSystemTabType = .bookmarks
+                    viewModel.openSystemTab(.bookmarks)
                 }
             )
         }

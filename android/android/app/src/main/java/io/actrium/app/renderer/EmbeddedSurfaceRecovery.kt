@@ -1,0 +1,125 @@
+package io.actrium.app.renderer
+
+/**
+ * The embedded surface state and operations [EmbeddedSurfaceRecovery] drives.
+ * Implemented by the service's per-tab surface record; extracted so the
+ * scheduling and race handling can be tested off-device.
+ */
+internal interface ReconfigurableSurface {
+    var width: Int
+    var height: Int
+
+    /** A real re-configuration is owed before the child's frames reach the
+     *  screen again. Set on attach and on surface recreation. */
+    var needsReconfigure: Boolean
+
+    /** A bounded fallback is armed for the current [recoveryGeneration]. */
+    var deadlineScheduled: Boolean
+
+    /** Monotonic per-recovery marker. Every [EmbeddedSurfaceRecovery.markNeedsReconfigure]
+     *  bumps it so a stale deadline callback can never consume a newer recovery. */
+    var recoveryGeneration: Int
+
+    fun relayout(width: Int, height: Int)
+
+    fun requestLayout()
+}
+
+/**
+ * Re-configures a tab's embedded surface so its frames stop being dropped.
+ *
+ * The embedded child is bound to the host's surface; when that binding goes
+ * stale (the host SurfaceView was recreated at the same size by an overlay
+ * Activity such as the file picker, or the very first attach races the host
+ * surface), the child keeps committing frames that never reach the screen. A
+ * same-size relayout is a no-op to the window manager, so recovery steps the
+ * size down by one pixel and back, forcing a real buffer reconfiguration.
+ *
+ * Two triggers share one flag. The Guest Host requests a reconfigure once its
+ * UI settles (the proven timing, since the guest only redraws after the host
+ * surface is ready). Independently, [markNeedsReconfigure] arms a bounded
+ * deadline so a quiet Guest, or one that updates forever, still recovers.
+ *
+ * Each deadline callback carries the [ReconfigurableSurface.recoveryGeneration]
+ * it was armed for; a callback whose generation has since advanced is dropped,
+ * so an earlier fallback never consumes a later recreation's recovery.
+ */
+internal class EmbeddedSurfaceRecovery(
+    private val post: (() -> Unit) -> Unit,
+    private val postDelayed: (() -> Unit, Long) -> Unit,
+    private val currentTab: (String) -> ReconfigurableSurface?,
+    private val deadlineMs: Long = RECOVERY_DEADLINE_MS,
+) {
+    /** Marks the tab and arms a bounded fallback for this recovery. */
+    fun markNeedsReconfigure(tabId: String) {
+        val tab = currentTab(tabId) ?: return
+        tab.needsReconfigure = true
+        tab.recoveryGeneration += 1
+        val generation = tab.recoveryGeneration
+        tab.deadlineScheduled = true
+        postDelayed({ run(tabId, tab, generation) }, deadlineMs)
+    }
+
+    /** The Guest Host's settle path: recover now if a recovery is pending.
+     *  Captures the surface and its generation up front so a request queued
+     *  behind a surface replacement or a newer recreation on the same surface
+     *  cannot recover the wrong recovery. */
+    fun requestReconfigure(tabId: String) {
+        val tab = currentTab(tabId) ?: return
+        val generation = tab.recoveryGeneration
+        post {
+            if (currentTab(tabId) !== tab) return@post
+            if (!tab.needsReconfigure) return@post
+            run(tabId, tab, generation)
+        }
+    }
+
+    /** Applies a viewport change and re-arms the fallback if a recovery is
+     *  still pending (e.g. the tab had no valid size when it was marked). */
+    fun onViewportChanged(tabId: String, tab: ReconfigurableSurface, width: Int, height: Int) {
+        tab.width = width
+        tab.height = height
+        tab.relayout(width, height)
+        if (tab.needsReconfigure && !tab.deadlineScheduled) {
+            val generation = tab.recoveryGeneration
+            tab.deadlineScheduled = true
+            postDelayed({ run(tabId, tab, generation) }, deadlineMs)
+        }
+    }
+
+    private fun run(tabId: String, tab: ReconfigurableSurface, generation: Int) {
+        // A stale deadline must not clear the flag, re-arm state, or touch the
+        // surface of a recovery that a newer mark superseded.
+        if (tab.recoveryGeneration != generation) return
+        tab.deadlineScheduled = false
+        if (currentTab(tabId) !== tab || !tab.needsReconfigure) return
+        val width = tab.width
+        val height = tab.height
+        if (width <= 0 || height <= 1) return
+        tab.needsReconfigure = false
+        tab.relayout(width, height - 1)
+        // The restore must wait for the shrunk traversal to commit: posting it
+        // immediately lets ViewRootImpl coalesce the two relayouts back into
+        // the original size, which is a no-op to the window manager and never
+        // reconfigures the surface.
+        postDelayed({
+            // A newer viewport or a replacement tab owns the surface by now;
+            // its relayout is the final state, so leave the size alone.
+            if (currentTab(tabId) !== tab) return@postDelayed
+            if (tab.width != width || tab.height != height) return@postDelayed
+            tab.relayout(width, height)
+            tab.requestLayout()
+        }, RECOVERY_RESTORE_DELAY_MS)
+    }
+
+    companion object {
+        /** Bounded fallback: recover even if no Guest update ever settles.
+         *  Longer than the settle path's debounce so the settle triggers first
+         *  in the common case and this only catches a quiet or busy Guest. */
+        const val RECOVERY_DEADLINE_MS = 3_000L
+
+        /** Lets the shrunk relayout commit its own traversal before the
+         *  restore is posted; without this the pair coalesces into a no-op. */
+        private const val RECOVERY_RESTORE_DELAY_MS = 100L
+    }
+}

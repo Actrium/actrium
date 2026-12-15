@@ -20,39 +20,57 @@ struct SingleTabRootView: View {
     @ObservedObject private var runtimePool = RuntimeInstancePool.shared
     var historyVM: HistoryViewModel?
     let containerSize: CGSize
+    var safeAreaInsets: RuntimeSafeAreaInsets = .zero
 
     var body: some View {
-        if tab.isWebPage {
-            // Ordinary http/https pages render in WKWebView. The identity is
-            // fixed per tab id so URL/title updates never recreate the view;
-            // it also stays clear of the RN pool's fingerprint space.
-            WebTabRepresentable(
-                tab: tab,
-                viewModel: viewModel,
-                historyVM: historyVM,
-                containerSize: containerSize
-            )
-            .id(SingleTabRootIdentity(
-                tabId: tab.id,
-                windowId: viewModel.windowId,
-                runtimeFingerprint: "web.\(tab.id.uuidString)",
-                rebuildGeneration: 0
-            ))
-        } else {
-            let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
-            SingleTabRootRepresentable(
-                tab: tab,
-                viewModel: viewModel,
-                historyVM: historyVM,
-                containerSize: containerSize
-            )
-            .id(SingleTabRootIdentity(
-                tabId: tab.id,
-                windowId: viewModel.windowId,
-                runtimeFingerprint: fingerprint,
-                rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
-            ))
+        Group {
+            if tab.isWebPage {
+                // Ordinary http/https pages render in WKWebView. The identity is
+                // fixed per tab id so URL/title updates never recreate the view;
+                // it also stays clear of the RN pool's fingerprint space.
+                WebTabRepresentable(
+                    tab: tab,
+                    viewModel: viewModel,
+                    historyVM: historyVM,
+                    containerSize: containerSize
+                )
+                .id(SingleTabRootIdentity(
+                    tabId: tab.id,
+                    windowId: viewModel.windowId,
+                    runtimeFingerprint: "web.\(tab.id.uuidString)",
+                    rebuildGeneration: 0
+                ))
+            } else {
+                let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
+                SingleTabRootRepresentable(
+                    tab: tab,
+                    viewModel: viewModel,
+                    historyVM: historyVM,
+                    containerSize: containerSize,
+                    safeAreaInsets: safeAreaInsets
+                )
+                .id(SingleTabRootIdentity(
+                    tabId: tab.id,
+                    windowId: viewModel.windowId,
+                    runtimeFingerprint: fingerprint,
+                    rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
+                ))
+            }
         }
+        // The cached React root outlives this SwiftUI view. Push the native
+        // foreground transition so a running Guest speech session stops when
+        // the user switches tabs or leaves fullscreen.
+        .onAppear { updateForeground(true) }
+        .onDisappear { updateForeground(false) }
+    }
+
+    private func updateForeground(_ isForeground: Bool) {
+        guard !tab.isWebPage else { return }
+        ActriumReactNativeHost.shared.updateTabForeground(
+            tabId: tab.id,
+            windowId: viewModel.windowId,
+            isForeground: isForeground
+        )
     }
 }
 
@@ -61,9 +79,10 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
     @ObservedObject var viewModel: BrowserViewModel
     var historyVM: HistoryViewModel?
     let containerSize: CGSize
+    var safeAreaInsets: RuntimeSafeAreaInsets = .zero
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(tab: tab, viewModel: viewModel)
+        Coordinator(tab: tab, viewModel: viewModel, safeAreaInsets: safeAreaInsets)
     }
 
     func makeUIView(context: Context) -> UIView {
@@ -111,16 +130,18 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         let reloadKeyChanged = coordinator.lastReloadKey != tab.reloadNonce
         let capabilityRevisionChanged = coordinator.lastCapabilityRevision != tab.capabilityRevision
         let leftPanelChanged = coordinator.lastLeftPanelVisible != currentIsLeftPanelVisible
+        let safeAreaInsetsChanged = coordinator.lastSafeAreaInsets != safeAreaInsets
 
         // 🛑 Guard: Skip if there is no change in key attributes — Prevention SwiftUI ↔ RN Feedback cycle
-        if !leftPanelChanged && !reloadKeyChanged && !capabilityRevisionChanged && !sizeChanged && coordinator.lastPropsSize == containerSize {
+        if !leftPanelChanged && !reloadKeyChanged && !capabilityRevisionChanged && !safeAreaInsetsChanged && !sizeChanged && coordinator.lastPropsSize == containerSize {
             return
         }
 
-        if leftPanelChanged || reloadKeyChanged || capabilityRevisionChanged {
+        if leftPanelChanged || reloadKeyChanged || capabilityRevisionChanged || safeAreaInsetsChanged {
             coordinator.lastLeftPanelVisible = currentIsLeftPanelVisible
             coordinator.lastReloadKey = tab.reloadNonce
             coordinator.lastCapabilityRevision = tab.capabilityRevision
+            coordinator.lastSafeAreaInsets = safeAreaInsets
             rootView.appProperties = self.makeProperties()
             logger.debug("[SingleTabRootView] Key attribute change, update immediately props (tab: \(tab.title))")
         }
@@ -191,7 +212,8 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         let runtimeProperties = tab.runtimeSingleRootProperties(
             isLeftPanelVisible: viewModel.isLeftPanelVisible(for: tab.id),
             containerHeight: runtimeDimension(containerSize.height),
-            containerWidth: runtimeDimension(containerSize.width)
+            containerWidth: runtimeDimension(containerSize.width),
+            safeAreaInsets: safeAreaInsets
         )
 
         var tabDict = runtimeProperties.tab
@@ -214,18 +236,15 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
 
             switch systemType {
             case .history:
+                tabDict.merge(
+                    LibraryTabData.configuration(
+                        for: .history,
+                        history: historyVM?.allItems ?? [],
+                        bookmarks: [],
+                        historyPage: tab.historyPageIndex
+                    )
+                ) { _, new in new }
                 if let historyVM = historyVM {
-                    tabDict["historyItems"] = historyVM.allItems.map { item in
-                        var itemDict: [String: Any] = [
-                            "id": item.id.uuidString,
-                            "title": item.title,
-                            "visitTime": item.visitTime.timeIntervalSince1970 * 1000
-                        ]
-                        if let url = item.appURL {
-                            itemDict["appURL"] = url.absoluteString
-                        }
-                        return itemDict
-                    }
                     tabDict["historyGroups"] = historyVM.closedGroups.map { group in
                         [
                             "id": group.id.uuidString,
@@ -243,15 +262,14 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
                     }
                 }
             case .bookmarks:
-                break
-            case .login:
-                // Login tab currently doesn't need extra data from native
-                break
-            case .settings:
-                // Settings tab currently doesn't need extra data from native
-                break
-            case .globalSearch:
-                // Global search tab currently doesn't need extra data from native
+                tabDict.merge(
+                    LibraryTabData.configuration(
+                        for: .bookmarks,
+                        history: [],
+                        bookmarks: viewModel.bookmarks
+                    )
+                ) { _, new in new }
+            case .login, .settings, .globalSearch:
                 break
             }
         } else {
@@ -339,6 +357,10 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
 
         var props = runtimeProperties.root
         props[RuntimeRootPropsContract.tab] = tabDict
+        // iOS only mounts this root while the tab is on screen. A cached root
+        // receives `isOverviewMode = true` through `updateTabForeground` when
+        // the tab leaves the foreground.
+        props["isOverviewMode"] = false
         // Preserve the previous UIKit-provided numeric values for iOS layout.
         props[RuntimeBridgeContract.containerWidth] = containerSize.width
         props[RuntimeBridgeContract.containerHeight] = containerSize.height
@@ -372,6 +394,7 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         var lastLeftPanelVisible: Bool? = nil  // Tracks the visible changes on the left panel
         var lastReloadKey: Int = 0             // Track Load State
         var lastCapabilityRevision: Int         // Track session grant snapshot updates
+        var lastSafeAreaInsets: RuntimeSafeAreaInsets
         var lastPropsSize: CGSize = .zero      // Track Last Sync props Size
         var pendingSize: CGSize?
         var throttleWorkItem: DispatchWorkItem?
@@ -382,10 +405,11 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         // Drag the end of the decision delay:20ms No change is considered to be the end of drag
         static let dragEndDelay: CFAbsoluteTime = 0.020
 
-        init(tab: Tab, viewModel: BrowserViewModel) {
+        init(tab: Tab, viewModel: BrowserViewModel, safeAreaInsets: RuntimeSafeAreaInsets = .zero) {
             self.tab = tab
             self.viewModel = viewModel
             self.lastCapabilityRevision = tab.capabilityRevision
+            self.lastSafeAreaInsets = safeAreaInsets
         }
 
         deinit {

@@ -207,7 +207,6 @@ struct WorkspaceMainView: View {
                     mode: viewModel.actriumMode,
                     showNewTabButton: searchTabsText.isEmpty,
                     viewportSize: safeViewportSize,
-                    viewBridgeCoordinatorManager: viewBridgeCoordinatorManager,
                     bookmarkVM: bookmarkVM,
                     historyVM: historyVM,
                     // ━━━━ Mode Switching Trigger #3: Card Click ━━━━
@@ -1779,7 +1778,6 @@ private struct TabGridView: View {
     let mode: ActriumMode
     let showNewTabButton: Bool  // Whether to show [+] button (hidden while searching for filters)
     let viewportSize: CGSize    // Visual dimensions for RN Render
-    let viewBridgeCoordinatorManager: ViewBridgeCoordinatorManager
     @ObservedObject var bookmarkVM: BookmarkViewModel
     @ObservedObject var historyVM: HistoryViewModel
     let onSelectTab: (UUID) -> Void
@@ -1860,7 +1858,6 @@ private struct TabGridView: View {
                         isHovering: isHovering,
                         isSwapping: isSwapping,
                         viewportSize: viewportSize,
-                        viewBridgeCoordinator: viewBridgeCoordinatorManager.coordinator(for: tab.id),
                         bookmarkVM: bookmarkVM,
                         historyVM: historyVM,
                         onSelect: {
@@ -2442,6 +2439,19 @@ private struct FocusableTextField: NSViewRepresentable {
 
 // MARK: - Tab Card View
 
+extension TabContentType {
+    func panelBackground(_ color: String) -> Color {
+        switch self {
+        case .empty, .reactNative:
+            return AppColors.workspaceBackgroundColor
+        case .native:
+            return AppColors.overviewCardBackgroundColor
+        case .web:
+            return Color(hslString: color)
+        }
+    }
+}
+
 private struct TabPanel: View {
     let tab: Tab
     let cardWidth: CGFloat
@@ -2454,7 +2464,6 @@ private struct TabPanel: View {
     let isHovering: Bool
     let isSwapping: Bool  // Exchangeing (for faded animation)
     let viewportSize: CGSize  // Visual dimensions for RN Render
-    let viewBridgeCoordinator: ViewBridgeCoordinator  // Incoming from outside to ensure stability
     @ObservedObject var bookmarkVM: BookmarkViewModel
     @ObservedObject var historyVM: HistoryViewModel
     let onSelect: () -> Void
@@ -2468,8 +2477,7 @@ private struct TabPanel: View {
     private var floatingTitleBarHeight: CGFloat { CardStyle.titleBarHeight }
 
     private var tabBackgroundColor: Color {
-        if case .native = tab.contentType { return AppColors.overviewCardBackgroundColor }
-        return Color(hslString: tab.backgroundColor)
+        tab.contentType.panelBackground(tab.backgroundColor)
     }
 
     var body: some View {
@@ -2613,7 +2621,6 @@ private struct TabPanel: View {
                       renderSize.width, renderSize.height)
 
         return ZStack(alignment: .topLeading) {
-            // Bottom Background - Use Tab Random background colour
             // 🔑 React Native Tab in Overview Mode uses transparent background
             //    Because... UnifiedReactNativeLayer Yes. actrium External zIndex(50) Render
             //    It needs to be seen in a transparent context. RN Contents
@@ -2627,21 +2634,9 @@ private struct TabPanel: View {
 
             // Multi-state rendering: based on contentType Select Rendering Engine
             switch tab.contentType {
-            case .reactNative(let fingerprint):
-                // React Native Apply - Use ViewBridge XPC
-                // Media Query style of double-layer structure:
-                // - Overview Mode:UnifiedReactNativeLayer Yes. actrium External zIndex(50) Render
-                //   Content is displayed in a transparent card background
-                // - Focus Mode:UnifiedReactNativeLayer Yes. actrium External zIndex(100) Render
-                //   Overwrite above card
-                OverviewViewBridgeContainer(
-                    tab: tab,
-                    fingerprint: fingerprint,
-                    renderSize: renderSize,
-                    isFocused: isFocused,
-                    coordinator: viewBridgeCoordinator
-                )
-                .frame(width: renderSize.width, height: renderSize.height)
+            case .reactNative:
+                // UnifiedReactNativeLayer owns the live surface outside the grid transform.
+                Color.clear.frame(width: renderSize.width, height: renderSize.height)
 
             case .web(let url):
                 // Web Contents - Use WKWebView
@@ -2954,55 +2949,6 @@ struct QRCodeToolbarButton: View {
         let nsImage = NSImage(size: rep.size)
         nsImage.addRepresentation(rep)
         qrImage = nsImage
-    }
-}
-
-// MARK: - Overview ViewBridge Container
-
-/// Overview Under Mode ViewBridge Seat container
-///
-/// 🔑 New architecture: no more rendering PersistentViewBridgeView
-/// ViewBridge Content by UnifiedReactNativeLayer Yes. actrium Unique rendering
-/// This container shows only background colour as position, ensuring that the card has the right visual boundaries
-private struct OverviewViewBridgeContainer: View {
-    let tab: Tab
-    let fingerprint: String
-    let renderSize: CGSize
-    let isFocused: Bool
-    let coordinator: ViewBridgeCoordinator
-
-    var body: some View {
-        // 🔑 Key: No Rendering PersistentViewBridgeView
-        // ViewBridge Connection by UnifiedReactNativeLayer Keep it up. It's just a seat.
-        Group {
-            if isFocused {
-                // Focus Mode: Transparent placeholder
-                Color.clear
-            } else {
-                // Overview Mode: Transparent placeholder
-                // Actual ViewBridge The content is in actrium External UnifiedReactNativeLayer Render
-                Color.clear
-            }
-        }
-        .onAppear {
-            allocateServiceIfNeeded()
-        }
-    }
-
-    private func allocateServiceIfNeeded() {
-        // Allocation service - By UnifiedReactNativeLayer Use
-        guard coordinator.allocatedServiceId == nil else { return }
-
-        do {
-            let serviceId = try RendererProcessPool.shared.allocateRenderer(
-                for: tab.id,
-                fingerprint: fingerprint
-            )
-            coordinator.allocatedServiceId = serviceId
-            coordinator.tabId = tab.id
-        } catch {
-            NSLog("⚠️ OverviewViewBridgeContainer: Failed to allocate service: \(error)")
-        }
     }
 }
 

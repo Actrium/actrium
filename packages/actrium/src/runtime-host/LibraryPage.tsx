@@ -1,10 +1,10 @@
 import React, { useMemo } from 'react';
-import { Image, NativeModules, Pressable, SectionList, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import { Image, Pressable, SectionList, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { historySections, historySiteLabel } from './history-sections';
 import type { BookmarkData, HistoryItemData, HistoryPageData } from './types';
 
 type LibraryItem = HistoryItemData | BookmarkData;
-type LibraryPageProps = { tabId: string; windowId?: string } & (
+type LibraryPageProps = { actions: LibraryPageActions } & (
   | { kind: 'history'; items: readonly HistoryItemData[]; page?: HistoryPageData }
   | { kind: 'bookmarks'; items: readonly BookmarkData[] }
 );
@@ -18,36 +18,14 @@ const dark: typeof light = {
   border: '#383941', pressed: '#34353c', remove: '#ff9ea8',
 };
 
-type ItemActions = {
+export type LibraryPageActions = {
   open?: (id: string) => void;
   remove?: (id: string) => void;
   setPage?: (index: number) => void;
 };
 
-function itemActions(kind: LibraryPageProps['kind'], tabId: string, windowId?: string): ItemActions {
-  if (kind === 'history') {
-    const native = NativeModules.HistoryModule;
-    if (!native) return {};
-    return {
-      open: (id: string) => windowId && typeof native.openHistoryItemInWindow === 'function'
-        ? native.openHistoryItemInWindow(tabId, windowId, id)
-        : native.openHistoryItem(tabId, id),
-      remove: (id: string) => native.deleteHistoryItem(tabId, id),
-      setPage: typeof native.setHistoryPage === 'function'
-        ? (index: number) => native.setHistoryPage(tabId, index)
-        : undefined,
-    };
-  }
-  const native = NativeModules.BookmarksModule;
-  if (!native) return {};
-  return {
-    open: (id: string) => native.openBookmark(tabId, id),
-    remove: (id: string) => native.deleteBookmark(tabId, id),
-  };
-}
-
 export function LibraryPage(props: LibraryPageProps) {
-  const { kind, items, tabId, windowId } = props;
+  const { kind, items, actions } = props;
   const colors = useColorScheme() === 'dark' ? dark : light;
   const isHistory = kind === 'history';
   const title = isHistory ? 'History' : 'Bookmarks';
@@ -58,7 +36,6 @@ export function LibraryPage(props: LibraryPageProps) {
     if (kind === 'history') return historySections(items);
     return items.length ? [{ key: 'bookmarks', data: items }] : [];
   }, [kind, items]);
-  const actions = itemActions(kind, tabId, windowId);
 
   return (
     <SectionList<LibraryItem, { title?: string }>
@@ -131,9 +108,9 @@ type RowProps = { colors: typeof light; open?: (id: string) => void; remove?: (i
 function LibraryRow({
   item, colors, open, remove, showDivider,
 }: RowProps & { item: LibraryItem; showDivider: boolean }) {
-  const visitTime = 'visitTime' in item ? item.visitTime : undefined;
-  const isVisit = visitTime !== undefined;
+  const isVisit = 'visitTime' in item;
   const address = item.appURL;
+  const initial = (historySiteLabel(address) ?? item.title).slice(0, 1);
   return (
     <View
       style={[
@@ -145,7 +122,7 @@ function LibraryRow({
     >
       {isVisit ? (
         <Text style={[styles.time, { color: colors.secondary }]}>
-          {new Date(visitTime).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+          {item.visitTimeLabel ?? new Date(item.visitTime).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
         </Text>
       ) : null}
       <Pressable
@@ -159,7 +136,7 @@ function LibraryRow({
         {isVisit ? (
           <View style={[styles.siteIcon, { backgroundColor: colors.pressed }]}>
             <Text style={[styles.initial, { color: colors.secondary }]}>
-              {(historySiteLabel(address) ?? item.title).slice(0, 1).toLocaleUpperCase() || '·'}
+              {(item.visitDay ? initial.toUpperCase() : initial.toLocaleUpperCase()) || '·'}
             </Text>
           </View>
         ) : null}

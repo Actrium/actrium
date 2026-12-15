@@ -11,10 +11,13 @@ import {
 
 type RealmTab = { tabId: string; bindingId: string; title: string; realm: string };
 
-type RealmDiscoveryBridge = {
+export type RealmDiscoveryBridge = {
   listDiscoveryTabs: (tabId: string) => Promise<RealmTab[]>;
   discover: (tabId: string, sourceTabId: string, sourceBindingId: string, requestId: number) => Promise<DiscoverySnapshot>;
+  subscribeToProgress?: (listener: (event: DiscoveryProgressEvent) => void) => { remove(): void };
 } & AssuranceBridge;
+
+export type DiscoveryProgressEvent = { requestId: number; update: DiscoveryProgress };
 
 type DiscoveryProgress =
   | { kind: 'profile'; snapshot: DiscoverySnapshot }
@@ -213,26 +216,27 @@ function discoveryFailed(state: State, error: unknown): State {
   };
 }
 
-function useDiscoveryContent(tabId: string, source: RealmTab | null) {
+function useDiscoveryContent(
+  tabId: string, source: RealmTab | null, service: Partial<RealmDiscoveryBridge> | undefined,
+) {
   const [state, setState] = useState<State>({ status: 'loading' });
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
     let active = true;
-    const service = NativeModules.RealmService as Partial<RealmDiscoveryBridge> | undefined;
     if (!service?.listDiscoveryTabs || !service.discover) {
       setState({ status: 'error', message: 'ACTR discovery is unavailable in this renderer.' });
       return;
     }
     const requestId = ++nextDiscoveryRequestId;
-    const progress = source && new NativeEventEmitter(NativeModules.RealmService).addListener(
-      'realmDiscoveryProgress',
-      (event: { requestId: number; update: DiscoveryProgress }) => {
-        if (active && event.requestId === requestId) {
-          setState(current => applyDiscoveryProgress(current, event.update));
-        }
-      },
-    );
+    const onProgress = (event: DiscoveryProgressEvent) => {
+      if (active && event.requestId === requestId) {
+        setState(current => applyDiscoveryProgress(current, event.update));
+      }
+    };
+    const progress = source && (service.subscribeToProgress
+      ? service.subscribeToProgress(onProgress)
+      : new NativeEventEmitter(NativeModules.RealmService).addListener('realmDiscoveryProgress', onProgress));
     const request = source
       ? service.discover(tabId, source.tabId, source.bindingId, requestId).then<Content>(snapshot => ({
           kind: 'graph', snapshot, discovering: false,
@@ -248,7 +252,7 @@ function useDiscoveryContent(tabId: string, source: RealmTab | null) {
       active = false;
       progress?.remove();
     };
-  }, [tabId, source, refresh]);
+  }, [tabId, source, refresh, service]);
 
   const reload = () => {
     setState({ status: 'loading' });
@@ -276,13 +280,17 @@ function RealmTabList({ tabs, onSelect }: { tabs: RealmTab[]; onSelect: (tab: Re
 }
 
 function DiscoveryView({
-  tabId, source, onSelect,
-}: { tabId: string; source: RealmTab | null; onSelect: (tab: RealmTab | null) => void }) {
-  const { state, reload } = useDiscoveryContent(tabId, source);
+  tabId, source, onSelect, bridge,
+}: {
+  tabId: string;
+  source: RealmTab | null;
+  onSelect: (tab: RealmTab | null) => void;
+  bridge?: Partial<RealmDiscoveryBridge>;
+}) {
+  const { state, reload } = useDiscoveryContent(tabId, source, bridge);
   const graph = state.status === 'ready' && state.content.kind === 'graph' ? state.content : undefined;
   const loading = state.status === 'loading' || graph?.discovering === true;
   const error = state.status === 'error' ? state.message : graph?.error;
-  const bridge = NativeModules.RealmService as Partial<RealmDiscoveryBridge> | undefined;
   const discoveryId = graph?.snapshot.discoveryId;
   const scope = useMemo<AssuranceScope | undefined>(() => source && discoveryId
     ? { tabId, sourceTabId: source.tabId, sourceBindingId: source.bindingId, discoveryId }
@@ -422,9 +430,14 @@ function DiscoveryView({
   );
 }
 
-export function ActrDiscoveryPage({ tabId }: { tabId: string }) {
+export function ActrDiscoveryPage({
+  tabId, bridge = NativeModules.RealmService as Partial<RealmDiscoveryBridge> | undefined,
+}: { tabId: string; bridge?: Partial<RealmDiscoveryBridge> }) {
   const [source, setSource] = useState<RealmTab | null>(null);
-  return <DiscoveryView key={source ? source.tabId + '/' + source.bindingId : 'list'} tabId={tabId} source={source} onSelect={setSource} />;
+  return (
+    <DiscoveryView key={source ? source.tabId + '/' + source.bindingId : 'list'}
+      tabId={tabId} source={source} onSelect={setSource} bridge={bridge} />
+  );
 }
 
 const styles = StyleSheet.create({

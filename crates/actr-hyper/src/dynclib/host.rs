@@ -539,6 +539,7 @@ pub struct DynclibHost {
     /// Loaded shared library handle. Must outlive all resolved function pointers.
     _library: Arc<Library>,
     init_fn: InitFn,
+    configured_init_fn: Option<InitFn>,
     handle_fn: HandleFn,
     free_response_fn: FreeResponseFn,
     shutdown_fn: ShutdownFn,
@@ -589,6 +590,10 @@ impl DynclibHost {
             *sym
         };
 
+        let configured_init_fn = unsafe { library.get::<InitFn>(b"actr_init_with_config_v1\0") }
+            .ok()
+            .map(|symbol| *symbol);
+
         let handle_fn: HandleFn = unsafe {
             let sym = library.get::<HandleFn>(b"actr_handle\0").map_err(|e| {
                 DynclibError::MissingSymbol {
@@ -630,6 +635,7 @@ impl DynclibHost {
         Ok(Self {
             _library: library,
             init_fn,
+            configured_init_fn,
             handle_fn,
             free_response_fn,
             shutdown_fn,
@@ -647,7 +653,14 @@ impl DynclibHost {
         let init_bytes = guest_abi::encode_message(init_payload).map_err(|code| {
             DynclibError::DispatchFailed(format!("init payload encode failed: {code}"))
         })?;
-        let init_fn = self.init_fn;
+        let init_fn = if init_payload.workload_config.is_empty() {
+            self.init_fn
+        } else {
+            self.configured_init_fn.ok_or_else(|| DynclibError::MissingSymbol {
+                symbol: "actr_init_with_config_v1".into(),
+                detail: "Native package declares workload configuration. Rebuild the guest with configuration support.".into(),
+            })?
+        };
         let init_thread = std::thread::Builder::new()
             .name("actr-dynclib-init".into())
             .spawn(move || {

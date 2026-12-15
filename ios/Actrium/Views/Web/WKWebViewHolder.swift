@@ -48,6 +48,17 @@ final class WKWebViewHolder: NSObject {
         webView.isOpaque = true
         webView.backgroundColor = .white
         webView.scrollView.backgroundColor = .white
+        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
+        // On iPhone the page is full-bleed under the floating bottom
+        // controls. Reserve their height in the scroll content inset so the
+        // end of the page can scroll clear of the toolbar; the device safe
+        // area (status bar / home indicator) is applied by WebKit itself.
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let toolbarOverlap = ActriumTheme.Metrics.iosControlHeight
+                + ActriumTheme.Metrics.iosControlBottomPadding
+            webView.scrollView.contentInset.bottom = toolbarOverlap
+            webView.scrollView.verticalScrollIndicatorInsets.bottom = toolbarOverlap
+        }
 
         observeWebViewState()
     }

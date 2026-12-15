@@ -50,7 +50,7 @@ class TabModule: NSObject {
                                 additionalProps: additionalProps
                             )
                         )
-                    } else {
+                    } else if !systemTabType.isTabBacked {
                         viewModel.currentSystemTabType = systemTabType
                     }
                     resolve(tab.id.uuidString)

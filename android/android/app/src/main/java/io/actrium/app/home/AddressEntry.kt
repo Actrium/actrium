@@ -8,6 +8,8 @@ package io.actrium.app.home
  *  - a standalone `ri_…` invite code goes through the Realm flow before any
  *    address/search interpretation;
  *  - actr:// links keep their `args` invite for extraction by the Realm flow;
+ *  - about: system pages (macOS SystemTabType + Windows NavigationPolicy)
+ *    are case-insensitive and normalized to their canonical lowercase URL;
  *  - local .actr paths and file:// URIs stay untouched;
  *  - bare domains are upgraded to https.
  */
@@ -17,6 +19,9 @@ sealed interface AddressEntry {
 
     /** A Realm address, possibly carrying an `args` invite. */
     data class Realm(val address: String) : AddressEntry
+
+    /** A built-in about: system page (start page, history, bookmarks, ...). */
+    data class System(val page: SystemPage) : AddressEntry
 
     /** A local .actr package file path. */
     data class LocalPackage(val path: String) : AddressEntry
@@ -34,6 +39,10 @@ sealed interface AddressEntry {
             if (input.isEmpty()) return null
             if (input.startsWith("ri_")) return AddressEntry.StandaloneInvite(input)
             if (input.startsWith("actr://")) return AddressEntry.Realm(input)
+            if (input.startsWith("about:", ignoreCase = true)) {
+                val page = SystemPage.fromAddress(input) ?: return AddressEntry.Unsupported(input)
+                return AddressEntry.System(page)
+            }
             if (input.startsWith("/") || input.startsWith("file://")) {
                 val path = input.removePrefix("file://")
                 return if (path.endsWith(".actr", ignoreCase = true)) {

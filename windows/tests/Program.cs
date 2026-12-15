@@ -11,6 +11,8 @@ const string LegacyBookmarksAddress = "actro://bookmarks";
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("keeps Discovery graph and Verifier responses bound to the live Realm source", ActrDiscoverySessionTests.RunAsync),
+    ("queries every signed App Profile type once and keeps replicas and missing packages", ActrDiscoverySessionTests.FindsAllProfileInstanceTypesAsync),
     ("keeps large selected files scoped to their document and reads bounded chunks", ActrFileReferenceTests.RunAsync),
     ("persists Guest permission decisions within the verified package and Realm scope", ActrGuestPermissionTests.RunAsync),
     ("compresses the top tab strip before overflowing it", () =>
@@ -35,6 +37,98 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(0, BrowserToolbarLayoutPolicy.DropIndex(slots, 2, 20));
         AssertEqual(1, BrowserToolbarLayoutPolicy.DropIndex(slots, 0, 270));
         AssertEqual(2, BrowserToolbarLayoutPolicy.DropIndex(slots, 0, 420));
+        return Task.CompletedTask;
+    }),
+    ("folds the strip only while a tab is clipped at an edge", () =>
+    {
+        // The whole strip fits: the first slot starts at x = 0 and the last
+        // ends inside the viewport, so neither edge folds and every tab stays
+        // clickable instead of taking the reveal path.
+        var fitting = new[] { new Rectangle(0, 0, 120, 32), new Rectangle(124, 0, 120, 32) };
+        AssertTrue(BrowserToolbarLayoutPolicy.LeadingFold(fitting, 96) is null);
+        AssertTrue(BrowserToolbarLayoutPolicy.TrailingFold(fitting, 244, 96) is null);
+
+        // At the ends of an overflowing strip the edge tab is fully visible
+        // and must not fold: offset 0 puts the first slot at x = 0, and the
+        // maximum offset puts the last slot's right edge on the viewport edge.
+        var leadingEnd = new[] { new Rectangle(0, 0, 120, 32), new Rectangle(124, 0, 120, 32),
+            new Rectangle(248, 0, 120, 32) };
+        AssertTrue(BrowserToolbarLayoutPolicy.LeadingFold(leadingEnd, 96) is null);
+        var leadingEndTrailing = BrowserToolbarLayoutPolicy.TrailingFold(leadingEnd, 240, 96);
+        AssertTrue(leadingEndTrailing is not null);
+        AssertEqual(1, leadingEndTrailing.GetValueOrDefault().Index);
+        var trailingEnd = new[] { new Rectangle(-128, 0, 120, 32), new Rectangle(-4, 0, 120, 32),
+            new Rectangle(120, 0, 120, 32) };
+        AssertTrue(BrowserToolbarLayoutPolicy.TrailingFold(trailingEnd, 240, 96) is null);
+
+        // Mid-scroll both edge tabs are clipped and report their stack depth.
+        var scrolled = new[] { new Rectangle(-64, 0, 120, 32), new Rectangle(60, 0, 120, 32),
+            new Rectangle(184, 0, 120, 32) };
+        var leading = BrowserToolbarLayoutPolicy.LeadingFold(scrolled, 96);
+        AssertTrue(leading is not null);
+        var leadingEdge = leading.GetValueOrDefault();
+        AssertEqual(0, leadingEdge.Index);
+        AssertTrue(leadingEdge.Leading);
+        AssertEqual(1, leadingEdge.StackDepth);
+        AssertEqual(66, leadingEdge.OffsetX); // pins the clipped edge at the 2px inset
+        var trailing = BrowserToolbarLayoutPolicy.TrailingFold(scrolled, 240, 96);
+        AssertTrue(trailing is not null);
+        var trailingEdge = trailing.GetValueOrDefault();
+        AssertEqual(2, trailingEdge.Index);
+        AssertTrue(!trailingEdge.Leading);
+        AssertEqual(1, trailingEdge.StackDepth);
+        return Task.CompletedTask;
+    }),
+    ("keeps a fully visible neighbour clickable next to a fold", () =>
+    {
+        // 68 px tabs and a 4 px gap scrolled by 64 px: the leading slot spans
+        // [-64, 4) and pins to [2, 70) over the neighbour at [8, 76). Only the
+        // sliver the neighbour leaves exposed, [2, 8), belongs to the fold.
+        var leadingOverlap = new[]
+        {
+            new Rectangle(-64, 0, 68, 32),
+            new Rectangle(8, 0, 68, 32),
+            new Rectangle(80, 0, 68, 32),
+        };
+        var leadingFold = BrowserToolbarLayoutPolicy.LeadingFold(leadingOverlap, 96);
+        AssertTrue(leadingFold is not null);
+        var leadingEdge = leadingFold.GetValueOrDefault();
+        AssertEqual(66, leadingEdge.OffsetX);
+        AssertEqual(
+            new Rectangle(2, 0, 68, 32),
+            BrowserToolbarLayoutPolicy.PinnedTabBounds(leadingOverlap[leadingEdge.Index], leadingEdge)
+        );
+        var leadingBounds = BrowserToolbarLayoutPolicy.FoldedTabBounds(leadingOverlap, leadingEdge);
+        AssertEqual(new Rectangle(2, 0, 6, 32), leadingBounds);
+        AssertTrue(leadingBounds.Contains(new Point(5, 16)));
+        AssertTrue(!leadingBounds.Contains(new Point(40, 16))); // the neighbour keeps x = 40
+        AssertTrue(leadingOverlap[1].Contains(new Point(40, 16)));
+        AssertTrue(BrowserToolbarLayoutPolicy.TrailingFold(leadingOverlap, 160, 96) is null);
+
+        // Trailing mirror: the last slot spans [146, 214) and pins to
+        // [90, 158); the neighbour ends at x = 142, so only [142, 158) is
+        // exposed.
+        var trailingOverlap = new[]
+        {
+            new Rectangle(-70, 0, 68, 32),
+            new Rectangle(2, 0, 68, 32),
+            new Rectangle(74, 0, 68, 32),
+            new Rectangle(146, 0, 68, 32),
+        };
+        AssertTrue(BrowserToolbarLayoutPolicy.LeadingFold(trailingOverlap, 96) is null);
+        var trailingFold = BrowserToolbarLayoutPolicy.TrailingFold(trailingOverlap, 160, 96);
+        AssertTrue(trailingFold is not null);
+        var trailingEdge = trailingFold.GetValueOrDefault();
+        AssertEqual(3, trailingEdge.Index);
+        AssertEqual(
+            new Rectangle(90, 0, 68, 32),
+            BrowserToolbarLayoutPolicy.PinnedTabBounds(trailingOverlap[trailingEdge.Index], trailingEdge)
+        );
+        var trailingBounds = BrowserToolbarLayoutPolicy.FoldedTabBounds(trailingOverlap, trailingEdge);
+        AssertEqual(new Rectangle(142, 0, 16, 32), trailingBounds);
+        AssertTrue(trailingBounds.Contains(new Point(150, 16)));
+        AssertTrue(!trailingBounds.Contains(new Point(100, 16))); // the neighbour keeps x = 100
+        AssertTrue(trailingOverlap[2].Contains(new Point(100, 16)));
         return Task.CompletedTask;
     }),
     ("round trips a bounded renderer message and detects EOF", async () =>
@@ -258,6 +352,16 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertTrue(NavigationPolicy.TryNormalizeAddress("about:BOOKMARKS", out var bookmarks));
         AssertEqual("about:bookmarks", bookmarks);
         AssertFalse(NavigationPolicy.IsInternalAddress("https://actrium.local/history"));
+        return Task.CompletedTask;
+    }),
+    ("routes ACTR Discovery as an internal system page", () =>
+    {
+        const string url = "about:actr-discovery";
+        AssertTrue(NavigationPolicy.TryGetSystemPageAddress(" ABOUT:ACTR-DISCOVERY ", out var canonical));
+        AssertEqual(url, canonical);
+        AssertTrue(NavigationPolicy.IsInternalAddress(url));
+        AssertFalse(NavigationPolicy.TryGetLibraryAddress(url, out _));
+        AssertFalse(NavigationPolicy.TryGetSystemPageAddress("https://example.com/about:actr-discovery", out _));
         return Task.CompletedTask;
     }),
     ("resolves address bar urls without search", () =>
@@ -1163,25 +1267,16 @@ var tests = new (string Name, Func<Task> Run)[]
         DeleteBrowserStoreFiles(filePath);
         return Task.CompletedTask;
     }),
-    ("builds safe browser bookmarks document", () =>
+    ("sends safe bookmark addresses and plain text to RN", () =>
     {
-        var document = BrowserBookmarksDocumentPolicy.BuildDocument(
-            [
-                new BrowserBookmarkItemSnapshot(
-                    "Example <Docs>",
-                    "https://example.com/?q=<x>",
-                    100),
-            ]);
-
-        AssertTrue(document.Contains("Example &lt;Docs&gt;", StringComparison.Ordinal));
-        AssertTrue(document.Contains("https://example.com/?q=&lt;x&gt;", StringComparison.Ordinal));
-        AssertTrue(document.Contains("target=\"_blank\"", StringComparison.Ordinal));
-        AssertTrue(document.Contains("window.actriumHost.openTab", StringComparison.Ordinal));
-        AssertFalse(document.Contains("<time", StringComparison.Ordinal));
-        AssertTrue(document.Contains("data-remove-bookmark=\"\"", StringComparison.Ordinal));
-        AssertTrue(document.Contains("removeHostMethod = \"removeBookmark\"", StringComparison.Ordinal));
-        AssertFalse(document.Contains("Example <Docs>", StringComparison.Ordinal));
-        AssertFalse(document.Contains("q=<x>", StringComparison.Ordinal));
+        var snapshot = BrowserLibrarySnapshot.Bookmarks([
+            new BrowserBookmarkItemSnapshot("Example <Docs>", "https://user:secret@example.com/?q=<x>", 100),
+            new BrowserBookmarkItemSnapshot("Blocked", "javascript:alert(1)", 90),
+        ]);
+        var item = snapshot.Items.Single();
+        AssertEqual("Example <Docs>", item.Title);
+        AssertEqual(new Uri("https://example.com/?q=<x>").AbsoluteUri, item.AppUrl);
+        AssertEqual(item.AppUrl, item.Id);
         return Task.CompletedTask;
     }),
 #if ACTRIUM_CORE_BINDINGS
@@ -1202,9 +1297,9 @@ var tests = new (string Name, Func<Task> Run)[]
             AssertEqual(0, database.LoadBookmarkItems(20).Count);
             AssertFalse(database.ExportDirtySyncBatch("test-scope", "device-a").Contains(address, StringComparison.Ordinal));
 
-            var document = BrowserBookmarksDocumentPolicy.BuildDocument([bookmark with { Address = input }]);
-            AssertTrue(document.Contains($"href=\"{address}\"", StringComparison.Ordinal));
-            AssertFalse(document.Contains("test-proof", StringComparison.Ordinal));
+            var snapshot = BrowserLibrarySnapshot.Bookmarks([bookmark with { Address = input }]);
+            AssertEqual(address, snapshot.Items.Single().AppUrl);
+            AssertFalse(JsonSerializer.Serialize(snapshot).Contains("test-proof", StringComparison.Ordinal));
             var startPage = BrowserStartPagePolicy.Create([bookmark], []);
             AssertEqual(address, startPage.Favorites.Single().Address);
             AssertTrue(store.RemoveAddress(address));
@@ -1450,9 +1545,9 @@ var tests = new (string Name, Func<Task> Run)[]
             AssertEqual(actr, visits[2].Address);
             AssertEqual(2, store.Load().Items.Single(item => item.Address == actr).VisitCount);
             AssertEqual(web, database.LoadHistoryVisits(20).Single().Address);
-            var document = BrowserHistoryDocumentPolicy.BuildDocument(visits);
-            AssertTrue(document.Contains($"href=\"{actr}\"", StringComparison.Ordinal));
-            AssertFalse(document.Contains("test-proof", StringComparison.Ordinal));
+            var snapshot = BrowserLibrarySnapshot.History(visits, 0);
+            AssertEqual(actr, snapshot.Items[1].AppUrl);
+            AssertFalse(JsonSerializer.Serialize(snapshot).Contains("test-proof", StringComparison.Ordinal));
             const string localApp = "file:///C:/fixture/Front.actr";
             AssertTrue(store.AddVisit("Local ACTR", localApp, DateTimeOffset.FromUnixTimeSeconds(50)));
             var sync = database.ExportDirtySyncBatch("test-scope", "device-a", 500, limitPerCollection: 1);
@@ -3960,28 +4055,59 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("https://account.actrium.example", ActriumCore.LoadAuthAccountBaseUrl("unknown"));
         return Task.CompletedTask;
     }),
-    ("builds safe history pages grouped by local date with 200 visits per page", () =>
+    ("bounds RN history snapshots and preserves individual and legacy visit identities", () =>
+    {
+        const string address = "https://example.com/visited";
+        var visits = Enumerable.Range(1, 200).Select(index =>
+            new BrowserHistoryVisit($"visit-{index}", address, $"Visit {index}", 200 - index));
+        var history = visits.Append(new BrowserHistoryVisit(null, "https://example.com/legacy", "Legacy", 0)).ToArray();
+
+        var first = BrowserLibrarySnapshot.History(history, -1);
+        AssertEqual(new BrowserLibraryPage(0, 2), first.Page);
+        AssertEqual(200, first.Items.Count);
+        AssertEqual(200, first.Items.Select(item => item.Id).Distinct().Count());
+        AssertEqual("visit-1", first.Items[0].VisitId);
+        AssertEqual(199_000L, first.Items[0].VisitTime);
+        AssertTrue(!string.IsNullOrWhiteSpace(first.Items[0].VisitDay?.Title));
+        AssertTrue(!string.IsNullOrWhiteSpace(first.Items[0].VisitTimeLabel));
+
+        var last = BrowserLibrarySnapshot.History(history, 9);
+        AssertEqual(new BrowserLibraryPage(1, 2), last.Page);
+        AssertEqual("https://example.com/legacy", last.Items.Single().AppUrl);
+        AssertEqual<string?>(null, last.Items.Single().VisitId);
+        AssertEqual(new BrowserLibraryPage(0, 1), BrowserLibrarySnapshot.History([], 9).Page);
+        return Task.CompletedTask;
+    }),
+    ("builds RN bookmark snapshots with stable identities and newest first", () =>
+    {
+        var older = new BrowserBookmarkItemSnapshot("Older", "https://example.com/older", 1);
+        var newer = new BrowserBookmarkItemSnapshot("Newer", "https://example.com/newer", 2);
+        var snapshot = BrowserLibrarySnapshot.Bookmarks([older, newer]);
+
+        AssertEqual<BrowserLibraryPage?>(null, snapshot.Page);
+        AssertEqual(newer.Address, snapshot.Items[0].Id);
+        AssertEqual(2_000L, snapshot.Items[0].CreatedAt);
+        var json = JsonSerializer.Serialize(snapshot, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        AssertTrue(json.Contains("\"appURL\"", StringComparison.Ordinal));
+        AssertFalse(json.Contains("visitTime", StringComparison.Ordinal));
+        AssertFalse(json.Contains("visitId", StringComparison.Ordinal));
+        return Task.CompletedTask;
+    }),
+    ("sends safe history addresses and native date labels to RN", () =>
     {
         var today = DateTimeOffset.Now;
-        var document = BrowserHistoryDocumentPolicy.BuildDocument([
-            new BrowserHistoryVisit("visit-1", "https://example.com/?q=<x>", "Example <Docs>", today.ToUnixTimeSeconds()),
-            .. Enumerable.Range(0, 200).Select(index => new BrowserHistoryVisit(
-                $"visit-{index + 2}", $"https://example.com/{index}", $"Older visit {index}", today.AddDays(-1).ToUnixTimeSeconds())),
-        ], pageIndex: 1);
+        var snapshot = BrowserLibrarySnapshot.History([
+            new BrowserHistoryVisit("visit-1", "https://user:secret@example.com/?q=<x>", "Example <Docs>", today.ToUnixTimeSeconds()),
+            new BrowserHistoryVisit("visit-2", "https://example.com/older", "Older visit", today.AddDays(-1).ToUnixTimeSeconds()),
+            new BrowserHistoryVisit("visit-3", "about:history", "System page", today.ToUnixTimeSeconds()),
+        ], 0);
 
-        AssertTrue(document.Contains("Example &lt;Docs&gt;", StringComparison.Ordinal));
-        AssertTrue(document.Contains("https://example.com/?q=&lt;x&gt;", StringComparison.Ordinal));
-        AssertTrue(document.Contains("Today", StringComparison.Ordinal));
-        AssertTrue(document.Contains("Yesterday", StringComparison.Ordinal));
-        AssertTrue(document.Contains("data-page-size=\"200\"", StringComparison.Ordinal));
-        AssertTrue(document.Contains("data-page-index=\"1\"", StringComparison.Ordinal));
-        AssertTrue(document.Contains("aria-label=\"Older history\"", StringComparison.Ordinal));
-        AssertTrue(document.Contains("target=\"_blank\"", StringComparison.Ordinal));
-        AssertTrue(document.Contains("data-remove-history=\"visit-1\"", StringComparison.Ordinal));
-        AssertTrue(document.Contains("removeHostMethod = \"removeHistoryEntry\"", StringComparison.Ordinal));
-        AssertFalse(document.Contains("2 visits", StringComparison.Ordinal));
-        AssertFalse(document.Contains("Example <Docs>", StringComparison.Ordinal));
-        AssertFalse(document.Contains("q=<x>", StringComparison.Ordinal));
+        AssertEqual(2, snapshot.Items.Count);
+        AssertEqual("Example <Docs>", snapshot.Items[0].Title);
+        AssertEqual(new Uri("https://example.com/?q=<x>").AbsoluteUri, snapshot.Items[0].AppUrl);
+        AssertTrue(snapshot.Items[0].VisitDay!.Title.StartsWith("Today", StringComparison.Ordinal));
+        AssertTrue(snapshot.Items[1].VisitDay!.Title.StartsWith("Yesterday", StringComparison.Ordinal));
+        AssertEqual(today.ToLocalTime().ToString("t"), snapshot.Items[0].VisitTimeLabel);
         return Task.CompletedTask;
     }),
     ("round trips browser window state snapshots", () =>
@@ -4093,48 +4219,6 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("Docs", receivedRequest?.Title);
         AssertEqual(false, receivedRequest?.Activate);
         AssertEqual("new-tab", response.RootElement.GetProperty("result").GetProperty("tabId").GetString());
-    }),
-    ("dispatches remove bookmark params", async () =>
-    {
-        HostRemoveBookmarkRequest? receivedRequest = null;
-        var dispatcher = CreateDispatcher(
-            Guid.NewGuid(),
-            removeBookmarkAsync: request =>
-            {
-                receivedRequest = request;
-                return Task.FromResult(true);
-            });
-
-        using var response = await DispatchAsync(
-            dispatcher,
-            "remove-bookmark",
-            HostBridgeDispatcher.RemoveBookmarkMethod,
-            new { address = "https://example.com/docs" });
-
-        AssertOkResponse(response, "remove-bookmark");
-        AssertEqual("https://example.com/docs", receivedRequest?.Address);
-        AssertTrue(response.RootElement.GetProperty("result").GetBoolean());
-    }),
-    ("dispatches remove history params", async () =>
-    {
-        HostRemoveHistoryEntryRequest? receivedRequest = null;
-        var dispatcher = CreateDispatcher(
-            Guid.NewGuid(),
-            removeHistoryEntryAsync: request =>
-            {
-                receivedRequest = request;
-                return Task.FromResult(true);
-            });
-
-        using var response = await DispatchAsync(
-            dispatcher,
-            "remove-history",
-            HostBridgeDispatcher.RemoveHistoryEntryMethod,
-            new { address = "https://example.com/docs" });
-
-        AssertOkResponse(response, "remove-history");
-        AssertEqual("https://example.com/docs", receivedRequest?.Address);
-        AssertTrue(response.RootElement.GetProperty("result").GetBoolean());
     }),
     ("rejects host bridge calls from remote documents", async () =>
     {
@@ -4309,24 +4393,14 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertTrue(css.Contains("color-scheme: dark", StringComparison.Ordinal));
         return Task.CompletedTask;
     }),
-    ("embeds shared stylesheet exactly once per generated document", () =>
+    ("embeds shared stylesheet exactly once in the navigation error document", () =>
     {
         var css = BrowserDocumentStylePolicy.RootCss;
         var errorDocument = BrowserNavigationErrorPolicy.BuildErrorDocument(
             "https://example.com/",
             "Timeout");
-        var listDocument = BrowserLocalListDocumentPolicy.BuildDocument(new BrowserLocalListDocumentOptions(
-            "History",
-            "No history yet",
-            "data-remove-history",
-            "removeHistoryEntry",
-            [new BrowserLocalListDocumentItem("Example", "https://example.com/", "today", "example")]));
-
-        foreach (var document in new[] { errorDocument, listDocument })
-        {
-            AssertEqual(1, CountOccurrences(document, css));
-            AssertTrue(document.Contains("var(--page-background)", StringComparison.Ordinal));
-        }
+        AssertEqual(1, CountOccurrences(errorDocument, css));
+        AssertTrue(errorDocument.Contains("var(--page-background)", StringComparison.Ordinal));
 
         return Task.CompletedTask;
     }),
@@ -4613,32 +4687,27 @@ var tests = new (string Name, Func<Task> Run)[]
     }),
     ("computes overview card grid columns and rectangles", () =>
     {
-        // 1280 px viewport, 4 cells at 96 DPI: four 296 px cards fill one
-        // row from the padded origin (content 1232 = 4*296 + 3*16).
-        AssertEqual(4, BrowserTabOverviewPolicy.Columns(1280, 4, 96));
-        var fullRow = BrowserTabOverviewPolicy.CardRects(1280, 4, 96);
-        AssertEqual(4, fullRow.Count);
-        AssertEqual(new Rectangle(24, 24, 296, 221), fullRow[0]);
-        AssertEqual(new Rectangle(336, 24, 296, 221), fullRow[1]);
-        AssertEqual(new Rectangle(960, 24, 296, 221), fullRow[3]);
+        // Four cells or fewer collapse to a fixed 2x2 grid.
+        AssertEqual(2, BrowserTabOverviewPolicy.Columns(1280, 800, 4, 96));
+        var four = BrowserTabOverviewPolicy.CardRects(1280, 800, 4, 96);
+        AssertEqual(4, four.Count);
+        AssertEqual(four[0].Y, four[1].Y);          // first row shares a top edge
+        AssertTrue(four[0].X < four[1].X);          // second card sits to the right
+        AssertEqual(four[0].X, four[2].X);          // second row stays in the left column
+        AssertTrue(four[2].Y > four[0].Y);          // second row sits lower
+        AssertEqual(2, BrowserTabOverviewPolicy.Columns(1280, 800, 2, 96));
 
-        // Two cells cap at the 320 px maximum and the grid centers in the
-        // leftover width (content 1232, grid 656 -> origin 312).
-        AssertEqual(2, BrowserTabOverviewPolicy.Columns(1280, 2, 96));
-        var centered = BrowserTabOverviewPolicy.CardRects(1280, 2, 96);
-        AssertEqual(new Rectangle(312, 24, 320, 236), centered[0]);
-        AssertEqual(new Rectangle(648, 24, 320, 236), centered[1]);
+        // Over four cells the grid opens up columns; every cell is placed.
+        AssertTrue(BrowserTabOverviewPolicy.Columns(1280, 800, 8, 96) >= 1);
+        AssertEqual(8, BrowserTabOverviewPolicy.CardRects(1280, 800, 8, 96).Count);
 
-        // A narrow viewport still yields one full-width column, and card
-        // height follows the 16:10 thumbnail plus the title strip.
-        AssertEqual(1, BrowserTabOverviewPolicy.Columns(300, 1, 96));
-        AssertEqual(new Rectangle(24, 24, 252, 193), BrowserTabOverviewPolicy.CardRects(300, 1, 96)[0]);
-        AssertEqual(185, BrowserTabOverviewPolicy.ThumbnailHeight(296));
-        AssertEqual(221, BrowserTabOverviewPolicy.CardHeight(296, 96));
+        // A card keeps the browsing viewport aspect ratio (within rounding).
+        var rect = BrowserTabOverviewPolicy.CardRects(1280, 800, 8, 96)[0];
+        AssertTrue(rect.Width >= 1 && rect.Height >= 1);
+        AssertTrue(Math.Abs(((double)rect.Width / rect.Height) - (1280.0 / 800.0)) < 0.05);
 
-        // Degenerate widths clamp to 1 px cards, never negative; an empty
-        // cell list resolves to an empty grid.
-        var degenerate = BrowserTabOverviewPolicy.CardRects(0, 3, 96);
+        // Degenerate widths still produce drawable 1px cards; empty cells empty.
+        var degenerate = BrowserTabOverviewPolicy.CardRects(0, 800, 3, 96);
         AssertEqual(3, degenerate.Count);
         foreach (var cardRect in degenerate)
         {
@@ -4646,31 +4715,49 @@ var tests = new (string Name, Func<Task> Run)[]
             AssertTrue(cardRect.Height >= 1);
         }
 
-        AssertEqual(0, BrowserTabOverviewPolicy.Columns(1280, 0, 96));
-        AssertEqual(0, BrowserTabOverviewPolicy.CardRects(1280, 0, 96).Count);
-        AssertEqual(0, BrowserTabOverviewPolicy.ContentHeight(1280, 0, 96));
+        AssertEqual(0, BrowserTabOverviewPolicy.Columns(1280, 800, 0, 96));
+        AssertEqual(0, BrowserTabOverviewPolicy.CardRects(1280, 800, 0, 96).Count);
+        AssertEqual(0, BrowserTabOverviewPolicy.ContentHeight(1280, 800, 0, 96));
+        return Task.CompletedTask;
+    }),
+    ("keeps every overview card inside the viewport", () =>
+    {
+        // The column search must account for the minimum card width: with
+        // many tabs at a compact viewport the fitted width fell below it, and
+        // widening the cards without dropping columns pushed the last cards
+        // and the "+" tile past the right edge (the panel only scrolls
+        // vertically). 944 x 526 with 39 tabs plus "+" used to pick eight
+        // columns starting at x = 1064 in a 944px viewport.
+        foreach (var (width, height, cells, dpi) in new[]
+        {
+            (944, 526, 40, 96),
+            (944, 526, 7, 96),
+            (640, 480, 40, 96),
+            (1280, 800, 40, 96),
+            (3840, 2000, 40, 96),
+            (2560, 1440, 40, 192),
+        })
+        {
+            var rects = BrowserTabOverviewPolicy.CardRects(width, height, cells, dpi);
+            AssertEqual(cells, rects.Count);
+            foreach (var rect in rects)
+            {
+                AssertTrue(rect.Left >= 0);
+                AssertTrue(rect.Right <= width);
+            }
+        }
         return Task.CompletedTask;
     }),
     ("scales overview card grid metrics with DPI", () =>
     {
-        AssertEqual(30, BrowserTabOverviewPolicy.OuterPadding(120));
-        AssertEqual(48, BrowserTabOverviewPolicy.OuterPadding(192));
-        AssertEqual(32, BrowserTabOverviewPolicy.CardGap(192));
-        AssertEqual(400, BrowserTabOverviewPolicy.CardMinWidth(192));
-        AssertEqual(640, BrowserTabOverviewPolicy.CardMaxWidth(192));
-        AssertEqual(72, BrowserTabOverviewPolicy.CardTitleHeight(192));
+        AssertEqual(48, BrowserTabOverviewPolicy.TitleBarHeight(192));
+        AssertEqual(8, BrowserTabOverviewPolicy.TitleBarGap(192));
+        AssertEqual(240, BrowserTabOverviewPolicy.MinCardWidth(192));
+        AssertEqual(90, BrowserTabOverviewPolicy.ThumbnailHeight(160));
 
-        // 2560 px viewport, 8 cells at 192 DPI: five 467 px columns and a
-        // second row (content 2464; 5 fit at the 400 px scaled minimum).
-        AssertEqual(5, BrowserTabOverviewPolicy.Columns(2560, 8, 192));
-        var scaledGrid = BrowserTabOverviewPolicy.CardRects(2560, 8, 192);
-        AssertEqual(8, scaledGrid.Count);
-        AssertEqual(new Rectangle(48, 48, 467, 363), scaledGrid[0]);
-        AssertEqual(new Rectangle(48, 443, 467, 363), scaledGrid[5]);
-
-        // Scrollable height: outer padding + rows + inter-row gaps.
-        AssertEqual(854, BrowserTabOverviewPolicy.ContentHeight(2560, 8, 192));
-        AssertEqual(269, BrowserTabOverviewPolicy.ContentHeight(1280, 4, 96));
+        AssertEqual(8, BrowserTabOverviewPolicy.CardRects(2560, 1440, 8, 192).Count);
+        AssertTrue(BrowserTabOverviewPolicy.ContentHeight(2560, 1440, 8, 192) > 0);
+        AssertTrue(BrowserTabOverviewPolicy.ContentHeight(1280, 800, 4, 96) > 0);
         return Task.CompletedTask;
     }),
 };
@@ -4683,9 +4770,7 @@ foreach (var test in tests)
 
 static HostBridgeDispatcher CreateDispatcher(
     Guid ownerTabId,
-    Func<Guid, HostOpenTabRequest, Task<HostOpenTabPayload>>? openTabAsync = null,
-    Func<HostRemoveBookmarkRequest, Task<bool>>? removeBookmarkAsync = null,
-    Func<HostRemoveHistoryEntryRequest, Task<bool>>? removeHistoryEntryAsync = null)
+    Func<Guid, HostOpenTabRequest, Task<HostOpenTabPayload>>? openTabAsync = null)
 {
     return new HostBridgeDispatcher(
         ownerTabId,
@@ -4704,10 +4789,7 @@ static HostBridgeDispatcher CreateDispatcher(
                 return Task.FromResult(tab);
             },
             () => new HostTabsPayload("active", [new HostTabPayload("active", "Active", NavigationPolicy.HomeAddress, true, false, false, false)]),
-            () => new HostTabPayload("active", "Active", NavigationPolicy.HomeAddress, true, false, false, false),
-            removeBookmarkAsync ?? (_ => Task.FromResult(false)),
-            removeHistoryEntryAsync ?? (_ => Task.FromResult(false)),
-            (_, _) => false));
+            () => new HostTabPayload("active", "Active", NavigationPolicy.HomeAddress, true, false, false, false)));
 }
 
 static Task<JsonDocument> DispatchAsync(

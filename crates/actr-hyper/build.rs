@@ -38,8 +38,8 @@ fn main() {
     let manifest_dir =
         PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR set by cargo"));
     let guest_dir = manifest_dir.join("tests/wasm_actr_fixture");
-    // The fixture guest SDK targets the 0.8.0 async world (wit-v2); the
-    // built artifact is an actr:workload@0.8.0 component. Track the v2 WIT so
+    // The fixture guest SDK targets the 0.9.0 async world (wit-v2); the
+    // built artifact is an actr:workload@0.9.0 component. Track the v2 WIT so
     // an edit there re-runs the fixture build.
     let wit = manifest_dir.join("../actr-framework/wit-v2/actr-workload.wit");
 
@@ -65,6 +65,12 @@ fn main() {
         guest_dir.join("Cargo.lock").display()
     );
     println!("cargo:rerun-if-changed={}", wit.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        manifest_dir
+            .join("../actr-framework/src/guest/wasm/context.rs")
+            .display()
+    );
 
     let ld = match find_wasm_component_ld() {
         Some(path) => path,

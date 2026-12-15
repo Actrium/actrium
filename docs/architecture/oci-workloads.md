@@ -169,6 +169,9 @@ For HTTPS, add entries under `[[hyper.oci.https]]` with `alias`, `url`,
 broker policy, including TLS validation, bounded requests and responses, and
 one fixed URL per terminal.
 
+For WASM Component streams and Host-owned bearer credentials, see
+[Scoped HTTPS streams for WASM Services](wasm-https-streams.md).
+
 For Actr RPC, add entries under `[[hyper.oci.actrs]]` with `alias`, exact
 `target` Actr ID, `actr-type`, target `package-sha256`,
 `contract-fingerprint`, `routes`, and `data-classes`. Each tuple is asserted

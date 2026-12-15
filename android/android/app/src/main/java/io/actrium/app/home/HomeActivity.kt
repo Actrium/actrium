@@ -15,6 +15,7 @@ import android.view.ViewGroup
 import android.view.SurfaceView
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
@@ -37,6 +38,9 @@ import io.actrium.app.BuildConfig
 import io.actrium.app.core.actr.RealmFrontResolver
 import io.actrium.app.core.actr.RealmJoinService
 import io.actrium.app.core.log.AppLog
+import io.actrium.app.data.database.BrowserHistoryItem
+import io.actrium.app.data.repository.BrowserDataRepository
+import io.actrium.app.data.sync.BrowserSyncStack
 import io.actrium.app.databinding.ActivityHomeBinding
 import io.actrium.app.renderer.RendererAttachResult
 import io.actrium.app.renderer.RendererProcessPool
@@ -46,6 +50,7 @@ import io.actrium.app.renderer.KeelCapabilityResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -67,18 +72,22 @@ import java.util.UUID
 class HomeActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityHomeBinding
-    private val guestFileImporter = GuestFileImportController(this)
+    private val guestFileImporter = GuestFileImportController(this) { binding.flGuestContent }
     private val guestSpeech = GuestSpeechController(this) { tabId, eventName, payload ->
         rendererPool.emitGuestEvent(tabId, eventName, payload)
     }
     private val guestTts = GuestTtsController(this)
     private val guestStorage: GuestLocalStorage by lazy { GuestLocalStorage(applicationContext) }
+    private val browserDataRepository: BrowserDataRepository by lazy {
+        BrowserSyncStack.getInstance(applicationContext).repository
+    }
+    private val favoritesListener: () -> Unit = { updateStar() }
     private val permissionController: GuestPermissionController by lazy {
-        GuestPermissionController(this, frontRevisionRegistry::isCurrent)
+        GuestPermissionController(this, ::isFrontRevisionLive)
     }
     private val frontRevisionRegistry = FrontRevisionRegistry()
     private val realmServiceInvoker: RealmServiceInvoker by lazy {
-        RealmServiceInvoker(applicationContext, frontRevisionRegistry) { tabId, eventName, payload ->
+        RealmServiceInvoker(applicationContext, frontRevisionRegistry, ::isFrontRevisionLive) { tabId, eventName, payload ->
             rendererPool.emitGuestEvent(tabId, eventName, payload)
         }
     }
@@ -112,14 +121,15 @@ class HomeActivity : AppCompatActivity() {
                     completion(KeelCapabilityResult.success())
                 }
             },
-            isFrontRevisionCurrent = frontRevisionRegistry::isCurrent,
+            systemPageHandler = systemPageHandler,
+            isFrontRevisionCurrent = ::isFrontRevisionLive,
         )
     }
     private val rendererPool: RendererProcessPool by lazy {
         RendererProcessPool(
             context = applicationContext,
             onRendererCrashed = { fingerprint, attachments ->
-                attachments.forEach(::closeCrashedGuestSession)
+                attachments.forEach(::closeInvalidatedGuestSession)
                 presentError(
                     "Renderer Crashed",
                     "The renderer process for $fingerprint exited unexpectedly " +
@@ -128,6 +138,7 @@ class HomeActivity : AppCompatActivity() {
             },
             capabilityHandler = capabilityBroker,
             onTabClosed = { tabId -> closeGuestSessions(setOf(tabId)) },
+            onTabInvalidated = ::closeInvalidatedGuestSession,
         )
     }
     private lateinit var guestSurfaceController: GuestSurfaceController
@@ -214,10 +225,63 @@ class HomeActivity : AppCompatActivity() {
         val completion: (KeelCapabilityResult) -> Unit,
     )
 
+    private val historyPageIndices = mutableMapOf<String, Int>()
+
+    private val systemPageHandler = object : KeelCapabilityBroker.SystemPageHandler {
+        override fun open(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit) {
+            lifecycleScope.launch {
+                val address = when (tabId) {
+                    SystemPage.History.tabId -> browserDataRepository.loadRecentHistory(HISTORY_FETCH_LIMIT)
+                        .firstOrNull { it.address == id }?.address
+                    SystemPage.Bookmarks.tabId -> browserDataRepository.loadBookmarks()
+                        .firstOrNull { it.id == id }?.address
+                    else -> null
+                }
+                if (address != null && AddressEntry.parse(address) is AddressEntry.Web) {
+                    submitNavigation(address)
+                    completion(KeelCapabilityResult.success())
+                } else {
+                    completion(KeelCapabilityResult.failure("The item is no longer in the library"))
+                }
+            }
+        }
+
+        override fun remove(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit) {
+            lifecycleScope.launch {
+                val removed = when (tabId) {
+                    SystemPage.History.tabId -> browserDataRepository.deleteHistory(id)
+                    SystemPage.Bookmarks.tabId -> {
+                        val bookmark = browserDataRepository.loadBookmarks().firstOrNull { it.id == id }
+                        bookmark?.let { browserDataRepository.deleteBookmark(it.address) } ?: false
+                    }
+                    else -> false
+                }
+                if (removed) refreshSystemPage(tabId)
+                completion(
+                    if (removed) KeelCapabilityResult.success()
+                    else KeelCapabilityResult.failure("The item is no longer in the library"),
+                )
+            }
+        }
+
+        override fun setPage(tabId: String, index: Int, completion: (KeelCapabilityResult) -> Unit) {
+            if (tabId != SystemPage.History.tabId || index < 0) {
+                completion(KeelCapabilityResult.failure("Invalid history page"))
+                return
+            }
+            historyPageIndices[tabId] = index
+            lifecycleScope.launch {
+                refreshSystemPage(tabId)
+                completion(KeelCapabilityResult.success())
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         GuestTabStore.init(applicationContext)
         FavoriteStore.init(applicationContext)
+        FavoriteStore.addListener(favoritesListener)
         binding = ActivityHomeBinding.inflate(layoutInflater)
         setContentView(binding.root)
         configureKeyboardAvoidance()
@@ -231,7 +295,7 @@ class HomeActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        guestSurfaceController = GuestSurfaceController(surfaceView, rendererPool)
+        guestSurfaceController = GuestSurfaceController(surfaceView, rendererPool, guestFileImporter::showVideosFor)
 
         // Web pages share the content area with the guest surface; exactly
         // one of the two is visible at a time.
@@ -293,6 +357,7 @@ class HomeActivity : AppCompatActivity() {
                 launch { viewModel.effects.collect(::performEffect) }
                 launch { viewModel.verifiedFronts.collect(::loadVerifiedFront) }
                 launch { viewModel.webNavigations.collect(::loadWebPage) }
+                launch { viewModel.systemPageNavigations.collect(::loadSystemPage) }
             }
         }
 
@@ -320,7 +385,7 @@ class HomeActivity : AppCompatActivity() {
                     reuseLoaded = true,
                     // The displayed tab is only published when the attach
                     // commits; refresh the arrows against that final state.
-                    onComplete = { _, _ -> updateNavButtons() },
+                    onComplete = { _, _, _ -> updateNavButtons() },
                 )
                 viewModel.displayAddress(restoredActive.address)
                 syncCurrentEntry(restoredActive.tabId, restoredActive.address)
@@ -398,13 +463,60 @@ class HomeActivity : AppCompatActivity() {
                 closeGuestSessions(setOf(resolved.realmName))
                 frontRevisionRegistry.activate(resolved.realmName, frontRevision, attachmentId)
             },
-        ) { result, errorMessage ->
+        ) { result, errorMessage, embedded ->
             if (result != RendererAttachResult.ATTACHED &&
                 pendingRestore?.generation == front.navigationGeneration
             ) {
                 // The restore never completed; drop its token. The stacks
                 // were never mutated, so there is nothing to roll back.
                 pendingRestore = null
+            }
+            if (result == RendererAttachResult.ATTACHED) {
+                // A confirmed background adoption updates the tab's contents,
+                // but only an actual embed may replace the user's selection.
+                if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
+                GuestTabStore.upsert(tab, activate = embedded)
+                recordNavigation(tab.tabId, tab.address, front.navigationGeneration)
+                return@showGuest
+            }
+            if (result == RendererAttachResult.INVALIDATED) {
+                val isCurrent = latestGuestAttachRevision == frontRevision &&
+                    viewModel.isNavigationCurrent(front.navigationGeneration)
+                val retainedPreviousTab = !embedded && previousActive != null &&
+                    previousActive.tabId != tab.tabId &&
+                    hasLiveCommittedRegistration(previousActive.tabId)
+                if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
+                // A stale invalidated attempt must not close a newer
+                // navigation's registration or sessions for the same tab.
+                if (!isCurrent) return@showGuest
+                // Only the failed tab's sessions are unreliable. A different
+                // displayed tab remains healthy when this attempt never embedded.
+                closeGuestSessions(setOf(tab.tabId))
+                val webTabStillOpen = !embedded && previousWebTabId != null &&
+                    GuestTabStore.tabs().any { it.tabId == previousWebTabId }
+                if (webTabStillOpen) {
+                    // The invalidated open replaced a still-visible web page,
+                    // which has no renderer registration to retain. Put it
+                    // back instead of leaving the content area blank.
+                    GuestTabStore.setActive(previousWebTabId)
+                    restoreWebContent(previousWebTabId)
+                }
+                viewModel.displayAddress(
+                    failedOpenRollbackAddress(
+                        webTabStillOpen = webTabStillOpen,
+                        webAddress = previousActive?.address.orEmpty(),
+                        restoredGuestAddress = if (retainedPreviousTab) {
+                            currentTabAddress(previousActive?.tabId)
+                        } else {
+                            ""
+                        },
+                    ),
+                )
+                presentError(
+                    "Could Not Open Guest",
+                    errorMessage ?: "The Guest renderer was invalidated",
+                )
+                return@showGuest
             }
             if (result == RendererAttachResult.SUPERSEDED || latestGuestAttachRevision != frontRevision ||
                 !viewModel.isNavigationCurrent(front.navigationGeneration)
@@ -415,26 +527,30 @@ class HomeActivity : AppCompatActivity() {
                 return@showGuest
             }
             latestGuestAttachRevision = null
-            if (result == RendererAttachResult.ATTACHED) {
-                // tabId is the realm name, so navigating to the same realm
-                // refreshes that tab instead of duplicating it.
-                GuestTabStore.upsert(tab)
-                // hideWebContent already saved the outgoing stretch; the next
-                // web navigation recreates the WebView, so nothing else is
-                // needed here.
-                recordNavigation(tab.tabId, tab.address, front.navigationGeneration)
-            } else {
-                closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
-                restorePreviousRegistration(previousRegistration)
-                // A failed guest navigation must leave the previous page on
-                // screen, same as the guest-to-guest path keeps the old surface.
-                restoreWebContent(previousWebTabId)
-                viewModel.displayAddress(previousActive?.address.orEmpty())
-                presentError(
-                    "Could Not Open Guest",
-                    errorMessage ?: "The Guest could not be attached",
-                )
-            }
+            closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
+            val previousRestored = restorePreviousRegistration(previousRegistration)
+            // A failed guest navigation must leave the previous page on
+            // screen, same as the guest-to-guest path keeps the old surface.
+            restoreWebContent(previousWebTabId)
+            // A restored web page keeps its own address: web tabs never
+            // activate a FrontRevisionRegistry entry, so the registration
+            // check cannot recognize them.
+            viewModel.displayAddress(
+                failedOpenRollbackAddress(
+                    webTabStillOpen = previousWebTabId != null &&
+                        GuestTabStore.tabs().any { it.tabId == previousWebTabId },
+                    webAddress = previousActive?.address.orEmpty(),
+                    restoredGuestAddress = if (previousRestored) {
+                        currentTabAddress(previousActive?.tabId)
+                    } else {
+                        ""
+                    },
+                ),
+            )
+            presentError(
+                "Could Not Open Guest",
+                errorMessage ?: "The Guest could not be attached",
+            )
         }
     }
 
@@ -532,6 +648,25 @@ class HomeActivity : AppCompatActivity() {
             allowContentAccess = false
         }
         webView.webViewClient = object : WebViewClient() {
+            /** Only web pages may replace the document. A page that hands a
+             *  custom scheme to the WebView (Baidu's baiduboxapp:// app-launch
+             *  on load, weixin://, intent://) would otherwise navigate to a
+             *  scheme Chromium cannot render and replace the page the user is
+             *  reading with net::ERR_UNKNOWN_URL_SCHEME. Cancel those
+             *  navigations instead, the way iOS WKWebView ignores schemes it
+             *  cannot load. Nothing is handed to another app: launching
+             *  arbitrary external handlers from page content is not a
+             *  capability this shell grants. */
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest,
+            ): Boolean {
+                val scheme = request.url.scheme?.lowercase()
+                if (scheme != null && scheme in WEB_VIEW_SCHEMES) return false
+                AppLog.i(TAG) { "blocked web navigation with scheme '$scheme'" }
+                return true
+            }
+
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 updateWebAddress(url, isReload)
             }
@@ -539,7 +674,14 @@ class HomeActivity : AppCompatActivity() {
         webView.webChromeClient = object : WebChromeClient() {
             override fun onReceivedTitle(view: WebView, title: String?) {
                 val tabId = currentWebTabId ?: return
-                if (!title.isNullOrBlank()) GuestTabStore.updateTitle(tabId, title)
+                if (title.isNullOrBlank()) return
+                GuestTabStore.updateTitle(tabId, title)
+                // The visit was already recorded in doUpdateVisitedHistory;
+                // only refresh the history page title, without inserting
+                // another browser_history_visits event.
+                view.url?.let { url ->
+                    lifecycleScope.launch { browserDataRepository.updateHistoryTitle(title, url) }
+                }
             }
         }
     }
@@ -610,6 +752,155 @@ class HomeActivity : AppCompatActivity() {
         recordNavigation(tabId, url, navigation.navigationGeneration)
     }
 
+    /** Routes built-in about: pages. StartPage shows a fresh blank tab (empty
+     *  address bar, matching Windows/macOS New Tab); library pages mount the
+     *  shared RN LibraryPage inside the :rendererN process. */
+    private fun loadSystemPage(navigation: SystemPageNavigation) {
+        if (!viewModel.isNavigationCurrent(navigation.navigationGeneration)) return
+        val page = navigation.page
+        if (page == SystemPage.StartPage) {
+            pendingRestore = null
+            hideWebContent()
+            guestSurfaceController.showBlank()
+            GuestTabStore.setActive(null)
+            viewModel.displayAddress("")
+            binding.etAddress.requestFocus()
+            updateNavButtons()
+            return
+        }
+        lifecycleScope.launch {
+            val profileJson = try {
+                buildSystemPageProfile(page)
+            } catch (e: Exception) {
+                AppLog.e(TAG, e) { "failed to load system page data for ${page.aboutUrl}" }
+                if (viewModel.isNavigationCurrent(navigation.navigationGeneration)) {
+                    presentError("Could Not Load Page", e.message ?: "The system page could not be loaded.")
+                }
+                return@launch
+            }
+            attachSystemPage(page, profileJson, navigation.navigationGeneration)
+        }
+    }
+
+    private fun attachSystemPage(
+        page: SystemPage,
+        profileJson: String,
+        navigationGeneration: Int,
+    ) {
+        if (!viewModel.isNavigationCurrent(navigationGeneration)) return
+        val tabId = page.tabId
+        val previousRegistration = frontRevisionRegistry.registration(tabId)
+        hideWebContent()
+        val frontRevision = UUID.randomUUID().toString()
+        val attachmentId = UUID.randomUUID().toString()
+        latestGuestAttachRevision = frontRevision
+        guestSurfaceController.showGuest(
+            tabId = tabId,
+            fingerprint = SystemPage.SYSTEM_PAGE_FINGERPRINT,
+            packageBytes = null,
+            profileJson = profileJson,
+            frontRevision = frontRevision,
+            attachmentId = attachmentId,
+            reuseLoaded = false,
+            isSystemPage = true,
+            shouldEmbed = {
+                latestGuestAttachRevision == frontRevision &&
+                    viewModel.isNavigationCurrent(navigationGeneration)
+            },
+            beforeCommit = {
+                frontRevisionRegistry.activate(tabId, frontRevision, attachmentId)
+            },
+        ) { result, errorMessage, _ ->
+            if (result != RendererAttachResult.ATTACHED && latestGuestAttachRevision == frontRevision) {
+                latestGuestAttachRevision = null
+            }
+            if (result == RendererAttachResult.SUPERSEDED ||
+                !viewModel.isNavigationCurrent(navigationGeneration)
+            ) {
+                if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
+                frontRevisionRegistry.closeAttachmentIfCurrent(tabId, frontRevision, attachmentId)
+                return@showGuest
+            }
+            latestGuestAttachRevision = null
+            if (result == RendererAttachResult.ATTACHED) {
+                GuestTabStore.upsert(
+                    GuestTabStore.GuestTab(
+                        tabId = tabId,
+                        title = page.title,
+                        address = page.aboutUrl,
+                        fingerprint = SystemPage.SYSTEM_PAGE_FINGERPRINT,
+                        packageBytes = null,
+                        profileJson = null,
+                        frontRevision = frontRevision,
+                    ),
+                )
+                recordNavigation(tabId, page.aboutUrl, navigationGeneration)
+            } else {
+                frontRevisionRegistry.closeAttachmentIfCurrent(tabId, frontRevision, attachmentId)
+                restorePreviousRegistration(previousRegistration)
+                presentError("Could Not Open Page", errorMessage ?: "The system page could not be displayed.")
+            }
+        }
+    }
+
+    private suspend fun refreshSystemPage(tabId: String) {
+        if (GuestTabStore.activeTabId != tabId || guestSurfaceController.showingTabId != tabId) return
+        val page = SystemPage.entries.firstOrNull { it.tabId == tabId } ?: return
+        val profileJson = buildSystemPageProfile(page)
+        attachSystemPage(page, profileJson, viewModel.currentGeneration())
+    }
+
+    /** Mirrors macOS LibraryTabData.configuration: timestamps in milliseconds,
+     *  history item IDs keyed by address, and 200-item pages. */
+    private suspend fun buildSystemPageProfile(page: SystemPage): String {
+        val root = JSONObject()
+            .put("systemAppType", page.appType)
+            .put("address", page.aboutUrl)
+        when (page) {
+            SystemPage.History -> {
+                val all = browserDataRepository.loadRecentHistory(HISTORY_FETCH_LIMIT)
+                val pageCount = maxOf(1, (all.size + HISTORY_PAGE_SIZE - 1) / HISTORY_PAGE_SIZE)
+                val index = (historyPageIndices[page.tabId] ?: 0).coerceIn(0, pageCount - 1)
+                historyPageIndices[page.tabId] = index
+                val slice = all.drop(index * HISTORY_PAGE_SIZE).take(HISTORY_PAGE_SIZE)
+                root.put(
+                    "historyItems",
+                    JSONArray().apply {
+                        slice.forEach { item: BrowserHistoryItem ->
+                            put(
+                                JSONObject()
+                                    .put("id", item.address)
+                                    .put("title", item.title)
+                                    .put("appURL", item.address)
+                                    .put("visitTime", item.visitedAtUnixSeconds * 1000),
+                            )
+                        }
+                    },
+                )
+                root.put("historyPage", JSONObject().put("index", index).put("count", pageCount))
+            }
+            SystemPage.Bookmarks -> {
+                val items = browserDataRepository.loadBookmarks()
+                root.put(
+                    "bookmarks",
+                    JSONArray().apply {
+                        items.forEach { item ->
+                            put(
+                                JSONObject()
+                                    .put("id", item.id)
+                                    .put("title", item.title)
+                                    .put("appURL", item.address)
+                                    .put("createdAt", item.createdAtUnixSeconds * 1000),
+                            )
+                        }
+                    },
+                )
+            }
+            else -> Unit
+        }
+        return root.toString()
+    }
+
     /** Replaces the shared WebView with a fresh instance, the only reliable
      *  target for [WebView.restoreState]. */
     private fun recreateWebView() {
@@ -640,10 +931,18 @@ class HomeActivity : AppCompatActivity() {
     }
 
     /** Tracks redirects and in-page history (including SPA pushState) so the
-     *  bar and the tab always name the page actually on screen. */
+     *  bar and the tab always name the page actually on screen. Records one
+     *  visit per navigation here, covering same-document pushState changes
+     *  that never reach onPageFinished; onReceivedTitle later refreshes the
+     *  history page title in place. */
     private fun updateWebAddress(url: String?, isReload: Boolean) {
         val tabId = currentWebTabId ?: return
         if (url.isNullOrEmpty()) return
+        if (!isReload) {
+            val title = GuestTabStore.tabs().firstOrNull { it.tabId == tabId }?.title
+                ?.takeIf { it.isNotBlank() } ?: webTabTitle(url)
+            lifecycleScope.launch { browserDataRepository.recordVisit(title, url) }
+        }
         if (!webHistoryTraversal && !isReload) {
             // A new in-page branch (link, redirect, SPA pushState) discards
             // the shell's forward entries; history traversals, reloads, and
@@ -745,6 +1044,7 @@ class HomeActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        guestFileImporter.showVideosFor(guestSurfaceController.showingTabId)
         // Only reconcile after a trip to the tab overview: on a plain launch
         // the store is empty and applying it would blank the fresh tab.
         if (awaitingOverviewResult) {
@@ -808,7 +1108,10 @@ class HomeActivity : AppCompatActivity() {
             active.tabId != displayedContentTabId -> {
                 if (active.isLoaded) {
                     val attachmentId = UUID.randomUUID().toString()
-                    frontRevisionRegistry.activate(active.tabId, active.frontRevision!!, attachmentId)
+                    val navigationGeneration = viewModel.navigationGeneration
+                    // The rejected-switch rollback below may need to put this
+                    // web page back; capture it before hideWebContent clears it.
+                    val outgoingWebTabId = currentWebTabId
                     hideWebContent()
                     guestSurfaceController.showGuest(
                         tabId = active.tabId,
@@ -821,8 +1124,46 @@ class HomeActivity : AppCompatActivity() {
                         // survived; reuseLoaded keeps that state instead of
                         // reloading the package.
                         reuseLoaded = true,
-                        // Refresh Forward once the attach publishes the tab.
-                        onComplete = { _, _ -> updateNavButtons() },
+                        beforeCommit = {
+                            frontRevisionRegistry.activate(
+                                active.tabId,
+                                active.frontRevision!!,
+                                attachmentId,
+                            )
+                        },
+                        onComplete = { result, _, _ ->
+                            updateNavButtons()
+                            if (result == RendererAttachResult.ATTACHED ||
+                                guestSurfaceController.hasPendingGuest ||
+                                GuestTabStore.activeTabId != active.tabId ||
+                                latestGuestAttachRevision != null ||
+                                !viewModel.isNavigationCurrent(navigationGeneration)
+                            ) {
+                                return@showGuest
+                            }
+                            // The cache request was rejected. Reconcile the
+                            // overview selection with the surface that actually
+                            // remains visible unless a newer navigation owns it.
+                            val visibleTabId = guestSurfaceController.showingTabId
+                            when {
+                                visibleTabId != null && visibleTabId != active.tabId -> {
+                                    GuestTabStore.setActive(visibleTabId)
+                                    viewModel.displayAddress(currentTabAddress(visibleTabId))
+                                }
+                                visibleTabId != null -> {
+                                    viewModel.displayAddress(currentTabAddress(visibleTabId))
+                                }
+                                outgoingWebTabId != null &&
+                                    GuestTabStore.tabs().any { it.tabId == outgoingWebTabId } -> {
+                                    // The rejected switch hid a still-open web
+                                    // tab that has no guest surface to reveal.
+                                    GuestTabStore.setActive(outgoingWebTabId)
+                                    restoreWebContent(outgoingWebTabId)
+                                    viewModel.displayAddress(currentTabAddress(outgoingWebTabId))
+                                }
+                                else -> viewModel.displayAddress("")
+                            }
+                        },
                     )
                     viewModel.displayAddress(active.address)
                     syncCurrentEntry(active.tabId, active.address)
@@ -837,11 +1178,13 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        guestFileImporter.showVideosFor(null)
         webView.onPause()
         super.onPause()
     }
 
     override fun onDestroy() {
+        FavoriteStore.removeListener(favoritesListener)
         latestGuestAttachRevision = null
         binding.flGuestContent.removeView(webView)
         webView.destroy()
@@ -862,16 +1205,52 @@ class HomeActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun restorePreviousRegistration(registration: FrontRevisionRegistry.Registration?) {
-        registration ?: return
-        if (GuestTabStore.tabs().none { it.tabId == registration.tabId }) return
-        frontRevisionRegistry.restoreIfAbsent(registration)
+    private fun hasLiveCommittedRegistration(tabId: String): Boolean {
+        val current = frontRevisionRegistry.registration(tabId) ?: return false
+        return rendererPool.isCommittedOwner(tabId, current.frontRevision, current.attachmentId)
     }
 
-    private fun closeCrashedGuestSession(attachment: RendererTabAttachment) {
-        // The dead process has already been removed from the pool. Only its
-        // exact registration may be cleared; a cached reattach can reuse the
-        // same Front revision with a different renderer attachment ID.
+    private fun currentTabAddress(tabId: String?): String =
+        GuestTabStore.tabs().firstOrNull { it.tabId == tabId }?.address.orEmpty()
+
+    private fun restorePreviousRegistration(registration: FrontRevisionRegistry.Registration?): Boolean {
+        registration ?: return false
+        if (GuestTabStore.tabs().none { it.tabId == registration.tabId }) return false
+        if (hasLiveCommittedRegistration(registration.tabId)) {
+            // An in-place adoption may have advanced the previous tab's owner
+            // while this navigation was pending. That live revision is valid.
+            return true
+        }
+        if (!rendererPool.isCommittedOwner(
+                registration.tabId,
+                registration.frontRevision,
+                registration.attachmentId,
+            )
+        ) {
+            return false
+        }
+        frontRevisionRegistry.restoreIfAbsent(registration)
+        return frontRevisionRegistry.registration(registration.tabId) == registration
+    }
+
+    /** A revision may use Host capabilities while it is the tab's active
+     *  registration or still pending publication. A committed candidate
+     *  starts its Guest before adoption, so its startup requests carry a
+     *  revision the Home registry has not activated yet. */
+    private fun isFrontRevisionLive(tabId: String, frontRevision: String): Boolean =
+        frontRevisionRegistry.isCurrent(tabId, frontRevision) ||
+            rendererPool.isRevisionLiveOrPending(tabId, frontRevision)
+
+    private fun closeInvalidatedGuestSession(attachment: RendererTabAttachment) {
+        if (::guestSurfaceController.isInitialized) {
+            guestSurfaceController.invalidateOwner(
+                attachment.tabId,
+                attachment.frontRevision,
+                attachment.attachmentId,
+            )
+        }
+        // The renderer owner is gone. Only its exact registration may be
+        // cleared; a newer navigation or cached reattach must stay intact.
         if (!frontRevisionRegistry.closeAttachmentIfCurrent(
                 attachment.tabId,
                 attachment.frontRevision,
@@ -1130,7 +1509,6 @@ class HomeActivity : AppCompatActivity() {
             commitRestore(tabId, address, isBack)
             hideWebContent()
             val attachmentId = UUID.randomUUID().toString()
-            frontRevisionRegistry.activate(tab.tabId, tab.frontRevision!!, attachmentId)
             guestSurfaceController.showGuest(
                 tabId = tab.tabId,
                 fingerprint = tab.fingerprint!!,
@@ -1139,7 +1517,10 @@ class HomeActivity : AppCompatActivity() {
                 frontRevision = tab.frontRevision!!,
                 attachmentId = attachmentId,
                 reuseLoaded = true,
-                onComplete = { _, _ -> updateNavButtons() },
+                beforeCommit = {
+                    frontRevisionRegistry.activate(tab.tabId, tab.frontRevision!!, attachmentId)
+                },
+                onComplete = { _, _, _ -> updateNavButtons() },
             )
             viewModel.displayAddress(address)
             updateNavButtons()
@@ -1183,7 +1564,11 @@ class HomeActivity : AppCompatActivity() {
             else -> {
                 // A newer navigation supersedes any restore that never completed.
                 // Its stacks were never mutated, so there is nothing to roll back.
-                pendingRestore = null
+                // An OLDER completion (a background adoption finishing late) must
+                // not consume or clear a restore that a newer navigation owns.
+                if (pending != null && pending.generation < generation) {
+                    pendingRestore = null
+                }
                 val current = history.currentAddress
                 // Web-to-web navigation inside one stretch is already covered by
                 // the WebView's own history; pushing it here too would make back
@@ -1224,10 +1609,28 @@ class HomeActivity : AppCompatActivity() {
         private const val TAG = "HomeActivity"
         private const val SNAPSHOT_MAX_WIDTH = 540
         private const val SNAPSHOT_TIMEOUT_MS = 1000L
+        private const val HISTORY_PAGE_SIZE = 200
+        private const val HISTORY_FETCH_LIMIT = 500
 
         /** Fresh tabs opened from the blank state get this prefix. A web
          *  address submitted inside an existing tab converts that tab in
          *  place instead, keeping its ID (macOS navigateCurrentTab). */
         private const val WEB_TAB_PREFIX = "web:"
+
+        /** Schemes the content-area WebView navigates itself. Address-bar
+         *  input never reaches the WebView with any other scheme; this list
+         *  only guards in-page and redirect navigations. */
+        private val WEB_VIEW_SCHEMES = setOf("http", "https", "about", "data", "blob")
     }
 }
+
+/** The address the bar shows after a failed or invalidated verified open.
+ *  A still-open outgoing web tab keeps its own address; otherwise a
+ *  restorable previous Guest keeps its address; a blank content area clears
+ *  the bar. Web tabs never activate a [FrontRevisionRegistry] entry, so the
+ *  registration check alone cannot recognize them. */
+internal fun failedOpenRollbackAddress(
+    webTabStillOpen: Boolean,
+    webAddress: String,
+    restoredGuestAddress: String,
+): String = if (webTabStillOpen) webAddress else restoredGuestAddress

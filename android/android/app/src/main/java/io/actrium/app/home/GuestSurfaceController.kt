@@ -16,6 +16,7 @@ import io.actrium.app.renderer.RendererProcessPool
 class GuestSurfaceController(
     private val surfaceView: SurfaceView,
     private val pool: RendererProcessPool,
+    private val onDisplay: (String?) -> Unit,
 ) : SurfaceHolder.Callback {
 
     private data class DisplayedGuest(
@@ -37,6 +38,10 @@ class GuestSurfaceController(
     private var surfaceReady = false
     private var pendingSurfaceAttach: (() -> Unit)? = null
     private var displayed: DisplayedGuest? = null
+        set(value) {
+            field = value
+            onDisplay(value?.tabId)
+        }
     private var pendingGuest: PendingGuest? = null
 
     init {
@@ -51,6 +56,9 @@ class GuestSurfaceController(
         surfaceView.isFocusableInTouchMode = true
     }
 
+    /** True while a newer showGuest request still owns the pending completion. */
+    val hasPendingGuest: Boolean get() = pendingGuest != null
+
     /** Shows the tab's renderer in the content area, attaching once the
      *  surface is ready (a just-created SurfaceView has no surface yet).
      *  The verified package bytes travel with the attach. Other tabs stay
@@ -61,18 +69,21 @@ class GuestSurfaceController(
     fun showGuest(
         tabId: String,
         fingerprint: String,
-        packageBytes: ByteArray,
+        packageBytes: ByteArray?,
         profileJson: String,
         frontRevision: String,
         attachmentId: String,
         reuseLoaded: Boolean = false,
+        isSystemPage: Boolean = false,
         shouldEmbed: () -> Boolean = { true },
         beforeCommit: () -> Unit = {},
-        onComplete: (result: RendererAttachResult, errorMessage: String?) -> Unit = { _, _ -> },
+        onComplete: (result: RendererAttachResult, errorMessage: String?, embedded: Boolean) -> Unit =
+            { _, _, _ -> },
     ) {
         pendingGuest = PendingGuest(tabId, frontRevision, attachmentId, displayed)
         surfaceView.visibility = View.VISIBLE
         surfaceView.requestFocus()
+        var didEmbed = false
         val attach = {
             pool.attach(
                 tabId = tabId,
@@ -83,6 +94,7 @@ class GuestSurfaceController(
                 frontRevision = frontRevision,
                 attachmentId = attachmentId,
                 reuseLoaded = reuseLoaded,
+                isSystemPage = isSystemPage,
                 shouldEmbed = {
                     val pending = pendingGuest
                     pending != null && pending.tabId == tabId &&
@@ -90,7 +102,12 @@ class GuestSurfaceController(
                         shouldEmbed()
                 },
                 beforeCommit = beforeCommit,
+                afterPublication = {
+                    advancePublishedOwner(tabId, frontRevision, attachmentId)
+                },
                 afterCommit = {
+                    didEmbed = true
+                    surfaceView.visibility = View.VISIBLE
                     val pending = pendingGuest
                     if (pending != null && pending.tabId == tabId &&
                         pending.frontRevision == frontRevision && pending.attachmentId == attachmentId
@@ -103,21 +120,69 @@ class GuestSurfaceController(
                 val ownsPending = pending != null && pending.tabId == tabId &&
                     pending.frontRevision == frontRevision && pending.attachmentId == attachmentId
                 if (ownsPending) {
-                    if (result == RendererAttachResult.ATTACHED) {
-                        pendingGuest = null
-                    } else {
-                        displayed = pending.previousDisplayed
-                        pendingGuest = null
-                        if (displayed == null) showBlank()
+                    when (result) {
+                        RendererAttachResult.ATTACHED -> pendingGuest = null
+                        RendererAttachResult.INVALIDATED -> {
+                            val previous = pending.previousDisplayed
+                            if (!didEmbed && previous != null && previous.tabId != tabId) {
+                                // Only the failed tab was invalidated. Keep
+                                // the unrelated healthy surface and its active
+                                // tab selection visible.
+                                displayed = previous
+                                pendingGuest = null
+                            } else {
+                                // The failed tab's old root or newly embedded
+                                // surface is unreliable and must not be shown.
+                                displayed = null
+                                showBlank()
+                            }
+                        }
+                        else -> {
+                            displayed = pending.previousDisplayed
+                            pendingGuest = null
+                            if (displayed == null) showBlank()
+                        }
                     }
                 }
-                onComplete(result, errorMessage)
+                onComplete(result, errorMessage, didEmbed)
             }
         }
         if (surfaceReady) {
             attach()
         } else {
             pendingSurfaceAttach = attach
+        }
+    }
+
+    /** An acknowledged adoption may replace a root inside an already embedded
+     *  surface. Advance that owner even when a newer navigation blocks embed. */
+    private fun advancePublishedOwner(tabId: String, frontRevision: String, attachmentId: String) {
+        val owner = DisplayedGuest(tabId, frontRevision, attachmentId)
+        if (surfaceView.visibility == View.VISIBLE && displayed?.tabId == tabId) displayed = owner
+        pendingGuest?.let { pending ->
+            if (pending.previousDisplayed?.tabId == tabId) {
+                pendingGuest = pending.copy(previousDisplayed = owner)
+            }
+        }
+    }
+
+    /** Drops an invalidated renderer owner from both the visible surface and
+     *  every pending fallback without touching a newer tab instance. */
+    fun invalidateOwner(tabId: String, frontRevision: String, attachmentId: String) {
+        fun DisplayedGuest.matches(): Boolean =
+            this.tabId == tabId && this.frontRevision == frontRevision &&
+                this.attachmentId == attachmentId
+
+        displayed?.let {
+            if (it.matches()) {
+                displayed = null
+                surfaceView.visibility = View.GONE
+            }
+        }
+        pendingGuest?.let { pending ->
+            if (pending.previousDisplayed?.matches() == true) {
+                pendingGuest = pending.copy(previousDisplayed = null)
+            }
         }
     }
 
@@ -138,8 +203,16 @@ class GuestSurfaceController(
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
-        pendingSurfaceAttach?.invoke()
+        val pending = pendingSurfaceAttach
         pendingSurfaceAttach = null
+        if (pending != null) {
+            pending.invoke()
+            return
+        }
+        // An overlay Activity (the file picker) destroyed and recreated this
+        // surface under a Guest that is still on screen. Tell the renderer so
+        // the embedded child is re-configured before its frames are dropped.
+        showingTabId?.let { pool.surfaceRecreated(it) }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {

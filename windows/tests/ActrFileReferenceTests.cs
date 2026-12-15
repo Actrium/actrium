@@ -4,9 +4,30 @@ internal static class ActrFileReferenceTests
 {
     internal static async Task RunAsync()
     {
+        var id = Guid.NewGuid();
+        var replacement = new ActrVideoSession(id, 2);
+        Check(!replacement.Matches(id, 1));
+        Check(!replacement.Matches(Guid.NewGuid(), 2));
+        Check(replacement.Matches(id, 2));
+
         var root = Directory.CreateTempSubdirectory("actrium-selected-files-");
         try
         {
+            Check(ActrFileReferences.IsOfficeDocument("Budget.XLSX"));
+            Check(ActrFileReferences.IsOfficeDocument("deck.ppt"));
+            foreach (var ext in new[] { "MP4", "MOV", "m4v", "webm", "mkv", "avi", "mpeg", "mpg", "3gp" })
+                Check(ActrFileReferences.IsVideoDocument("movie." + ext));
+            Check(!ActrFileReferences.IsVideoDocument("movie.mp4.exe"));
+            Check(!ActrFileReferences.IsVideoDocument("playlist.m3u8"));
+            Check(ActrFileReferences.IsPdfDocument("book.PDF"));
+            Check(!ActrFileReferences.IsPdfDocument("book.pdf.exe"));
+            Check(ActrFileReferences.IsTextDocument("notes.MARKDOWN"));
+            Check(!ActrFileReferences.IsTextDocument("notes.txt.exe"));
+            Check(!ActrFileReferences.IsOfficeDocument("letter.docx.exe"));
+            foreach (var name in new[] { "report.DOCX", "book.pdf", "notes.txt", "data.json", "clip.mp4" })
+                Check(ActrFileReferences.AllowsExternalPreview(name));
+            foreach (var name in new[] { "setup.msi", "run.exe", "doc.pdf.bat", "run.ps1", "link.lnk", "a.html", "unknown" })
+                Check(!ActrFileReferences.AllowsExternalPreview(name));
             var path = Path.Combine(root.FullName, "attachment.txt");
             const int size = 16 * 1024 * 1024;
             await using (var file = File.Create(path))
@@ -41,12 +62,19 @@ internal static class ActrFileReferenceTests
             cancelled.Cancel();
             await RejectAsync<OperationCanceledException>(() => upload.ReadAsync(0, 1, cancelled.Token));
 
+            if (OperatingSystem.IsWindows())
+            {
+                using var guard = upload.LockPreviewPath(out var verified);
+                Check(string.Equals(verified, path, StringComparison.OrdinalIgnoreCase));
+            }
             document.Release(selected.FileId);
             document.Release(selected.FileId);
             Reject<FileNotFoundException>(() => document.Acquire(selected.FileId));
             var renamed = Path.Combine(root.FullName, "renamed.txt");
             File.Move(path, renamed);
             await File.WriteAllTextAsync(path, "Replacement");
+            if (OperatingSystem.IsWindows())
+                Reject<IOException>(() => upload.LockPreviewPath(out _));
             Check((await upload.ReadAsync(size - 1, 1, default)).Single() == 42);
             if (OperatingSystem.IsWindows())
                 Reject<IOException>(() => RewriteLastByte(renamed, size));

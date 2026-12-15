@@ -1,3 +1,5 @@
+import type { PackageProfile, PackageProfileKey, WorkloadValue } from "./package-profile";
+
 const BASE = "/admin/api";
 const TOKEN_KEY = "loran_admin_token";
 
@@ -246,7 +248,7 @@ export interface AspResources {
 }
 export interface AspInventory {
   provider: string;
-  pools: { id: string; name: string; profiles: string[]; backend: "kubernetes" | "vm"; storage_class: string | null; online: boolean; enabled: boolean; budget: AspResources; allocated: AspResources; available: AspResources }[];
+  pools: { id: string; name: string; profiles: string[]; backend: "kubernetes" | "vm" | "macos"; storage_class: string | null; online: boolean; enabled: boolean; budget: AspResources; allocated: AspResources; available: AspResources }[];
   services: AspManagedService[];
   prepared_services: { id: string; name: string; profile: string; service_type: string; service_digest: string; resources: AspResources; pool_id: string | null }[];
   pending_applications: { operation_id: string; app_id: string; retryable: boolean; canceled: boolean; app_active: boolean; creation_failed: boolean; detail: string | null }[];
@@ -580,7 +582,17 @@ export const api = {
       body: JSON.stringify(deployment),
     }),
 
-  prepareAspService: (service: { request_id: string; name: string; service_digest: string; pool_id: string; resources: AspResources }) =>
+  aspProfileKeys: (signal?: AbortSignal) =>
+    request<{ keys: PackageProfileKey[] }>("/services/asp/profile-keys", { signal, cache: "no-store" }),
+
+  aspPackageProfile: async (digest: string, publisher: string, signal: AbortSignal) => {
+    const query = new URLSearchParams({ service_digest: digest });
+    if (publisher !== "local") query.set("publisher_id", publisher);
+    const response = await apiResponse(`/services/asp/package-profile?${query}`, { signal, cache: "no-store" });
+    return response.status === 202 ? null : await response.json() as PackageProfile;
+  },
+
+  prepareAspService: (service: { request_id: string; name: string; service_digest: string; pool_id: string; resources: AspResources; workload_config: Record<string, WorkloadValue> }) =>
     request<AspInventory["prepared_services"][number]>("/services/asp/prepared", {
       method: "POST",
       body: JSON.stringify(service),

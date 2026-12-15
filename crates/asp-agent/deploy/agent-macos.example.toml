@@ -1,0 +1,13 @@
+asp_url = "https://asp.example.test:8443/"
+ca_certificate = "/Users/example/asp/asp-ca.pem"
+state = "/Users/example/asp/state"
+invitation_file = "/Users/example/asp/invitation"
+macos_actr = "/usr/local/bin/actr"
+
+[capacity]
+backend = "macos"
+architecture = "aarch64"
+cpu_millis = 2000
+memory_bytes = 4294967296
+storage_bytes = 10737418240
+profiles = ["actr.component/1"]

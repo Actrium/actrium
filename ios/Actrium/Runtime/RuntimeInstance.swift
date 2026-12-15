@@ -245,6 +245,19 @@ final class RuntimeInstance {
         viewCache[RuntimeTabCacheKey(tabId: tabId, windowId: windowId)]
     }
 
+    /// Emits a native event on this instance's own bridge. Every root view
+    /// sharing the bridge receives it; tab-scoped payloads must carry the tab
+    /// id so JS can filter out unrelated surfaces.
+    func emitDeviceEvent(_ name: String, body: [String: Any]) {
+        guard !isDestroyed, let bridge else { return }
+        bridge.enqueueJSCall(
+            "RCTDeviceEventEmitter",
+            method: "emit",
+            args: [name, body],
+            completion: nil
+        )
+    }
+
     /// execute_js: forward to RuntimeApp's DEVTOOLS_EVAL handler on this
     /// instance's own bridge.
     func executeJS(tabId: UUID, code: String) {

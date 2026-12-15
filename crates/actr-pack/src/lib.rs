@@ -22,6 +22,7 @@
 //! ```
 
 pub mod actr_package;
+pub mod deployment;
 pub mod egress;
 pub mod error;
 pub mod identity;

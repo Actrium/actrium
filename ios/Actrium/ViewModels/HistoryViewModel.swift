@@ -44,6 +44,7 @@ final class HistoryViewModel: ObservableObject {
 
     /// Record a new visit from a Tab
     func recordVisit(tab: Tab) {
+        guard tab.systemTabType == nil else { return }
         guard let url = tab.url else { return }
 
         repository.addVisit(

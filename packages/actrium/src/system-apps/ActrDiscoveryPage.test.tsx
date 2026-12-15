@@ -1,5 +1,6 @@
 import React from 'react';
 import { afterEach, expect, jest, mock, test } from 'bun:test';
+import type { DiscoveryProgressEvent } from './ActrDiscoveryPage';
 import type {
   AssuranceBridge, AssuranceReview, AssuranceScope, AssuranceStatus,
 } from './discovery-assurance';
@@ -124,6 +125,50 @@ test('an independent macOS renderer can discover a Realm without a Verifier', as
   expect(texts()).toContain('Echo');
   expect(texts()).toContain('This Realm does not configure a Verifier');
   expect(queryCount).toBe(1);
+});
+
+test('the Windows bridge supplies the whole graph and distinguishes the RPC connection from candidate instances', async () => {
+  downstream = ['worker-one', 'worker-two'];
+  let progress: ((event: DiscoveryProgressEvent) => void) | undefined;
+  let finish: (() => void) | undefined;
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      listDiscoveryTabs: async () => [sources[0]],
+      subscribeToProgress: listener => {
+        progress = listener;
+        return { remove() { progress = undefined; } };
+      },
+      discover: async (tabId, sourceTabId, bindingId, requestId) => {
+        const snapshot = await bridge.discover(tabId, sourceTabId, bindingId, requestId);
+        if (!snapshot.connection) throw new Error('The fixture requires a verified connection.');
+        const connection = { ...snapshot.connection, kind: 'rpc' as const };
+        progress?.({ requestId, update: {
+          kind: 'profile', snapshot: { ...snapshot, discoveryId: undefined, connection: undefined, instances: [] },
+        } });
+        progress?.({ requestId, update: { kind: 'connected', connection } });
+        for (const instances of snapshot.instances) {
+          progress?.({ requestId, update: { kind: 'instances', instances } });
+        }
+        await new Promise<void>(resolve => { finish = resolve; });
+        return { ...snapshot, connection };
+      },
+      getApplicationAssurance: async scope => ({
+        ...review(scope, 'PRECHECK_GREEN'),
+        application: { status: 'UNVERIFIED', unavailableCode: 'MEMBERS_UNCONFIRMED' },
+      }),
+    }} />);
+  });
+  await press('First app');
+  expect(texts()).toContain('a · Front Actr');
+  expect(texts()).toContain('Authenticated connection');
+  expect(texts()).toContain('Discovered by type');
+  expect(texts()).toContain('worker-one');
+  expect(texts()).toContain('worker-two');
+  expect(texts()).not.toContain('Verifier application assurance');
+  await act(async () => finish?.());
+  expect(texts()).toContain('1/3 packages covered · 1/4 instances with signed conclusions');
+  expect(texts()).toContain('Verifier application assurance');
+  expect(texts()).toContain('Members unconfirmed');
 });
 
 test('a late round from another source cannot color the current nodes', async () => {

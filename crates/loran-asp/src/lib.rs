@@ -5,3 +5,5 @@ pub mod publishers;
 pub mod server;
 pub mod store;
 pub mod tls;
+
+mod workload_config;

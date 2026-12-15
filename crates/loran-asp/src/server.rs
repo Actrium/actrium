@@ -11,8 +11,9 @@ use crate::{
     loran::Loran,
     protocol::{
         Action, DeliveredTask, DeploymentReceipt, DispatchApplication, Enroll, Enrollment,
-        ManagedInventory, ManagedPool, ManagedService, Poll, PreparePublished, PreparedService,
-        RenewEnrollment, ServiceAdmission, ServiceAdmissionReceipt, StartPublished, Task,
+        InlineApplication, InlineBindings, ManagedInventory, ManagedPool, ManagedService, Poll,
+        PreparePublished, PreparedService, RenewEnrollment, ServiceAdmission,
+        ServiceAdmissionReceipt, StartPublished, Task,
     },
     publishers::{ConsolePublishers, PublisherSummary, PublisherTrust, RegisterPublisher, Release},
     store::{ApplicationService, Operation, Pool, Service, Store, now},
@@ -50,6 +51,8 @@ pub struct Config {
     pub loran_ca: Option<PathBuf>,
     pub realm_signing_keys: PathBuf,
     pub public_https: BTreeMap<String, BTreeMap<String, String>>,
+    pub workload_config_key_file: Option<PathBuf>,
+    pub http_terminals: actr_protocol::managed_egress::ManagedHttpGrants,
     pub realm_domain: String,
 }
 
@@ -171,7 +174,12 @@ impl ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
-        Self(StatusCode::CONFLICT, error.to_string())
+        let status = if error.is::<crate::store::InlineCapacityUnavailable>() {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::CONFLICT
+        };
+        Self(status, error.to_string())
     }
 }
 
@@ -219,7 +227,10 @@ impl Server {
         let (dispatch_identity_pem, dispatch_cert_fingerprint) =
             crate::tls::new_internal_client_identity(&config.agent_ca, &config.agent_ca_key)?;
         let state = Arc::new(App {
-            store: Store::open(&config.database)?,
+            store: Store::open(&config.database)?.with_workload_config(
+                config.workload_config_key_file.as_deref(),
+                config.http_terminals,
+            )?,
             catalog: config
                 .catalog
                 .map(Catalog::load)
@@ -418,21 +429,25 @@ async fn reconcile(state: Shared) {
                             continue;
                         }
                     };
-                    let result = state
-                        .loran
-                        .provision(
-                            &service,
-                            operation.detail == "open",
-                            &state.store,
-                            &state.catalog,
-                            bindings,
-                            state
-                                .public_https
-                                .get(&service.package.service.sha256)
-                                .cloned()
-                                .unwrap_or_default(),
-                        )
-                        .await;
+                    let result = if let Err(error) = state.store.check_workload_config(&service) {
+                        Err(error)
+                    } else {
+                        state
+                            .loran
+                            .provision(
+                                &service,
+                                operation.detail == "open",
+                                &state.store,
+                                &state.catalog,
+                                bindings,
+                                state
+                                    .public_https
+                                    .get(&service.package.service.sha256)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            )
+                            .await
+                    };
                     let saved = {
                         let state = state.clone();
                         tokio::task::spawn_blocking(move || match result {
@@ -542,12 +557,14 @@ async fn reconcile(state: Shared) {
 }
 
 // ASP Admin uses App IDs for full Realm names. The store keeps its existing document format.
-fn admin_service(service: Service) -> Result<Value> {
+fn admin_service(mut service: Service) -> Result<Value> {
+    let configured = service.workload_config.take().is_some();
     let mut view = serde_json::to_value(service)?;
     let fields = view
         .as_object_mut()
         .context("Service must serialize as a JSON object")?;
     let app_id = fields.remove("realm").unwrap_or(Value::Null);
+    fields.insert("workload_configured".into(), Value::Bool(configured));
     fields.insert("app_id".into(), app_id);
     Ok(view)
 }
@@ -602,6 +619,8 @@ impl Server {
                 let (health, health_reason, health_observed_at) = service.workload_health(now());
                 Some(ManagedService {
                     agent_redeems_invite: service.agent_redeems_invite(),
+                    pool_id: service.pool_id,
+                    resources: service.resources(),
                     id: service.id,
                     name: service.name,
                     state: service.state,
@@ -655,11 +674,56 @@ impl Server {
         })
     }
 
+    pub async fn verified_service_archive(
+        &self,
+        service_digest: &str,
+        publisher_id: Option<Uuid>,
+    ) -> Api<std::path::PathBuf> {
+        let state = self.state.clone();
+        let package = if let Some(id) = publisher_id {
+            let state = state.clone();
+            let publisher = store_blocking({
+                let state = state.clone();
+                move || state.store.publisher(id)
+            })
+            .await?;
+            state
+                .publishers
+                .prepare(&publisher, service_digest, None, &state.catalog)
+                .await?
+        } else {
+            state
+                .loran
+                .prepare_package(service_digest, None, &state.catalog)
+                .await?
+        };
+        Ok(state.catalog.path(&package.service.sha256)?)
+    }
+
+    // Prepare verifies the package independently of the UI's signed form projection.
+    fn validate_configuration(
+        state: &App,
+        package: &crate::protocol::Package,
+        pool: Uuid,
+        values: crate::protocol::WorkloadConfig,
+    ) -> Api<crate::workload_config::PreparedConfig> {
+        let file = std::fs::File::open(state.catalog.path(&package.service.sha256)?)
+            .map_err(anyhow::Error::from)?;
+        let grants = state.store.http_grants(pool, &package.service.sha256);
+        let terminals = crate::workload_config::validate(&file, &values, grants)
+            .map_err(|error| ApiError(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+        Ok(crate::workload_config::PreparedConfig { values, terminals })
+    }
+
     pub async fn prepare_published(&self, input: PreparePublished) -> Api<PreparedService> {
         let state = self.state.clone();
         check_name(&input.name)?;
         let key = format!("loran-prepare:{}", input.request_id);
-        let fingerprint = serde_json::to_string(&input).map_err(anyhow::Error::from)?;
+        let fingerprint = if input.workload_config.is_empty() {
+            serde_json::to_string(&input).map_err(anyhow::Error::from)?
+        } else {
+            state.store.workload_key()?.fingerprint(&input)?
+        };
         let existing = {
             let state = state.clone();
             let key = key.clone();
@@ -676,15 +740,112 @@ impl Server {
                 let name = input.name;
                 let pool = input.pool_id;
                 let resources = input.resources;
+                let configuration =
+                    Self::validate_configuration(&state, &package, pool, input.workload_config)?;
                 store_blocking(move || {
-                    state
-                        .store
-                        .prepare(package, name, pool, resources, &key, &fingerprint)
+                    state.store.prepare_configured(
+                        package,
+                        name,
+                        pool,
+                        resources,
+                        (&key, &fingerprint),
+                        configuration,
+                    )
                 })
                 .await?
             }
         };
         Ok(prepared_service(&service))
+    }
+
+    pub fn supports_inline_services(&self) -> bool {
+        self.state.store.workload_key().is_ok()
+    }
+
+    pub fn inline_fingerprint(&self, input: &InlineApplication) -> Api<String> {
+        Ok(self.state.store.workload_key()?.fingerprint(input)?)
+    }
+
+    pub async fn inline_bindings(
+        &self,
+        operation: Uuid,
+        fingerprint: String,
+    ) -> Api<Option<InlineBindings>> {
+        let state = self.state.clone();
+        store_blocking(move || state.store.inline_bindings(operation, &fingerprint)).await
+    }
+
+    /// Verify archives before taking the placement write lock. Resource and
+    /// configuration changes become visible together, already held by this App.
+    pub async fn reserve_inline(
+        &self,
+        operation: Uuid,
+        fingerprint: String,
+        selection: &actr_protocol::app_profile::AppPackageSelection,
+        specs: BTreeMap<String, crate::protocol::InlineService>,
+    ) -> Api<InlineBindings> {
+        let state = &self.state;
+        let invalid = |message: &str| ApiError(StatusCode::UNPROCESSABLE_ENTITY, message.into());
+        selection.check().map_err(|message| invalid(&message))?;
+        if specs.len() > 16 {
+            return Err(invalid("An application supports at most 16 Services"));
+        }
+        // Check the entire graph before downloading archives or debiting a pool.
+        service_order(selection, &specs).map_err(|cause| invalid(&cause.to_string()))?;
+        let mut types = HashSet::new();
+        let mut services = BTreeMap::new();
+        for (alias, spec) in specs {
+            let reference = selection
+                .packages
+                .get(&alias)
+                .ok_or_else(|| invalid("Unknown Service reference"))?;
+            if reference.fixed_digest() != Some(&spec.service_digest)
+                || !types.insert(reference.r#type.clone())
+            {
+                return Err(invalid("Invalid Service binding in the selected template"));
+            }
+            let package = state
+                .loran
+                .prepare_package(&spec.service_digest, None, &state.catalog)
+                .await?;
+            if package.service.actor_type != reference.r#type
+                || (!reference.dependencies.is_empty() && package.profile != "actr.component/1")
+            {
+                return Err(invalid(
+                    "Service type or dependencies do not match the selected package",
+                ));
+            }
+            let app = state.clone();
+            let service = tokio::task::spawn_blocking(move || {
+                let configuration = Self::validate_configuration(
+                    &app,
+                    &package,
+                    spec.pool_id,
+                    spec.workload_config,
+                )?;
+                Ok::<_, ApiError>(crate::store::NewService {
+                    package,
+                    pool: spec.pool_id,
+                    resources: spec.resources,
+                    configuration,
+                })
+            })
+            .await
+            .map_err(anyhow::Error::from)??;
+            services.insert(alias, service);
+        }
+        let primary = selection.primary_package.clone();
+        let state = state.clone();
+        store_blocking(move || {
+            state
+                .store
+                .reserve_inline(operation, &fingerprint, &primary, services)
+        })
+        .await
+    }
+
+    pub fn release_inline(&self, operation: Uuid, fingerprint: &str) -> Result<()> {
+        self.state.store.release_inline(operation, fingerprint)
     }
 
     pub async fn dispatch_application(
@@ -843,6 +1004,14 @@ impl Server {
                     .loran
                     .prepare_published(&release, &state.catalog)
                     .await?;
+                // This endpoint does not accept workload configuration. Validate
+                // the empty input before reserving a Service or provisioning a Realm.
+                Self::validate_configuration(
+                    &state,
+                    &package,
+                    release.pool_id,
+                    Default::default(),
+                )?;
                 store_blocking(move || {
                     state.store.deploy_published(
                         package,
@@ -946,6 +1115,54 @@ async fn accept_dispatch(
     ))
 }
 
+/// Both inline and prepared deployments must resolve the same Service DAG.
+fn service_order<'a, T>(
+    selection: &actr_protocol::app_profile::AppPackageSelection,
+    services: &'a BTreeMap<String, T>,
+) -> Result<Vec<&'a str>> {
+    ensure!(
+        selection.packages.contains_key(&selection.front_package)
+            && services.contains_key(&selection.primary_package)
+            && !services.contains_key(&selection.front_package)
+            && services.len() + 1 == selection.packages.len(),
+        "select one Service for each Service package in the template"
+    );
+    for (name, package) in &selection.packages {
+        ensure!(
+            name == &selection.front_package || services.contains_key(name),
+            "unknown Service reference"
+        );
+        ensure!(
+            package
+                .dependencies
+                .values()
+                .all(|target| services.contains_key(target)),
+            "managed Services must depend on other managed Services"
+        );
+    }
+    let mut resolved = HashSet::new();
+    let mut order = Vec::with_capacity(services.len());
+    while order.len() < services.len() {
+        let prior = order.len();
+        for name in services.keys() {
+            if !resolved.contains(name)
+                && selection.packages[name]
+                    .dependencies
+                    .values()
+                    .all(|target| resolved.contains(target))
+            {
+                resolved.insert(name);
+                order.push(name.as_str());
+            }
+        }
+        ensure!(
+            order.len() > prior,
+            "managed Service dependencies contain a cycle"
+        );
+    }
+    Ok(order)
+}
+
 fn application_services(
     store: &Store,
     selection: &actr_protocol::app_profile::AppPackageSelection,
@@ -956,70 +1173,40 @@ fn application_services(
     // Invite-only clients are independently scoped by signed package reference.
     // Admission mode does not change the deployment graph or placement checks.
     let mut ids = dependencies.clone();
-    anyhow::ensure!(
+    ensure!(
         ids.insert(selection.primary_package.clone(), primary)
-            .is_none()
-            && !ids.contains_key(&selection.front_package)
-            && ids.len() + 1 == selection.packages.len(),
-        "select one prepared Service for each Service package in the template"
+            .is_none(),
+        "primary Service cannot also be a dependency binding"
     );
     let mut types = HashSet::new();
     let mut used_ids = HashSet::new();
-    let mut resolved = HashSet::new();
     let mut services = Vec::with_capacity(ids.len());
-    while resolved.len() < ids.len() {
-        let prior = resolved.len();
-        for (name, id) in &ids {
-            if resolved.contains(name) {
-                continue;
-            }
-            let package = selection
-                .packages
-                .get(name)
-                .context("unknown Service reference")?;
-            anyhow::ensure!(
-                package
-                    .dependencies
-                    .values()
-                    .all(|name| ids.contains_key(name)),
-                "managed Services must depend on other managed Services"
-            );
-            if !package
-                .dependencies
-                .values()
-                .all(|name| resolved.contains(name))
-            {
-                continue;
-            }
-            let prepared = store.service(*id)?;
-            anyhow::ensure!(
-                used_ids.insert(*id) && types.insert(package.r#type.clone()),
-                "managed Services require distinct prepared instances and Actr types"
-            );
-            anyhow::ensure!(
-                package.fixed_digest() == Some(prepared.package.service.sha256.as_str())
-                    && package.r#type == prepared.package.service.actor_type,
-                "prepared Service does not match the application template"
-            );
-            anyhow::ensure!(
-                package.dependencies.is_empty() || prepared.package.profile == "actr.component/1",
-                "managed dependency egress requires a WASM component Service"
-            );
-            services.push(ApplicationService {
-                id: *id,
-                artifact: prepared.package.service,
-                dependencies: package
-                    .dependencies
-                    .iter()
-                    .map(|(alias, reference)| (alias.clone(), ids[reference]))
-                    .collect(),
-            });
-            resolved.insert(name.clone());
-        }
-        anyhow::ensure!(
-            resolved.len() > prior,
-            "managed Service dependencies contain a cycle"
+    for name in service_order(selection, &ids)? {
+        let id = ids[name];
+        let package = &selection.packages[name];
+        let prepared = store.service(id)?;
+        ensure!(
+            used_ids.insert(id) && types.insert(package.r#type.clone()),
+            "managed Services require distinct prepared instances and Actr types"
         );
+        ensure!(
+            package.fixed_digest() == Some(prepared.package.service.sha256.as_str())
+                && package.r#type == prepared.package.service.actor_type,
+            "prepared Service does not match the application template"
+        );
+        ensure!(
+            package.dependencies.is_empty() || prepared.package.profile == "actr.component/1",
+            "managed dependency egress requires a WASM component Service"
+        );
+        services.push(ApplicationService {
+            id,
+            artifact: prepared.package.service,
+            dependencies: package
+                .dependencies
+                .iter()
+                .map(|(alias, reference)| (alias.clone(), ids[reference]))
+                .collect(),
+        });
     }
     Ok(services)
 }
@@ -1165,12 +1352,14 @@ struct Prepare {
     front: Option<String>,
     pool_id: Uuid,
     resources: crate::protocol::Resources,
+    #[serde(default)]
+    workload_config: crate::protocol::WorkloadConfig,
 }
 
 async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api<Json<Value>> {
     check_name(&input.name)?;
     let key = input.request_id.to_string();
-    let fingerprint = serde_json::to_string(&(
+    let fields = (
         "prepare",
         &input.name,
         &input.package,
@@ -1178,8 +1367,15 @@ async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api
         &input.front,
         input.pool_id,
         input.resources,
-    ))
-    .map_err(anyhow::Error::from)?;
+    );
+    let fingerprint = if input.workload_config.is_empty() {
+        serde_json::to_string(&fields).map_err(anyhow::Error::from)?
+    } else {
+        state
+            .store
+            .workload_key()?
+            .fingerprint(&(fields, &input.workload_config))?
+    };
     let existing = {
         let state = state.clone();
         let key = key.clone();
@@ -1226,10 +1422,17 @@ async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api
     let name = input.name;
     let pool = input.pool_id;
     let resources = input.resources;
+    let configuration =
+        Server::validate_configuration(&state, &package, pool, input.workload_config)?;
     let service = store_blocking(move || {
-        state
-            .store
-            .prepare(package, name, pool, resources, &key, &fingerprint)
+        state.store.prepare_configured(
+            package,
+            name,
+            pool,
+            resources,
+            (&key, &fingerprint),
+            configuration,
+        )
     })
     .await?;
     Ok(Json(admin_service(service)?))
@@ -1628,8 +1831,19 @@ mod tests {
             .pool_id;
         store.enable_pool(pool, true)?;
         store.poll(pool, "fingerprint", &capacity, &[], &[], true)?;
-        let mut service =
-            store.prepare(package, "Notes".into(), pool, resources, "test", "test")?;
+        let key = directory.path().join("workload-key");
+        std::fs::write(&key, "ab".repeat(32))?;
+        let config = crate::workload_config::test_config();
+        let grants = BTreeMap::from([(package.service.sha256.clone(), config.terminals.clone())]);
+        let store = store.with_workload_config(Some(&key), BTreeMap::from([(pool, grants)]))?;
+        let mut service = store.prepare_configured(
+            package,
+            "Notes".into(),
+            pool,
+            resources,
+            ("test", "test"),
+            config,
+        )?;
         assert_eq!(admin_service(service.clone())?["app_id"], Value::Null);
 
         service.realm = Some("notes@acme.com".into());
@@ -1639,6 +1853,39 @@ mod tests {
         assert_eq!(admin["app_id"], stored["realm"]);
         assert_eq!(admin["id"], stored["id"]);
         assert!(admin.get("realm").is_none());
+        assert_eq!(admin["workload_configured"], true);
+        assert!(admin.get("workload_config").is_none());
+        assert!(admin.get("http_terminals").is_none());
+        assert!(!admin.to_string().contains("private-endpoint"));
+        assert!(!admin.to_string().contains("test-credential"));
+        Ok(())
+    }
+
+    #[test]
+    fn inline_graph_is_checked_before_reserving_services() -> Result<()> {
+        let mut selection: actr_protocol::app_profile::AppPackageSelection =
+            serde_json::from_value(json!({
+                "primary_package":"api", "front_package":"ui", "packages":{
+                    "ui":{"href":"https://acme.com/ui.actr","type":"acme.com/ui@1.0.0","sha256":"a".repeat(64),"dependencies":{"service":"api"}},
+                    "api":{"href":"https://acme.com/api.actr","type":"acme.com/api@1.0.0","sha256":"b".repeat(64),"dependencies":{"job":"worker"}},
+                    "worker":{"href":"https://acme.com/worker.actr","type":"acme.com/worker@1.0.0","sha256":"c".repeat(64)}
+                }
+            }))?;
+        let specs = BTreeMap::from([("api".to_owned(), ()), ("worker".to_owned(), ())]);
+        assert_eq!(service_order(&selection, &specs)?, ["worker", "api"]);
+        for target in ["api", "worker", "ui", "missing"] {
+            selection
+                .packages
+                .get_mut("worker")
+                .unwrap()
+                .dependencies
+                .insert("next".into(), target.into());
+            if target == "api" {
+                // The generic App Profile contract allows this graph.
+                selection.check().unwrap();
+            }
+            assert!(service_order(&selection, &specs).is_err(), "{target}");
+        }
         Ok(())
     }
 

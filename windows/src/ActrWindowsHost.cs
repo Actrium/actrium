@@ -19,6 +19,7 @@ internal sealed class ActrWindowsHost(
     private readonly SynchronizationContext ui = SynchronizationContext.Current
         ?? throw new InvalidOperationException("The Windows Host requires the browser UI thread.");
     private readonly ActrWindowsFiles files = new(owner, profile);
+    private ActrVideoPreview? video;
     private GuestMenuHandle? menu;
     private bool prompting;
     private bool disposed;
@@ -214,6 +215,76 @@ internal sealed class ActrWindowsHost(
         return files.Cached(action, ReadString(input, "fileId", 40));
     }
 
+    private async Task<object?> PreviewDocumentAsync(Guid id, bool external, CancellationToken cancellation)
+    {
+        RequireActiveGrant("host:file-import.pick");
+        using var selected = FileReferences.Acquire(id);
+        if (!external && ActrFileReferences.IsTextDocument(selected.Name))
+        {
+            selected.CheckUnchanged();
+            var text = selected.Size <= 64 * 1024
+                ? Encoding.UTF8.GetString(await selected.ReadAsync(0, (int)selected.Size, cancellation))
+                : null;
+            cancellation.ThrowIfCancellationRequested();
+            RequireActiveGrant("host:file-import.pick");
+            FileReferences.RequireCurrent(id);
+            return new { name = selected.Name, text };
+        }
+        using var guard = selected.LockPreviewPath(out var path);
+        if (!ActrFileReferences.AllowsExternalPreview(path))
+            throw new InvalidDataException("This file type is not supported for preview.");
+        if (ActrFileReferences.IsOfficeDocument(path))
+        {
+            try
+            {
+                using var process = System.Diagnostics.Process.Start(
+                    new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true, Verb = "open" });
+            }
+            catch (Win32Exception error) when (error.NativeErrorCode is 1155 or 31)
+            {
+                throw new IOException("No application can open this document.", error);
+            }
+            return null;
+        }
+
+        // Use the system's restricted document launcher for allowed non-Office documents.
+        var document = await global::Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+        cancellation.ThrowIfCancellationRequested();
+        RequireActiveGrant("host:file-import.pick");
+        FileReferences.RequireCurrent(id);
+        var options = new global::Windows.System.LauncherOptions { TreatAsUntrusted = true };
+        if (!await global::Windows.System.Launcher.LaunchFileAsync(document, options))
+            throw new IOException("No application could open this document.");
+        return null;
+    }
+
+    private Task<object?> PlaceVideo(Guid fileId, JsonElement input)
+    {
+        if (!input.TryGetProperty("placement", out var placement) || placement.ValueKind != JsonValueKind.Object ||
+            !placement.TryGetProperty("session", out var session) || !session.TryGetInt32(out int key) || key <= 0)
+            throw new InvalidDataException("Invalid video preview session.");
+        if (!placement.TryGetProperty("top", out var top))
+        {
+            if (video?.Identity.Matches(fileId, key) == true) CloseVideo();
+            return Task.FromResult<object?>(null);
+        }
+        if (!top.TryGetDouble(out double inset) || !double.IsFinite(inset) || inset is < 52 or > 16384)
+            throw new InvalidDataException("Invalid video preview placement.");
+        RequireActiveGrant("host:file-import.pick");
+        using var selected = FileReferences.Acquire(fileId);
+        if (!ActrFileReferences.IsVideoDocument(selected.Name))
+            throw new InvalidDataException("Unsupported video type.");
+        CloseVideo();
+        video = ActrVideoPreview.Open(surface, fileId, key, inset, selected);
+        return Task.FromResult<object?>(null);
+    }
+
+    private void CloseVideo()
+    {
+        video?.Dispose();
+        video = null;
+    }
+
     private async Task<object?> AccessFileAsync(JsonElement input, CancellationToken cancellation)
     {
         var operation = ReadString(input, "operation", 9);
@@ -221,7 +292,7 @@ internal sealed class ActrWindowsHost(
         RequireCapability(operation switch
         {
             "read" => "host:file-import.read",
-            "image" => "host:file-import.openPreview",
+            "image" or "preview" or "pdfPage" or "video" or "external" => "host:file-import.openPreview",
             "thumbnail" => "host:file-import.thumbnail",
             "release" => "host:file-import.release",
             _ => throw new InvalidDataException("Unknown ACTR file reference operation."),
@@ -229,14 +300,33 @@ internal sealed class ActrWindowsHost(
         if (operation == "release")
         {
             FileReferences.Release(fileId);
+            ui.Post(_ => { if (video?.Identity.FileId == fileId) CloseVideo(); }, null);
             return null;
         }
+
+        if (operation == "video")
+            return await OnUiAsync(() => PlaceVideo(fileId, input), cancellation);
+        if (operation is "preview" or "external")
+            return await OnUiAsync(() => PreviewDocumentAsync(fileId, operation == "external", cancellation), cancellation);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         var file = FileReferences.Acquire(fileId);
         try
         {
+            if (operation == "pdfPage")
+            {
+                if (!input.TryGetProperty("offset", out var offset) || !offset.TryGetInt32(out int index))
+                    throw new InvalidDataException("Missing PDF page index.");
+                await OnUiAsync(() =>
+                {
+                    RequireActiveGrant("host:file-import.pick");
+                    return Task.FromResult<object?>(null);
+                }, deadline.Token);
+                var page = await ActrPdfPage.RenderAsync(file, index, deadline.Token).ConfigureAwait(false);
+                FileReferences.RequireCurrent(fileId);
+                return new ActrRendererReply(page, file);
+            }
             var read = operation == "read"
                 ? ReadSelectedFileAsync(input, file, deadline.Token)
                 : ActrSelectedFileImage.RenderAsync(file, operation == "thumbnail", deadline.Token);
@@ -330,6 +420,7 @@ internal sealed class ActrWindowsHost(
 
     public void Deactivate()
     {
+        video?.Pause();
         if (menu is not null) EndMenu();
     }
 
@@ -337,7 +428,11 @@ internal sealed class ActrWindowsHost(
     {
         if (disposed) return;
         disposed = true;
-        try { Deactivate(); }
+        try
+        {
+            Deactivate();
+            CloseVideo();
+        }
         finally { files.Dispose(); }
     }
 

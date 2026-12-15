@@ -146,6 +146,7 @@ final class RealmServiceBindings {
     private var assuranceSources: [UUID: AssuranceSource] = [:]
     private var bindings: [UUID: any RealmServiceBindingHandle] = [:]
     private var replyStreams: [UUID: ReplyRegistration] = [:]
+    private let pendingReplyDeliveries = RendererHostRequests()
     private var replyTeardowns: [ReplyStreamKey: ReplyTeardown] = [:]
     private var bindingTabs: [UUID: UUID] = [:]
     private var subscriptions: [UUID: (bindingId: UUID, events: Set<String>)] = [:]
@@ -160,6 +161,22 @@ final class RealmServiceBindings {
 
     func binding(for tabId: UUID) -> RealmServiceBinding? {
         bindings[tabId] as? RealmServiceBinding
+    }
+
+    func hasActiveRendererWork(for tabId: UUID) -> Bool {
+        pendingSubscriptions.values.contains(tabId)
+            || subscriptions.values.contains { bindingTabs[$0.bindingId] == tabId }
+            || replyStreams.values.contains { $0.tabId == tabId }
+            || pendingReplyDeliveries.isBusy(tabId)
+    }
+
+    /// Reserve before dispatch: a terminal event may outlive its registration.
+    private func replyDelivery(to tabId: UUID, event: RealmServiceEvent) -> @MainActor () async -> Void {
+        let finish = pendingReplyDeliveries.begin(for: tabId)
+        return {
+            defer { finish() }
+            await self.replyStreamHandler?(tabId, event)
+        }
     }
 
     private func updateRoutingSnapshot() {
@@ -213,7 +230,8 @@ final class RealmServiceBindings {
         bindingEventGenerations[replacement.id] = generation
         updateRoutingSnapshot()
         for event in interrupted {
-            Task { await replyStreamHandler?(tabId, event) }
+            let deliver = replyDelivery(to: tabId, event: event)
+            Task { await deliver() }
         }
         return true
     }
@@ -579,9 +597,10 @@ final class RealmServiceBindings {
         guard let stream = replyStreams[subscriptionId] else { return }
         replyStreams[subscriptionId]?.lastSequence = max(stream.lastSequence, chunk.sequence)
         // The stream worker awaits delivery, so later frames cannot pass a failed frame.
-        await replyStreamHandler?(stream.tabId, RealmServiceEvent(
+        let deliver = replyDelivery(to: stream.tabId, event: RealmServiceEvent(
             subscriptionId: subscriptionId, event: chunk.streamId, payload: chunk.payload, sequence: chunk.sequence
         ))
+        await deliver()
     }
 
     func failReplyStream(_ subscriptionId: UUID, tabId: UUID) -> Bool {
@@ -605,7 +624,7 @@ final class RealmServiceBindings {
     private func publishReplyFailure(_ failure: RealmServiceFailure, subscriptionId: UUID) async {
         guard let tabId = replyStreams[subscriptionId]?.tabId,
               let event = retireReplyForFailure(failure, subscriptionId: subscriptionId) else { return }
-        await replyStreamHandler?(tabId, event)
+        await replyDelivery(to: tabId, event: event)()
     }
 
     func retireReplyForFailure(

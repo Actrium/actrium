@@ -79,6 +79,34 @@ final class GuestFileImportModule: NSObject {
         }
     }
 
+    @objc(setPreviewLayout:reloadKey:fileId:placement:resolver:rejecter:)
+    func setPreviewLayout(
+        _ tabId: String, reloadKey: NSNumber, fileId: String, placement: NSDictionary,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let id = UUID(uuidString: fileId), reloadKey.intValue >= 0,
+              let session = placement["session"] as? Int,
+              placement["top"] == nil || placement["top"] is NSNumber else {
+            reject("invalid_file_access", "Invalid native preview request.", nil)
+            return
+        }
+        let layout = GuestFileAccessCall.PreviewLayout(session: session, top: (placement["top"] as? NSNumber)?.doubleValue)
+        guard layout.isValid else {
+            reject("invalid_file_access", "Invalid native preview placement.", nil)
+            return
+        }
+        let call = GuestFileAccessCall(reloadKey: reloadKey.intValue, fileId: id, operation: .previewLayout, placement: layout)
+        DispatchQueue.main.async {
+            RendererProcessController.accessFile(call, tabId: tabId) { reply in
+                if let error = reply.error {
+                    reject("file_access_failed", error, nil)
+                } else {
+                    resolve(nil)
+                }
+            }
+        }
+    }
+
     @objc(accessFile:reloadKey:operation:fileId:offset:resolver:rejecter:)
     func accessFile(
         _ tabId: String, reloadKey: NSNumber, operation: String, fileId: String, offset: NSNumber,
@@ -94,6 +122,12 @@ final class GuestFileImportModule: NSObject {
             RendererProcessController.accessFile(call, tabId: tabId) { response in
                 if let error = response.error {
                     reject("file_access_failed", error, nil)
+                } else if let page = response.page, let data = response.data {
+                    resolve(["count": page.count, "width": page.width, "height": page.height,
+                             "base64": data.base64EncodedString()])
+                } else if let name = response.previewName {
+                    let text: Any = response.data.map { String(decoding: $0, as: UTF8.self) as Any } ?? NSNull()
+                    resolve(["name": name, "text": text])
                 } else {
                     resolve(response.data?.base64EncodedString())
                 }

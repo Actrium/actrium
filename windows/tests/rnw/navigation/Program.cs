@@ -4,7 +4,7 @@ using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-internal static class Program
+internal static partial class Program
 {
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
@@ -12,6 +12,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         var privateClose = args is ["--private-close"];
+        var libraryPages = args is ["--library-pages", _, _];
         if (!privateClose && args.Length != 3)
             throw new ArgumentException("Expected a trusted profile, a signed Guest and the portable Helper path.");
         var assembly = Assembly.Load("Actrium");
@@ -19,6 +20,8 @@ internal static class Program
         var profileVariable = (string)pathsType.GetField("UserDataRootEnvironmentVariable")!.GetRawConstantValue()!;
         if (privateClose)
             return PrivateWindowStorageProbe.Run(assembly, profileVariable);
+        if (libraryPages)
+            return RunLibraryPagesProbe(assembly, profileVariable, args[1], args[2]);
 
         Environment.SetEnvironmentVariable(profileVariable, args[0]);
         Environment.SetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER", args[2]);

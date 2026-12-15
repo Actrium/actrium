@@ -13,10 +13,12 @@ use uuid::Uuid;
 
 use crate::{
     protocol::{
-        Action, Artifact, Capacity, DeliveredTask, Deployment, Enrollment, Package, Phase, Poll,
-        Report, Resources, ServiceAdmission, Task, WorkloadHealth, WorkloadObservation,
+        Action, Artifact, Capacity, DeliveredTask, Deployment, Enrollment, InlineBindings, Package,
+        Phase, Poll, Report, Resources, ServiceAdmission, Task, WorkloadHealth,
+        WorkloadObservation,
     },
     publishers::{Publisher, PublisherSummary},
+    workload_config::PreparedConfig,
 };
 
 const LEASE_SECONDS: u64 = 30 * 60;
@@ -44,9 +46,25 @@ pub fn now() -> u64 {
 pub fn is_transient_error(error: &anyhow::Error) -> bool {
     error.downcast_ref::<rusqlite::Error>().is_some()
         || error.downcast_ref::<std::io::Error>().is_some()
+        || error.is::<InlineCapacityUnavailable>()
 }
 
-pub struct Store(Mutex<Connection>);
+// A competing placement may have consumed an expired lease. Keep the saved
+// creation retryable without changing rejection of invalid prepared Services.
+#[derive(Debug)]
+pub(crate) struct InlineCapacityUnavailable;
+
+impl std::fmt::Display for InlineCapacityUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Inline Service capacity is temporarily unavailable")
+    }
+}
+
+pub struct Store(
+    Mutex<Connection>,
+    Option<crate::workload_config::ConfigKey>,
+    actr_protocol::managed_egress::ManagedHttpGrants,
+);
 
 #[derive(Serialize)]
 pub struct Pool {
@@ -60,6 +78,8 @@ pub struct Pool {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Service {
     pub id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inline_operation: Option<Uuid>,
     pub name: String,
     pub package: Package,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,6 +94,8 @@ pub struct Service {
     pub revision: u64,
     pub deployment: Option<Deployment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) workload_config: Option<crate::workload_config::SealedConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency_detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observed: Option<ObservedWorkload>,
@@ -87,7 +109,19 @@ struct ObservedWorkload {
     received_at: u64,
 }
 
+pub(crate) struct NewService {
+    pub package: Package,
+    pub pool: Uuid,
+    pub resources: Resources,
+    pub configuration: PreparedConfig,
+}
+
 impl Service {
+    fn mark_deleted(&mut self) {
+        self.workload_config = None;
+        self.state = "deleted".into();
+    }
+
     pub fn agent_redeems_invite(&self) -> bool {
         self.application
             .as_ref()
@@ -100,20 +134,15 @@ impl Service {
     }
 
     pub(crate) fn workload_health(&self, at: u64) -> (WorkloadHealth, Option<String>, Option<u64>) {
-        if let Some(observed) = &self.observed
+        if self.state == "running"
+            && let Some(observed) = &self.observed
             && observed.sample.revision == self.revision
             && at
                 .checked_sub(observed.received_at)
                 .is_some_and(|age| age < WORKLOAD_HEALTH_TTL_SECONDS)
         {
-            let health =
-                if observed.sample.health == WorkloadHealth::Ready && self.state != "running" {
-                    WorkloadHealth::Unknown
-                } else {
-                    observed.sample.health
-                };
             return (
-                health,
+                observed.sample.health,
                 observed.sample.reason.clone(),
                 Some(observed.received_at),
             );
@@ -150,6 +179,7 @@ pub struct ApplicationService {
 pub(crate) enum ApplicationHold {
     Reservation,
     Binding,
+    Dispatch,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -237,7 +267,7 @@ impl Store {
                 std::fs::set_permissions(&sidecar_path, std::fs::Permissions::from_mode(0o600))?;
             }
         }
-        Ok(Self(Mutex::new(connection)))
+        Ok(Self(Mutex::new(connection), None, Default::default()))
     }
 
     fn tx<T>(&self, run: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
@@ -498,6 +528,25 @@ impl Store {
         })
     }
 
+    pub(crate) fn with_workload_config(
+        mut self,
+        path: Option<&Path>,
+        mut grants: actr_protocol::managed_egress::ManagedHttpGrants,
+    ) -> Result<Self> {
+        crate::workload_config::normalize_grants(&mut grants)?;
+        self.1 = path
+            .map(crate::workload_config::ConfigKey::read)
+            .transpose()?;
+        self.2 = grants;
+        Ok(self)
+    }
+
+    pub(crate) fn workload_key(&self) -> Result<&crate::workload_config::ConfigKey> {
+        self.1
+            .as_ref()
+            .context("ASP workload configuration encryption is not configured")
+    }
+
     pub fn prepared(&self, key: &str, fingerprint: &str) -> Result<Option<Service>> {
         self.tx(|tx| {
             request(tx, key, fingerprint)?
@@ -506,6 +555,7 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub fn prepare(
         &self,
         package: Package,
@@ -515,18 +565,139 @@ impl Store {
         key: &str,
         fingerprint: &str,
     ) -> Result<Service> {
+        self.prepare_configured(
+            package,
+            name,
+            pool,
+            resources,
+            (key, fingerprint),
+            Default::default(),
+        )
+    }
+
+    pub(crate) fn prepare_configured(
+        &self,
+        package: Package,
+        name: String,
+        pool: Uuid,
+        resources: Resources,
+        (key, fingerprint): (&str, &str),
+        configuration: PreparedConfig,
+    ) -> Result<Service> {
         self.placement_tx(|tx| {
             if let Some(id) = request(tx, key, fingerprint)? {
                 return load_service(tx, id.parse()?);
             }
-            validate_resources(resources)?;
-            let mut service = insert_service(tx, package, name)?;
-            service.prepared_resources = Some(resources);
-            check_pool(tx, pool, &service)?;
-            service.pool_id = Some(pool);
+            let service = self.configured_service(
+                tx,
+                name,
+                NewService {
+                    package,
+                    pool,
+                    resources,
+                    configuration,
+                },
+            )?;
             save_service(tx, &service)?;
             remember(tx, key, fingerprint, service.id)?;
             Ok(service)
+        })
+    }
+
+    fn configured_service(
+        &self,
+        tx: &Transaction<'_>,
+        name: String,
+        input: NewService,
+    ) -> Result<Service> {
+        let NewService {
+            package,
+            pool,
+            resources,
+            configuration,
+        } = input;
+        validate_resources(resources)?;
+        let mut service = insert_service(tx, package, name)?;
+        if !configuration.values.is_empty() || !configuration.terminals.is_empty() {
+            service.workload_config = Some(self.workload_key()?.seal(
+                service.id,
+                &service.package.service.sha256,
+                &configuration,
+            )?);
+        }
+        service.prepared_resources = Some(resources);
+        check_pool(tx, pool, &service)?;
+        service.pool_id = Some(pool);
+        Ok(service)
+    }
+
+    pub(crate) fn inline_bindings(
+        &self,
+        operation: Uuid,
+        fingerprint: &str,
+    ) -> Result<Option<InlineBindings>> {
+        self.tx(|tx| inline_bindings(tx, operation, fingerprint))
+    }
+
+    pub(crate) fn reserve_inline(
+        &self,
+        operation: Uuid,
+        fingerprint: &str,
+        primary: &str,
+        services: BTreeMap<String, NewService>,
+    ) -> Result<InlineBindings> {
+        self.placement_tx(|tx| {
+            if let Some(prior) = inline_bindings(tx, operation, fingerprint)? {
+                recover_inline_leases(self, tx, operation, now())?;
+                return Ok(prior);
+            }
+            let mut ids = BTreeMap::new();
+            let deadline = now() + LEASE_SECONDS;
+            for (alias, spec) in services {
+                let mut service = self.configured_service(tx, alias.clone(), spec)?;
+                service.state = "application_reserved".into();
+                service.inline_operation = Some(operation);
+                service.lease_id = Some(operation);
+                service.lease_until = Some(deadline);
+                // A later placement in this transaction must see this pool debit.
+                save_service(tx, &service)?;
+                ids.insert(alias, service.id);
+            }
+            let service_id = ids.remove(primary).context("missing primary Service")?;
+            let bindings = InlineBindings {
+                service_id,
+                dependency_services: ids,
+            };
+            tx.execute(
+                "INSERT INTO requests(request_key, fingerprint, result) VALUES(?1,?2,?3)",
+                params![
+                    format!("inline:{operation}"),
+                    fingerprint,
+                    serde_json::to_string(&bindings)?
+                ],
+            )?;
+            Ok(bindings)
+        })
+    }
+
+    /// An uncommitted Admin request may be retried. Release only its temporary
+    /// leases, leaving identity and sealed inputs available for that retry.
+    pub(crate) fn release_inline(&self, operation: Uuid, fingerprint: &str) -> Result<()> {
+        self.placement_tx(|tx| {
+            tx.execute(
+                "UPDATE services SET document=json_set(document,'$.lease_until',0)
+                 WHERE json_extract(document,'$.inline_operation')=?1
+                   AND json_extract(document,'$.lease_id')=?1
+                   AND json_extract(document,'$.state')='application_reserved'
+                   AND json_extract(document,'$.lease_until') IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM requests WHERE request_key=?2 AND fingerprint=?3)",
+                params![
+                    operation.to_string(),
+                    format!("inline:{operation}"),
+                    fingerprint
+                ],
+            )?;
+            Ok(())
         })
     }
 
@@ -542,6 +713,7 @@ impl Store {
             validate_resources(resources)?;
             service.prepared_resources = Some(resources);
             check_pool(tx, pool, &service)?;
+            self.open_workload_config(pool, &service)?;
             service.pool_id = Some(pool);
             save_service(tx, &service)?;
             Ok(service)
@@ -560,7 +732,7 @@ impl Store {
                     && service.deployment.is_none(),
                 "only an available prepared Service can be deleted"
             );
-            service.state = "deleted".into();
+            service.mark_deleted();
             service.pool_id = None;
             save_service(tx, &service)
         })
@@ -612,6 +784,7 @@ impl Store {
                 "Service is bound to a different resource pool"
             );
             check_pool(tx, pool, &service)?;
+            self.check_workload_config(&service)?;
             service.state = "reserved".into();
             service.pool_id = Some(pool);
             service.lease_id = Some(Uuid::new_v4());
@@ -658,6 +831,7 @@ impl Store {
                 service.state == "reserved" && service.lease_id == Some(lease),
                 "lease has expired or does not match"
             );
+            self.check_workload_config(&service)?;
             let prefix = if service.package.publisher_id.is_some() {
                 "service"
             } else {
@@ -722,7 +896,7 @@ impl Store {
         services: &[ApplicationService],
         hold: ApplicationHold,
     ) -> Result<()> {
-        self.tx(|tx| reserve_application_services(tx, operation, services, hold))
+        self.tx(|tx| reserve_application_services(self, tx, operation, services, hold))
     }
 
     pub(crate) fn application_placements(
@@ -750,6 +924,15 @@ impl Store {
                 return Ok(());
             }
             tx.execute(
+                "UPDATE services SET document=json_remove(json_set(document,
+                     '$.state','deleted', '$.pool_id',NULL, '$.lease_id',NULL, '$.lease_until',NULL),
+                     '$.workload_config')
+                 WHERE json_extract(document,'$.state')='application_reserved'
+                   AND json_extract(document,'$.inline_operation')=?1
+                   AND json_extract(document,'$.lease_id')=?1",
+                [operation.to_string()],
+            )?;
+            tx.execute(
                 "UPDATE services SET document=json_set(document,
                      '$.state', 'available',
                      '$.lease_id', NULL, '$.lease_until', NULL)
@@ -775,10 +958,11 @@ impl Store {
                 return load_operation(tx, id.parse()?);
             }
             reserve_application_services(
+                self,
                 tx,
                 input.operation_id,
                 &services,
-                ApplicationHold::Binding,
+                ApplicationHold::Dispatch,
             )?;
             let ids = services
                 .iter()
@@ -851,6 +1035,11 @@ impl Store {
                 "UPDATE service_credentials SET realm_client=?2 WHERE service_id=?1",
                 params![service.id.to_string(), credentials],
             )?;
+            // Only the in-memory task delivered to the Agent may contain plaintext.
+            ensure!(
+                deployment.workload_config.is_empty() && deployment.http_terminals.is_empty(),
+                "workload configuration must be supplied at task delivery"
+            );
             service.deployment = Some(deployment);
             operation.needs_realm = false;
             operation.phase = Phase::WaitingForAgent;
@@ -978,7 +1167,7 @@ impl Store {
                         operation.phase = Phase::Running;
                         operation.detail = "Retiring Realm".into();
                     } else {
-                        service.state = "deleted".into();
+                        service.mark_deleted();
                         operation.phase = Phase::Succeeded;
                         operation.detail = "Deleted failed unprovisioned Service".into();
                         tx.execute(
@@ -1146,11 +1335,13 @@ impl Store {
                 "UPDATE pools SET capacity=?2,last_seen=?3 WHERE id=?1",
                 params![pool.to_string(), serde_json::to_string(&request.capacity)?, now()],
             )?;
-            for report in &request.reports {
-                apply_report(tx, pool, report)?;
-            }
+            // Older Agents may include a scan taken while the start was still
+            // pending. Apply the first successful start after that scan.
             for observation in &request.observations {
                 apply_observation(tx, pool, observation, now())?;
+            }
+            for report in &request.reports {
+                apply_report(tx, pool, report)?;
             }
             Ok(())
         })
@@ -1172,8 +1363,39 @@ impl Store {
                 )
                 .optional()?
                 .context("Agent certificate is not registered for this resource pool")?;
-            claim_next_task(tx, pool, enabled, invite_capable, offer_invite)
+            claim_next_task(tx, pool, enabled, invite_capable, offer_invite, |service| {
+                self.open_workload_config(pool, service)
+            })
         })
+    }
+
+    pub(crate) fn http_grants(
+        &self,
+        pool: Uuid,
+        digest: &str,
+    ) -> Option<&BTreeMap<String, actr_protocol::managed_egress::ManagedHttpTerminal>> {
+        self.2.get(&pool)?.get(digest)
+    }
+
+    pub(crate) fn check_workload_config(&self, service: &Service) -> Result<()> {
+        let pool = service.pool_id.context("Service has no resource pool")?;
+        self.open_workload_config(pool, service).map(drop)
+    }
+
+    fn open_workload_config(&self, pool: Uuid, service: &Service) -> Result<PreparedConfig> {
+        let Some(sealed) = &service.workload_config else {
+            return Ok(Default::default());
+        };
+        let digest = &service.package.service.sha256;
+        let config = self.workload_key()?.open(service.id, digest, sealed)?;
+        let grants = self.http_grants(pool, digest);
+        ensure!(
+            config.terminals.iter().all(|(alias, grant)| {
+                grants.and_then(|grants| grants.get(alias)) == Some(grant)
+            }),
+            "resource pool HTTP grant does not match the prepared Service"
+        );
+        Ok(config)
     }
 
     /// Hold the same ASP store lock used to change task revisions throughout
@@ -1256,7 +1478,7 @@ impl Store {
             if operation.cancel_deployment {
                 finish_service_cancellation(tx, &mut service)?;
             } else {
-                service.state = "deleted".into();
+                service.mark_deleted();
             }
             tx.execute(
                 "DELETE FROM service_credentials WHERE service_id=?1",
@@ -1287,7 +1509,64 @@ fn recent(last_seen: u64) -> bool {
     last_seen != 0 && now().saturating_sub(last_seen) <= POOL_TIMEOUT_SECONDS
 }
 
+fn inline_bindings(
+    tx: &Transaction<'_>,
+    operation: Uuid,
+    fingerprint: &str,
+) -> Result<Option<InlineBindings>> {
+    ensure!(
+        request(tx, &format!("application-canceled:{operation}"), "canceled")?.is_none(),
+        "Application deployment was canceled"
+    );
+    request(tx, &format!("inline:{operation}"), fingerprint)?
+        .map(|json| serde_json::from_str(&json).context("invalid inline Service bindings"))
+        .transpose()
+}
+
+/// Expiry hides an unbound inline Service from inventory and capacity accounting.
+/// Only the original operation may reacquire its stored placement, before the
+/// usual read path projects expired Services as deleted. The caller's write
+/// transaction rolls the entire batch back if any pool or grant is unavailable.
+fn recover_inline_leases(
+    store: &Store,
+    tx: &Transaction<'_>,
+    operation: Uuid,
+    at: u64,
+) -> Result<()> {
+    let mut query = tx.prepare(
+        "SELECT document FROM services
+         WHERE json_extract(document,'$.inline_operation')=?1
+           AND json_extract(document,'$.lease_id')=?1
+           AND json_extract(document,'$.state')='application_reserved'
+           AND json_extract(document,'$.lease_until') <= ?2",
+    )?;
+    let expired = query
+        .query_map(params![operation.to_string(), at], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for raw in expired {
+        let mut service: Service = serde_json::from_str(&raw)?;
+        let pool = service
+            .pool_id
+            .context("Inline Service has no resource pool")?;
+        store.check_workload_config(&service)?;
+        check_pool(tx, pool, &service).map_err(|cause| {
+            if cause.is::<PlacementUnavailable>() {
+                cause.context(InlineCapacityUnavailable)
+            } else {
+                cause
+            }
+        })?;
+        service.lease_until = Some(at + LEASE_SECONDS);
+        // Count this debit when checking the next Service on the same pool.
+        save_service(tx, &service)?;
+    }
+    Ok(())
+}
+
 fn reserve_application_services(
+    store: &Store,
     tx: &Transaction<'_>,
     operation: Uuid,
     services: &[ApplicationService],
@@ -1298,6 +1577,10 @@ fn reserve_application_services(
         "Application deployment was canceled"
     );
     let now = now();
+    // Admin recovery replays the frozen Service IDs without the inline request.
+    if matches!(hold, ApplicationHold::Binding) {
+        recover_inline_leases(store, tx, operation, now)?;
+    }
     let held: usize = tx.query_row(
         "SELECT count(*) FROM services
          WHERE json_extract(document, '$.state') = 'application_reserved'
@@ -1355,12 +1638,18 @@ fn reserve_application_services(
             }
             check_pool(tx, pool, &service)?;
         }
+        // Recheck even when promoting or replaying a reservation. Dispatch of an
+        // already published binding must still reach per-Service reconciliation.
+        let bound = held > 0 && service.lease_until.is_none();
+        if !bound || !matches!(hold, ApplicationHold::Dispatch) {
+            store.check_workload_config(&service)?;
+        }
         service.state = "application_reserved".into();
         service.lease_id = Some(operation);
         // A binding can already have a published Realm, so a reservation replay
         // must preserve it. Only explicit cancellation or dispatch consumes it.
         service.lease_until = match hold {
-            ApplicationHold::Binding => None,
+            ApplicationHold::Binding | ApplicationHold::Dispatch => None,
             ApplicationHold::Reservation if held == 0 || service.lease_until.is_some() => {
                 Some(now + LEASE_SECONDS)
             }
@@ -1486,8 +1775,10 @@ fn request(tx: &Transaction<'_>, key: &str, fingerprint: &str) -> Result<Option<
 fn insert_service(tx: &Transaction<'_>, package: Package, name: String) -> Result<Service> {
     let service = Service {
         id: Uuid::new_v4(),
+        inline_operation: None,
         name,
         prepared_resources: Some(Resources::for_profile(&package.profile)),
+        workload_config: None,
         package,
         state: "available".into(),
         pool_id: None,
@@ -1570,6 +1861,7 @@ fn claim_next_task(
     enabled: bool,
     invite_capable: bool,
     mut offer_invite: impl FnMut(&Task) -> Result<ServiceAdmission>,
+    prepare_config: impl Fn(&Service) -> Result<PreparedConfig>,
 ) -> Result<Option<DeliveredTask>> {
     let mut query = tx.prepare(
         "SELECT document,task FROM operations
@@ -1582,11 +1874,12 @@ fn claim_next_task(
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
     let mut waiting = Vec::new();
+    let mut failed = Vec::new();
     let mut delivery = None;
     for row in rows {
         let (document, task) = row?;
         let mut operation: Operation = serde_json::from_str(&document)?;
-        let task: Task = serde_json::from_str(&task)?;
+        let mut task: Task = serde_json::from_str(&task)?;
         if task.pool_id != pool || (task.agent_redeems_invite && !invite_capable) {
             continue;
         }
@@ -1607,6 +1900,18 @@ fn claim_next_task(
         if starts_workload && check_dependencies(tx, &mut service)?.is_none() {
             continue;
         }
+
+        let workload_config = if starts_workload {
+            match prepare_config(&service) {
+                Ok(config) => Some(config),
+                Err(error) => {
+                    failed.push((service, operation, error.to_string()));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
 
         // Check the current invitation under the lock that protects this task
         // revision. A parked task becomes claimable once the Owner's new code
@@ -1631,13 +1936,20 @@ fn claim_next_task(
         operation.phase = Phase::Running;
         operation.claimed = true;
         save_operation(tx, &operation)?;
+        if let Some(config) = workload_config {
+            task.deployment.workload_config = config.values;
+            task.deployment.http_terminals = config.terminals;
+        }
         delivery = Some(DeliveredTask {
             task,
             service_admission,
         });
         break;
     }
-    // Persist the parks once the cursor has stopped reading operations.
+    // Persist the rejected and parked tasks once the cursor has stopped reading operations.
+    for (mut service, mut operation, reason) in failed {
+        fail_agent_task(tx, &mut service, &mut operation, &reason)?;
+    }
     for operation in waiting {
         save_operation(tx, &operation)?;
     }
@@ -1670,7 +1982,12 @@ fn expire_at(service: &mut Service, at: u64) {
     if service.lease_until.is_some_and(|deadline| deadline <= at)
         && matches!(service.state.as_str(), "reserved" | "application_reserved")
     {
-        service.state = "available".into();
+        if service.inline_operation.is_some() {
+            service.mark_deleted();
+            service.pool_id = None;
+        } else {
+            service.state = "available".into();
+        }
         service.lease_id = None;
         service.lease_until = None;
     }
@@ -1900,6 +2217,7 @@ fn finish_service_cancellation(tx: &Transaction<'_>, service: &mut Service) -> R
         "DELETE FROM service_credentials WHERE service_id=?1",
         [service.id.to_string()],
     )?;
+    service.workload_config = None;
     service.state = "canceled".into();
     service.pool_id = None;
     service.deployment = None;
@@ -1908,9 +2226,8 @@ fn finish_service_cancellation(tx: &Transaction<'_>, service: &mut Service) -> R
     Ok(())
 }
 
-// Acknowledge invalid reports only after verifying the pool and claimed task.
-// Otherwise one bad report would prevent the Agent from receiving later tasks.
-fn reject_claimed_report(
+// Clear a failed task so it cannot prevent the Agent from receiving later tasks.
+fn fail_agent_task(
     tx: &Transaction<'_>,
     service: &mut Service,
     operation: &mut Operation,
@@ -1969,7 +2286,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
         report.phase,
         Phase::Succeeded | Phase::Failed | Phase::Running
     ) {
-        return reject_claimed_report(
+        return fail_agent_task(
             tx,
             &mut service,
             &mut operation,
@@ -1977,7 +2294,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
         );
     }
     if report.detail.len() > 4096 {
-        return reject_claimed_report(
+        return fail_agent_task(
             tx,
             &mut service,
             &mut operation,
@@ -1988,7 +2305,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
         && matches!(operation.action, Action::Start | Action::Restart)
         && report.actr_id.is_none()
     {
-        return reject_claimed_report(
+        return fail_agent_task(
             tx,
             &mut service,
             &mut operation,
@@ -1997,7 +2314,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
     }
     if let Some(actr_id) = &report.actr_id {
         let Ok(reported) = actr_protocol::ActrId::from_string_repr(actr_id) else {
-            return reject_claimed_report(
+            return fail_agent_task(
                 tx,
                 &mut service,
                 &mut operation,
@@ -2005,7 +2322,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
             );
         };
         if service.realm.as_deref() != Some(reported.realm.as_str()) {
-            return reject_claimed_report(
+            return fail_agent_task(
                 tx,
                 &mut service,
                 &mut operation,
@@ -2017,7 +2334,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
             .as_ref()
             .is_some_and(|existing| existing != actr_id)
         {
-            return reject_claimed_report(
+            return fail_agent_task(
                 tx,
                 &mut service,
                 &mut operation,
@@ -2052,16 +2369,22 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
         finish_service_cancellation(tx, &mut service)?;
         operation.detail = "Deployment canceled and reservation released".into();
     } else if report.phase == Phase::Succeeded {
-        service.state = match operation.action {
-            Action::Start | Action::Restart => "running",
-            Action::Stop => "stopped",
+        match operation.action {
+            Action::Start | Action::Restart => {
+                service.state = "running".into();
+                service.observed = service.observed.filter(|observation| {
+                    observation.sample.revision == service.revision
+                        && observation.sample.health == WorkloadHealth::Ready
+                });
+            }
+            Action::Stop => service.state = "stopped".into(),
             Action::Delete if realm_has_other_services(tx, &service)? => {
                 tx.execute(
                     "DELETE FROM service_credentials WHERE service_id=?1",
                     [service.id.to_string()],
                 )?;
                 operation.detail = "Service resources cleared".into();
-                "deleted"
+                service.mark_deleted();
             }
             Action::Delete => {
                 service.pool_id = None;
@@ -2069,10 +2392,9 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
                 service.lease_until = None;
                 operation.phase = Phase::Running;
                 operation.detail = "Service resources cleared; retiring Realm".into();
-                "retiring"
+                service.state = "retiring".into();
             }
         }
-        .into();
     }
     save_service(tx, &service)?;
     save_operation(tx, &operation)
@@ -2348,12 +2670,282 @@ mod tests {
         Ok((dir, store, pool, services))
     }
 
+    fn inline_specs(
+        store: &Store,
+        pool: Uuid,
+        ids: [Uuid; 2],
+    ) -> Result<BTreeMap<String, NewService>> {
+        ["main", "worker"]
+            .into_iter()
+            .zip(ids)
+            .map(|(alias, id)| {
+                let item = store.service(id)?;
+                Ok((
+                    alias.to_owned(),
+                    NewService {
+                        resources: item.prepared_resources(),
+                        package: item.package,
+                        pool,
+                        configuration: PreparedConfig::default(),
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn inline_services_reserve_together_replay_and_cancel_without_becoming_available() -> Result<()>
+    {
+        let (_dir, store, pool, [a, b]) = application_fixture()?;
+        let batch = || inline_specs(&store, pool, [a, b]);
+        let operation = Uuid::new_v4();
+        store.delete_prepared(a)?;
+        assert!(
+            store
+                .reserve_inline(operation, "batch", "main", batch()?)
+                .is_err()
+        );
+        assert_eq!(store.services()?.len(), 2);
+        assert!(store.inline_bindings(operation, "batch")?.is_none());
+        store.delete_prepared(b)?;
+        let service = store.reserve_inline(operation, "batch", "main", batch()?)?;
+        let replay = store.reserve_inline(operation, "batch", "main", batch()?)?;
+        assert_eq!(service.service_id, replay.service_id);
+        assert_eq!(service.dependency_services, replay.dependency_services);
+        assert!(store.inline_bindings(operation, "other").is_err());
+        for id in [service.service_id, service.dependency_services["worker"]] {
+            assert_eq!(store.service(id)?.state, "application_reserved");
+            assert!(
+                store
+                    .place_prepared(id, pool, store.service(id)?.resources())
+                    .is_err()
+            );
+        }
+        store.cancel_application(operation)?;
+        assert!(store.inline_bindings(operation, "batch").is_err());
+        for id in [service.service_id, service.dependency_services["worker"]] {
+            let canceled = store.service(id)?;
+            assert_eq!(canceled.state, "deleted");
+            assert!(canceled.pool_id.is_none());
+        }
+        let another = store.reserve_inline(Uuid::new_v4(), "another", "main", batch()?)?;
+        let mut expired = store.service(another.service_id)?;
+        expire_at(&mut expired, u64::MAX);
+        assert_eq!(expired.state, "deleted");
+        assert!(expired.pool_id.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn inline_rollback_frees_capacity_without_canceling_the_request() -> Result<()> {
+        let (_dir, store, pool, ids) = application_fixture()?;
+        for id in ids {
+            store.delete_prepared(id)?;
+        }
+        let op = Uuid::new_v4();
+        let reserve = |operation| {
+            store.reserve_inline(operation, "batch", "main", inline_specs(&store, pool, ids)?)
+        };
+        let original = reserve(op)?;
+        store.release_inline(op, "different")?;
+        assert!(reserve(Uuid::new_v4()).is_err());
+
+        // The Admin transaction failed. Other applications can use the full pool.
+        store.release_inline(op, "batch")?;
+        let other = Uuid::new_v4();
+        reserve(other)?;
+        assert!(reserve(op).is_err());
+        store.cancel_application(other)?;
+        let retry = reserve(op)?;
+        assert_eq!(retry.service_id, original.service_id);
+        assert_eq!(retry.dependency_services, original.dependency_services);
+        for id in [retry.service_id, retry.dependency_services["worker"]] {
+            let restored = store.service(id)?;
+            assert_eq!(restored.lease_id, Some(op));
+            assert_eq!(restored.pool_id, Some(pool));
+        }
+        store.cancel_application(op)?;
+        assert!(reserve(op).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn expired_inline_batch_rebinds_after_restart_with_frozen_ids_and_config() -> Result<()> {
+        let (dir, store, pool, ids) = configured_application_fixture()?;
+        let mut specs = inline_specs(&store, pool, ids)?;
+        specs.get_mut("main").unwrap().configuration = crate::workload_config::test_config();
+        for id in ids {
+            store.delete_prepared(id)?;
+        }
+        let op = Uuid::new_v4();
+        let bindings = store.reserve_inline(op, "batch", "main", specs)?;
+        let service_ids = [bindings.service_id, bindings.dependency_services["worker"]];
+        let placements = [
+            placement(&store, service_ids[0])?,
+            placement(&store, service_ids[1])?,
+        ];
+        // Crash after the Admin plan commits, before ASP has made the binding durable.
+        store.tx(|tx| {
+            let count = tx.execute(
+                "UPDATE services SET document=json_set(document,'$.lease_until',1)
+                 WHERE json_extract(document,'$.inline_operation')=?1",
+                [op.to_string()],
+            )?;
+            assert_eq!(count, 2);
+            Ok(())
+        })?;
+        let grants = store.2.clone();
+        drop(store);
+        let store = Store::open(&dir.path().join("asp.db"))?
+            .with_workload_config(Some(&dir.path().join("workload-key")), grants)?;
+        let competing = store.prepare(
+            store.service(ids[1])?.package,
+            "competing".into(),
+            pool,
+            store.service(ids[1])?.resources(),
+            "other",
+            "other",
+        )?;
+        let bind = || store.reserve_application(op, &placements, ApplicationHold::Binding);
+        let error = bind().unwrap_err();
+        assert!(is_transient_error(&error));
+        for id in service_ids {
+            assert!(store.service(id)?.pool_id.is_none(), "partial recovery");
+        }
+        store.delete_prepared(competing.id)?;
+        bind()?;
+        bind()?;
+        // A late rollback must never undo the now durable binding.
+        store.release_inline(op, "batch")?;
+        let pools = store.application_placements(op, &service_ids)?;
+        for id in service_ids {
+            assert_eq!(pools[&id], pool);
+            assert!(store.service(id)?.lease_until.is_none());
+        }
+        let config = store.open_workload_config(pool, &store.service(bindings.service_id)?)?;
+        assert_eq!(
+            config.values.0,
+            crate::workload_config::test_config().values.0
+        );
+        Ok(())
+    }
+
+    fn configured_application_fixture() -> Result<(tempfile::TempDir, Store, Uuid, [Uuid; 2])> {
+        let (dir, store, pool, [primary, other]) = application_fixture()?;
+        let service = store.service(primary)?;
+        let resources = service.prepared_resources();
+        store.delete_prepared(primary)?;
+        let key = dir.path().join("workload-key");
+        std::fs::write(&key, "ab".repeat(32))?;
+        let config = crate::workload_config::test_config();
+        let grants = BTreeMap::from([(
+            service.package.service.sha256.clone(),
+            config.terminals.clone(),
+        )]);
+        let store = store.with_workload_config(Some(&key), BTreeMap::from([(pool, grants)]))?;
+        let prepared = store.prepare_configured(
+            service.package,
+            service.name,
+            pool,
+            resources,
+            ("configured", "fingerprint"),
+            config,
+        )?;
+        Ok((dir, store, pool, [prepared.id, other]))
+    }
+
     fn placement(store: &Store, id: Uuid) -> Result<ApplicationService> {
         Ok(ApplicationService {
             id,
             artifact: store.service(id)?.package.service,
             dependencies: BTreeMap::new(),
         })
+    }
+
+    #[test]
+    fn reservation_and_binding_recheck_every_service_after_restart() -> Result<()> {
+        for (change, reason) in [
+            ("revoked", "resource pool HTTP grant"),
+            ("changed", "resource pool HTTP grant"),
+            ("missing-key", "encryption is not configured"),
+            ("rotated-key", "could not decrypt workload configuration"),
+        ] {
+            let (dir, store, pool, [configured, other]) = configured_application_fixture()?;
+            let placements = [placement(&store, other)?, placement(&store, configured)?];
+            let operation = Uuid::new_v4();
+            store.reserve_application(operation, &placements, ApplicationHold::Reservation)?;
+            let mut grants = store.2.clone();
+            drop(store);
+
+            let path = dir.path().join("workload-key");
+            let mut key = Some(path.as_path());
+            match change {
+                "revoked" => grants.clear(),
+                "changed" => {
+                    let digest = &placements[1].artifact.sha256;
+                    let terminals = grants.get_mut(&pool).unwrap().get_mut(digest).unwrap();
+                    terminals.get_mut("search").unwrap().bearer = false;
+                }
+                "missing-key" => key = None,
+                "rotated-key" => std::fs::write(&path, "cd".repeat(32))?,
+                _ => unreachable!(),
+            }
+            let store =
+                Store::open(&dir.path().join("asp.db"))?.with_workload_config(key, grants)?;
+            let error = store
+                .reserve_application(operation, &placements, ApplicationHold::Binding)
+                .unwrap_err();
+            assert!(error.to_string().contains(reason), "{change}: {error}");
+            for id in [other, configured] {
+                let service = store.service(id)?;
+                assert_eq!(service.lease_id, Some(operation));
+                assert!(service.lease_until.is_some());
+            }
+
+            store.cancel_application(operation)?;
+            let error = store
+                .reserve_application(Uuid::new_v4(), &placements, ApplicationHold::Reservation)
+                .unwrap_err();
+            assert!(error.to_string().contains(reason), "{change}: {error}");
+            for id in [other, configured] {
+                let service = store.service(id)?;
+                assert_eq!(service.state, "available");
+                assert!(service.lease_id.is_none() && service.realm.is_none());
+            }
+            assert!(store.operations()?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn binding_replay_rechecks_grants_but_published_dispatch_can_reconcile() -> Result<()> {
+        let (_dir, mut store, pool, [id, _]) = configured_application_fixture()?;
+        let operation_id = Uuid::new_v4();
+        let placements = vec![placement(&store, id)?];
+        store.reserve_application(operation_id, &placements, ApplicationHold::Binding)?;
+        store.2.clear();
+        assert!(
+            store
+                .reserve_application(operation_id, &placements, ApplicationHold::Binding)
+                .is_err()
+        );
+        let input = crate::protocol::DispatchApplication {
+            operation_id,
+            service_id: id,
+            dependency_services: BTreeMap::new(),
+            placements: BTreeMap::from([(id, pool)]),
+            realm_profile: "signed profile".into(),
+            agent_redeems_invite: false,
+        };
+        let operation =
+            store.launch_application(&input, placements, "dispatch", "test@example.com", true)?;
+        let error = store
+            .check_workload_config(&store.service(id)?)
+            .unwrap_err();
+        assert!(error.to_string().contains("resource pool HTTP grant"));
+        store.provisioning_failed(operation, error.to_string())?;
+        assert_eq!(store.service(id)?.state, "failed");
+        Ok(())
     }
 
     #[test]
@@ -2704,6 +3296,8 @@ mod tests {
             service_href: String::new(),
             dependencies: BTreeMap::new(),
             public_https: BTreeMap::new(),
+            http_terminals: Default::default(),
+            workload_config: Default::default(),
             generate_peer_acl: false,
             open_join: true,
             profile_sequence: 1,
@@ -2767,6 +3361,59 @@ mod tests {
             actr_id,
             detail: "completed".into(),
         }
+    }
+
+    #[test]
+    fn moving_prepared_service_requires_matching_http_grants() -> Result<()> {
+        let (_dir, mut store, original_pool, [service_id, _]) = configured_application_fixture()?;
+        let terminals = crate::workload_config::test_config().terminals;
+        let capacity = store.pools()?.remove(0).capacity;
+        let target_pool = Uuid::new_v4();
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                params![
+                    target_pool.to_string(),
+                    serde_json::to_string(&capacity)?,
+                    now()
+                ],
+            )?;
+            Ok(())
+        })?;
+
+        let original = store.service(service_id)?;
+        let resources = original.prepared_resources();
+        assert!(
+            store
+                .place_prepared(service_id, target_pool, resources)
+                .is_err()
+        );
+        assert_eq!(store.service(service_id)?.pool_id, Some(original_pool));
+
+        let mut different = terminals.clone();
+        different.get_mut("search").unwrap().method = "POST".into();
+        store.2.insert(
+            target_pool,
+            BTreeMap::from([(original.package.service.sha256.clone(), different)]),
+        );
+        assert!(
+            store
+                .place_prepared(service_id, target_pool, resources)
+                .is_err()
+        );
+        assert_eq!(store.service(service_id)?.pool_id, Some(original_pool));
+
+        store.2.insert(
+            target_pool,
+            BTreeMap::from([(original.package.service.sha256.clone(), terminals.clone())]),
+        );
+        let moved = store.place_prepared(service_id, target_pool, resources)?;
+        assert_eq!(moved.pool_id, Some(target_pool));
+        assert_eq!(
+            store.open_workload_config(target_pool, &moved)?.terminals,
+            terminals
+        );
+        Ok(())
     }
 
     #[test]
@@ -3101,6 +3748,63 @@ mod tests {
     }
 
     #[test]
+    fn invalid_workload_config_does_not_block_other_tasks() -> Result<()> {
+        use crate::protocol::DispatchApplication;
+
+        for revoked_grant in [true, false] {
+            let (dir, mut store, pool, [invalid, healthy]) = configured_application_fixture()?;
+            let provision = |service_id, realm: &str| -> Result<Operation> {
+                let request = DispatchApplication {
+                    operation_id: Uuid::new_v4(),
+                    service_id,
+                    dependency_services: BTreeMap::new(),
+                    placements: BTreeMap::from([(service_id, pool)]),
+                    realm_profile: "signed profile".into(),
+                    agent_redeems_invite: false,
+                };
+                let operation = store.launch_application(
+                    &request,
+                    vec![placement(&store, service_id)?],
+                    realm,
+                    realm,
+                    true,
+                )?;
+                let mut deployment = deployment_fixture(&store.service(service_id)?);
+                deployment.realm = realm.into();
+                store.provisioned(operation.clone(), deployment, None)?;
+                Ok(operation)
+            };
+            let rejected = provision(invalid, "invalid@example.com")?;
+            let next = provision(healthy, "healthy@example.com")?;
+
+            // Change the grant or key after provisioning but before the Agent polls.
+            if revoked_grant {
+                store.2.clear();
+            } else {
+                let replacement = dir.path().join("replacement-workload-key");
+                std::fs::write(&replacement, "cd".repeat(32))?;
+                store.1 = Some(crate::workload_config::ConfigKey::read(&replacement)?);
+            }
+            let delivered = store
+                .poll_next_task(pool, "certificate", false, |_| unreachable!())?
+                .context("unrelated Service must still be dispatched in the same poll")?;
+            assert_eq!(delivered.task.operation_id, next.id);
+            assert!(delivered.task.deployment.workload_config.is_empty());
+            let operation = store.operation(rejected.id)?;
+            assert_eq!(operation.phase, Phase::Failed);
+            assert!(!operation.claimed);
+            let reason = if revoked_grant {
+                "resource pool HTTP grant does not match the prepared Service"
+            } else {
+                "could not decrypt workload configuration"
+            };
+            assert!(operation.detail.contains(reason));
+            assert_eq!(store.service(invalid)?.state, "failed");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn invalid_claimed_reports_fail_without_poisoning_poll() -> Result<()> {
         for case in ["missing", "malformed", "realm", "detail", "phase"] {
             let (_dir, store, pool, [upstream, downstream]) = application_fixture()?;
@@ -3220,6 +3924,58 @@ mod tests {
                 .is_none()
         );
         assert_eq!(store.service(downstream)?.state, "running");
+        Ok(())
+    }
+
+    #[test]
+    fn start_completion_supersedes_pending_health_but_not_later_failures() -> Result<()> {
+        let (_dir, store, pool, [id, dependent]) = application_fixture()?;
+        let capacity = dependent_application(&store, pool, id, dependent)?;
+        store.provisioned(
+            pending_job(&store, id)?,
+            deployment_fixture(&store.service(id)?),
+            None,
+        )?;
+        let task = store
+            .poll(pool, "certificate", &capacity, &[], &[], false)?
+            .unwrap();
+        let sample = WorkloadObservation {
+            service_id: id,
+            revision: task.revision,
+            health: WorkloadHealth::NotReady,
+            reason: Some("systemd unit is activating (start)".into()),
+        };
+        let poll = |reports: &[Report], sample: &WorkloadObservation| {
+            store.poll(
+                pool,
+                "certificate",
+                &capacity,
+                reports,
+                std::slice::from_ref(sample),
+                true,
+            )?;
+            Ok::<_, anyhow::Error>(store.service(id)?.workload_health(now()).0)
+        };
+        assert_eq!(poll(&[], &sample)?, WorkloadHealth::Unknown);
+        let success = successful_report(&task, Some("1.test@example.com".into()));
+        assert_eq!(
+            poll(std::slice::from_ref(&success), &sample)?,
+            WorkloadHealth::Unknown
+        );
+        assert_eq!(store.service(id)?.state, "running");
+        let ready = WorkloadObservation {
+            health: WorkloadHealth::Ready,
+            reason: None,
+            ..sample.clone()
+        };
+        assert_eq!(poll(&[], &ready)?, WorkloadHealth::Ready);
+        let failed = WorkloadObservation {
+            reason: Some("process exited".into()),
+            ..sample
+        };
+        // A replayed success cannot erase a subsequent negative observation.
+        assert_eq!(poll(&[success], &failed)?, WorkloadHealth::NotReady);
+        assert_eq!(poll(&[], &ready)?, WorkloadHealth::Ready);
         Ok(())
     }
 
@@ -3372,8 +4128,61 @@ mod tests {
     }
 
     #[test]
+    fn configured_task_delivers_secrets_only_to_agent_and_clears_them_on_shared_realm_delete()
+    -> Result<()> {
+        let (_dir, store, pool, [upstream, downstream]) = configured_application_fixture()?;
+        let capacity = dependent_application(&store, pool, upstream, downstream)?;
+        let operation = pending_job(&store, upstream)?;
+        store.provisioned(
+            operation.clone(),
+            deployment_fixture(&store.service(upstream)?),
+            None,
+        )?;
+        let task = store
+            .poll(pool, "certificate", &capacity, &[], &[], false)?
+            .unwrap();
+        let expected = crate::workload_config::test_config();
+        assert_eq!(task.deployment.http_terminals, expected.terminals);
+        assert_eq!(task.deployment.workload_config.0, expected.values.0);
+        store.tx(|tx| {
+            let (service, queued): (String, String) = tx.query_row(
+                "SELECT s.document, o.task FROM services s JOIN operations o ON s.id = o.service_id WHERE o.id = ?1",
+                [operation.id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            for document in [service, queued] {
+                assert!(!document.contains("private-endpoint"));
+                assert!(!document.contains("test-credential"));
+                assert!(!document.contains("http_terminals"));
+            }
+            Ok(())
+        })?;
+        let report = successful_report(&task, Some("1.test@example.com".into()));
+        store.poll(pool, "certificate", &capacity, &[report], &[], true)?;
+        store.action(upstream, Action::Delete, "delete-configured")?;
+        let cleanup = store
+            .poll(pool, "certificate", &capacity, &[], &[], false)?
+            .unwrap();
+        assert_eq!(cleanup.action, Action::Delete);
+        assert!(cleanup.deployment.http_terminals.is_empty());
+        assert!(cleanup.deployment.workload_config.is_empty());
+        store.poll(
+            pool,
+            "certificate",
+            &capacity,
+            &[successful_report(&cleanup, None)],
+            &[],
+            true,
+        )?;
+        let deleted = store.service(upstream)?;
+        assert_eq!(deleted.state, "deleted");
+        assert!(deleted.workload_config.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn queued_but_unclaimed_deployment_is_canceled_without_agent_cleanup() -> Result<()> {
-        let (_dir, store, pool, [upstream, downstream]) = application_fixture()?;
+        let (_dir, store, pool, [upstream, downstream]) = configured_application_fixture()?;
         let capacity = dependent_application(&store, pool, upstream, downstream)?;
         store.provisioned(
             pending_job(&store, upstream)?,
@@ -3383,6 +4192,7 @@ mod tests {
         let cancellation = store.cancel_service_deployment(upstream, Uuid::new_v4())?;
         assert_eq!(cancellation.phase, Phase::Succeeded);
         assert_eq!(store.service(upstream)?.pool_id, None);
+        assert!(store.service(upstream)?.workload_config.is_none());
         assert!(
             store
                 .poll(pool, "certificate", &capacity, &[], &[], false)?
@@ -3393,7 +4203,7 @@ mod tests {
 
     #[test]
     fn claimed_deployment_keeps_budget_until_agent_cleans_up() -> Result<()> {
-        let (_dir, store, pool, [upstream, downstream]) = application_fixture()?;
+        let (_dir, store, pool, [upstream, downstream]) = configured_application_fixture()?;
         let capacity = dependent_application(&store, pool, upstream, downstream)?;
         store.provisioned(
             pending_job(&store, upstream)?,
@@ -3424,6 +4234,7 @@ mod tests {
         );
         assert_eq!(store.service(upstream)?.state, "canceled");
         assert_eq!(store.service(upstream)?.pool_id, None);
+        assert!(store.service(upstream)?.workload_config.is_none());
         Ok(())
     }
 
@@ -3657,6 +4468,7 @@ mod tests {
         })?;
         let mk_service = |name: &str, state: &str, realm: &str, pool_id: Option<Uuid>| Service {
             id: Uuid::new_v4(),
+            inline_operation: None,
             name: name.into(),
             package: Package {
                 name: "acme.example/svc@1.0.0".into(),
@@ -3671,6 +4483,7 @@ mod tests {
                 publisher_id: None,
             },
             prepared_resources: None,
+            workload_config: None,
             state: state.into(),
             pool_id,
             lease_id: None,
@@ -3701,6 +4514,8 @@ mod tests {
                 generate_peer_acl: false,
                 dependencies: BTreeMap::new(),
                 public_https: BTreeMap::new(),
+                http_terminals: Default::default(),
+                workload_config: Default::default(),
                 cpu_millis: 500,
                 memory_bytes: 512 * 1024 * 1024,
                 storage_bytes: 1024 * 1024 * 1024,
@@ -3769,6 +4584,7 @@ mod tests {
         let pool = Uuid::new_v4();
         let svc = Service {
             id: Uuid::new_v4(),
+            inline_operation: None,
             name: "Unprovisioned".into(),
             package: Package {
                 name: "acme.example/svc@1.0.0".into(),
@@ -3783,6 +4599,7 @@ mod tests {
                 publisher_id: None,
             },
             prepared_resources: None,
+            workload_config: None,
             state: "failed".into(),
             pool_id: Some(pool),
             lease_id: None,

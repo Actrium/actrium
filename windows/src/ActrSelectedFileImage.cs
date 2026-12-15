@@ -34,7 +34,7 @@ internal static class ActrSelectedFileImage
 
     private static async Task<byte[]?> DecodeAsync(ActrFileReferences.Lease file, bool thumbnail, CancellationToken cancellation)
     {
-        using var source = file.OpenImageStream(cancellation);
+        using var source = file.OpenReadStream(cancellation);
         using var input = source.AsRandomAccessStream();
         try
         {

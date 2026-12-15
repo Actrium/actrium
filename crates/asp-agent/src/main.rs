@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, process::Command, sync::watch};
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(180);
 const VM_STATE_DIR: &str = "/var/lib/asp-agent";
 const VM_WORKLOAD_CONTROL: &str = "/usr/local/libexec/asp-vm-workload-control";
@@ -59,6 +62,8 @@ enum Mode {
         fuel: WorkloadFuelArgs,
         #[arg(long)]
         systemd_notify: bool,
+        #[arg(long)]
+        monitor_resources: bool,
     },
     Ready {
         #[arg(long, conflicts_with = "ready_file")]
@@ -99,6 +104,9 @@ struct Config {
     workload_host_aliases: Vec<HostAlias>,
     #[serde(default = "systemctl")]
     systemctl: PathBuf,
+    #[cfg(target_os = "macos")]
+    #[serde(default = "actr_path")]
+    macos_actr: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +125,11 @@ struct HostAlias {
 
 fn systemctl() -> PathBuf {
     "/usr/bin/systemctl".into()
+}
+
+#[cfg(target_os = "macos")]
+fn actr_path() -> PathBuf {
+    "/usr/local/bin/actr".into()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -146,6 +159,10 @@ struct Journal {
     report: Option<Report>,
 }
 
+fn journal_path(state: &Path, service_id: Uuid) -> PathBuf {
+    state.join("journal").join(format!("{service_id}.json"))
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Deletion {
     volume: Option<String>,
@@ -154,7 +171,7 @@ struct Deletion {
 
 async fn capacity(config: &Config) -> Result<Capacity> {
     let mut capacity = config.capacity.clone();
-    if capacity.backend == Backend::Vm {
+    if matches!(capacity.backend, Backend::Vm | Backend::Macos) {
         if let Ok(cpus) = std::thread::available_parallelism() {
             capacity.cpu_millis = capacity.cpu_millis.min(cpus.get() as u64 * 1000);
         }
@@ -168,6 +185,12 @@ async fn capacity(config: &Config) -> Result<Capacity> {
             }) {
                 capacity.memory_bytes = capacity.memory_bytes.min(kib.saturating_mul(1024));
             }
+        }
+        #[cfg(target_os = "macos")]
+        if capacity.backend == Backend::Macos {
+            let bytes = command(Path::new("/usr/sbin/sysctl"), &["-n", "hw.memsize"], None).await?;
+            let total: u64 = String::from_utf8(bytes)?.trim().parse()?;
+            capacity.memory_bytes = capacity.memory_bytes.min(total);
         }
         return Ok(capacity);
     }
@@ -319,12 +342,21 @@ async fn main() -> Result<()> {
             actr,
             fuel,
             systemd_notify,
+            monitor_resources,
         } => {
             let source = deployment
                 .parent()
                 .context("missing deployment directory")?;
-            workload(
-                serde_json::from_slice(&fs::read(&deployment)?)?,
+            let document: RuntimeDeployment<Deployment> =
+                serde_json::from_slice(&fs::read(&deployment)?)?;
+            #[cfg(target_os = "macos")]
+            let limits = (
+                document.deployment.cpu_millis,
+                document.deployment.memory_bytes,
+                document.deployment.storage_bytes,
+            );
+            let work = workload(
+                document,
                 &state,
                 &actr,
                 source,
@@ -333,8 +365,18 @@ async fn main() -> Result<()> {
                     .map(PathBuf::from)
                     .unwrap_or_else(|| state.join("ready-actor")),
                 fuel,
-            )
-            .await
+            );
+            #[cfg(target_os = "macos")]
+            if monitor_resources {
+                fs::create_dir_all(&state)?;
+                return tokio::select! {
+                    result = work => result,
+                    result = macos::monitor(std::process::id(), state.clone(), limits) => result,
+                };
+            }
+            #[cfg(not(target_os = "macos"))]
+            ensure!(!monitor_resources, "resource monitoring requires macOS");
+            work.await
         }
         Mode::Ready { state, ready_file } => {
             let path = ready_file
@@ -544,6 +586,32 @@ async fn run(config: Config) -> Result<()> {
             && config.asp_url.fragment().is_none(),
         "ASP URL must be an HTTPS origin"
     );
+    if config.capacity.backend == Backend::Macos {
+        ensure!(cfg!(target_os = "macos"), "macos backend requires macOS");
+        ensure!(
+            config
+                .capacity
+                .profiles
+                .iter()
+                .all(|profile| profile == "actr.component/1"),
+            "macos backend supports only actr.component/1"
+        );
+        ensure!(
+            config.capacity.architecture == std::env::consts::ARCH,
+            "macos backend architecture must match the host"
+        );
+        ensure!(
+            config.capacity.cpu_millis > 0
+                && config.capacity.memory_bytes > 0
+                && config.capacity.storage_bytes > 0,
+            "macos capacity budgets must be positive"
+        );
+        #[cfg(target_os = "macos")]
+        {
+            macos::validate_state(&config.state)?;
+            macos::validate_domain().await?;
+        }
+    }
     if config.capacity.backend == Backend::Vm {
         use std::os::unix::fs::PermissionsExt;
 
@@ -568,6 +636,10 @@ async fn run(config: Config) -> Result<()> {
     lock.try_lock()
         .context("another Agent already owns this state directory")?;
     fs::create_dir_all(config.state.join("journal"))?;
+    #[cfg(target_os = "macos")]
+    if config.capacity.backend == Backend::Macos {
+        macos::restore(&config).await?;
+    }
     if config.capacity.backend == Backend::Kubernetes {
         config
             .namespace
@@ -633,6 +705,7 @@ async fn run(config: Config) -> Result<()> {
     };
     let config = Arc::new(config);
     let (samples, mut observations) = watch::channel(None);
+    let mut completed_starts = BTreeMap::new();
     tokio::spawn(observe_workloads(config.clone(), samples));
     let mut next_refresh_attempt = tokio::time::Instant::now();
     loop {
@@ -666,7 +739,7 @@ async fn run(config: Config) -> Result<()> {
             .json(&Poll {
                 capacity: capacity.clone(),
                 reports: report.iter().cloned().collect(),
-                observations: fresh_observations(&mut observations),
+                observations: fresh_observations(&mut observations, &mut completed_starts),
                 busy: false,
                 managed_service_invite_v1: true,
             })
@@ -728,7 +801,7 @@ async fn run(config: Config) -> Result<()> {
                     _ = tokio::time::sleep(Duration::from_secs(25)) => {
                         let heartbeat = client.post(endpoint.clone()).json(&Poll {
                             capacity: capacity.clone(), reports: Vec::new(),
-                            observations: fresh_observations(&mut observations), busy: true,
+                            observations: fresh_observations(&mut observations, &mut completed_starts), busy: true,
                             managed_service_invite_v1: true,
                         }).send();
                         if let Ok(Err(error)) = tokio::time::timeout(Duration::from_secs(5), heartbeat).await {
@@ -737,6 +810,14 @@ async fn run(config: Config) -> Result<()> {
                     }
                 }
             };
+            if result.phase == Phase::Succeeded
+                && matches!(task.action, Action::Start | Action::Restart)
+            {
+                completed_starts.insert(
+                    (task.service_id, task.revision),
+                    tokio::time::Instant::now(),
+                );
+            }
             private_write(&pending_path, &serde_json::to_vec(&result)?)?;
             report = Some(result);
         }
@@ -891,16 +972,29 @@ type ObservationBatch = Option<(tokio::time::Instant, Vec<WorkloadObservation>)>
 
 fn fresh_observations(
     receiver: &mut watch::Receiver<ObservationBatch>,
+    completed_starts: &mut BTreeMap<(Uuid, u64), tokio::time::Instant>,
 ) -> Vec<WorkloadObservation> {
     if !receiver.has_changed().unwrap_or(false) {
         return Vec::new();
     }
-    receiver
-        .borrow_and_update()
-        .as_ref()
-        .filter(|(time, _)| time.elapsed() < Duration::from_secs(30))
-        .map(|(_, observations)| observations.clone())
-        .unwrap_or_default()
+    let batch = receiver.borrow_and_update();
+    let Some((sampled_at, observations)) = batch.as_ref() else {
+        return Vec::new();
+    };
+    // Each backend samples the whole pool serially. Once a scan starts after
+    // completion, no older batch for this revision can arrive later.
+    completed_starts.retain(|_, completed| *completed >= *sampled_at);
+    if sampled_at.elapsed() >= Duration::from_secs(30) {
+        return Vec::new();
+    }
+    observations
+        .iter()
+        .filter(|sample| {
+            sample.health != WorkloadHealth::NotReady
+                || !completed_starts.contains_key(&(sample.service_id, sample.revision))
+        })
+        .cloned()
+        .collect()
 }
 
 async fn observe_workloads(config: Arc<Config>, samples: watch::Sender<ObservationBatch>) {
@@ -908,6 +1002,7 @@ async fn observe_workloads(config: Arc<Config>, samples: watch::Sender<Observati
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
+        let sampled_at = tokio::time::Instant::now();
         let observe = async {
             match config.capacity.backend {
                 Backend::Kubernetes => {
@@ -946,20 +1041,38 @@ async fn observe_workloads(config: Arc<Config>, samples: watch::Sender<Observati
                         .filter_map(|unit| observe_vm_unit(unit, &config.state))
                         .collect())
                 }
+                Backend::Macos => observe_macos(&config).await,
             }
         };
         match tokio::time::timeout(Duration::from_secs(10), observe).await {
             Ok(Ok(observations)) => {
-                if samples
-                    .send(Some((tokio::time::Instant::now(), observations)))
-                    .is_err()
-                {
+                if samples.send(Some((sampled_at, observations))).is_err() {
                     return;
                 }
             }
             Ok(Err(error)) => tracing::warn!(%error, "could not observe managed Workloads"),
             Err(_) => tracing::warn!("managed Workload observation timed out"),
         }
+    }
+}
+
+async fn observe_macos(config: &Config) -> Result<Vec<WorkloadObservation>> {
+    #[cfg(target_os = "macos")]
+    return macos::observe(config).await;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = config;
+        Err(anyhow!("macos backend requires macOS"))
+    }
+}
+
+async fn macos_task(config: &Config, task: &Task) -> Result<Option<String>> {
+    #[cfg(target_os = "macos")]
+    return macos::execute(config, task).await;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (config, task);
+        Err(anyhow!("macos backend requires macOS"))
     }
 }
 
@@ -1085,7 +1198,7 @@ fn observe_vm_unit(unit: &str, state: &Path) -> Option<WorkloadObservation> {
             reason: None,
         });
     }
-    let journal = fs::read(state.join("journal").join(format!("{service_id}.json")))
+    let journal = fs::read(journal_path(state, service_id))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Journal>(&bytes).ok());
     let revision = journal
@@ -1100,10 +1213,7 @@ fn observe_vm_unit(unit: &str, state: &Path) -> Option<WorkloadObservation> {
 }
 
 async fn execute(config: &Config, task: &Task) -> Result<Report> {
-    let path = config
-        .state
-        .join("journal")
-        .join(format!("{}.json", task.service_id));
+    let path = journal_path(&config.state, task.service_id);
     match fs::read(&path) {
         Ok(bytes) => {
             let prior: Journal = serde_json::from_slice(&bytes)?;
@@ -1147,6 +1257,7 @@ async fn execute(config: &Config, task: &Task) -> Result<Report> {
     let result = match config.capacity.backend {
         Backend::Vm => vm(config, task).await,
         Backend::Kubernetes => kubernetes(config, task).await,
+        Backend::Macos => macos_task(config, task).await,
     };
     let (phase, actr_id, detail) = match result {
         Ok(actr_id) => (
@@ -2228,6 +2339,9 @@ async fn workload(
     if let Some(ceiling) = fuel.wasm_max_fuel_per_invocation {
         config["hyper"]["wasm_max_fuel_per_invocation"] = json!(ceiling);
     }
+    if !deployment.workload_config.is_empty() {
+        config["hyper"]["workload_config"] = serde_json::to_value(&deployment.workload_config)?;
+    }
     let config_path = state.join("actr.toml");
     private_write(&config_path, toml::to_string(&config)?.as_bytes())?;
     let mut runtime = Command::new(actr);
@@ -2256,6 +2370,8 @@ async fn workload(
             source_sha256: deployment.package.service.sha256,
             dependencies: deployment.dependencies,
             public_https: deployment.public_https,
+            streaming_https: BTreeMap::new(),
+            http_terminals: deployment.http_terminals,
         };
         let path = state.join("managed-egress.json");
         private_write(&path, &serde_json::to_vec(&egress)?)?;
@@ -2710,6 +2826,39 @@ mod tests {
     }
 
     #[test]
+    fn stale_startup_sample_cannot_override_readiness_or_hide_other_failures() {
+        let (tx, mut rx) = watch::channel(None);
+        let start = tokio::time::Instant::now();
+        let sample = WorkloadObservation {
+            service_id: Uuid::new_v4(),
+            revision: 3,
+            health: WorkloadHealth::NotReady,
+            reason: Some("systemd unit is activating (start)".into()),
+        };
+        let other = WorkloadObservation {
+            service_id: Uuid::new_v4(),
+            ..sample.clone()
+        };
+        let mut completed = BTreeMap::from([((sample.service_id, sample.revision), start)]);
+        // The scan was in flight when the task finished, and came back later.
+        tx.send(Some((
+            start - Duration::from_secs(1),
+            vec![sample.clone(), other.clone()],
+        )))
+        .unwrap();
+        let batch = fresh_observations(&mut rx, &mut completed);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].service_id, other.service_id);
+        assert!(fresh_observations(&mut rx, &mut completed).is_empty());
+        tx.send(Some((start + Duration::from_secs(1), vec![sample.clone()])))
+            .unwrap();
+        let batch = fresh_observations(&mut rx, &mut completed);
+        assert_eq!(batch[0].service_id, sample.service_id);
+        assert_eq!(batch[0].health, WorkloadHealth::NotReady);
+        assert!(completed.is_empty());
+    }
+
+    #[test]
     fn systemd_restart_does_not_reuse_stale_ready_status() {
         let state = tempfile::tempdir().unwrap();
         let id = Uuid::new_v4();
@@ -2803,6 +2952,8 @@ mod tests {
             kubectl: None,
             workload_host_aliases: vec![],
             systemctl: "/bin/true".into(),
+            #[cfg(target_os = "macos")]
+            macos_actr: "/bin/true".into(),
         };
         let stale = Task {
             operation_id: op_new,
@@ -2836,6 +2987,8 @@ mod tests {
                 generate_peer_acl: false,
                 dependencies: BTreeMap::new(),
                 public_https: BTreeMap::new(),
+                http_terminals: Default::default(),
+                workload_config: Default::default(),
                 cpu_millis: 500,
                 memory_bytes: 512 * 1024 * 1024,
                 storage_bytes: 1024 * 1024 * 1024,

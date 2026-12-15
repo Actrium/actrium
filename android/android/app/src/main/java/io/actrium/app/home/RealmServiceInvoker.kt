@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class RealmServiceInvoker(
     context: Context,
     private val frontRevisions: FrontRevisionRegistry,
+    private val isRevisionLive: (tabId: String, frontRevision: String) -> Boolean,
     private val eventSink: (tabId: String, eventName: String, payloadJson: String) -> Unit,
 ) : KeelCapabilityBroker.ServiceInvoker {
     private val appContext = context.applicationContext
@@ -57,17 +58,24 @@ class RealmServiceInvoker(
         uploadId: String?,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
-        val requestGeneration = runtimeGenerations[request.tabId] ?: 0L
         scope.launch {
             val response = try {
-                checkRequestRevision(request)
+                awaitRequestRevisionActive(request)
+                val requestGeneration = runtimeGenerations[request.tabId] ?: 0L
                 val payload = Base64.decode(payloadBase64, Base64.DEFAULT)
                 require(payload.size <= MAX_RPC_PAYLOAD_BYTES) { "The Service payload exceeds 1 MiB" }
                 when (operation) {
                     "continue" -> {
                         val id = uploadId ?: error("The Service upload ID is missing")
                         val upload = activeUpload(request.tabId, id)
-                        require(upload.route == route) { "The Service upload route does not match" }
+                        // A continued upload legitimately moves on to a different
+                        // declared route: Guests open with BeginUpload, then
+                        // continue on FinishUpload or CancelStream. Only the
+                        // Front's declared routes are in scope here, matching
+                        // macOS RealmServiceBinding.callUpload.
+                        require(route in upload.runtime.routes) {
+                            "The Service route is not declared by this Front"
+                        }
                         callResult(upload.runtime.reference.callPeer(upload.runtime.target, route, payload, timeoutMs))
                     }
                     "call", "open" -> {
@@ -78,7 +86,7 @@ class RealmServiceInvoker(
                         } else {
                             val id = UUID.randomUUID().toString()
                             val key = uploadKey(request.tabId, id)
-                            val upload = Upload(request.tabId, runtime, route, System.currentTimeMillis())
+                            val upload = Upload(request.tabId, runtime, System.currentTimeMillis())
                             synchronized(uploads) {
                                 require(uploads.values.count { it.tabId == request.tabId } < MAX_UPLOADS_PER_TAB) {
                                     "Too many active Service uploads"
@@ -116,10 +124,10 @@ class RealmServiceInvoker(
         events: List<String>,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
-        val requestGeneration = runtimeGenerations[request.tabId] ?: 0L
         scope.launch {
             try {
-                checkRequestRevision(request)
+                awaitRequestRevisionActive(request)
+                val requestGeneration = runtimeGenerations[request.tabId] ?: 0L
                 require(events.isNotEmpty() && events.size == events.toSet().size) {
                     "The Service event subscription is empty or contains duplicates"
                 }
@@ -156,7 +164,7 @@ class RealmServiceInvoker(
     ) {
         scope.launch {
             try {
-                checkRequestRevision(request)
+                awaitRequestRevisionActive(request)
                 val subscription = eventSubscriptions[subscriptionId]
                 require(subscription != null && subscription.tabId == request.tabId) {
                     "The Service event subscription is unavailable"
@@ -180,10 +188,10 @@ class RealmServiceInvoker(
         streamId: String,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
-        val requestGeneration = runtimeGenerations[request.tabId] ?: 0L
         scope.launch {
             try {
-                checkRequestRevision(request)
+                awaitRequestRevisionActive(request)
+                val requestGeneration = runtimeGenerations[request.tabId] ?: 0L
                 require(STREAM_ID.matches(streamId)) { "The Service DataStream ID is invalid" }
                 val runtime = runtimeFor(request, requestGeneration)
                 val id = UUID.randomUUID().toString()
@@ -253,7 +261,7 @@ class RealmServiceInvoker(
     ) {
         scope.launch {
             try {
-                checkRequestRevision(request)
+                awaitRequestRevisionActive(request)
                 val registrations = replyStreams.values.filter {
                     it.tabId == request.tabId && it.streamId == streamId
                 }
@@ -277,7 +285,7 @@ class RealmServiceInvoker(
     ) {
         scope.launch {
             try {
-                checkRequestRevision(request)
+                awaitRequestRevisionActive(request)
                 require(STREAM_ID.matches(streamId)) { "The Service DataStream ID is invalid" }
                 require(chunkSize in 1..65_535) { "The Service upload chunk size is invalid" }
                 require((payloadBase64 != null) xor (fileSource != null)) {
@@ -334,14 +342,11 @@ class RealmServiceInvoker(
     ) {
         scope.launch {
             try {
-                checkRequestRevision(request)
-                val upload = activeUpload(request.tabId, uploadId)
-                upload.runtime.reference.callPeer(
-                    upload.runtime.target,
-                    upload.route,
-                    ByteArray(0),
-                    UPLOAD_CLOSE_TIMEOUT_MS,
-                )
+                awaitRequestRevisionActive(request)
+                activeUpload(request.tabId, uploadId)
+                // Guests already settled the upload through FinishUpload or
+                // CancelStream; macOS RealmServiceBinding.closeUpload only
+                // releases the pin, so no extra RPC goes to the Service.
                 uploads.remove(uploadKey(request.tabId, uploadId))
                 completion(KeelCapabilityResult.success())
             } catch (e: Exception) {
@@ -498,15 +503,29 @@ class RealmServiceInvoker(
         }
     }
 
-    private fun checkRequestRevision(request: KeelCapabilityRequest) {
-        check(isRequestRevisionCurrent(request)) {
+    private fun checkRequestCurrent(request: KeelCapabilityRequest, requestGeneration: Long) {
+        check(isRequestCurrent(request, requestGeneration)) {
             "The Front changed before the Service request was dispatched"
         }
     }
 
-    private fun checkRequestCurrent(request: KeelCapabilityRequest, requestGeneration: Long) {
-        check(isRequestCurrent(request, requestGeneration)) {
-            "The Front changed before the Service request was dispatched"
+    /** A committed candidate starts its Guest before the Host activates its
+     *  revision, so startup Service requests can arrive while publication is
+     *  still queued. Wait for the registry to activate the revision; fail fast
+     *  when the attachment is discarded ([isRevisionLive] turns false) or the
+     *  bounded activation deadline passes. */
+    private suspend fun awaitRequestRevisionActive(request: KeelCapabilityRequest) {
+        if (isRequestRevisionCurrent(request)) return
+        val deadline = System.currentTimeMillis() + ACTIVATION_WAIT_TIMEOUT_MS
+        while (true) {
+            if (!isRevisionLive(request.tabId, request.frontRevision)) {
+                error("The attachment was discarded before the Front activated")
+            }
+            if (isRequestRevisionCurrent(request)) return
+            if (System.currentTimeMillis() >= deadline) {
+                error("The Front did not activate before the Service deadline")
+            }
+            delay(ACTIVATION_POLL_INTERVAL_MS)
         }
     }
 
@@ -730,7 +749,6 @@ class RealmServiceInvoker(
     private data class Upload(
         val tabId: String,
         val runtime: Runtime,
-        val route: String,
         val createdAtMs: Long,
     )
 
@@ -742,9 +760,12 @@ class RealmServiceInvoker(
         private const val MAX_STREAMS_PER_TAB = 8
         private const val DISCOVERY_TIMEOUT_MS = 30_000L
         private const val DISCOVERY_RETRY_MS = 500L
+        // The Host publishes within its commit (20s) and adoption-final
+        // (25s) bounds; this backstop only fires on a wedged Host main thread.
+        private const val ACTIVATION_WAIT_TIMEOUT_MS = 35_000L
+        private const val ACTIVATION_POLL_INTERVAL_MS = 25L
         private const val PEER_PREPARATION_TIMEOUT_MS = 5_000L
         private const val UPLOAD_SEND_TIMEOUT_MS = 120_000L
-        private const val UPLOAD_CLOSE_TIMEOUT_MS = 5_000L
         private const val UPLOAD_LIFETIME_MS = 300_000L
         private val STREAM_ID = Regex("[A-Za-z0-9_-]{1,128}")
         private val UUID_REGEX = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")

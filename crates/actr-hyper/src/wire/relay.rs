@@ -43,6 +43,20 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_FRAME: usize = 8 * 1024 * 1024 + 64;
 const QUEUE_BYTES: usize = 16 * 1024 * 1024;
+/// Transport-wide receive byte budget shared across all peers on this Relay socket.
+const SHARED_RECEIVE_BUDGET_BYTES: usize = QUEUE_BYTES;
+/// Per-peer receive byte budget: large enough for a single max-size fragmented
+/// application message (`actr_relay_security::MAX_APPLICATION_BYTES`) or a 7 MiB
+/// reliable stream burst, while strictly smaller than `SHARED_RECEIVE_BUDGET_BYTES`
+/// so a single noisy peer cannot exhaust the shared transport budget.
+const PEER_RECEIVE_BUDGET_BYTES: usize = 9 * 1024 * 1024;
+/// Minimum receive-budget reservation per encrypted record so bursts of tiny
+/// frames still have a finite count bound.
+const MIN_RECEIVE_RECORD_BYTES: usize = 1024;
+/// Slot bound on each peer's virtual incoming queue, matching the maximum
+/// number of records permitted by `PEER_RECEIVE_BUDGET_BYTES` at
+/// `MIN_RECEIVE_RECORD_BYTES`.
+const PEER_RECEIVE_QUEUE_SLOTS: usize = PEER_RECEIVE_BUDGET_BYTES / MIN_RECEIVE_RECORD_BYTES;
 const OUTGOING_QUEUE_SLOTS: usize = 128;
 const CLOSE_QUEUE_SLOTS: usize = 512;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -61,6 +75,11 @@ fn closed() -> NetworkError {
 }
 fn ws_closed() -> WsError {
     WsError::ConnectionClosed
+}
+fn receive_record_reservation(payload_len: usize) -> NetworkResult<u32> {
+    u32::try_from(payload_len.max(MIN_RECEIVE_RECORD_BYTES)).map_err(|_| {
+        NetworkError::ConnectionError("Relay receive record exceeds budget size".into())
+    })
 }
 
 struct Outgoing {
@@ -215,6 +234,7 @@ impl Drop for PendingGuard {
 }
 struct Channel {
     security: Arc<Mutex<SecureSession>>,
+    receive_budget: Arc<Semaphore>,
     receive_permits: Mutex<Vec<OwnedSemaphorePermit>>,
     connected: AtomicBool,
     local: ActrId,
@@ -602,7 +622,7 @@ impl RelayClient {
         });
         self.status.send_replace(Status::Ready(transport.clone()));
         let warm = tokio::spawn(self.clone().warm(cancel.clone()));
-        let budget = Arc::new(Semaphore::new(QUEUE_BYTES));
+        let budget = Arc::new(Semaphore::new(SHARED_RECEIVE_BUDGET_BYTES));
         let mut identity_check =
             timer::interval(timer::ids::RELAY_IDENTITY_POLL, Duration::from_secs(1));
         let result = loop {
@@ -633,7 +653,7 @@ impl RelayClient {
                     Some(Ok(Message::Binary(frame))) => {
                         let (channel_id, payload) = match decode_data(frame, MAX_FRAME) { Ok(frame) => frame, Err(_) => break Err(closed()) };
                         if let Err(error) = self.receive_secure(channel_id, payload, &transport, &budget).await {
-                            tracing::debug!(channel_id, %error, "Relay secure channel rejected");
+                            tracing::warn!(channel_id, %error, "Relay secure channel rejected");
                             self.close_channel(channel_id).await;
                             transport.try_close(channel_id);
                         }
@@ -689,7 +709,7 @@ impl RelayClient {
         }
         .map_err(secure_error)?;
         let security = Arc::new(Mutex::new(session.into_inner()));
-        let (tx, rx) = mpsc::channel::<Message>(16);
+        let (tx, rx) = mpsc::channel::<Message>(PEER_RECEIVE_QUEUE_SLOTS);
         let (ready, ready_rx) = watch::channel(false);
         let cancel = transport.cancel.child_token();
         let write_cancel = cancel.child_token();
@@ -765,6 +785,7 @@ impl RelayClient {
             WebSocketConnection::from_encrypted_parts(Box::pin(sink), incoming, write_cancel);
         let entry = Arc::new(Channel {
             security,
+            receive_budget: Arc::new(Semaphore::new(PEER_RECEIVE_BUDGET_BYTES)),
             receive_permits: Mutex::new(Vec::new()),
             connected: AtomicBool::new(false),
             local,
@@ -1547,10 +1568,47 @@ impl RelayClient {
         if !entry.connected.load(Ordering::Acquire) {
             return Err(closed());
         }
-        let permit = budget
+        let reserved = receive_record_reservation(payload.len())?;
+        let peer_permit = match entry
+            .receive_budget
             .clone()
-            .try_acquire_many_owned(payload.len().max(1) as u32)
-            .map_err(|_| closed())?;
+            .try_acquire_many_owned(reserved)
+        {
+            Ok(permit) => permit,
+            Err(_) => {
+                tracing::warn!(
+                    channel_id = id,
+                    peer = %entry.peer,
+                    record_bytes = payload.len(),
+                    reserved_bytes = reserved,
+                    peer_budget_available = entry.receive_budget.available_permits(),
+                    peer_budget_limit = PEER_RECEIVE_BUDGET_BYTES,
+                    reason = "peer_receive_budget_exhausted",
+                    "Relay channel rejected: per-peer receive byte budget exhausted"
+                );
+                return Err(NetworkError::ConnectionError(
+                    "Relay per-peer receive byte budget exhausted".into(),
+                ));
+            }
+        };
+        let shared_permit = match budget.clone().try_acquire_many_owned(reserved) {
+            Ok(permit) => permit,
+            Err(_) => {
+                tracing::warn!(
+                    channel_id = id,
+                    peer = %entry.peer,
+                    record_bytes = payload.len(),
+                    reserved_bytes = reserved,
+                    shared_budget_available = budget.available_permits(),
+                    shared_budget_limit = SHARED_RECEIVE_BUDGET_BYTES,
+                    reason = "shared_receive_budget_exhausted",
+                    "Relay channel rejected: shared receive byte budget exhausted"
+                );
+                return Err(NetworkError::ConnectionError(
+                    "Relay shared receive byte budget exhausted".into(),
+                ));
+            }
+        };
         let issuer = if let Some(id) = signing_key_id(&payload).map_err(secure_error)? {
             Some(self.issuer(id).await?)
         } else {
@@ -1574,6 +1632,7 @@ impl RelayClient {
             self.secure_ready(id, &entry).await?;
         }
         if let Some(application) = received.application {
+            let mut permits = std::mem::take(&mut *entry.receive_permits.lock().await);
             if application.len() < 5
                 || application[0] > 3
                 || u32::from_be_bytes(application[1..5].try_into().unwrap()) as usize
@@ -1581,17 +1640,43 @@ impl RelayClient {
             {
                 return Err(closed());
             }
-            let mut permits = std::mem::take(&mut *entry.receive_permits.lock().await);
-            permits.push(permit);
-            entry
+            permits.push(peer_permit);
+            permits.push(shared_permit);
+            match entry
                 .tx
                 .try_send(Message::Binary(Bytes::from_owner(BudgetedPayload {
                     payload: application.into(),
                     _permits: permits,
-                })))
-                .map_err(|_| closed())?;
+                }))) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    tracing::warn!(
+                        channel_id = id,
+                        peer = %entry.peer,
+                        queue_capacity = PEER_RECEIVE_QUEUE_SLOTS,
+                        reason = "receive_queue_full",
+                        "Relay channel rejected: receive queue is full"
+                    );
+                    return Err(NetworkError::ConnectionError(
+                        "Relay receive queue is full".into(),
+                    ));
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    tracing::warn!(
+                        channel_id = id,
+                        peer = %entry.peer,
+                        reason = "receive_queue_closed",
+                        "Relay channel rejected: receive queue is closed"
+                    );
+                    return Err(NetworkError::WebSocketClosed(
+                        "Relay receive queue closed".into(),
+                    ));
+                }
+            }
         } else if partial != 0 {
-            entry.receive_permits.lock().await.push(permit);
+            let mut permits = entry.receive_permits.lock().await;
+            permits.push(peer_permit);
+            permits.push(shared_permit);
         }
         Ok(())
     }
