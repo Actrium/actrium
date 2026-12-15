@@ -67,7 +67,8 @@ import {
   type ServiceEventSource,
 } from './service-events';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './v1-guest';
-import type { TabConfig } from './types';
+import type { SafeAreaInsets, TabConfig } from './types';
+import { normalizeSafeAreaInsets, safeAreaPaddingStyle, type ResolvedSafeAreaInsets } from './safe-area';
 import { isGuestSpeechAvailable, useGuestSpeech } from './use-guest-speech';
 import { isGuestSpeechTabActive } from './guest-speech-platform';
 
@@ -161,7 +162,31 @@ type Props = {
   isOverviewMode?: boolean;
   containerWidth?: number;
   containerHeight?: number;
+  safeAreaInsets?: SafeAreaInsets;
 };
+
+/**
+ * Position full-surface overlays (attachment preview, voice notice) inside the
+ * host safe area so their controls stay clear of the status bar and toolbar.
+ */
+export const GuestOverlayLayer: React.FC<{
+  insets: ResolvedSafeAreaInsets;
+  children?: React.ReactNode;
+}> = ({ insets, children }) => (
+  <NativeView
+    testID="guest-overlay-layer"
+    pointerEvents="box-none"
+    style={{
+      position: 'absolute',
+      top: insets.top,
+      right: insets.right,
+      bottom: insets.bottom,
+      left: insets.left,
+    }}
+  >
+    {children}
+  </NativeView>
+);
 
 const logToNative = (message: string) => {
   console.log(message);
@@ -276,10 +301,15 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   isOverviewMode,
   containerWidth,
   containerHeight,
+  safeAreaInsets,
   onLoadState,
   nativeModules,
   nativeServiceCallReplyGraceMs,
 }) => {
+  const safeArea = React.useMemo(
+    () => normalizeSafeAreaInsets(safeAreaInsets),
+    [safeAreaInsets?.top, safeAreaInsets?.right, safeAreaInsets?.bottom, safeAreaInsets?.left],
+  );
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
   const [error, setError] = React.useState<{ code: string; detail?: string } | null>(null);
   const [preview, setPreview] = React.useState<Preview | null>(null);
@@ -346,6 +376,15 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     },
     [tab.id]
   );
+
+  const safeAreaRef = React.useRef(safeArea);
+  const engineRef = React.useRef<Engine | null>(null);
+  React.useEffect(() => {
+    // Insets are layout inputs, not bundle inputs: push them into the live
+    // Engine so a rotation/split-view change never destroys Guest state.
+    safeAreaRef.current = safeArea;
+    engineRef.current?.updateConfig({ safeAreaInsets: safeArea });
+  }, [safeArea]);
 
   React.useEffect(() => {
     // A reload must start from a clean state, otherwise a previous load
@@ -649,6 +688,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
           textNodeRenderer: Text,
         })
       : new Engine({ debug: false, reportRootRenderErrors: true, contract, hostModules });
+    engineRef.current = engine;
     const resolveAsset = nativeModules?.GuestImage?.resolve as ResolveImageAsset | undefined;
     const FileImage = guestImage(resolveFileImage);
     const image = resolveAsset
@@ -751,9 +791,16 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         unsubscribeEvents();
         unsubscribeUpdate();
         unsubscribeRootError();
+        if (engineRef.current === engine) engineRef.current = null;
         engine.destroy();
       };
-      await engine.loadBundle(guestScript, { containerHeight, containerWidth, platformOS: Platform.OS });
+      await engine.loadBundle(guestScript, {
+        containerHeight,
+        containerWidth,
+        platformOS: Platform.OS,
+        safeAreaInsets: safeAreaRef.current,
+      });
+      engine.updateConfig({ safeAreaInsets: safeAreaRef.current });
       update();
       setTimeout(update, 0);
     };
@@ -804,40 +851,44 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       reportViewState={reportTabViewState}
     >
       <>
-        {speechActive && (
-          <NativeView style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 8 }}>
-            <NativeText accessibilityLiveRegion='polite'>Speech recognition in progress</NativeText>
-            <GuestButton title='Cancel' onPress={cancelSpeech} />
-          </NativeView>
-        )}
-        {content ?? (
-          <NativeView
-            style={{
-              flex: 1,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: guestLoadingColors(Platform.OS).guest,
-            }}
-          >
-            <NativeActivityIndicator color='#60a5fa' />
-          </NativeView>
-        )}
-        {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
-          previewRequests.invalidate(preview.fileId);
-          setPreview(current => current === preview ? null : current);
-        }} /> : null}
-        {voiceNotice && (
-          <NativeView pointerEvents="none" style={{
-            position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
-          }}>
-            <NativeText accessibilityLiveRegion="polite" style={{
-              color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
-              paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+        <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(safeArea) }}>
+          {speechActive && (
+            <NativeView style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 8 }}>
+              <NativeText accessibilityLiveRegion='polite'>Speech recognition in progress</NativeText>
+              <GuestButton title='Cancel' onPress={cancelSpeech} />
+            </NativeView>
+          )}
+          {content ?? (
+            <NativeView
+              style={{
+                flex: 1,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: guestLoadingColors(Platform.OS).guest,
+              }}
+            >
+              <NativeActivityIndicator color='#60a5fa' />
+            </NativeView>
+          )}
+        </NativeView>
+        <GuestOverlayLayer insets={safeArea}>
+          {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
+            previewRequests.invalidate(preview.fileId);
+            setPreview(current => current === preview ? null : current);
+          }} /> : null}
+          {voiceNotice && (
+            <NativeView pointerEvents="none" style={{
+              position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
             }}>
-              {voiceNotice.message}
-            </NativeText>
-          </NativeView>
-        )}
+              <NativeText accessibilityLiveRegion="polite" style={{
+                color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
+                paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+              }}>
+                {voiceNotice.message}
+              </NativeText>
+            </NativeView>
+          )}
+        </GuestOverlayLayer>
       </>
     </ScrollRecoveryProvider>
   );

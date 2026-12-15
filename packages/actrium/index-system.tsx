@@ -31,9 +31,10 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { AppRegistry, LogBox, View, Text, NativeModules, Platform, StyleSheet, DeviceEventEmitter, LayoutChangeEvent } from 'react-native';
 import { guestLoadingColors } from './src/runtime-host/guest-loading';
 import { StandaloneGuestApp } from './src/runtime-host/StandaloneGuestApp';
+import { normalizeSafeAreaInsets, safeAreaPaddingStyle } from './src/runtime-host/safe-area';
 import { ActrErrorPage } from './src/runtime-host/ActrErrorPage';
 import { LibraryPage, type LibraryPageActions } from './src/runtime-host/LibraryPage';
-import type { BookmarkData, HistoryGroupData, HistoryItemData, HistoryPageData, SystemAppType } from './src/runtime-host/types';
+import type { BookmarkData, HistoryGroupData, HistoryItemData, HistoryPageData, SafeAreaInsets, SystemAppType } from './src/runtime-host/types';
 
 // System apps share one Renderer runtime and are already present in this
 // bundle. Resolve them synchronously on first use: React.lazy's Promise state
@@ -129,6 +130,7 @@ interface SystemAppProps {
   };
   containerWidth?: number;
   containerHeight?: number;
+  safeAreaInsets?: SafeAreaInsets;
   isOverviewMode?: boolean;
   isLeftPanelVisible?: boolean;
   isRightPanelVisible?: boolean;
@@ -288,6 +290,7 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
               isOverviewMode={isOverviewMode}
               containerWidth={containerWidth}
               containerHeight={containerHeight}
+              safeAreaInsets={props.safeAreaInsets}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -305,7 +308,13 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
   }
 
   return (
-    <View style={styles.container} onLayout={handleLayout}>
+    <View
+      style={[
+        styles.container,
+        safeAreaPaddingStyle(normalizeSafeAreaInsets(props.safeAreaInsets)),
+      ]}
+      onLayout={handleLayout}
+    >
       <ErrorBoundary>
         <SystemAppContent tab={tab} />
       </ErrorBoundary>
