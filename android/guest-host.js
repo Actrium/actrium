@@ -77,6 +77,11 @@ rendererEvents?.addListener('capabilityRevoked', (raw) => {
 
 const MAX_PULL_ATTEMPTS = 20;
 const PULL_INTERVAL_MS = 300;
+// After the host recreated its surface (the file picker returning), the
+// embedded child needs a re-configuration or every Guest frame is dropped.
+// Ask for it once the Guest UI settles; the renderer also keeps a bounded
+// fallback so recovery never waits on a quiet or busy Guest.
+const SETTLE_RECONFIGURE_MS = 150;
 
 /** Sends a sandbox capability invocation through the verified tab's renderer
  *  channel. The host resolves the origin from tabId; JS cannot choose it. */
@@ -379,9 +384,18 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       textNodeRenderer: DefaultComponents.Text,
     });
     engine.register(registeredComponents(verification.manifest, tabId));
+    let settleTimer = null;
+    engine.on('update', () => {
+      if (settleTimer !== null) clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        RendererGuestModule?.requestSurfaceReconfigure?.(tabId);
+      }, SETTLE_RECONFIGURE_MS);
+    });
     return {
       engine,
       cleanup: () => {
+        if (settleTimer !== null) clearTimeout(settleTimer);
         previewRequests.invalidate();
         setPreview(null);
         for (const cleanup of subscriptions) cleanup();

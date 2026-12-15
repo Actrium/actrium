@@ -83,6 +83,13 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun removeListeners(count: Int) = Unit
 
+    /** The Guest Host's settle repaint: recover the embedded surface if the
+     *  host recreated it. No-op when nothing is pending. */
+    @ReactMethod
+    fun requestSurfaceReconfigure(tabId: String) {
+        RendererService.requestSurfaceReconfigure(tabId)
+    }
+
     @ReactMethod
     fun getGuestCode(tabId: String, promise: Promise) {
         val code = RendererGuestHolder.guestPackage(tabId)?.code

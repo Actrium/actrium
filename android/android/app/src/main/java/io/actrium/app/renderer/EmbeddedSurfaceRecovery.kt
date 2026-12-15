@@ -9,11 +9,12 @@ internal interface ReconfigurableSurface {
     var width: Int
     var height: Int
 
-    /** The host recreated its surface; a real re-configuration is still owed. */
+    /** A real re-configuration is owed before the child's frames reach the
+     *  screen again. Set on attach and on surface recreation. */
     var needsReconfigure: Boolean
 
-    /** A bounded recovery is already scheduled; later events must not add another. */
-    var reconfigureScheduled: Boolean
+    /** A bounded fallback is armed; later marks must not arm another. */
+    var deadlineScheduled: Boolean
 
     fun relayout(width: Int, height: Int)
 
@@ -21,50 +22,60 @@ internal interface ReconfigurableSurface {
 }
 
 /**
- * Re-configures a tab's embedded surface after the host's SurfaceView was
- * destroyed and recreated at the same size (an overlay Activity such as the
- * file picker came and went).
+ * Re-configures a tab's embedded surface so its frames stop being dropped.
  *
- * SurfaceControlViewHost ignores relayout() when the size is unchanged, so the
- * child stays bound to the old surface and every Guest frame is dropped until
- * a real size change (an IME opening) happens to re-configure it. Recovery
- * steps the size down by one pixel and back.
+ * The embedded child is bound to the host's surface; when that binding goes
+ * stale (the host SurfaceView was recreated at the same size by an overlay
+ * Activity such as the file picker, or the very first attach races the host
+ * surface), the child keeps committing frames that never reach the screen. A
+ * same-size relayout is a no-op to the window manager, so recovery steps the
+ * size down by one pixel and back, forcing a real buffer reconfiguration.
  *
- * The recovery is scheduled from the native surface lifecycle with a fixed
- * delay: it never waits on Guest updates, so a quiet Guest still recovers and
- * continuous updates cannot postpone it.
+ * Two triggers share one flag. The Guest Host requests a reconfigure once its
+ * UI settles (the proven timing, since the guest only redraws after the host
+ * surface is ready). Independently, [markNeedsReconfigure] arms a bounded
+ * deadline so a quiet Guest, or one that updates forever, still recovers.
  */
 internal class EmbeddedSurfaceRecovery(
     private val post: (() -> Unit) -> Unit,
     private val postDelayed: (() -> Unit, Long) -> Unit,
     private val currentTab: (String) -> ReconfigurableSurface?,
-    private val settleDelayMs: Long = SETTLE_DELAY_MS,
+    private val deadlineMs: Long = RECOVERY_DEADLINE_MS,
 ) {
-    /** The host surface was recreated. Waits for valid dimensions if the tab
-     *  has never been laid out; the following viewport update schedules then. */
-    fun onSurfaceRecreated(tabId: String) {
+    /** Marks the tab and arms the bounded fallback. Idempotent. */
+    fun markNeedsReconfigure(tabId: String) {
         val tab = currentTab(tabId) ?: return
         tab.needsReconfigure = true
-        scheduleIfReady(tabId, tab)
+        if (!tab.deadlineScheduled) {
+            tab.deadlineScheduled = true
+            postDelayed({ run(tabId, tab) }, deadlineMs)
+        }
     }
 
-    /** Applies a viewport change and schedules the pending recovery, if any. */
+    /** The Guest Host's settle path: recover now if a recreation is pending.
+     *  Runs on the main thread (posted) since it touches the surface. */
+    fun requestReconfigure(tabId: String) {
+        post {
+            val tab = currentTab(tabId) ?: return@post
+            if (!tab.needsReconfigure) return@post
+            run(tabId, tab)
+        }
+    }
+
+    /** Applies a viewport change and re-arms the fallback if a recovery is
+     *  still pending (e.g. the tab had no valid size when it was marked). */
     fun onViewportChanged(tabId: String, tab: ReconfigurableSurface, width: Int, height: Int) {
         tab.width = width
         tab.height = height
         tab.relayout(width, height)
-        scheduleIfReady(tabId, tab)
-    }
-
-    private fun scheduleIfReady(tabId: String, tab: ReconfigurableSurface) {
-        if (!tab.needsReconfigure || tab.reconfigureScheduled) return
-        if (tab.width <= 0 || tab.height <= 1) return
-        tab.reconfigureScheduled = true
-        postDelayed({ run(tabId, tab) }, settleDelayMs)
+        if (tab.needsReconfigure && !tab.deadlineScheduled) {
+            tab.deadlineScheduled = true
+            postDelayed({ run(tabId, tab) }, deadlineMs)
+        }
     }
 
     private fun run(tabId: String, tab: ReconfigurableSurface) {
-        tab.reconfigureScheduled = false
+        tab.deadlineScheduled = false
         if (currentTab(tabId) !== tab || !tab.needsReconfigure) return
         val width = tab.width
         val height = tab.height
@@ -82,7 +93,9 @@ internal class EmbeddedSurfaceRecovery(
     }
 
     companion object {
-        /** Lets the recreated host surface settle before stepping the size. */
-        const val SETTLE_DELAY_MS = 150L
+        /** Bounded fallback: recover even if no Guest update ever settles.
+         *  Longer than the settle path's debounce so the settle triggers first
+         *  in the common case and this only catches a quiet or busy Guest. */
+        const val RECOVERY_DEADLINE_MS = 3_000L
     }
 }

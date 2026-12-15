@@ -71,11 +71,11 @@ open class RendererService : Service() {
         val hostToken: IBinder?,
         override var width: Int,
         override var height: Int,
-        /** Set when the host recreated its surface and the child still needs a
-         *  real re-configuration before its frames reach the screen. Main thread only. */
+        /** A real re-configuration is still owed before frames reach the
+         *  screen. Set on attach and on surface recreation. Main thread only. */
         override var needsReconfigure: Boolean = false,
-        /** Set while a bounded recovery is scheduled; cleared when it runs. */
-        override var reconfigureScheduled: Boolean = false,
+        /** A bounded fallback recovery is armed; cleared when it runs. */
+        override var deadlineScheduled: Boolean = false,
     ) : ReconfigurableSurface {
         override fun relayout(width: Int, height: Int) = scvh.relayout(width, height)
 
@@ -121,8 +121,12 @@ open class RendererService : Service() {
             )
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
             scvh.setView(container, width, height)
-            tabs[tabId] = TabSurface(scvh, container, view, hostToken, width, height)
+            val tab = TabSurface(scvh, container, view, hostToken, width, height)
+            tabs[tabId] = tab
             AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
+            // The first attach can race the host surface and drop the Guest's
+            // first frames; mark it so the settle/deadline reconfigures once.
+            surfaceRecovery.markNeedsReconfigure(tabId)
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
         }
 
@@ -210,7 +214,7 @@ open class RendererService : Service() {
         }
 
         override fun surfaceRecreated(tabId: String) {
-            mainHandler.post { surfaceRecovery.onSurfaceRecreated(tabId) }
+            mainHandler.post { surfaceRecovery.markNeedsReconfigure(tabId) }
         }
 
         override fun captureTab(tabId: String, maxWidth: Int): ParcelFileDescriptor? =
@@ -288,6 +292,7 @@ open class RendererService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        active = this
         RendererCapabilityDispatcher.setTransport { tabId, frontRevision, requestId, moduleId, method, payloadFd ->
             val currentHost = host ?: throw IllegalStateException("The host callback is not registered")
             currentHost.onCapabilityRequest(tabId, frontRevision, requestId, moduleId, method, payloadFd)
@@ -297,6 +302,7 @@ open class RendererService : Service() {
     override fun onBind(intent: Intent): IBinder = binder
 
     override fun onDestroy() {
+        if (active === this) active = null
         RendererCapabilityDispatcher.setTransport(null)
         mainHandler.post {
             tabs.forEach { (tabId, tab) -> releaseTabSurface(tabId, tab) }
@@ -398,6 +404,16 @@ open class RendererService : Service() {
         private const val GUEST_COMPONENT_NAME = "ActriumGuestHost"
         private const val DEFAULT_GUEST_ENTRY = "guest.bundle.js"
         const val KEY_SURFACE_PACKAGE = "surfacePackage"
+
+        /** The renderer process runs exactly one service instance. */
+        @Volatile
+        private var active: RendererService? = null
+
+        /** In-process entry point for the Guest Host's settle repaint. The
+         *  Guest Host runs in this process, so no binder hop is needed. */
+        fun requestSurfaceReconfigure(tabId: String) {
+            active?.surfaceRecovery?.requestReconfigure(tabId)
+        }
     }
 }
 

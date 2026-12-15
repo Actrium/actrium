@@ -12,7 +12,7 @@ class EmbeddedSurfaceRecoveryTest {
         override var height: Int = 2400,
     ) : ReconfigurableSurface {
         override var needsReconfigure = false
-        override var reconfigureScheduled = false
+        override var deadlineScheduled = false
         val relayouts = mutableListOf<Pair<Int, Int>>()
         var requestLayouts = 0
 
@@ -73,43 +73,83 @@ class EmbeddedSurfaceRecoveryTest {
             post = scheduler::post,
             postDelayed = scheduler::postDelayed,
             currentTab = { surfaces[it] },
-            settleDelayMs = SETTLE_DELAY_MS,
+            deadlineMs = DEADLINE_MS,
         )
     }
 
     @Test
-    fun recoversAfterRecreationWithoutFurtherCallbacks() {
+    fun markArmsBoundedFallbackThatRecoversWithoutGuestUpdates() {
         val fixture = Fixture()
         val surface = FakeSurface()
         fixture.surfaces["tab"] = surface
 
-        fixture.recovery.onSurfaceRecreated("tab")
+        fixture.recovery.markNeedsReconfigure("tab")
         assertEquals(1, fixture.scheduler.pendingTasks())
 
-        fixture.scheduler.advanceBy(SETTLE_DELAY_MS - 1)
+        fixture.scheduler.advanceBy(DEADLINE_MS - 1)
         assertTrue(surface.relayouts.isEmpty())
 
-        // No viewport change, no Guest update: the bounded wait alone recovers.
         fixture.scheduler.advanceBy(1)
         assertEquals(listOf(1080 to 2399, 1080 to 2400), surface.relayouts)
         assertEquals(1, surface.requestLayouts)
         assertFalse(surface.needsReconfigure)
-        assertFalse(surface.reconfigureScheduled)
+        assertFalse(surface.deadlineScheduled)
     }
 
     @Test
-    fun continuousViewportChangesDoNotPostponeRecovery() {
+    fun settleRequestRecoversImmediately() {
         val fixture = Fixture()
         val surface = FakeSurface()
         fixture.surfaces["tab"] = surface
 
-        fixture.recovery.onSurfaceRecreated("tab")
+        fixture.recovery.markNeedsReconfigure("tab")
+        fixture.recovery.requestReconfigure("tab")
+        fixture.scheduler.advanceBy(0)
+
+        assertEquals(listOf(1080 to 2399, 1080 to 2400), surface.relayouts)
+        assertFalse(surface.needsReconfigure)
+
+        // The armed fallback later no-ops because the flag is already consumed.
+        fixture.scheduler.advanceBy(DEADLINE_MS * 2)
+        assertEquals(2, surface.relayouts.size)
+    }
+
+    @Test
+    fun settleRequestWithoutMarkIsNoOp() {
+        val fixture = Fixture()
+        val surface = FakeSurface()
+        fixture.surfaces["tab"] = surface
+
+        fixture.recovery.requestReconfigure("tab")
+        fixture.scheduler.advanceBy(0)
+
+        assertTrue(surface.relayouts.isEmpty())
+    }
+
+    @Test
+    fun markIsIdempotent() {
+        val fixture = Fixture()
+        val surface = FakeSurface()
+        fixture.surfaces["tab"] = surface
+
+        fixture.recovery.markNeedsReconfigure("tab")
+        fixture.recovery.markNeedsReconfigure("tab")
+        assertEquals(1, fixture.scheduler.pendingTasks())
+    }
+
+    @Test
+    fun continuousViewportChangesDoNotPostponeFallback() {
+        val fixture = Fixture()
+        val surface = FakeSurface()
+        fixture.surfaces["tab"] = surface
+
+        fixture.recovery.markNeedsReconfigure("tab")
         repeat(5) {
-            fixture.scheduler.advanceBy(20)
+            fixture.scheduler.advanceBy(10)
             fixture.recovery.onViewportChanged("tab", surface, 1080, 2400)
             assertEquals(1, fixture.scheduler.pendingTasks())
         }
-        fixture.scheduler.advanceBy(SETTLE_DELAY_MS)
+        fixture.scheduler.advanceBy(DEADLINE_MS)
 
         assertTrue(surface.relayouts.contains(1080 to 2399))
         assertEquals(1080 to 2400, surface.relayouts.last())
@@ -118,31 +158,32 @@ class EmbeddedSurfaceRecoveryTest {
     }
 
     @Test
-    fun viewportChangeWithoutRecreationDoesNotRecover() {
+    fun viewportChangeWithoutMarkDoesNotRecover() {
         val fixture = Fixture()
         val surface = FakeSurface()
         fixture.surfaces["tab"] = surface
 
         fixture.recovery.onViewportChanged("tab", surface, 1000, 2000)
-        fixture.scheduler.advanceBy(SETTLE_DELAY_MS * 10)
+        fixture.scheduler.advanceBy(DEADLINE_MS * 10)
 
         assertEquals(listOf(1000 to 2000), surface.relayouts)
         assertEquals(0, surface.requestLayouts)
     }
 
     @Test
-    fun waitsForValidDimensionsBeforeScheduling() {
+    fun waitsForValidDimensionsBeforeRecovering() {
         val fixture = Fixture()
         val surface = FakeSurface(width = 0, height = 0)
         fixture.surfaces["tab"] = surface
 
-        fixture.recovery.onSurfaceRecreated("tab")
-        fixture.scheduler.advanceBy(SETTLE_DELAY_MS * 10)
-        assertEquals(0, fixture.scheduler.pendingTasks())
+        fixture.recovery.markNeedsReconfigure("tab")
+        fixture.scheduler.advanceBy(DEADLINE_MS)
         assertTrue(surface.relayouts.isEmpty())
+        assertTrue(surface.needsReconfigure)
 
+        // The viewport supplies valid dimensions and re-arms the fallback.
         fixture.recovery.onViewportChanged("tab", surface, 1080, 2400)
-        fixture.scheduler.advanceBy(SETTLE_DELAY_MS)
+        fixture.scheduler.advanceBy(DEADLINE_MS)
 
         assertEquals(listOf(1080 to 2400, 1080 to 2399, 1080 to 2400), surface.relayouts)
         assertFalse(surface.needsReconfigure)
@@ -154,8 +195,8 @@ class EmbeddedSurfaceRecoveryTest {
         val surface = FakeSurface()
         fixture.surfaces["tab"] = surface
 
-        fixture.recovery.onSurfaceRecreated("tab")
-        fixture.scheduler.advanceBy(SETTLE_DELAY_MS - 1)
+        fixture.recovery.markNeedsReconfigure("tab")
+        fixture.scheduler.advanceBy(DEADLINE_MS - 1)
         fixture.scheduler.runNext()
         assertEquals(listOf(1080 to 2399), surface.relayouts)
 
@@ -175,8 +216,8 @@ class EmbeddedSurfaceRecoveryTest {
         val surface = FakeSurface()
         fixture.surfaces["tab"] = surface
 
-        fixture.recovery.onSurfaceRecreated("tab")
-        fixture.scheduler.advanceBy(SETTLE_DELAY_MS - 1)
+        fixture.recovery.markNeedsReconfigure("tab")
+        fixture.scheduler.advanceBy(DEADLINE_MS - 1)
         fixture.scheduler.runNext()
         assertEquals(listOf(1080 to 2399), surface.relayouts)
 
@@ -193,8 +234,8 @@ class EmbeddedSurfaceRecoveryTest {
         val surface = FakeSurface()
         fixture.surfaces["tab"] = surface
 
-        fixture.recovery.onSurfaceRecreated("tab")
-        fixture.scheduler.advanceBy(SETTLE_DELAY_MS - 1)
+        fixture.recovery.markNeedsReconfigure("tab")
+        fixture.scheduler.advanceBy(DEADLINE_MS - 1)
         fixture.scheduler.runNext()
         assertEquals(listOf(1080 to 2399), surface.relayouts)
 
@@ -213,15 +254,15 @@ class EmbeddedSurfaceRecoveryTest {
         val surface = FakeSurface()
         fixture.surfaces["tab"] = surface
 
-        fixture.recovery.onSurfaceRecreated("tab")
+        fixture.recovery.markNeedsReconfigure("tab")
         fixture.surfaces.remove("tab")
-        fixture.scheduler.advanceBy(SETTLE_DELAY_MS)
+        fixture.scheduler.advanceBy(DEADLINE_MS)
 
         assertTrue(surface.relayouts.isEmpty())
         assertEquals(0, surface.requestLayouts)
     }
 
     companion object {
-        private const val SETTLE_DELAY_MS = 150L
+        private const val DEADLINE_MS = 100L
     }
 }
