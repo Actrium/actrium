@@ -136,15 +136,15 @@ internal sealed class BrowserToolbar : UserControl
     }
 
     /// <summary>
-    /// Loading indication is the reload-to-stop button flip (glyph and
-    /// tooltip); the tab strip also reflects per-tab loading state.
+    /// The reload button keeps its refresh glyph in every state; only the
+    /// tooltip reflects whether the click will reload or stop the load. The
+    /// tab strip reflects per-tab loading separately.
     /// </summary>
     public void SetNavigationState(bool canGoBack, bool canGoForward, bool isLoading)
     {
         backButton.Enabled = canGoBack;
         forwardButton.Enabled = canGoForward;
-        var command = isLoading ? BrowserMenuCommand.Stop : BrowserMenuCommand.Reload;
-        reloadStopButton.Text = BrowserGlyphs.Get(command).ToString();
+        reloadStopButton.Text = BrowserGlyphs.Get(BrowserMenuCommand.Reload).ToString();
         toolTip.SetToolTip(
             reloadStopButton,
             BrowserStrings.Get(isLoading ? "toolbar.tooltip.stop" : "toolbar.tooltip.reload"));
