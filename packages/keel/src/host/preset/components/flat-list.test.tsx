@@ -343,18 +343,30 @@ test('an explicit end request targets the vertical axis even when content is wid
   }
 });
 
-test.each([false, true])('native end request waits for the appended rows (scroll away: %s)', async (away) => {
+const appended = ['old', 'question', 'reply'];
+const endRequest = { id: 1, target: 'end' } as const;
+
+async function withNativeConversation(run: (controls: {
+  update: (request?: ScrollRequest, following?: boolean) => Promise<void>;
+  scroll: (y: number, height?: number) => void;
+  resize: (height: number) => void;
+  offsets: number[];
+}) => Promise<void>) {
   const offsets: number[] = [];
   let list: ReturnType<typeof create> | undefined;
   const native = () => list!.root.findByType(nativeListTag);
-  const tree = (ids: string[], scrollRequest?: ScrollRequest) => (
+  const tree = (ids: string[], scrollRequest?: ScrollRequest, following = true) => (
     <FlatList rowIds={ids} renderedRowIds={ids} onRenderRows={() => {}}
-      nativeEndFollowing scrollToEndOnLayout scrollRequest={scrollRequest}>
+      nativeEndFollowing scrollToEndOnLayout={following} scrollRequest={scrollRequest}>
       {ids.map((id) => <Text key={id}>{id}</Text>)}
     </FlatList>
   );
-  const scroll = (y: number) => native().props.onScroll({ nativeEvent: {
-    contentOffset: { x: 0, y }, contentSize: { width: 600, height: 1000 },
+  const update = async (request?: ScrollRequest, following = true) => {
+    await act(async () => { list!.update(tree(appended, request, following)); });
+  };
+  const resize = (height: number) => native().props.onContentSizeChange(600, height);
+  const scroll = (y: number, height = 1000) => native().props.onScroll({ nativeEvent: {
+    contentOffset: { x: 0, y }, contentSize: { width: 600, height },
     layoutMeasurement: { width: 600, height: 300 },
   } });
   try {
@@ -365,20 +377,63 @@ test.each([false, true])('native end request waits for the appended rows (scroll
     });
     await act(async () => {
       native().props.onLayout({ nativeEvent: { layout: { width: 600, height: 300 } } });
-      native().props.onContentSizeChange(600, 1000);
+      resize(1000);
       scroll(700);
     });
-    await act(async () => {
-      list!.update(tree(['old', 'question', 'reply'], { id: 1, target: 'end' }));
-    });
-    expect(offsets).toEqual([]);
-    await act(async () => {
-      if (away) scroll(600);
-      native().props.onContentSizeChange(600, 1160);
-      native().props.onContentSizeChange(600, 1220);
-    });
-    expect(offsets).toEqual(away ? [] : [860]);
+    await run({ update, scroll, resize, offsets });
   } finally {
     await act(async () => { list?.unmount(); });
   }
+}
+
+test('native end request ignores repeated measurements until the appended rows change height', async () => {
+  await withNativeConversation(async ({ update, resize, offsets }) => {
+    await update(endRequest);
+    resize(1000);
+    expect(offsets).toEqual([]);
+    resize(1160);
+    resize(1220);
+    expect(offsets).toEqual([860]);
+  });
+});
+
+test('an unchanged measurement before the request does not mark the new tail as measured', async () => {
+  await withNativeConversation(async ({ update, resize, offsets }) => {
+    await update();
+    resize(1000);
+    await update(endRequest);
+    expect(offsets).toEqual([]);
+    resize(1160);
+    expect(offsets).toEqual([860]);
+  });
+});
+
+test('native scrolling ahead of content layout never jumps back to the old end', async () => {
+  await withNativeConversation(async ({ update, scroll, resize, offsets }) => {
+    scroll(860, 1160);
+    await update(endRequest);
+    expect(offsets).toEqual([]);
+    resize(1160);
+    expect(offsets).toEqual([860]);
+  });
+});
+
+test('a shorter replacement also completes a native end request', async () => {
+  await withNativeConversation(async ({ update, resize, offsets }) => {
+    await update(endRequest);
+    resize(900);
+    resize(1100);
+    expect(offsets).toEqual([600]);
+  });
+});
+
+test.each(['scroll away', 'disable following', 'replace request'])('cancel pending native end on %s', async (action) => {
+  await withNativeConversation(async ({ update, scroll, resize, offsets }) => {
+    await update(endRequest);
+    if (action === 'scroll away') scroll(600);
+    if (action === 'disable following') await update(endRequest, false);
+    if (action === 'replace request') await update({ id: 2, target: 120 });
+    resize(1160);
+    expect(offsets).toEqual(action === 'replace request' ? [120] : []);
+  });
 });

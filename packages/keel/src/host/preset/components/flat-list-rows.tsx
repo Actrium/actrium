@@ -198,7 +198,7 @@ function useScrollRequest(
     // after native layout would undo the native view's automatic scroll.
     if (target === 'end' && nativeFollow && lastId && lastId !== size.current.measuredLastId) {
       size.current.pendingEndId = lastId;
-      if (offset === end) return;
+      if (offset >= end) return;
     }
     // The native ScrollView infers the axis of scrollToEnd from its bounds.
     // Row lists are vertical even if a child extends beyond the viewport.
@@ -301,6 +301,17 @@ function rowScrollEvent({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>
   return { nativeEvent: { contentOffset, contentSize, layoutMeasurement } };
 }
 
+function measureContent(size: ListSize, height: number, lastId: string | undefined) {
+  // A repeated height cannot confirm a new tail. Replacements can grow or shrink.
+  if (size.contentReady && size.content === height) return false;
+  size.content = height;
+  size.contentReady = true;
+  size.measuredLastId = lastId;
+  const pending = size.pendingEndId;
+  size.pendingEndId = undefined;
+  return pending !== undefined && pending === lastId;
+}
+
 function scrollEvents(
   props: RowsFlatListProps,
   size: React.RefObject<ListSize>,
@@ -318,12 +329,7 @@ function scrollEvents(
     schedule?.();
   };
   const contentLayout = (width: number, height: number) => {
-    size.current.content = height;
-    size.current.contentReady = true;
-    size.current.measuredLastId = props.rowIds.at(-1);
-    const pending = size.current.pendingEndId;
-    size.current.pendingEndId = undefined;
-    if (pending && pending === size.current.measuredLastId) {
+    if (measureContent(size.current, height, props.rowIds.at(-1))) {
       list.current?.scrollToOffset({
         offset: Math.max(0, height - size.current.viewport),
         animated: props.scrollRequest?.animated ?? false,
