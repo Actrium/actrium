@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import android.view.Display
 import android.view.SurfaceControlViewHost
 import android.widget.FrameLayout
@@ -50,11 +51,15 @@ open class RendererService : Service() {
         postDelayed = { block, delayMs -> mainHandler.postDelayed({ block() }, delayMs) },
         currentTab = { tabs[it] },
     )
+    private val commitQueue = GuestCommitQueue(
+        post = { block -> mainHandler.post { block() } },
+        isMainThread = { Looper.myLooper() == Looper.getMainLooper() },
+        now = SystemClock::uptimeMillis,
+        deadlineMs = TimeUnit.SECONDS.toMillis(ATTACH_TIMEOUT_SECONDS),
+    )
 
     @Volatile
     private var host: IRendererHost? = null
-
-    private data class PackageKey(val tabId: String, val attachmentId: String)
 
     private data class StagedPackage(
         val frontRevision: String,
@@ -180,34 +185,15 @@ open class RendererService : Service() {
             }
         }
 
-        override fun commitPackage(tabId: String, attachmentId: String?): String? = runOnMainAndWait {
+        override fun commitPackage(tabId: String, attachmentId: String?): String? {
             val key = PackageKey(tabId, attachmentId.orEmpty())
-            val staged = stagedPackages.remove(key)
-                ?: return@runOnMainAndWait "The staged Guest package is no longer available"
-            val tab = tabs[tabId]
-                ?: return@runOnMainAndWait "The Guest renderer tab is no longer available"
-            RendererGuestHolder.setGuestCode(tabId, staged.code, staged.profileJson)
-            // Mount the committed Guest in a fresh root view. Unmounting and
-            // restarting the same ReactRootView loses the root when the RN
-            // context is still initializing, leaving the surface blank. Only
-            // the container's child swaps; the SCVH root stays attached.
-            val newView = buildGuestView(tab.view.context, tabId, staged.frontRevision)
-            tab.container.removeAllViews()
-            tab.container.addView(
-                newView,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                ),
-            )
-            tab.view.unmountReactApplication()
-            tab.view = newView
-            AppLog.i(TAG) { "guest bundle committed for $tabId (pid=${Process.myPid()})" }
-            null
+            return commitQueue.commit(key) { attempt -> applyStagedGuest(key, attempt) }
         }
 
         override fun discardPackage(tabId: String, attachmentId: String?) {
-            stagedPackages.remove(PackageKey(tabId, attachmentId.orEmpty()))
+            val key = PackageKey(tabId, attachmentId.orEmpty())
+            commitQueue.discard(key)
+            stagedPackages.remove(key)
         }
 
         override fun setViewport(tabId: String, width: Int, height: Int) {
@@ -323,6 +309,44 @@ open class RendererService : Service() {
         RendererGuestMenus.unregister(tabId, tab.view)
         tab.view.unmountReactApplication()
         tab.scvh.release()
+    }
+
+    /** Consumes the staged package and mounts the replacement. [GuestCommitQueue]
+     *  invokes this only while the attempt is live; [GuestCommitAttempt.isLive]
+     *  is checked again after the slow root start, so a Host timeout or discard
+     *  that lands meanwhile leaves the previous Guest mounted. */
+    private fun applyStagedGuest(key: PackageKey, attempt: GuestCommitAttempt): String? {
+        val staged = stagedPackages.remove(key)
+            ?: return "The staged Guest package is no longer available"
+        val tab = tabs[key.tabId]
+            ?: return "The Guest renderer tab is no longer available"
+        RendererGuestHolder.setGuestCode(key.tabId, staged.code, staged.profileJson)
+        // Mount the committed Guest in a fresh root view. Unmounting and
+        // restarting the same ReactRootView loses the root when the RN
+        // context is still initializing, leaving the surface blank. Only
+        // the container's child swaps; the SCVH root stays attached.
+        val newView = buildGuestView(tab.view.context, key.tabId, staged.frontRevision)
+        if (!attempt.isLive()) {
+            // The Host gave up on this attachment while the replacement root
+            // was starting. Release the candidate and keep the mounted Guest.
+            RendererGuestMenus.unregister(key.tabId, newView)
+            RendererGuestMenus.register(key.tabId, tab.view)
+            runCatching { newView.unmountReactApplication() }
+                .onFailure { AppLog.w(TAG, it) { "failed to release abandoned Guest root for ${key.tabId}" } }
+            return GuestCommitQueue.EXPIRED_MESSAGE
+        }
+        tab.container.removeAllViews()
+        tab.container.addView(
+            newView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        tab.view.unmountReactApplication()
+        tab.view = newView
+        AppLog.i(TAG) { "guest bundle committed for ${key.tabId} (pid=${Process.myPid()})" }
+        return null
     }
 
     /** Starts this process's RN instance on the ActriumGuestHost component.

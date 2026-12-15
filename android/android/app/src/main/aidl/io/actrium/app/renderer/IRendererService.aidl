@@ -39,7 +39,10 @@ interface IRendererService {
     String stageSystemPage(String tabId, String profileJson, String frontRevision, String attachmentId);
 
     /** Commits only this attachment's staged package on the renderer main
-     *  thread. Returns null on success or an error before the Host commits. */
+     *  thread. Returns null on success or an error before the Host commits.
+     *  A commit whose Host wait expired, or whose attachment was discarded
+     *  before it started applying, is abandoned without consuming the stage
+     *  or replacing the mounted Guest. */
     String commitPackage(String tabId, String attachmentId);
 
     /** Discards a staged replacement whose navigation was superseded. */
