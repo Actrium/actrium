@@ -4,6 +4,12 @@ internal static class ActrFileReferenceTests
 {
     internal static async Task RunAsync()
     {
+        var id = Guid.NewGuid();
+        var replacement = new ActrVideoSession(id, 2);
+        Check(!replacement.Matches(id, 1));
+        Check(!replacement.Matches(Guid.NewGuid(), 2));
+        Check(replacement.Matches(id, 2));
+
         var root = Directory.CreateTempSubdirectory("actrium-selected-files-");
         try
         {

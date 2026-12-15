@@ -5,6 +5,11 @@ using System.Text.Json;
 
 namespace Actrium.Windows;
 
+internal readonly record struct ActrVideoSession(Guid FileId, int Session)
+{
+    internal bool Matches(Guid id, int session) => FileId == id && Session == session;
+}
+
 internal sealed class ActrFileReferences : IDisposable
 {
     internal const int ReadChunkBytes = 256 * 1024;
@@ -156,10 +161,9 @@ internal sealed class ActrFileReferences : IDisposable
     }
 
     internal static bool AllowsExternalPreview(string path) =>
-        IsOfficeDocument(path) || Path.GetExtension(path).ToLowerInvariant() is
+        IsOfficeDocument(path) || IsVideoDocument(path) || Path.GetExtension(path).ToLowerInvariant() is
             ".pdf" or ".txt" or ".md" or ".markdown" or ".json" or ".csv" or ".tsv" or ".rtf" or
-            ".odt" or ".ods" or ".odp" or ".pages" or ".numbers" or ".key" or ".epub" or ".mp4" or
-            ".mov" or ".m4v" or ".webm" or ".mkv" or ".avi" or ".mpeg" or ".mpg" or ".3gp" or
+            ".odt" or ".ods" or ".odp" or ".pages" or ".numbers" or ".key" or ".epub" or
             ".mp3" or ".m4a" or ".aac" or ".wav" or ".flac" or ".ogg" or ".opus" or ".aif" or
             ".aiff" or ".zip" or ".7z" or ".rar" or ".tar" or ".gz" or ".tgz" or ".bz2" or
             ".xz";

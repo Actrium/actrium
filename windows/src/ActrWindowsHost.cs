@@ -265,7 +265,7 @@ internal sealed class ActrWindowsHost(
             throw new InvalidDataException("Invalid video preview session.");
         if (!placement.TryGetProperty("top", out var top))
         {
-            if (video?.FileId == fileId && video.Session == key) CloseVideo();
+            if (video?.Identity.Matches(fileId, key) == true) CloseVideo();
             return Task.FromResult<object?>(null);
         }
         if (!top.TryGetDouble(out double inset) || !double.IsFinite(inset) || inset is < 52 or > 16384)
@@ -300,7 +300,7 @@ internal sealed class ActrWindowsHost(
         if (operation == "release")
         {
             FileReferences.Release(fileId);
-            ui.Post(_ => { if (video?.FileId == fileId) CloseVideo(); }, null);
+            ui.Post(_ => { if (video?.Identity.FileId == fileId) CloseVideo(); }, null);
             return null;
         }
 

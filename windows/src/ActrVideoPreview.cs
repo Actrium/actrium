@@ -38,8 +38,7 @@ internal sealed class ActrVideoPreview : IDisposable
     private bool seeking;
     private bool disposed;
 
-    internal Guid FileId { get; }
-    internal int Session { get; }
+    internal ActrVideoSession Identity { get; }
 
     internal static ActrVideoPreview Open(Control surface, Guid id, int session, double top, ActrFileReferences.Lease file)
     {
@@ -64,8 +63,7 @@ internal sealed class ActrVideoPreview : IDisposable
         this.surface = surface;
         this.top = top;
         this.guard = guard;
-        FileId = id;
-        Session = session;
+        Identity = new ActrVideoSession(id, session);
     }
 
     private void Mount(string path)

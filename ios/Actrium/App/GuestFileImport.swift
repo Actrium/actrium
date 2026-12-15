@@ -68,7 +68,7 @@ final class GuestFileImportModule: NSObject {
         var interaction: UIDocumentInteractionController?
         var officeSource: GuestOfficePreview?
         var video: GuestVideoPreview?
-        var preparingPreview = false
+        var preparation: Task<URL, Error>?
     }
 
     private static var cachedFiles: [UUID: CachedFile] = [:]
@@ -249,9 +249,8 @@ final class GuestFileImportModule: NSObject {
                 let file = try Self.cachedFile(id, tabId: tabId, reloadKey: revision, windowId: windowId)
                 if let top {
                     try await Self.mountVideo(id, file: file, session: session, top: top)
-                } else if file.video?.session == session {
-                    file.video?.finish()
-                    Self.cachedFiles[id]?.video = nil
+                } else {
+                    Self.cachedFiles[id]?.video = file.video?.closing(session: session)
                 }
                 resolve(nil)
             } catch {
@@ -271,7 +270,8 @@ final class GuestFileImportModule: NSObject {
         let video = GuestVideoPreview(session: session)
         cachedFiles[id]?.video = video
         do {
-            let url = try await documentURL(id, file: file)
+            let url = try await prepareDocument(id, tabId: file.tabId, reloadKey: file.reloadKey, windowId: file.windowId).value
+            guard cachedFiles[id]?.video === video else { throw GuestFileImportFailure.unavailable }
             let player = try await GuestVideo.player(for: url)
             guard cachedFiles[id]?.video === video, model.currentTabId == tab,
                   let root = ActriumReactNativeHost.shared.cachedViewForTab(tabId: tab, windowId: model.windowId),
@@ -568,8 +568,7 @@ final class GuestFileImportModule: NSObject {
     private static let officeExtensions: Set<String> = ["doc", "docx", "xls", "xlsx", "ppt", "pptx"]
     private static let externalExtensions: Set<String> = [
         "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "rtf",
-        "odt", "ods", "odp", "pages", "numbers", "key", "epub", "mp4",
-        "mov", "m4v", "webm", "mkv", "avi", "mpeg", "mpg", "3gp",
+        "odt", "ods", "odp", "pages", "numbers", "key", "epub",
         "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aif",
         "aiff", "zip", "7z", "rar", "tar", "gz", "tgz", "bz2",
         "xz",
@@ -615,7 +614,7 @@ final class GuestFileImportModule: NSObject {
         do {
             let file = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
             let ext = (file.name as NSString).pathExtension.lowercased()
-            guard officeExtensions.contains(ext) || externalExtensions.contains(ext) else {
+            guard officeExtensions.contains(ext) || GuestVideo.supports(file.name) || externalExtensions.contains(ext) else {
                 throw GuestFileImportFailure.unsupportedPreview
             }
             if !external, ["txt", "md", "markdown", "json"].contains(ext) {
@@ -623,8 +622,8 @@ final class GuestFileImportModule: NSObject {
                 resolve(["name": file.name, "text": text])
                 return
             }
-            let url = try await documentURL(id, file: file)
-            guard let window = owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey, requireActive: true),
+            let url = try await prepareDocument(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId).value
+            guard cachedFiles[id] != nil, let window = owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey, requireActive: true),
                   let presenter = presenter(in: window), !(presenter is QLPreviewController),
                   !presenter.isBeingDismissed else { throw GuestFileImportFailure.unavailable }
             let item = url as NSURL
@@ -651,22 +650,28 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
-    private static func documentURL(_ id: UUID, file: CachedFile) async throws -> URL {
-        if let url = file.previewURL { return url }
-        guard !file.preparingPreview else { throw GuestFileImportFailure.previewsBusy }
-        cachedFiles[id]?.preparingPreview = true
-        defer { cachedFiles[id]?.preparingPreview = false }
-        let name = file.name
-        let data = file.data
-        let url = try await Task.detached(priority: .userInitiated) {
-            try writePreview(id, name: name, data: data)
-        }.value
-        guard cachedFiles[id] != nil else {
-            try FileManager.default.removeItem(at: url)
-            throw GuestFileImportFailure.unavailable
+    static func prepareDocument(
+        _ id: UUID, tabId: String, reloadKey: Int, windowId: String?
+    ) throws -> Task<URL, Error> {
+        let file = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
+        if let url = file.previewURL { return Task { url } }
+        if let pending = file.preparation { return pending }
+
+        // The file owns the write. A new placement may replace the player while the write is pending.
+        let task = Task { @MainActor [name = file.name, data = file.data] in
+            defer { cachedFiles[id]?.preparation = nil }
+            let url = try await Task.detached(priority: .userInitiated) {
+                try writePreview(id, name: name, data: data)
+            }.value
+            guard cachedFiles[id] != nil else {
+                try FileManager.default.removeItem(at: url)
+                throw GuestFileImportFailure.unavailable
+            }
+            cachedFiles[id]?.previewURL = url
+            return url
         }
-        cachedFiles[id]?.previewURL = url
-        return url
+        cachedFiles[id]?.preparation = task
+        return task
     }
 
     @MainActor

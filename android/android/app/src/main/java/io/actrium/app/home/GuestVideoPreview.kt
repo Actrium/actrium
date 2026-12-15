@@ -22,6 +22,9 @@ import java.util.UUID
 import org.json.JSONObject
 
 internal data class VideoPlacement(val session: Int, val top: Double?) {
+    fun closes(id: UUID, currentId: UUID, currentSession: Int): Boolean =
+        top == null && id == currentId && session == currentSession
+
     companion object {
         fun parse(value: JSONObject): VideoPlacement {
             val session = (value.get("session") as? Number)?.toDouble()

@@ -283,15 +283,14 @@ final class RendererFileImport {
 
     private static let externalExtensions: Set<String> = [
         "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "rtf",
-        "odt", "ods", "odp", "pages", "numbers", "key", "epub", "mp4",
-        "mov", "m4v", "webm", "mkv", "avi", "mpeg", "mpg", "3gp",
+        "odt", "ods", "odp", "pages", "numbers", "key", "epub",
         "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aif",
         "aiff", "zip", "7z", "rar", "tar", "gz", "tgz", "bz2",
         "xz",
     ]
 
     static func allowsExternalPreview(_ name: String) -> Bool {
-        isOfficeDocument(name) || externalExtensions.contains((name as NSString).pathExtension.lowercased())
+        isOfficeDocument(name) || GuestVideo.supports(name) || externalExtensions.contains((name as NSString).pathExtension.lowercased())
     }
 
     private static func openExternal(_ url: URL) throws {

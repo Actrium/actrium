@@ -234,7 +234,9 @@ class GuestFileImportController(
         val tab = request.tabId
         val current = videos[tab]
         if (placement.top == null) {
-            if (current?.fileId == id && current.session == placement.session) videos.remove(tab)?.close()
+            if (current != null && placement.closes(id, current.fileId, current.session)) {
+                videos.remove(tab)?.close()
+            }
             return
         }
         val file = requireCurrentReference(request, id)

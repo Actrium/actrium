@@ -6,6 +6,15 @@ import org.junit.Test
 
 class GuestDocumentTest {
     @Test
+    fun staleCloseCannotRemoveTheReplacementVideo() {
+        val id = java.util.UUID.randomUUID()
+        val close = VideoPlacement(session = 1, top = null)
+        assertEquals(false, close.closes(id, id, 2))
+        assertEquals(false, close.closes(id, java.util.UUID.randomUUID(), 1))
+        assertEquals(true, close.closes(id, id, 1))
+    }
+
+    @Test
     fun videoLayoutMustBeScopedAndBelowThePreviewHeader() {
         val mount = VideoPlacement.parse(org.json.JSONObject("""{"session":7,"top":52}"""))
         assertEquals(7, mount.session)

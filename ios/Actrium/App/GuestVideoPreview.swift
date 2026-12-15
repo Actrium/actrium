@@ -35,6 +35,12 @@ final class GuestVideoPreview {
             .store(in: &observations)
     }
 
+    func closing(session: Int) -> GuestVideoPreview? {
+        guard self.session == session else { return self }
+        finish()
+        return nil
+    }
+
     func finish() {
         observations.removeAll()
         controller.player?.pause()
