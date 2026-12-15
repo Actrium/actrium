@@ -125,16 +125,6 @@ struct PhoneTabListView: View {
                     Divider()
 
                     Button {
-                        openSystemTab(.bookmarks)
-                    } label: {
-                        Label(SystemTabType.bookmarks.title, systemImage: SystemTabType.bookmarks.icon)
-                    }
-                    Button {
-                        openSystemTab(.history)
-                    } label: {
-                        Label(SystemTabType.history.title, systemImage: SystemTabType.history.icon)
-                    }
-                    Button {
                         openSystemTab(.settings)
                     } label: {
                         Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
