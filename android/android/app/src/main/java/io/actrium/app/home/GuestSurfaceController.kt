@@ -140,8 +140,16 @@ class GuestSurfaceController(
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
-        pendingSurfaceAttach?.invoke()
+        val pending = pendingSurfaceAttach
         pendingSurfaceAttach = null
+        if (pending != null) {
+            pending.invoke()
+            return
+        }
+        // An overlay Activity (the file picker) destroyed and recreated this
+        // surface under a Guest that is still on screen. Tell the renderer so
+        // the embedded child is re-configured before its frames are dropped.
+        showingTabId?.let { pool.surfaceRecreated(it) }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {

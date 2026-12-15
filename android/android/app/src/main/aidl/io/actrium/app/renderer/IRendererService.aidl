@@ -48,6 +48,14 @@ interface IRendererService {
     void setViewport(String tabId, int width, int height);
 
     /**
+     * The host's SurfaceView lost and recreated its surface (an overlay
+     * Activity such as the file picker came and went). Marks the tab so the
+     * Guest Host's settle repaint, or a bounded fallback, re-configures the
+     * embedded child; see EmbeddedSurfaceRecovery. No-op for an unknown tab.
+     */
+    oneway void surfaceRecreated(String tabId);
+
+    /**
      * Renders the tab's view hierarchy into a PNG thumbnail, downscaled to
      * at most maxWidth pixels wide. The host cannot screenshot the embedded
      * surface (PixelCopy misses cross-process child surfaces), so the

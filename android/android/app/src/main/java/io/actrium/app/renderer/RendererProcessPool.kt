@@ -331,6 +331,15 @@ class RendererProcessPool(
         }
     }
 
+    /** Tells the renderer the host SurfaceView recreated its surface, so the
+     *  tab's next settled Guest commit re-configures the embedded child. */
+    fun surfaceRecreated(tabId: String) {
+        execute {
+            val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
+            runCatching { slot.service?.surfaceRecreated(tabId) }
+        }
+    }
+
     /** Has the renderer draw the tab's view into a PNG thumbnail. The
      *  blocking binder transaction runs on a dedicated thread (never the pool
      *  executor), and the callback fires on the main thread with the PNG
