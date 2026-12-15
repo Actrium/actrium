@@ -172,6 +172,28 @@ class EmbeddedSurfaceRecoveryTest {
     }
 
     @Test
+    fun queuedRequestDoesNotRecoverAReplacementSurface() {
+        val fixture = Fixture()
+        val surface = FakeSurface()
+        fixture.surfaces["tab"] = surface
+
+        // Mark and queue a settle request against the original surface.
+        fixture.recovery.markNeedsReconfigure("tab")
+        fixture.recovery.requestReconfigure("tab")
+
+        // Replace the surface and mark the replacement before the request runs.
+        val replacement = FakeSurface()
+        fixture.surfaces["tab"] = replacement
+        fixture.recovery.markNeedsReconfigure("tab")
+
+        // The queued request captured the original surface; it must not recover
+        // the replacement.
+        fixture.scheduler.advanceBy(0)
+        assertTrue(replacement.relayouts.isEmpty())
+        assertTrue(replacement.needsReconfigure)
+    }
+
+    @Test
     fun continuousViewportChangesDoNotPostponeFallback() {
         val fixture = Fixture()
         val surface = FakeSurface()

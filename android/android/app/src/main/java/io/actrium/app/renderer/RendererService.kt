@@ -43,7 +43,7 @@ import java.util.zip.ZipFile
 open class RendererService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val tabs = mutableMapOf<String, TabSurface>()
+    private val tabs = ConcurrentHashMap<String, TabSurface>()
     private val stagedPackages = ConcurrentHashMap<PackageKey, StagedPackage>()
     private val surfaceRecovery = EmbeddedSurfaceRecovery(
         post = { block -> mainHandler.post { block() } },
@@ -284,7 +284,7 @@ open class RendererService : Service() {
             try {
                 val payload = CapabilityPayloadIO.read(payloadFd)
                 mainHandler.post {
-                    if (tabId in tabs) RendererGuestEventEmitter.emit(eventName, payload)
+                    if (tabs.containsKey(tabId)) RendererGuestEventEmitter.emit(eventName, payload)
                 }
             } catch (e: Exception) {
                 AppLog.e(TAG, e) { "failed to deliver guest event $eventName" }
