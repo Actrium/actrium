@@ -58,8 +58,11 @@ class BrowserViewModel: ObservableObject {
 
     /// Reload every open History system tab across all live windows after a
     /// history mutation so background windows do not keep stale RN props.
+    /// Windows without an open History tab are skipped: their page loads the
+    /// database when it is next opened, so there is nothing stale to push.
     static func reloadHistorySystemTabsInAllWindows() {
         for viewModel in liveInstances.allObjects {
+            guard viewModel.tabs.contains(where: { $0.systemTabType == .history }) else { continue }
             viewModel.historyVM?.loadAll()
             viewModel.reloadSystemTabs(of: .history)
         }
