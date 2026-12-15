@@ -146,6 +146,8 @@ type ListSize = {
   offset: number;
   contentReady: boolean;
   scrolledAway: boolean;
+  measuredLastId?: string;
+  pendingEndId?: string;
 };
 const unmeasured: ListSize = {
   width: 0,
@@ -166,6 +168,7 @@ function useScrollRequest(
 ) {
   const lastRequest = React.useRef(-1);
   const { scrollRequest, rowIds } = props;
+  const nativeFollow = props.nativeEndFollowing && props.scrollToEndOnLayout;
   React.useLayoutEffect(() => {
     if (
       !scrollRequest ||
@@ -176,6 +179,7 @@ function useScrollRequest(
     const { target, animated = false } = scrollRequest;
     if (typeof animated !== 'boolean' || (target !== 'end' && !Number.isFinite(target))) return;
     lastRequest.current = scrollRequest.id;
+    size.current.pendingEndId = undefined;
     if (position.hidden) return;
     const { content, viewport, offset } = size.current;
     const end = Math.max(0, content - viewport);
@@ -190,13 +194,19 @@ function useScrollRequest(
       restartAtEnd();
       return;
     }
+    // A new tail can arrive before its content size. Sending the old offset
+    // after native layout would undo the native view's automatic scroll.
+    if (target === 'end' && nativeFollow && lastId && lastId !== size.current.measuredLastId) {
+      size.current.pendingEndId = lastId;
+      if (offset >= end) return;
+    }
     // The native ScrollView infers the axis of scrollToEnd from its bounds.
     // Row lists are vertical even if a child extends beyond the viewport.
     list.current?.scrollToOffset({
       offset: target === 'end' ? end : Math.max(0, target),
       animated,
     });
-  }, [list, mounted, position.hidden, restartAtEnd, rowIds, scrollRequest, size]);
+  }, [list, mounted, nativeFollow, position.hidden, restartAtEnd, rowIds, scrollRequest, size]);
 }
 
 function useNextFrame(callback: () => void) {
@@ -279,6 +289,7 @@ function useEndPosition(
   }, [position.hidden, readyForEnd, schedule]);
   React.useLayoutEffect(() => {
     if (props.scrollToEndOnLayout) size.current.scrolledAway = false;
+    else size.current.pendingEndId = undefined;
   }, [props.scrollToEndOnLayout]);
   const restartAtEnd = React.useCallback(() => reset(first), [first, reset]);
   useScrollRequest(props, mounted, list, size, position, restartAtEnd);
@@ -290,12 +301,24 @@ function rowScrollEvent({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>
   return { nativeEvent: { contentOffset, contentSize, layoutMeasurement } };
 }
 
+function measureContent(size: ListSize, height: number, lastId: string | undefined) {
+  // A repeated height cannot confirm a new tail. Replacements can grow or shrink.
+  if (size.contentReady && size.content === height) return false;
+  size.content = height;
+  size.contentReady = true;
+  size.measuredLastId = lastId;
+  const pending = size.pendingEndId;
+  size.pendingEndId = undefined;
+  return pending !== undefined && pending === lastId;
+}
+
 function scrollEvents(
   props: RowsFlatListProps,
   size: React.RefObject<ListSize>,
   heights: React.RefObject<Map<string, number>>,
   schedule: (() => void) | undefined,
-  positioning: boolean
+  positioning: boolean,
+  list: React.RefObject<NativeList | null>
 ) {
   const layout = ({ nativeEvent }: LayoutChangeEvent) => {
     const { width, height } = nativeEvent.layout;
@@ -306,8 +329,12 @@ function scrollEvents(
     schedule?.();
   };
   const contentLayout = (width: number, height: number) => {
-    size.current.content = height;
-    size.current.contentReady = true;
+    if (measureContent(size.current, height, props.rowIds.at(-1))) {
+      list.current?.scrollToOffset({
+        offset: Math.max(0, height - size.current.viewport),
+        animated: props.scrollRequest?.animated ?? false,
+      });
+    }
     props.onContentSizeChange?.(width, height);
     schedule?.();
   };
@@ -320,6 +347,7 @@ function scrollEvents(
       size.current.scrolledAway = false;
     } else if (y < size.current.offset) {
       size.current.scrolledAway = true;
+      size.current.pendingEndId = undefined;
     }
     size.current.offset = y;
     props.onScroll?.(rowScrollEvent(event));
@@ -372,7 +400,7 @@ export const RowsFlatList = React.forwardRef<FlatList<unknown>, RowsFlatListProp
         removeClippedSubviews={false}
         CellRendererComponent={RowCell}
         {...nativeFollow}
-        {...scrollEvents(props, size, heights, scheduleLayout, position.hidden)}
+        {...scrollEvents(props, size, heights, scheduleLayout, position.hidden, list)}
       />
     </rowLayoutContext.Provider>
   );
