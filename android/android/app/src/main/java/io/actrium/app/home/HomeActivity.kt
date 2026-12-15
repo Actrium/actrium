@@ -1,14 +1,19 @@
 package io.actrium.app.home
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
@@ -22,6 +27,7 @@ import androidx.activity.OnBackPressedCallback
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.TextView
 import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +38,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import io.actrium.app.R
 import io.actrium.app.core.actr.ActrLinkInvite
 import io.actrium.app.core.actr.ActrPackageVerifier
 import io.actrium.app.BuildConfig
@@ -81,7 +88,6 @@ class HomeActivity : AppCompatActivity() {
     private val browserDataRepository: BrowserDataRepository by lazy {
         BrowserSyncStack.getInstance(applicationContext).repository
     }
-    private val favoritesListener: () -> Unit = { updateStar() }
     private val permissionController: GuestPermissionController by lazy {
         GuestPermissionController(this, ::isFrontRevisionLive)
     }
@@ -214,6 +220,11 @@ class HomeActivity : AppCompatActivity() {
     private var latestGuestAttachRevision: String? = null
     private var awaitingOverviewResult = false
     private var overviewSelectionVersion = 0L
+    private lateinit var startPageView: StartPageView
+    /** The address field owns focus: the bar is in its editing layout. */
+    private var isEditingAddress = false
+    /** Whether the back circle was expanded into the back/forward pair. */
+    private var navAreaExpanded = false
     private var pendingExport: PendingExport? = null
     private val exportDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
@@ -281,7 +292,7 @@ class HomeActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         GuestTabStore.init(applicationContext)
         FavoriteStore.init(applicationContext)
-        FavoriteStore.addListener(favoritesListener)
+        HistoryStore.init(applicationContext)
         binding = ActivityHomeBinding.inflate(layoutInflater)
         setContentView(binding.root)
         configureKeyboardAvoidance()
@@ -310,23 +321,35 @@ class HomeActivity : AppCompatActivity() {
         )
         configureWebView()
 
+        // The new-tab start page sits above the content views; shown whenever
+        // there is no page open.
+        startPageView = StartPageView(this).apply {
+            visibility = View.GONE
+            onOpen = { address -> submitNavigation(address) }
+        }
+        binding.flGuestContent.addView(
+            startPageView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
         binding.ivBack.setOnClickListener { showNavigationButtons() }
         binding.ivNavBack.setOnClickListener { navigateBack() }
         binding.ivNavForward.setOnClickListener { navigateForward() }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = onBackRequested()
         })
-        binding.ivTabs.setOnClickListener {
-            awaitingOverviewResult = true
-            overviewSelectionVersion = GuestTabStore.selectionVersion
-            captureSnapshotThen {
-                startActivity(android.content.Intent(this, TabOverviewActivity::class.java))
-            }
-        }
-        binding.ivStar.setOnClickListener { toggleFavorite() }
+        binding.ivTabs.setOnClickListener { onTabsButtonClick() }
+        binding.ivAddressLeading.setOnClickListener { onAddressLeadingClick() }
+        binding.ivAddressTrailing.setOnClickListener { onAddressTrailingClick() }
+        binding.ivClear.setOnClickListener { binding.etAddress.setText("") }
+        binding.etAddress.setOnFocusChangeListener { _, focused -> onAddressFocusChanged(focused) }
         binding.etAddress.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
                 submitNavigation(binding.etAddress.text.toString())
+                exitAddressEditing()
                 true
             } else {
                 false
@@ -337,7 +360,7 @@ class HomeActivity : AppCompatActivity() {
 
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
 
-            override fun afterTextChanged(s: android.text.Editable?) = updateStar()
+            override fun afterTextChanged(s: android.text.Editable?) = updateAddressBarMode()
         })
 
         lifecycleScope.launch {
@@ -351,7 +374,7 @@ class HomeActivity : AppCompatActivity() {
                         state.guestTitles.forEach { (tabId, title) ->
                             GuestTabStore.updateTitle(tabId, title)
                         }
-                        updateStar()
+                        updateAddressBarMode()
                     }
                 }
                 launch { viewModel.effects.collect(::performEffect) }
@@ -363,7 +386,7 @@ class HomeActivity : AppCompatActivity() {
 
         val restoredActive = GuestTabStore.activeTab()
         when {
-            restoredActive == null -> guestSurfaceController.showBlank()
+            restoredActive == null -> showStartPage()
             restoredActive.isLoaded -> {
                 // The verified package and renderer state survived the Activity.
                 // Reattach them instead of restarting the Guest through a network
@@ -400,6 +423,7 @@ class HomeActivity : AppCompatActivity() {
 
     private fun loadVerifiedFront(front: VerifiedRealmFront) {
         if (!viewModel.isNavigationCurrent(front.navigationGeneration)) return
+        hideStartPage()
         val resolved = front.resolved
         val profileJson = JSONObject()
             .put("entry", resolved.verified.manifest.entry)
@@ -681,6 +705,7 @@ class HomeActivity : AppCompatActivity() {
                 // another browser_history_visits event.
                 view.url?.let { url ->
                     lifecycleScope.launch { browserDataRepository.updateHistoryTitle(title, url) }
+                    HistoryStore.updateTitle(title, url)
                 }
             }
         }
@@ -688,6 +713,7 @@ class HomeActivity : AppCompatActivity() {
 
     private fun loadWebPage(navigation: WebNavigation) {
         if (!viewModel.isNavigationCurrent(navigation.navigationGeneration)) return
+        hideStartPage()
         val url = navigation.url
         // macOS navigateCurrentTab parity: a web address converts the current
         // tab in place, whatever it showed before. A guest tab is torn down
@@ -954,6 +980,9 @@ class HomeActivity : AppCompatActivity() {
         // In-page history (links, SPA pushState) moves within the tab's
         // current entry; it never touches the tab's stacks.
         historyFor(tabId).currentAddress = url
+        if (url.startsWith("http://") || url.startsWith("https://")) {
+            HistoryStore.record(webView.title?.takeIf { it.isNotBlank() } ?: webTabTitle(url), url)
+        }
         updateNavButtons()
         if (GuestTabStore.activeTabId != tabId) return
         val tab = GuestTabStore.tabs().firstOrNull { it.tabId == tabId } ?: return
@@ -1068,6 +1097,21 @@ class HomeActivity : AppCompatActivity() {
             histories.remove(tabId)
             rendererPool.closeTab(tabId)
         }
+        val startPageSection = GuestTabStore.takeStartPageRequest()
+        if (startPageSection != null) {
+            showStartPage()
+            when (startPageSection) {
+                GuestTabStore.StartPageSection.FAVORITES -> startPageView.showFavorites()
+                GuestTabStore.StartPageSection.HISTORY -> startPageView.showHistory()
+            }
+            return
+        }
+        val openNewTabAddress = GuestTabStore.takeOpenInNewTabRequest()
+        if (openNewTabAddress != null) {
+            GuestTabStore.setActive(null)
+            submitNavigation(openNewTabAddress)
+            return
+        }
         val openAddress = GuestTabStore.takeOpenRequest()
         if (openAddress != null) {
             val openTab = GuestTabStore.tabs().firstOrNull { it.address == openAddress }
@@ -1097,13 +1141,7 @@ class HomeActivity : AppCompatActivity() {
         val active = GuestTabStore.activeTab()
         when {
             active == null -> {
-                if (displayedContentTabId != null) {
-                    hideWebContent()
-                    guestSurfaceController.showBlank()
-                    viewModel.displayAddress("")
-                    binding.etAddress.requestFocus()
-                    updateNavButtons()
-                }
+                showStartPage()
             }
             active.tabId != displayedContentTabId -> {
                 if (active.isLoaded) {
@@ -1184,7 +1222,6 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        FavoriteStore.removeListener(favoritesListener)
         latestGuestAttachRevision = null
         binding.flGuestContent.removeView(webView)
         webView.destroy()
@@ -1416,40 +1453,212 @@ class HomeActivity : AppCompatActivity() {
 
     /** Address-bar star (macOS bookmark toggle): adds the current address to
      *  favorites, or removes it when already favorited. */
-    private fun toggleFavorite() {
-        val address = favoriteAddress() ?: return
-        if (FavoriteStore.contains(address)) {
-            FavoriteStore.remove(address)
-        } else {
-            FavoriteStore.add(title = favoriteTitle(address), address = address)
-        }
-        updateStar()
-    }
-
-    /** Favorites never persist invite arguments or standalone invite codes,
-     *  even when the user stars an editable address before submitting it. */
-    private fun favoriteAddress(): String? {
-        val raw = binding.etAddress.text.toString()
-        if (AddressEntry.parse(raw) is AddressEntry.StandaloneInvite) return null
-        return ActrLinkInvite.strippingInviteArgs(raw)?.takeIf { it.isNotEmpty() }
-    }
-
     /** The title of the tab at this address when it is open, else the
      *  address itself (macOS falls back to a placeholder). */
     private fun favoriteTitle(address: String): String =
         GuestTabStore.tabs().firstOrNull { it.address == address }?.title ?: address
 
-    private fun updateStar() {
-        val address = favoriteAddress()
-        val favorited = address != null && FavoriteStore.contains(address)
-        binding.ivStar.setColorFilter(
-            Color.parseColor(if (favorited) "#FFD60A" else "#8E8E93"),
-        )
+    // MARK: - Address bar modes (start page / resting / editing)
+
+    private fun isStartPageVisible(): Boolean = startPageView.visibility == View.VISIBLE
+
+    /** Shows the new-tab start page (favorites / history) over the blank
+     *  content area. */
+    private fun showStartPage() {
+        hideWebContent()
+        guestSurfaceController.showBlank()
+        viewModel.displayAddress("")
+        binding.etAddress.clearFocus()
+        startPageView.refresh()
+        startPageView.visibility = View.VISIBLE
+        navAreaExpanded = false
+        updateNavButtons()
+        updateAddressBarMode()
     }
+
+    private fun hideStartPage() {
+        if (startPageView.visibility != View.VISIBLE) return
+        startPageView.visibility = View.GONE
+        updateAddressBarMode()
+    }
+
+    private fun onAddressFocusChanged(focused: Boolean) {
+        if (focused == isEditingAddress) return
+        isEditingAddress = focused
+        updateAddressBarMode()
+    }
+
+    /**
+     * Three address-bar layouts, mirroring iOS:
+     * - start page (no address, not editing): a plain magnifier with no
+     *   action on the left, no reload on the right;
+     * - resting page: the page menu on the left, reload on the right;
+     * - editing: the navigation pair and the menu hide, a clear button sits
+     *   beside the field, and the view switcher becomes a close-editor X.
+     */
+    private fun updateAddressBarMode() {
+        val editing = isEditingAddress
+        val startPage = isStartPageVisible()
+
+        if (editing) {
+            binding.ivAddressLeading.visibility = View.GONE
+            binding.ivAddressTrailing.visibility = View.GONE
+            binding.ivClear.visibility =
+                if (binding.etAddress.text.isNotEmpty()) View.VISIBLE else View.GONE
+            binding.ivClear.setColorFilter(Color.parseColor("#8E8E93"))
+            binding.ivBack.visibility = View.GONE
+            binding.llNavButtons.visibility = View.GONE
+            binding.ivTabs.setImageResource(R.drawable.ic_close)
+            binding.ivTabs.setColorFilter(Color.WHITE)
+            return
+        }
+
+        binding.ivClear.visibility = View.GONE
+        binding.ivAddressLeading.visibility = View.VISIBLE
+        binding.ivAddressLeading.setImageResource(
+            if (startPage) R.drawable.ic_tab_search else R.drawable.ic_home_menu,
+        )
+        binding.ivAddressLeading.setColorFilter(Color.parseColor("#8E8E93"))
+        binding.ivAddressTrailing.visibility = if (startPage) View.GONE else View.VISIBLE
+        binding.ivAddressTrailing.setImageResource(R.drawable.ic_home_refresh)
+        binding.ivAddressTrailing.setColorFilter(Color.parseColor("#8E8E93"))
+
+        if (navAreaExpanded) {
+            binding.ivBack.visibility = View.GONE
+            binding.llNavButtons.visibility = View.VISIBLE
+            updateNavButtons()
+        } else {
+            binding.ivBack.visibility = View.VISIBLE
+            binding.llNavButtons.visibility = View.GONE
+        }
+        binding.ivTabs.setImageResource(R.drawable.ic_home_tabs)
+        binding.ivTabs.clearColorFilter()
+    }
+
+    private fun onTabsButtonClick() {
+        if (isEditingAddress) {
+            exitAddressEditing()
+            return
+        }
+        awaitingOverviewResult = true
+        overviewSelectionVersion = GuestTabStore.selectionVersion
+        captureSnapshotThen {
+            startActivity(android.content.Intent(this, TabOverviewActivity::class.java))
+        }
+    }
+
+    private fun exitAddressEditing() {
+        binding.etAddress.clearFocus()
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+        imm?.hideSoftInputFromWindow(binding.etAddress.windowToken, 0)
+    }
+
+    private fun onAddressLeadingClick() {
+        if (isEditingAddress) return
+        if (isStartPageVisible()) return // plain search glyph, no action
+        showPageMenu()
+    }
+
+    private fun onAddressTrailingClick() {
+        if (isEditingAddress) return
+        if (isStartPageVisible()) return
+        refreshCurrentPage()
+    }
+
+    private fun refreshCurrentPage() {
+        if (currentWebTabId != null) {
+            webView.reload()
+            return
+        }
+        val active = GuestTabStore.activeTab() ?: return
+        submitNavigation(active.address)
+    }
+
+    private fun pageAddress(): String? =
+        GuestTabStore.activeTab()?.address?.takeIf { it.isNotEmpty() }
+            ?: binding.etAddress.text.toString().takeIf { it.isNotEmpty() }
+
+    /** The page menu, opening upward from the capsule: bookmark/unbookmark,
+     *  open in a new tab, copy the URL. It never covers the address field. */
+    private fun showPageMenu() {
+        val address = pageAddress() ?: return
+        val anchor = binding.etAddress.parent as? View ?: return
+        val menu = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.WHITE)
+                setStroke(dp(1), Color.parseColor("#E5E5EA"))
+            }
+        }
+        val favorited = FavoriteStore.contains(address)
+        var popup: PopupWindow? = null
+
+        menu.addView(menuRow(if (favorited) "Remove Bookmark" else "Bookmark") {
+            popup?.dismiss()
+            if (favorited) {
+                FavoriteStore.remove(address)
+            } else {
+                BookmarkSheet(
+                    this,
+                    initialTitle = favoriteTitle(address),
+                    initialAddress = address,
+                    onSave = { title, editedAddress ->
+                        val target = ActrLinkInvite.strippingInviteArgs(editedAddress)
+                            ?.takeIf { it.isNotEmpty() } ?: editedAddress
+                        FavoriteStore.add(title = title.ifEmpty { target }, address = target)
+                    },
+                ).show()
+            }
+        })
+        menu.addView(menuDivider())
+        menu.addView(menuRow("Open in New Tab") {
+            popup?.dismiss()
+            submitNavigation(address)
+        })
+        menu.addView(menuDivider())
+        menu.addView(menuRow("Copy URL") {
+            popup?.dismiss()
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("url", address))
+        })
+
+        val width = anchor.width
+        val window = PopupWindow(menu, width, ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        window.isOutsideTouchable = true
+        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        window.elevation = dp(8).toFloat()
+        popup = window
+        menu.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        window.showAsDropDown(anchor, 0, -(anchor.height + menu.measuredHeight + dp(8)))
+    }
+
+    private fun menuRow(title: String, action: () -> Unit): TextView = TextView(this).apply {
+        text = title
+        gravity = Gravity.CENTER_VERTICAL
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setTextColor(Color.parseColor("#1D1D1F"))
+        setPadding(dp(16), 0, dp(16), 0)
+        minimumHeight = dp(44)
+        setOnClickListener { action() }
+    }
+
+    private fun menuDivider(): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+        setBackgroundColor(Color.parseColor("#EFEFF4"))
+    }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
 
     private fun onBackRequested() = navigateBack()
 
     private fun showNavigationButtons() {
+        navAreaExpanded = true
         binding.ivBack.visibility = View.GONE
         binding.llNavButtons.visibility = View.VISIBLE
         updateNavButtons()

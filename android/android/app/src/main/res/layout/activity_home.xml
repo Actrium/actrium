@@ -81,10 +81,11 @@
             android:paddingHorizontal="16dp">
 
             <ImageView
-                android:layout_width="18dp"
-                android:layout_height="18dp"
-                android:contentDescription="@null"
-                android:src="@drawable/ic_home_globe" />
+                android:id="@+id/ivAddressLeading"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:contentDescription="@string/home_favorite"
+                android:src="@drawable/ic_home_menu" />
 
             <EditText
                 android:id="@+id/etAddress"
@@ -103,11 +104,21 @@
                 android:textSize="15sp" />
 
             <ImageView
-                android:id="@+id/ivStar"
+                android:id="@+id/ivClear"
                 android:layout_width="22dp"
                 android:layout_height="22dp"
-                android:contentDescription="@string/home_favorite"
-                android:src="@drawable/ic_home_star" />
+                android:layout_marginStart="4dp"
+                android:contentDescription="Clear"
+                android:src="@drawable/ic_close"
+                android:visibility="gone" />
+
+            <ImageView
+                android:id="@+id/ivAddressTrailing"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:layout_marginStart="6dp"
+                android:contentDescription="Reload"
+                android:src="@drawable/ic_home_refresh" />
         </LinearLayout>
 
         <ImageView
