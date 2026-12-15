@@ -274,6 +274,19 @@ open class RendererService : Service() {
                             GuestSurfaceContainer.swap(tab.container, previous, candidate.view)
                             tab.view = candidate.view
                             tab.displayedRevision = candidate.frontRevision
+                            // Only the displayed root owns the tab's native
+                            // menus. Registering the candidate earlier would
+                            // let a discarded refresh displace the still-live
+                            // Guest's registration.
+                            RendererGuestMenus.register(tabId, candidate.view)
+                            // The adopted Guest's first frames race the
+                            // surface exactly like the first attach does, but
+                            // the attach-time fallback (3 s) may already have
+                            // fired while the commit was still mounting the
+                            // candidate. Re-arm here so the settle repaint —
+                            // or the new bounded deadline — reconfigures the
+                            // surface AFTER the Guest actually drew.
+                            surfaceRecovery.markNeedsReconfigure(tabId)
                             runCatching { previous?.unmountReactApplication() }
                                 .onFailure { AppLog.w(TAG, it) { "failed to unmount replaced view for $tabId" } }
                             AppLog.i(TAG) { "adopted committed guest for $tabId (pid=${Process.myPid()})" }
@@ -504,7 +517,6 @@ open class RendererService : Service() {
         reactRootView.setIsFabric(BuildConfig.IS_NEW_ARCHITECTURE_ENABLED)
         try {
             startGuestApplication(reactRootView, tabId, frontRevision)
-            RendererGuestMenus.register(tabId, reactRootView)
             return reactRootView
         } catch (e: Exception) {
             runCatching { reactRootView.unmountReactApplication() }

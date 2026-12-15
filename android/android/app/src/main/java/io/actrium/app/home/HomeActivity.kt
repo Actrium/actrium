@@ -87,7 +87,7 @@ class HomeActivity : AppCompatActivity() {
     }
     private val frontRevisionRegistry = FrontRevisionRegistry()
     private val realmServiceInvoker: RealmServiceInvoker by lazy {
-        RealmServiceInvoker(applicationContext, frontRevisionRegistry) { tabId, eventName, payload ->
+        RealmServiceInvoker(applicationContext, frontRevisionRegistry, ::isFrontRevisionLive) { tabId, eventName, payload ->
             rendererPool.emitGuestEvent(tabId, eventName, payload)
         }
     }
@@ -492,9 +492,20 @@ class HomeActivity : AppCompatActivity() {
                 // Only the failed tab's sessions are unreliable. A different
                 // displayed tab remains healthy when this attempt never embedded.
                 closeGuestSessions(setOf(tab.tabId))
-                viewModel.displayAddress(
-                    if (retainedPreviousTab) currentTabAddress(previousActive?.tabId) else "",
-                )
+                if (!embedded && previousWebTabId != null &&
+                    GuestTabStore.tabs().any { it.tabId == previousWebTabId }
+                ) {
+                    // The invalidated open replaced a still-visible web page,
+                    // which has no renderer registration to retain. Put it
+                    // back instead of leaving the content area blank.
+                    GuestTabStore.setActive(previousWebTabId)
+                    restoreWebContent(previousWebTabId)
+                    viewModel.displayAddress(previousActive?.address.orEmpty())
+                } else {
+                    viewModel.displayAddress(
+                        if (retainedPreviousTab) currentTabAddress(previousActive?.tabId) else "",
+                    )
+                }
                 presentError(
                     "Could Not Open Guest",
                     errorMessage ?: "The Guest renderer was invalidated",
@@ -1079,6 +1090,9 @@ class HomeActivity : AppCompatActivity() {
                 if (active.isLoaded) {
                     val attachmentId = UUID.randomUUID().toString()
                     val navigationGeneration = viewModel.navigationGeneration
+                    // The rejected-switch rollback below may need to put this
+                    // web page back; capture it before hideWebContent clears it.
+                    val outgoingWebTabId = currentWebTabId
                     hideWebContent()
                     guestSurfaceController.showGuest(
                         tabId = active.tabId,
@@ -1112,10 +1126,24 @@ class HomeActivity : AppCompatActivity() {
                             // overview selection with the surface that actually
                             // remains visible unless a newer navigation owns it.
                             val visibleTabId = guestSurfaceController.showingTabId
-                            if (visibleTabId != active.tabId) {
-                                GuestTabStore.setActive(visibleTabId)
+                            when {
+                                visibleTabId != null && visibleTabId != active.tabId -> {
+                                    GuestTabStore.setActive(visibleTabId)
+                                    viewModel.displayAddress(currentTabAddress(visibleTabId))
+                                }
+                                visibleTabId != null -> {
+                                    viewModel.displayAddress(currentTabAddress(visibleTabId))
+                                }
+                                outgoingWebTabId != null &&
+                                    GuestTabStore.tabs().any { it.tabId == outgoingWebTabId } -> {
+                                    // The rejected switch hid a still-open web
+                                    // tab that has no guest surface to reveal.
+                                    GuestTabStore.setActive(outgoingWebTabId)
+                                    restoreWebContent(outgoingWebTabId)
+                                    viewModel.displayAddress(currentTabAddress(outgoingWebTabId))
+                                }
+                                else -> viewModel.displayAddress("")
                             }
-                            viewModel.displayAddress(currentTabAddress(visibleTabId))
                         },
                     )
                     viewModel.displayAddress(active.address)
@@ -1516,7 +1544,11 @@ class HomeActivity : AppCompatActivity() {
             else -> {
                 // A newer navigation supersedes any restore that never completed.
                 // Its stacks were never mutated, so there is nothing to roll back.
-                pendingRestore = null
+                // An OLDER completion (a background adoption finishing late) must
+                // not consume or clear a restore that a newer navigation owns.
+                if (pending != null && pending.generation < generation) {
+                    pendingRestore = null
+                }
                 val current = history.currentAddress
                 // Web-to-web navigation inside one stretch is already covered by
                 // the WebView's own history; pushing it here too would make back

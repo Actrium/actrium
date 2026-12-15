@@ -91,6 +91,10 @@ class EmbeddedSurfaceRecoveryTest {
         assertTrue(surface.relayouts.isEmpty())
 
         fixture.scheduler.advanceBy(1)
+        assertEquals(listOf(1080 to 2399), surface.relayouts)
+
+        // The restore lands after the shrunk traversal commits.
+        fixture.scheduler.advanceBy(100)
         assertEquals(listOf(1080 to 2399, 1080 to 2400), surface.relayouts)
         assertEquals(1, surface.requestLayouts)
         assertFalse(surface.needsReconfigure)
@@ -106,7 +110,10 @@ class EmbeddedSurfaceRecoveryTest {
         fixture.recovery.markNeedsReconfigure("tab")
         fixture.recovery.requestReconfigure("tab")
         fixture.scheduler.advanceBy(0)
+        assertEquals(listOf(1080 to 2399), surface.relayouts)
 
+        // The restore lands after the shrunk traversal commits.
+        fixture.scheduler.advanceBy(100)
         assertEquals(listOf(1080 to 2399, 1080 to 2400), surface.relayouts)
         assertFalse(surface.needsReconfigure)
 
@@ -139,6 +146,10 @@ class EmbeddedSurfaceRecoveryTest {
 
         // Only the latest generation recovers; the stale one is dropped.
         fixture.scheduler.advanceBy(DEADLINE_MS)
+        assertEquals(1, surface.relayouts.size)
+
+        // The restore lands after the shrunk traversal commits.
+        fixture.scheduler.advanceBy(100)
         assertEquals(2, surface.relayouts.size)
         assertFalse(surface.needsReconfigure)
     }
@@ -153,20 +164,24 @@ class EmbeddedSurfaceRecoveryTest {
         fixture.recovery.markNeedsReconfigure("tab")
         fixture.recovery.requestReconfigure("tab")
         fixture.scheduler.advanceBy(0)
-        assertEquals(listOf(1080 to 2399, 1080 to 2400), surface.relayouts)
-        assertFalse(surface.needsReconfigure)
+        assertEquals(listOf(1080 to 2399), surface.relayouts)
 
         // A second recreation before the first deadline fires.
+        fixture.scheduler.advanceBy(50)
         fixture.recovery.markNeedsReconfigure("tab")
         assertTrue(surface.needsReconfigure)
 
-        // The first (stale) deadline fires: it must not consume the second recovery.
-        fixture.scheduler.runNext()
-        assertEquals(2, surface.relayouts.size)
+        // The first (stale) deadline and the settle restore both land: the
+        // stale deadline must not consume the second recovery, and the
+        // restore completes the first dance.
+        fixture.scheduler.advanceBy(50)
+        assertEquals(listOf(1080 to 2399, 1080 to 2400), surface.relayouts)
         assertTrue(surface.needsReconfigure)
 
         // The second recovery runs on its own deadline.
-        fixture.scheduler.advanceBy(0)
+        fixture.scheduler.advanceBy(DEADLINE_MS)
+        assertEquals(listOf(1080 to 2399, 1080 to 2400, 1080 to 2399), surface.relayouts)
+        fixture.scheduler.advanceBy(100)
         assertEquals(listOf(1080 to 2399, 1080 to 2400, 1080 to 2399, 1080 to 2400), surface.relayouts)
         assertFalse(surface.needsReconfigure)
     }
@@ -214,6 +229,8 @@ class EmbeddedSurfaceRecoveryTest {
 
         // The second recovery runs once on its own deadline.
         fixture.scheduler.advanceBy(DEADLINE_MS)
+        assertEquals(listOf(1080 to 2399), surface.relayouts)
+        fixture.scheduler.advanceBy(100)
         assertEquals(listOf(1080 to 2399, 1080 to 2400), surface.relayouts)
         assertFalse(surface.needsReconfigure)
     }
@@ -231,6 +248,7 @@ class EmbeddedSurfaceRecoveryTest {
             assertEquals(1, fixture.scheduler.pendingTasks())
         }
         fixture.scheduler.advanceBy(DEADLINE_MS)
+        fixture.scheduler.advanceBy(100)
 
         assertTrue(surface.relayouts.contains(1080 to 2399))
         assertEquals(1080 to 2400, surface.relayouts.last())
@@ -265,6 +283,8 @@ class EmbeddedSurfaceRecoveryTest {
         // The viewport supplies valid dimensions and re-arms the fallback.
         fixture.recovery.onViewportChanged("tab", surface, 1080, 2400)
         fixture.scheduler.advanceBy(DEADLINE_MS)
+        assertEquals(listOf(1080 to 2400, 1080 to 2399), surface.relayouts)
+        fixture.scheduler.advanceBy(100)
 
         assertEquals(listOf(1080 to 2400, 1080 to 2399, 1080 to 2400), surface.relayouts)
         assertFalse(surface.needsReconfigure)
@@ -286,7 +306,7 @@ class EmbeddedSurfaceRecoveryTest {
         assertEquals(listOf(1080 to 2399, 1080 to 1479), surface.relayouts)
 
         // The posted restore must not overwrite the newer layout.
-        fixture.scheduler.advanceBy(0)
+        fixture.scheduler.advanceBy(100)
         assertEquals(listOf(1080 to 2399, 1080 to 1479), surface.relayouts)
         assertEquals(0, surface.requestLayouts)
     }
@@ -303,7 +323,7 @@ class EmbeddedSurfaceRecoveryTest {
         assertEquals(listOf(1080 to 2399), surface.relayouts)
 
         fixture.surfaces.remove("tab")
-        fixture.scheduler.advanceBy(0)
+        fixture.scheduler.advanceBy(100)
 
         assertEquals(listOf(1080 to 2399), surface.relayouts)
         assertEquals(0, surface.requestLayouts)
@@ -322,7 +342,7 @@ class EmbeddedSurfaceRecoveryTest {
 
         val replacement = FakeSurface()
         fixture.surfaces["tab"] = replacement
-        fixture.scheduler.advanceBy(0)
+        fixture.scheduler.advanceBy(100)
 
         assertEquals(listOf(1080 to 2399), surface.relayouts)
         assertTrue(replacement.relayouts.isEmpty())
