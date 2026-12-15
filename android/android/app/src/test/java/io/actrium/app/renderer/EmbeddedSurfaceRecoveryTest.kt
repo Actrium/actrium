@@ -13,6 +13,7 @@ class EmbeddedSurfaceRecoveryTest {
     ) : ReconfigurableSurface {
         override var needsReconfigure = false
         override var deadlineScheduled = false
+        override var recoveryGeneration = 0
         val relayouts = mutableListOf<Pair<Int, Int>>()
         var requestLayouts = 0
 
@@ -127,14 +128,47 @@ class EmbeddedSurfaceRecoveryTest {
     }
 
     @Test
-    fun markIsIdempotent() {
+    fun repeatedMarkArmsAFallbackForEachRecovery() {
         val fixture = Fixture()
         val surface = FakeSurface()
         fixture.surfaces["tab"] = surface
 
         fixture.recovery.markNeedsReconfigure("tab")
         fixture.recovery.markNeedsReconfigure("tab")
-        assertEquals(1, fixture.scheduler.pendingTasks())
+        assertEquals(2, fixture.scheduler.pendingTasks())
+
+        // Only the latest generation recovers; the stale one is dropped.
+        fixture.scheduler.advanceBy(DEADLINE_MS)
+        assertEquals(2, surface.relayouts.size)
+        assertFalse(surface.needsReconfigure)
+    }
+
+    @Test
+    fun staleFallbackDoesNotConsumeANewerRecovery() {
+        val fixture = Fixture()
+        val surface = FakeSurface()
+        fixture.surfaces["tab"] = surface
+
+        // First recreation, recovered immediately via the settle path.
+        fixture.recovery.markNeedsReconfigure("tab")
+        fixture.recovery.requestReconfigure("tab")
+        fixture.scheduler.advanceBy(0)
+        assertEquals(listOf(1080 to 2399, 1080 to 2400), surface.relayouts)
+        assertFalse(surface.needsReconfigure)
+
+        // A second recreation before the first deadline fires.
+        fixture.recovery.markNeedsReconfigure("tab")
+        assertTrue(surface.needsReconfigure)
+
+        // The first (stale) deadline fires: it must not consume the second recovery.
+        fixture.scheduler.runNext()
+        assertEquals(2, surface.relayouts.size)
+        assertTrue(surface.needsReconfigure)
+
+        // The second recovery runs on its own deadline.
+        fixture.scheduler.advanceBy(0)
+        assertEquals(listOf(1080 to 2399, 1080 to 2400, 1080 to 2399, 1080 to 2400), surface.relayouts)
+        assertFalse(surface.needsReconfigure)
     }
 
     @Test

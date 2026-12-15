@@ -13,8 +13,12 @@ internal interface ReconfigurableSurface {
      *  screen again. Set on attach and on surface recreation. */
     var needsReconfigure: Boolean
 
-    /** A bounded fallback is armed; later marks must not arm another. */
+    /** A bounded fallback is armed for the current [recoveryGeneration]. */
     var deadlineScheduled: Boolean
+
+    /** Monotonic per-recovery marker. Every [EmbeddedSurfaceRecovery.markNeedsReconfigure]
+     *  bumps it so a stale deadline callback can never consume a newer recovery. */
+    var recoveryGeneration: Int
 
     fun relayout(width: Int, height: Int)
 
@@ -35,6 +39,10 @@ internal interface ReconfigurableSurface {
  * UI settles (the proven timing, since the guest only redraws after the host
  * surface is ready). Independently, [markNeedsReconfigure] arms a bounded
  * deadline so a quiet Guest, or one that updates forever, still recovers.
+ *
+ * Each deadline callback carries the [ReconfigurableSurface.recoveryGeneration]
+ * it was armed for; a callback whose generation has since advanced is dropped,
+ * so an earlier fallback never consumes a later recreation's recovery.
  */
 internal class EmbeddedSurfaceRecovery(
     private val post: (() -> Unit) -> Unit,
@@ -42,23 +50,23 @@ internal class EmbeddedSurfaceRecovery(
     private val currentTab: (String) -> ReconfigurableSurface?,
     private val deadlineMs: Long = RECOVERY_DEADLINE_MS,
 ) {
-    /** Marks the tab and arms the bounded fallback. Idempotent. */
+    /** Marks the tab and arms a bounded fallback for this recovery. */
     fun markNeedsReconfigure(tabId: String) {
         val tab = currentTab(tabId) ?: return
         tab.needsReconfigure = true
-        if (!tab.deadlineScheduled) {
-            tab.deadlineScheduled = true
-            postDelayed({ run(tabId, tab) }, deadlineMs)
-        }
+        tab.recoveryGeneration += 1
+        val generation = tab.recoveryGeneration
+        tab.deadlineScheduled = true
+        postDelayed({ run(tabId, tab, generation) }, deadlineMs)
     }
 
-    /** The Guest Host's settle path: recover now if a recreation is pending.
+    /** The Guest Host's settle path: recover now if a recovery is pending.
      *  Runs on the main thread (posted) since it touches the surface. */
     fun requestReconfigure(tabId: String) {
         post {
             val tab = currentTab(tabId) ?: return@post
             if (!tab.needsReconfigure) return@post
-            run(tabId, tab)
+            run(tabId, tab, tab.recoveryGeneration)
         }
     }
 
@@ -69,12 +77,16 @@ internal class EmbeddedSurfaceRecovery(
         tab.height = height
         tab.relayout(width, height)
         if (tab.needsReconfigure && !tab.deadlineScheduled) {
+            val generation = tab.recoveryGeneration
             tab.deadlineScheduled = true
-            postDelayed({ run(tabId, tab) }, deadlineMs)
+            postDelayed({ run(tabId, tab, generation) }, deadlineMs)
         }
     }
 
-    private fun run(tabId: String, tab: ReconfigurableSurface) {
+    private fun run(tabId: String, tab: ReconfigurableSurface, generation: Int) {
+        // A stale deadline must not clear the flag, re-arm state, or touch the
+        // surface of a recovery that a newer mark superseded.
+        if (tab.recoveryGeneration != generation) return
         tab.deadlineScheduled = false
         if (currentTab(tabId) !== tab || !tab.needsReconfigure) return
         val width = tab.width

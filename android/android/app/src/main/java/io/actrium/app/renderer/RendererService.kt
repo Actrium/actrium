@@ -76,6 +76,8 @@ open class RendererService : Service() {
         override var needsReconfigure: Boolean = false,
         /** A bounded fallback recovery is armed; cleared when it runs. */
         override var deadlineScheduled: Boolean = false,
+        /** Monotonic per-recovery marker; stale deadlines are dropped. */
+        override var recoveryGeneration: Int = 0,
     ) : ReconfigurableSurface {
         override fun relayout(width: Int, height: Int) = scvh.relayout(width, height)
 
