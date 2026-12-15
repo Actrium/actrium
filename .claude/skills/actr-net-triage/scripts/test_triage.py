@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Unit tests for actr-net-triage deterministic scripts."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from parse_text_log import parse_files
+from redact import redact_obj, redact_text
+from render_facts import build_facts, format_verdict_card
+
+
+def _write_ndjson(path: Path, rows: list[dict]) -> None:
+    with path.open("w", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+class RedactTests(unittest.TestCase):
+    def test_redacts_secrets_and_query_params(self) -> None:
+        raw = (
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456 "
+            "wss://localhost:8443/signaling/ws?actr_id=1&claims=secretclaims&signature=sig123&token=tok999 "
+            "a=ice-pwd:supersecretpwd turn_secret=\"myturnsecret\" owner_invite=\"inv-123\""
+        )
+        clean, cnt = redact_text(raw)
+        self.assertGreaterEqual(cnt, 6)
+        for leaked in ("eyJhbGciOiJIUzI1NiJ9", "secretclaims", "sig123", "tok999", "supersecretpwd", "myturnsecret", "inv-123"):
+            self.assertNotIn(leaked, clean)
+
+    def test_redacts_nested_object_fields(self) -> None:
+        obj = {"ok": "val", "nested": {"private_key": "deadbeef", "remotePwd": "xyz"}}
+        clean, cnt = redact_obj(obj)
+        self.assertEqual(cnt, 2)
+        self.assertEqual(clean["ok"], "val")
+        self.assertEqual(clean["nested"]["private_key"], "[REDACTED:FIELD]")
+        self.assertEqual(clean["nested"]["remotePwd"], "[REDACTED:FIELD]")
+
+
+class TriagePipelineTests(unittest.TestCase):
+    def test_healthy_relayed_and_deterministic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Path(tmp)
+            _write_ndjson(
+                b / "spans.ndjson",
+                [
+                    {"_time": "2026-12-15T08:59:25Z", "trace_id": "t1", "span_id": "s1", "service": "actr-caller", "name": "auth.bootstrap_credential", "duration_ms": 50.0, "attrs": {}},
+                    {"_time": "2026-12-15T08:59:25Z", "trace_id": "t2", "span_id": "s2", "service": "actr-caller", "name": "signaling.connect", "duration_ms": 40.0, "attrs": {}},
+                    {"_time": "2026-12-15T08:59:25Z", "trace_id": "t3", "span_id": "s3", "service": "actr-caller", "name": "relay.connect", "duration_ms": 120.0, "attrs": {"actr.network_path": "Relayed"}},
+                    {"_time": "2026-12-15T08:59:26Z", "trace_id": "t4", "span_id": "s4", "service": "actr-caller", "name": "RuntimeContext.call_raw", "duration_ms": 12.0, "attrs": {"route_key": "echo.EchoService.Echo"}},
+                ],
+            )
+            _write_ndjson(
+                b / "logs.ndjson",
+                [
+                    {"_time": "2026-12-15T08:59:26Z", "service": "actr-service", "level": "INFO", "scope": "actr_response_send", "trace_id": "t4", "span_id": "s4", "msg": "response send succeeded via relay gate", "attrs": {}},
+                ],
+            )
+            f1 = build_facts(b)
+            f2 = build_facts(b)
+            self.assertEqual(json.dumps(f1, sort_keys=True), json.dumps(f2, sort_keys=True))
+            self.assertEqual(f1["verdict"]["category"], "healthy_relayed")
+            self.assertEqual(f1["verdict"]["confidence"], "high")
+            self.assertIn("spans.ndjson:4", format_verdict_card(f1))
+
+    def test_handshake_direct_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Path(tmp)
+            _write_ndjson(
+                b / "spans.ndjson",
+                [
+                    {"_time": "2026-12-15T08:59:25Z", "trace_id": "t1", "span_id": "s1", "service": "actr-caller", "name": "auth.bootstrap_credential", "duration_ms": 30.0, "attrs": {}},
+                    {"_time": "2026-12-15T08:59:25Z", "trace_id": "t2", "span_id": "s2", "service": "actr-caller", "name": "signaling.connect", "duration_ms": 40.0, "attrs": {}},
+                    {"_time": "2026-12-15T08:59:40Z", "trace_id": "t3", "span_id": "s3", "service": "actr-caller", "name": "webrtc.connect", "duration_ms": 15000.0, "status_code": "2", "status_message": "NegotiationFailed", "attrs": {"actr.error.kind": "Timeout"}},
+                ],
+            )
+            f = build_facts(b)
+            self.assertEqual(f["first_failed_stage"], "handshake")
+            self.assertEqual(f["verdict"]["category"], "handshake_direct_timeout")
+            stage_statuses = {s["stage"]: s["status"] for s in f["stages"]}
+            self.assertEqual(stage_statuses["attach"], "missing")
+            self.assertEqual(stage_statuses["data"], "missing")
+
+    def test_signaling_401_and_peer_offline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Path(tmp)
+            _write_ndjson(
+                b / "spans.ndjson",
+                [
+                    {"_time": "2026-12-15T08:59:25Z", "trace_id": "t1", "span_id": "s1", "service": "actr-caller", "name": "auth.bootstrap_credential", "duration_ms": 30.0, "attrs": {}},
+                    {"_time": "2026-12-15T08:59:25Z", "trace_id": "t2", "span_id": "s2", "service": "actr-caller", "name": "signaling.connect", "duration_ms": 10.0, "status_code": "2", "status_message": "signaling handshake returned 401", "attrs": {}},
+                ],
+            )
+            f = build_facts(b)
+            self.assertEqual(f["verdict"]["category"], "signaling_auth_rejected")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Path(tmp)
+            _write_ndjson(
+                b / "spans.ndjson",
+                [
+                    {"_time": "2026-12-15T08:59:25Z", "trace_id": "t1", "span_id": "s1", "service": "actr-caller", "name": "auth.bootstrap_credential", "duration_ms": 30.0, "attrs": {}},
+                    {"_time": "2026-12-15T08:59:25Z", "trace_id": "t2", "span_id": "s2", "service": "actr-caller", "name": "signaling.route_candidates", "duration_ms": 12.0, "status_code": "2", "status_message": "target-unavailable", "attrs": {}},
+                ],
+            )
+            f = build_facts(b)
+            self.assertEqual(f["verdict"]["category"], "peer_offline")
+
+    def test_text_only_degraded_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Path(tmp)
+            raw_log = b / "service.log"
+            raw_log.write_text(
+                "\x1b[2m2026-12-15T08:50:52.215539Z\x1b[0m \x1b[32mINFO\x1b[0m actr_hyper::lifecycle::node: crates/actr-hyper/src/lifecycle/node.rs:3620: Connecting to signaling\n"
+                "\x1b[2m2026-12-15T08:50:52.421973Z\x1b[0m \x1b[31mERROR\x1b[0m actr_hyper::wire::webrtc::signaling: crates/actr-hyper/src/wire/webrtc/signaling.rs:2465: Connection attempt failed: signaling handshake returned 401\n",
+                encoding="utf-8",
+            )
+            stats = parse_files([(raw_log, "service")], b / "logs.ndjson")
+            self.assertEqual(stats["parse_coverage"], 1.0)
+            f = build_facts(b)
+            self.assertEqual(f["mode"], "text_only_degraded")
+            self.assertEqual(f["scope"], "component_level")
+            self.assertTrue(f["verdict"]["degraded"])
+            self.assertEqual(f["verdict"]["confidence"], "low")
+            self.assertEqual(f["verdict"]["category"], "signaling_auth_rejected")
+
+
+if __name__ == "__main__":
+    unittest.main()
