@@ -188,9 +188,11 @@ class RendererProcessPool(
                     // the guest (its runOnMainAndWait can take seconds), and a
                     // claimed swap may wait without a deadline, so it must not
                     // occupy the pool executor: a wedged renderer would stall
-                    // attach/close/viewport for every slot. Only the surface
+                    // attach/close/viewport for every slot. The dispatcher also
+                    // keeps this tab's commits in submission order, so an older
+                    // refresh can never replace a newer root. Only the surface
                     // swap needs the main thread.
-                    val committed = commitDispatcher.dispatch {
+                    val committed = commitDispatcher.dispatch(tabId) {
                         val commitError = try {
                             // A dead renderer or missing stage must still enter
                             // the normal attach failure path.
