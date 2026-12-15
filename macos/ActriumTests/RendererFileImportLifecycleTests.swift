@@ -39,6 +39,30 @@ struct RendererFileImportLifecycleTests {
         #expect(throws: RendererLocalFile.Failure.unavailable) { try broker.file(fileId, tabId: tabId, reloadKey: 1) }
     }
 
+    @Test func textPreviewReadsTheOwnedReferenceWithinBudget() async throws {
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        for (ext, count) in [("TXT", 0), ("md", 1), ("markdown", 65536), ("json", 65537)] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).\(ext)")
+            let bytes = Data(repeating: 65, count: count)
+            try bytes.write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let original = try RendererLocalFile(url: url)
+            let picker = ControlledPicker(result: .success([.reference(original)]))
+            let broker = RendererFileImport(makePicker: { picker })
+            let tab = UUID()
+            _ = try await request(broker, tabId: tab, reloadKey: 1, reference: true) { window }
+            broker.previewWindow = { _, _ in window }
+            let call = GuestFileAccessCall(reloadKey: 1, fileId: original.reference.fileId, operation: .preview)
+            let reply = await access(broker, call, tabId: tab)
+            #expect(reply.error == nil)
+            #expect(reply.previewName == url.lastPathComponent)
+            #expect(reply.data == (count > 65536 ? nil : bytes))
+            broker.close(tabId: tab)
+            let stale = await access(broker, call, tabId: tab)
+            #expect(stale.error != nil)
+        }
+    }
+
     @Test func inactiveAndRevokedPreviewsDoNotReportAStaleFile() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).pdf")
         try Data([1]).write(to: url)

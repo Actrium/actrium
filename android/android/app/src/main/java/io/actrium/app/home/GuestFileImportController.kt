@@ -172,6 +172,7 @@ class GuestFileImportController(
         request: KeelCapabilityRequest,
         fileId: String,
         reference: Boolean,
+        external: Boolean,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
         scope.launch {
@@ -180,15 +181,16 @@ class GuestFileImportController(
                     require(ownedCachedFile(request, fileId).canPreview) { "The attachment cannot be previewed" }
                 }
                 val id = UUID.fromString(fileId)
-                val dataUri = withContext(Dispatchers.IO) {
-                    openSource(request, id).use { source -> buildPreviewDataUri(source) }
+                val payload = withContext(Dispatchers.IO) {
+                    openSource(request, id).use { source -> previewPayload(source, reference && !external) }
                 }
-                if (dataUri == null) {
+                if (payload == null) {
                     require(reference) { "The attachment preview is unavailable" }
                     openDocument(request, id)
                     completion(KeelCapabilityResult.success())
                 } else {
-                    completion(KeelCapabilityResult.success(JSONObject.quote(dataUri)))
+                    if (reference) requireCurrentReference(request, id)
+                    completion(KeelCapabilityResult.success(payload))
                 }
             } catch (e: ActivityNotFoundException) {
                 completion(KeelCapabilityResult.failure("No application can open this document"))
@@ -198,11 +200,22 @@ class GuestFileImportController(
         }
     }
 
-    private fun openDocument(request: KeelCapabilityRequest, id: UUID) {
-        val file = synchronized(registryLock) {
+    private fun previewPayload(source: KeelCapabilityBroker.FileImporter.UploadSource, allowText: Boolean): String? {
+        if (!allowText || !isTextPreview(source.name)) return buildPreviewDataUri(source)?.let { JSONObject.quote(it) }
+        val text = if (source.size <= 64 * 1024) {
+            String(source.read(0, source.size.toInt()), Charsets.UTF_8)
+        } else JSONObject.NULL
+        return JSONObject().put("name", source.name).put("text", text).toString()
+    }
+
+    private fun requireCurrentReference(request: KeelCapabilityRequest, id: UUID): GuestSelectedFile =
+        synchronized(registryLock) {
             check(!closed) { "The browser closed" }
             references[request.tabId]?.get(id) ?: error("The attachment is unavailable")
         }
+
+    private fun openDocument(request: KeelCapabilityRequest, id: UUID) {
+        val file = requireCurrentReference(request, id)
         check(GuestTabStore.activeTabId == request.tabId && activity.hasWindowFocus()) {
             "The preview requires an active tab"
         }
@@ -694,6 +707,12 @@ private val previewTypes = mapOf(
     "bz2" to "application/x-bzip2",
     "xz" to "application/x-xz",
 )
+
+internal fun isTextPreview(name: String): Boolean =
+    when (name.substringAfterLast('.', "").lowercase()) {
+        "txt", "md", "markdown", "json" -> true
+        else -> false
+    }
 
 internal fun previewMime(name: String, reported: String): String? {
     if (reported.equals("application/vnd.android.package-archive", ignoreCase = true)) return null

@@ -268,9 +268,10 @@ final class GuestFileImportModule: NSObject {
                 } catch {
                     reject("file_access_failed", error.localizedDescription, error as NSError)
                 }
-            case .preview:
+            case .preview, .external:
                 Task { @MainActor in
                     await Self.previewDocument(id, tabId: tabId, reloadKey: revision, windowId: windowId,
+                                               external: action == .external,
                                                resolve: resolve, reject: reject)
                 }
             case .read, .image, .thumbnail:
@@ -501,7 +502,7 @@ final class GuestFileImportModule: NSObject {
 
     @MainActor
     private static func previewDocument(
-        _ id: UUID, tabId: String, reloadKey: Int, windowId: String?,
+        _ id: UUID, tabId: String, reloadKey: Int, windowId: String?, external: Bool,
         resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
     ) async {
         do {
@@ -509,6 +510,11 @@ final class GuestFileImportModule: NSObject {
             let ext = (file.name as NSString).pathExtension.lowercased()
             guard officeExtensions.contains(ext) || externalExtensions.contains(ext) else {
                 throw GuestFileImportFailure.unsupportedPreview
+            }
+            if !external, ["txt", "md", "markdown", "json"].contains(ext) {
+                let text: Any = file.data.count <= 64 * 1024 ? String(decoding: file.data, as: UTF8.self) as Any : NSNull()
+                resolve(["name": file.name, "text": text])
+                return
             }
             let url = try await documentURL(id, file: file)
             guard let window = owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey, requireActive: true),

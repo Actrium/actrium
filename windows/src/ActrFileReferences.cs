@@ -164,6 +164,9 @@ internal sealed class ActrFileReferences : IDisposable
             ".aiff" or ".zip" or ".7z" or ".rar" or ".tar" or ".gz" or ".tgz" or ".bz2" or
             ".xz";
 
+    internal static bool IsTextDocument(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".txt" or ".md" or ".markdown" or ".json";
+
     internal static bool IsOfficeDocument(string path) =>
         Path.GetExtension(path).ToLowerInvariant() is ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx";
 
@@ -250,6 +253,7 @@ internal sealed class ActrFileReferences : IDisposable
     {
         private SelectedFile? file = selected;
         public long Size => Current.Info.Size;
+        public string Name => Current.Info.Name;
 
         private SelectedFile Current => file ?? throw new ObjectDisposedException(nameof(Lease));
 

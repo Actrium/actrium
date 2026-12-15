@@ -6,6 +6,12 @@ import org.junit.Test
 
 class GuestDocumentTest {
     @Test
+    fun selectsOnlySupportedTextPreviews() {
+        for (ext in listOf("TXT", "md", "markdown", "JSON")) assertEquals(true, isTextPreview("report.$ext"))
+        for (ext in listOf("pdf", "docx", "txt.exe", "js")) assertEquals(false, isTextPreview("report.$ext"))
+    }
+
+    @Test
     fun resolvesOfficeTypesWhenThePickerReportsGenericBytes() {
         assertEquals("application/msword", previewMime("report.DOC", "application/octet-stream"))
         assertEquals("application/vnd.ms-excel", previewMime("report.xls", ""))

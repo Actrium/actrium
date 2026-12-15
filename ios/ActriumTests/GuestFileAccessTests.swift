@@ -273,6 +273,24 @@ final class GuestFileAccessTests: XCTestCase {
         XCTAssertNil(outcome.value)
     }
 
+    func testTextPreviewReturnsOnlyBoundedSnapshots() throws {
+        let tab = UUID()
+        let window = UUID()
+        defer { GuestFileImportModule.discardCachedFiles(forTab: tab, windowId: window) }
+        for size in [0, 65536, 65537] {
+            let data = Data(repeating: 65, count: size)
+            let id = try seed(data, name: "notes.MD", tabId: tab, windowId: window)
+            let result = access(GuestFileImportModule(), tabId: tab, windowId: window, operation: "preview", fileId: id)
+            let payload = try XCTUnwrap(result.value as? [String: Any])
+            XCTAssertEqual(payload["name"] as? String, "notes.MD")
+            if size > 65536 {
+                XCTAssertTrue(payload["text"] is NSNull)
+            } else {
+                XCTAssertEqual(payload["text"] as? String, String(decoding: data, as: UTF8.self))
+            }
+        }
+    }
+
     func testUnsupportedDocumentIsRejectedBeforePresentation() throws {
         let tabId = UUID()
         let windowId = UUID()

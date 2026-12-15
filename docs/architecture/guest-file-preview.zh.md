@@ -2,7 +2,14 @@
 
 Guest 调用 `file.preview()`。Keel Host 复用 `host:file-import.openPreview`，根据文件类型和平台选择预览方式，负责展示、关闭和资源释放。首版只读，不新增 Guest 自定义预览组件。PDF 和视频均不依赖 WebView。
 
-首阶段支持图片内置预览和 Office 分发。TXT、Markdown、JSON、PDF 和视频在对应阶段交付前，先交给外部应用打开。
+第二阶段支持图片、TXT、Markdown 和 JSON 内置预览，Office 沿用第一阶段的分发方式。PDF 和视频暂时交给外部应用。
+
+## 文本预览
+
+- Host 使用 `host:file-import.openPreview` 读取当前引用的 UTF-8 文本。Guest 只收到操作结果，预览无需声明 `host:file-import.read`。
+- TXT、Markdown 和 JSON 的内置预览上限为 64 KiB。超过上限时由用户选择是否交给外部应用，不截取前半段展示。
+- Markdown 使用 Supramark 渲染，解析或渲染失败时显示原文。JSON 格式化保留重复键和数字原文，非法、嵌套过深或高亮片段过多时显示原文。
+- “Copy source” 复制原文。关闭预览不影响上传，移除附件会取消未完成的展示。
 
 ## 四端选型（四阶段完成后）
 

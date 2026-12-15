@@ -34,7 +34,8 @@ import { Supramark } from './actrium-runtime/src/runtime-host/guest-markdown-ren
 import { GuestTextInput } from './actrium-runtime/src/runtime-host/GuestTextInput';
 import { GuestFlatList } from './actrium-runtime/src/runtime-host/GuestFlatList';
 import { DocumentSelectionSurface } from './actrium-runtime/src/runtime-host/DocumentSelectionSurface';
-import { CachedImagePreview } from './actrium-runtime/src/runtime-host/CachedImagePreview';
+import { AttachmentPreview } from './actrium-runtime/src/runtime-host/AttachmentPreview';
+import { textPreview } from './actrium-runtime/src/runtime-host/text-preview';
 import { createFilePreviewRequests } from './actrium-runtime/src/runtime-host/image-asset';
 import { RecoverableScrollView, ScrollRecoveryProvider } from './actrium-runtime/src/runtime-host/scroll-recovery';
 
@@ -184,8 +185,8 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       readFile: (input) => invoke('host:file-import', 'read', input),
       fileThumbnail: (fileId) => invoke('host:file-import', 'thumbnail', { fileId }),
       saveFile: (input) => invoke('host:file-export', 'save', input),
-      openFilePreview: async (fileId, reference) =>
-        invoke('host:file-import', 'openPreview', reference === undefined ? { fileId } : { fileId, reference }),
+      openFilePreview: async (fileId, reference, external = false) =>
+        invoke('host:file-import', 'openPreview', { fileId, reference, external }),
       releaseCachedFile: async (fileId, reference) =>
         invoke('host:file-import', 'release', reference === undefined ? { fileId } : { fileId, reference }),
       recognizeSpeech: (input, onInterim, onState) => {
@@ -348,12 +349,18 @@ function ActriumGuestHost({ tabId, frontRevision }) {
           async () => {
             const uri = await native.adapters.openFilePreview(fileId, reference);
             if (reference && uri === null) return null;
+            if (reference && typeof uri === 'object') {
+              return {
+                fileId, ...textPreview(uri),
+                openExternal: () => native.adapters.openFilePreview(fileId, true, true),
+              };
+            }
             if (typeof uri !== 'string' || !uri.startsWith('data:image/')) {
               throw new Error('The attachment preview is unavailable.');
             }
-            return uri;
+            return { fileId, uri };
           },
-          (uri) => setPreview({ fileId, uri }),
+          setPreview,
         );
       },
       releaseCachedFile: async (fileId, reference) => {
@@ -481,9 +488,9 @@ function ActriumGuestHost({ tabId, frontRevision }) {
               </View>
             )}
           />
-          {preview ? <CachedImagePreview key={preview.fileId} uri={preview.uri} close={() => {
-            previewRequests.invalidate();
-            setPreview(null);
+          {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={writeSelectedText} close={() => {
+            previewRequests.invalidate(preview.fileId);
+            setPreview(current => current === preview ? null : current);
           }} /> : null}
         </View>
       </DocumentSelectionSurface>

@@ -165,9 +165,18 @@ final class RendererFileImport {
         _ call: GuestFileAccessCall, tabId: UUID, selected: RendererLocalFile, lease: RendererFileIO.Lease
     ) async -> GuestFileAccessReply {
         do {
-            if call.operation == .preview {
+            if call.operation == .preview || call.operation == .external {
+                let name = selected.reference.name
+                let ext = (name as NSString).pathExtension.lowercased()
+                if call.operation == .preview, ["txt", "md", "markdown", "json"].contains(ext) {
+                    let size = selected.reference.size
+                    let bytes: Data? = try await lease.perform {
+                        size <= 64 * 1024 ? try selected.read(offset: 0, count: size) : nil
+                    }
+                    _ = try authorizedPreviewWindow(call, tabId: tabId)
+                    return .init(id: call.id, data: bytes, previewName: name)
+                }
                 let url = try await lease.perform { try selected.documentURL() }
-                try Task.checkCancellation()
                 try presentDocument(url, call: call, tabId: tabId)
                 return .init(id: call.id)
             }
@@ -175,7 +184,7 @@ final class RendererFileImport {
                 switch call.operation {
                 case .read: try selected.read(offset: call.offset ?? -1, count: GuestFileAccessCall.chunkBytes)
                 case .image, .thumbnail: try selected.image(thumbnail: call.operation == .thumbnail)
-                case .release, .preview: nil
+                case .release, .preview, .external: nil
                 }
             }
             _ = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
@@ -185,17 +194,23 @@ final class RendererFileImport {
         }
     }
 
-    private func presentDocument(_ url: URL, call: GuestFileAccessCall, tabId: UUID) throws {
-        let selected = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
+    private func authorizedPreviewWindow(_ call: GuestFileAccessCall, tabId: UUID) throws -> NSWindow {
+        try Task.checkCancellation()
+        _ = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
         guard let window = try previewWindow?(tabId, call.reloadKey) else { throw PreviewFailure.inactive }
         guard window.attachedSheet == nil else { throw PreviewFailure.busy }
-        guard Self.isOfficeDocument(selected.reference.name),
+        return window
+    }
+
+    private func presentDocument(_ url: URL, call: GuestFileAccessCall, tabId: UUID) throws {
+        let window = try authorizedPreviewWindow(call, tabId: tabId)
+        guard Self.isOfficeDocument(url.lastPathComponent),
               let view = QLPreviewView(frame: NSRect(x: 0, y: 0, width: 700, height: 480), style: .normal) else {
             try Self.openExternal(url)
             return
         }
         let sheet = NSAlert()
-        sheet.messageText = selected.reference.name
+        sheet.messageText = url.lastPathComponent
         sheet.addButton(withTitle: "Done")
         sheet.addButton(withTitle: "Open Externally")
         view.previewItem = url as NSURL

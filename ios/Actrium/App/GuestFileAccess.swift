@@ -15,7 +15,7 @@ enum GuestFileAccess {
     static let thumbnailBytes = 12 * 1024
 
     enum Operation: String {
-        case read, image, thumbnail, preview, release
+        case read, image, thumbnail, preview, external, release
     }
 
     enum Failure: LocalizedError {

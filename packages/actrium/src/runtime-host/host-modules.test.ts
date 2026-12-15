@@ -891,3 +891,18 @@ test('preview checks its own capability before invoking the native adapter', asy
   })).rejects.toThrow('denied');
   expect(calls).toEqual(['host:file-import.openPreview']);
 });
+
+test('document preview does not request read access or return native text to the Guest', async () => {
+  const calls: string[] = [];
+  const fileId = '12345678-1234-1234-1234-123456789abc';
+  const modules = createTestHostModules({
+    authorizeCapability: async capability => { calls.push(capability); },
+    openFilePreview: async (id, reference) => {
+      expect([id, reference]).toEqual([fileId, true]);
+      calls.push('display');
+    },
+  });
+  const reply = await modules['host:file-import'].openPreview({ fileId, reference: true });
+  expect(reply).toBeUndefined();
+  expect(calls).toEqual(['host:file-import.openPreview', 'display']);
+});
