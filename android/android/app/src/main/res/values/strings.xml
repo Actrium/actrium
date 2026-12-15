@@ -15,7 +15,8 @@
     <string name="home_back">Back</string>
     <string name="home_forward">Forward</string>
     <string name="home_address_hint">Search or enter website name</string>
-    <string name="home_favorite">Favorite</string>
+    <string name="home_page_menu">Page menu</string>
+    <string name="home_address_search">Search</string>
     <string name="home_tabs">Tabs</string>
     <string name="tab_overview_search">Search tabs</string>
     <string name="tab_overview_more">More options</string>

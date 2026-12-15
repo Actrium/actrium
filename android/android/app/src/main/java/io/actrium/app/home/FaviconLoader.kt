@@ -18,9 +18,13 @@ import java.util.concurrent.Executors
  */
 object FaviconLoader {
 
-    private val cache = ConcurrentHashMap<String, Bitmap?>()
+    /** ConcurrentHashMap rejects null values, so a failed fetch is cached as
+     *  a wrapper carrying the null instead of dropping the entry. */
+    internal class CachedIcon(val bitmap: Bitmap?)
+
+    private val cache = ConcurrentHashMap<String, CachedIcon>()
     private val executor = Executors.newFixedThreadPool(2)
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private const val MAX_ICON_BYTES = 1_048_576
     private const val TIMEOUT_MS = 5000
 
@@ -37,21 +41,38 @@ object FaviconLoader {
 
     /** Loads the site icon; `callback` runs on the main thread (null when the
      *  site publishes none). Results are cached per origin for the process. */
-    fun load(address: String, callback: (Bitmap?) -> Unit) {
+    fun load(address: String, callback: (Bitmap?) -> Unit) = load(
+        address = address,
+        downloader = ::download,
+        runBackground = { task -> executor.execute(task) },
+        postToMain = { task -> mainHandler.post(task) },
+        cache = cache,
+        callback = callback,
+    )
+
+    /** [load] with its threading and network seams exposed so the caching and
+     *  failure paths run on the JVM in FaviconLoaderTest. */
+    internal fun load(
+        address: String,
+        downloader: (String) -> Bitmap?,
+        runBackground: (() -> Unit) -> Unit,
+        postToMain: (() -> Unit) -> Unit,
+        cache: MutableMap<String, CachedIcon>,
+        callback: (Bitmap?) -> Unit,
+    ) {
         val origin = originOf(address)
         if (origin == null) {
             callback(null)
             return
         }
-        if (cache.containsKey(origin)) {
-            val cached = cache[origin]
-            mainHandler.post { callback(cached) }
+        cache[origin]?.let { cached ->
+            postToMain { callback(cached.bitmap) }
             return
         }
-        executor.execute {
-            val bitmap = download("$origin/favicon.ico")
-            cache[origin] = bitmap
-            mainHandler.post { callback(bitmap) }
+        runBackground {
+            val bitmap = downloader("$origin/favicon.ico")
+            cache[origin] = CachedIcon(bitmap)
+            postToMain { callback(bitmap) }
         }
     }
 

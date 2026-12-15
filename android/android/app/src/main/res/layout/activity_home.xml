@@ -88,7 +88,7 @@
                 android:id="@+id/ivAddressLeading"
                 android:layout_width="22dp"
                 android:layout_height="22dp"
-                android:contentDescription="@string/home_favorite"
+                android:contentDescription="@string/home_page_menu"
                 android:src="@drawable/ic_home_menu" />
 
             <EditText
