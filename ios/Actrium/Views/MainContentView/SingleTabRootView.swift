@@ -82,7 +82,7 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
     var safeAreaInsets: RuntimeSafeAreaInsets = .zero
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(tab: tab, viewModel: viewModel)
+        Coordinator(tab: tab, viewModel: viewModel, safeAreaInsets: safeAreaInsets)
     }
 
     func makeUIView(context: Context) -> UIView {
@@ -130,16 +130,18 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         let reloadKeyChanged = coordinator.lastReloadKey != tab.reloadNonce
         let capabilityRevisionChanged = coordinator.lastCapabilityRevision != tab.capabilityRevision
         let leftPanelChanged = coordinator.lastLeftPanelVisible != currentIsLeftPanelVisible
+        let safeAreaInsetsChanged = coordinator.lastSafeAreaInsets != safeAreaInsets
 
         // 🛑 Guard: Skip if there is no change in key attributes — Prevention SwiftUI ↔ RN Feedback cycle
-        if !leftPanelChanged && !reloadKeyChanged && !capabilityRevisionChanged && !sizeChanged && coordinator.lastPropsSize == containerSize {
+        if !leftPanelChanged && !reloadKeyChanged && !capabilityRevisionChanged && !safeAreaInsetsChanged && !sizeChanged && coordinator.lastPropsSize == containerSize {
             return
         }
 
-        if leftPanelChanged || reloadKeyChanged || capabilityRevisionChanged {
+        if leftPanelChanged || reloadKeyChanged || capabilityRevisionChanged || safeAreaInsetsChanged {
             coordinator.lastLeftPanelVisible = currentIsLeftPanelVisible
             coordinator.lastReloadKey = tab.reloadNonce
             coordinator.lastCapabilityRevision = tab.capabilityRevision
+            coordinator.lastSafeAreaInsets = safeAreaInsets
             rootView.appProperties = self.makeProperties()
             logger.debug("[SingleTabRootView] Key attribute change, update immediately props (tab: \(tab.title))")
         }
@@ -392,6 +394,7 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         var lastLeftPanelVisible: Bool? = nil  // Tracks the visible changes on the left panel
         var lastReloadKey: Int = 0             // Track Load State
         var lastCapabilityRevision: Int         // Track session grant snapshot updates
+        var lastSafeAreaInsets: RuntimeSafeAreaInsets
         var lastPropsSize: CGSize = .zero      // Track Last Sync props Size
         var pendingSize: CGSize?
         var throttleWorkItem: DispatchWorkItem?
@@ -402,10 +405,11 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         // Drag the end of the decision delay:20ms No change is considered to be the end of drag
         static let dragEndDelay: CFAbsoluteTime = 0.020
 
-        init(tab: Tab, viewModel: BrowserViewModel) {
+        init(tab: Tab, viewModel: BrowserViewModel, safeAreaInsets: RuntimeSafeAreaInsets = .zero) {
             self.tab = tab
             self.viewModel = viewModel
             self.lastCapabilityRevision = tab.capabilityRevision
+            self.lastSafeAreaInsets = safeAreaInsets
         }
 
         deinit {

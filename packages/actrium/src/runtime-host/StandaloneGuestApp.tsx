@@ -68,6 +68,12 @@ import {
 } from './service-events';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './v1-guest';
 import type { SafeAreaInsets, TabConfig } from './types';
+import {
+  addSafeAreaPaddingStyle,
+  normalizeSafeAreaInsets,
+  safeAreaPaddingStyle,
+  type ResolvedSafeAreaInsets,
+} from './safe-area';
 import { isGuestSpeechAvailable, useGuestSpeech } from './use-guest-speech';
 import { isGuestSpeechTabActive } from './guest-speech-platform';
 
@@ -164,34 +170,19 @@ type Props = {
   safeAreaInsets?: SafeAreaInsets;
 };
 
-const normalizeSafeAreaInsets = (insets?: SafeAreaInsets): SafeAreaInsets => ({
-  top: Math.max(0, insets?.top ?? 0),
-  right: Math.max(0, insets?.right ?? 0),
-  bottom: Math.max(0, insets?.bottom ?? 0),
-  left: Math.max(0, insets?.left ?? 0),
-});
-
 const withSafeAreaPadding = (
   content: React.ReactElement | null,
-  insets: SafeAreaInsets,
+  insets: ResolvedSafeAreaInsets,
 ): React.ReactElement | null => {
   if (!content) return content;
-  const top = insets.top ?? 0;
-  const right = insets.right ?? 0;
-  const bottom = insets.bottom ?? 0;
-  const left = insets.left ?? 0;
-  if (top === 0 && right === 0 && bottom === 0 && left === 0) return content;
-  const paddingStyle = {
-    paddingTop: top,
-    paddingRight: right,
-    paddingBottom: bottom,
-    paddingLeft: left,
-  };
+  if (insets.top === 0 && insets.right === 0 && insets.bottom === 0 && insets.left === 0) return content;
   if (content.type === React.Fragment) {
-    return <NativeView style={{ flex: 1, ...paddingStyle }}>{content}</NativeView>;
+    return <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(insets) }}>{content}</NativeView>;
   }
   const element = content as React.ReactElement<{ style?: unknown }>;
-  return React.cloneElement(element, { style: [element.props.style, paddingStyle] });
+  return React.cloneElement(element, {
+    style: [element.props.style, addSafeAreaPaddingStyle(element.props.style, insets)],
+  });
 };
 
 const logToNative = (message: string) => {
@@ -382,6 +373,15 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     },
     [tab.id]
   );
+
+  const safeAreaRef = React.useRef(safeArea);
+  const engineRef = React.useRef<Engine | null>(null);
+  React.useEffect(() => {
+    // Insets are layout inputs, not bundle inputs: push them into the live
+    // Engine so a rotation/split-view change never destroys Guest state.
+    safeAreaRef.current = safeArea;
+    engineRef.current?.updateConfig({ safeAreaInsets: safeArea });
+  }, [safeArea]);
 
   React.useEffect(() => {
     // A reload must start from a clean state, otherwise a previous load
@@ -685,6 +685,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
           textNodeRenderer: Text,
         })
       : new Engine({ debug: false, reportRootRenderErrors: true, contract, hostModules });
+    engineRef.current = engine;
     const resolveAsset = nativeModules?.GuestImage?.resolve as ResolveImageAsset | undefined;
     const FileImage = guestImage(resolveFileImage);
     const image = resolveAsset
@@ -787,14 +788,16 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         unsubscribeEvents();
         unsubscribeUpdate();
         unsubscribeRootError();
+        if (engineRef.current === engine) engineRef.current = null;
         engine.destroy();
       };
       await engine.loadBundle(guestScript, {
         containerHeight,
         containerWidth,
         platformOS: Platform.OS,
-        safeAreaInsets: safeArea,
+        safeAreaInsets: safeAreaRef.current,
       });
+      engine.updateConfig({ safeAreaInsets: safeAreaRef.current });
       update();
       setTimeout(update, 0);
     };
@@ -829,7 +832,6 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     nativeModules,
     nativeServiceCallReplyGraceMs,
     onLoadState,
-    safeArea,
   ]);
 
   if (error) {
