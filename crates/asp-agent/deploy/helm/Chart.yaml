@@ -1,0 +1,5 @@
+apiVersion: v2
+name: asp-agent
+description: Actr Service Provider Agent for a Kubernetes resource pool
+type: application
+version: 0.1.0

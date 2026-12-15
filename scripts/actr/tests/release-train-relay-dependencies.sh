@@ -20,8 +20,9 @@ for group in groups:
     order.extend(re.findall(r'^\s*"([^"\n]+)"', block, re.M))
 assert len(set(order)) == len(order), "duplicate release packages"
 positions = {name: index for index, name in enumerate(order)}
-new_packages = {"actr-relay-security", "loran-relay-protocol", "loran-relay"}
-assert new_packages <= set(order), "relay crates missing from release train"
+new_packages = {"actr-relay-security", "loran-relay-protocol", "loran-relay", "asp-protocol", "loran-asp"}
+assert new_packages <= set(order), "relay or ASP crates missing from release train"
+assert "asp-agent" not in positions, "the Agent is distributed as a binary and image"
 
 manifest_paths = []
 for pattern in ["crates/*/Cargo.toml", "tools/actr/protoc-gen/*/Cargo.toml", "packages/actr-web/crates/*/Cargo.toml"]:
@@ -39,6 +40,7 @@ def check_dependencies(root, expected_version=None):
         original_path, _ = packages[name]
         path = root / original_path.relative_to(repo)
         manifest = tomllib.loads(path.read_text())
+        assert manifest["package"].get("publish", True), (name, "not publishable")
         version = manifest["package"]["version"]
         if expected_version and name in new_packages:
             if isinstance(version, dict):
@@ -82,7 +84,7 @@ with tempfile.TemporaryDirectory(prefix="actr-relay-release-") as directory:
         destination = copied / source.relative_to(repo)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
-    version = "0.11.0-review-test"
+    version = "0.13.0-review-test"
     subprocess.run([sys.executable, "-", str(copied), version, "true"], input=updater, text=True, check=True)
     check_dependencies(copied, version)
     updated_deps = tomllib.loads((copied / "Cargo.toml").read_text())["workspace"]["dependencies"]

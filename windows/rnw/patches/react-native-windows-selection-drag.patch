@@ -1,0 +1,49 @@
+diff --git a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp
+index 0b825e531..abab5593d 100644
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp
+@@ -224,7 +224,7 @@ facebook::react::Tag ParagraphComponentView::hitTest(
+   const auto &props = paragraphProps();
+   const auto &vProps = *viewProps();
+
+-  if (props.isSelectable && ptLocal.x >= 0 && ptLocal.x <= m_layoutMetrics.frame.size.width && ptLocal.y >= 0 &&
++  if ((props.isSelectable || needsSelectionMetrics(props)) && ptLocal.x >= 0 && ptLocal.x <= m_layoutMetrics.frame.size.width && ptLocal.y >= 0 &&
+       ptLocal.y <= m_layoutMetrics.frame.size.height) {
+     // claims if pointer events are enabled for this component
+     if (ignorePointerEvents || vProps.pointerEvents == facebook::react::PointerEventsMode::Auto ||
+@@ -606,8 +606,18 @@ void ParagraphComponentView::ClearSelection() noexcept {
+
+ void ParagraphComponentView::OnPointerPressed(
+     const winrt::Microsoft::ReactNative::Composition::Input::PointerRoutedEventArgs &args) noexcept {
+-  // Only handle selection if text is selectable
+   const auto &props = paragraphProps();
++  const auto point = args.GetCurrentPoint(static_cast<int32_t>(Tag()));
++  if (needsSelectionMetrics(props) &&
++      point.PointerDeviceType() == winrt::Microsoft::ReactNative::Composition::Input::PointerDeviceType::Mouse &&
++      point.Properties().PointerUpdateKind() ==
++          winrt::Microsoft::ReactNative::Composition::Input::PointerUpdateKind::LeftButtonPressed) {
++    // Keep the selection drag on the paragraph, so its parent scroller cannot take the mouse.
++    CapturePointer(args.Pointer());
++    args.Handled(true);
++    return;
++  }
++  // Native per-paragraph selection remains available for ordinary Text.
+   if (!props.isSelectable) {
+     Super::OnPointerPressed(args);
+     return;
+@@ -723,8 +733,14 @@ void ParagraphComponentView::OnPointerMoved(
+
+ void ParagraphComponentView::OnPointerReleased(
+     const winrt::Microsoft::ReactNative::Composition::Input::PointerRoutedEventArgs &args) noexcept {
+-  // Check for right-click to show context menu
+   auto pp = args.GetCurrentPoint(static_cast<int32_t>(Tag()));
++  if (needsSelectionMetrics(paragraphProps()) && pp.Properties().PointerUpdateKind() ==
++      winrt::Microsoft::ReactNative::Composition::Input::PointerUpdateKind::LeftButtonReleased) {
++    ReleasePointerCapture(args.Pointer());
++    args.Handled(true);
++    return;
++  }
++  // Check for right-click to show context menu.
+   if (pp.Properties().PointerUpdateKind() ==
+       winrt::Microsoft::ReactNative::Composition::Input::PointerUpdateKind::RightButtonReleased) {
+     const auto &props = paragraphProps();

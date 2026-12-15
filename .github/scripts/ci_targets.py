@@ -195,7 +195,7 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
             # Excluded from root Cargo.toml; covered by ci-loran-deploy.yml.
             continue
 
-        if path.startswith("crates/loran-") or path.startswith("loran/"):
+        if path.startswith(("crates/loran-", "crates/asp-agent/", "crates/asp-protocol/", "loran/")):
             targets["rust_core"] = True
             reasons.append(f"loran_workspace:{path}")
             continue

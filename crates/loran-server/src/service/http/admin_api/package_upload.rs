@@ -46,14 +46,19 @@ use super::AdminApiState;
 
 mod catalog;
 mod pending;
+mod profile;
 use pending::PendingSegments;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct PublishedPackage {
     pub(super) actr_type: String,
     pub(super) runtime: String,
     pub(super) sha256: String,
     pub(super) href: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) source_name: Option<String>,
 }
 
 pub(in crate::service::http) struct PackageUploads {
@@ -62,6 +67,8 @@ pub(in crate::service::http) struct PackageUploads {
     pending: Arc<PendingSegments>,
     artifact_url: Url,
     transfers: Arc<Semaphore>,
+    profile_signer: Option<profile::ProfileSigner>,
+    profile_jobs: profile::ProfileJobs,
 }
 
 impl PackageUploads {
@@ -78,7 +85,7 @@ impl PackageUploads {
             );
             return Ok(Some(directory.clone()));
         }
-        if packages.release_signers.is_empty() {
+        if packages.release_signers.is_empty() && packages.package_profile_signer.is_none() {
             return Ok(None);
         }
         Ok(Some(std::path::absolute(
@@ -86,7 +93,7 @@ impl PackageUploads {
         )?))
     }
 
-    pub(in crate::service::http) fn configured(
+    pub(in crate::service::http) async fn configured(
         config: &LoranConfig,
     ) -> anyhow::Result<Option<Arc<Self>>> {
         let Some(directory) = Self::store_directory(config)? else {
@@ -101,6 +108,8 @@ impl PackageUploads {
             directory,
             artifact_url: Url::parse(&format!("{origin}/actr/packages/artifact"))?,
             transfers: Arc::new(Semaphore::new(2)),
+            profile_signer: profile::ProfileSigner::configured(config).await?,
+            profile_jobs: Default::default(),
         })))
     }
 
@@ -195,7 +204,7 @@ impl PackageUploads {
         Ok((temp, received))
     }
 
-    fn artifact_href(&self, digest: &str) -> String {
+    pub(super) fn artifact_href(&self, digest: &str) -> String {
         let mut url = self.artifact_url.clone();
         url.query_pairs_mut().append_pair("sha256", digest);
         url.into()
@@ -223,6 +232,8 @@ impl PackageUploads {
                         runtime: entry.runtime,
                         href: uploads.artifact_href(&sha256),
                         sha256,
+                        source_id: Some("local".to_owned()),
+                        source_name: Some("Local".to_owned()),
                     })
                     .collect(),
             )
@@ -252,6 +263,92 @@ impl PackageUploads {
                 ));
             }
             store.assemble_file(&index).map(Some)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)
+    }
+
+    pub(super) async fn published_manifest(
+        &self,
+        digest: String,
+    ) -> Result<Option<(ActrPackageManifest, u64)>, ApiError> {
+        if !valid_digest(&digest) {
+            return Err(error(StatusCode::BAD_REQUEST, "Invalid release digest."));
+        }
+        let store = self.store.clone();
+        spawn_blocking(move || {
+            let index = match store.index(&digest) {
+                Ok(index) => index,
+                Err(PackError::IoError(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            let file = match index.segments.as_slice() {
+                [segment] if segment.sha256 == digest => store.open_blob(segment)?,
+                _ => store.assemble_file(&index)?,
+            };
+            Ok(Some((
+                read_actr_package_file_manifest(&file)?,
+                index.archive_size,
+            )))
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)
+    }
+
+    pub(super) async fn list_public_releases(
+        directory: PathBuf,
+    ) -> Result<Vec<(String, String, String, u64, String)>, ApiError> {
+        spawn_blocking(move || {
+            let store = Store::new(directory.clone());
+            let entries = catalog::list(&directory, &store)?;
+            let mut releases = Vec::new();
+            for (sha256, entry) in entries {
+                let (Some(size), Some(signing_key_id)) = (entry.size, entry.signing_key_id) else {
+                    tracing::warn!(%sha256, "Skipping stored release missing size or signing key metadata");
+                    continue;
+                };
+                if size > 0 {
+                    releases.push((
+                        entry.actr_type,
+                        sha256,
+                        entry.runtime,
+                        size,
+                        signing_key_id,
+                    ));
+                }
+            }
+            Ok::<_, io::Error>(releases)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)
+    }
+
+    pub(super) async fn open_public_archive(
+        directory: PathBuf,
+        digest: String,
+    ) -> Result<Option<(File, u64)>, ApiError> {
+        if !valid_digest(&digest) {
+            return Ok(None);
+        }
+        spawn_blocking(move || {
+            let store = Store::new(directory);
+            let index = match store.index(&digest) {
+                Ok(index) => index,
+                Err(PackError::IoError(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            let file = match index.segments.as_slice() {
+                [segment] if segment.sha256 == digest => store.open_blob(segment)?,
+                _ => store.assemble_file(&index)?,
+            };
+            Ok(Some((file, index.archive_size)))
         })
         .await
         .map_err(internal)?
@@ -479,16 +576,35 @@ async fn publish(
     permit: Option<OwnedSemaphorePermit>,
 ) -> Result<Json<Value>, ApiError> {
     let manifest = read_actr_package_file_manifest(&file).map_err(invalid_package)?;
-    let key = publisher_key(&manifest, &headers).await?;
+    let key = if uploads.profile_signer.is_some() {
+        publisher_key(&manifest, &HeaderMap::new()).await?
+    } else {
+        publisher_key(&manifest, &headers).await?
+    };
+    let build_profile = uploads.profile_signer.is_some() || !manifest.workload.config.is_empty();
+    let validated = Arc::clone(&uploads);
+    let (mut file, index, manifest) = spawn_blocking(move || {
+        verify(&mut file, &manifest, &key, &index, &validated.directory)?;
+        Ok::<_, PackError>((file, index, manifest))
+    })
+    .await
+    .map_err(internal)?
+    .map_err(invalid_package)?;
+    if build_profile {
+        uploads
+            .sign_profile(
+                file.try_clone().map_err(internal)?,
+                index.archive_sha256.clone(),
+            )
+            .await?;
+    }
+
     spawn_blocking(move || {
         let _permit = permit;
-        verify(&mut file, &manifest, &key, &index, &uploads.directory)?;
-        // A listing becomes visible when the Store publishes the archive's
-        // index. Record metadata first so that no commit can omit the entry.
         catalog::register(
             &uploads.directory,
             &index.archive_sha256,
-            &catalog::Entry::from(&manifest),
+            &catalog::Entry::from_manifest(&manifest, index.archive_size),
         )?;
         uploads.pending.publish(&uploads.store, &index, &mut file)?;
         Ok::<_, PackError>(uploads.receipt(&index))
@@ -586,6 +702,8 @@ mod tests {
             pending: Arc::new(PendingSegments::new(directory.path())),
             artifact_url: Url::parse("https://packages.example/actr/packages/artifact").unwrap(),
             transfers: Arc::new(Semaphore::new(1)),
+            profile_signer: None,
+            profile_jobs: Default::default(),
         };
         (directory, uploads)
     }

@@ -10,6 +10,7 @@ use crate::raw::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -40,6 +41,10 @@ pub struct RuntimeRawConfig {
     /// Issuer endpoint
     #[serde(default)]
     pub issuer_endpoint: RawIssuerEndpointConfig,
+
+    /// Verifier from the accepted, signature-checked Realm Profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<actr_protocol::verifier::VerifierBinding>,
 
     /// Deployment parameters (realm, etc.)
     #[serde(default)]
@@ -216,6 +221,17 @@ pub struct RawCapabilitiesConfig {
     pub tags: Option<HashMap<String, String>>,
 }
 
+/// Instance configuration may contain credentials.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WorkloadValues(pub std::collections::BTreeMap<String, toml::Value>);
+
+impl std::fmt::Debug for WorkloadValues {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("WorkloadValues(<redacted>)")
+    }
+}
+
 /// Hyper-layer settings (`[hyper]` section) consumed by `actr run`.
 ///
 /// Actr storage uses a fixed hashed layout under `storage_root`
@@ -243,6 +259,9 @@ pub struct RawHyperConfig {
     #[serde(default)]
     pub storage_root: Option<std::path::PathBuf>,
 
+    #[serde(default)]
+    pub workload_config: WorkloadValues,
+
     /// Existing host directory exposed to a WASM workload at `/data`.
     /// Relative paths resolve against the config file's directory.
     #[serde(default)]
@@ -251,6 +270,10 @@ pub struct RawHyperConfig {
     /// Maximum guest access to that directory. Defaults to read-write.
     #[serde(default)]
     pub wasi_data_access: crate::config::WasiDataAccess,
+
+    /// Host ceiling for fuel per packaged Component invocation.
+    #[serde(default)]
+    pub wasm_max_fuel_per_invocation: Option<NonZeroU64>,
 
     /// OCI execution settings supplied by the deployment.
     #[serde(default)]

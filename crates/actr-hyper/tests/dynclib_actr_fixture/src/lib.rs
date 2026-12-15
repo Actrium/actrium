@@ -266,6 +266,10 @@ impl Workload for DoubleActr {
 
     async fn on_start<C: Context>(&self, ctx: &C) -> ActrResult<()> {
         if ctx.request_id() == "lifecycle:on_start" {
+            let config = ctx.workload_config().await?;
+            if config.as_ref() == br#"{"enabled":false,"max_tokens":1024}"# {
+                return Ok(());
+            }
             return Err(ActrError::Internal(
                 "fixture lifecycle on_start failed".to_string(),
             ));

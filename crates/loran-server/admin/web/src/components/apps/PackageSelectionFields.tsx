@@ -1,5 +1,8 @@
 import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { api, type AppPackage, type LocalFront, type PackageSelection, type PublishedPackage } from "../../lib/api";
+import { PackageCombobox, PackageDetailsDisclosure } from "./PackageCombobox";
+import { ActrDependencyTree } from "./ActrDependencyTree";
+import { packageBindings, reaches } from "./dependencyGraph";
 
 const emptyPackage = (): AppPackage => ({ href: "", sha256: "", type: "" });
 export const emptyPackageSelection = (): PackageSelection => ({
@@ -26,7 +29,7 @@ export function validLocalFrontPath(path: string): boolean {
 }
 
 const packagePlaceholders: Record<PackageField, string> = {
-  href: "HTTPS download URL",
+  href: "/Users/you/project/front.actr",
   sha256: "SHA-256 (64 lowercase hex digits)",
   type: "publisher.example/program@1.0.0",
 };
@@ -72,7 +75,7 @@ export function parseSelection(text: string): ParsedSelection {
       if (ref !== front_package || !isObject(local) || typeof local.allow_rebuild !== "boolean" ||
           typeof local.signing_key_id !== "string" || !validPublisherKey.test(local.signing_key_id) ||
           !isObject(pkg.dependencies) || pkg.dependencies.service !== primary_package) {
-        return invalid("Local Front needs a Publisher signing key and a binding to the primary Service.");
+        return invalid("Local Front needs a Publisher signing key and a binding to the main actr.");
       }
       if (!validLocalFrontPath(pkg.href)) return invalid("Enter a safe absolute .actr path or a file name.");
       if (local.allow_rebuild) {
@@ -92,13 +95,28 @@ export function parseSelection(text: string): ParsedSelection {
       }
       if (ref === front_package && pkg.dependencies.service !== undefined &&
           pkg.dependencies.service !== primary_package) {
-        return invalid("The Front's service dependency must point to the primary Service.");
+        return invalid("The Front's service dependency must point to the main actr.");
       }
     }
   }
   // Every editable field was checked above. Keep each whole entry, including
   // dependency bindings and extensions that have no field in the simple form.
-  return { selection: { primary_package, front_package, packages: packages as Record<string, AppPackage> }, error: null };
+  const selection = { primary_package, front_package, packages: packages as Record<string, AppPackage> };
+  const bindings = packageBindings(selection);
+  for (const ref of Object.keys(packages)) {
+    if (Object.values(bindings(ref)).some((target) => reaches(target, ref, bindings))) {
+      return invalid("Package dependencies cannot contain a cycle.");
+    }
+  }
+  return { selection, error: null };
+}
+
+export function selectionComplete(selection: PackageSelection): boolean {
+  return Object.values(selection.packages).every((pkg) => {
+    if (!pkg.href.trim() || !pkg.type.trim()) return false;
+    if (pkg.local_path?.allow_rebuild) return true;
+    return Boolean(pkg.sha256 && /^[0-9a-f]{64}$/.test(pkg.sha256));
+  });
 }
 
 function hasDependent(selection: PackageSelection, target: string): boolean {
@@ -107,58 +125,79 @@ function hasDependent(selection: PackageSelection, target: string): boolean {
   );
 }
 
-function PublishedPackagePicker({ items, label, onPick }: {
-  items: PublishedPackage[];
-  label: string;
-  onPick: (item: PublishedPackage) => void;
-}) {
-  const [query, setQuery] = useState("");
-  const matching = items.filter((item) => item.actr_type.toLowerCase().includes(query.trim().toLowerCase()));
-  const input = "w-full rounded-lg border border-gray-300 px-3 py-2 text-sm";
-
-  if (items.length === 0) return null;
-  return (
-    <div className="mb-1 grid gap-1">
-      <input aria-label={`Search published ${label}s`} placeholder={`Search published ${label}s`} type="search"
-        className={input} value={query} onChange={(event) => setQuery(event.target.value)} />
-      <select aria-label={`Select published ${label}`} value="" className={input}
-        onChange={(event) => {
-          const item = matching.find((entry) => entry.sha256 === event.target.value);
-          if (item) onPick(item);
-        }}>
-        <option value="" disabled>{matching.length ? "Select published package" : "No matching packages"}</option>
-        {matching.map((item) => <option key={item.sha256} value={item.sha256}>{item.actr_type}</option>)}
-      </select>
-    </div>
-  );
-}
-
-function PackageInputs({ pkg, label, prefix, required, onChange, picker, children }: {
+function PackageSlot({
+  pkg,
+  label,
+  prefix,
+  detailsId,
+  required,
+  disabled,
+  loading,
+  items,
+  onPick,
+  onChange,
+  children,
+}: {
   pkg: AppPackage;
   label: string;
   prefix: string;
+  detailsId: string;
   required: boolean;
+  disabled: boolean;
+  loading: boolean;
+  items: PublishedPackage[];
+  onPick: (item: PublishedPackage) => void;
   onChange: (field: PackageField, value: string) => void;
-  picker?: ReactNode;
   children?: ReactNode;
 }) {
+  const isLocal = Boolean(pkg.local_path);
   return (
-    <fieldset className="grid gap-1">
-      <legend className="text-sm font-medium text-gray-700">{label}</legend>
-      {picker}
-      {packageFields.filter((field) => field !== "sha256" || !pkg.local_path?.allow_rebuild).map((field) => (
-        <input
-          key={field}
-          type={field === "href" && !pkg.local_path ? "url" : "text"}
-          aria-label={prefix + " " + field}
-          required={required}
-          value={pkg[field] ?? ""}
-          pattern={field === "sha256" ? "[0-9a-f]{64}" : undefined}
-          placeholder={field === "href" && pkg.local_path ? "/Users/you/project/front.actr" : packagePlaceholders[field]}
-          onChange={(event) => onChange(field, field === "href" && pkg.local_path ? event.target.value : event.target.value.trim())}
-          className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono"
-        />
-      ))}
+    <fieldset className="space-y-2 rounded-lg border border-gray-200 bg-gray-50 p-3">
+      <legend className="px-1 text-sm font-medium text-gray-800">{label}</legend>
+      {isLocal ? (
+        <div className="grid gap-1.5">
+          {packageFields
+            .filter((field) => field !== "sha256" || !pkg.local_path?.allow_rebuild)
+            .map((field) => (
+              <input
+                key={field}
+                type="text"
+                aria-label={prefix + " " + field}
+                required={required}
+                value={pkg[field] ?? ""}
+                pattern={field === "sha256" ? "[0-9a-f]{64}" : undefined}
+                placeholder={packagePlaceholders[field]}
+                onChange={(event) =>
+                  onChange(field, field === "href" ? event.target.value : event.target.value.trim())
+                }
+                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-mono"
+              />
+            ))}
+        </div>
+      ) : (
+        <>
+          <PackageCombobox
+            items={items}
+            selected={pkg}
+            label={label}
+            disabled={disabled}
+            loading={loading}
+            onPick={onPick}
+          />
+          {required && (!pkg.href || !pkg.type || !pkg.sha256) && (
+            <input
+              tabIndex={-1}
+              aria-hidden="true"
+              required
+              disabled={disabled}
+              value=""
+              onChange={() => {}}
+              className="sr-only"
+            />
+          )}
+          <PackageDetailsDisclosure pkg={pkg} detailsId={detailsId} />
+        </>
+      )}
       {children}
     </fieldset>
   );
@@ -175,15 +214,25 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
   );
   const front = selection.packages[selection.front_package];
   const [published, setPublished] = useState<PublishedPackage[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState("");
+
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setCatalogError("");
     api.listPublishedPackages().then((items) => {
       if (active) setPublished(items);
-    }).catch(() => {
-      // Editing the reference directly is still available.
+    }).catch((err) => {
+      if (active) {
+        setCatalogError(err instanceof Error ? err.message : "Could not load published packages.");
+      }
+    }).finally(() => {
+      if (active) setLoading(false);
     });
     return () => { active = false; };
   }, []);
+
   const servicePackages = published.filter((item) => item.runtime !== "keel.guest/1");
   const frontPackages = published.filter((item) => item.runtime === "keel.guest/1");
 
@@ -207,7 +256,11 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
       const ref = current.front_package;
       const existing = current.packages[ref];
       const next = { ...existing };
-      if (Boolean(existing.local_path) !== Boolean(local)) next.href = "";
+      if (Boolean(existing.local_path) !== Boolean(local)) {
+        next.href = "";
+        next.type = "";
+        next.sha256 = "";
+      }
       if (local) {
         next.local_path = local;
         next.dependencies = { ...next.dependencies, service: current.primary_package };
@@ -243,64 +296,79 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
 
   return (
     <>
-      <PackageInputs
+      <PackageSlot
         pkg={selection.packages[selection.primary_package]}
-        label="Main Service package"
-        prefix="service"
+        label="Main actr package"
+        prefix="main actr"
+        detailsId={`pkg-details-${selection.primary_package}`}
         required={required}
+        disabled={disabled}
+        loading={loading}
+        items={servicePackages}
+        onPick={(item) => pickPackage(selection.primary_package, item)}
         onChange={(field, value) => updatePackage(selection.primary_package, field, value)}
-        picker={<PublishedPackagePicker items={servicePackages} label="Service package" onPick={(item) => pickPackage(selection.primary_package, item)} />}
       />
       {extraServices.map((ref) => {
         const referenced = hasDependent(selection, ref);
         return (
-          <PackageInputs
+          <PackageSlot
             key={ref}
             pkg={selection.packages[ref]}
-            label={`Service package · ${ref}`}
-            prefix={`service package ${ref}`}
+            label={`actr package · ${ref}`}
+            prefix={`actr package ${ref}`}
+            detailsId={`pkg-details-${ref}`}
             required={required}
+            disabled={disabled}
+            loading={loading}
+            items={servicePackages}
+            onPick={(item) => pickPackage(ref, item)}
             onChange={(field, value) => updatePackage(ref, field, value)}
-            picker={<PublishedPackagePicker items={servicePackages} label="Service package" onPick={(item) => pickPackage(ref, item)} />}
           >
             <button
               type="button"
-              aria-label={`Remove Service package ${ref}`}
+              aria-label={`Remove actr package ${ref}`}
               disabled={disabled || referenced}
-              className="justify-self-start rounded border px-2 py-1 text-xs disabled:opacity-50"
+              className="justify-self-start rounded border border-gray-300 bg-white px-2 py-1 text-xs disabled:opacity-50"
               onClick={() => removeService(ref)}
             >
               Remove
             </button>
             {referenced && (
               <p className="text-xs text-gray-500">
-                Remove references to this package in JSON before deleting it.
+                {Object.values(front.dependencies ?? {}).includes(ref)
+                  ? "Remove the Front binding in JSON before deleting this package."
+                  : "Remove its incoming bindings in the dependency tree first."}
               </p>
             )}
-          </PackageInputs>
+          </PackageSlot>
         );
       })}
       <button
         type="button"
         disabled={disabled || Object.keys(selection.packages).length >= maxPackages}
-        className="justify-self-start rounded-lg border px-3 py-2 text-sm disabled:opacity-50"
+        className="justify-self-start rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
         onClick={addService}
       >
-        Add Service package
+        Add actr package
       </button>
-      <PackageInputs
+      <PackageSlot
         pkg={front}
         label="Front package"
         prefix="front"
+        detailsId={`pkg-details-${selection.front_package}`}
         required={required}
+        disabled={disabled}
+        loading={loading}
+        items={frontPackages}
+        onPick={(item) => pickPackage(selection.front_package, item)}
         onChange={(field, value) => updatePackage(selection.front_package, field, value)}
-        picker={!front.local_path && <PublishedPackagePicker items={frontPackages} label="Front package" onPick={(item) => pickPackage(selection.front_package, item)} />}
       >
         <label className="grid gap-1 text-sm">
           Front source
           <select
             aria-label="Front source"
-            className="rounded-lg border border-gray-300 px-3 py-2"
+            className="rounded-lg border border-gray-300 bg-white px-3 py-2"
+            disabled={disabled}
             value={front.local_path ? "local" : "https"}
             onChange={(event) => updateLocalFront(
               event.target.value === "local" ? { signing_key_id: "", allow_rebuild: false } : undefined,
@@ -316,7 +384,8 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
               Front signing key ID
               <input
                 required
-                className="rounded-lg border border-gray-300 px-3 py-2 font-mono"
+                disabled={disabled}
+                className="rounded-lg border border-gray-300 bg-white px-3 py-2 font-mono"
                 pattern={publisherKey}
                 value={front.local_path.signing_key_id}
                 placeholder="actr-pub-0123456789abcdef"
@@ -329,6 +398,7 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
+                disabled={disabled}
                 checked={front.local_path.allow_rebuild}
                 onChange={(event) => updateLocalFront({ ...front.local_path!, allow_rebuild: event.target.checked })}
               />
@@ -339,7 +409,18 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
             </p>
           </>
         )}
-      </PackageInputs>
+      </PackageSlot>
+      <ActrDependencyTree selection={selection} setSelection={setSelection} disabled={disabled} />
+      {catalogError && (
+        <p role="alert" className="text-xs text-red-700">
+          {catalogError} (You can still edit JSON.)
+        </p>
+      )}
+      {!loading && !catalogError && published.length === 0 && (
+        <p className="text-xs text-gray-500">
+          No published .actr packages found. Publish packages in Actr Publisher or add an external source under the Actr Publishers tab.
+        </p>
+      )}
     </>
   );
 }

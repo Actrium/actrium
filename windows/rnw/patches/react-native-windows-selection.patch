@@ -1,0 +1,156 @@
+diff --git a/node_modules/react-native/ReactCommon/react/renderer/components/text/ParagraphProps.cpp b/node_modules/react-native/ReactCommon/react/renderer/components/text/ParagraphProps.cpp
+index 2ae67fa33..bfb851c16 100644
+--- a/node_modules/react-native/ReactCommon/react/renderer/components/text/ParagraphProps.cpp
++++ b/node_modules/react-native/ReactCommon/react/renderer/components/text/ParagraphProps.cpp
+@@ -135,7 +135,7 @@ void ParagraphProps::setProp(
+   }
+
+   switch (hash) {
+-    RAW_SET_PROP_SWITCH_CASE_BASIC(isSelectable);
++    RAW_SET_PROP_SWITCH_CASE(isSelectable, "selectable");
+     RAW_SET_PROP_SWITCH_CASE_BASIC(onTextLayout);
+   }
+
+diff --git a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp
+index 625ef17e2..0b825e531 100644
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp
+@@ -8,6 +8,7 @@
+ #include <react/renderer/textlayoutmanager/WindowsTextLayoutManager.h>
+
+ #include <AutoDraw.h>
++#include <folly/dynamic.h>
+ #include <Fabric/ReactTaggedView.h>
+ #include <Utils/IcuUtils.h>
+ #include <Utils/ValueUtils.h>
+@@ -23,6 +24,52 @@
+
+ namespace winrt::Microsoft::ReactNative::Composition::implementation {
+
++// The SupraMark Windows demo uses DirectWrite data from the painted text layout.
++static bool needsSelectionMetrics(const facebook::react::ParagraphProps &props) {
++  return props.onTextLayout && props.nativeId.starts_with("supramark-selection-");
++}
++
++static folly::dynamic selectionLines(
++    IDWriteTextLayout &layout,
++    std::wstring_view text,
++    facebook::react::EdgeInsets const &insets) {
++  auto result = folly::dynamic::array();
++  DWRITE_TEXT_METRICS metrics{};
++  if (text.empty() || FAILED(layout.GetMetrics(&metrics))) return result;
++
++  UINT32 count = metrics.lineCount;
++  std::vector<DWRITE_LINE_METRICS> lines(count);
++  if (FAILED(layout.GetLineMetrics(lines.data(), count, &count))) return result;
++
++  UINT32 start = 0;
++  float top = metrics.top + insets.top;
++  for (const auto &line : lines) {
++    auto edges = folly::dynamic::array();
++    const UINT32 visible = line.length - line.newlineLength;
++    float left = 0;
++    float right = 0;
++    for (UINT32 i = 0; i <= visible; ++i) {
++      // At a soft wrap, use the trailing edge of this line's last cluster.
++      const bool trailing = i == visible && i > 0;
++      float x = 0;
++      float y = 0;
++      DWRITE_HIT_TEST_METRICS hit{};
++      if (FAILED(layout.HitTestTextPosition(start + i - (trailing ? 1 : 0), trailing, &x, &y, &hit))) {
++        return folly::dynamic::array();
++      }
++      x += insets.left;
++      left = i == 0 ? x : std::min(left, x);
++      right = i == 0 ? x : std::max(right, x);
++      edges.push_back(x);
++    }
++    result.push_back(folly::dynamic::object("text", winrt::to_string(text.substr(start, line.length)))
++        ("x", left)("y", top)("width", right - left)("height", line.height)("charXs", std::move(edges)));
++    start += line.length;
++    top += line.height;
++  }
++  return result;
++}
++
+ // Automatically restores the original DPI of a render target
+ struct DpiRestorer {
+   ID2D1RenderTarget *renderTarget = nullptr;
+@@ -87,7 +134,8 @@ void ParagraphComponentView::updateProps(
+     m_requireRedraw = true;
+   }
+
+-  if (oldViewProps.textAttributes.alignment != newViewProps.textAttributes.alignment) {
++  if (needsSelectionMetrics(oldViewProps) != needsSelectionMetrics(newViewProps) ||
++      oldViewProps.textAttributes.alignment != newViewProps.textAttributes.alignment) {
+     updateTextAlignment(newViewProps.textAttributes.alignment);
+   }
+
+@@ -126,7 +174,8 @@ void ParagraphComponentView::updateLayoutMetrics(
+     facebook::react::LayoutMetrics const &oldLayoutMetrics) noexcept {
+   Super::updateLayoutMetrics(layoutMetrics, oldLayoutMetrics);
+
+-  if (layoutMetrics.pointScaleFactor != oldLayoutMetrics.pointScaleFactor) {
++  if (layoutMetrics.pointScaleFactor != oldLayoutMetrics.pointScaleFactor ||
++      (needsSelectionMetrics(paragraphProps()) && layoutMetrics.getContentFrame() != oldLayoutMetrics.getContentFrame())) {
+     m_textLayout = nullptr;
+   }
+ }
+@@ -337,6 +386,15 @@ void ParagraphComponentView::updateVisualBrush() noexcept {
+       winrt::check_hresult(m_textLayout->SetTextAlignment(alignment));
+     }
+
++    if (m_eventEmitter && needsSelectionMetrics(paragraphProps())) {
++      auto lines = folly::dynamic::array();
++      if (m_textLayout) {
++        const auto text = facebook::react::WindowsTextLayoutManager::GetTransformedText(m_attributedStringBox);
++        lines = selectionLines(*m_textLayout.get(), std::wstring_view{text}, m_layoutMetrics.contentInsets);
++      }
++      m_eventEmitter->dispatchEvent("textLayout", folly::dynamic::object("lines", std::move(lines)));
++    }
++
+     requireNewBrush = true;
+   }
+
+diff --git a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionEventHandler.cpp b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionEventHandler.cpp
+index d60b545b4..2b199ab24 100644
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionEventHandler.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionEventHandler.cpp
+@@ -1338,6 +1338,23 @@ facebook::react::PointerEvent CompositionEventHandler::CreatePointerEventFromAct
+ }
+
+ // If we have events that include multiple pointer updates, we should change arg from pointerId to vector<pointerId>
++static int16_t ChangedMouseButton(winrt::Microsoft::ReactNative::Composition::Input::PointerUpdateKind kind) noexcept {
++  using Kind = winrt::Microsoft::ReactNative::Composition::Input::PointerUpdateKind;
++  switch (kind) {
++    case Kind::LeftButtonPressed:
++    case Kind::LeftButtonReleased: return 0;
++    case Kind::MiddleButtonPressed:
++    case Kind::MiddleButtonReleased: return 1;
++    case Kind::RightButtonPressed:
++    case Kind::RightButtonReleased: return 2;
++    case Kind::XButton1Pressed:
++    case Kind::XButton1Released: return 3;
++    case Kind::XButton2Pressed:
++    case Kind::XButton2Released: return 4;
++    default: return -1;
++  }
++}
++
+ void CompositionEventHandler::DispatchTouchEvent(
+     TouchEventType eventType,
+     PointerId pointerId,
+@@ -1367,6 +1384,13 @@ void CompositionEventHandler::DispatchTouchEvent(
+     uniqueEventEmitters.insert(activeTouch.eventEmitter);
+
+     facebook::react::PointerEvent pointerEvent = CreatePointerEventFromActiveTouch(activeTouch, eventType);
++    if (pointerEvent.pointerType == "mouse" && activeTouch.touch.identifier == pointerId) {
++      const auto properties = pointerPoint.Properties();
++      pointerEvent.button = ChangedMouseButton(properties.PointerUpdateKind());
++      pointerEvent.buttons = (properties.IsLeftButtonPressed() ? 1 : 0) |
++          (properties.IsRightButtonPressed() ? 2 : 0) | (properties.IsMiddleButtonPressed() ? 4 : 0) |
++          (properties.IsXButton1Pressed() ? 8 : 0) | (properties.IsXButton2Pressed() ? 16 : 0);
++    }
+
+     winrt::Microsoft::ReactNative::ComponentView targetView{nullptr};
+     bool shouldLeave = (eventType == TouchEventType::End && activeTouch.shouldLeaveWhenReleased) ||

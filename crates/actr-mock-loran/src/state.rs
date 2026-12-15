@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Instant;
 
-use actr_protocol::{ActrId, ActrType, RegisterRequest, ServiceSpec, SignalingEnvelope};
+use actr_protocol::{ActrId, ActrRelay, ActrType, RegisterRequest, ServiceSpec, SignalingEnvelope};
 use axum::extract::ws;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use tokio::sync::{Mutex, RwLock, mpsc};
@@ -40,6 +40,13 @@ pub struct PublisherEntry {
     pub name: String,
     pub verifying_key: VerifyingKey,
     pub contact: Option<String>,
+}
+
+/// One trickled ICE candidate held back until the test releases it.
+pub struct HeldIceCandidate {
+    pub envelope: SignalingEnvelope,
+    pub relay: ActrRelay,
+    pub sender_id: String,
 }
 
 /// All shared state owned by the server.
@@ -77,6 +84,8 @@ pub struct MockState {
     pub offer_drop_count: Arc<AtomicU32>,
     pub ice_candidate_delay_until: Arc<StdMutex<Option<Instant>>>,
     pub ice_candidate_delay_applied_count: Arc<AtomicU32>,
+    /// `Some` while ICE candidates are held back instead of forwarded.
+    pub ice_candidate_hold: Arc<StdMutex<Option<Vec<HeldIceCandidate>>>>,
     pub blackhole_websocket_generation: Arc<AtomicU32>,
     pub websocket_generation: Arc<AtomicU32>,
     pub connection_count: Arc<AtomicU32>,
@@ -114,6 +123,7 @@ impl MockState {
             offer_drop_count: Arc::new(AtomicU32::new(0)),
             ice_candidate_delay_until: Arc::new(StdMutex::new(None)),
             ice_candidate_delay_applied_count: Arc::new(AtomicU32::new(0)),
+            ice_candidate_hold: Arc::new(StdMutex::new(None)),
             blackhole_websocket_generation: Arc::new(AtomicU32::new(0)),
             websocket_generation: Arc::new(AtomicU32::new(0)),
             connection_count: Arc::new(AtomicU32::new(0)),

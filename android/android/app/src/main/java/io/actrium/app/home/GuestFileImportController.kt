@@ -1,14 +1,15 @@
 package io.actrium.app.home
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.MimeTypeMap
-import android.widget.ImageView
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import io.actrium.app.renderer.KeelCapabilityRequest
 import io.actrium.app.renderer.KeelCapabilityResult
@@ -30,7 +31,9 @@ class GuestFileImportController(
     private data class Pending(
         val request: KeelCapabilityRequest,
         val cache: Boolean,
+        val reference: Boolean,
         val multiple: Boolean,
+        val source: String,
         val completion: (KeelCapabilityResult) -> Unit,
     )
 
@@ -38,9 +41,11 @@ class GuestFileImportController(
         val tabId: String,
         val file: File,
         val name: String,
+        val thumbnail: ByteArray?,
         val canPreview: Boolean,
     )
 
+    private val pdfPreviews = mutableMapOf<String, GuestPdfPreview>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val cacheRoot by lazy(LazyThreadSafetyMode.NONE) {
         File(activity.cacheDir, "keel-guest-import").apply {
@@ -48,9 +53,19 @@ class GuestFileImportController(
             mkdirs()
         }
     }
+    private val referenceRoot by lazy(LazyThreadSafetyMode.NONE) {
+        File(activity.cacheDir, "keel-guest-references").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+    }
+
+    // Guards cachedFiles and references. Never perform disk IO inside this lock;
+    // readers open an independent descriptor and do their reads outside it.
+    private val registryLock = Any()
     private val cachedFiles = mutableMapOf<String, CachedFile>()
+    private val references = mutableMapOf<String, MutableMap<UUID, GuestSelectedFile>>()
     private var pending: Pending? = null
-    private var previewDialog: AlertDialog? = null
     private var closed = false
 
     private val documentsLauncher = activity.registerForActivityResult(
@@ -86,10 +101,12 @@ class GuestFileImportController(
                 val source = input.optString("source", "files")
                 val multiple = input.optBoolean("multiple", false)
                 val cache = input.optBoolean("cache", false)
+                val reference = input.optBoolean("reference", false)
+                require(!(cache && reference)) { "Select one file representation" }
                 val accept = input.optJSONArray("accept")?.let { values ->
                     (0 until values.length()).map { values.getString(it) }
                 } ?: emptyList()
-                pending = Pending(request, cache, multiple, completion)
+                pending = Pending(request, cache, reference, multiple, source, completion)
                 if (source == "photos") {
                     val selection = androidx.activity.result.PickVisualMediaRequest(
                         ActivityResultContracts.PickVisualMedia.ImageOnly,
@@ -107,48 +124,165 @@ class GuestFileImportController(
         }
     }
 
-    override fun openPreview(
+    override fun read(
+        request: KeelCapabilityRequest,
+        fileId: String,
+        offset: Long,
+        completion: (KeelCapabilityResult) -> Unit,
+    ) {
+        scope.launch {
+            try {
+                val id = UUID.fromString(fileId)
+                val data = withContext(Dispatchers.IO) {
+                    openSource(request, id).use { source -> source.read(offset, READ_CHUNK_BYTES) }
+                }
+                completion(KeelCapabilityResult.success(
+                    JSONObject.quote(Base64.encodeToString(data, Base64.NO_WRAP)),
+                ))
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure(e.message ?: "Could not read the selected file"))
+            }
+        }
+    }
+
+    override fun thumbnail(
         request: KeelCapabilityRequest,
         fileId: String,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
-        activity.runOnUiThread {
+        scope.launch {
             try {
-                val cached = ownedFile(request, fileId)
-                require(cached.canPreview) { "The attachment cannot be previewed" }
-                val bitmap = BitmapFactory.decodeFile(cached.file.path)
-                    ?: error("The attachment preview is unavailable")
-                previewDialog?.dismiss()
-                val image = ImageView(activity).apply {
-                    setImageBitmap(bitmap)
-                    adjustViewBounds = true
-                    scaleType = ImageView.ScaleType.FIT_CENTER
+                val id = UUID.fromString(fileId)
+                val bytes = withContext(Dispatchers.IO) {
+                    val cachedThumbnail = synchronized(registryLock) {
+                        cachedFiles[fileId.toString()]?.takeIf { it.tabId == request.tabId }?.thumbnail
+                    }
+                    cachedThumbnail ?: openSource(request, id).use { source -> buildThumbnail(source) }
                 }
-                previewDialog = AlertDialog.Builder(activity)
-                    .setTitle(cached.name)
-                    .setView(image)
-                    .setPositiveButton("Close", null)
-                    .show()
-                completion(KeelCapabilityResult.success())
+                val payload = bytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+                completion(KeelCapabilityResult.success(
+                    if (payload == null) "null" else JSONObject.quote(payload),
+                ))
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure(e.message ?: "Could not build the selected file thumbnail"))
+            }
+        }
+    }
+
+    override fun openPreview(
+        request: KeelCapabilityRequest,
+        fileId: String,
+        reference: Boolean,
+        external: Boolean,
+        page: String?,
+        completion: (KeelCapabilityResult) -> Unit,
+    ) {
+        scope.launch {
+            try {
+                if (!reference) {
+                    require(ownedCachedFile(request, fileId).canPreview) { "The attachment cannot be previewed" }
+                }
+                val id = UUID.fromString(fileId)
+                if (page != null) {
+                    require(reference && !external)
+                    completion(KeelCapabilityResult.success(pdfPage(request, id, page)))
+                    return@launch
+                }
+                val payload = withContext(Dispatchers.IO) {
+                    openSource(request, id).use { source -> previewPayload(source, reference && !external) }
+                }
+                if (payload == null) {
+                    require(reference) { "The attachment preview is unavailable" }
+                    openDocument(request, id)
+                    completion(KeelCapabilityResult.success())
+                } else {
+                    if (reference) requireCurrentReference(request, id)
+                    completion(KeelCapabilityResult.success(payload))
+                }
+            } catch (e: ActivityNotFoundException) {
+                completion(KeelCapabilityResult.failure("No application can open this document"))
             } catch (e: Exception) {
                 completion(KeelCapabilityResult.failure(e.message ?: "Could not preview the attachment"))
             }
         }
     }
 
+    private fun previewPayload(source: KeelCapabilityBroker.FileImporter.UploadSource, allowText: Boolean): String? {
+        if (!allowText || !isTextPreview(source.name)) return buildPreviewDataUri(source)?.let { JSONObject.quote(it) }
+        val text = if (source.size <= 64 * 1024) {
+            String(source.read(0, source.size.toInt()), Charsets.UTF_8)
+        } else JSONObject.NULL
+        return JSONObject().put("name", source.name).put("text", text).toString()
+    }
+
+    private fun requireCurrentReference(request: KeelCapabilityRequest, id: UUID): GuestSelectedFile =
+        synchronized(registryLock) {
+            check(!closed) { "The browser closed" }
+            references[request.tabId]?.get(id) ?: error("The attachment is unavailable")
+        }
+
+    private suspend fun pdfPage(request: KeelCapabilityRequest, id: UUID, page: String): String {
+        val tab = request.tabId
+        val current = pdfPreviews[tab]
+        if (page == "close") {
+            if (current?.fileId == id) pdfPreviews.remove(tab)?.close()
+            return "null"
+        }
+        val file = requireCurrentReference(request, id)
+        require(file.name.endsWith(".pdf", ignoreCase = true) && GuestTabStore.activeTabId == tab) {
+            "PDF preview requires an active tab and a PDF attachment"
+        }
+        val reader = if (current != null && current.fileId == id) current else {
+            current?.close()
+            GuestPdfPreview(activity, file).also { pdfPreviews[tab] = it }
+        }
+        try {
+            val result = reader.page(page.toInt())
+            check(pdfPreviews[tab] === reader && requireCurrentReference(request, id) === file)
+            return result
+        } catch (error: Exception) {
+            if (pdfPreviews[tab] === reader) pdfPreviews.remove(tab)?.close()
+            throw error
+        }
+    }
+
+    private fun openDocument(request: KeelCapabilityRequest, id: UUID) {
+        val file = requireCurrentReference(request, id)
+        check(GuestTabStore.activeTabId == request.tabId && activity.hasWindowFocus()) {
+            "The preview requires an active tab"
+        }
+        val type = previewMime(file.name, file.type)
+            ?: error("This file type is not supported for preview")
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(file.previewUri(activity), type)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        activity.startActivity(intent)
+    }
+
     override fun release(
         request: KeelCapabilityRequest,
         fileId: String,
+        reference: Boolean,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
         activity.runOnUiThread {
             try {
+                if (reference) {
+                    val id = runCatching { UUID.fromString(fileId) }.getOrNull()
+                        ?: return@runOnUiThread completion(KeelCapabilityResult.success())
+                    val owned = synchronized(registryLock) {
+                        references[request.tabId]?.remove(id)?.also {
+                            if (references[request.tabId]?.isEmpty() == true) references.remove(request.tabId)
+                        }
+                    }
+                    if (pdfPreviews[request.tabId]?.fileId == id) pdfPreviews.remove(request.tabId)?.close()
+                    owned?.close()
+                    return@runOnUiThread completion(KeelCapabilityResult.success())
+                }
                 // Releasing an already absent file is idempotent (shared
                 // contract, macOS acks it too) — only an owned file deletes.
-                val cached = cachedFiles[fileId] ?: return@runOnUiThread completion(
-                    KeelCapabilityResult.success(),
-                )
-                cachedFiles.remove(fileId)
+                val cached = synchronized(registryLock) { cachedFiles.remove(fileId) }
+                    ?: return@runOnUiThread completion(KeelCapabilityResult.success())
                 cached.file.delete()
                 completion(KeelCapabilityResult.success())
             } catch (e: Exception) {
@@ -157,27 +291,82 @@ class GuestFileImportController(
         }
     }
 
+    override fun openUpload(request: KeelCapabilityRequest, fileId: String): KeelCapabilityBroker.FileImporter.UploadSource {
+        return openSource(request, UUID.fromString(fileId))
+    }
+
+    /** Borrow a seekable descriptor for a referenced or cached attachment. */
+    private fun openSource(request: KeelCapabilityRequest, id: UUID): KeelCapabilityBroker.FileImporter.UploadSource {
+        val fileId = id.toString()
+        val reference = synchronized(registryLock) {
+            check(!closed) { "The browser closed" }
+            references[request.tabId]?.get(id)
+        }
+        if (reference != null) {
+            // openBorrowed opens a fresh fd, so release() cannot close it mid-read.
+            return KeelCapabilityBroker.FileImporter.UploadSource(
+                reference.size,
+                reference.name,
+                reference.openBorrowed(),
+                reference.initialStat,
+            )
+        }
+        val borrowed: Pair<String, Pair<Long, ParcelFileDescriptor>> = synchronized(registryLock) {
+            check(!closed) { "The browser closed" }
+            val cached = cachedFiles[fileId]
+            require(cached != null && cached.tabId == request.tabId && cached.file.isFile) {
+                "The attachment is unavailable"
+            }
+            cached.name to (cached.file.length() to GuestSelectedFile.openCached(cached.file))
+        }
+        return KeelCapabilityBroker.FileImporter.UploadSource(
+            borrowed.second.first,
+            borrowed.first,
+            borrowed.second.second,
+        )
+    }
+
     fun closeTab(tabId: String) {
         activity.runOnUiThread {
+            pdfPreviews.remove(tabId)?.close()
             pending?.takeIf { it.request.tabId == tabId }?.let {
                 pending = null
                 it.completion(KeelCapabilityResult.failure("The guest tab closed"))
             }
-            val owned = cachedFiles.filterValues { it.tabId == tabId }
-            cachedFiles.keys.removeAll(owned.keys)
-            owned.values.forEach { it.file.delete() }
+            val retiredCached: List<File>
+            val retiredRefs: List<GuestSelectedFile>
+            synchronized(registryLock) {
+                val owned = cachedFiles.filterValues { it.tabId == tabId }
+                cachedFiles.keys.removeAll(owned.keys)
+                retiredCached = owned.values.map { it.file }
+                retiredRefs = references.remove(tabId)?.values?.toList().orEmpty()
+            }
+            retiredCached.forEach { it.delete() }
+            retiredRefs.forEach { it.close() }
         }
     }
 
     fun close() {
-        closed = true
-        pending?.completion?.invoke(KeelCapabilityResult.failure("The browser closed"))
-        pending = null
-        previewDialog?.dismiss()
-        previewDialog = null
+        pdfPreviews.values.forEach { it.close() }
+        pdfPreviews.clear()
+        val currentPending: Pending?
+        val retiredCached: List<File>
+        val retiredRefs: List<GuestSelectedFile>
+        synchronized(registryLock) {
+            closed = true
+            currentPending = pending
+            pending = null
+            retiredCached = cachedFiles.values.map { it.file }
+            retiredRefs = references.values.flatMap { it.values }
+            cachedFiles.clear()
+            references.clear()
+        }
+        currentPending?.completion?.invoke(KeelCapabilityResult.failure("The browser closed"))
         scope.cancel()
-        cachedFiles.clear()
+        retiredCached.forEach { it.delete() }
+        retiredRefs.forEach { it.close() }
         cacheRoot.deleteRecursively()
+        referenceRoot.deleteRecursively()
     }
 
     private fun onSelected(uris: List<Uri>) {
@@ -193,15 +382,20 @@ class GuestFileImportController(
                     if (current.multiple) "Select at most 10 attachments at a time"
                     else "Select only one attachment"
                 }
-                var remaining = MAX_TOTAL_BYTES
-                val files = withContext(Dispatchers.IO) {
-                    uris.map { uri ->
-                        val data = read(uri, remaining)
-                        remaining -= data.bytes.size
-                        data
+                val result = withContext(Dispatchers.IO) {
+                    when {
+                        current.reference -> registerReferences(current, uris)
+                        else -> {
+                            var remaining = MAX_TOTAL_BYTES
+                            val files = uris.map { uri ->
+                                val data = read(uri, remaining)
+                                remaining -= data.bytes.size
+                                data
+                            }
+                            if (current.cache) cache(current.request, files) else inline(files)
+                        }
                     }
                 }
-                val result = if (current.cache) cache(current.request, files) else inline(files)
                 finish(current, KeelCapabilityResult.success(JSONObject().put("files", result).toString()))
             } catch (e: Exception) {
                 finish(current, KeelCapabilityResult.failure(e.message ?: "Could not read the selected items"))
@@ -248,7 +442,16 @@ class GuestFileImportController(
                 val id = UUID.randomUUID().toString()
                 val file = File(directory, id)
                 file.writeBytes(selected.bytes)
-                cachedFiles[id] = CachedFile(request.tabId, file, selected.name, selected.canPreview)
+                synchronized(registryLock) {
+                    check(!closed) { "The browser closed" }
+                    cachedFiles[id] = CachedFile(
+                        request.tabId,
+                        file,
+                        selected.name,
+                        selected.thumbnail,
+                        selected.canPreview,
+                    )
+                }
                 result.put(JSONObject()
                     .put("fileId", id)
                     .put("name", selected.name)
@@ -260,17 +463,143 @@ class GuestFileImportController(
         } catch (e: Exception) {
             for (index in 0 until result.length()) {
                 val id = result.getJSONObject(index).getString("fileId")
-                cachedFiles.remove(id)?.file?.delete()
+                synchronized(registryLock) { cachedFiles.remove(id) }?.file?.delete()
             }
             throw e
         }
     }
 
-    private fun ownedFile(request: KeelCapabilityRequest, fileId: String): CachedFile {
+    private fun registerReferences(current: Pending, uris: List<Uri>): org.json.JSONArray {
+        val request = current.request
+        synchronized(registryLock) {
+            check(!closed) { "The browser closed" }
+            val existing = references[request.tabId]?.size ?: 0
+            require(existing + uris.size <= MAX_REFERENCES_PER_TAB) {
+                "Release some selected files before selecting more"
+            }
+        }
+        val directory = File(
+            referenceRoot,
+            UUID.nameUUIDFromBytes(request.tabId.toByteArray()).toString(),
+        )
+        val opened = mutableListOf<GuestSelectedFile>()
+        try {
+            for (uri in uris) {
+                val file = if (current.source == "photos") {
+                    GuestSelectedFile.copyToCache(activity.contentResolver, uri, directory)
+                } else {
+                    GuestSelectedFile.openDocument(activity.contentResolver, uri, directory)
+                }
+                opened.add(file)
+                synchronized(registryLock) {
+                    check(!closed) { "The browser closed" }
+                    references.getOrPut(request.tabId) { mutableMapOf() }[file.fileId] = file
+                }
+            }
+            return org.json.JSONArray().apply {
+                opened.forEach { file ->
+                    put(JSONObject()
+                        .put("fileId", file.fileId.toString())
+                        .put("name", file.name)
+                        .put("size", file.size)
+                        .put("type", file.type))
+                }
+            }
+        } catch (e: Exception) {
+            synchronized(registryLock) {
+                val perTab = references[request.tabId]
+                opened.forEach { file -> perTab?.remove(file.fileId) }
+                if (perTab?.isEmpty() == true) references.remove(request.tabId)
+            }
+            opened.forEach { it.close() }
+            throw e
+        }
+    }
+
+    private fun buildThumbnail(source: KeelCapabilityBroker.FileImporter.UploadSource): ByteArray? {
+        if (source.size > MAX_IMAGE_BYTES || source.size > Int.MAX_VALUE) return null
+        val extension = source.name.substringAfterLast('.', "").lowercase()
+        if (extension !in RASTER_EXTENSIONS) return null
+        val bounds = readBounds(source) ?: return null
+        val options = sampleOptions(bounds, 128)
+        val decoded = source.openStream().use { BitmapFactory.decodeStream(it, null, options) } ?: return null
+        val scale = minOf(128f / decoded.width, 128f / decoded.height, 1f)
+        val bitmap = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * scale).toInt().coerceAtLeast(1),
+                (decoded.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else decoded
+        try {
+            for (quality in listOf(70, 42)) {
+                val output = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+                if (output.size() <= MAX_THUMBNAIL_BYTES) return output.toByteArray()
+            }
+            return null
+        } finally {
+            if (bitmap !== decoded) bitmap.recycle()
+            decoded.recycle()
+        }
+    }
+
+    private fun buildPreviewDataUri(source: KeelCapabilityBroker.FileImporter.UploadSource): String? {
+        if (source.size > MAX_IMAGE_BYTES || source.size > Int.MAX_VALUE) return null
+        val extension = source.name.substringAfterLast('.', "").lowercase()
+        if (extension !in RASTER_EXTENSIONS) return null
+        val bounds = readBounds(source) ?: return null
+        for (maxDimension in PREVIEW_DIMENSIONS) {
+            val options = sampleOptions(bounds, maxDimension)
+            val bitmap = source.openStream().use { BitmapFactory.decodeStream(it, null, options) } ?: return null
+            try {
+                val formats = buildList {
+                    if (bitmap.hasAlpha()) add(Bitmap.CompressFormat.PNG to 100)
+                    add(Bitmap.CompressFormat.JPEG to 85)
+                    add(Bitmap.CompressFormat.JPEG to 42)
+                }
+                for ((format, quality) in formats) {
+                    val output = ByteArrayOutputStream()
+                    bitmap.compress(format, quality, output)
+                    if (output.size() <= MAX_PREVIEW_BYTES) {
+                        val mediaType = if (format == Bitmap.CompressFormat.PNG) "image/png" else "image/jpeg"
+                        val base64 = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+                        return "data:$mediaType;base64,$base64"
+                    }
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        return null
+    }
+
+    private fun readBounds(source: KeelCapabilityBroker.FileImporter.UploadSource): BitmapFactory.Options? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        source.openStream().use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth !in 1..MAX_IMAGE_DIMENSION || bounds.outHeight !in 1..MAX_IMAGE_DIMENSION) {
+            return null
+        }
+        return bounds
+    }
+
+    private fun sampleOptions(bounds: BitmapFactory.Options, maxDimension: Int): BitmapFactory.Options {
+        return BitmapFactory.Options().apply {
+            inSampleSize = 1
+            while (bounds.outWidth / inSampleSize > maxDimension || bounds.outHeight / inSampleSize > maxDimension) {
+                inSampleSize *= 2
+            }
+        }
+    }
+
+    private fun ownedCachedFile(request: KeelCapabilityRequest, fileId: String): CachedFile {
         require(UUID_REGEX.matches(fileId)) { "The attachment file ID is invalid" }
-        val cached = cachedFiles[fileId] ?: error("The attachment is unavailable")
-        require(cached.tabId == request.tabId && cached.file.isFile) { "The attachment is unavailable" }
-        return cached
+        return synchronized(registryLock) {
+            val cached = cachedFiles[fileId] ?: error("The attachment is unavailable")
+            require(cached.tabId == request.tabId && cached.file.isFile) { "The attachment is unavailable" }
+            cached
+        }
     }
 
     private fun mimeTypes(accept: List<String>): Array<String> {
@@ -293,15 +622,10 @@ class GuestFileImportController(
         if (extension !in RASTER_EXTENSIONS) return ImagePreview(false, null)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth !in 1..8192 || bounds.outHeight !in 1..8192) {
+        if (bounds.outWidth !in 1..MAX_IMAGE_DIMENSION || bounds.outHeight !in 1..MAX_IMAGE_DIMENSION) {
             return ImagePreview(false, null)
         }
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = 1
-            while (bounds.outWidth / inSampleSize > 256 || bounds.outHeight / inSampleSize > 256) {
-                inSampleSize *= 2
-            }
-        }
+        val options = sampleOptions(bounds, 256)
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
             ?: return ImagePreview(false, null)
         val scale = minOf(128f / decoded.width, 128f / decoded.height, 1f)
@@ -351,8 +675,14 @@ class GuestFileImportController(
     companion object {
         private const val MAX_FILES = 10
         private const val MAX_TOTAL_BYTES = 7 * 1024 * 1024
+        private const val READ_CHUNK_BYTES = 256 * 1024
         private const val MAX_THUMBNAIL_BYTES = 12 * 1024
+        private const val MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+        private const val MAX_IMAGE_DIMENSION = 8192
         private const val MAX_ACCEPT_FILTERS = 32
+        private const val MAX_REFERENCES_PER_TAB = 64
+        private const val MAX_IMAGE_BYTES = 32 * 1024 * 1024
+        private val PREVIEW_DIMENSIONS = listOf(2048, 1024, 512)
         private val MIME_TYPE = Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+*-]+")
         private val UUID_REGEX = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
         private val RASTER_EXTENSIONS = setOf("png", "jpg", "jpeg", "jpe", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif")
@@ -361,4 +691,66 @@ class GuestFileImportController(
 
 private fun JSONObject.putThumbnail(thumbnail: ByteArray?): JSONObject = apply {
     if (thumbnail != null) put("thumbnailBase64", Base64.encodeToString(thumbnail, Base64.NO_WRAP))
+}
+
+// Derive the outgoing Intent type from the allowed extension, never from provider metadata.
+private val previewTypes = mapOf(
+    "doc" to "application/msword",
+    "xls" to "application/vnd.ms-excel",
+    "ppt" to "application/vnd.ms-powerpoint",
+    "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "pdf" to "application/pdf",
+    "txt" to "text/plain",
+    "md" to "text/markdown",
+    "markdown" to "text/markdown",
+    "json" to "application/json",
+    "csv" to "text/csv",
+    "tsv" to "text/tab-separated-values",
+    "rtf" to "application/rtf",
+    "odt" to "application/vnd.oasis.opendocument.text",
+    "ods" to "application/vnd.oasis.opendocument.spreadsheet",
+    "odp" to "application/vnd.oasis.opendocument.presentation",
+    "pages" to "application/vnd.apple.pages",
+    "numbers" to "application/vnd.apple.numbers",
+    "key" to "application/vnd.apple.keynote",
+    "epub" to "application/epub+zip",
+    "mp4" to "video/mp4",
+    "mov" to "video/quicktime",
+    "m4v" to "video/x-m4v",
+    "webm" to "video/webm",
+    "mkv" to "video/x-matroska",
+    "avi" to "video/x-msvideo",
+    "mpeg" to "video/mpeg",
+    "mpg" to "video/mpeg",
+    "3gp" to "video/3gpp",
+    "mp3" to "audio/mpeg",
+    "m4a" to "audio/mp4",
+    "aac" to "audio/aac",
+    "wav" to "audio/wav",
+    "flac" to "audio/flac",
+    "ogg" to "audio/ogg",
+    "opus" to "audio/opus",
+    "aif" to "audio/aiff",
+    "aiff" to "audio/aiff",
+    "zip" to "application/zip",
+    "7z" to "application/x-7z-compressed",
+    "rar" to "application/vnd.rar",
+    "tar" to "application/x-tar",
+    "gz" to "application/gzip",
+    "tgz" to "application/gzip",
+    "bz2" to "application/x-bzip2",
+    "xz" to "application/x-xz",
+)
+
+internal fun isTextPreview(name: String): Boolean =
+    when (name.substringAfterLast('.', "").lowercase()) {
+        "txt", "md", "markdown", "json" -> true
+        else -> false
+    }
+
+internal fun previewMime(name: String, reported: String): String? {
+    if (reported.equals("application/vnd.android.package-archive", ignoreCase = true)) return null
+    return previewTypes[name.substringAfterLast('.', "").lowercase()]
 }

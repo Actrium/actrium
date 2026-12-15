@@ -40,7 +40,7 @@ cargo ndk \
     -P 26 \
     "${NDK_TARGET_ARGS[@]}" \
     -o "$JNI_LIBS_DIR" \
-    build --release
+    build --release --features guest-storage-sqlcipher
 
 for abi in "${ABIS[@]}"; do
     cp "$JNI_LIBS_DIR/$abi/libactrium_core.so" "$JNI_LIBS_DIR/$abi/libuniffi_actrium_core.so"

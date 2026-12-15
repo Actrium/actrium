@@ -2,6 +2,7 @@
 
 use actr_protocol::{Acl, ActrType};
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use url::Url;
 
@@ -33,6 +34,15 @@ pub struct ManifestConfig {
     /// Final packaged binary configuration
     pub binary: Option<BinaryConfig>,
 
+    /// Requested fuel budget for each Component guest entry.
+    pub wasm_fuel_per_invocation: Option<NonZeroU64>,
+
+    /// Workload parameter declarations validated by the package manifest schema.
+    pub workload_config: toml::Table,
+
+    /// Workload HTTP bindings validated by the package manifest schema.
+    pub workload_http: toml::Table,
+
     /// Source build configuration
     pub build: Option<BuildConfig>,
 
@@ -59,6 +69,9 @@ pub struct RuntimeConfig {
 
     /// Issuer HTTP endpoint
     pub issuer_endpoint: String,
+
+    /// Trusted Host projection of the Realm Verifier and Profile sequence.
+    pub verifier: Option<actr_protocol::verifier::VerifierBinding>,
 
     // ── Optional runtime fields ──
     /// Realm client key file (`actr app join`) that signs the Issuer
@@ -111,6 +124,8 @@ pub struct RuntimeConfig {
     /// default (`<data_dir>/storage`). Actr storage uses a fixed hashed layout
     /// under this root (CWE-22 / CWE-73).
     pub storage_root: Option<PathBuf>,
+
+    pub workload_config: crate::actr_raw::WorkloadValues,
 
     /// Absolute host directory exposed to a WASM workload at `/data`.
     pub wasi_data_dir: Option<PathBuf>,
@@ -641,6 +656,9 @@ mod tests {
             tags: vec![],
             scripts: HashMap::new(),
             binary: None,
+            wasm_fuel_per_invocation: None,
+            workload_config: Default::default(),
+            workload_http: Default::default(),
             build: None,
             config_dir: PathBuf::from("."),
         };
@@ -676,6 +694,7 @@ mod tests {
             signaling_url: Url::parse("ws://localhost:8081").unwrap(),
             realm: "k7m2q9xh@example.com".to_string(),
             issuer_endpoint: "http://localhost:8081/issuer".to_string(),
+            verifier: None,
             realm_client_key: None,
             visible_in_discovery: true,
             acl: None,
@@ -695,6 +714,7 @@ mod tests {
             package_path: None,
             web: None,
             storage_root: None,
+            workload_config: Default::default(),
             wasi_data_dir: None,
             wasi_data_access: WasiDataAccess::default(),
             oci: None,

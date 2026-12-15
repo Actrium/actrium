@@ -6,6 +6,7 @@ on:
       source_sha: { required: true, type: string }
       tag: { required: false, type: string, default: "" }
       publish: { required: true, type: boolean }
+      internal_test: { required: false, type: boolean, default: false }
       signed_dry_run: { required: false, type: boolean, default: false }
     secrets:
       MACOS_SIGNING_P12_BASE64: { required: false }
@@ -33,6 +34,9 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha }}
       RELEASE_TAG: ${{ inputs.tag }}
       PUBLISH: ${{ inputs.publish }}
+      INTERNAL_TEST: ${{ inputs.internal_test }}
+      NOTARIZE_DMG: ${{ (inputs.publish || inputs.signed_dry_run) && !inputs.internal_test }}
+      SIGNED_DRY_RUN: ${{ inputs.signed_dry_run }}
       SIGN_DMG: ${{ inputs.publish || inputs.signed_dry_run }}
       SIGNING_TEAM_ID: ${{ vars.MACOS_NOTARY_TEAM_ID }}
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -63,6 +67,13 @@ jobs:
         run: |
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          if [[ "$INTERNAL_TEST" == true ]]; then
+            [[ "$PUBLISH" == false && "$SIGNED_DRY_RUN" == true && -z "$RELEASE_TAG" ]]
+            version=$(python3 -c 'import tomllib; print(tomllib.loads(open("Cargo.toml").read())["workspace"]["package"]["version"].split("-")[0])')
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            printf 'TAG=%s-internal.%s-%s\nAPP_VERSION=%s\n' "$version" "$GITHUB_RUN_NUMBER" "${SOURCE_SHA:0:12}" "$version" >> "$GITHUB_ENV"
+            exit 0
+          fi
           if [[ -z "$RELEASE_TAG" ]]; then
             test "$GITHUB_REF" = refs/heads/main
             python3 ../automation/.github/scripts/actrium_snapshot_tag.py >> "$GITHUB_ENV"
@@ -80,12 +91,18 @@ jobs:
       - name: Check the release signing configuration
         if: inputs.publish || inputs.signed_dry_run
         env:
-          SIGNING_CONFIGURED: ${{ secrets.MACOS_SIGNING_P12_BASE64 != '' && secrets.MACOS_SIGNING_P12_PASSWORD != '' && secrets.MACOS_HOST_PROFILE_BASE64 != '' && secrets.MACOS_RENDERER_PROFILE_BASE64 != '' && secrets.MACOS_NOTARY_APPLE_ID != '' && secrets.MACOS_NOTARY_APP_PASSWORD != '' }}
+          SIGNING_CONFIGURED: ${{ secrets.MACOS_SIGNING_P12_BASE64 != '' && secrets.MACOS_SIGNING_P12_PASSWORD != '' && secrets.MACOS_HOST_PROFILE_BASE64 != '' && secrets.MACOS_RENDERER_PROFILE_BASE64 != '' }}
+          NOTARY_CONFIGURED: ${{ secrets.MACOS_NOTARY_APPLE_ID != '' && secrets.MACOS_NOTARY_APP_PASSWORD != '' }}
           IDENTITY_NAME: ${{ vars.MACOS_SIGNING_IDENTITY }}
         run: |
           if [[ "$SIGNING_CONFIGURED" != true || "$IDENTITY_NAME" != "Developer ID Application: "* ||
                 ! "$SIGNING_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
-            echo '::error::Configure the Developer ID Application certificate, Host and Renderer profiles, and notarization credentials.'
+            echo '::error::Configure the Developer ID Application certificate, Host and Renderer profiles, and signing team.'
+            exit 1
+          fi
+
+          if [[ "$NOTARIZE_DMG" == true && "$NOTARY_CONFIGURED" != true ]]; then
+            echo '::error::Configure the Apple notarization credentials.'
             exit 1
           fi
 
@@ -127,15 +144,15 @@ jobs:
             "$APP_VERSION" "$GITHUB_RUN_NUMBER" > "$config"
           printf 'XCODE_XCCONFIG_FILE=%s\n' "$config" >> "$GITHUB_ENV"
 
-      - name: Build the signed and notarized Release DMG
+      - name: Build the signed Release DMG
         if: inputs.publish || inputs.signed_dry_run
         env:
           APP_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
           HOST_PROFILE_BASE64: ${{ secrets.MACOS_HOST_PROFILE_BASE64 }}
           RENDERER_PROFILE_BASE64: ${{ secrets.MACOS_RENDERER_PROFILE_BASE64 }}
-          USER_NAME: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
-          ACCOUNT_PASSWORD: ${{ secrets.MACOS_NOTARY_APP_PASSWORD }}
+          USER_NAME: ${{ !inputs.internal_test && secrets.MACOS_NOTARY_APPLE_ID || '' }}
+          ACCOUNT_PASSWORD: ${{ !inputs.internal_test && secrets.MACOS_NOTARY_APP_PASSWORD || '' }}
           IDENTITY_NAME: ${{ vars.MACOS_SIGNING_IDENTITY }}
           TEAM_ID: ${{ vars.MACOS_NOTARY_TEAM_ID }}
         run: |
@@ -149,7 +166,11 @@ jobs:
             printf '%s' "$RENDERER_PROFILE_BASE64" | base64 --decode > "$RENDERER_PROVISIONING_PROFILE"
           )
           unset HOST_PROFILE_BASE64 RENDERER_PROFILE_BASE64
-          bash macos/scripts/package-dmg.sh
+          if [[ "$INTERNAL_TEST" == true ]]; then
+            bash macos/scripts/package-dmg.sh --skip-notary
+          else
+            bash macos/scripts/package-dmg.sh
+          fi
 
       - name: Build the unsigned validation DMG
         if: '!inputs.publish && !inputs.signed_dry_run'
@@ -165,7 +186,7 @@ jobs:
           asset="Actrium_${TAG}_macos-arm64${suffix}.dmg"
           mv "$DMG_PATH" "$asset"
           bash ../../../automation/.github/scripts/verify_macos_dmg.sh \
-            "$asset" "$APP_VERSION" "$GITHUB_RUN_NUMBER" "$SIGN_DMG" "$SIGNING_TEAM_ID"
+            "$asset" "$APP_VERSION" "$GITHUB_RUN_NUMBER" "$SIGN_DMG" "$SIGNING_TEAM_ID" "$NOTARIZE_DMG"
           printf 'MACOS_DMG_ASSET=%s\n' "$asset" >> "$GITHUB_ENV"
 
       - name: Store the dry-run DMG and checksum

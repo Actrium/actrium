@@ -2,16 +2,23 @@ import React, { createContext, useEffect, useMemo } from 'react';
 import { DeviceEventEmitter, NativeModules, View, type GestureResponderEvent } from 'react-native';
 import { createDocumentSelection } from './document-selection';
 
-export const DocumentSelectionContext = createContext<ReturnType<typeof createDocumentSelection> | null>(null);
+type DocumentSelectionValue = ReturnType<typeof createDocumentSelection> & {
+  writeText(text: string): void;
+  toolbar: boolean;
+};
 
-export function DocumentSelectionSurface({ tabId, writeText, children }: {
+export const DocumentSelectionContext = createContext<DocumentSelectionValue | null>(null);
+
+export function DocumentSelectionSurface({ tabId, writeText, toolbar = false, children }: {
   tabId: string;
   writeText(text: string): void;
+  toolbar?: boolean;
   children: React.ReactNode;
 }) {
   const selection = useMemo(() => createDocumentSelection(available => {
     NativeModules.DocumentSelection?.setAvailable?.(tabId, available);
   }), [tabId]);
+  const context = useMemo(() => ({ ...selection, writeText, toolbar }), [selection, writeText, toolbar]);
 
   useEffect(() => {
     const sub = DeviceEventEmitter.addListener('actriumDocumentSelection', event => {
@@ -25,14 +32,19 @@ export function DocumentSelectionSurface({ tabId, writeText, children }: {
     };
   }, [selection, tabId, writeText]);
 
-  // Capture runs before a sibling document can start its next drag.
-  const capture = {
+  // The built-in toolbar lives inside this surface. Capture-phase clearing
+  // would dismiss it before its Copy button receives the press, so the
+  // selection root owns tap-to-clear behavior while the toolbar is enabled.
+  const capture = toolbar ? {} : {
     onTouchStartCapture(event: GestureResponderEvent) {
-      if ((event.nativeEvent as { button?: number }).button === 0) selection.clear();
+      const { button } = event.nativeEvent as { button?: number };
+      // Touch events do not carry a mouse button; clear for touch as well as
+      // the primary mouse button when using native selection commands.
+      if (button === undefined || button === 0) selection.clear();
     },
   };
   return (
-    <DocumentSelectionContext.Provider value={selection}>
+    <DocumentSelectionContext.Provider value={context}>
       <View collapsable={false} style={{ flex: 1 }} {...capture}>{children}</View>
     </DocumentSelectionContext.Provider>
   );

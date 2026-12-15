@@ -16,9 +16,11 @@ pub mod container;
 pub mod grpc;
 pub mod http;
 pub mod ice;
+mod managed_invites;
 pub mod manager;
 #[cfg(test)]
 mod publisher_fixture;
+mod publisher_trust;
 pub mod trace;
 
 use anyhow::Result;

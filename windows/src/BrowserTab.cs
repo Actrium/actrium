@@ -26,6 +26,8 @@ internal sealed class BrowserTab : IDisposable
     public string? PendingRealmAddress { get; set; }
     public string? ActrOpenError { get; set; }
     public ActrTabSession? ActrContent { get; set; }
+    public BrowserLibrarySession? LibraryContent { get; set; }
+    public IActrTabPresentation? RendererPresentation => LibraryContent?.Presentation ?? ActrContent?.Presentation;
     public long ActrGeneration { get; set; }
     public bool RetriedActrRenderer { get; set; }
 
@@ -105,11 +107,21 @@ internal sealed class BrowserTab : IDisposable
     public void Dispose()
     {
         CancelRealmNavigation();
+        CloseLibrary();
         var content = ActrContent;
         ActrContent = null;
         content?.Dispose();
         WebView.Dispose();
         Favicon = null;
         Snapshot = null;
+    }
+
+    public void CloseLibrary()
+    {
+        if (LibraryContent is not { } library)
+            return;
+        LibraryContent = null;
+        library.Presentation.SetActive(false);
+        library.Dispose();
     }
 }

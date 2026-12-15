@@ -188,6 +188,23 @@ impl Context for GuestContext {
         .await
     }
 
+    async fn workload_config(&self) -> ActrResult<Bytes> {
+        self.request(HostOperation::WorkloadConfig, HostRequest::default())
+            .await
+    }
+
+    async fn http_request(&self, alias: &str, body: Bytes) -> ActrResult<Bytes> {
+        self.request(
+            HostOperation::Http,
+            HostRequest {
+                alias: alias.into(),
+                payload: body.to_vec(),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
     async fn https_request(&self, alias: &str, body: Bytes) -> ActrResult<Bytes> {
         self.request(
             HostOperation::Https,

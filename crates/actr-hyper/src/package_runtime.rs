@@ -31,6 +31,18 @@ pub(crate) fn validate_native_host(manifest: &ActrPackageManifest) -> HyperResul
 
 pub(crate) use actr_pack::actr_package::{WASI_DATA_READ_ONLY, WASI_DATA_READ_WRITE};
 
+pub(crate) const COMPONENT_HOST_CAPABILITIES: &[&str] = &[
+    WASI_DATA_READ_ONLY,
+    WASI_DATA_READ_WRITE,
+    actr_pack::oci::ACTR_RECEIVE,
+    actr_pack::egress::HTTP_CAPABILITY,
+    actr_pack::egress::HTTPS_CAPABILITY,
+    actr_pack::egress::ACTR_CALL_CAPABILITY,
+    actr_protocol::verifier::WASM_LEGACY_RPC_CAPABILITY,
+    actr_protocol::verifier::WASM_GUEST_LOG_CAPABILITY,
+    actr_protocol::verifier::WASM_DATA_STREAM_CAPABILITY,
+];
+
 pub(crate) fn resolve_component_host_grants<'a>(
     manifest: &ActrPackageManifest,
     configured_wasi_data: Option<WasiDataGrant<'a>>,
@@ -53,9 +65,14 @@ pub(crate) fn resolve_component_host_grants<'a>(
         let access = match capability.as_str() {
             WASI_DATA_READ_ONLY => WasiDataAccess::ReadOnly,
             WASI_DATA_READ_WRITE => WasiDataAccess::ReadWrite,
-            "actr.receive" if scoped_egress.is_some() => continue,
-            actr_pack::egress::HTTPS_CAPABILITY
-                if scoped_egress.is_some_and(|scope| !scope.https.is_empty()) =>
+            actr_pack::oci::ACTR_RECEIVE if scoped_egress.is_some() => continue,
+            actr_pack::egress::HTTPS_CAPABILITY | actr_pack::egress::HTTP_CAPABILITY
+                if scoped_egress.is_some_and(|scope| {
+                    scope
+                        .https
+                        .values()
+                        .any(|rule| rule.http_scheme().capability() == capability)
+                }) =>
             {
                 continue;
             }
@@ -385,9 +402,12 @@ files = [{{ path = "echo/echo.proto", fingerprint = "{}" }}]
                 version: "1.0.0".into(),
             },
             workload: WorkloadDescriptor {
+                config: Default::default(),
+                http: Default::default(),
                 profile: "actr.component/1".into(),
                 entry: "workload/main.wasm".into(),
                 rpc_contract: rpc_contract.map(str::to_owned),
+                wasm: None,
                 keel: None,
                 oci: None,
             },

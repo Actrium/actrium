@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import tomllib
 
@@ -22,10 +24,34 @@ def run_cargo(repo: Path, arguments: list[str], **kwargs):
     )
 
 
+def verify_asp_packages(repo, packages, version, output, offline):
+    # Use a separate temporary directory so the unpacked crates have no
+    # parent Cargo workspace.
+    with tempfile.TemporaryDirectory(prefix="actr-asp-package-check-") as directory:
+        unpacked = Path(directory)
+        for name in packages:
+            with tarfile.open(output / f"{name}-{version}.crate") as archive:
+                archive.extractall(unpacked, filter="data")
+        # Resolve unpublished registry dependencies from the actual archives.
+        patches = unpacked / "patches.toml"
+        patches.write_text("[patch.crates-io]\n" + "".join(
+            f"{name} = {{ path = {json.dumps(str(unpacked / f'{name}-{version}'))} }}\n"
+            for name in packages if name != "loran-server"
+        ))
+        manifest = unpacked / f"loran-server-{version}" / "Cargo.toml"
+        run_cargo(
+            unpacked,
+            ["check", "--config", str(patches), "--manifest-path", str(manifest),
+             "--bin", "loran", "--target-dir", str(repo / "target"), *offline],
+            env={**os.environ, "LORAN_REQUIRE_ADMIN_UI": "1"},
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--verify-asp", action="store_true", help="Compile the packed Loran server against the packed dependency graph")
     options = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
     offline = ["--offline"] if options.offline else []
@@ -36,7 +62,10 @@ def main() -> None:
     manifests.add(repo / "packages/actr-web/crates/actr-web-abi/Cargo.toml")
     release_script = (repo / "scripts/actr/release-train.sh").read_text()
     packages = []
-    for group in ["FOUNDATION_CRATES", "PROTOC_CRATES", "SDK_CRATES", "CLI_CRATES", "LORAN_CRATES"]:
+    groups = ["FOUNDATION_CRATES", "PROTOC_CRATES", "SDK_CRATES", "CLI_CRATES", "LORAN_CRATES"]
+    if options.verify_asp:
+        groups = ["FOUNDATION_CRATES", "LORAN_CRATES"]
+    for group in groups:
         block = re.search(r"readonly " + group + r"=\((.*?)\n\)", release_script, re.S).group(1)
         packages.extend(re.findall(r'^\s*"([^"\n]+)"', block, re.M))
     options.output.mkdir(parents=True, exist_ok=True)
@@ -66,13 +95,14 @@ def main() -> None:
         workspace = workspace.replace("[workspace.dependencies]", "[workspace.dependencies]\n" + "\n".join(bindings), 1)
         (staging / "Cargo.toml").write_text(workspace)
         shutil.copy2(repo / "Cargo.lock", staging / "Cargo.lock")
-        arguments = ["package", "--manifest-path", str(staging / "Cargo.toml"), "--allow-dirty", "--no-verify", *offline]
+        arguments = ["package", "--manifest-path", str(staging / "Cargo.toml"), "--allow-dirty", "--no-verify", "--registry", "crates-io", *offline]
         for package in packages:
             arguments.extend(["-p", package])
         # Cargo packages interdependent members together using a temporary registry.
         # The sources, versions and features remain those of the real checkout.
-        run_cargo(repo, arguments)
-        package_metadata = json.loads(run_cargo(repo, ["metadata", "--manifest-path", str(staging / "Cargo.toml"), "--no-deps", "--format-version", "1", *offline], capture_output=True, text=True).stdout)
+        cargo_directory = staging if options.verify_asp else repo
+        run_cargo(cargo_directory, arguments)
+        package_metadata = json.loads(run_cargo(cargo_directory, ["metadata", "--manifest-path", str(staging / "Cargo.toml"), "--no-deps", "--format-version", "1", *offline], capture_output=True, text=True).stdout)
         target = Path(package_metadata["target_directory"])
         version = tomllib.loads((repo / "Cargo.toml").read_text())["workspace"]["package"]["version"]
         for package in packages:
@@ -80,7 +110,9 @@ def main() -> None:
             if not artifact.is_file():
                 raise RuntimeError(f"Missing packaged artifact: {artifact}")
             shutil.copy2(artifact, options.output / artifact.name)
-        (options.output / "manifest.json").write_text(json.dumps({"version": version, "packages": packages, "build_verified": False}, indent=2) + "\n")
+        if options.verify_asp:
+            verify_asp_packages(repo, packages, version, options.output, offline)
+        (options.output / "manifest.json").write_text(json.dumps({"version": version, "packages": packages, "build_verified": options.verify_asp}, indent=2) + "\n")
         print(f"Packaged {len(packages)} release crates into {options.output}")
 
 

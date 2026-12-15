@@ -9,6 +9,9 @@ internal static class SelectedFileCapabilityProbe
         await File.WriteAllTextAsync(path, "Selected file");
         await VerifyOperationAsync(form, profile, path, "host:file-import.openPreview", "image", "thumbnail");
         await VerifyOperationAsync(form, profile, path, "host:file-import.thumbnail", "thumbnail", "image");
+        await VerifyOperationAsync(form, profile, path, "host:file-import.thumbnail", "thumbnail", "preview");
+        await VerifyOperationAsync(form, profile, path, "host:file-import.thumbnail", "thumbnail", "external");
+        await VerifyOperationAsync(form, profile, path, "host:file-import.thumbnail", "thumbnail", "pdfPage");
         Console.WriteLine("[ok] Windows Host requires the signed manifest capability for previews and thumbnails");
     }
 
@@ -21,8 +24,9 @@ internal static class SelectedFileCapabilityProbe
         using var package = (IDisposable)Activator.CreateInstance(packageType,
             ["probe", "File capability probe", "", "", "", "", "", "", capabilities, null, "", null, ""])!;
         var hostType = assembly.GetType("Actrium.Windows.ActrWindowsHost", throwOnError: true)!;
+        var permissions = hostType.GetMethod("CreatePermissions")!.Invoke(null, [package, null, null, null]);
         using var host = (IDisposable)Activator.CreateInstance(hostType,
-            [form, form, package, profile, (Func<bool>)(() => true), (Action<string>)(_ => { })])!;
+            [form, form, package, profile, (Func<bool>)(() => true), (Action<string>)(_ => { }), permissions])!;
         var references = hostType.GetProperty("FileReferences")!.GetValue(host)!;
         var files = (IEnumerable)references.GetType().GetMethod("Select")!.Invoke(references, [new[] { path }])!;
         var file = files.Cast<object>().Single();

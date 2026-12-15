@@ -1,0 +1,22 @@
+{
+  "layout_version": 1,
+  "actr_id": "2af01.k7m2q9xh@acme.com",
+  "principal_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "revision": "1",
+  "workload": {
+    "profile": "actr.component/1",
+    "version": null,
+    "artifact_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "host_api": null
+  },
+  "capabilities": {
+    "catalog_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+    "requested_capabilities": [{ "capability_id": "actor.receive", "optional_request": false }],
+    "components": []
+  },
+  "host": {
+    "host_build_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+    "isolation_profile": "wasm",
+    "debug_enabled": null
+  }
+}

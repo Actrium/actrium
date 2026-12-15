@@ -60,6 +60,8 @@ readonly LORAN_CRATES=(
   "loran-issuer"
   "loran-admin"
   "loran-sdk"
+  "asp-protocol"
+  "loran-asp"
   "loran-server"
 )
 
@@ -239,6 +241,18 @@ generate_report() {
         cat "$stage_state" >>"$STATE_FILE"
       fi
     done
+    if [[ -n "${ASP_AGENT_BUILD_RESULT:-}" ]]; then
+      if [[ "$ASP_AGENT_BUILD_RESULT" != success ]]; then
+        append_state "ASP Agent" publish-asp-agent agent failure "build_${ASP_AGENT_BUILD_RESULT}" - "$RELEASE_SHA"
+      elif [[ "$DRY_RUN" == true ]]; then
+        append_state "ASP Agent" publish-asp-agent agent success dry_run_validated - "$RELEASE_SHA"
+      elif [[ "${ASP_AGENT_PUBLISH_RESULT:-}" == success ]]; then
+        append_state "ASP Agent" publish-asp-agent agent success published \
+          "https://github.com/Actrium/actrium/releases/tag/v${VERSION}" "$RELEASE_SHA"
+      else
+        append_state "ASP Agent" publish-asp-agent agent failure "publish_${ASP_AGENT_PUBLISH_RESULT:-unknown}" - "$RELEASE_SHA"
+      fi
+    fi
   fi
 
   python3 - "$STATE_FILE" "$REPORT_MARKDOWN" "$REPORT_JSON" "$VERSION" "$RUN_MODE" "$OVERALL_STATUS" "$FAILURE_REASON" <<'PY'
@@ -285,7 +299,7 @@ if failed_registry_jobs:
     overall_status = "failure"
     failure_reason = failure_reason or "Registry release jobs failed: " + ", ".join(failed_registry_jobs)
 
-if any(row["kind"] in {"macos_dmg", "windows_installer", "crate", "npm"} and row["status"] == "failure" for row in rows):
+if any(row["kind"] in {"macos_dmg", "windows_installer", "agent", "crate", "npm"} and row["status"] == "failure" for row in rows):
     overall_status = "failure"
 
 payload = {
@@ -1170,6 +1184,8 @@ dependency_version_names = {
 }
 
 workspace_dependency_names = {
+    "asp-protocol",
+    "loran-asp",
     "actr",
     "actr-protocol",
     "actr-service-compat",
@@ -1734,7 +1750,7 @@ publish_typescript_workload_package() {
 
 publish_typescript_package() {
   local ts_root="$WORK_REPO_ROOT/packages/actr-typescript"
-  local ts_version main_package cargo_version npm_tag
+  local ts_version main_package cargo_version
   local native_packages=(
     "@actrium/actr-darwin-x64|darwin-x64|actr.darwin-x64.node"
     "@actrium/actr-darwin-arm64|darwin-arm64|actr.darwin-arm64.node"
@@ -1844,56 +1860,13 @@ NODE
 
   log_info "Publishing TypeScript packages to npm"
 
-  # Prepare for npm Trusted Publishing (OIDC).
+  # npm Trusted Publishing uses the workflow identity.
   rm -f "${NPM_CONFIG_USERCONFIG:-}"
   unset NPM_CONFIG_USERCONFIG NODE_AUTH_TOKEN
-  npm config set registry https://registry.npmjs.org/
 
-  npm_tag="$NPM_DIST_TAG"
-
-  # Publish native platform packages first, then the main package.
-  log_info "Publishing native platform packages"
-  local publish_results=()
-  for descriptor in "${native_packages[@]}"; do
-    IFS='|' read -r package dir artifact <<<"$descriptor"
-    if npm view "${package}@${ts_version}" version >/dev/null 2>&1; then
-      log_info "${package}@${ts_version} already exists; skipping"
-      publish_results+=("$package|already_published")
-      continue
-    fi
-    (cd "$ts_root" && npm publish "./npm/$dir" --access public --tag "$npm_tag")
-    publish_results+=("$package|published")
-  done
-
-  # Publish the main @actrium/actr package.
-  log_info "Publishing @actrium/actr@${ts_version} (tag: ${npm_tag})"
-
-  if npm view "@actrium/actr@${ts_version}" version >/dev/null 2>&1; then
-    log_info "@actrium/actr@${ts_version} already exists; skipping"
-    publish_results+=("@actrium/actr|already_published")
-  else
-    (cd "$ts_root" && npm publish --access public --tag "$npm_tag" --ignore-scripts)
-    publish_results+=("@actrium/actr|published")
-  fi
-
-  # Visibility verification for all 8 packages.
-  local result pkg mode attempt
-  for result in "${publish_results[@]}"; do
-    IFS='|' read -r pkg mode <<<"$result"
-    for attempt in $(seq 1 20); do
-      if npm view "${pkg}@${ts_version}" version >/dev/null 2>&1; then
-        log_info "${pkg}@${ts_version} is visible on npm"
-        append_state "$pkg" "sdk" "npm" "success" "$mode" "$(npm_registry_url "$pkg")" "$RELEASE_SHA"
-        break
-      fi
-      if [[ "$attempt" -eq 20 ]]; then
-        append_state "$pkg" "sdk" "npm" "failure" "visibility_timeout" "$(npm_registry_url "$pkg")" "$RELEASE_SHA"
-        fail "Timed out waiting for ${pkg}@${ts_version} to become visible on npm"
-      fi
-      log_info "Waiting for ${pkg}@${ts_version} visibility (${attempt}/20)"
-      sleep 15
-    done
-  done
+  python3 "$WORK_REPO_ROOT/scripts/actr/publish-typescript.py" \
+    --directory "$ts_root" --version "$ts_version" --tag "$NPM_DIST_TAG" \
+    --sha "$RELEASE_SHA" --state "$STATE_FILE" "${native_packages[@]}"
 }
 
 publish_package_sync_repo() {
@@ -2424,19 +2397,22 @@ stage_notify_wechat() {
   local report_json="$REPORT_DIR/release-train-v${VERSION}.json"
 
   if [[ ! -f "$report_json" ]]; then
-    log_warn "Report JSON not found at ${report_json}; skipping WeChat notification"
-    return
+    log_error "Report JSON not found at ${report_json}; cannot send WeChat notification"
+    return 1
   fi
 
   local webhook_url="${RELEASE_WEBHOOK_URL:?RELEASE_WEBHOOK_URL must be set for WeChat notification}"
 
-  python3 - "$report_json" "$webhook_url" "$VERSION" "$DRY_RUN" "$PRE_RELEASE" <<'PY'
+  python3 - "$report_json" "$webhook_url" "$VERSION" "$DRY_RUN" "$PRE_RELEASE" <<'PY' || return
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 report_path = Path(sys.argv[1])
 webhook_url = sys.argv[2]
@@ -2450,8 +2426,9 @@ with report_path.open() as f:
 components = report.get("components", [])
 overall_status = report.get("overall_status", "unknown")
 
-# Filter successful and failed components.
-successful = [c for c in components if c["status"] == "success"]
+publication_components = [
+    item for item in components if item["kind"] != "cli_binary" or item["name"] == "actr-cli-release"
+]
 failed = [c for c in components if c["status"] == "failure"]
 skipped = [c for c in components if c["status"] == "skipped"]
 
@@ -2470,8 +2447,8 @@ else:
     status_icon = "❌"
     status_color = "warning"
 
-total = len(components)
-success_count = len(successful)
+total = len(publication_components)
+success_count = sum(item["status"] == "success" for item in publication_components)
 
 lines = [
     f'{status_icon} Actr Release Train <font color="{status_color}">{overall_status}</font>',
@@ -2485,47 +2462,77 @@ if failed:
 if skipped:
     lines.append(f"> Skipped: <font color=\"comment\">{len(skipped)}</font>")
 
-lines.append("")
-
-# Group successful components by kind for a readable summary.
+# Summarize each kind instead of listing every successful package.
 kind_order = [
     ("crate", "Rust Crates"),
     ("python", "Python"),
-    ("npm", "npm Packages"),
-    ("nuget", "NuGet Packages"),
+    ("npm", "npm"),
+    ("nuget", "NuGet"),
     ("package_sync", "Package Sync"),
-    ("cli_binary", "CLI Binaries (GitHub Release)"),
-    ("macos_dmg", "Actrium macOS DMG (GitHub Release)"),
-    ("windows_installer", "Actrium Windows Installer (GitHub Release)"),
+    ("cli_binary", "CLI"),
+    ("macos_dmg", "Actrium macOS DMG"),
+    ("windows_installer", "Actrium Windows Installer"),
+    ("agent", "ASP Agent"),
 ]
-
-by_kind = {}
-for c in successful:
-    kind = c["kind"]
-    by_kind.setdefault(kind, []).append(c)
-
+known_kinds = {kind for kind, _ in kind_order}
+other = [item for item in components if item["kind"] not in known_kinds]
+lines.extend(["", "**Components**"])
 for kind_key, kind_label in kind_order:
-    items = by_kind.get(kind_key)
+    items = [item for item in components if item["kind"] == kind_key]
     if not items:
         continue
-    lines.append(f"**{kind_label}**")
-    for item in items:
-        url = item.get("registry_url", "")
-        if url and url != "-":
-            lines.append(f"> [{item['name']}]({url}) `v{version}`")
+    if kind_key == "cli_binary":
+        upload_mode = next(
+            (item["mode"] for item in items if item["name"] == "actr-cli-release" and item["status"] == "success"),
+            "",
+        )
+        upload = re.fullmatch(r"uploaded_([0-9]+)_assets_for_([0-9]+)_targets", upload_mode)
+        if upload:
+            asset_count, target_count = upload.groups()
+            lines.append(f"> CLI: {target_count} platform targets · {asset_count} assets")
         else:
-            lines.append(f"> {item['name']} `v{version}`")
-    lines.append("")
+            builds = [item for item in items if item["name"] != "actr-cli-release"]
+            if builds:
+                completed = sum(item["status"] == "success" for item in builds)
+                lines.append(f"> CLI: {completed}/{len(builds)} platform targets succeeded")
+            elif upload_mode == "dry_run_validated":
+                lines.append("> CLI: Dry run validated")
+        continue
+    completed = sum(item["status"] == "success" for item in items)
+    lines.append(f"> {kind_label}: {completed}/{len(items)} succeeded")
+if other:
+    completed = sum(item["status"] == "success" for item in other)
+    lines.append(f"> Other components: {completed}/{len(other)} succeeded")
 
-# List failures if any.
+# Keep failure details visible while bounding dynamically supplied text.
 if failed:
-    lines.append("**Failed**")
-    for item in failed:
-        reason = item.get("mode", "unknown")
-        lines.append(f"> {item['name']}: <font color=\"warning\">{reason}</font>")
-    lines.append("")
+    def short_text(value: object) -> str:
+        text = " ".join(str(value).split()).replace("<", "").replace(">", "")
+        return text.encode("utf-8")[:100].decode("utf-8", errors="ignore")
+
+    lines.extend(["", "**Failed**"])
+    for item in failed[:10]:
+        name = short_text(item["name"])
+        reason = short_text(item.get("mode", "unknown"))
+        lines.append(f"> {name}: <font color=\"warning\">{reason}</font>")
+    if len(failed) > 10:
+        lines.append(f"> {len(failed) - 10} more failures")
+
+links = []
+if not is_dry_run and os.environ.get("RELEASE_CREATE_JOB_RESULT", "success") == "success":
+    repository = os.environ.get("GITHUB_REPOSITORY", "Actrium/actrium")
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    release_url = f"{server}/{repository}/releases/tag/{quote('v' + version, safe='')}"
+    links.append(f"[Release details]({release_url})")
+report_url = os.environ.get("RELEASE_REPORT_URL")
+if report_url:
+    links.append(f"[Release report]({report_url})")
+if links:
+    lines.extend(["", " | ".join(links)])
 
 content = "\n".join(lines)
+if len(content.encode("utf-8")) > 4096:
+    sys.exit("WeChat notification exceeds the 4096-byte limit")
 
 payload = {
     "msgtype": "markdown",
@@ -2537,7 +2544,8 @@ payload = {
 result = subprocess.run(
     [
         "curl",
-        "-s",
+        "-fsS",
+        "--max-time", "30",
         "-X", "POST",
         webhook_url,
         "-H", "Content-Type: application/json",
@@ -2547,10 +2555,21 @@ result = subprocess.run(
     text=True,
 )
 
-print(f"WeChat webhook response: {result.stdout}")
 if result.returncode != 0:
     print(f"WeChat webhook error: {result.stderr}", file=sys.stderr)
     sys.exit(1)
+try:
+    response = json.loads(result.stdout)
+    error_code = response["errcode"]
+    if type(error_code) is not int:
+        raise ValueError("errcode must be an integer")
+except (ValueError, KeyError, TypeError) as error:
+    print(f"Invalid WeChat webhook response: {error}", file=sys.stderr)
+    sys.exit(1)
+if error_code != 0:
+    print(f"WeChat webhook rejected the notification (errcode={error_code})", file=sys.stderr)
+    sys.exit(1)
+print("WeChat notification delivered")
 PY
 
   log_info "Stage notify-wechat complete"

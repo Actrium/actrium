@@ -9,52 +9,27 @@ import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import structuredClone from '@ungap/structured-clone';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext } from './DocumentSelectionSurface';
+import { canRenderGuestDiagram } from './guest-diagram-policy.mjs';
+import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
 
 // Vega-Lite requires structuredClone when its module is first loaded.
 globalThis.structuredClone ??= structuredClone;
 
 const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
-const diagramEngines = new Set([
-  'echarts', 'vega', 'vega-lite', 'chart', 'chartjs', 'dot', 'graphviz',
-  'd2', 'mermaid',
-]);
-const containerRenderers = { weather: renderWeatherCard };
+const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 
-// The native PlantUML entry point can access host files during preprocessing
-// and image layout. Render plain declarations and relationships and leave the
-// full language as source until the adapter provides an isolated mode.
-const plantumlDeclaration = /^(?:participant|actr|boundary|control|entity|database|collections|queue|class|interface|component|abstract class|enum) (?:[\p{L}\p{N}_]+|"[\p{L}\p{N} _.-]+")(?: as [\p{L}\p{N}_]+)?$/u;
-const plantumlRelation = /^[\p{L}\p{N}_]+\s*(?:<?[-.]+>{0,2}|<\|[-.]+|[-.]+\|>|[o*]--|--[o*])\s*[\p{L}\p{N}_]+$/u;
-const plantumlLabel = /^[\p{L}\p{M}\p{N} .,!?_()-]+$/u;
-
-function isPlainPlantumlRelation(statement) {
-  const colon = statement.indexOf(':');
-  if (colon === -1) return plantumlRelation.test(statement);
-  return plantumlRelation.test(statement.slice(0, colon).trimEnd())
-    && plantumlLabel.test(statement.slice(colon + 1).trimStart());
-}
-
-function canRenderDiagram(node) {
-  if (node.engine !== 'plantuml') return diagramEngines.has(node.engine);
-  return node.code.split(/\r?\n/).every((line) => {
-    const statement = line.trim();
-    return !statement || statement === '@startuml' || statement === '@enduml'
-      || plantumlDeclaration.test(statement) || isPlainPlantumlRelation(statement);
-  });
-}
-
-function displayNodes(node) {
-  const children = node.children?.flatMap(displayNodes);
+function displayNodes(node, allowHtml) {
+  const children = node.children?.flatMap((child) => displayNodes(child, allowHtml));
   switch (node.type) {
     case 'link':
       return children ?? [];
     case 'container':
-      return node.name === 'weather' ? [node] : children ?? [];
+      return node.name === 'weather' || (allowHtml && node.name === 'html') ? [node] : children ?? [];
     case 'image':
       return [{ type: 'text', value: node.alt ?? '' }];
     case 'diagram':
-      return canRenderDiagram(node) ? [node] : [{ type: 'code', value: node.code }];
+      return canRenderGuestDiagram(node) ? [node] : [{ type: 'code', value: node.code }];
     default:
       return [children ? { ...node, children } : node];
   }
@@ -74,7 +49,11 @@ function useMarkdownSelection(rendererKey) {
     let handle = null;
     return {
       enabled: true,
-      toolbar: false,
+      toolbar: surface?.toolbar === true,
+      onAction(request) {
+        const text = typeof request.payload === 'string' ? request.payload : request.text;
+        if (text) surface?.writeText(text);
+      },
       onHandleReady(next) {
         if (handle) surface?.update(handle, false);
         handle = next;
@@ -94,7 +73,7 @@ async function parseMarkdownRevisions(worker, setResult) {
   worker.running = true;
   for (let markdown = worker.latest; markdown !== null; markdown = worker.latest) {
     try {
-      const ast = displayNodes(await parse(markdown, { config }))[0];
+      const ast = await parse(markdown, { config });
       if (worker.latest?.startsWith(markdown)) {
         setResult({ document: { markdown, ast }, failedMarkdown: null });
       }
@@ -132,7 +111,7 @@ function useParsedMarkdown(markdown, error) {
   return result;
 }
 
-function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, variant }) {
+function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, variant, onOpenHtmlPage, onPreviewError }) {
   const error = variant === 'error';
   const result = useParsedMarkdown(markdown, error);
   const literalKey = error ? markdown : undefined;
@@ -141,11 +120,17 @@ function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, var
   ), [paddingHorizontal]);
   const literal = useMemo(() => error ? errorDocument(markdown) : null, [error, markdown]);
   const parsed = result.document;
-  const matchingDocument = parsed && markdown.startsWith(parsed.markdown) ? parsed : null;
+  const openPage = useHtmlPageHandler(onOpenHtmlPage);
+  const allowHtml = !!openPage;
+  const ast = useMemo(() => parsed && displayNodes(parsed.ast, allowHtml)[0], [parsed, allowHtml]);
+  const matchingDocument = parsed && markdown.startsWith(parsed.markdown) ? { markdown: parsed.markdown, ast } : null;
   const document = literal ? { markdown, ast: literal } : matchingDocument;
   const failed = !literal && result.failedMarkdown === markdown;
   const selection = useMarkdownSelection(!failed && document ? literalKey : null);
 
+  useEffect(() => {
+    if (failed && typeof onPreviewError === 'function') onPreviewError();
+  }, [failed, onPreviewError]);
   if (failed) {
     return <InitialScrollContent><Text style={styles?.root}>Could not parse Markdown.</Text></InitialScrollContent>;
   }
@@ -154,11 +139,11 @@ function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, var
     {document ? <SupramarkRenderer key={literalKey} markdown={document.markdown} ast={document.ast}
       sourceState={document.markdown === markdown ? sourceState : 'streaming'}
       config={config} theme={theme} selection={selection} styles={styles}
-      containerRenderers={containerRenderers} /> : null}
+      onOpenHtmlPage={openPage} onError={onPreviewError} containerRenderers={containerRenderers} /> : null}
   </InitialScrollContent>;
 }
 
-export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant }) {
+export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant, onOpenHtmlPage, onPreviewError }) {
   if (typeof markdown !== 'string' || (variant !== 'error' && markdown.length > 64 * 1024)) {
     return <Text>Invalid Markdown source.</Text>;
   }
@@ -172,5 +157,6 @@ export function Supramark({ markdown, sourceState = 'streaming', theme, paddingH
     return <Text>Invalid Markdown variant.</Text>;
   }
   return <MarkdownDocument key={variant} markdown={markdown} sourceState={sourceState}
-    theme={theme === 'dark' ? 'dark' : 'light'} paddingHorizontal={paddingHorizontal} variant={variant} />;
+    theme={theme === 'dark' ? 'dark' : 'light'} paddingHorizontal={paddingHorizontal} variant={variant}
+    onOpenHtmlPage={onOpenHtmlPage} onPreviewError={onPreviewError} />;
 }

@@ -75,6 +75,7 @@ pub(crate) struct ActrRefShared {
     /// inside the trusted runtime prevents hosts and workloads from supplying a
     /// key that differs from the registration and channel identity.
     pub(crate) actr_signer: Arc<crate::issuer_client::FileActrKeySigner>,
+    pub(crate) verifier: std::sync::OnceLock<Arc<crate::verifier::Client>>,
     /// Actrium peer runtime, present when the node was configured with
     /// `with_actrium_service` and the PeerGate started successfully.
     pub(crate) peer_runtime: Option<Arc<crate::actrium::peer::PeerRuntime>>,
@@ -220,6 +221,20 @@ impl ActrRef {
             }
         }
         Ok(results)
+    }
+
+    /// Look up candidates for an exact type from the system's accepted App
+    /// Profile in one signaling request. The signaling ACL applies even
+    /// when the Front workload has no direct dependency on this type.
+    pub async fn discover_profile_candidates(
+        &self,
+        target_type: &ActrType,
+        count: u32,
+    ) -> ActrResult<Vec<ActrId>> {
+        self.app_context()
+            .await
+            .discover_candidates(target_type, count, false)
+            .await
     }
 
     /// Find the Service for `package_type` in this Realm.

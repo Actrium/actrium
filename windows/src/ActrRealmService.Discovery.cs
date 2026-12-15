@@ -1,0 +1,96 @@
+#if ACTRIUM_CORE_BINDINGS && ACTRIUM_RUNTIME_BINDINGS
+using uniffi.actr;
+using Core = uniffi.actrium_core.ActriumCoreMethods;
+
+namespace Actrium.Windows;
+
+internal sealed partial class ActrRealmService
+{
+    // Signaling caps the candidate response at this size.
+    private const uint DiscoveryCandidateLimit = 64;
+
+    private ActrDiscoveryConnection DiscoveryConnection()
+    {
+        lifetime.Token.ThrowIfCancellationRequested();
+        return new ActrDiscoveryConnection(RenderDiscoveryId(reference.ActrId()), RenderDiscoveryId(target), "rpc");
+    }
+
+    internal Task<ActrDiscoveryConnection> ConfirmDiscoveryConnectionAsync(
+        CancellationToken cancellation, ActrDiscoveryConnection? expected = null) =>
+        ConfirmDiscoveryConnectionAsync(DiscoveryConnection, () => reference.PreparePeerRpc(target, 5_000), expected, cancellation);
+
+    internal static async Task<ActrDiscoveryConnection> ConfirmDiscoveryConnectionAsync(
+        Func<ActrDiscoveryConnection> readConnection, Func<Task> prepareRpc,
+        ActrDiscoveryConnection? expected, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var connection = readConnection();
+        if (expected is not null && connection != expected)
+            throw DiscoveryConnectionChanged();
+        try
+        {
+            await prepareRpc().WaitAsync(cancellation).ConfigureAwait(false);
+        }
+        catch (ActrException error)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            throw DiscoveryConnectionChanged(error);
+        }
+        cancellation.ThrowIfCancellationRequested();
+        if (readConnection() != connection)
+            throw DiscoveryConnectionChanged();
+        return connection;
+    }
+
+    internal async Task<ActrDiscoveryInstances> DiscoverProfileInstancesAsync(string actrType, CancellationToken cancellation)
+    {
+        var parts = Core.ParseActrType(actrType);
+        var type = new ActrType(parts.publisher, parts.name, parts.version);
+        try
+        {
+            var candidates = await reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit)
+                .WaitAsync(cancellation).ConfigureAwait(false);
+            var ids = candidates.Where(candidate => candidate.Realm == plan.Realm.Profile.realmName)
+                .Select(RenderDiscoveryId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            return new ActrDiscoveryInstances(actrType, ids, LimitReached: candidates.Length >= DiscoveryCandidateLimit);
+        }
+        catch (ActrException.NotFound)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return new ActrDiscoveryInstances(actrType, []);
+        }
+        catch (ActrException error)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return new ActrDiscoveryInstances(actrType, [], ErrorMessage: error.Message);
+        }
+    }
+
+    internal async Task<ActrDiscoveryAssurance> ReviewDiscoveryAsync(ActrDiscoverySnapshot snapshot, CancellationToken cancellation)
+    {
+        var connection = snapshot.Connection ?? throw DiscoveryConnectionChanged();
+        await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
+        var candidates = snapshot.Instances.SelectMany(instances => instances.ActrIds).Distinct(StringComparer.Ordinal).ToArray();
+        var result = await reference.GetApplicationAssurance(connection.FrontId, connection.ServiceId, candidates)
+            .WaitAsync(cancellation).ConfigureAwait(false);
+        await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
+        return new ActrDiscoveryAssurance(result.ValueJson, result.UnavailableCode);
+    }
+
+    internal async Task<ActrDiscoveryAssurance> DiscoverEvidenceAsync(
+        ActrDiscoverySnapshot snapshot, string actrId, string digest, CancellationToken cancellation)
+    {
+        var connection = snapshot.Connection ?? throw DiscoveryConnectionChanged();
+        await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
+        var result = await reference.GetActrAssuranceDetail(connection.FrontId, actrId, digest)
+            .WaitAsync(cancellation).ConfigureAwait(false);
+        await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
+        return new ActrDiscoveryAssurance(result.ValueJson, result.UnavailableCode);
+    }
+
+    private static ActrDiscoveryException DiscoveryConnectionChanged(Exception? cause = null) =>
+        new("discovery_service_changed", "The selected Service connection is no longer current. Refresh the graph.", cause);
+
+    private static string RenderDiscoveryId(ActrId id) => $"{id.SerialNumber:x}.{id.Realm}";
+}
+#endif

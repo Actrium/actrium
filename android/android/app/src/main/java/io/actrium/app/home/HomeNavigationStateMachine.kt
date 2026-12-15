@@ -27,12 +27,25 @@ sealed interface NavigationRequest {
         val path: String,
         override val generation: Int,
     ) : NavigationRequest
+
+    data class Web(
+        val url: String,
+        override val generation: Int,
+    ) : NavigationRequest
+
+    data class System(
+        val page: SystemPage,
+        override val generation: Int,
+    ) : NavigationRequest
 }
 
-/** One-shot UI events; delivered once, never replayed after rotation. */
+/** One-shot UI events; delivered once, never replayed after rotation.
+ *  [ShowError.navigationGeneration] is the failed navigation's generation,
+ *  or null for input-validation errors that never started a navigation —
+ *  only the former may finish a pending history restore. */
 sealed interface HomeEffect {
-    data class ShowError(val content: ErrorContent) : HomeEffect
-    data class ShowInvitePrompt(val address: String, val domain: String) : HomeEffect
+    data class ShowError(val content: ErrorContent, val navigationGeneration: Int? = null) : HomeEffect
+    data class ShowInvitePrompt(val address: String, val domain: String, val navigationGeneration: Int) : HomeEffect
 }
 
 data class ErrorContent(val title: String, val message: String) {
@@ -42,8 +55,6 @@ data class ErrorContent(val title: String, val message: String) {
             ErrorReason.SIGNATURE_VERIFICATION_FAILED ->
                 ErrorContent("Signature Verification Failed", detail)
             ErrorReason.REALM_LOAD_FAILED -> ErrorContent("Could Not Load Realm", detail)
-            ErrorReason.WEB_NOT_SUPPORTED ->
-                ErrorContent("Not Supported Yet", "Web page loading is not implemented yet.\n\n$detail")
             ErrorReason.UNRECOGNIZED_ADDRESS ->
                 ErrorContent("Invalid Address", "Unrecognized address:\n$detail")
         }
@@ -54,7 +65,6 @@ enum class ErrorReason {
     INVALID_ACTR_LINK,
     SIGNATURE_VERIFICATION_FAILED,
     REALM_LOAD_FAILED,
-    WEB_NOT_SUPPORTED,
     UNRECOGNIZED_ADDRESS,
 }
 
@@ -87,6 +97,8 @@ class HomeNavigationStateMachine(
     private val verifier: ActrPackageVerifier,
     private val guestLoader: GuestLoader = GuestLoader { },
     private val localGuestLoader: LocalGuestLoader = LocalGuestLoader { _, _ -> },
+    private val webLoader: WebPageLoader = WebPageLoader { },
+    private val systemPageLoader: SystemPageLoader = SystemPageLoader { },
 ) {
 
     @Volatile
@@ -115,6 +127,10 @@ class HomeNavigationStateMachine(
 
     fun isNavigationCurrent(navigationGeneration: Int): Boolean = generation == navigationGeneration
 
+    /** The generation of the most recently started navigation. Read on the
+     *  main thread right after [submit] to tokenize that navigation. */
+    fun currentGeneration(): Int = generation
+
     /** Prevents an in-flight verification or attach from replacing a tab that
      *  the user explicitly selected outside the address-bar navigation flow. */
     fun invalidateNavigation() {
@@ -131,7 +147,8 @@ class HomeNavigationStateMachine(
                 _state.update { it.copy(addressBarText = entry.path) }
                 startNavigation { NavigationRequest.LocalPackage(entry.path, it) }
             }
-            is AddressEntry.Web -> errorDialog(ErrorReason.WEB_NOT_SUPPORTED, entry.url)
+            is AddressEntry.Web -> openWeb(entry.url)
+            is AddressEntry.System -> openSystemPage(entry.page)
             is AddressEntry.Unsupported -> errorDialog(ErrorReason.UNRECOGNIZED_ADDRESS, entry.input)
         }
     }
@@ -151,6 +168,8 @@ class HomeNavigationStateMachine(
             when (request) {
                 is NavigationRequest.Realm -> runRealm(request, logger)
                 is NavigationRequest.LocalPackage -> runLocalPackage(request, logger)
+                is NavigationRequest.Web -> runWeb(request, logger)
+                is NavigationRequest.System -> runSystemPage(request, logger)
             }
         } finally {
             _state.update { it.copy(loading = false) }
@@ -169,6 +188,16 @@ class HomeNavigationStateMachine(
             ?: ActrLinkInvite.invite(address)?.let { RealmJoinService.Invite.SharedLink(it) }
         _state.update { it.copy(addressBarText = stripped) }
         startNavigation { NavigationRequest.Realm(stripped, effectiveInvite, it) }
+    }
+
+    private fun openWeb(url: String) {
+        _state.update { it.copy(addressBarText = url) }
+        startNavigation { NavigationRequest.Web(url, it) }
+    }
+
+    private fun openSystemPage(page: SystemPage) {
+        _state.update { it.copy(addressBarText = if (page == SystemPage.StartPage) "" else page.aboutUrl) }
+        startNavigation { NavigationRequest.System(page, it) }
     }
 
     private fun openStandaloneInvite(code: String) {
@@ -208,7 +237,7 @@ class HomeNavigationStateMachine(
             }
             .onFailure { error ->
                 if (error is RealmJoinService.InviteRequiredException) {
-                    _effects.tryEmit(HomeEffect.ShowInvitePrompt(error.uri, error.domain))
+                    _effects.tryEmit(HomeEffect.ShowInvitePrompt(error.uri, error.domain, request.generation))
                 } else {
                     logger("Realm loading failed for ${request.address}: $error")
                     val reason = when (error) {
@@ -217,9 +246,27 @@ class HomeNavigationStateMachine(
                             ErrorReason.SIGNATURE_VERIFICATION_FAILED
                         else -> ErrorReason.REALM_LOAD_FAILED
                     }
-                    errorDialog(reason, error.message ?: error.toString())
+                    errorDialog(reason, error.message ?: error.toString(), request.generation)
                 }
             }
+    }
+
+    private fun runWeb(request: NavigationRequest.Web, logger: (String) -> Unit) {
+        logger("loading web page ${request.url} (generation=${request.generation})")
+        if (request.generation != generation) {
+            logger("dropping stale web navigation for ${request.url} (superseded by generation $generation)")
+            return
+        }
+        webLoader.load(WebNavigation(request.url, request.generation))
+    }
+
+    private fun runSystemPage(request: NavigationRequest.System, logger: (String) -> Unit) {
+        logger("loading system page ${request.page.aboutUrl} (generation=${request.generation})")
+        if (request.generation != generation) {
+            logger("dropping stale system navigation for ${request.page.aboutUrl} (superseded by generation $generation)")
+            return
+        }
+        systemPageLoader.load(SystemPageNavigation(request.page, request.generation))
     }
 
     private suspend fun runLocalPackage(request: NavigationRequest.LocalPackage, logger: (String) -> Unit) {
@@ -236,11 +283,11 @@ class HomeNavigationStateMachine(
             }
             .onFailure { error ->
                 logger("local package verification failed: ${request.path}: $error")
-                errorDialog(ErrorReason.SIGNATURE_VERIFICATION_FAILED, error.message ?: "The package could not be verified.")
+                errorDialog(ErrorReason.SIGNATURE_VERIFICATION_FAILED, error.message ?: "The package could not be verified.", request.generation)
             }
     }
 
-    private fun errorDialog(reason: ErrorReason, detail: String) {
-        _effects.tryEmit(HomeEffect.ShowError(ErrorContent.of(reason, detail)))
+    private fun errorDialog(reason: ErrorReason, detail: String, navigationGeneration: Int? = null) {
+        _effects.tryEmit(HomeEffect.ShowError(ErrorContent.of(reason, detail), navigationGeneration))
     }
 }

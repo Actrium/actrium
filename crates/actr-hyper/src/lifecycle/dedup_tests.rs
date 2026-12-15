@@ -79,6 +79,31 @@ fn dedup_ttl_covers_reliable_rpc_retry_window() {
 }
 
 #[test]
+fn expiry_retains_uncertain_delivery_for_a_full_completed_ttl() {
+    let mut dedup = DedupState::new();
+    let key = DedupKey::test_request("slow-explicit");
+    assert!(matches!(dedup.check_or_mark(&key), DedupOutcome::Fresh));
+    dedup.entries.get_mut(&key).unwrap().updated_at -= INFLIGHT_TTL;
+
+    dedup.finish_explicit_timeout(
+        &key,
+        ActrError::DeliveryUncertain {
+            operation_id: "dispatched-post".into(),
+            cause: "reply expired".into(),
+        },
+    );
+    let committed_at = dedup.entries.get(&key).unwrap().updated_at;
+    dedup.evict_done_expired(committed_at + DEDUP_TTL - Duration::from_secs(1));
+    assert!(matches!(
+        dedup.check_or_mark(&key),
+        DedupOutcome::Duplicate(Err(ActrError::DeliveryUncertain { operation_id, .. }))
+            if operation_id == "dispatched-post"
+    ));
+    dedup.evict_done_expired(committed_at + DEDUP_TTL);
+    assert!(matches!(dedup.check_or_mark(&key), DedupOutcome::Fresh));
+}
+
+#[test]
 fn completed_duplicate_returns_cached_success_or_error() {
     let mut d = DedupState::new();
     d.check_or_mark(&DedupKey::test_request("req-1"));

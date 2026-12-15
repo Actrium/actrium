@@ -94,7 +94,10 @@ jobs:
           shared-key: windows-verify
 
       - name: Build actrium_core.dll
-        run: cargo build --release -p actrium-core
+        run: cargo build --locked --release -p actrium-core --features guest-storage-sqlcipher
+
+      - name: Verify Guest storage encryption
+        run: cargo test --locked -p actrium-core --features guest-storage-sqlcipher --lib --test guest_storage_encryption
 
       # Both csprojs copy windows/native/*.dll into their output;
       # the harness makes real P/Invoke calls into actrium_core, so the DLL
@@ -107,6 +110,17 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
+
+      - name: Verify Guest storage through Windows bindings
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bindgen = Join-Path $env:RUNNER_TEMP 'actrium-core-bindgen'
+          $source = Join-Path $bindgen 'source'
+          git clone --depth 1 --branch 'v0.10.0+v0.29.4' https://github.com/NordSecurity/uniffi-bindgen-cs.git $source
+          git -C $source apply --unidiff-zero (Resolve-Path 'windows/tests/ffi/uniffi-0.29-jagged-arrays.patch').Path
+          cargo install --locked --path "$source/bindgen" --root $bindgen
+          ./windows/tests/ffi/verify.ps1 -CoreBindgen "$bindgen/bin/uniffi-bindgen-cs.exe" -CoreLibrary windows/native/actrium_core.dll
 
       # Runs the full contract-grep + build + 162-case harness with the
       # zero-warning gate, exactly as on a developer Windows host.

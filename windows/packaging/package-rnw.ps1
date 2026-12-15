@@ -36,7 +36,7 @@ try {
     $helperOutput = Split-Path -Parent (Resolve-Path -LiteralPath $helperExecutable).Path
 
     Invoke-Checked cargo @('build', '--locked', '--release', '-p', 'actrium-core', '-p', 'libactr',
-        '--lib', '--target-dir', $target)
+        '--lib', '--features', 'actrium-core/guest-storage-sqlcipher', '--target-dir', $target)
     $commonBindings = Join-Path $repo 'windows/tests/ffi'
     $core = Join-Path $target 'windows-rnw-package/core'
     $runtime = Join-Path $target 'windows-rnw-package/runtime'
@@ -59,8 +59,21 @@ try {
         if ($entry.Extension -eq '.pdb' -or $entry.Name -eq 'sourcemaps') { continue }
         Copy-Item -LiteralPath $entry.FullName -Destination $helperDestination -Recurse
     }
-    foreach ($file in 'Actrium.exe', 'actrium_core.dll', 'actr.dll', 'rnw/ActriumRnwHelper.exe',
-        'rnw/Microsoft.ReactNative.dll', 'rnw/hermes.dll', 'rnw/Bundle/actrium.windows.bundle') {
+    $catalog = Join-Path $destination 'host-capability-catalog.json'
+    Invoke-Checked node @((Join-Path $repo 'packages/actrium/scripts/generate-host-capability-catalog.cjs'),
+        '--windows', $catalog)
+    $supramarkModules = (Import-PowerShellDataFile (Join-Path $repo 'windows/rnw/SupramarkNative.psd1')).Modules
+    foreach ($module in $supramarkModules) {
+        $package = Join-Path $repo "packages/actrium/node_modules/@goaskaway/$($module.Package)"
+        $notices = (New-Item -Path (Join-Path $helperDestination "licenses/$($module.Package)") -ItemType Directory).FullName
+        Copy-Item -LiteralPath (Join-Path $package 'LICENSE'), (Join-Path $package 'LICENSES') -Destination $notices -Recurse
+    }
+    $hostArtifacts = Get-Content -LiteralPath (Join-Path $repo 'crates/actr-hyper/src/verifier/windows-host-artifacts.txt')
+    $rendererLibraries = @('rnw/RNSVG.dll') + @($supramarkModules | ForEach-Object { "rnw/$($_.Provider).dll"; "rnw/$($_.Runtime)" })
+    foreach ($library in $rendererLibraries) {
+        if ($library -cnotin $hostArtifacts) { throw "Renderer library is missing from the Windows Host artifact list: $library" }
+    }
+    foreach ($file in @($hostArtifacts) + 'host-capability-catalog.json') {
         if (-not (Test-Path -LiteralPath (Join-Path $destination $file))) {
             throw "Missing portable application file: $file"
         }

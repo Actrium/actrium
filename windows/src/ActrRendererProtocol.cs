@@ -1,8 +1,14 @@
 using System.Buffers.Binary;
+using System.Collections.Frozen;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Actrium.Windows;
+
+internal sealed record ActrGuestPermissionSnapshot(int Revision, IReadOnlyDictionary<string, string> Grants)
+{
+    public static ActrGuestPermissionSnapshot Empty { get; } = new(1, FrozenDictionary<string, string>.Empty);
+}
 
 internal sealed record ActrRendererReply(object? Value, IDisposable Lifetime) : IDisposable
 {

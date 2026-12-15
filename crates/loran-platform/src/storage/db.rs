@@ -9,7 +9,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
-const LORAN_SCHEMA_VERSION: i64 = 22;
+const LORAN_SCHEMA_VERSION: i64 = 24;
 const LORAN_SCHEMA_VERSION_WITH_REALM_CLIENT_KEYS: i64 = 10;
 
 /// Database manager
@@ -62,7 +62,10 @@ impl Database {
         )
         .await?;
         let mut tx = connection.begin().await?;
-        Self::verify_schema(&mut tx).await?;
+        let version = Self::verify_schema(&mut tx).await?;
+        if version == 23 {
+            super::managed_services::preflight(&mut tx).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -85,6 +88,8 @@ impl Database {
                 | 19
                 | 20
                 | 21
+                | 22
+                | 23
                 | LORAN_SCHEMA_VERSION
         ) {
             // Legacy databases can still report a supported schema version.
@@ -172,6 +177,126 @@ impl Database {
         )
         .execute(&mut *tx)
         .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS application_actr_publisher (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                url TEXT NOT NULL UNIQUE,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS asp_application_dispatch (
+                operation_id TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                realm TEXT NOT NULL UNIQUE,
+                dispatch TEXT,
+                queued INTEGER NOT NULL DEFAULT 0,
+                retryable INTEGER NOT NULL DEFAULT 1
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS asp_application_plan (
+                operation_id TEXT PRIMARY KEY REFERENCES asp_application_dispatch(operation_id),
+                selection TEXT,
+                dispatch_error TEXT,
+                last_attempt INTEGER NOT NULL DEFAULT 0,
+                canceled INTEGER NOT NULL DEFAULT 0,
+                creation_failure TEXT,
+                creation_endpoints TEXT,
+                signed_profile TEXT
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS asp_application_owner (
+                operation_id TEXT PRIMARY KEY REFERENCES asp_application_dispatch(operation_id),
+                public_key BLOB NOT NULL,
+                key_id TEXT NOT NULL,
+                invite_id TEXT,
+                invite_delivery TEXT,
+                expires_at INTEGER,
+                staged_dispatch TEXT,
+                authorized INTEGER NOT NULL DEFAULT 0
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS asp_service_invite (
+                service_id TEXT PRIMARY KEY,
+                application_operation TEXT NOT NULL REFERENCES asp_application_owner(operation_id),
+                pool_id TEXT NOT NULL,
+                package_ref TEXT NOT NULL,
+                task_id TEXT,
+                revision INTEGER,
+                code_hash TEXT,
+                code_delivery TEXT,
+                expires_at INTEGER,
+                used_by_key TEXT,
+                revoked INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (application_operation, package_ref)
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        let has_asp_cancellation: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('asp_application_plan') WHERE name='canceled')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !has_asp_cancellation {
+            sqlx::query(
+                "ALTER TABLE asp_application_plan ADD COLUMN canceled INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // Nullable snapshots preserve existing pending operations and are
+        // backfilled once on replay. Never rewrite their request fingerprints.
+        for (column, ddl) in [
+            (
+                "creation_endpoints",
+                "ALTER TABLE asp_application_plan ADD COLUMN creation_endpoints TEXT",
+            ),
+            (
+                "signed_profile",
+                "ALTER TABLE asp_application_plan ADD COLUMN signed_profile TEXT",
+            ),
+        ] {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('asp_application_plan') WHERE name=?1)",
+            )
+            .bind(column)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !exists {
+                sqlx::query(ddl).execute(&mut *tx).await?;
+            }
+        }
+
+        let has_creation_failure: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('asp_application_plan') WHERE name='creation_failure')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !has_creation_failure {
+            sqlx::query("ALTER TABLE asp_application_plan ADD COLUMN creation_failure TEXT")
+                .execute(&mut *tx)
+                .await?;
+        }
 
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS publisher_release (
@@ -638,6 +763,63 @@ impl Database {
         }
 
         sqlx::query(
+            "CREATE TABLE IF NOT EXISTS managed_actr_registration (
+                realm TEXT NOT NULL,
+                client_key_id TEXT NOT NULL,
+                actr_public_key BLOB NOT NULL,
+                request_digest BLOB NOT NULL,
+                serial_number INTEGER NOT NULL,
+                managed_service INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(realm, client_key_id, actr_public_key),
+                FOREIGN KEY(realm, serial_number)
+                    REFERENCES issued_actr_identity(realm, serial_number) ON DELETE CASCADE
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        let has_managed_service_column: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('managed_actr_registration') WHERE name='managed_service')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !has_managed_service_column {
+            sqlx::query(
+                "ALTER TABLE managed_actr_registration ADD COLUMN managed_service INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_managed_actr_registration_serial
+             ON managed_actr_registration(realm, serial_number)",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS managed_service_client (
+                realm TEXT NOT NULL,
+                client_key_id TEXT NOT NULL,
+                profile_sequence INTEGER NOT NULL,
+                actr_type TEXT NOT NULL,
+                manifest_digest BLOB NOT NULL,
+                actr_public_key BLOB,
+                PRIMARY KEY(realm, client_key_id),
+                UNIQUE(realm),
+                FOREIGN KEY(realm, client_key_id)
+                    REFERENCES realm_client_key(realm, key_id) ON DELETE CASCADE
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        // Rebuild under this startup transaction, rather than merely changing
+        // CREATE IF NOT EXISTS (which would retain v23's UNIQUE(realm)).
+        super::managed_services::migrate(&mut tx).await?;
+
+        sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_issued_actr_identity_client_key
              ON issued_actr_identity(realm, client_key_id)",
         )
@@ -840,6 +1022,58 @@ pub fn is_database_initialized() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn opening_database_keeps_existing_application_plans() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let database = Database::new(dir.path()).await?;
+        let pool = database.get_pool();
+        for ddl in [
+            "ALTER TABLE asp_application_plan DROP COLUMN canceled",
+            "ALTER TABLE asp_application_plan DROP COLUMN creation_endpoints",
+            "ALTER TABLE asp_application_plan DROP COLUMN signed_profile",
+        ] {
+            sqlx::query(ddl).execute(pool).await?;
+        }
+        sqlx::query(
+            "INSERT INTO asp_application_dispatch(operation_id, fingerprint, realm)
+                     VALUES ('pending', 'original request', 'pending@example.com')",
+        )
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO asp_application_plan(operation_id, selection) VALUES ('pending', '{}')",
+        )
+        .execute(pool)
+        .await?;
+        pool.close().await;
+        let reopened = Database::new(dir.path()).await?;
+        let plan: (String, bool, Option<String>, Option<String>, String) = sqlx::query_as(
+            "SELECT p.selection, p.canceled, p.creation_endpoints, p.signed_profile, d.fingerprint
+             FROM asp_application_plan p JOIN asp_application_dispatch d USING(operation_id)
+             WHERE operation_id='pending'",
+        )
+        .fetch_one(reopened.get_pool())
+        .await?;
+        assert_eq!(
+            plan,
+            ("{}".into(), false, None, None, "original request".into())
+        );
+        // Additive startup is idempotent and retains frozen bytes on reopen.
+        sqlx::query("UPDATE asp_application_plan SET creation_endpoints='frozen endpoints', signed_profile='signed bytes'")
+            .execute(reopened.get_pool()).await?;
+        reopened.get_pool().close().await;
+        let reopened = Database::new(dir.path()).await?;
+        let snapshots: (String, String) =
+            sqlx::query_as("SELECT creation_endpoints, signed_profile FROM asp_application_plan")
+                .fetch_one(reopened.get_pool())
+                .await?;
+        assert_eq!(
+            snapshots,
+            ("frozen endpoints".into(), "signed bytes".into())
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn preflight_rejects_legacy_actor_layouts() {

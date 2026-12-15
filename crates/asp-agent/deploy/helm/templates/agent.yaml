@@ -1,0 +1,226 @@
+{{- $asp := required "aspUrl must be the HTTPS ASP origin" .Values.aspUrl -}}
+{{- $class := required "serviceStorageClass must support confirmation of backend deletion" .Values.serviceStorageClass -}}
+{{- $verifier := required "reclaimVerifierConfigMap must reference a storage reclamation verifier" .Values.reclaimVerifierConfigMap -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}
+rules:
+  - apiGroups: [""]
+    resources: [services, persistentvolumeclaims, secrets]
+    verbs: [get, create, patch, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create]
+  - apiGroups: [apps]
+    resources: [statefulsets, statefulsets/scale]
+    verbs: [get, list, watch, create, patch, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-storage
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [list]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    resourceNames: [{{ $class | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-storage
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-storage
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-state
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.agentStateStorageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+data:
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: in-cluster
+        cluster:
+          server: https://kubernetes.default.svc
+          certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    users:
+      - name: agent
+        user:
+          tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    contexts:
+      - name: agent
+        context:
+          cluster: in-cluster
+          user: agent
+    current-context: agent
+  agent.toml: |
+    asp_url = {{ $asp | quote }}
+    ca_certificate = "/connection/asp-ca.pem"
+    state = "/state"
+    invitation_file = "/connection/invitation"
+    namespace = {{ .Release.Namespace | quote }}
+    runtime_image = {{ .Values.runtimeImage | quote }}
+    reclaim_verifier = "/verifier/verify"
+    {{- if .Values.ociConfigMap }}
+    oci_template = "/oci/oci-host.toml"
+    {{- end }}
+    {{- range .Values.workloadHostAliases }}
+    [[workload_host_aliases]]
+    ip = {{ .ip | quote }}
+    hostnames = {{ .hostnames | toJson }}
+    {{- end }}
+    {{- if .Values.ociConfigMap }}
+    [kubernetes_oci]
+    image = {{ required "ociRuntimeImage is required when ociConfigMap is set" .Values.ociRuntimeImage | quote }}
+    node_hostname = {{ required "ociNodeHostname is required when ociConfigMap is set" .Values.ociNodeHostname | quote }}
+    apparmor_profile = {{ required "ociAppArmorProfile is required when ociConfigMap is set" .Values.ociAppArmorProfile | quote }}
+    bootstrap_config_map = {{ .Values.ociConfigMap | quote }}
+    {{- end }}
+    [capacity]
+    backend = "kubernetes"
+    architecture = {{ .Values.architecture | quote }}
+    cpu_millis = {{ .Values.cpuMillis | int64 }}
+    memory_bytes = {{ .Values.memoryBytes | int64 }}
+    storage_bytes = {{ .Values.storageBytes | int64 }}
+    profiles = [ "actr.component/1"{{ if .Values.nativeEnabled }}, "actr.native/1"{{ end }}{{ if .Values.ociConfigMap }}, "actr.container/1"{{ end }} ]
+    storage_class = {{ $class | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      annotations:
+        checksum/config-values: {{ .Values | toJson | sha256sum | quote }}
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      {{- if .Values.scheduleOnControlPlane }}
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          effect: NoSchedule
+          operator: Exists
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: {{ .Values.image | quote }}
+          args: [run, --config, /config/agent.toml]
+          env:
+            - name: KUBECONFIG
+              value: /config/kubeconfig
+            - name: KUBECACHEDIR
+              value: /tmp/.kube-cache
+            - name: HOME
+              value: /tmp
+            - name: RUST_LOG
+              value: info
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - {name: configuration, mountPath: /config, readOnly: true}
+            - {name: connection, mountPath: /connection, readOnly: true}
+            - {name: state, mountPath: /state}
+            - {name: tmp, mountPath: /tmp}
+            - {name: verifier, mountPath: /verifier, readOnly: true}
+            {{- if .Values.ociConfigMap }}
+            - {name: oci, mountPath: /oci, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: configuration
+          configMap:
+            name: {{ .Release.Name }}-config
+        - name: connection
+          secret:
+            secretName: {{ .Values.connectionSecret | quote }}
+            defaultMode: 288
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-state
+        - name: tmp
+          emptyDir: {}
+        - name: verifier
+          configMap:
+            name: {{ $verifier | quote }}
+            defaultMode: 365
+            items:
+              - key: {{ .Values.reclaimVerifierKey | quote }}
+                path: verify
+        {{- if .Values.ociConfigMap }}
+        - name: oci
+          configMap:
+            name: {{ .Values.ociConfigMap | quote }}
+        {{- end }}

@@ -1,5 +1,6 @@
 using System.Text.Json;
 #if ACTRIUM_CORE_BINDINGS
+using System.Security.Cryptography;
 using uniffi.actrium_core;
 #endif
 
@@ -9,15 +10,15 @@ internal sealed class ActrTabStorage : IDisposable
 {
 #if ACTRIUM_CORE_BINDINGS
     private readonly object gate = new();
-    private readonly string database;
+    private readonly string storageDirectory;
     private readonly string origin;
     private readonly IReadOnlyList<string> permissions;
     private GuestLocalStorage? storage;
     private bool disposed;
 
-    private ActrTabStorage(string database, string origin, IReadOnlyList<string> permissions)
+    private ActrTabStorage(string storageDirectory, string origin, IReadOnlyList<string> permissions)
     {
-        this.database = database;
+        this.storageDirectory = storageDirectory;
         this.origin = origin;
         this.permissions = permissions;
     }
@@ -25,7 +26,8 @@ internal sealed class ActrTabStorage : IDisposable
 
     public string DocumentId { get; } = Guid.NewGuid().ToString("N");
 
-    public static ActrTabStorage? Prepare(string root, string? privateRoot, VerifiedActrLaunch package, string? publisherIdentity)
+    public static ActrTabStorage? Prepare(string root, string? privateRoot, VerifiedActrLaunch package,
+        (string PublisherIdentity, string ApplicationTemplateId)? realmStorage)
     {
 #if ACTRIUM_CORE_BINDINGS
         var permissions = package.RequiredCapabilities.Concat(package.OptionalCapabilities).ToArray();
@@ -34,24 +36,22 @@ internal sealed class ActrTabStorage : IDisposable
             return null;
         var program = package.ActorType[..package.ActorType.LastIndexOf('@')];
         var origin = $"signed:{package.SigningPublicKey}:{program}";
-        var database = Path.Combine(privateRoot ?? root, "actr", "guest-storage.db");
-        if (publisherIdentity is not null && privateRoot is null)
+        var storageDirectory = Path.Combine(privateRoot ?? root, "actr");
+        if (realmStorage is { } realm)
         {
             try
             {
-                using var resolver = OpenDatabase(database);
-                origin = resolver.ResolveSignedOrigin(origin, publisherIdentity, null);
+                using var resolver = privateRoot is null
+                    ? OpenDatabase(storageDirectory)
+                    : OpenPublisherDatabase(Path.Combine(root, "actr"));
+                origin = resolver.AuthorizedSignedOrigin($"{origin}:{realm.ApplicationTemplateId}", realm.PublisherIdentity);
             }
             catch (GuestLocalStorageException error)
             {
                 throw new InvalidDataException("The application storage could not be prepared for the verified Publisher.", error);
             }
         }
-        else if (publisherIdentity is not null)
-        {
-            origin = $"publisher:{publisherIdentity}:{program}";
-        }
-        return new ActrTabStorage(database, origin, permissions);
+        return new ActrTabStorage(storageDirectory, origin, permissions);
 #else
         return null;
 #endif
@@ -72,7 +72,7 @@ internal sealed class ActrTabStorage : IDisposable
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed), this);
-            return PerformOperation(storage ??= OpenDatabase(database), operation, key, arguments);
+            return PerformOperation(storage ??= OpenDatabase(storageDirectory), operation, key, arguments);
         }
 #else
         throw new PlatformNotSupportedException("ACTR storage requires the Core bindings.");
@@ -107,10 +107,84 @@ internal sealed class ActrTabStorage : IDisposable
         return "null";
     }
 
-    private static GuestLocalStorage OpenDatabase(string database)
+    private static GuestLocalStorage OpenPublisherDatabase(string directory) =>
+        new(Path.Combine(directory, "guest-storage.db"));
+
+    private static GuestLocalStorage OpenDatabase(string directory)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(database)!);
-        return new GuestLocalStorage(database);
+        try
+        {
+            Directory.CreateDirectory(directory);
+            var database = Path.Combine(directory, "guest-storage-encrypted.sqlite");
+            var key = LoadOrCreateKey(database, Path.Combine(directory, "guest-storage.key"));
+            try
+            {
+                using var publisher = OpenPublisherDatabase(directory);
+                return GuestLocalStorage.NewEncryptedSplit(database, publisher, key);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(key);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException
+            or GuestLocalStorageException)
+        {
+            throw new ActrOpenException(ActrOpenFailure.StorageFailed, "The encrypted Guest storage could not be opened.", error);
+        }
+    }
+
+    private static byte[] LoadOrCreateKey(string database, string keyFile)
+    {
+        try
+        {
+            return ReadKey(keyFile);
+        }
+        catch (FileNotFoundException)
+        {
+            try
+            {
+                _ = File.GetAttributes(database);
+            }
+            catch (FileNotFoundException)
+            {
+                PublishKey(keyFile);
+            }
+
+            // Another process can publish the key and create the database between these reads.
+            return ReadKey(keyFile);
+        }
+    }
+
+    private static byte[] ReadKey(string keyFile) =>
+        ProtectedData.Unprotect(File.ReadAllBytes(keyFile), null, DataProtectionScope.CurrentUser);
+
+    private static void PublishKey(string keyFile)
+    {
+        var key = RandomNumberGenerator.GetBytes(32);
+        var temporary = keyFile + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            var protectedKey = ProtectedData.Protect(key, null, DataProtectionScope.CurrentUser);
+            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(protectedKey);
+                file.Flush(flushToDisk: true);
+            }
+            try
+            {
+                File.Move(temporary, keyFile);
+            }
+            catch (IOException) when (File.Exists(keyFile))
+            {
+                // Another process published its key first. The caller reads that key.
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            File.Delete(temporary);
+        }
     }
 #endif
 

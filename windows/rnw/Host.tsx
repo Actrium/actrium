@@ -1,8 +1,12 @@
 import React from 'react';
-import { AppRegistry, DeviceEventEmitter, Text, TurboModuleRegistry, View, type TurboModule } from 'react-native';
+import { AppRegistry, DeviceEventEmitter, NativeModules, Text, TurboModuleRegistry, View, type TurboModule } from 'react-native';
 import { ActrErrorPage } from '../../packages/actrium/src/runtime-host/ActrErrorPage';
+import { ActrDiscoveryPage, type DiscoveryProgressEvent, type RealmDiscoveryBridge } from '../../packages/actrium/src/system-apps/ActrDiscoveryPage';
 import { StandaloneGuestApp } from '../../packages/actrium/src/runtime-host/StandaloneGuestApp';
 import type { TabConfig } from '../../packages/actrium/src/runtime-host/types';
+import { LibraryTab, type LibraryTabConfig } from './LibraryTab';
+import { GuestSelectionSurface } from './GuestSelection';
+import './supramark-runtime';
 
 interface RendererModule extends TurboModule {
   installSandbox(): boolean;
@@ -10,8 +14,18 @@ interface RendererModule extends TurboModule {
 }
 
 type Props = { view: string; tab: TabConfig };
+type GuestPermissions = { revision: number; grants: Record<string, string> };
 
 const renderer = TurboModuleRegistry.get<RendererModule>('ActriumRenderer');
+
+function requestLibrary(message: string) {
+  if (!renderer) throw new Error('The Windows renderer transport is unavailable.');
+  return renderer.request(message);
+}
+
+function copySelectedText(text: string) {
+  NativeModules.Clipboard.setString(text);
+}
 
 class GuestErrorBoundary extends React.Component<
   React.PropsWithChildren<{ report: (error: string, code: string) => void }>, { crashed: boolean }
@@ -31,11 +45,14 @@ class GuestErrorBoundary extends React.Component<
   }
 }
 
-function RuntimeApp({ view, tab }: Props) {
+function GuestRuntimeApp({ view, tab }: Props) {
   const [bounds, setBounds] = React.useState<{ width: number; height: number }>();
   const [installed] = React.useState(() => renderer?.installSandbox() === true);
   const [bridgeError, setBridgeError] = React.useState(false);
-  const [permissions, setPermissions] = React.useState<{ revision: number; grants: Record<string, string> }>();
+  const [permissions, setPermissions] = React.useState<GuestPermissions>();
+  const applyPermissions = React.useCallback((updated: GuestPermissions) => {
+    setPermissions(previous => previous && previous.revision >= updated.revision ? previous : updated);
+  }, []);
   const request = React.useCallback(async (method: string, payload: object) => {
     if (!renderer) throw new Error('The ACTR renderer transport is unavailable.');
     return JSON.parse(await renderer.request(JSON.stringify({ view, method, payload })));
@@ -52,8 +69,7 @@ function RuntimeApp({ view, tab }: Props) {
   const nativeModules = React.useMemo(() => ({
     CapabilityPermission: {
       requestGrant: async (_tab: string, capability: string) => {
-        const updated = await request('permission.request', { capability });
-        setPermissions(previous => previous && previous.revision >= updated.revision ? previous : updated);
+        applyPermissions(await request('permission.request', { capability }));
       },
     },
     Clipboard: {
@@ -102,19 +118,24 @@ function RuntimeApp({ view, tab }: Props) {
       perform: (_tab: string, documentId: string, operation: string, inputJson: string) =>
         request('storage.perform', { documentId, operation, inputJson }),
     },
-  }), [request]);
+  }), [applyPermissions, request]);
 
   React.useEffect(() => {
     if (!installed) report('The Windows Keel sandbox is unavailable.', 'ACTR_HOST_FEATURE_MISSING');
   }, [installed, report]);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const listener = DeviceEventEmitter.addListener('actriumWindowsEvent', (raw: string) => {
       const event = JSON.parse(raw);
-      if (event.view === view) DeviceEventEmitter.emit(event.kind, { ...event.value, tabId: tab.id });
+      if (event.view !== view) return;
+      if (event.kind === 'guestPermissions') {
+        applyPermissions(event.value);
+        return;
+      }
+      DeviceEventEmitter.emit(event.kind, { ...event.value, tabId: tab.id });
     });
     return () => listener.remove();
-  }, [tab.id, view]);
+  }, [applyPermissions, tab.id, view]);
 
   return (
     <View style={{ flex: 1, backgroundColor: tab.backgroundColor }} onLayout={({ nativeEvent: { layout } }) => {
@@ -127,18 +148,58 @@ function RuntimeApp({ view, tab }: Props) {
       {bridgeError && <Text>The ACTR renderer transport could not complete the request.</Text>}
       {installed && bounds && (
         <GuestErrorBoundary report={report}>
-          <StandaloneGuestApp
-            tab={{ ...tab, capabilitySnapshotJSON }}
-            isOverviewMode={false}
-            containerWidth={bounds.width}
-            containerHeight={bounds.height}
-            onLoadState={report}
-            nativeModules={nativeModules}
-          />
+          <GuestSelectionSurface writeText={copySelectedText}>
+            <StandaloneGuestApp
+              tab={{ ...tab, capabilitySnapshotJSON }}
+              isOverviewMode={false}
+              containerWidth={bounds.width}
+              containerHeight={bounds.height}
+              onLoadState={report}
+              nativeModules={nativeModules}
+              nativeServiceCallReplyGraceMs={5_000}
+            />
+          </GuestSelectionSurface>
         </GuestErrorBoundary>
       )}
     </View>
   );
 }
 
-AppRegistry.registerComponent('RuntimeApp', () => RuntimeApp);
+function DiscoveryApp({ view, tab }: Props) {
+  const [transportError, setTransportError] = React.useState(false);
+  const bridge = React.useMemo<RealmDiscoveryBridge>(() => {
+    async function request(method: string, payload: object) {
+      if (!renderer) throw new Error('The ACTR renderer transport is unavailable.');
+      const result = JSON.parse(await renderer.request(JSON.stringify({ view, method, payload })));
+      if (result?.error) throw Object.assign(new Error(result.error.message), { code: result.error.code });
+      return result;
+    }
+    return {
+      listDiscoveryTabs: tabId => request('discovery.list', { tabId }),
+      discover: (tabId, sourceTabId, sourceBindingId, requestId) =>
+        request('discovery.graph', { tabId, sourceTabId, sourceBindingId, requestId }),
+      getApplicationAssurance: scope => request('discovery.assurance', scope),
+      queryActrAssuranceDetail: scope => request('discovery.detail', scope),
+      subscribeToProgress: listener => DeviceEventEmitter.addListener('actriumWindowsEvent', (raw: string) => {
+        const event = JSON.parse(raw);
+        if (event.view === view && event.kind === 'realmDiscoveryProgress') {
+          listener(event.value as DiscoveryProgressEvent);
+        }
+      }),
+    };
+  }, [view]);
+  React.useEffect(() => {
+    void renderer?.request(JSON.stringify({ view, method: 'loaded' })).catch(() => setTransportError(true));
+  }, [view]);
+  if (!renderer || transportError)
+    return <Text>The ACTR renderer transport could not complete the request.</Text>;
+
+  return <ActrDiscoveryPage tabId={tab.id} bridge={bridge} />;
+}
+
+function RendererApp(props: Props | { view: string; library: LibraryTabConfig }) {
+  if ('library' in props) return <LibraryTab {...props} request={requestLibrary} />;
+  return props.tab.systemAppType === 'actrDiscovery' ? <DiscoveryApp {...props} /> : <GuestRuntimeApp {...props} />;
+}
+
+AppRegistry.registerComponent('RuntimeApp', () => RendererApp);

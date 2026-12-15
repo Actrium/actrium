@@ -461,6 +461,7 @@ pub struct IssuerClient {
     http: reqwest::Client,
     /// Realm client key that signs each request's `x-actr-client-proof`
     client_key: Option<RealmClientKey>,
+    managed_registration: bool,
 }
 
 const CONTROL_ATTEMPT_RETRY_DEADLINE: Duration = Duration::from_secs(95);
@@ -488,12 +489,18 @@ impl IssuerClient {
             endpoint: endpoint.into(),
             http,
             client_key: None,
+            managed_registration: false,
         }
     }
 
     /// Sign requests with the Realm client key `key`.
     pub fn with_client_key(mut self, key: RealmClientKey) -> Self {
         self.client_key = Some(key);
+        self
+    }
+
+    pub(crate) fn managed_registration(mut self) -> Self {
+        self.managed_registration = true;
         self
     }
 
@@ -696,9 +703,14 @@ impl IssuerClient {
         // a new identity, so ambiguous transport failures are surfaced rather
         // than retried automatically.
         let realm = req.realm.clone();
-        self.do_protobuf_request(ProofOp::Register, &realm, req.encode_to_vec(), false)
-            .await
-            .map_err(|error| HyperError::IssuerBootstrapFailed(error.to_string()))
+        self.do_protobuf_request(
+            ProofOp::Register,
+            &realm,
+            req.encode_to_vec(),
+            self.managed_registration,
+        )
+        .await
+        .map_err(|error| HyperError::IssuerBootstrapFailed(error.to_string()))
     }
 
     /// Send a protobuf request that returns [`RegisterResponse`].
@@ -710,6 +722,7 @@ impl IssuerClient {
         idempotent: bool,
     ) -> Result<RegisterResponse, ProtobufRequestError> {
         let path = match op {
+            ProofOp::Register if self.managed_registration => "register-managed",
             ProofOp::Register => "register",
             ProofOp::Reissue => "reissue",
             ProofOp::Renew => "renew",

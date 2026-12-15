@@ -8,7 +8,7 @@ namespace Actrium.Windows;
 
 internal sealed class ActrWindowsHost(
     Form owner, Control surface, VerifiedActrLaunch package, string profile, Func<bool> isActive,
-    Action<string> setTitle) : IDisposable
+    Action<string> setTitle, ActrGuestPermissions permissions) : IDisposable
 {
     private static readonly Dictionary<string, string> PermissionLabels = new()
     {
@@ -18,13 +18,23 @@ internal sealed class ActrWindowsHost(
     };
     private readonly SynchronizationContext ui = SynchronizationContext.Current
         ?? throw new InvalidOperationException("The Windows Host requires the browser UI thread.");
-    private readonly Dictionary<string, string> grants = new();
     private readonly ActrWindowsFiles files = new(owner, profile);
     private GuestMenuHandle? menu;
     private bool prompting;
     private bool disposed;
-    private int revision = 1;
     public ActrFileReferences FileReferences => files.References;
+
+    public static ActrGuestPermissions CreatePermissions(
+        VerifiedActrLaunch package, string? root, string? publisherIdentity, string? realmName)
+    {
+        var publisher = publisherIdentity is null ? $"signed:{package.SigningPublicKey}" : $"publisher:{publisherIdentity}";
+        var subject = new ActrGuestPermissionSubject(publisher, package.ActorType, package.Digest, realmName ?? "");
+        var database = root is not null && PermissionLabels.Keys.Any(capability => Declares(package, capability))
+            ? Path.Combine(root, "actr", "capability-grants.db")
+            : null;
+        return new ActrGuestPermissions(database, subject,
+            capability => PermissionLabels.ContainsKey(capability) && Declares(package, capability));
+    }
 
     public bool Handles(string? method) => method is "permission.request" or "clipboard.write" or "menu.show"
         or "file.pick" or "file.cached" or "file.access" or "file.save" or "asset.image" or "tab.title";
@@ -51,22 +61,22 @@ internal sealed class ActrWindowsHost(
         RequireActive();
         switch (method)
         {
-            case "permission.request": return RequestGrant(input);
+            case "permission.request": return RequestGrant(input, cancellation);
             case "menu.show": return ShowMenu(input, cancellation);
             case "clipboard.write":
-                RequireGrant("host:clipboard.write");
+                RequireGrant("host:clipboard.write", cancellation);
                 var text = ReadString(input, "text", 64 * 1024, allowEmpty: true);
                 if (text.Length == 0) Clipboard.Clear();
                 else Clipboard.SetText(text);
                 return null;
             case "file.pick":
-                RequireGrant("host:file-import.pick");
-                return await files.PickAsync(input, RequireActive, cancellation);
+                RequireGrant("host:file-import.pick", cancellation);
+                return await files.PickAsync(input, () => RequireActiveGrant("host:file-import.pick"), cancellation);
             case "file.cached":
                 return CachedFile(input);
             case "file.save":
-                RequireGrant("host:file-export.save");
-                return files.Save(input, RequireActive);
+                RequireGrant("host:file-export.save", cancellation);
+                return files.Save(input, () => RequireActiveGrant("host:file-export.save"));
             default: throw new InvalidDataException("Unknown Windows Host operation.");
         }
     }
@@ -91,27 +101,70 @@ internal sealed class ActrWindowsHost(
         return $"data:image/{type};base64,{Convert.ToBase64String(bytes)}";
     }
 
-    private object RequestGrant(JsonElement input)
+    private ActrGuestPermissionSnapshot RequestGrant(JsonElement input, CancellationToken cancellation)
     {
         var capability = ReadString(input, "capability", 80);
         RequireCapability(capability);
         if (!PermissionLabels.TryGetValue(capability, out var label))
             throw new InvalidDataException("The Windows Host cannot grant this capability.");
-        if (!grants.ContainsKey(capability))
+        var access = permissions.ReadForAccess();
+        if (access.Snapshot.Grants.ContainsKey(capability))
+            return access.Snapshot;
+        return PromptForGrant(capability, label, access.DatabaseError is not null, cancellation);
+    }
+
+    private ActrGuestPermissionSnapshot PromptForGrant(
+        string capability, string label, bool databaseUnavailable, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (prompting)
+            throw new InvalidOperationException("Another ACTR permission prompt is open.");
+        prompting = true;
+        try
         {
-            if (prompting) throw new InvalidOperationException("Another ACTR permission prompt is open.");
-            prompting = true;
-            try
-            {
-                var answer = MessageBox.Show(owner, $"Allow {package.Title} to {label} in this tab?",
-                    "ACTR permission", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
-                RequireActive();
-                grants.Add(capability, answer == DialogResult.Yes ? "granted" : "denied");
-                revision++;
-            }
-            finally { prompting = false; }
+            var choice = PromptForPermission(label, databaseUnavailable);
+            RequireActive();
+            cancellation.ThrowIfCancellationRequested();
+            return permissions.Decide(capability, choice);
         }
-        return new { revision, grants = new Dictionary<string, string>(grants) };
+        catch (IOException)
+        {
+            MessageBox.Show(owner, "The permission decision could not be saved.", "ACTR permission",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            throw;
+        }
+        finally { prompting = false; }
+    }
+
+    private ActrGuestPermissionChoice PromptForPermission(string label, bool databaseUnavailable)
+    {
+        var canPersist = permissions.CanPersist && !databaseUnavailable;
+        var allowForSession = new TaskDialogButton("Allow for This Session");
+        var alwaysAllow = new TaskDialogButton("Always Allow");
+        var deny = new TaskDialogButton("Deny");
+        var dialog = new TaskDialogPage
+        {
+            Caption = "ACTR permission",
+            Heading = $"Allow {package.Title} to {label}?",
+            Text = databaseUnavailable
+                ? "Saved Guest permissions are unavailable. Your decision applies to this Guest session."
+                : canPersist
+                    ? "Always Allow and Deny will be remembered when you reopen this Guest."
+                    : "Your decision applies to this Guest session.",
+            AllowCancel = true,
+            DefaultButton = deny,
+        };
+        dialog.Buttons.Add(allowForSession);
+        if (canPersist)
+            dialog.Buttons.Add(alwaysAllow);
+        dialog.Buttons.Add(deny);
+
+        var selected = TaskDialog.ShowDialog(owner, dialog);
+        if (selected == allowForSession) return ActrGuestPermissionChoice.AllowForSession;
+        if (selected == alwaysAllow) return ActrGuestPermissionChoice.AlwaysAllow;
+        if (selected == deny)
+            return canPersist ? ActrGuestPermissionChoice.Deny : ActrGuestPermissionChoice.DenyForSession;
+        throw new InvalidOperationException("The ACTR permission prompt was dismissed.");
     }
 
     private void RequireActive()
@@ -122,16 +175,34 @@ internal sealed class ActrWindowsHost(
 
     private void RequireCapability(string capability)
     {
-        var separator = capability.LastIndexOf('.');
-        if (!package.Declares(capability) && (separator < 0 || !package.Declares(capability[..separator])))
+        if (!Declares(package, capability))
             throw new InvalidOperationException("This Windows Host capability was not declared by the signed Front.");
     }
 
-    private void RequireGrant(string capability)
+    private static bool Declares(VerifiedActrLaunch package, string capability)
+    {
+        var separator = capability.LastIndexOf('.');
+        return package.Declares(capability) || (separator >= 0 && package.Declares(capability[..separator]));
+    }
+
+    private void RequireGrant(string capability, CancellationToken? fallbackPromptCancellation = null)
     {
         RequireCapability(capability);
-        if (grants.GetValueOrDefault(capability) != "granted")
-            throw new InvalidOperationException("This Windows Host capability was not granted for this tab.");
+        var access = permissions.ReadForAccess();
+        var grant = access.Snapshot.Grants.GetValueOrDefault(capability);
+        if (grant is null && access.DatabaseError is not null && fallbackPromptCancellation is { } cancellation)
+        {
+            grant = PromptForGrant(capability, PermissionLabels[capability], databaseUnavailable: true, cancellation)
+                .Grants.GetValueOrDefault(capability);
+        }
+        if (grant != "granted")
+            throw new InvalidOperationException("This Windows Host capability was not granted for this tab.", access.DatabaseError);
+    }
+
+    private void RequireActiveGrant(string capability)
+    {
+        RequireActive();
+        RequireGrant(capability);
     }
 
     private object? CachedFile(JsonElement input)
@@ -143,6 +214,49 @@ internal sealed class ActrWindowsHost(
         return files.Cached(action, ReadString(input, "fileId", 40));
     }
 
+    private async Task<object?> PreviewDocumentAsync(Guid id, bool external, CancellationToken cancellation)
+    {
+        RequireActiveGrant("host:file-import.pick");
+        using var selected = FileReferences.Acquire(id);
+        if (!external && ActrFileReferences.IsTextDocument(selected.Name))
+        {
+            selected.CheckUnchanged();
+            var text = selected.Size <= 64 * 1024
+                ? Encoding.UTF8.GetString(await selected.ReadAsync(0, (int)selected.Size, cancellation))
+                : null;
+            cancellation.ThrowIfCancellationRequested();
+            RequireActiveGrant("host:file-import.pick");
+            FileReferences.RequireCurrent(id);
+            return new { name = selected.Name, text };
+        }
+        using var guard = selected.LockPreviewPath(out var path);
+        if (!ActrFileReferences.AllowsExternalPreview(path))
+            throw new InvalidDataException("This file type is not supported for preview.");
+        if (ActrFileReferences.IsOfficeDocument(path))
+        {
+            try
+            {
+                using var process = System.Diagnostics.Process.Start(
+                    new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true, Verb = "open" });
+            }
+            catch (Win32Exception error) when (error.NativeErrorCode is 1155 or 31)
+            {
+                throw new IOException("No application can open this document.", error);
+            }
+            return null;
+        }
+
+        // Use the system's restricted document launcher for allowed non-Office documents.
+        var document = await global::Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+        cancellation.ThrowIfCancellationRequested();
+        RequireActiveGrant("host:file-import.pick");
+        FileReferences.RequireCurrent(id);
+        var options = new global::Windows.System.LauncherOptions { TreatAsUntrusted = true };
+        if (!await global::Windows.System.Launcher.LaunchFileAsync(document, options))
+            throw new IOException("No application could open this document.");
+        return null;
+    }
+
     private async Task<object?> AccessFileAsync(JsonElement input, CancellationToken cancellation)
     {
         var operation = ReadString(input, "operation", 9);
@@ -150,7 +264,7 @@ internal sealed class ActrWindowsHost(
         RequireCapability(operation switch
         {
             "read" => "host:file-import.read",
-            "image" => "host:file-import.openPreview",
+            "image" or "preview" or "pdfPage" or "external" => "host:file-import.openPreview",
             "thumbnail" => "host:file-import.thumbnail",
             "release" => "host:file-import.release",
             _ => throw new InvalidDataException("Unknown ACTR file reference operation."),
@@ -161,11 +275,27 @@ internal sealed class ActrWindowsHost(
             return null;
         }
 
+        if (operation is "preview" or "external")
+            return await OnUiAsync(() => PreviewDocumentAsync(fileId, operation == "external", cancellation), cancellation);
+
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         var file = FileReferences.Acquire(fileId);
         try
         {
+            if (operation == "pdfPage")
+            {
+                if (!input.TryGetProperty("offset", out var offset) || !offset.TryGetInt32(out int index))
+                    throw new InvalidDataException("Missing PDF page index.");
+                await OnUiAsync(() =>
+                {
+                    RequireActiveGrant("host:file-import.pick");
+                    return Task.FromResult<object?>(null);
+                }, deadline.Token);
+                var page = await ActrPdfPage.RenderAsync(file, index, deadline.Token).ConfigureAwait(false);
+                FileReferences.RequireCurrent(fileId);
+                return new ActrRendererReply(page, file);
+            }
             var read = operation == "read"
                 ? ReadSelectedFileAsync(input, file, deadline.Token)
                 : ActrSelectedFileImage.RenderAsync(file, operation == "thumbnail", deadline.Token);

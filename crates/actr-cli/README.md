@@ -391,5 +391,30 @@ and payload inventory. Use `wasm32-wasip2` for Components and
 When a Component exports multiple Proto files, set `[binary].rpc_contract`
 to the filename of the exported Proto that the Component publishes.
 
+For a `wasm32-wasip2` Component, the project manifest may request a nonzero
+fuel budget for each guest entry:
+
+```toml
+[workload.wasm]
+fuel-per-invocation = 100_000_000
+```
+
+The build includes this value in the signed Package manifest. Hyper reads it
+after verification and caps it at the Host ceiling. The default budget and
+ceiling are both 1,000,000. To allow a higher signed request, set a positive
+ceiling in the deployment's `actr.toml`.
+
+```toml
+[hyper]
+wasm_max_fuel_per_invocation = 100_000_000
+```
+
+Without a Package request, Hyper uses the smaller of the baseline budget and
+the ceiling. The managed `--wasm-fuel-per-invocation` option sets a fixed budget
+and takes precedence over the ceiling and the Package request. Embedded Hosts
+can set the fuel policy with `HyperConfig::with_wasm_fuel_policy` independently
+of other WASM limits. Hyper logs when it caps or replaces a Package request.
+Concurrent guest entries share Store-level fuel accounting.
+
 Rebuild source projects that still produce an unversioned
 package before loading or distributing their archives.

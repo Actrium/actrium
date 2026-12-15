@@ -14,6 +14,7 @@
   <ItemGroup>
     <Compile Include="$(CoreBindingsFile)" />
     <Compile Include="..\..\src\ActrPackageLoader.cs" />
+    <Compile Include="..\..\src\ActrDiscoverySession.cs" />
     <Compile Include="..\..\src\ActrOpenFailure.cs" />
     <Compile Include="..\..\src\ActrRealm*.cs" />
     <Compile Include="..\..\src\ActrTabService*.cs" />
@@ -24,6 +25,6 @@
     <Compile Include="$(ActrBindingsFile)" Condition="'$(ActrBindingsFile)' != ''" />
     <None Include="$(CoreLibraryPath)" CopyToOutputDirectory="Always" Link="actrium_core.dll" />
     <None Include="$(ActrLibraryPath)" CopyToOutputDirectory="Always" Link="actr.dll" Condition="'$(ActrLibraryPath)' != ''" />
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.*" Condition="'$(ActrBindingsFile)' != ''" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.*" />
   </ItemGroup>
 </Project>

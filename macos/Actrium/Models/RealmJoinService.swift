@@ -114,7 +114,7 @@ enum RealmJoinService {
 
     static func joinOpen(_ profile: VerifiedProfile, label: String, preferences: UserDefaults = .standard) async throws {
         guard profile.isOpen else {
-            throw joinError("This Realm requires an invite.")
+            throw ActrOpenFailure.inviteRequired
         }
         _ = try await join(profile.info, inviteText: "", label: label, allowInsecureDevelopment: false, preferences: preferences)
     }
@@ -234,7 +234,7 @@ enum RealmJoinService {
         beforeExchange: @MainActor () -> Void
     ) async throws -> InviteAdmission {
         guard try inviteRealm(invite.code) == admission.info.realmName else {
-            throw joinError("This invite belongs to another Realm.")
+            throw ActrOpenFailure.inviteRealmMismatch
         }
 
         var current = admission
@@ -308,7 +308,7 @@ enum RealmJoinService {
                         let clients = member["clients"] as? [[String: Any]] else { return false }
                   return clients.contains { $0["key_id"] as? String == keyId && $0["revoked_at"] is NSNull }
               }) else {
-            throw joinError("The Issuer did not confirm membership for this device.")
+            throw ActrOpenFailure.admissionFailed
         }
         preferences.set(true, forKey: confirmation)
         return true
@@ -316,7 +316,7 @@ enum RealmJoinService {
 
     private static func inviteRealm(_ code: String) throws -> String {
         guard let invite = try? ActriumCore.decodeActrInvite(inviteText: code) else {
-            throw joinError("The app invite code is invalid.")
+            throw ActrOpenFailure.invalidLink
         }
         return invite.realmName
     }
@@ -338,7 +338,7 @@ enum RealmJoinService {
             let memberId = member["member_id"] as? String,
             let role = member["role"] as? String,
             let keyId = member["key_id"] as? String else {
-            throw joinError("The join response could not be read.")
+            throw ActrOpenFailure.admissionFailed
         }
         guard let instanceURL = URL(string: address) else {
             throw joinError("The instance address could not be built.")
@@ -366,7 +366,7 @@ enum RealmJoinService {
         let json = try await membership.join(invite: inviteText, label: label)
         guard let member = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
               member["realm"] as? String == profile.realmName, member["key_id"] as? String == keyId else {
-            throw joinError("The join response could not be read.")
+            throw ActrOpenFailure.admissionFailed
         }
         // This confirmation belongs to the signer even if the navigation was cancelled.
         preferences.set(true, forKey: confirmationKey(for: profile, keyId: keyId))

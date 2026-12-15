@@ -54,9 +54,7 @@ struct OverviewNavigationBar: View {
                     viewModel.currentSystemTabType = nil
                 },
                 onOption2: {
-                    viewModel.reloadSystemTab(.bookmarks)
-                    viewModel.openSystemTab(.bookmarks, additionalProps: nil, replaceAdditionalProps: true)
-                    viewModel.currentSystemTabType = .bookmarks
+                    viewModel.openSystemTab(.bookmarks)
                 }
             )
         }
@@ -324,16 +322,7 @@ struct FocusModeNavigationBar: View {
                     viewModel.closeTab(id: viewModel.tabs[index].id)
                 },
                 onToggleBookmark: {
-                    let newBookmarkStatus = !viewModel.tabs[index].isBookmarked
-                    viewModel.tabs[index].isBookmarked = newBookmarkStatus
-                    viewModel.scheduleSaveTabs()
-                    NotificationCenter.default.post(
-                        name: .tabBookmarkChangedFromNative,
-                        object: nil,
-                        userInfo: viewModel.tabs[index].runtimeBookmarkChangedUserInfo(
-                            isBookmarked: newBookmarkStatus
-                        )
-                    )
+                    viewModel.toggleBookmark(for: viewModel.tabs[index].id)
                 },
                 onCloseOtherTabs: {
                     viewModel.closeOtherTabs(keepTabId: viewModel.tabs[index].id)
@@ -382,7 +371,7 @@ struct TabItemView: View {
                 onSelect()
             }
             .contextMenu {
-                if tab.title != TM.active.blackTab() {
+                if tab.title != TM.active.blackTab(), tab.supportsBookmark {
                     Button {
                         onToggleBookmark()
                     } label: {

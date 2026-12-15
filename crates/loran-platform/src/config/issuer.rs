@@ -2,6 +2,7 @@
 
 use crate::config::signer::SignerClientConfig;
 use serde::{Deserialize, Serialize};
+use std::{net::IpAddr, num::NonZeroU32};
 
 /// Issuer service config
 ///
@@ -60,6 +61,32 @@ pub struct IssuerServerConfig {
     /// Must be consistent within the same loran cluster. Must not use `loran_shared_key` as a fallback.
     #[serde(default)]
     pub renewal_token_secret: String,
+
+    /// Per-client limits for the public Issuer routes.
+    #[serde(default)]
+    pub rate_limit: IssuerRateLimitConfig,
+}
+
+/// Issuer rate limits and the peers allowed to supply a client IP.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct IssuerRateLimitConfig {
+    /// Sustained number of requests per minute per client IP.
+    pub requests_per_minute: NonZeroU32,
+    /// Number of requests a client can burst before the quota refills.
+    pub burst_size: NonZeroU32,
+    /// Exact transport peer IPs whose proxies overwrite X-Real-IP.
+    pub trusted_proxies: Vec<IpAddr>,
+}
+
+impl Default for IssuerRateLimitConfig {
+    fn default() -> Self {
+        Self {
+            requests_per_minute: NonZeroU32::new(30).unwrap(),
+            burst_size: NonZeroU32::new(100).unwrap(),
+            trusted_proxies: Vec::new(),
+        }
+    }
 }
 
 /// External services Issuer depends on
@@ -84,6 +111,7 @@ impl Default for IssuerServerConfig {
             renewal_token_ttl_secs: default_renewal_token_ttl_secs(),
             renewal_rotation_window_secs: default_renewal_rotation_window_secs(),
             renewal_token_secret: String::new(),
+            rate_limit: IssuerRateLimitConfig::default(),
         }
     }
 }

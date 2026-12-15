@@ -311,6 +311,15 @@ pub fn signing_key_id(frame: &[u8]) -> Result<Option<u32>> {
         _ => Err(SecurityError("invalid encrypted record kind")),
     }
 }
+
+/// Validate that an untrusted frame has the framing of an initial Noise
+/// handshake record before a session has started.
+pub fn validate_initial_handshake_record(frame: &[u8]) -> Result<()> {
+    if signing_key_id(frame)?.is_some() || frame[8] != 1 {
+        return Err(SecurityError("unexpected initial handshake record"));
+    }
+    Ok(())
+}
 fn wrap(kind: u8, key_id: u32, payload: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(HEADER + payload.len());
     frame.extend_from_slice(MAGIC);

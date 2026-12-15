@@ -9,13 +9,20 @@ import ActrBindings
 
 private let logger = AppLogger.viewModel
 
-private enum BrowserTabNotificationContract {
+enum BrowserTabNotificationContract {
     static let tabId = RuntimeBridgeContract.tabId
     static let title = RuntimeBridgeContract.title
     static let icon = RuntimeBridgeContract.icon
     static let appUrl = RuntimeBridgeContract.appUrl
     static let systemTabType = "systemTabType"
     static let previousTabId = "previousTabId"
+}
+
+enum HistoryEntryRoute: Equatable {
+    case web(URL)
+    case realm(RealmRoute)
+    case localPackage(URL)
+    case localDirectory(URL)
 }
 
 /// Actrium display mode - stored in ViewModel to survive view recreation
@@ -36,6 +43,27 @@ class BrowserViewModel: ObservableObject {
 
     /// Uniquely identifies this window for native reports from its RN roots.
     let windowId = UUID()
+
+    /// Reconcile every window's stars with the bookmark store and reload open
+    /// Bookmarks system tabs after a bookmark mutation (for example toggling a
+    /// star, or deleting from the React Native Favorites or Library list).
+    /// Keeps the database the source of truth for the current URL's star and
+    /// for the rendered Bookmarks page in every window.
+    static func refreshBookmarksInAllWindows() {
+        for viewModel in liveInstances.allObjects {
+            viewModel.refreshBookmarks()
+            viewModel.reloadSystemTabs(of: .bookmarks)
+        }
+    }
+
+    /// Reload every open History system tab across all live windows after a
+    /// history mutation so background windows do not keep stale RN props.
+    static func reloadHistorySystemTabsInAllWindows() {
+        for viewModel in liveInstances.allObjects {
+            viewModel.historyVM?.loadAll()
+            viewModel.reloadSystemTabs(of: .history)
+        }
+    }
 
     /// Resolves the window's ViewModel that owns this exact Guest session.
     /// Restored tabs can share a UUID across windows, so window-scoped native
@@ -58,6 +86,9 @@ class BrowserViewModel: ObservableObject {
         }
     }
     @Published var currentTabId: UUID?
+    /// URL-keyed bookmarks. Kept separate from `tabs` so closing a tab does not
+    /// drop its bookmark; the Favorites list reads this, not the open tabs.
+    @Published private(set) var bookmarks: [AppleBrowserBookmarkItem] = []
     // Default that all tabs are left-side panel visible; overrides are recorded only when user switching
     @Published private var leftPanelVisibility: [UUID: Bool] = [:]
 
@@ -72,6 +103,18 @@ class BrowserViewModel: ObservableObject {
     /// Persistence of shaking: when a high frequency of a change in attributes (title, red dot, collection, etc.) is triggered, combined with delayed saving
     private var saveTabsWorkItem: DispatchWorkItem?
 
+    #if DEBUG
+    /// Counts debounced save requests so tests can assert that a code path
+    /// schedules persistence without waiting for the 2s debounce.
+    private(set) var scheduledSaveCount = 0
+    #endif
+
+    /// The last URL WebKit *committed* for each web tab. `tab.url` may hold a
+    /// requested address that is still loading (or never loads), so persistence
+    /// reads this map instead: only a page that has actually been shown is ever
+    /// saved and restored.
+    private var committedWebURLs: [UUID: URL] = [:]
+
     /// Current fullscreen tab ID (for iPhone only, excluding system tabs)
     @Published var fullscreenTabId: UUID?
 
@@ -83,6 +126,14 @@ class BrowserViewModel: ObservableObject {
     // mirrors it here so the Safari-style bottom bar can drive the same model.
     @Published var tabNavigationURLs: [UUID: [URL]] = [:]
     @Published var tabNavigationIndex: [UUID: Int] = [:]
+
+    /// Back/forward and loading state reported by each web tab's WKWebView.
+    /// Web tabs keep their history inside the web view, not in the arrays above.
+    @Published var webNavigationState: [UUID: WebTabNavigationState] = [:]
+
+    /// Owns this window's WKWebViews. Window-scoped because restored tab UUIDs
+    /// can repeat across iPad windows, and a web view belongs to one window.
+    let webViewHolderManager = WKWebViewHolderManager()
 
     // MARK: - System Tabs (It's a separate management, not a blend. tabs Array)
     @Published var systemTabs: [SystemTabType: Tab] = [:]
@@ -132,12 +183,21 @@ class BrowserViewModel: ObservableObject {
     private var inviteRedemptionTail: Task<RealmJoinService.VerifiedProfile, Error>?
     private var inviteRedemptionId: UUID?
 
+    /// Shared local history; Guest and ACTR visits are recorded after load.
+    weak var historyVM: HistoryViewModel?
+    private let historyVisitRecorder: ((Tab) -> Void)?
+
     var currentTab: Tab? {
         guard let currentTabId = currentTabId else { return nil }
         return tabs.first(where: { $0.id == currentTabId })
     }
 
-    init() {
+    init(
+        historyVM: HistoryViewModel? = nil,
+        historyVisitRecorder: ((Tab) -> Void)? = nil
+    ) {
+        self.historyVM = historyVM
+        self.historyVisitRecorder = historyVisitRecorder
         BrowserViewModel.active = self
         BrowserViewModel.liveInstances.add(self)
 
@@ -159,11 +219,13 @@ class BrowserViewModel: ObservableObject {
             initializeSlotPositions()
             logger.notice("📦 [BrowserViewModel] Loaded \(self.tabs.count) A Protracted Tab")
             persistBrowserPageData()
+            refreshBookmarks()
             return
         }
 
         if restoreSharedBrowserSessionIfNeeded() {
             initializeSlotPositions()
+            refreshBookmarks()
             return
         }
 
@@ -184,6 +246,7 @@ class BrowserViewModel: ObservableObject {
 
         // Initialize slot positions
         initializeSlotPositions()
+        refreshBookmarks()
     }
 
     isolated deinit {
@@ -206,11 +269,152 @@ class BrowserViewModel: ObservableObject {
         RealmServiceBindings.shared.removeWindow(windowId)
         CapabilitySessionGrantStore.shared.clearWindow(windowId)
         GuestFileImportModule.discardCachedFiles(forWindow: windowId)
+        GuestFileExportModule.discardPending(forWindow: windowId)
     }
 
     private func persistBrowserPageData() {
-        browserDataRepository.saveSession(tabs: tabs, currentTabId: currentTabId)
-        browserDataRepository.saveBookmarkedTabs(tabs)
+        // Web entries persist their last committed URL; bookmarks are written
+        // only through the explicit `setBookmark(...)` path (plus the one-time
+        // legacy migration), never as a side effect of saving tabs, so
+        // navigating a starred tab cannot create a bookmark for its new address.
+        browserDataRepository.saveSession(tabs: tabsForPersistence, currentTabId: currentTabId)
+    }
+
+    // MARK: - Bookmarks
+
+    /// Reload the URL-keyed bookmark list and reconcile each open tab's star.
+    func refreshBookmarks() {
+        // One-time migration of legacy tab flags; a no-op once the meta flag is
+        // set. Kept here so every entry path (restored session, fresh launch)
+        // migrates before the first reconcile.
+        browserDataRepository.backfillBookmarksIfNeeded(tabs)
+
+        // The list stays capped for rendering, but star membership must see
+        // every bookmark, including rows outside the newest page.
+        bookmarks = browserDataRepository.loadBookmarks()
+        let addresses = browserDataRepository.bookmarkedCanonicalAddresses()
+        let tabAddresses = tabs.compactMap { $0.url?.absoluteString }
+        let identities = BrowserDataRepository.canonicalAddresses(tabAddresses)
+        for index in tabs.indices {
+            let marked = tabs[index].url
+                .flatMap { identities[$0.absoluteString] }
+                .map { addresses.contains($0) } ?? false
+            if tabs[index].isBookmarked != marked {
+                tabs[index].isBookmarked = marked
+            }
+        }
+    }
+
+    /// Reconcile one tab's star with the URL-keyed bookmark list after its
+    /// address changes, so a tab that navigates onto (or away from) a
+    /// bookmarked page shows the correct state without a full reload.
+    func reconcileBookmarkFlag(forTabAt index: Int) {
+        guard tabs.indices.contains(index) else { return }
+        let marked: Bool
+        if let url = tabs[index].url,
+           let key = BrowserDataRepository.canonicalAddress(url) {
+            marked = browserDataRepository.bookmarkedCanonicalAddresses().contains(key)
+        } else {
+            marked = false
+        }
+        if tabs[index].isBookmarked != marked {
+            tabs[index].isBookmarked = marked
+        }
+    }
+
+    /// Set a tab's bookmark state, persisting it as a URL-keyed bookmark so it
+    /// survives the tab closing.
+    @discardableResult
+    func setBookmark(_ bookmarked: Bool, for tabId: UUID) -> Bool {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return false }
+        return setBookmark(bookmarked, forTabAt: index)
+    }
+
+    @discardableResult
+    func toggleBookmark(for tabId: UUID) -> Bool {
+        guard let tab = tabs.first(where: { $0.id == tabId }),
+              tab.supportsBookmark else { return false }
+        return setBookmark(!tab.isBookmarked, for: tabId)
+    }
+
+    @discardableResult
+    private func setBookmark(_ bookmarked: Bool, forTabAt index: Int) -> Bool {
+        let tab = tabs[index]
+        // Only http(s) pages are bookmarkable; actr:// and other schemes have
+        // no URL-keyed entry, so leave the star untouched on a rejected write.
+        guard tab.supportsBookmark, let url = tab.url else { return false }
+        let succeeded = browserDataRepository.setBookmark(
+            title: tab.title,
+            address: url.absoluteString,
+            favicon: tab.icon,
+            bookmarked: bookmarked
+        )
+        guard succeeded else { return false }
+        tabs[index].isBookmarked = bookmarked
+        NotificationCenter.default.post(
+            name: .tabBookmarkChangedFromNative,
+            object: nil,
+            userInfo: tab.runtimeBookmarkChangedUserInfo(isBookmarked: bookmarked)
+        )
+        // The bookmark store changed outside this tab's own UI action, so every
+        // window must reload its cached bookmarks and stars. Otherwise an iPad
+        // window that did not initiate the change keeps a stale (empty) star
+        // and can try to re-add the entry.
+        BrowserViewModel.refreshBookmarksInAllWindows()
+        scheduleSaveTabs()
+        return true
+    }
+
+    /// Open a URL-keyed bookmark, reusing a tab with the same sync-canonical
+    /// identity, otherwise creating a fresh web tab. Path casing stays distinct.
+    @discardableResult
+    func openBookmark(_ bookmark: AppleBrowserBookmarkItem) -> Tab? {
+        guard let url = URL(string: bookmark.address),
+              let key = BrowserDataRepository.canonicalAddress(url) else { return nil }
+        if let existing = tabs.first(where: {
+            $0.url.flatMap(BrowserDataRepository.canonicalAddress) == key
+        }) {
+            switchToTab(id: existing.id)
+            if let index = tabs.firstIndex(where: { $0.id == existing.id }) {
+                reconcileBookmarkFlag(forTabAt: index)
+            }
+            return existing
+        }
+        let tab = addNewTab()
+        // Go through the address bar funnel so this does not depend on the
+        // web-renderer path being present.
+        submitAddress(url.absoluteString)
+        return tabs.first(where: { $0.id == tab.id }) ?? tab
+    }
+
+    /// Tabs with web entries pinned to their last committed URL so a
+    /// requested-but-uncommitted address is never written to the session.
+    private var tabsForPersistence: [Tab] {
+        tabs.map { tab in
+            guard tab.isWebPage else { return tab }
+            var persisted = tab
+            persisted.url = committedWebURLs[tab.id]
+            return persisted
+        }
+    }
+
+    private func seedCommittedWebURLs(from restored: [Tab]) {
+        for tab in restored where tab.isWebPage {
+            committedWebURLs[tab.id] = tab.url
+        }
+    }
+
+    /// Records the URL WebKit has committed for a web tab. Called only from
+    /// `didCommit`/`didFinish` and settled same-document navigation handlers.
+    func markWebURLCommitted(_ url: URL?, for tabId: UUID) {
+        guard let url else { return }
+        guard committedWebURLs[tabId] != url else { return }
+        committedWebURLs[tabId] = url
+        // Persist the newly committed address now. The requested `tab.url` may
+        // already equal it, so assigning `tabs` would not fire its didSet, and an
+        // earlier debounced save could have captured the previous page (or no
+        // URL for a new tab) before this commit.
+        scheduleSaveTabs()
     }
 
     // MARK: - Tab Persistence
@@ -309,11 +513,12 @@ class BrowserViewModel: ObservableObject {
             }
 
             // Convert PersistedTab to full Tab objects
-            // actr:// tabs are not restored: their Realm Service binding and RN
-            // view are gone after a restart, so restoring the shell would show
-            // a dead tab. The user re-opens the link instead.
-            self.tabs = persistedTabs.compactMap { persistedTab in
-                if persistedTab.appUrl?.scheme?.lowercased() == "actr" { return nil }
+            // actr:// and about: tabs are not restored: their runtime binding
+            // or in-memory systemTabType is gone after a restart, so restoring
+            // the shell would show a dead tab.
+            let restoredTabs = persistedTabs.compactMap { persistedTab -> Tab? in
+                let scheme = persistedTab.appUrl?.scheme?.lowercased()
+                if scheme == "actr" || scheme == "about" { return nil }
                 return Tab(
                     id: persistedTab.id,
                     title: persistedTab.title,
@@ -326,6 +531,8 @@ class BrowserViewModel: ObservableObject {
                     scrollOffsets: persistedTab.scrollOffsets ?? [:]
                 )
             }
+            seedCommittedWebURLs(from: restoredTabs)
+            self.tabs = restoredTabs
             guard !tabs.isEmpty else {
                 logger.debug("📭 [BrowserViewModel] Only actr:// tabs were persisted; starting fresh")
                 return false
@@ -357,6 +564,7 @@ class BrowserViewModel: ObservableObject {
             return false
         }
 
+        seedCommittedWebURLs(from: restoredSession.tabs)
         tabs = restoredSession.tabs
         currentTabId = restoredSession.currentTabId ?? restoredSession.tabs.first?.id
         saveTabsWorkItem?.cancel()
@@ -440,54 +648,57 @@ class BrowserViewModel: ObservableObject {
     /// 400pt @1x Clear enough on two platforms, single memory protocol 50KB.
     static let snapshotTargetWidth: CGFloat = 400
 
-    /// Open or get a system tab (History, Bookmarks, Settings)
-    /// System tabs are managed separately from regular tabs
-    /// Returns the system tab (creates if doesn't exist)
+    /// Open or focus a system page.
+    /// Tab-backed pages (History, Bookmarks, Login) live in `tabs` with an
+    /// `about:` URL like macOS; Settings and Global Search stay in `systemTabs`.
     @discardableResult
     func openSystemTab(
         _ type: SystemTabType,
         additionalProps: [String: Any]? = nil,
         replaceAdditionalProps: Bool = false
     ) -> Tab {
-        // Comment in Chinese:login Yes. iPad End needs to be included in normal tabs The system,
-        // Existing TabBar / currentTab / Focus Modes are all around tabs Work.
-        // If you keep it on systemTabs, the login signer is created but the host is unable to focus and present correctly.
-        if type == .login {
+        if type.isTabBacked {
+            refreshSystemTabData(type)
+            currentSystemTabType = nil
+
             if let existingTabIndex = tabs.firstIndex(where: { $0.systemTabType == type }) {
                 var existingTab = tabs[existingTabIndex]
                 if replaceAdditionalProps {
                     existingTab.additionalProps = additionalProps
-                    existingTab.reloadNonce &+= 1
-                    tabs[existingTabIndex] = existingTab
                 } else if let additionalProps = additionalProps {
                     existingTab.additionalProps = additionalProps
-                    existingTab.reloadNonce &+= 1
-                    tabs[existingTabIndex] = existingTab
                 }
+                existingTab.url = type.aboutURL
+                // `switchToTab` reloads data and bumps `reloadNonce` when the
+                // tab is not already selected; avoid bumping it twice.
+                if currentTabId == existingTab.id {
+                    existingTab.reloadNonce &+= 1
+                }
+                tabs[existingTabIndex] = existingTab
 
-                // Comment in Chinese: Unified switchToTab, replace the host's existing page sign to switch the notification and status sync link.
                 switchToTab(id: existingTab.id)
-                logger.debug("🔄 Return existing login tags: \(type.title)")
-                return existingTab
+                scheduleSaveTabs()
+                logger.debug("🔄 Return existing system tab: \(type.title)")
+                return tabs[existingTabIndex]
             }
 
             let newTab = Tab(
                 id: UUID(),
                 title: type.title,
+                url: type.aboutURL,
                 systemTabType: type,
                 backgroundColor: "#1e1e1e",
                 additionalProps: additionalProps
             )
             tabs.append(newTab)
             tabSlotPositions[newTab.id] = tabs.count - 1
-            logger.notice(" Created Login Tab: \(type.title)")
+            logger.notice(" Created System Tab: \(type.title)")
 
             NotificationCenter.default.post(
                 name: .tabOpenedFromNative,
                 object: nil,
                 userInfo: tabOpenedUserInfo(for: newTab, systemTabType: type)
             )
-            // Comment: Switch as soon as the new one is finished, guaranteed iPad End Selected,Focus Modes and RN The side events are consistent.
             switchToTab(id: newTab.id)
             return newTab
         }
@@ -512,6 +723,7 @@ class BrowserViewModel: ObservableObject {
         let newTab = Tab(
             id: UUID(),
             title: type.title,
+            url: type.aboutURL,
             systemTabType: type,
             backgroundColor: "#1e1e1e",  // Dark background for system tabs
             additionalProps: additionalProps
@@ -529,8 +741,36 @@ class BrowserViewModel: ObservableObject {
         return newTab
     }
 
+    private func refreshSystemTabData(_ type: SystemTabType) {
+        switch type {
+        case .history:
+            historyVM?.loadAll()
+        case .bookmarks:
+            refreshBookmarks()
+        default:
+            break
+        }
+    }
+
+    private func reloadSystemTabs(of type: SystemTabType) {
+        for index in tabs.indices where tabs[index].systemTabType == type {
+            tabs[index].reloadNonce &+= 1
+        }
+    }
+
     /// Reload system tab by incrementing reloadNonce
     func reloadSystemTab(_ type: SystemTabType) {
+        if type.isTabBacked {
+            guard let index = tabs.firstIndex(where: { $0.systemTabType == type }) else {
+                logger.warning("⚠️ [reloadSystemTab] System tab does not exist: \(type.title)")
+                return
+            }
+            refreshSystemTabData(type)
+            tabs[index].reloadNonce &+= 1
+            objectWillChange.send()
+            return
+        }
+
         guard var tab = systemTabs[type] else {
             logger.warning("⚠️ [reloadSystemTab] System tag does not exist: \(type.title)")
             return
@@ -571,7 +811,7 @@ class BrowserViewModel: ObservableObject {
         return userInfo
     }
 
-    private func tabUpdatedUserInfo(
+    func tabUpdatedUserInfo(
         tabId: UUID,
         title: String?,
         icon: String?,
@@ -596,6 +836,16 @@ class BrowserViewModel: ObservableObject {
 
         if let tab = targetTab {
             logger.debug("🔄 Switch to Tab: \(tab.title)")
+        }
+        if let index = tabs.firstIndex(where: { $0.id == id }),
+           let systemType = tabs[index].systemTabType,
+           systemType == .history || systemType == .bookmarks {
+            // Switching back to an open library page must reload its data and
+            // push fresh props to RN instead of showing stale rows.
+            refreshSystemTabData(systemType)
+            if previousTabId != id {
+                tabs[index].reloadNonce &+= 1
+            }
         }
         currentTabId = id
         // Ensure Actrium is in focus mode when switching tabs
@@ -645,10 +895,16 @@ class BrowserViewModel: ObservableObject {
         realmNavigations.removeValue(forKey: id)?.task.cancel()
         RealmServiceBindings.shared.remove(id, windowId: windowId)
         capabilitySessionGrants.clear(tabId: id, windowId: windowId)
+        GuestLocalStorageManager.shared.remove(id)
         GuestFileImportModule.discardCachedFiles(forTab: id, windowId: windowId)
 
         // Cleans up caches View
         ActriumReactNativeHost.shared.removeViewForTab(tabId: id, windowId: windowId)
+        webViewHolderManager.remove(tabId: id)
+        webNavigationState.removeValue(forKey: id)
+        committedWebURLs.removeValue(forKey: id)
+        tabNavigationURLs.removeValue(forKey: id)
+        tabNavigationIndex.removeValue(forKey: id)
 
         // Clean up the snapshot.
         tabSnapshots.removeValue(forKey: id)
@@ -753,7 +1009,7 @@ class BrowserViewModel: ObservableObject {
     }
 
     private func savePersistedTabsOnly() {
-        let persistedTabs = tabs.map { PersistedTab(from: $0) }
+        let persistedTabs = tabsForPersistence.map { PersistedTab(from: $0) }
         do {
             let data = try JSONEncoder().encode(persistedTabs)
             UserDefaults.standard.set(data, forKey: tabsKey)
@@ -767,6 +1023,9 @@ class BrowserViewModel: ObservableObject {
     /// Divelproof saving:2 Multiple calls in seconds are only last time.
     /// Apply to HF properties changes (titles, red dots, collections, etc.) to avoid each change triggering disk I/O.
     func scheduleSaveTabs() {
+        #if DEBUG
+        scheduledSaveCount += 1
+        #endif
         saveTabsWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             self?.saveTabs()
@@ -812,6 +1071,9 @@ class BrowserViewModel: ObservableObject {
             ActriumReactNativeHost.shared.removeViewForTab(tabId: tab.id, windowId: windowId)
             releasedCount += 1
         }
+
+        // Web tabs hold a full WKWebView each; drop the inactive ones too.
+        webViewHolderManager.releaseInactiveWebViews(keeping: activeTabId)
 
         // 2. Release a copy of the snapshot memory (reduced disk copy, loaded as required)
         let snapshotCount = tabSnapshots.count
@@ -1256,6 +1518,7 @@ class BrowserViewModel: ObservableObject {
         }
         if let appUrl = appUrl {
             tabs[index].url = appUrl
+            reconcileBookmarkFlag(forTabAt: index)
             // RN reported a settled address: keep the shell's back/forward stack
             // in step with what the page actually loaded.
             recordVisitedURL(appUrl, for: currentTabId)
@@ -1369,6 +1632,10 @@ class BrowserViewModel: ObservableObject {
             tabs[index].contractName = manifestInfo.contractName
             tabs[index].contractVersion = manifestInfo.contractVersion
             tabs[index].permissions = manifestInfo.permissions
+            tabs[index].capabilityManifestJSON = manifestInfo.capabilityManifestJSON
+            if isDirectory.boolValue {
+                tabs[index].localStorageOrigin = manifestInfo.storageOrigin(devDirectory: resolvedURL)
+            }
             tabs[index].leftPanelDefaultVisible = manifestInfo.leftPanelDefaultVisible
             tabs[index].rightPanelDefaultVisible = manifestInfo.rightPanelDefaultVisible
             leftPanelVisibility[tabs[index].id] = manifestInfo.leftPanelDefaultVisible
@@ -1550,7 +1817,8 @@ class BrowserViewModel: ObservableObject {
             appendRuntimeTab(
                 title: resolvedURL.deletingPathExtension().lastPathComponent,
                 sourceURL: resolvedURL,
-                htmlContent: fallbackHTML
+                htmlContent: fallbackHTML,
+                recordsHistory: false
             )
         }
     }
@@ -1569,7 +1837,10 @@ class BrowserViewModel: ObservableObject {
         recordsHistory: Bool = true,
         checkCurrent: (@MainActor () throws -> Void)? = nil,
         requireSignature: Bool = false,
-        additionalTrustedKeys: [Data] = []
+        additionalTrustedKeys: [Data] = [],
+        localStorageOrigin: String? = nil,
+        localStoragePublisherIdentity: String? = nil,
+        preparedLocalStorage: PreparedLocalStorage? = nil
     ) async throws {
         let resolvedURL = fileURL.standardizedFileURL
         guard FileManager.default.fileExists(atPath: resolvedURL.path) else {
@@ -1609,6 +1880,12 @@ class BrowserViewModel: ObservableObject {
                 additionalTrustedKeys: additionalTrustedKeys
             )
             let tabTitle = manifestInfo.name ?? resolvedURL.deletingPathExtension().lastPathComponent
+            // Realm fronts pass their signed origin explicitly; a local dev
+            // directory derives its `dev:<path>` origin here. Local .actr
+            // archives have neither a verified key nor a dev directory, so
+            // they get no storage origin.
+            let storageOrigin = localStorageOrigin
+                ?? manifestInfo.storageOrigin(devDirectory: isDirectory.boolValue ? resolvedURL : nil)
 
             let guestScript = readGuestScript(fromRoot: rootDir)
 
@@ -1644,7 +1921,10 @@ class BrowserViewModel: ObservableObject {
                         rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
                         replacingTabId: replacingTabId,
                         realmAddress: realmAddress,
-                        recordsHistory: recordsHistory
+                        recordsHistory: recordsHistory,
+                        localStorageOrigin: storageOrigin,
+                        localStoragePublisherIdentity: localStoragePublisherIdentity,
+                        preparedLocalStorage: preparedLocalStorage
                     )
                 } else if leftPanelScript != nil || rightPanelScript != nil {
                     self.appendRuntimeTab(
@@ -1661,7 +1941,10 @@ class BrowserViewModel: ObservableObject {
                         rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
                         replacingTabId: replacingTabId,
                         realmAddress: realmAddress,
-                        recordsHistory: recordsHistory
+                        recordsHistory: recordsHistory,
+                        localStorageOrigin: storageOrigin,
+                        localStoragePublisherIdentity: localStoragePublisherIdentity,
+                        preparedLocalStorage: preparedLocalStorage
                     )
                 } else if let script = guestScript {
                     self.appendRuntimeTab(
@@ -1675,7 +1958,10 @@ class BrowserViewModel: ObservableObject {
                         capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                         replacingTabId: replacingTabId,
                         realmAddress: realmAddress,
-                        recordsHistory: recordsHistory
+                        recordsHistory: recordsHistory,
+                        localStorageOrigin: storageOrigin,
+                        localStoragePublisherIdentity: localStoragePublisherIdentity,
+                        preparedLocalStorage: preparedLocalStorage
                     )
                 } else {
                     let html = self.renderACTRInfoHTML(
@@ -1708,7 +1994,8 @@ class BrowserViewModel: ObservableObject {
                 self.appendRuntimeTab(
                     title: resolvedURL.deletingPathExtension().lastPathComponent,
                     sourceURL: resolvedURL,
-                    htmlContent: fallbackHTML
+                    htmlContent: fallbackHTML,
+                    recordsHistory: false
                 )
             }
         }
@@ -1724,6 +2011,7 @@ class BrowserViewModel: ObservableObject {
 
         do {
             let manifestInfo = try readPackageManifest(fromRoot: directoryURL)
+            let storageOrigin = manifestInfo.storageOrigin(devDirectory: directoryURL)
             let tabTitle = manifestInfo.name ?? directoryURL.lastPathComponent
             logger.debug("📂 [loadFromDevDirectory] Load Development Directory: \(tabTitle)")
 
@@ -1757,8 +2045,10 @@ class BrowserViewModel: ObservableObject {
                         contractName: manifestInfo.contractName,
                         contractVersion: manifestInfo.contractVersion,
                         permissions: manifestInfo.permissions,
+                        capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                         leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
-                        rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible
+                        rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
+                        localStorageOrigin: storageOrigin
                     )
                 } else if leftPanelScript != nil || rightPanelScript != nil {
                     self?.appendRuntimeTab(
@@ -1770,8 +2060,10 @@ class BrowserViewModel: ObservableObject {
                         contractName: manifestInfo.contractName,
                         contractVersion: manifestInfo.contractVersion,
                         permissions: manifestInfo.permissions,
+                        capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                         leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
-                        rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible
+                        rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
+                        localStorageOrigin: storageOrigin
                     )
                 } else if let script = guestScript {
                     self?.appendRuntimeTab(
@@ -1781,7 +2073,9 @@ class BrowserViewModel: ObservableObject {
                         guestScript: script,
                         contractName: manifestInfo.contractName,
                         contractVersion: manifestInfo.contractVersion,
-                        permissions: manifestInfo.permissions
+                        permissions: manifestInfo.permissions,
+                        capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
+                        localStorageOrigin: storageOrigin
                     )
                 } else {
                     logger.warning(" [loadFromDevDirectory] No script file found")
@@ -1789,6 +2083,80 @@ class BrowserViewModel: ObservableObject {
             }
         } catch {
             logger.error(" Development directory load failed:\(error.localizedDescription)")
+        }
+    }
+
+    static func historyEntryRoute(
+        for url: URL,
+        fileManager: FileManager = .default
+    ) -> HistoryEntryRoute? {
+        if BrowserDataRepository.isBrowserPageURL(url) {
+            return .web(url)
+        }
+        if let route = RealmLinkRouter.route(url.absoluteString) {
+            return .realm(route)
+        }
+        guard url.isFileURL else { return nil }
+
+        let resolvedURL = url.standardizedFileURL
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: resolvedURL.path, isDirectory: &isDirectory) else {
+            return nil
+        }
+        return isDirectory.boolValue
+            ? .localDirectory(resolvedURL)
+            : .localPackage(resolvedURL)
+    }
+
+    /// Entry point from `submitAddress`: route an actr:// address or a bare
+    /// `ri_` invite into the Realm funnel, creating a shell tab to replace
+    /// when no tab is selected.
+    func openRealmRoute(_ route: RealmRoute) {
+        if currentTabId == nil {
+            addNewTab(focus: true)
+        }
+        switch route {
+        case .invite(let code):
+            do {
+                let address = try RealmJoinService.address(forInvite: code)
+                openRealmAddress(address, inviteText: code)
+            } catch {
+                presentRealmLinkError(error)
+            }
+        case .address(let address):
+            openRealmAddress(address)
+        }
+    }
+
+    /// Opens any persisted history destination through its dedicated loader.
+    /// Web and Realm entries can reuse the current start-page tab; local Guest
+    /// loaders retain their existing new-tab behavior.
+    @discardableResult
+    func openHistoryEntry(_ url: URL, inNewTab: Bool = false) -> HistoryEntryRoute? {
+        guard let route = Self.historyEntryRoute(for: url) else { return nil }
+        switch route {
+        case .web(let url):
+            let tab = inNewTab ? addNewTab() : (currentTab ?? addNewTab())
+            navigateCurrentTabToWebURL(url, tabId: tab.id)
+        case .realm(let route):
+            if inNewTab {
+                addNewTab()
+            }
+            openRealmRoute(route)
+        case .localPackage(let url):
+            importACTRPackage(from: url)
+        case .localDirectory(let url):
+            loadFromDevDirectory(url)
+        }
+        return route
+    }
+
+    private func recordVisit(_ tab: Tab, when shouldRecord: Bool = true) {
+        guard shouldRecord else { return }
+        if let historyVisitRecorder {
+            historyVisitRecorder(tab)
+        } else {
+            historyVM?.recordVisit(tab: tab)
         }
     }
 
@@ -1811,7 +2179,10 @@ class BrowserViewModel: ObservableObject {
         rightPanelDefaultVisible: Bool = false,
         replacingTabId: UUID? = nil,
         realmAddress: URL? = nil,
-        recordsHistory: Bool = true
+        recordsHistory: Bool = true,
+        localStorageOrigin: String? = nil,
+        localStoragePublisherIdentity: String? = nil,
+        preparedLocalStorage: PreparedLocalStorage? = nil
     ) {
         // Same-tab replace (actr:// discovery funnel): update the originating
         // tab in place so the address bar replaces instead of a second tab
@@ -1828,9 +2199,16 @@ class BrowserViewModel: ObservableObject {
                 for: replacingTabId, windowId: windowId
             ).revision
             GuestFileImportModule.discardCachedFiles(forTab: replacingTabId, windowId: windowId)
+            // A web tab replaced in place by a Realm must release its cached
+            // WKWebView: the reused tab id would otherwise leave the stale
+            // holder running and its callbacks driving the new Guest tab.
+            webViewHolderManager.remove(tabId: replacingTabId)
+            webNavigationState.removeValue(forKey: replacingTabId)
+            committedWebURLs.removeValue(forKey: replacingTabId)
             tabs[index].scrollOffsets = [:]
             tabs[index].title = title
             tabs[index].url = realmAddress ?? sourceURL
+            reconcileBookmarkFlag(forTabAt: index)
             tabs[index].appId = appId
             tabs[index].htmlContent = htmlContent
             tabs[index].systemTabType = nil
@@ -1844,6 +2222,9 @@ class BrowserViewModel: ObservableObject {
             tabs[index].contractVersion = contractVersion
             tabs[index].permissions = permissions
             tabs[index].capabilityManifestJSON = capabilityManifestJSON
+            tabs[index].localStorageOrigin = localStorageOrigin
+            tabs[index].localStoragePublisherIdentity = localStoragePublisherIdentity
+            tabs[index].preparedLocalStorage = preparedLocalStorage
             tabs[index].leftPanelDefaultVisible = leftPanelDefaultVisible
             tabs[index].rightPanelDefaultVisible = rightPanelDefaultVisible
             tabs[index].status = .alive
@@ -1866,6 +2247,8 @@ class BrowserViewModel: ObservableObject {
             if let realmAddress, recordsHistory {
                 recordVisitedURL(realmAddress, for: replacingTabId)
             }
+            // Realm visits wait until activation has installed the final title.
+            recordVisit(tabs[index], when: recordsHistory && realmAddress == nil)
             logger.notice(" Loaded .actr (replaced tab): \(title)")
             return
         }
@@ -1881,6 +2264,9 @@ class BrowserViewModel: ObservableObject {
             unifiedScript: unifiedScript,
             guestExtractedPath: guestExtractedPath,
             capabilityManifestJSON: capabilityManifestJSON,
+            localStorageOrigin: localStorageOrigin,
+            localStoragePublisherIdentity: localStoragePublisherIdentity,
+            preparedLocalStorage: preparedLocalStorage,
             guestEntry: guestEntry,
             contractName: contractName,
             contractVersion: contractVersion,
@@ -1915,6 +2301,8 @@ class BrowserViewModel: ObservableObject {
             object: nil,
             userInfo: tabOpenedUserInfo(for: newTab)
         )
+        // Realm visits are recorded once, after their final activation below.
+        recordVisit(newTab, when: recordsHistory && realmAddress == nil)
     }
 
     private func unzipActrPackage(archive: URL, to destination: URL) throws {
@@ -2047,11 +2435,18 @@ extension BrowserViewModel {
 
     func canGoBack(for tabId: UUID?) -> Bool {
         guard let tabId else { return false }
+        if isWebTab(tabId) {
+            return webNavigationState[tabId]?.canGoBack ?? false
+        }
         return (tabNavigationIndex[tabId] ?? 0) > 0
     }
 
     func canGoForward(for tabId: UUID?) -> Bool {
-        guard let tabId, let urls = tabNavigationURLs[tabId] else { return false }
+        guard let tabId else { return false }
+        if isWebTab(tabId) {
+            return webNavigationState[tabId]?.canGoForward ?? false
+        }
+        guard let urls = tabNavigationURLs[tabId] else { return false }
         return (tabNavigationIndex[tabId] ?? 0) < urls.count - 1
     }
 
@@ -2072,13 +2467,23 @@ extension BrowserViewModel {
     }
 
     func goBack() {
-        guard let tabId = currentTabId, canGoBack(for: tabId) else { return }
+        guard let tabId = currentTabId else { return }
+        if isWebTab(tabId) {
+            webViewHolderManager.existingHolder(for: tabId)?.goBack()
+            return
+        }
+        guard canGoBack(for: tabId) else { return }
         let index = (tabNavigationIndex[tabId] ?? 0) - 1
         applyNavigationEntry(at: index, for: tabId)
     }
 
     func goForward() {
-        guard let tabId = currentTabId, canGoForward(for: tabId) else { return }
+        guard let tabId = currentTabId else { return }
+        if isWebTab(tabId) {
+            webViewHolderManager.existingHolder(for: tabId)?.goForward()
+            return
+        }
+        guard canGoForward(for: tabId) else { return }
         let index = (tabNavigationIndex[tabId] ?? 0) + 1
         applyNavigationEntry(at: index, for: tabId)
     }
@@ -2088,6 +2493,37 @@ extension BrowserViewModel {
     func submitAddress(_ input: String) {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+
+        // `about:` system pages never go through resolveAddress (which requires
+        // a host) or fall back to global search. Unknown about: URLs are rejected.
+        if trimmed.lowercased().hasPrefix("about:") {
+            guard let systemType = SystemTabType.from(input: trimmed) else { return }
+            guard systemType.isTabBacked else {
+                // Overlay-backed pages (Settings, Global Search) keep the
+                // current tab intact and never enter its navigation stack.
+                if systemType == .globalSearch {
+                    previousSystemTabType = currentSystemTabType
+                }
+                openSystemTab(systemType)
+                if systemType == .globalSearch {
+                    currentSystemTabType = .globalSearch
+                } else {
+                    NotificationCenter.default.post(
+                        name: .openTabFromRN,
+                        object: nil,
+                        userInfo: [RuntimeBridgeContract.systemAppType: systemType.rawValue]
+                    )
+                }
+                return
+            }
+            if let tabId = currentTabId {
+                recordVisitedURL(systemType.aboutURL, for: tabId)
+                navigateCurrentTabToSystemPage(systemType, tabId: tabId)
+            } else {
+                openSystemTab(systemType)
+            }
+            return
+        }
 
         // actr:// links and bare ri_ invites take the Realm discovery funnel;
         // resolveAddress would misclassify actr:// as a plain custom-scheme URL.
@@ -2108,8 +2544,88 @@ extension BrowserViewModel {
             return
         }
 
+        // Ordinary http/https addresses render in WKWebView. Other schemes
+        // keep the in-memory navigation stack and existing guest handling.
+        let scheme = url.scheme?.lowercased()
+        if scheme == "http" || scheme == "https" {
+            navigateCurrentTabToWebURL(url, tabId: tabId)
+            return
+        }
+
         recordVisitedURL(url, for: tabId)
         applyNavigationEntry(at: tabNavigationIndex[tabId] ?? 0, for: tabId)
+    }
+
+    /// Converts the tab into an ordinary web tab and loads `url` in WKWebView.
+    ///
+    /// All guest runtime markers are cleared so `Tab.isWebPage` becomes true,
+    /// and the RN root view is removed so the two hosts never coexist.
+    func navigateCurrentTabToWebURL(_ url: URL, tabId: UUID? = nil) {
+        guard let tabId = tabId ?? currentTabId,
+              let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+
+        // Re-submitting the address a web tab already shows reloads in place.
+        // Keep WebKit's back/forward history and publish the unchanged state so
+        // the toolbar's Back button is not disabled.
+        if tabs[index].isWebPage, tabs[index].url == url {
+            if let holder = webViewHolderManager.existingHolder(for: tabId) {
+                holder.reload()
+                holder.publishNavigationState()
+            }
+            return
+        }
+
+        let wasWebPage = tabs[index].isWebPage
+
+        // Stop any in-flight Realm navigation and detach its service binding.
+        realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+        RealmServiceBindings.shared.remove(tabId, windowId: windowId)
+        capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
+        ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId, windowId: windowId)
+
+        // Clear system page and every guest marker checked by `Tab.hasGuestRuntime`.
+        tabs[index].systemTabType = nil
+        tabs[index].appId = nil
+        tabs[index].htmlContent = nil
+        tabs[index].guestScript = nil
+        tabs[index].leftPanelScript = nil
+        tabs[index].rightPanelScript = nil
+        tabs[index].unifiedScript = nil
+        tabs[index].guestExtractedPath = nil
+        tabs[index].capabilityManifestJSON = nil
+        tabs[index].localStorageOrigin = nil
+        tabs[index].localStoragePublisherIdentity = nil
+        tabs[index].preparedLocalStorage = nil
+        GuestLocalStorageManager.shared.remove(tabId)
+        tabs[index].guestEntry = nil
+
+        tabs[index].url = url
+        tabs[index].title = url.host ?? url.absoluteString
+        tabs[index].reloadNonce &+= 1
+        tabs[index].scrollOffsets = [:]
+        // The star follows the address: navigating onto a saved page lights it,
+        // navigating away clears it.
+        reconcileBookmarkFlag(forTabAt: index)
+
+        // A newly converted tab has no web history yet. An existing web tab
+        // keeps its WebKit history, so its state must not be wiped here.
+        if !wasWebPage {
+            tabNavigationURLs.removeValue(forKey: tabId)
+            tabNavigationIndex.removeValue(forKey: tabId)
+            webNavigationState[tabId] = WebTabNavigationState()
+        }
+
+        NotificationCenter.default.post(
+            name: .tabUpdatedFromNative,
+            object: nil,
+            userInfo: tabUpdatedUserInfo(
+                tabId: tabId,
+                title: tabs[index].title,
+                icon: nil,
+                appUrl: url
+            )
+        )
+        scheduleSaveTabs()
     }
 
     /// What the address pill shows: the settled address, else the page title.
@@ -2171,8 +2687,24 @@ extension BrowserViewModel {
         }
         // A regular history navigation supersedes any Realm replay in flight.
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+
+        if let systemType = SystemTabType.from(url: url) {
+            // Overlay-backed pages never enter the tab navigation stack; leave
+            // the current index untouched if a stale entry is encountered.
+            guard systemType.isTabBacked else { return }
+            tabNavigationIndex[tabId] = index
+            navigateCurrentTabToSystemPage(systemType, tabId: tabId)
+            return
+        }
         tabNavigationIndex[tabId] = index
+
+        tabs[tabIndex].systemTabType = nil
         tabs[tabIndex].url = url
+        // `navigateCurrentTabToSystemPage` clears the committed web URL; seed
+        // it here so persisting before the recreated WKWebView commits keeps
+        // the restored address instead of writing `nil`.
+        committedWebURLs[tabId] = url
+        reconcileBookmarkFlag(forTabAt: tabIndex)
 
         // RN consumes the same `onTabUpdated` event it already handles for
         // title/icon, so no new bridge event is required.
@@ -2182,6 +2714,93 @@ extension BrowserViewModel {
             userInfo: tabUpdatedUserInfo(tabId: tabId, title: nil, icon: nil, appUrl: url)
         )
         scheduleSaveTabs()
+    }
+
+    /// Converts the tab in place into a tab-backed `about:` system page,
+    /// detaching any Guest runtime or WKWebView state previously hosted by it.
+    func navigateCurrentTabToSystemPage(_ type: SystemTabType, tabId: UUID? = nil) {
+        guard let tabId = tabId ?? currentTabId,
+              let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+
+        let url = type.aboutURL
+
+        realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+        RealmServiceBindings.shared.remove(tabId, windowId: windowId)
+        capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
+        ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId, windowId: windowId)
+        webViewHolderManager.remove(tabId: tabId)
+        webNavigationState.removeValue(forKey: tabId)
+        committedWebURLs.removeValue(forKey: tabId)
+
+        tabs[index].appId = nil
+        tabs[index].htmlContent = nil
+        tabs[index].guestScript = nil
+        tabs[index].leftPanelScript = nil
+        tabs[index].rightPanelScript = nil
+        tabs[index].unifiedScript = nil
+        tabs[index].guestExtractedPath = nil
+        tabs[index].capabilityManifestJSON = nil
+        tabs[index].localStorageOrigin = nil
+        tabs[index].localStoragePublisherIdentity = nil
+        tabs[index].preparedLocalStorage = nil
+        GuestLocalStorageManager.shared.remove(tabId)
+        tabs[index].guestEntry = nil
+
+        tabs[index].systemTabType = type
+        tabs[index].url = url
+        tabs[index].title = type.title
+        tabs[index].reloadNonce &+= 1
+        tabs[index].scrollOffsets = [:]
+        reconcileBookmarkFlag(forTabAt: index)
+
+        currentSystemTabType = nil
+        refreshSystemTabData(type)
+
+        NotificationCenter.default.post(
+            name: .tabUpdatedFromNative,
+            object: nil,
+            userInfo: tabUpdatedUserInfo(
+                tabId: tabId,
+                title: tabs[index].title,
+                icon: nil,
+                appUrl: url
+            )
+        )
+        scheduleSaveTabs()
+    }
+
+    // MARK: - Library system page actions (from RN)
+
+    func openBookmarkFromLibrary(tabId: UUID, bookmarkId: String) {
+        guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .bookmarks }),
+              let bookmark = BrowserDataRepository.shared.loadBookmarks().first(where: { $0.id == bookmarkId }),
+              let url = URL(string: bookmark.address) else { return }
+        openHistoryEntry(url, inNewTab: true)
+    }
+
+    func deleteBookmarkFromLibrary(tabId: UUID, bookmarkId: String) {
+        guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .bookmarks }),
+              let bookmark = BrowserDataRepository.shared.loadBookmarks().first(where: { $0.id == bookmarkId }) else { return }
+        guard BrowserDataRepository.shared.deleteBookmark(address: bookmark.address) else { return }
+        BrowserViewModel.refreshBookmarksInAllWindows()
+    }
+
+    func setHistoryPage(tabId: UUID, page: Int) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId && $0.systemTabType == .history }) else { return }
+        historyVM?.loadAll()
+        let count = LibraryTabData.historyPageCount(itemCount: historyVM?.allItems.count ?? 0)
+        guard (0..<count).contains(page), tabs[index].historyPageIndex != page else { return }
+        tabs[index].historyPageIndex = page
+        tabs[index].reloadNonce &+= 1
+    }
+
+    func deleteHistoryItemFromLibrary(tabId: UUID, itemId: String) {
+        guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .history }),
+              let uuid = UUID(uuidString: itemId) else { return }
+        historyVM?.loadAll()
+        guard let item = historyVM?.allItems.first(where: { $0.id == uuid }) else { return }
+        historyVM?.deleteItem(item)
+        BrowserViewModel.reloadHistorySystemTabsInAllWindows()
     }
 }
 
@@ -2194,6 +2813,18 @@ extension BrowserViewModel {
     /// view yet, in which case the previous snapshot is left in place.
     @discardableResult
     func captureTabSnapshot(for tabId: UUID) -> Bool {
+        // Web tabs snapshot their WKWebView asynchronously; there is no
+        // synchronous UIKit view to draw here.
+        if isWebTab(tabId) {
+            guard webViewHolderManager.existingHolder(for: tabId) != nil else {
+                return false
+            }
+            webViewHolderManager.takeSnapshot(for: tabId) { [weak self] image in
+                self?.setTabSnapshot(image, for: tabId)
+            }
+            return true
+        }
+
         guard let view = ActriumReactNativeHost.shared.cachedViewForTab(
             tabId: tabId,
             windowId: windowId
@@ -2246,26 +2877,6 @@ extension BrowserViewModel {
 /// Realm Profile verification, invite redemption, Front digest + manifest
 /// signature verification — is identical to macOS.
 extension BrowserViewModel {
-    /// Entry point from `submitAddress`: route an actr:// address or a bare
-    /// `ri_` invite into the Realm funnel, creating a shell tab to replace
-    /// when no tab is selected.
-    func openRealmRoute(_ route: RealmRoute) {
-        if currentTabId == nil {
-            addNewTab(focus: true)
-        }
-        switch route {
-        case .invite(let code):
-            do {
-                let address = try RealmJoinService.address(forInvite: code)
-                openRealmAddress(address, inviteText: code)
-            } catch {
-                presentRealmLinkError(error)
-            }
-        case .address(let address):
-            openRealmAddress(address)
-        }
-    }
-
     /// Strips the one-time invite out of the link before anything is stored,
     /// parses the address, and kicks off discovery. The invite never reaches
     /// the tab URL, history, or the persisted session.
@@ -2479,6 +3090,9 @@ extension BrowserViewModel {
                 let publisher = try await realmPublisher(for: profile.packageType)
                 try Task.checkCancellation()
                 guard try profileIsCurrent() else { return }
+                guard let publisherIdentity = publisher.storageIdentity else {
+                    throw GuestLocalStorageError.InvalidPublisher(message: "Verified Publisher identity is missing.")
+                }
                 let publisherKeys = publisher.fixedArchiveVerificationKeys
 
                 let digest = profile.packageSha256.lowercased()
@@ -2540,6 +3154,27 @@ extension BrowserViewModel {
                 }
                 guard try profileIsCurrent() else { return }
 
+                // Guest local storage: resolve the signed origin before the
+                // front is imported. A failure here (e.g. migration consent,
+                // which iOS does not offer) only costs this tab its storage.
+                let storageOrigin = manifest.storageOrigin(
+                    devDirectory: nil, applicationTemplateId: profile.applicationTemplateId
+                )
+                let preparedStorage: PreparedLocalStorage?
+                do {
+                    preparedStorage = try await GuestLocalStorageManager.shared.prepareForActivation(
+                        origin: storageOrigin, publisherIdentity: publisherIdentity,
+                        manifest: manifest.capabilityManifestJSON, permissions: manifest.permissions
+                    )
+                } catch {
+                    logger.warning("Realm \(realmName): local storage preparation failed: \(error)")
+                    preparedStorage = nil
+                }
+                try await RealmProfileStore.requirePublisherKeys(
+                    [.init(publicKey: verified.trustedKey, domain: publisher.domain)],
+                    database: GuestStorageDatabase.shared
+                )
+
                 try await importACTRPackageAsync(
                     from: frontDirectory,
                     replacingTabId: replacingTabId,
@@ -2547,7 +3182,10 @@ extension BrowserViewModel {
                     recordsHistory: recordsHistory,
                     checkCurrent: checkCurrent,
                     requireSignature: true,
-                    additionalTrustedKeys: publisherKeys
+                    additionalTrustedKeys: publisherKeys,
+                    localStorageOrigin: storageOrigin,
+                    localStoragePublisherIdentity: publisherIdentity,
+                    preparedLocalStorage: preparedStorage
                 )
                 try checkCurrent()
                 if let binding = candidateBinding {
@@ -2558,6 +3196,7 @@ extension BrowserViewModel {
                 }
                 if let index = tabs.firstIndex(where: { $0.id == replacingTabId }) {
                     tabs[index].title = instanceTitle
+                    recordVisit(tabs[index], when: recordsHistory)
                     if recordsHistory {
                         recordVisitedURL(address, for: replacingTabId)
                     }
@@ -2639,8 +3278,8 @@ extension BrowserViewModel {
         guard let body = String(data: data, encoding: .utf8) else {
             throw RealmServiceError(message: "The Publisher information is not valid text.")
         }
-        return try RealmProfileStore.acceptPublisher(
-            body: body, domain: domain, preferences: .standard
+        return try await RealmProfileStore.acceptPublisher(
+            body: body, domain: domain, preferences: .standard, database: GuestStorageDatabase.shared
         )
     }
 

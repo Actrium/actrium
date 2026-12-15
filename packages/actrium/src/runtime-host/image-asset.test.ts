@@ -96,3 +96,19 @@ describe('isAllowedImageSource', () => {
     });
   });
 });
+
+test('only a current non-image preview can open the native document viewer', async () => {
+  const requests = createFilePreviewRequests();
+  const calls: string[] = [];
+  const show = (uri: string) => calls.push(uri);
+  const document = async () => { calls.push('document'); };
+  await requests.open('a', async () => 'image', show, document);
+  const pending = requests.open('b', async () => null, show, document);
+  requests.invalidate('b');
+  await pending;
+  await requests.open('c', async () => null, show, document);
+  expect(calls).toEqual(['image', 'document']);
+  await expect(requests.open('d', async () => null, show, async () => {
+    throw Error('No viewer');
+  })).rejects.toThrow('No viewer');
+});

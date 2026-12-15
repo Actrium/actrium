@@ -910,6 +910,7 @@ impl AdminApiService {
         &self,
         req: CreateRealmRequest,
         profile: ProfileChange,
+        issue_owner_invite: bool,
     ) -> GrpcResult<CreatedRealm> {
         platform::recording::info!("Create local realm request received: realm={}", req.realm);
         let failed = |message: String| {
@@ -1023,12 +1024,16 @@ impl AdminApiService {
 
         // The owner invite comes back with the creation, once; the operator
         // hands it to the owner.
-        let owner_invite = match membership::issue_owner_invite(&realm.name, BY_OPERATOR).await {
-            Ok(invite) => Some(invite),
-            Err(err) => {
-                platform::recording::warn!("Realm {} has no owner invite: {err}", realm.name);
-                None
+        let owner_invite = if issue_owner_invite {
+            match membership::issue_owner_invite(&realm.name, BY_OPERATOR).await {
+                Ok(invite) => Some(invite),
+                Err(err) => {
+                    platform::recording::warn!("Realm {} has no owner invite: {err}", realm.name);
+                    None
+                }
             }
+        } else {
+            None
         };
 
         platform::recording::info!("Realm created: {}", realm.name);
@@ -1114,7 +1119,17 @@ impl AdminApiService {
         req: CreateRealmRequest,
         profile: ProfileChange,
     ) -> GrpcResult<CreatedRealm> {
-        self.create_local_realm_internal(req, profile).await
+        self.create_local_realm_internal(req, profile, true).await
+    }
+
+    /// The managed application flow issues the initial invitation with its
+    /// durable, device-bound creation receipt.
+    pub async fn create_realm_for_owner_bootstrap(
+        &self,
+        req: CreateRealmRequest,
+        profile: ProfileChange,
+    ) -> GrpcResult<CreatedRealm> {
+        self.create_local_realm_internal(req, profile, false).await
     }
 
     /// Create or update a superv-managed realm (gRPC path).

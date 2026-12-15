@@ -6,6 +6,7 @@ use std::{
 };
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=LORAN_REQUIRE_ADMIN_UI");
     println!("cargo:rerun-if-changed=admin/web/src");
     println!("cargo:rerun-if-changed=admin/web/public");
     println!("cargo:rerun-if-changed=admin/web/index.html");
@@ -42,6 +43,12 @@ fn prepare_admin_ui() {
         fs::create_dir_all(&output_dist).expect("failed to create empty Admin UI dist");
     }
 
+    if env::var_os("LORAN_REQUIRE_ADMIN_UI").is_some() {
+        assert!(
+            output_dist.join("index.html").is_file(),
+            "admin-ui release build requires a generated index.html"
+        );
+    }
     write_asset_table(&output_dist).expect("failed to write Admin UI asset table");
 }
 
@@ -96,7 +103,9 @@ fn try_build_admin_ui(source_dir: &Path, output_dir: &Path) -> bool {
             .unwrap_or(false)
     }
 
-    let package_manager = if available("pnpm") {
+    let package_manager = if available("npm") && source_dir.join("package-lock.json").is_file() {
+        "npm"
+    } else if available("pnpm") {
         "pnpm"
     } else if available("npm") {
         "npm"

@@ -6,26 +6,44 @@
  * RendererGuestModule. This component verifies the signed v1 capability
  * manifest again and exposes the same Host contract used by macOS.
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AppRegistry,
+  BackHandler,
   NativeEventEmitter,
   NativeModules,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
+  useColorScheme,
 } from 'react-native';
 import { Engine } from 'keel';
+import Clipboard from '@react-native-clipboard/clipboard';
 import { DefaultComponents, EngineView } from 'keel/host/preset';
+import { LibraryPage } from './actrium-runtime/src/runtime-host/LibraryPage';
 import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
 import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-host/service-events';
+import { createGuestMenuComponents } from './actrium-runtime/src/runtime-host/guest-menu';
 import { NativeServiceStreams } from './actrium-runtime/src/runtime-host/service-streams';
 import { GuestTTS } from './actrium-runtime/src/runtime-host/guest-tts';
 import { Svg } from './actrium-runtime/src/runtime-host/guest-svg-renderer.rnsvg';
+import { Supramark } from './actrium-runtime/src/runtime-host/guest-markdown-renderer.supramark';
+import { GuestTextInput } from './actrium-runtime/src/runtime-host/GuestTextInput';
+import { GuestFlatList } from './actrium-runtime/src/runtime-host/GuestFlatList';
+import { DocumentSelectionSurface } from './actrium-runtime/src/runtime-host/DocumentSelectionSurface';
+import { AttachmentPreview } from './actrium-runtime/src/runtime-host/AttachmentPreview';
+import { textPreview } from './actrium-runtime/src/runtime-host/text-preview';
+import { createFilePreviewRequests } from './actrium-runtime/src/runtime-host/image-asset';
+import { RecoverableScrollView, ScrollRecoveryProvider } from './actrium-runtime/src/runtime-host/scroll-recovery';
 
 const { RendererGuestModule, KeelSandboxNative } = NativeModules;
+const guestInitialProps = { platformOS: Platform.OS };
+// Selection copy is user-initiated Host UI, matching the macOS document menu;
+// it does not require the Guest to declare the programmatic clipboard module.
+const writeSelectedText = (text) => Clipboard.setString(text);
 
 // Android does not auto-install the sandbox JSI globals (unlike the iOS
 // constructor swizzle). Install QuickJS before constructing any Engine.
@@ -65,6 +83,11 @@ rendererEvents?.addListener('capabilityRevoked', (raw) => {
 
 const MAX_PULL_ATTEMPTS = 20;
 const PULL_INTERVAL_MS = 300;
+// After the host recreated its surface (the file picker returning), the
+// embedded child needs a re-configuration or every Guest frame is dropped.
+// Ask for it once the Guest UI settles; the renderer also keeps a bounded
+// fallback so recovery never waits on a quiet or busy Guest.
+const SETTLE_RECONFIGURE_MS = 150;
 
 /** Sends a sandbox capability invocation through the verified tab's renderer
  *  channel. The host resolves the origin from tabId; JS cannot choose it. */
@@ -188,9 +211,14 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       },
       localStorage: (operation, input) => invoke('host:local-storage', operation, input),
       pickFiles: (input) => invoke('host:file-import', 'pick', input),
+      readFile: (input) => invoke('host:file-import', 'read', input),
+      fileThumbnail: (fileId) => invoke('host:file-import', 'thumbnail', { fileId }),
       saveFile: (input) => invoke('host:file-export', 'save', input),
-      openFilePreview: async (fileId) => invoke('host:file-import', 'openPreview', { fileId }),
-      releaseCachedFile: async (fileId) => invoke('host:file-import', 'release', { fileId }),
+      openFilePreview: async (fileId, reference, external = false) =>
+        invoke('host:file-import', 'openPreview', { fileId, reference, external }),
+      pdf: (fileId, page) => invoke('host:file-import', 'openPreview', { fileId, reference: true, page: String(page) }),
+      releaseCachedFile: async (fileId, reference) =>
+        invoke('host:file-import', 'release', reference === undefined ? { fileId } : { fileId, reference }),
       recognizeSpeech: (input, onInterim, onState) => {
         speechSessionSequence += 1;
         const sessionId = `android-speech-${speechSessionSequence}`;
@@ -211,23 +239,6 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       void tts.dispose();
     },
   };
-}
-
-// Menu and Select still need an Android popup presenter. Keeping them separate
-// from the Host RPC adapter makes that UI dependency explicit.
-function SmokeTestMenu({ children, style }) {
-  return <View style={style}>{children}</View>;
-}
-
-function SmokeTestSelect({ options = [], value, style }) {
-  const selected = Array.isArray(options)
-    ? options.find((option) => option?.value === value)
-    : null;
-  return (
-    <View style={style}>
-      <Text>{selected?.label ?? String(value ?? '')}</Text>
-    </View>
-  );
 }
 
 // Mirrors the macOS GuestButton in StandaloneGuestApp.tsx: a Pressable that
@@ -265,18 +276,26 @@ function GuestButton({
   );
 }
 
-function registeredComponents(manifest) {
+function registeredComponents(manifest, tabId) {
+  // Android ties popup validity to the committed ReactRootView, not a numeric reload key.
+  const menus = createGuestMenuComponents(
+    tabId,
+    0,
+    (menuError) => console.error('[ActriumGuestHost] Guest menu failed', menuError),
+    NativeModules.GuestMenu,
+  );
   const available = {
     View: DefaultComponents.View,
     Text: DefaultComponents.Text,
-    ScrollView: DefaultComponents.ScrollView,
-    TextInput: DefaultComponents.TextInput,
+    ScrollView: RecoverableScrollView,
+    TextInput: GuestTextInput,
     Button: GuestButton,
-    FlatList: DefaultComponents.FlatList,
+    FlatList: GuestFlatList,
     Switch: DefaultComponents.Switch,
-    Menu: SmokeTestMenu,
-    Select: SmokeTestSelect,
+    Menu: menus?.Menu,
+    Select: menus?.Select,
     Svg,
+    Supramark,
   };
   const selected = {};
   for (const name of manifest.components) {
@@ -290,10 +309,55 @@ function registeredComponents(manifest) {
   return selected;
 }
 
+// Built-in about: pages render trusted shared RN components directly in the
+// host Hermes runtime (outside the Keel QuickJS whitelist). Mutations go back
+// to the main process, which re-stages the page with fresh data.
+function SystemPageView({ tabId, frontRevision, profile }) {
+  const dark = useColorScheme() === 'dark';
+  const appType = profile.systemAppType;
+  const invoke = useCallback(
+    (method, payload) => invokeHostCapability(tabId, frontRevision, 'host:system-page', method, payload),
+    [tabId, frontRevision],
+  );
+
+  if (appType === 'history' || appType === 'bookmarks') {
+    return (
+      <LibraryPage
+        kind={appType}
+        items={appType === 'history' ? (profile.historyItems ?? []) : (profile.bookmarks ?? [])}
+        page={profile.historyPage}
+        actions={{
+          open: (id) => {
+            void invoke('open', { id }).catch((e) => console.warn('[SystemPageView] open failed', e));
+          },
+          remove: (id) => {
+            void invoke('remove', { id }).catch((e) => console.warn('[SystemPageView] remove failed', e));
+          },
+          setPage: appType === 'history' ? (index) => {
+            void invoke('setPage', { index }).catch((e) => console.warn('[SystemPageView] setPage failed', e));
+          } : undefined,
+        }}
+      />
+    );
+  }
+
+  const title = appType === 'debug' ? 'Debug' : 'ACTR Discovery';
+  return (
+    <View style={[styles.systemPlaceholder, { backgroundColor: dark ? '#202124' : '#f6f8fa' }]}>
+      <Text style={[styles.systemPlaceholderTitle, { color: dark ? '#f1f1f4' : '#222329' }]}>{title}</Text>
+      <Text style={[styles.systemPlaceholderSubtitle, { color: dark ? '#b6b6bf' : '#585960' }]}>
+        System page placeholder
+      </Text>
+    </View>
+  );
+}
+
 function ActriumGuestHost({ tabId, frontRevision }) {
   const [source, setSource] = useState(null);
   const [profile, setProfile] = useState(null);
   const [error, setError] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [previewRequests] = useState(createFilePreviewRequests);
 
   const verification = useMemo(() => {
     if (!source || !profile) return null;
@@ -309,6 +373,41 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     const subscriptions = new Set();
     const hostModules = createHostModules({
       ...native.adapters,
+      openFilePreview: async (fileId, reference, name) => {
+        await previewRequests.open(
+          fileId,
+          async () => {
+            const openExternal = () => native.adapters.openFilePreview(fileId, true, true);
+            if (reference && name && /\.pdf$/i.test(name)) {
+              return {
+                fileId, name, kind: 'pdf', openExternal,
+                page: index => native.adapters.pdf(fileId, index),
+                dispose: () => native.adapters.pdf(fileId, 'close').catch(() => {
+                  console.warn('[ActriumGuestHost] Could not release the PDF preview.');
+                }),
+              };
+            }
+            const uri = await native.adapters.openFilePreview(fileId, reference);
+            if (reference && uri === null) return null;
+            if (reference && typeof uri === 'object') {
+              return {
+                fileId, ...textPreview(uri),
+                openExternal,
+              };
+            }
+            if (typeof uri !== 'string' || !uri.startsWith('data:image/')) {
+              throw new Error('The attachment preview is unavailable.');
+            }
+            return { fileId, name: name || 'Image', uri };
+          },
+          setPreview,
+        );
+      },
+      releaseCachedFile: async (fileId, reference) => {
+        await native.adapters.releaseCachedFile(fileId, reference);
+        previewRequests.invalidate(fileId);
+        setPreview((current) => current?.fileId === fileId ? null : current);
+      },
       trackServiceEventSubscription: (cleanup) => {
         subscriptions.add(cleanup);
         return () => subscriptions.delete(cleanup);
@@ -326,18 +425,47 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       restrictToRegisteredComponents: true,
       textNodeRenderer: DefaultComponents.Text,
     });
-    engine.register(registeredComponents(verification.manifest));
+    engine.register(registeredComponents(verification.manifest, tabId));
+    let settleTimer = null;
+    engine.on('update', () => {
+      if (settleTimer !== null) clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        RendererGuestModule?.requestSurfaceReconfigure?.(tabId);
+      }, SETTLE_RECONFIGURE_MS);
+    });
     return {
       engine,
       cleanup: () => {
+        if (settleTimer !== null) clearTimeout(settleTimer);
+        previewRequests.invalidate();
+        setPreview(null);
         for (const cleanup of subscriptions) cleanup();
         subscriptions.clear();
         native.cleanup();
       },
     };
-  }, [source, profile, tabId, frontRevision, verification]);
+  }, [source, profile, tabId, frontRevision, verification, previewRequests]);
 
   useEffect(() => () => engineBundle?.cleanup(), [engineBundle]);
+
+  const reportViewState = useCallback((state) => {
+    if (!RendererGuestModule) return;
+    void RendererGuestModule.reportViewState(tabId, frontRevision, JSON.stringify(state))
+      .catch((reportError) => {
+        console.warn('[ActriumGuestHost] View state report failed', reportError);
+      });
+  }, [tabId, frontRevision]);
+
+  useEffect(() => {
+    if (!preview) return undefined;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      previewRequests.invalidate();
+      setPreview(null);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [preview, previewRequests]);
 
   useEffect(() => {
     let mounted = true;
@@ -382,28 +510,41 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       </View>
     );
   }
+  if (profile?.systemAppType) {
+    return <SystemPageView tabId={tabId} frontRevision={frontRevision} profile={profile} />;
+  }
   if (!source || !profile || !engineBundle) return <View style={styles.blank} />;
   return (
-    <View
-      style={styles.blank}
-      onLayout={(event) => {
-        const { x, y, width, height } = event.nativeEvent.layout;
-        console.log(`[ActriumGuestHost] root layout ${x},${y} ${width}x${height}`);
-      }}
+    <ScrollRecoveryProvider
+      tabId={tabId}
+      scrollOffsets={profile.scrollOffsets}
+      scrollViewComponent={DefaultComponents.ScrollView}
+      reportViewState={reportViewState}
     >
-      <EngineView
-        engine={engineBundle.engine}
-        source={source}
-        style={styles.blank}
-        onLoad={() => console.log('[ActriumGuestHost] guest loaded')}
-        onError={(e) => setError(String(e))}
-        renderError={(e) => (
-          <View style={styles.center}>
-            <Text style={styles.errorText}>{String(e)}</Text>
-          </View>
-        )}
-      />
-    </View>
+      <DocumentSelectionSurface tabId={tabId} writeText={writeSelectedText} toolbar>
+        <View
+          style={styles.blank}
+        >
+          <EngineView
+            engine={engineBundle.engine}
+            source={source}
+            initialProps={guestInitialProps}
+            style={styles.blank}
+            onLoad={() => console.log('[ActriumGuestHost] guest loaded')}
+            onError={(e) => setError(String(e))}
+            renderError={(e) => (
+              <View style={styles.center}>
+                <Text style={styles.errorText}>{String(e)}</Text>
+              </View>
+            )}
+          />
+          {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={writeSelectedText} close={() => {
+            previewRequests.invalidate(preview.fileId);
+            setPreview(current => current === preview ? null : current);
+          }} /> : null}
+        </View>
+      </DocumentSelectionSurface>
+    </ScrollRecoveryProvider>
   );
 }
 
@@ -417,6 +558,9 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   errorText: { color: '#FF453A', fontSize: 14, textAlign: 'center' },
+  systemPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  systemPlaceholderTitle: { fontSize: 22, fontWeight: '700', marginBottom: 8 },
+  systemPlaceholderSubtitle: { fontSize: 14 },
 });
 
 AppRegistry.registerComponent('ActriumGuestHost', () => ActriumGuestHost);

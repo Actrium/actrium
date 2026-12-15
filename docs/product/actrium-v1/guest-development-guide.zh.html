@@ -697,7 +697,7 @@ actr pkg verify \
     <div class="comp-card"><div class="cc-name">&lt;Button&gt;</div><div class="cc-desc">按钮</div></div>
     <div class="comp-card"><div class="cc-name">&lt;FlatList&gt;</div><div class="cc-desc">高性能列表</div></div>
     <div class="comp-card"><div class="cc-name">&lt;Image&gt;</div><div class="cc-desc">源码使用 Image；manifest 记录 ImageAsset</div></div>
-    <div class="comp-card"><div class="cc-name">&lt;Supramark&gt;</div><div class="cc-desc">Markdown 渲染（markdown / theme / paddingHorizontal）</div></div>
+    <div class="comp-card"><div class="cc-name">&lt;Supramark&gt;</div><div class="cc-desc">Markdown 渲染（markdown / theme / paddingHorizontal / onOpenHtmlPage）</div></div>
     <div class="comp-card"><div class="cc-name">&lt;Switch&gt;</div><div class="cc-desc">开关</div></div>
     <div class="comp-card"><div class="cc-name">&lt;Select&gt;</div><div class="cc-desc">下拉选择，原生菜单（options / value / onValueChange）</div></div>
     <div class="comp-card"><div class="cc-name">&lt;Menu&gt;</div><div class="cc-desc">原生弹出菜单，按选项回调 onSelect</div></div>
@@ -708,11 +708,14 @@ actr pkg verify \
     <p>manifest 的 <code>components</code> 只能包含 <code>View</code>、<code>Text</code>、<code>ScrollView</code>、<code>TextInput</code>、<code>Button</code>、<code>FlatList</code>、<code>ImageAsset</code>、<code>Supramark</code>、<code>Switch</code>、<code>Select</code>、<code>Menu</code>、<code>Svg</code>。源码中不要导入 <code>ImageAsset</code>，应导入 <code>Image</code>。清单主要来自 named imports 和组件引用分析，不是对最终 JSX 是否实际渲染的扫描。剪贴板、文件导入、语音识别等需求走 <code>host:*</code> 能力，不占组件名额。</p>
   </div>
 
+  <p>给 <code>&lt;Supramark&gt;</code> 传入可选的 <code>onOpenHtmlPage</code> 回调后，用户点击 <code>:::html</code> 卡片时，Guest 会收到 <code>{ title, html }</code>。没有标题时 <code>title</code> 为空字符串。未提供回调时隐藏卡片。</p>
+  <p><code>html</code> 是未经净化的不可信源码。Host 只传递文本，不执行 HTML。请勿直接在 WebView 中加载。异步回调应自行处理失败。</p>
+
   <h2 id="ui-hooks">Hooks 与 SDK 工具</h2>
   <div class="table-wrap"><table>
     <tr><th>API</th><th>来源与签名</th><th>Product v1 说明</th></tr>
     <tr><td>React hooks</td><td><code>react</code>：<code>useState</code> / <code>useEffect</code> / <code>useRef</code> 等</td><td>用于状态、生命周期和本地引用；setState 触发增量重渲染</td></tr>
-    <tr><td><code>useConfig</code></td><td><code>keel/guest</code>：<code>&lt;T&gt;() =&gt; config</code></td><td>读取当前配置，由初始配置和 <code>CONFIG_UPDATE</code> 驱动</td></tr>
+    <tr><td><code>useConfig</code></td><td><code>keel/guest</code>：<code>&lt;T&gt;() =&gt; config</code></td><td>读取当前配置，由初始配置和 <code>CONFIG_UPDATE</code> 驱动。<code>platformOS</code> 是 Host 平台，例如 <code>macos</code>、<code>windows</code>、<code>android</code>。旧版 Host 可能省略该字段。</td></tr>
     <tr><td><code>StyleSheet</code></td><td><code>keel/guest</code></td><td>样式工具，不占用组件 capability</td></tr>
     <tr><td>UTF-8 / Base64</td><td><code>createUtf8Encoder</code> / <code>createUtf8Decoder</code> / <code>encodeBase64</code> / <code>decodeBase64</code></td><td>Service 业务载荷编解码，避免依赖浏览器全局</td></tr>
     <tr><td><code>nowMs</code></td><td><code>keel/guest</code>：<code>() =&gt; number</code></td><td>沙箱兼容计时</td></tr>

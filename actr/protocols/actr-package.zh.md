@@ -245,6 +245,20 @@ STUN/TURN credential、用户 credential 或安装设备信息。
 Profile 可以定义额外的 `[workload.<profile-section>]` 字段，但不能改变基础字段含义。
 Workload 入口必须由 `files` 列表绑定，并且其 role 必须为 `workload`。
 
+`actr.component/1` 可通过可选的 `[workload.wasm]` 请求每次 guest 入口执行的 fuel：
+
+```toml
+[workload.wasm]
+fuel-per-invocation = 100_000_000
+```
+
+该值必须为正整数（不超过 TOML 有符号 64 位整数上限 `i64::MAX`），属于签名的 Package 内容。
+Host 必须在验签之后读取该值，并将其限制在 Host 配置的上限内。Hyper 默认上限为
+1,000,000，部署者可在 `actr.toml` 中设置 `[hyper].wasm_max_fuel_per_invocation`，
+或为托管 Workload 配置固定的 fuel 预算。省略请求时使用 Host 的默认预算，且受上限约束。
+Fuel 是运行时的执行计量，并发执行可能共享 Store 级别的计量。
+其他 Workload Profile 不能声明 `[workload.wasm]`。
+
 `actr.component/1` 可通过 `workload.rpc-contract` 指定对外发布的自包含 RPC Proto。
 该路径必须在签名的 `files` 中声明为 role `contract`，并以 `.proto` 结尾。
 依赖与本地导出可以引用同一文件。省略 `rpc-contract` 时，Host 从未被依赖引用的

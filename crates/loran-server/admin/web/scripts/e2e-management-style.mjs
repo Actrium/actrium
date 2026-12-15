@@ -134,7 +134,7 @@ try {
   await button("Create template").click();
   const templateDialog = page.getByRole("dialog", { name: "Create template" });
   assert.equal(await templateDialog.getByLabel("Template ID", { exact: true }).count(), 0);
-  await button("JSON", templateDialog).click();
+  await button("Edit JSON", templateDialog).click();
   const templateJson = templateDialog.getByLabel("Application template JSON");
   assert(!Object.hasOwn(JSON.parse(await templateJson.inputValue()), "id"));
   await templateJson.fill(JSON.stringify({ name: "Review style template", selection }));

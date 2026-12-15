@@ -3,6 +3,7 @@
 //! Local invitation delivery and strict redemption use the membership store.
 
 mod invitations;
+pub(super) mod managed_owner;
 mod owner_device;
 use super::{AdminApiState, realm_writes_disabled_response};
 use actr_protocol::app_profile::{AppPackageSelection, FrontUpdate, PackageSelectionChange, jcs};
@@ -43,6 +44,80 @@ use tokio::sync::{Mutex, OnceCell};
 use tower_service::Service;
 use uuid::Uuid;
 
+#[derive(Deserialize)]
+pub(super) struct ManagedServiceClient {
+    #[serde(default)]
+    package_ref: Option<String>,
+    profile_sequence: u64,
+    actor_type: String,
+    package_digest: String,
+    manifest_digest: String,
+    public_key: String,
+}
+
+pub(super) async fn enroll_managed_service(
+    State(state): State<Arc<AdminApiState>>,
+    Path(realm): Path<String>,
+    Json(input): Json<ManagedServiceClient>,
+) -> Result<Response> {
+    if !state.realm_writes_enabled {
+        return Ok(realm_writes_disabled_response());
+    }
+    let admin = management(&state)?;
+    if !realm.ends_with(&format!("@{}", admin.provider)) {
+        return Err(invalid(
+            "managed Service enrollment requires an AFP-owned Realm",
+        ));
+    }
+    let decode = |value: &str| -> Result<[u8; 32]> {
+        STANDARD
+            .decode(value)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| invalid("expected a base64-encoded 32-byte value"))
+    };
+    let key_id = membership::provision_managed_service_client_for_package(
+        &realm,
+        membership::ManagedServicePackage {
+            package_ref: input.package_ref.as_deref(),
+            profile_sequence: input.profile_sequence,
+            actr_type: &input.actor_type,
+            package_digest: &input.package_digest,
+            manifest_digest: &decode(&input.manifest_digest)?,
+        },
+        &decode(&input.public_key)?,
+        admin.limits,
+    )
+    .await?;
+    Ok(reply(json!({"success": true, "key_id": key_id})))
+}
+
+#[derive(Deserialize)]
+pub(super) struct RevokeManagedServiceClient {
+    #[serde(default)]
+    package_ref: Option<String>,
+    key_id: String,
+}
+
+pub(super) async fn revoke_managed_service(
+    State(state): State<Arc<AdminApiState>>,
+    Path(realm): Path<String>,
+    Json(input): Json<RevokeManagedServiceClient>,
+) -> Result<Response> {
+    if !state.realm_writes_enabled {
+        return Ok(realm_writes_disabled_response());
+    }
+    let admin = management(&state)?;
+    if !realm.ends_with(&format!("@{}", admin.provider)) {
+        return Err(invalid(
+            "managed Service revocation requires an AFP-owned Realm",
+        ));
+    }
+    membership::revoke_managed_service_client(&realm, input.package_ref.as_deref(), &input.key_id)
+        .await?;
+    Ok(reply(json!({"success":true})))
+}
+
 pub(crate) struct AppManagement {
     provider: String,
     signer: SignerClientWrapper,
@@ -52,11 +127,12 @@ pub(crate) struct AppManagement {
     db: SqlitePool,
     schema: OnceCell<()>,
     delivery: KeyEncryptor,
+    service_invite_delivery: KeyEncryptor,
     attach_lock: Mutex<()>,
 }
 
 #[derive(Debug)]
-pub(super) struct Error(StatusCode, String);
+pub(super) struct Error(pub(super) StatusCode, pub(super) String);
 type Result<T> = std::result::Result<T, Error>;
 
 fn invalid(message: &str) -> Error {
@@ -205,6 +281,7 @@ impl AppManagement {
             db,
             schema: OnceCell::new(),
             delivery: KeyEncryptor::from_kek(&kek)?,
+            service_invite_delivery: crate::service::managed_invites::delivery_encryptor(config)?,
             attach_lock: Mutex::new(()),
         }))
     }

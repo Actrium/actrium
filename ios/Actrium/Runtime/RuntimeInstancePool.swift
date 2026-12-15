@@ -171,6 +171,16 @@ final class RuntimeInstancePool: ObservableObject {
         return instances[key]?.cachedView(tabId: tabId, windowId: windowId)
     }
 
+    /// The instance currently bound to the tab in this window, if any. Never
+    /// creates one; callers that need to allocate should use
+    /// `instance(for:windowId:fingerprint:)`. Per-session observers use this to
+    /// capture the exact bridge that hosted a tab without triggering a rebuild.
+    func instance(hosting tabId: UUID, windowId: UUID? = nil) -> RuntimeInstance? {
+        let cacheKey = RuntimeTabCacheKey(tabId: tabId, windowId: windowId)
+        guard let canonical = tabInstanceMap[cacheKey] else { return nil }
+        return instances[canonical]
+    }
+
     /// Routes JS evaluation to the instance hosting the tab in this window.
     func executeJS(tabId: UUID, windowId: UUID? = nil, code: String) {
         let cacheKey = RuntimeTabCacheKey(tabId: tabId, windowId: windowId)

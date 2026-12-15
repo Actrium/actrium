@@ -60,7 +60,13 @@ final class BrowserDataModule: NSObject {
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         browserDataModuleQueue.async {
-            resolve(BrowserDataRepository.shared.deleteBookmark(address: address))
+            let deleted = BrowserDataRepository.shared.deleteBookmark(address: address)
+            if deleted {
+                Task { @MainActor in
+                    BrowserViewModel.refreshBookmarksInAllWindows()
+                }
+            }
+            resolve(deleted)
         }
     }
 
@@ -70,7 +76,13 @@ final class BrowserDataModule: NSObject {
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         browserDataModuleQueue.async {
-            resolve(BrowserDataRepository.shared.clearBookmarks())
+            let cleared = BrowserDataRepository.shared.clearBookmarks()
+            if cleared {
+                Task { @MainActor in
+                    BrowserViewModel.refreshBookmarksInAllWindows()
+                }
+            }
+            resolve(cleared)
         }
     }
 

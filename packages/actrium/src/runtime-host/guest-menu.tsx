@@ -10,7 +10,12 @@ export const guestMenuNames = ['Select', 'Menu'] as const;
 type Component = typeof guestMenuNames[number];
 type Anchor = { x: number; y: number; width: number; height: number };
 type MenuContent = { component: Component; anchor: Anchor; items: readonly MenuOption[]; selectedValue?: string };
-type NativeGuestMenu = { show(tabId: string, reloadKey: number, contentJSON: string): Promise<string | null> };
+type NativeGuestMenu = {
+  show(tabId: string, reloadKey: number, contentJSON: string): Promise<string | null>;
+  // Window-scoped variant (iOS): restored tabs can share their UUID and reload
+  // key across iPad windows, so the originating window must route the request.
+  showInWindow?(tabId: string, reloadKey: number, contentJSON: string, windowId: string): Promise<string | null>;
+};
 type ShowMenu = (content: MenuContent) => Promise<string | null>;
 
 type TriggerProps = {
@@ -106,11 +111,17 @@ function SelectChevron({ color }: { color: string }) {
 }
 
 export function createGuestMenuComponents(tabId: string, reloadKey: number, onError: (error: unknown) => void,
-  bridge: NativeGuestMenu | undefined = NativeModules.GuestMenu) {
+  bridge: NativeGuestMenu | undefined = NativeModules.GuestMenu, windowId?: string) {
   if (typeof bridge?.show !== 'function') return undefined;
   const show: ShowMenu = async ({ component, anchor, items, selectedValue }) => {
     const entries = guestMenuEntries(items);
-    return bridge.show(tabId, reloadKey, JSON.stringify({ component, anchor, items: entries, selectedValue }));
+    const contentJSON = JSON.stringify({ component, anchor, items: entries, selectedValue });
+    // Prefer the window-scoped bridge when the shell provides both the window
+    // ID and the method; older shells (macOS) only implement `show`.
+    if (windowId && typeof bridge.showInWindow === 'function') {
+      return bridge.showInWindow(tabId, reloadKey, contentJSON, windowId);
+    }
+    return bridge.show(tabId, reloadKey, contentJSON);
   };
 
   return {

@@ -11,6 +11,7 @@ mod publisher_registry;
 mod realm_management;
 mod relay;
 mod signaling;
+mod verifier;
 
 pub use authority::{build_authority_router, build_realm_profiles};
 pub use control::build_control_router;

@@ -1,0 +1,31 @@
+[Unit]
+Description=ASP workload %i
+After=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=asp-service
+Group=asp-service
+StateDirectory=asp-workloads/%i
+StateDirectoryMode=0700
+LoadCredential=deployment.json:/run/asp-workloads/%i/deployment.json
+LoadCredential=realm-client.json:/run/asp-workloads/%i/realm-client.json
+LoadCredential=oci-host.toml:/run/asp-workloads/%i/oci-host.toml
+LoadCredential=asp-ca.pem:/run/asp-workloads/%i/asp-ca.pem
+ExecStart=/usr/local/bin/asp-agent workload --deployment %d/deployment.json --state /var/lib/asp-workloads/%i --systemd-notify
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=35min
+TimeoutStopSec=30
+NoNewPrivileges=yes
+InaccessiblePaths=/var/lib/asp-agent
+# For OCI hosts (actr.container/1), configure a systemd drop-in setting
+# Delegate=yes, ReadWritePaths=/var/lib/asp-oci, and PrivateTmp=no.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryAccounting=yes
+CPUAccounting=yes
+TasksMax=256
+UMask=0077

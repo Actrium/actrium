@@ -257,6 +257,25 @@ timer_inventory! {
         success: "retry delay expires", interrupt: "request cancellation",
         expiry: "resend the exact protobuf request body", reset: "each retry until the absolute attempt deadline", external: false
     },
+    VERIFIER_EVIDENCE_RENEWAL => {
+        id: "verifier.evidence.renewal", owner: "verifier", category: ProtocolSchedule,
+        duration: "remaining assurance lifetime minus the renewal window",
+        arm: "the Verifier signs the current state",
+        success: "same state is signed again", interrupt: "node shutdown or session generation changes",
+        expiry: "submit the current Actr state", reset: "new accepted conclusion", external: false
+    },
+    VERIFIER_EVIDENCE_RETRY => {
+        id: "verifier.evidence.retry", owner: "verifier", category: FailureBackoff,
+        duration: "2s", arm: "a state report fails",
+        success: "the Verifier signs the current state", interrupt: "node shutdown or session generation changes",
+        expiry: "retry the current Actr state", reset: "next unsuccessful attempt", external: false
+    },
+    EXTERNAL_VERIFIER_HTTP_REQUEST => {
+        id: "verifier.http.request", owner: "verifier", category: FailureDeadline,
+        duration: "8s", arm: "an authenticated Verifier request is sent",
+        success: "the response body completes", interrupt: "request cancellation",
+        expiry: "report the Verifier as unavailable", reset: "next request only", external: true
+    },
     HEARTBEAT_POWER_RESERVE => {
         id: "lifecycle.heartbeat.power_reserve", owner: "heartbeat", category: FailureDeadline,
         duration: "POWER_RESERVE_FETCH_TIMEOUT", arm: "heartbeat samples power reserve",

@@ -7,42 +7,30 @@ private let logger = AppLogger.reactNative
 @objc(BookmarksModule)
 class BookmarksModule: NSObject {
 
+    /// React Native passes `(tabId, bookmarkId)`; the URL is resolved from the
+    /// bookmark store by id in the owning window.
     @objc
-    func openBookmark(_ bookmarkId: String, _ appURL: String?) {
-        guard let urlString = appURL else {
-            logger.warning("[BookmarksModule] URL is nil")
-            return
-        }
-
-        // Try parsing as URL first, then as file path
-        let url: URL
-        if let parsed = URL(string: urlString) {
-            url = parsed
-        } else {
-            // Assume it's a file path without file:// prefix
-            url = URL(fileURLWithPath: urlString)
-        }
-
-        logger.info("[BookmarksModule] Opening bookmark: \(bookmarkId), url: \(url.absoluteString)")
+    func openBookmark(_ tabId: String, _ bookmarkId: String) {
+        logger.info("[BookmarksModule] Opening bookmark: \(bookmarkId) from tab: \(tabId)")
 
         DispatchQueue.main.async {
             NotificationCenter.default.post(
                 name: .openBookmarkFromRN,
                 object: nil,
-                userInfo: ["bookmarkId": bookmarkId, "url": url]
+                userInfo: [RuntimeBridgeContract.tabId: tabId, "bookmarkId": bookmarkId]
             )
         }
     }
 
     @objc
-    func deleteBookmark(_ bookmarkId: String) {
-        logger.notice("[BookmarksModule] Delete bookmark: \(bookmarkId)")
+    func deleteBookmark(_ tabId: String, _ bookmarkId: String) {
+        logger.notice("[BookmarksModule] Delete bookmark: \(bookmarkId) from tab: \(tabId)")
 
         DispatchQueue.main.async {
             NotificationCenter.default.post(
                 name: .deleteBookmarkFromRN,
                 object: nil,
-                userInfo: ["bookmarkId": bookmarkId]
+                userInfo: [RuntimeBridgeContract.tabId: tabId, "bookmarkId": bookmarkId]
             )
         }
     }

@@ -1,15 +1,23 @@
+import ActriumCore
 import Foundation
+import PDFKit
 import ImageIO
 import PhotosUI
+import QuickLook
 import React
 import UIKit
 import UniformTypeIdentifiers
 
 private let guestFileImportMaxBytes = 7 * 1024 * 1024
+/// Reference picks keep bytes in the native cache and read them back in
+/// chunks, so they are not bound by the inline base64 transfer limit.
+private let guestFileImportMaxReferenceBytes = 64 * 1024 * 1024
 private let guestFileImportMaxThumbnailBytes = 12 * 1024
 private let guestFileImportMaxCount = 10
 
-private struct GuestImportedFile {
+/// Visible to tests so the attachment cache can be seeded without presenting a
+/// picker.
+struct GuestImportedFile {
     let name: String
     let data: Data
     let thumbnail: Data?
@@ -20,22 +28,26 @@ private enum GuestFileImportFailure: LocalizedError {
     case invalidArguments
     case unavailable
     case tooManyFiles
-    case tooLarge
+    case tooLarge(Int)
     case unsupportedFilter
     case unreadableItem
     case cacheFull
+    case unsupportedPreview
     case notAnImage
+    case previewsBusy
 
     var errorDescription: String? {
         switch self {
         case .invalidArguments: "Invalid picker arguments."
         case .unavailable: "This attachment is unavailable in the current document."
         case .tooManyFiles: "Select at most 10 attachments at a time."
-        case .tooLarge: "Selected attachments exceed the 7 MiB limit."
+        case .tooLarge(let limit): "Selected attachments exceed the \(limit / (1024 * 1024)) MiB limit."
         case .unsupportedFilter: "The requested file type filter is invalid."
         case .unreadableItem: "Could not read a selected item."
         case .cacheFull: "The attachment cache is full. Remove an attachment or close an unused tab."
+        case .unsupportedPreview: "This file type is not supported for preview."
         case .notAnImage: "This attachment has no image preview."
+        case .previewsBusy: "Too many attachment previews are loading. Try again."
         }
     }
 }
@@ -53,10 +65,25 @@ final class GuestFileImportModule: NSObject {
         let thumbnail: Data?
         let canPreview: Bool
         var previewURL: URL?
+        var interaction: UIDocumentInteractionController?
+        var officeSource: GuestOfficePreview?
+        var preparingPreview = false
     }
 
     private static var cachedFiles: [UUID: CachedFile] = [:]
     private static var activePicker: GuestFileImportPicker?
+
+    /// Serial queue so only one preview is decoded/encoded at a time. A view
+    /// that mounts several large attachments must not decode them in parallel.
+    private static let renderQueue = DispatchQueue(
+        label: "io.actrium.guest-file-access.render", qos: .userInitiated
+    )
+    /// Caps the total number of in-flight preview renders: one active on
+    /// `renderQueue` plus a bounded set waiting for it. Internal so tests can
+    /// assert the rejection boundary.
+    static let maxRendersInFlight = 4
+    /// In-flight renders (active + queued). Mutated only on the main queue.
+    private static var rendersInFlight = 0
 
     @objc(pick:reloadKey:source:accept:multiple:resolver:rejecter:)
     func pick(
@@ -96,9 +123,31 @@ final class GuestFileImportModule: NSObject {
                   cache: true, resolve: resolve, reject: reject)
     }
 
+    /// Reference picks keep the bytes in the attachment cache and return only
+    /// `fileId` handles; the Guest reads them back through
+    /// `accessFile`.
+    @objc(pickReferenced:reloadKey:source:accept:multiple:resolver:rejecter:)
+    func pickReferenced(
+        _ tabId: String, reloadKey: NSNumber, source: String, accept: [String], multiple: Bool,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        pickFiles(tabId, reloadKey: reloadKey, windowId: nil, source: source, accept: accept, multiple: multiple,
+                  cache: false, reference: true, resolve: resolve, reject: reject)
+    }
+
+    @objc(pickReferencedInWindow:reloadKey:windowId:source:accept:multiple:resolver:rejecter:)
+    func pickReferencedInWindow(
+        _ tabId: String, reloadKey: NSNumber, windowId: String,
+        source: String, accept: [String], multiple: Bool,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        pickFiles(tabId, reloadKey: reloadKey, windowId: windowId, source: source, accept: accept, multiple: multiple,
+                  cache: false, reference: true, resolve: resolve, reject: reject)
+    }
+
     private func pickFiles(
         _ tabId: String, reloadKey: NSNumber, windowId: String?,
-        source: String, accept: [String], multiple: Bool, cache: Bool,
+        source: String, accept: [String], multiple: Bool, cache: Bool, reference: Bool = false,
         resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
     ) {
         guard !tabId.isEmpty, reloadKey.intValue >= 0,
@@ -124,7 +173,8 @@ final class GuestFileImportModule: NSObject {
                 return
             }
             let picker = GuestFileImportPicker(
-                source: pickerSource, contentTypes: contentTypes, multiple: multiple, presenter: presenter
+                source: pickerSource, contentTypes: contentTypes, multiple: multiple, presenter: presenter,
+                maxBytes: reference ? guestFileImportMaxReferenceBytes : guestFileImportMaxBytes
             ) { result in
                 Self.activePicker = nil
                 switch result {
@@ -137,11 +187,16 @@ final class GuestFileImportModule: NSObject {
                         reject("file_import_failed", GuestFileImportFailure.unavailable.localizedDescription, nil)
                         return
                     }
-                    if cache {
+                    if reference || cache {
+                        // Keep the caller's window scope: unscoped picks cache
+                        // with a nil window id so the unscoped `accessFile`
+                        // lookup can find them, and windowed picks stay scoped
+                        // to that window for `accessFileInWindow`.
                         do {
-                            resolve(["files": try Self.cache(
+                            let stored = try Self.cache(
                                 files, tabId: tabId, reloadKey: reloadKey.intValue, windowId: windowId
-                            )])
+                            )
+                            resolve(["files": reference ? stored.map(Self.referenceItem) : stored])
                         } catch {
                             reject("file_import_failed", error.localizedDescription, error as NSError)
                         }
@@ -157,6 +212,133 @@ final class GuestFileImportModule: NSObject {
             }
             Self.activePicker = picker
             picker.present()
+        }
+    }
+
+    /// Serves the shared `host:file-import.read` / `.thumbnail` contract.
+    ///
+    /// macOS routes this through its renderer process, which owns referenced
+    /// file handles. iOS keeps picked bytes in `cachedFiles`, so the UUID alone
+    /// identifies the snapshot; `tabId`/`windowId`/`reloadKey` still scope it to
+    /// the live Guest. `image` and `thumbnail` return nil for non-raster data,
+    /// matching the macOS reply.
+    @objc(accessFile:reloadKey:operation:fileId:offset:resolver:rejecter:)
+    func accessFile(
+        _ tabId: String, reloadKey: NSNumber, operation: String, fileId: String, offset: NSNumber,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        accessFile(
+            tabId, reloadKey: reloadKey, windowId: nil, operation: operation, fileId: fileId,
+            offset: offset, resolve: resolve, reject: reject
+        )
+    }
+
+    @objc(accessFileInWindow:reloadKey:windowId:operation:fileId:offset:resolver:rejecter:)
+    func accessFileInWindow(
+        _ tabId: String, reloadKey: NSNumber, windowId: String, operation: String, fileId: String,
+        offset: NSNumber, resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        accessFile(
+            tabId, reloadKey: reloadKey, windowId: windowId, operation: operation, fileId: fileId,
+            offset: offset, resolve: resolve, reject: reject
+        )
+    }
+
+    private func accessFile(
+        _ tabId: String, reloadKey: NSNumber, windowId: String?, operation: String, fileId: String,
+        offset: NSNumber, resolve: @escaping RCTPromiseResolveBlock,
+        reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard !tabId.isEmpty, reloadKey.intValue >= 0,
+              let id = UUID(uuidString: fileId),
+              let action = GuestFileAccess.Operation(rawValue: operation),
+              offset.int64Value >= 0 else {
+            reject("invalid_file_access", "Invalid selected file request.", nil)
+            return
+        }
+        let revision = reloadKey.intValue
+        let start = offset.intValue
+        DispatchQueue.main.async {
+            switch action {
+            case .release:
+                do {
+                    try Self.releaseAccess(
+                        id, tabId: tabId, reloadKey: revision, windowId: windowId
+                    )
+                    resolve(nil)
+                } catch {
+                    reject("file_access_failed", error.localizedDescription, error as NSError)
+                }
+            case .pdfPage:
+                Self.renderPDF(id, tabId: tabId, reloadKey: revision, windowId: windowId, index: start,
+                               resolve: resolve, reject: reject)
+            case .preview, .external:
+                Task { @MainActor in
+                    await Self.previewDocument(id, tabId: tabId, reloadKey: revision, windowId: windowId,
+                                               external: action == .external,
+                                               resolve: resolve, reject: reject)
+                }
+            case .read, .image, .thumbnail:
+                let file: CachedFile
+                do {
+                    file = try Self.cachedFile(
+                        id, tabId: tabId, reloadKey: revision, windowId: windowId
+                    )
+                } catch {
+                    reject("file_access_failed", error.localizedDescription, error as NSError)
+                    return
+                }
+                if action == .read {
+                    do {
+                        resolve(
+                            try GuestFileAccess.read(file.data, offset: start)
+                                .base64EncodedString()
+                        )
+                    } catch {
+                        reject("file_access_failed", error.localizedDescription, error as NSError)
+                    }
+                    return
+                }
+                // A thumbnail that is already cached needs no ImageIO work, so
+                // serve it without reserving a render slot; otherwise a burst of
+                // requests for generated thumbnails could be rejected as busy.
+                if action == .thumbnail, let thumbnail = file.thumbnail {
+                    resolve(thumbnail.base64EncodedString())
+                    return
+                }
+                // Decoding and resizing a preview can take long enough to stall
+                // input, so snapshot the bytes on the main actor and render them
+                // off the main thread.
+                guard Self.rendersInFlight < Self.maxRendersInFlight else {
+                    reject(
+                        "file_access_failed",
+                        GuestFileImportFailure.previewsBusy.localizedDescription, nil
+                    )
+                    return
+                }
+                Self.rendersInFlight += 1
+                let snapshot = file.data
+                let isThumbnail = action == .thumbnail
+                Self.renderQueue.async {
+                    let rendered = GuestFileAccess.image(snapshot, thumbnail: isThumbnail)
+                    DispatchQueue.main.async {
+                        Self.rendersInFlight -= 1
+                        // The attachment may have been released or replaced while
+                        // the render ran, so only resolve a still-owned snapshot.
+                        guard (try? Self.cachedFile(
+                            id, tabId: tabId, reloadKey: revision, windowId: windowId
+                        )) != nil else {
+                            reject(
+                                "file_access_failed",
+                                GuestFileImportFailure.unavailable.localizedDescription, nil
+                            )
+                            return
+                        }
+                        resolve(rendered?.base64EncodedString())
+                    }
+                }
+            }
         }
     }
 
@@ -214,7 +396,9 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
-    private static func owningWindow(tabId: String, windowId: String?, reloadKey: Int) -> UIWindow? {
+    private static func owningWindow(
+        tabId: String, windowId: String?, reloadKey: Int, requireActive: Bool = false
+    ) -> UIWindow? {
         let parsedWindowId: UUID?
         if let windowId {
             guard let id = UUID(uuidString: windowId) else { return nil }
@@ -227,12 +411,13 @@ final class GuestFileImportModule: NSObject {
                 windowId: parsedWindowId,
                 containingTabId: id,
                 reloadNonce: reloadKey
-              )
+              ),
+              !requireActive || viewModel.currentTabId == id,
+              let window = ActriumReactNativeHost.shared.cachedViewForTab(
+                  tabId: id, windowId: viewModel.windowId
+              )?.window
         else { return nil }
-        return ActriumReactNativeHost.shared.cachedViewForTab(
-            tabId: id,
-            windowId: viewModel.windowId
-        )?.window
+        return window
     }
 
     @MainActor
@@ -257,7 +442,7 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
-    private static func cache(
+    static func cache(
         _ files: [GuestImportedFile], tabId: String, reloadKey: Int, windowId: String?
     ) throws -> [[String: Any]] {
         let stale = cachedFiles.compactMap { id, file in
@@ -266,7 +451,8 @@ final class GuestFileImportModule: NSObject {
         stale.forEach(discard)
         let used = cachedFiles.values.reduce(0) { $0 + $1.data.count }
         let added = files.reduce(0) { $0 + $1.data.count }
-        guard files.count <= 64 - cachedFiles.count, added <= 64 * 1024 * 1024 - used else {
+        guard files.count <= 64 - cachedFiles.count,
+              added <= guestFileImportMaxReferenceBytes - used else {
             throw GuestFileImportFailure.cacheFull
         }
 
@@ -300,6 +486,120 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
+    private static func releaseAccess(
+        _ id: UUID, tabId: String, reloadKey: Int, windowId: String?
+    ) throws {
+        // Releasing an already released attachment stays idempotent.
+        guard cachedFiles[id] != nil else { return }
+        _ = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
+        discard(id)
+    }
+
+    private static let officeExtensions: Set<String> = ["doc", "docx", "xls", "xlsx", "ppt", "pptx"]
+    private static let externalExtensions: Set<String> = [
+        "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "rtf",
+        "odt", "ods", "odp", "pages", "numbers", "key", "epub", "mp4",
+        "mov", "m4v", "webm", "mkv", "avi", "mpeg", "mpg", "3gp",
+        "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aif",
+        "aiff", "zip", "7z", "rar", "tar", "gz", "tgz", "bz2",
+        "xz",
+    ]
+
+    @MainActor
+    private static func renderPDF(
+        _ id: UUID, tabId: String, reloadKey: Int, windowId: String?, index: Int,
+        resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+    ) {
+        do {
+            let file = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
+            guard (file.name as NSString).pathExtension.lowercased() == "pdf" else {
+                throw GuestFileImportFailure.unsupportedPreview
+            }
+            guard rendersInFlight < maxRendersInFlight else { throw GuestFileImportFailure.previewsBusy }
+            rendersInFlight += 1
+            let data = file.data
+            renderQueue.async {
+                let result = Result { try GuestPDFPage(document: PDFDocument(data: data), index: index) }
+                DispatchQueue.main.async {
+                    rendersInFlight -= 1
+                    do {
+                        _ = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
+                        let page = try result.get()
+                        resolve(["count": page.count, "width": page.width, "height": page.height,
+                                 "base64": page.jpeg.base64EncodedString()])
+                    } catch {
+                        reject("file_access_failed", error.localizedDescription, error as NSError)
+                    }
+                }
+            }
+        } catch {
+            reject("file_access_failed", error.localizedDescription, error as NSError)
+        }
+    }
+
+    @MainActor
+    private static func previewDocument(
+        _ id: UUID, tabId: String, reloadKey: Int, windowId: String?, external: Bool,
+        resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+    ) async {
+        do {
+            let file = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
+            let ext = (file.name as NSString).pathExtension.lowercased()
+            guard officeExtensions.contains(ext) || externalExtensions.contains(ext) else {
+                throw GuestFileImportFailure.unsupportedPreview
+            }
+            if !external, ["txt", "md", "markdown", "json"].contains(ext) {
+                let text: Any = file.data.count <= 64 * 1024 ? String(decoding: file.data, as: UTF8.self) as Any : NSNull()
+                resolve(["name": file.name, "text": text])
+                return
+            }
+            let url = try await documentURL(id, file: file)
+            guard let window = owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey, requireActive: true),
+                  let presenter = presenter(in: window), !(presenter is QLPreviewController),
+                  !presenter.isBeingDismissed else { throw GuestFileImportFailure.unavailable }
+            let item = url as NSURL
+            if !external, officeExtensions.contains(ext),
+               QLPreviewController.canPreview(item) {
+                let source = GuestOfficePreview(item: item)
+                cachedFiles[id]?.officeSource = source
+                source.present(in: presenter)
+            } else {
+                let interaction = UIDocumentInteractionController(url: url)
+                interaction.name = file.name
+                let bounds = presenter.view.bounds
+                let anchor = CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
+                guard interaction.presentOpenInMenu(from: anchor, in: presenter.view, animated: true) else {
+                    reject("file_access_failed", "No application can open this document.", nil)
+                    return
+                }
+                cachedFiles[id]?.interaction = interaction
+            }
+            resolve(nil)
+        } catch {
+            reject("file_access_failed", error.localizedDescription, error as NSError)
+        }
+    }
+
+    @MainActor
+    private static func documentURL(_ id: UUID, file: CachedFile) async throws -> URL {
+        if let url = file.previewURL { return url }
+        guard !file.preparingPreview else { throw GuestFileImportFailure.previewsBusy }
+        cachedFiles[id]?.preparingPreview = true
+        defer { cachedFiles[id]?.preparingPreview = false }
+        let name = file.name
+        let data = file.data
+        let url = try await Task.detached(priority: .userInitiated) {
+            try writePreview(id, name: name, data: data)
+        }.value
+        guard cachedFiles[id] != nil else {
+            try FileManager.default.removeItem(at: url)
+            throw GuestFileImportFailure.unavailable
+        }
+        cachedFiles[id]?.previewURL = url
+        return url
+    }
+
+    @MainActor
     private static func previewURL(
         _ id: UUID, tabId: String, reloadKey: Int, windowId: String?
     ) throws -> URL {
@@ -307,17 +607,22 @@ final class GuestFileImportModule: NSObject {
         guard file.canPreview else { throw GuestFileImportFailure.notAnImage }
         if let url = file.previewURL { return url }
 
+        let url = try writePreview(id, name: file.name, data: file.data)
+        cachedFiles[id]?.previewURL = url
+        return url
+    }
+
+    nonisolated private static func writePreview(_ id: UUID, name: String, data: Data) throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ActriumGuestFileImport", isDirectory: true)
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
         )
-        let pathExtension = (file.name as NSString).pathExtension
+        let pathExtension = (name as NSString).pathExtension
         let safeExtension = pathExtension.range(of: "^[a-zA-Z0-9]{1,12}$", options: .regularExpression) != nil
             ? ".\(pathExtension)" : ""
         let url = directory.appendingPathComponent(id.uuidString + safeExtension)
-        try file.data.write(to: url, options: .atomic)
-        cachedFiles[id]?.previewURL = url
+        try data.write(to: url, options: .atomic)
         return url
     }
 
@@ -335,7 +640,39 @@ final class GuestFileImportModule: NSObject {
     @MainActor
     private static func discard(_ id: UUID) {
         guard let file = cachedFiles.removeValue(forKey: id) else { return }
-        if let url = file.previewURL { try? FileManager.default.removeItem(at: url) }
+        file.interaction?.dismissMenu(animated: false)
+        guard let url = file.previewURL else { return }
+        if let source = file.officeSource {
+            source.dismiss { removePreview(url) }
+        } else {
+            removePreview(url)
+        }
+    }
+
+    @MainActor
+    private static func removePreview(_ url: URL) {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            AppLogger.reactNative.error("Could not remove attachment preview: \(error.localizedDescription)")
+        }
+    }
+
+    /// Shapes cached-attachment metadata as the reference reply consumed by
+    /// `pickReferenced`: `fileId`, `name`, `size`, and a non-optional MIME
+    /// `type` (empty when the extension has no known type, matching macOS).
+    static func referenceItem(_ item: [String: Any]) -> [String: Any] {
+        var output: [String: Any] = [:]
+        if let fileId = item["fileId"] { output["fileId"] = fileId }
+        if let name = item["name"] {
+            output["name"] = name
+            if let name = name as? String {
+                output["type"] =
+                    UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType ?? ""
+            }
+        }
+        if let size = item["size"] { output["size"] = size }
+        return output
     }
 
     private static func withThumbnail(_ item: [String: Any], _ thumbnail: Data?) -> [String: Any] {
@@ -382,16 +719,19 @@ private final class GuestFileImportPicker: NSObject {
     private let source: Source
     private let contentTypes: [UTType]
     private let multiple: Bool
+    private let maxBytes: Int
     private weak var presenter: UIViewController?
     private var completion: ((Result<[GuestImportedFile], Error>) -> Void)?
 
     init(
         source: Source, contentTypes: [UTType], multiple: Bool, presenter: UIViewController,
+        maxBytes: Int,
         completion: @escaping (Result<[GuestImportedFile], Error>) -> Void
     ) {
         self.source = source
         self.contentTypes = contentTypes
         self.multiple = multiple
+        self.maxBytes = maxBytes
         self.presenter = presenter
         self.completion = completion
     }
@@ -432,7 +772,7 @@ private final class GuestFileImportPicker: NSObject {
         }
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                var remaining = guestFileImportMaxBytes
+                var remaining = self.maxBytes
                 let files = try urls.map { url -> GuestImportedFile in
                     let file = try Self.readFile(url, limit: remaining)
                     remaining -= file.data.count
@@ -450,7 +790,7 @@ private final class GuestFileImportPicker: NSObject {
             finish(.failure(GuestFileImportFailure.tooManyFiles))
             return
         }
-        readPhoto(results, at: 0, remaining: guestFileImportMaxBytes, files: [])
+        readPhoto(results, at: 0, remaining: maxBytes, files: [])
     }
 
     private func readPhoto(
@@ -486,10 +826,10 @@ private final class GuestFileImportPicker: NSObject {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard values.isRegularFile == true, let size = values.fileSize, size <= limit else {
-            throw GuestFileImportFailure.tooLarge
+            throw GuestFileImportFailure.tooLarge(limit)
         }
         let data = try Data(contentsOf: url)
-        guard data.count <= limit else { throw GuestFileImportFailure.tooLarge }
+        guard data.count <= limit else { throw GuestFileImportFailure.tooLarge(limit) }
         let image = Self.inspectImage(data: data, fileExtension: url.pathExtension)
         return GuestImportedFile(
             name: url.lastPathComponent, data: data,
@@ -535,5 +875,51 @@ extension GuestFileImportPicker: PHPickerViewControllerDelegate {
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
         readPhotos(results)
+    }
+}
+
+@MainActor
+private final class GuestOfficePreview: NSObject, QLPreviewControllerDataSource {
+    let item: NSURL
+
+    private weak var controller: QLPreviewController?
+
+    init(item: NSURL) { self.item = item }
+
+    func present(in presenter: UIViewController) {
+        let preview = QLPreviewController()
+        preview.dataSource = self
+        controller = preview
+        presenter.present(preview, animated: true)
+    }
+
+    func dismiss(completion: @escaping () -> Void) {
+        guard let controller, controller.presentingViewController != nil else {
+            completion()
+            return
+        }
+        // A release may arrive during presentation or interactive dismissal.
+        if let transition = controller.transitionCoordinator,
+           transition.animate(alongsideTransition: nil, completion: { [self] _ in
+               close(controller, completion: completion)
+           }) { return }
+        close(controller, completion: completion)
+    }
+
+    private func close(_ preview: QLPreviewController, completion: @escaping () -> Void) {
+        guard preview.presentingViewController != nil else {
+            completion()
+            return
+        }
+        // Quick Look holds its data source weakly. Keep it alive until dismissal finishes.
+        preview.dismiss(animated: false) { [self] in
+            withExtendedLifetime(self) { completion() }
+        }
+    }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+        item
     }
 }

@@ -26,7 +26,8 @@
 //! All other routes surface `ActrError::UnknownRoute(route_key)`,
 //! exercising guest→host structured error propagation.
 
-use actr_framework::{Context, Dest, MessageDispatcher, Workload, entry};
+use actr_framework::entry;
+use actr_framework::{Context, Dest, MessageDispatcher, Workload};
 use actr_protocol::{ActrError, ActrResult, ReplyMode, RpcEnvelope, RpcRequest};
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -215,6 +216,51 @@ impl MessageDispatcher for DoubleDispatcher {
                     .await;
                 std::future::pending::<ActrResult<Bytes>>().await
             }
+            "test/https-stream-open" => ctx
+                .https_stream_open("model", envelope.payload.unwrap_or_default())
+                .await
+                .map(Bytes::from),
+            "test/https-stream-open-by-alias" => {
+                let payload = envelope.payload.unwrap_or_default();
+                let alias = std::str::from_utf8(&payload)
+                    .map_err(|error| ActrError::InvalidArgument(error.to_string()))?;
+                ctx.https_stream_open(alias, Bytes::from_static(b"request-body"))
+                    .await
+                    .map(Bytes::from)
+            }
+            "test/https-stream-barrier" => {
+                ctx.call_dependency("barrier", "fixture.Barrier.Wait", Bytes::new())
+                    .await
+            }
+            "test/https-stream-read" | "test/https-stream-read-pending" => {
+                let payload = envelope.payload.unwrap_or_default();
+                if payload.len() < 8 {
+                    return Err(ActrError::InvalidArgument(
+                        "stream cursor is missing".into(),
+                    ));
+                }
+                let cursor = u64::from_le_bytes(payload[..8].try_into().unwrap());
+                let handle = std::str::from_utf8(&payload[8..])
+                    .map_err(|error| ActrError::InvalidArgument(error.to_string()))?;
+                let batch = ctx.https_stream_read(handle, cursor).await?;
+                if envelope.route_key == "test/https-stream-read-pending" {
+                    return ctx
+                        .call_dependency("barrier", "fixture.Barrier.Wait", Bytes::new())
+                        .await;
+                }
+                let mut result = Vec::with_capacity(9 + batch.data.len());
+                result.extend_from_slice(&batch.next_cursor.to_le_bytes());
+                result.push(u8::from(batch.finished));
+                result.extend_from_slice(&batch.data);
+                Ok(Bytes::from(result))
+            }
+            "test/https-stream-close" => {
+                let payload = envelope.payload.unwrap_or_default();
+                let handle = std::str::from_utf8(&payload)
+                    .map_err(|error| ActrError::InvalidArgument(error.to_string()))?;
+                ctx.https_stream_close(handle).await?;
+                Ok(Bytes::new())
+            }
             #[cfg(target_arch = "wasm32")]
             "test/wasi-data-write" => {
                 std::fs::write("/data/fixture-state", envelope.payload.unwrap_or_default())
@@ -384,6 +430,25 @@ impl Workload for DoubleActr {
     type Dispatcher = DoubleDispatcher;
 
     async fn on_start<C: Context>(&self, ctx: &C) -> ActrResult<()> {
+        if ctx.request_id() == "fixture-workload-config" {
+            let values = ctx.workload_config().await?;
+            if values.as_ref() != br#"{"enabled":false,"max_tokens":1024}"# {
+                return Err(ActrError::Internal(
+                    "unexpected workload configuration".into(),
+                ));
+            }
+            return Ok(());
+        }
+        if ctx.self_id().realm == "fuel-budget@example.com" {
+            // A bounded checksum needs more than the default 1M fuel and fits
+            // within the integration test's raised ceiling.
+            let mut checksum = 0u32;
+            for sample in 0..400_000 {
+                checksum = std::hint::black_box(checksum.rotate_left(5) ^ sample);
+            }
+            std::hint::black_box(checksum);
+            return Ok(());
+        }
         if ctx.request_id() == "lifecycle:on_start" {
             return Err(ActrError::Internal(
                 "fixture lifecycle on_start failed".to_string(),

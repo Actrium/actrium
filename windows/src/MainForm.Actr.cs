@@ -8,8 +8,8 @@ internal sealed partial class MainForm
 
     private void FocusActiveContent()
     {
-        if (activeTab?.ActrContent is { } renderer)
-            renderer.Presentation.RequestFocus();
+        if (activeTab?.RendererPresentation is { } presentation)
+            presentation.RequestFocus();
         else if (activeTab?.IsShowingStartPage == true)
             startPage.Focus();
         else
@@ -27,6 +27,7 @@ internal sealed partial class MainForm
 
     private void ShowWebContent(BrowserTab tab)
     {
+        tab.CloseLibrary();
         CloseActrContent(tab);
         tab.IsShowingStartPage = false;
         if (activeTab == tab)
@@ -48,8 +49,9 @@ internal sealed partial class MainForm
     private async Task PresentActrAsync(BrowserTab tab, string address, VerifiedActrLaunch package,
         Func<bool> isCurrent, CancellationToken cancellation, bool recordVisit,
         Func<JsonElement, CancellationToken, ActrFileReferences, Task<object?>>? receive = null, Func<ValueTask>? close = null,
-        Action<Func<string, object, Task>>? bindPublisher = null, string? publisherIdentity = null,
-        Action? commitVerifiedFront = null)
+        Action<Func<string, object, Task>>? bindPublisher = null,
+        (string PublisherIdentity, string ApplicationTemplateId)? realmStorage = null,
+        Action? commitVerifiedFront = null, string? realmName = null, IActrDiscoverySource? discoverySource = null)
     {
         var presentation = new ActrChildWindowPresentation();
         ActrTabSession? session = null;
@@ -59,19 +61,29 @@ internal sealed partial class MainForm
             cancellation.ThrowIfCancellationRequested();
             var root = WindowsAppPaths.GetLocalAppDataRoot();
             var profile = isPrivateWindow ? userDataFolder : root;
+            var permissions = ActrWindowsHost.CreatePermissions(
+                package, isPrivateWindow ? null : root, realmStorage?.PublisherIdentity, realmName);
             var storage = await Task.Run(() => ActrTabStorage.Prepare(
-                root, isPrivateWindow ? userDataFolder : null, package, publisherIdentity), cancellation);
+                root, isPrivateWindow ? userDataFolder : null, package, realmStorage), cancellation);
             if (!isCurrent())
                 return;
             var windowsHost = new ActrWindowsHost(this, presentation.Content, package, profile,
-                () => activeTab == tab && session is not null && tab.ActrContent == session, UpdateTitle);
+                () => activeTab == tab && session is not null && tab.ActrContent == session, UpdateTitle, permissions);
             session = new ActrTabSession(presentation, package, address,
                 (request, token) => DispatchActrHostAsync(windowsHost, receive, request, token),
                 async () =>
                 {
                     try { windowsHost.Dispose(); }
                     finally { if (close is not null) await close(); }
-                }, storage, windowsHost.Deactivate);
+                }, storage, windowsHost.Deactivate, discoverySource)
+            {
+                GuestPermissions = permissions,
+            };
+            permissions.DurableDecisionsChanged += decisions =>
+            {
+                foreach (var peer in FindPeerGuestPermissions(permissions))
+                    peer.ApplyDurableDecisions(decisions);
+            };
             startingActrSessions.Add(session);
             bindPublisher?.Invoke(session.PublishAsync);
             presentation.Content.Dock = DockStyle.Fill;
@@ -82,46 +94,8 @@ internal sealed partial class MainForm
                 return;
             commitVerifiedFront?.Invoke();
 
-            var previous = tab.ActrContent;
-            var wasLoading = tab.IsLoading;
-            tab.ActrContent = session;
-            tab.IsShowingStartPage = false;
-            tab.Address = address;
-            tab.Title = session.Title;
-            tab.IsLoading = false;
-            tab.IsShowingErrorPage = false;
-            tab.ActrOpenError = null;
-            tab.Snapshot = null;
-            tab.Favicon = null;
             attached = true;
-            if (previous is null)
-            {
-                tab.WebNavigationId = null;
-                tab.HasPendingGeneratedDocument = false;
-                if (wasLoading)
-                    tab.WebView.CoreWebView2?.Stop();
-                tab.WebView.Hide();
-            }
-            else
-            {
-                previous.SetActive(false);
-                previous.Dispose();
-            }
-            if (activeTab == tab)
-            {
-                startPage.Hide();
-                presentation.Content.BringToFront();
-            }
-            else
-            {
-                session.SetActive(false);
-            }
-            if (recordVisit)
-                RecordHistoryVisit(tab);
-            SyncActiveTabUi();
-            SyncTabStrip();
-            if (session.RendererStopped is { } stopped)
-                _ = WatchActrRendererAsync(tab, session, stopped);
+            CommitActrPresentation(tab, session, recordVisit);
 
             void UpdateTitle(string title)
             {
@@ -153,6 +127,50 @@ internal sealed partial class MainForm
         }
     }
 
+    private void CommitActrPresentation(BrowserTab tab, ActrTabSession session, bool recordVisit)
+    {
+        var previous = tab.ActrContent;
+        tab.CloseLibrary();
+        var wasLoading = tab.IsLoading;
+        tab.ActrContent = session;
+        tab.IsShowingStartPage = false;
+        tab.Address = session.Address;
+        tab.Title = session.Title;
+        tab.IsLoading = false;
+        tab.IsShowingErrorPage = false;
+        tab.ActrOpenError = null;
+        tab.Snapshot = null;
+        tab.Favicon = null;
+        if (previous is null)
+        {
+            tab.WebNavigationId = null;
+            tab.HasPendingGeneratedDocument = false;
+            if (wasLoading)
+                tab.WebView.CoreWebView2?.Stop();
+            tab.WebView.Hide();
+        }
+        else
+        {
+            previous.SetActive(false);
+            previous.Dispose();
+        }
+        if (activeTab == tab)
+        {
+            startPage.Hide();
+            session.Presentation.Content.BringToFront();
+        }
+        else
+        {
+            session.SetActive(false);
+        }
+        if (recordVisit)
+            RecordHistoryVisit(tab);
+        SyncActiveTabUi();
+        SyncTabStrip();
+        if (session.RendererStopped is { } stopped)
+            _ = WatchActrRendererAsync(tab, session, stopped);
+    }
+
     private static Task<object?> DispatchActrHostAsync(ActrWindowsHost windowsHost,
         Func<JsonElement, CancellationToken, ActrFileReferences, Task<object?>>? receive,
         JsonElement request, CancellationToken cancellation)
@@ -164,6 +182,38 @@ internal sealed partial class MainForm
             ?? Task.FromException<object?>(new InvalidOperationException("The ACTR tab has no Service session."));
     }
 
+    private void ResetGuestPermissions()
+    {
+        var current = activeTab?.ActrContent;
+        if (current?.GuestPermissions is not { CanPersist: true } permissions)
+            return;
+        var confirm = MessageBox.Show(this, BrowserStrings.Format("dialog.actr.resetGuestPermissions", current.Title),
+            BrowserStrings.Get("dialog.actr.resetGuestPermissionsTitle"),
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (confirm != DialogResult.Yes || activeTab?.ActrContent != current)
+            return;
+
+        try { permissions.Reset(); }
+        catch (IOException error)
+        {
+            ShowTransientStatus(error.Message);
+            return;
+        }
+
+        foreach (var peer in FindPeerGuestPermissions(permissions))
+            peer.ClearDecisions();
+        ShowTransientStatus(BrowserStrings.Get("status.actr.guestPermissionsReset"));
+    }
+
+    private static IEnumerable<ActrGuestPermissions> FindPeerGuestPermissions(ActrGuestPermissions source) =>
+        Application.OpenForms.OfType<MainForm>()
+            .SelectMany(window => window.tabs.Select(tab => tab.ActrContent).Concat(window.startingActrSessions))
+            .OfType<ActrTabSession>()
+            .Select(session => session.GuestPermissions)
+            .OfType<ActrGuestPermissions>()
+            .Where(peer => peer != source && peer.CanPersist && peer.Subject == source.Subject)
+            .Distinct();
+
     private async Task WatchActrRendererAsync(BrowserTab tab, ActrTabSession session, Task<ActrRendererFailure> stopped)
     {
         var failure = await stopped;
@@ -171,14 +221,15 @@ internal sealed partial class MainForm
             return;
         ShowWebContent(tab);
         ShowActrOpenFailure(tab, session.Address, failure.Code);
-        if (failure.RetryRenderer && !tab.RetriedActrRenderer && ActrAddressInput.TryGetRestoreAddress(session.Address, out var address))
+        if (session.Package is { } package && failure.RetryRenderer && !tab.RetriedActrRenderer
+            && ActrAddressInput.TryGetRestoreAddress(session.Address, out var address))
         {
             tab.RetriedActrRenderer = true;
             if (activeTab == tab)
                 ShowTransientStatus(BrowserStrings.Get("status.actr.restartingRenderer"));
             if (TryGetActrFile(address, out _))
-                await VerifyLocalActrPackageAsync(session.Package.ArchivePath, tab, address,
-                    session.Package.Digest, recordVisit: false);
+                await VerifyLocalActrPackageAsync(package.ArchivePath, tab, address,
+                    package.Digest, recordVisit: false);
             else
                 await DiscoverRealmAsync(tab, address, recordVisit: false);
         }

@@ -1838,6 +1838,7 @@ fn dedup_test_config(dir: &tempfile::TempDir) -> actr_config::RuntimeConfig {
         signaling_url: url::Url::parse("ws://127.0.0.1:9/signaling/ws").unwrap(),
         realm: "test7@example.com".to_string(),
         issuer_endpoint: "http://127.0.0.1:9/issuer".to_string(),
+        verifier: None,
         realm_client_key: None,
         visible_in_discovery: false,
         acl: None,
@@ -1857,6 +1858,7 @@ fn dedup_test_config(dir: &tempfile::TempDir) -> actr_config::RuntimeConfig {
         package_path: None,
         web: None,
         storage_root: None,
+        workload_config: Default::default(),
         wasi_data_dir: None,
         wasi_data_access: actr_config::WasiDataAccess::default(),
         oci: None,
@@ -4030,16 +4032,7 @@ async fn native_package_explicit_reply_releases_dispatch_for_final_chunk() {
             ),
         )
         .await;
-    assert_eq!(
-        expired.len(),
-        1,
-        "native lookup time must count against the reply deadline"
-    );
-    inner
-        .dedup_state
-        .lock()
-        .await
-        .expire_inflight_explicit(&expired);
+    assert!(expired.is_empty(), "the reply task owns the expiry");
     drop(delayed_dispatch);
     let timeout = receive().await;
     assert_eq!(timeout.request_id, "native-lookup-delay");
@@ -4117,12 +4110,7 @@ async fn native_package_explicit_reply_releases_dispatch_for_final_chunk() {
             actr_framework::ReplyDeadline::now() + Duration::from_secs(1),
         )
         .await;
-    assert_eq!(expired.len(), 1);
-    inner
-        .dedup_state
-        .lock()
-        .await
-        .expire_inflight_explicit(&expired);
+    assert!(expired.is_empty(), "the reply task owns the expiry");
     let outcome = dispatch_swept.await;
     assert!(matches!(outcome, IncomingOutcome::Deferred));
     let response = receive().await;
@@ -4238,12 +4226,7 @@ async fn native_package_explicit_reply_releases_dispatch_for_final_chunk() {
             actr_framework::ReplyDeadline::now() + Duration::from_secs(15),
         )
         .await;
-    inner
-        .dedup_state
-        .lock()
-        .await
-        .expire_inflight_explicit(&expired);
-    assert_eq!(expired.len(), 1);
+    assert!(expired.is_empty(), "the reply task owns the expiry");
     assert_eq!(
         crate::dynclib::active_reply_count("retry-upload"),
         0,

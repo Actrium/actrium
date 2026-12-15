@@ -527,7 +527,7 @@ pub(crate) fn spawn_runner(workload: Workload) -> ActrHandle {
 ///   sibling and queued commands fail rather than touching partially-mutated
 ///   actr state. A caught guest panic follows the same fail-closed path after
 ///   replying `Internal`.
-/// * `Workload::Wasm` — the sole supported 0.6.0 async world drives a **resident**
+/// * `Workload::Wasm` — the sole supported 0.9.0 async world drives a **resident**
 ///   `Store::run_concurrent` region ([`crate::wasm::WasmWorkloadV2::run_interleaved`]),
 ///   interleaving distinct-key dispatches at their host-import `.await` points
 ///   (M5). External per-dispatch deadlines supervise that region and discard

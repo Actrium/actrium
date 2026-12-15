@@ -15,15 +15,15 @@ internal sealed class ActrWindowsFiles(Form owner, string profile) : IDisposable
 
     public ActrFileReferences References { get; } = new();
 
-    public async Task<object> PickAsync(JsonElement input, Action requireActive, CancellationToken cancellation)
+    public async Task<object> PickAsync(JsonElement input, Action requireAccess, CancellationToken cancellation)
     {
         if (picking) throw new InvalidOperationException("An ACTR file picker is already open.");
         picking = true;
-        try { return await SelectAsync(input, requireActive, cancellation); }
+        try { return await SelectAsync(input, requireAccess, cancellation); }
         finally { picking = false; }
     }
 
-    private async Task<object> SelectAsync(JsonElement input, Action requireActive, CancellationToken cancellation)
+    private async Task<object> SelectAsync(JsonElement input, Action requireAccess, CancellationToken cancellation)
     {
         var source = ReadString(input, "source", 6);
         if (source is not ("photos" or "files")) throw new InvalidDataException("Invalid file picker source.");
@@ -39,7 +39,7 @@ internal sealed class ActrWindowsFiles(Form owner, string profile) : IDisposable
         };
         if (dialog.ShowDialog(owner) != DialogResult.OK) return new { files = Array.Empty<object>() };
         cancellation.ThrowIfCancellationRequested();
-        requireActive();
+        requireAccess();
         var paths = dialog.FileNames;
         if (paths.Length > 32) throw new IOException("Select at most 32 ACTR attachments.");
         if (!reference) return new { files = SelectLegacy(paths, cache) };
@@ -48,7 +48,7 @@ internal sealed class ActrWindowsFiles(Form owner, string profile) : IDisposable
         try
         {
             cancellation.ThrowIfCancellationRequested();
-            requireActive();
+            requireAccess();
             return new { files = selected };
         }
         catch
@@ -114,7 +114,7 @@ internal sealed class ActrWindowsFiles(Form owner, string profile) : IDisposable
         cached.Remove(id);
     }
 
-    public object Save(JsonElement input, Action requireActive)
+    public object Save(JsonElement input, Action requireAccess)
     {
         var name = ReadString(input, "name", 255);
         if (name is "." or ".." || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
@@ -125,7 +125,7 @@ internal sealed class ActrWindowsFiles(Form owner, string profile) : IDisposable
         var saved = dialog.ShowDialog(owner) == DialogResult.OK;
         if (saved)
         {
-            requireActive();
+            requireAccess();
             var temporary = Path.Combine(Path.GetDirectoryName(dialog.FileName)!, "." + Guid.NewGuid().ToString("N") + ".tmp");
             var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             try

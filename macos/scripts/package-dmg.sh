@@ -248,6 +248,18 @@ ensure_keychain_for_import() {
   if [ ! -f "${KEYCHAIN_PATH}" ]; then
     security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
     KEYCHAIN_CREATED=1
+    # codesign only resolves identities in the user's search list, even with
+    # --keychain. Deleting this temporary keychain also removes its entry.
+    /usr/bin/python3 - "${KEYCHAIN_PATH}" <<'PYTHON'
+import shlex
+import subprocess
+import sys
+
+command = ["security", "list-keychains", "-d", "user"]
+keychains = shlex.split(subprocess.check_output(command, text=True))
+if sys.argv[1] not in keychains:
+    subprocess.run([*command, "-s", *keychains, sys.argv[1]], check=True)
+PYTHON
   fi
 
   security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
@@ -352,11 +364,12 @@ if [ "${SKIP_DMG}" -eq 0 ]; then
   [ -f "${DMG_PATH}" ] || die "DMG creation failed: ${DMG_PATH}"
   echo "==> DMG created: ${DMG_PATH}"
 
-  if [ "${SKIP_NOTARY_DMG}" -eq 0 ]; then
-    [ "${SKIP_SIGNING}" -eq 0 ] || die "DMG notarization requires signing."
-
+  if [ "${SKIP_SIGNING}" -eq 0 ]; then
     codesign --force --timestamp --sign "${IDENTITY_NAME}" \
       ${NOTARY_KEYCHAIN_ARGS[@]+"${NOTARY_KEYCHAIN_ARGS[@]}"} "${DMG_PATH}"
+  fi
+
+  if [ "${SKIP_NOTARY_DMG}" -eq 0 ]; then
     echo "==> Notarizing the DMG"
     xcrun notarytool submit "${DMG_PATH}" \
       --keychain-profile "${NOTARY_PROFILE}" \

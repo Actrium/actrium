@@ -9,7 +9,10 @@ use crate::config::{
 
 use crate::actr_raw::RuntimeRawConfig;
 use crate::error::{ConfigError, Result};
-use crate::{ManifestRawConfig, RawBuildConfig, RawDependency, RawPackageConfig, WebConfig};
+use crate::{
+    ManifestRawConfig, RawBuildConfig, RawDependency, RawPackageConfig, RawWorkloadConfig,
+    WebConfig,
+};
 use actr_protocol::uri::parse_realm_name;
 use actr_protocol::{Acl, ActrType, Name};
 use std::collections::HashMap;
@@ -87,6 +90,8 @@ impl ParserV1 {
             ));
         }
 
+        let workload = raw.workload.unwrap_or_default();
+
         // 7. Build manifest config — runtime fields are NOT included
         Ok(ManifestConfig {
             package,
@@ -96,6 +101,9 @@ impl ParserV1 {
             tags: raw.package.tags,
             scripts: raw.scripts,
             binary,
+            wasm_fuel_per_invocation: workload.wasm.map(|wasm| wasm.fuel_per_invocation),
+            workload_config: workload.config,
+            workload_http: workload.http,
             build,
             config_dir,
         })
@@ -246,6 +254,7 @@ impl ParserV1 {
             signaling_url,
             realm: self_realm,
             issuer_endpoint: issuer_endpoint.to_string(),
+            verifier: raw.verifier,
             realm_client_key: raw
                 .deployment
                 .realm_client_key
@@ -271,6 +280,7 @@ impl ParserV1 {
                 runtime_wasm_url: w.runtime_wasm_url,
             }),
             storage_root,
+            workload_config: hyper.workload_config,
             wasi_data_dir,
             wasi_data_access: hyper.wasi_data_access,
             oci: hyper.oci.map(|oci| oci.resolve_paths(&self.base_dir)),
@@ -698,6 +708,22 @@ impl ParserV1 {
                 s
             },
             binary: child.binary.or(parent.binary),
+            workload: match (parent.workload, child.workload) {
+                (Some(parent), Some(child)) => Some(RawWorkloadConfig {
+                    wasm: child.wasm.or(parent.wasm),
+                    config: {
+                        let mut config = parent.config;
+                        config.extend(child.config);
+                        config
+                    },
+                    http: {
+                        let mut http = parent.http;
+                        http.extend(child.http);
+                        http
+                    },
+                }),
+                (parent, child) => child.or(parent),
+            },
             build: child.build.or(parent.build),
         })
     }
@@ -1466,5 +1492,76 @@ realm = "other@example.com"
                 "version {bad_version:?} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn test_manifest_inheritance_preserves_and_overrides_workload_wasm_fuel() {
+        let tmpdir = TempDir::new().unwrap();
+        let parent_path = tmpdir.path().join("parent.toml");
+        fs::write(
+            &parent_path,
+            r#"
+edition = 1
+
+[package]
+name = "parent"
+publisher = "acme"
+
+[workload.wasm]
+fuel-per-invocation = 100_000_000
+"#,
+        )
+        .unwrap();
+
+        let child_empty_workload_path = tmpdir.path().join("child_empty_workload.toml");
+        fs::write(
+            &child_empty_workload_path,
+            r#"
+edition = 1
+inherit = "parent.toml"
+
+[package]
+name = "child"
+publisher = "acme"
+
+[workload]
+"#,
+        )
+        .unwrap();
+
+        let raw = ManifestRawConfig::from_file(&child_empty_workload_path).unwrap();
+        let config = ParserV1::new(&child_empty_workload_path)
+            .parse_manifest(raw)
+            .unwrap();
+        assert_eq!(
+            config.wasm_fuel_per_invocation,
+            std::num::NonZeroU64::new(100_000_000)
+        );
+
+        let child_override_path = tmpdir.path().join("child_override.toml");
+        fs::write(
+            &child_override_path,
+            r#"
+edition = 1
+inherit = "parent.toml"
+
+[package]
+name = "child"
+publisher = "acme"
+
+[workload.wasm]
+fuel-per-invocation = 200_000_000
+"#,
+        )
+        .unwrap();
+
+        let raw = ManifestRawConfig::from_file(&child_override_path).unwrap();
+        let config = ParserV1::new(&child_override_path)
+            .parse_manifest(raw)
+            .unwrap();
+        assert_eq!(
+            config.wasm_fuel_per_invocation,
+            std::num::NonZeroU64::new(200_000_000)
+        );
     }
 }

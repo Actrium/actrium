@@ -121,6 +121,7 @@ pub(crate) struct OciWorkload {
     config: Arc<OciRuntimeConfig>,
     descriptor: OciWorkloadDescriptor,
     capabilities: Vec<String>,
+    workload_config: Vec<u8>,
     permissions: Option<Arc<Permissions>>,
     stream_permissions: StreamPermissions,
     image: Option<ImageLease>,
@@ -147,6 +148,7 @@ impl OciWorkload {
         lock: Option<&LockFile>,
         routes: BTreeSet<String>,
         policy: Option<Arc<dyn EgressPolicy>>,
+        values: actr_config::WorkloadValues,
     ) -> Result<Self> {
         let package_digest = hex::encode(package.archive_digest());
         ensure!(
@@ -162,7 +164,24 @@ impl OciWorkload {
             "OCI deployment does not grant all required capabilities"
         );
         let stream_permissions = StreamPermissions::new(&config, &capabilities, policy.is_some())?;
-        let privacy = package.privacy_contract()?;
+        let mut privacy = package.privacy_contract()?;
+        let resolved = actr_pack::deployment::resolve(
+            manifest,
+            privacy.as_ref().map(|contract| &contract.egress),
+            values.0,
+        )?;
+        let workload_config = serde_json::to_vec(&resolved.guest)?;
+        if let Some(contract) = &mut privacy {
+            for (alias, binding) in &resolved.http {
+                contract
+                    .egress
+                    .https
+                    .get_mut(alias)
+                    .expect("validated terminal")
+                    .url
+                    .clone_from(&binding.url);
+            }
+        }
         if let Some(contract) = &privacy {
             Permissions::validate_required_https(&config, contract, policy.is_some())?;
             if policy.is_none() {
@@ -184,13 +203,10 @@ impl OciWorkload {
                 .unwrap_or_default(),
         });
         let permissions = privacy.map(|contract| {
-            Arc::new(Permissions::new(
-                Arc::clone(&config),
-                policy,
-                package_digest,
-                contract,
-                lock,
-            ))
+            Arc::new(
+                Permissions::new(Arc::clone(&config), policy, package_digest, contract, lock)
+                    .with_http(resolved.http),
+            )
         });
         let instance_budget = INSTANCE_BUDGET
             .try_acquire()
@@ -219,6 +235,7 @@ impl OciWorkload {
             config,
             descriptor,
             capabilities,
+            workload_config,
             permissions,
             stream_permissions,
             image: Some(image),
@@ -500,6 +517,11 @@ impl OciWorkload {
                                         continue;
                                     }
                                 };
+                                if operation == wire::HostOperation::WorkloadConfig {
+                                    let result: ActrResult<Vec<u8>> = Ok(self.workload_config.clone());
+                                    session.send(frame.sequence, wire::Body::HostResult(result.into())).await?;
+                                    continue;
+                                }
                                 // Stream changes are synchronous and must follow IPC
                                 // order. Allow owned cleanup while this invocation settles,
                                 // even if the caller deadline already elapsed.

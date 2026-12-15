@@ -533,7 +533,11 @@ def test_macos_delivery_requires_stable_signing() -> None:
     assert '"$profile_tool" "$bundle" "$team_id"' in verifier
     assert '"$profile_tool" "$renderer" "$team_id"' in verifier
     assert workflow.count('asset="macos/dist/$MACOS_DMG_ASSET"') == 2
-    assert "signed_dry_run: ${{ !inputs.publish }}" in snapshot
+    assert "publish: ${{ inputs.publish && !inputs.internal_test }}" in snapshot
+    assert "signed_dry_run: ${{ !inputs.publish || inputs.internal_test }}" in snapshot
+    assert '[[ "$PUBLISH" == false && "$SIGNED_DRY_RUN" == true && -z "$RELEASE_TAG" ]]' in workflow
+    assert 'bash macos/scripts/package-dmg.sh --skip-notary' in workflow
+    assert '"$SIGNING_TEAM_ID" "$NOTARIZE_DMG"' in workflow
     for caller in (snapshot, _job(release, "publish-actrium-macos", "publish-loran")):
         for secret in (
             "MACOS_SIGNING_P12_BASE64",
@@ -1147,9 +1151,13 @@ def test_windows_release_matches_macos_triggers() -> None:
     windows_manual = (workflows / "release-actrium-windows.yml").read_text(encoding="utf-8")
     manual_events = windows_manual.split("on:\n", 1)[1].split("permissions:", 1)[0]
     assert re.findall(r"^  (\w+):", manual_events, re.M) == ["workflow_dispatch"]
-    for key in ("default", "source_sha", "publish"):
-        pattern = rf"^ +{key}: (.+)$"
-        assert re.search(pattern, windows_manual, re.M)[1] == re.search(pattern, macos_manual, re.M)[1], key
+    for manual in (windows_manual, macos_manual):
+        publish_input = manual.split("      publish:\n", 1)[1].split("default:", 1)[1]
+        assert publish_input.splitlines()[0].strip() == "true"
+    assert "publish: ${{ inputs.publish }}" in windows_manual
+    assert "publish: ${{ inputs.publish && !inputs.internal_test }}" in macos_manual
+    for manual in (windows_manual, macos_manual):
+        assert "source_sha: ${{ github.sha }}" in manual
 
     reusable = (workflows / "_actrium-windows-release.yml").read_text(encoding="utf-8")
     assert "if: inputs.publish && inputs.tag == ''" in reusable

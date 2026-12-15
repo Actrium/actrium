@@ -119,6 +119,11 @@ SHA-256 file to **this repository's Releases**. Downloads require macOS 26.1
 or newer. For an artifact-only validation run of the signed DMG, set
 `publish` to `false`.
 
+For a signed internal build, select the branch to test and enable `internal_test`.
+This mode verifies the Developer ID signatures and both embedded profiles and stores
+the DMG and checksum as Actions artifacts. It skips Apple notarization and overrides
+`publish`. Only notarized modes need the Apple ID and app-specific password.
+
 Configure these Actions secrets in the release repository.
 
 - Signing certificate and password in `MACOS_SIGNING_P12_BASE64` and

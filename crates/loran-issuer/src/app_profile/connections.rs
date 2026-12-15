@@ -1,6 +1,4 @@
-use actr_protocol::app_profile::{
-    AppProfile, IceEndpoint, SignalingEndpoint, check_ice_uri, check_public_endpoint_url,
-};
+use actr_protocol::app_profile::{AppProfile, IceEndpoint, SignalingEndpoint};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -19,16 +17,11 @@ pub struct ConnectionDefaults {
     turn_urls: Vec<String>,
 }
 
-/// Omitted fields inherit the Provider's current settings. An empty
-/// `signaling_urls` list also inherits the advertised signaling defaults, while
-/// empty ICE lists explicitly clear STUN or TURN endpoints.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConnectionOverrides {
-    pub issuer_url: Option<String>,
-    pub signaling_urls: Option<Vec<String>>,
-    pub stun_urls: Option<Vec<String>>,
-    pub turn_urls: Option<Vec<String>>,
+pub use actr_protocol::app_profile::ConnectionOverrides;
+
+pub(super) trait ConnectionOverridesExt: Sized {
+    fn from_profile(profile: &AppProfile) -> Result<Self, ProfileError>;
+    fn apply(self, document: &mut Value, defaults: &ProviderEndpoints);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -64,45 +57,8 @@ impl ProviderEndpoints {
     }
 }
 
-impl ConnectionOverrides {
-    pub fn is_empty(&self) -> bool {
-        self.issuer_url.is_none()
-            && self.signaling_urls.is_none()
-            && self.stun_urls.is_none()
-            && self.turn_urls.is_none()
-    }
-
-    pub fn validate(&self) -> Result<(), String> {
-        if let Some(url) = &self.issuer_url {
-            check_public_endpoint_url(url, "https")
-                .map_err(|error| format!("Issuer URL: {error}"))?;
-        }
-        if let Some(urls) = &self.signaling_urls {
-            for (index, url) in urls.iter().enumerate() {
-                check_public_endpoint_url(url, "wss")
-                    .map_err(|error| format!("Signaling URL {}: {error}", index + 1))?;
-            }
-        }
-        if let Some(urls) = &self.stun_urls {
-            for (index, url) in urls.iter().enumerate() {
-                if !is_stun(url) {
-                    return Err(format!("STUN URL {} needs stun: or stuns:", index + 1));
-                }
-                check_ice_uri(url).map_err(|error| format!("STUN URL {}: {error}", index + 1))?;
-            }
-        }
-        if let Some(urls) = &self.turn_urls {
-            for (index, url) in urls.iter().enumerate() {
-                if !is_turn(url) {
-                    return Err(format!("TURN URL {} needs turn: or turns:", index + 1));
-                }
-                check_ice_uri(url).map_err(|error| format!("TURN URL {}: {error}", index + 1))?;
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn from_profile(profile: &AppProfile) -> Result<Self, ProfileError> {
+impl ConnectionOverridesExt for ConnectionOverrides {
+    fn from_profile(profile: &AppProfile) -> Result<Self, ProfileError> {
         let signed_document: Value = serde_json::from_slice(profile.document())
             .map_err(|error| ProfileError::Invalid(format!("stored App Profile: {error}")))?;
         let Some(fields) = signed_document.get(OVERRIDES_MEMBER) else {
@@ -128,7 +84,7 @@ impl ConnectionOverrides {
         })
     }
 
-    pub(super) fn apply(self, document: &mut Value, defaults: &ProviderEndpoints) {
+    fn apply(self, document: &mut Value, defaults: &ProviderEndpoints) {
         let mut fields = Vec::new();
         if let Some(url) = self.issuer_url {
             document["issuer"]["url"] = json!(url);

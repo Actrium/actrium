@@ -9,6 +9,7 @@ pub mod changes;
 pub mod domain;
 pub mod error;
 pub mod issuer_key;
+pub mod managed_service;
 pub mod management;
 pub mod membership;
 pub mod model;

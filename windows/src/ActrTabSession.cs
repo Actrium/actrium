@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 
@@ -15,31 +16,44 @@ internal sealed class ActrTabSession : IDisposable
     private readonly ActrTabStorage? storage;
     private readonly Action? deactivate;
     private ActrRendererView? renderer;
+    private readonly string defaultTitle;
     private string title;
+    private bool permissionUpdatesReady;
     private int disposed;
 
     public ActrTabSession(IActrTabPresentation presentation, VerifiedActrLaunch package, string address,
         Func<JsonElement, CancellationToken, Task<object?>>? broker = null, Func<ValueTask>? closeBroker = null,
-        ActrTabStorage? storage = null, Action? deactivate = null)
+        ActrTabStorage? storage = null, Action? deactivate = null, IActrDiscoverySource? discoverySource = null)
     {
         Presentation = presentation;
         Package = package;
         Address = address;
-        title = package.Title;
+        title = defaultTitle = package.Title;
+        DiscoverySource = discoverySource;
         this.broker = broker;
         this.closeBroker = closeBroker;
         this.storage = storage;
         this.deactivate = deactivate;
     }
 
+    public ActrTabSession(IActrTabPresentation presentation, ActrDiscoverySession discovery)
+    {
+        Presentation = presentation;
+        Address = NavigationPolicy.ActrDiscoveryAddress;
+        title = defaultTitle = "ACTR Discovery";
+        broker = (request, cancellation) => discovery.ReceiveAsync(request, PublishAsync, cancellation);
+    }
+
     public IActrTabPresentation Presentation { get; }
-    public VerifiedActrLaunch Package { get; }
+    public VerifiedActrLaunch? Package { get; }
+    public IActrDiscoverySource? DiscoverySource { get; }
     public string Address { get; }
     public string Title => title;
+    public ActrGuestPermissions? GuestPermissions { get; init; }
     public int? RendererPid => renderer?.ProcessId;
     public Task<ActrRendererFailure>? RendererStopped { get; private set; }
 
-    public void SetTitle(string value) => title = string.IsNullOrWhiteSpace(value) ? Package.Title : value.Trim();
+    public void SetTitle(string value) => title = string.IsNullOrWhiteSpace(value) ? defaultTitle : value.Trim();
 
     public void SetActive(bool active)
     {
@@ -53,10 +67,13 @@ internal sealed class ActrTabSession : IDisposable
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            var view = ActrRendererPool.Shared.Rent(Package.Fingerprint, profile, tabId, generation, ReceiveAsync);
+            var view = ActrRendererPool.Shared.Rent(Package?.Fingerprint ?? Address, profile, tabId, generation, ReceiveAsync);
             renderer = view;
             RendererStopped = ObservePresentationAsync(view.Stopped);
-            var props = BuildProps(view.Id, tabId, generation);
+            var openingPermissions = GuestPermissions?.ReadSnapshot() ?? ActrGuestPermissionSnapshot.Empty;
+            if (GuestPermissions is not null)
+                GuestPermissions.SnapshotChanged += OnGuestPermissionsChanged;
+            var props = BuildProps(view.Id, tabId, generation, openingPermissions);
             await view.SendAsync("open", new { props }, deadline.Token);
             await Presentation.AttachAsync(view, deadline.Token);
             Presentation.SetActive(true);
@@ -64,6 +81,10 @@ internal sealed class ActrTabSession : IDisposable
             if (completed == view.Stopped)
                 throw new ActrOpenException(ActrOpenFailure.GuestStartFailed, await view.Stopped);
             await firstFrame.Task;
+            permissionUpdatesReady = true;
+            // Changes during open may precede the renderer's event listener.
+            if (GuestPermissions?.CurrentSnapshot is { } current && current.Revision > openingPermissions.Revision)
+                await PublishGuestPermissionsAsync(current);
         }
         catch (OperationCanceledException error) when (!lifetime.IsCancellationRequested && !cancellation.IsCancellationRequested)
         {
@@ -93,21 +114,24 @@ internal sealed class ActrTabSession : IDisposable
         }
     }
 
-    private object BuildProps(string view, Guid tabId, long generation)
+    private object BuildProps(string view, Guid tabId, long generation, ActrGuestPermissionSnapshot permissions)
     {
-        var type = Package.ActorType;
+        if (Package is not { } package)
+            return new { view, tab = new { id = tabId.ToString("D"), systemAppType = "actrDiscovery" } };
+
+        var type = package.ActorType;
         var slash = type.IndexOf('/');
         var at = type.LastIndexOf('@');
         var majorVersion = int.Parse(type[(at + 1)..].Split('.')[0], CultureInfo.InvariantCulture);
-        var declarations = Package.RequiredCapabilities.Concat(Package.OptionalCapabilities).ToArray();
+        var declarations = package.RequiredCapabilities.Concat(package.OptionalCapabilities).ToArray();
         var snapshot = JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
-            revision = 1,
-            subject = new { publisher = type[..slash], program = type[(slash + 1)..at], majorVersion, packageDigest = Package.Digest },
+            revision = permissions.Revision,
+            subject = new { publisher = type[..slash], program = type[(slash + 1)..at], majorVersion, packageDigest = package.Digest },
             audience = "third_party",
             declaredCapabilities = declarations,
-            grants = new Dictionary<string, string>(),
+            grants = permissions.Grants,
             platform = new Dictionary<string, string>(),
             session = new { generation, state = "active", allowedCapabilities = declarations },
         });
@@ -121,12 +145,12 @@ internal sealed class ActrTabSession : IDisposable
                 title,
                 url = Address,
                 reloadKey = generation,
-                guestScript = Package.GuestScript,
-                capabilityManifestJSON = Package.CapabilityManifestJson,
+                guestScript = package.GuestScript,
+                capabilityManifestJSON = package.CapabilityManifestJson,
                 capabilitySnapshotJSON = snapshot,
                 localStorageDocumentId = storage?.DocumentId,
-                permissions = Package.RequiredCapabilities,
-                optionalPermissions = Package.OptionalCapabilities,
+                permissions = package.RequiredCapabilities,
+                optionalPermissions = package.OptionalCapabilities,
                 backgroundColor = "#ffffff",
             },
         };
@@ -162,10 +186,27 @@ internal sealed class ActrTabSession : IDisposable
     public Task PublishAsync(string kind, object value) =>
         renderer?.PublishAsync(kind, value) ?? Task.CompletedTask;
 
+    private void OnGuestPermissionsChanged(ActrGuestPermissionSnapshot snapshot)
+    {
+        if (permissionUpdatesReady)
+            _ = PublishGuestPermissionsAsync(snapshot);
+    }
+
+    private async Task PublishGuestPermissionsAsync(ActrGuestPermissionSnapshot snapshot)
+    {
+        try { await PublishAsync("guestPermissions", snapshot); }
+        catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            Trace.TraceWarning("Could not deliver ACTR Guest permissions to the renderer ({0}).", error.GetType().Name);
+        }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0)
             return;
+        if (GuestPermissions is not null)
+            GuestPermissions.SnapshotChanged -= OnGuestPermissionsChanged;
         lifetime.Cancel();
         try
         {
@@ -194,7 +235,7 @@ internal sealed class ActrTabSession : IDisposable
             finally
             {
                 Presentation.Dispose();
-                Package.Dispose();
+                Package?.Dispose();
             }
         }
     }

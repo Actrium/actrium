@@ -74,13 +74,14 @@ function notImplemented(moduleId: string, exportName: string): Error {
 // `callActr` is expected to resolve with a failure result instead of
 // rejecting after the race settles. HostHttpHandler catches transport errors,
 // so a late rejection cannot surface as an unhandled rejection here.
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message = `Service call timed out after ${timeoutMs} ms`
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`Service call timed out after ${timeoutMs} ms`)),
-      timeoutMs
-    );
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
   });
   return Promise.race([promise, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
@@ -98,6 +99,8 @@ export function createHostModules(options: {
   hasServiceCapability: boolean;
   hasServiceOnCapability: boolean;
   callActr: ActrCall;
+  /** Give a native Host time to return its deadline or setup error over IPC. */
+  serviceCallReplyGraceMs?: number;
   serviceEventSource?: ServiceEventSource;
   serviceStreams?: NativeServiceStreams;
   sendServiceUpload?: (input: ServiceUploadFile) => Promise<void>;
@@ -115,7 +118,7 @@ export function createHostModules(options: {
   localStorage?: LocalStorageCall;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
   saveFile?: HostModules['host:file-export']['save'];
-  openFilePreview?: (fileId: string, reference?: boolean) => Promise<void>;
+  openFilePreview?: (fileId: string, reference?: boolean, name?: string) => Promise<void>;
   releaseCachedFile?: (fileId: string, reference?: boolean) => Promise<void>;
   readFile?: (input: FileReadInput) => Promise<string>;
   fileThumbnail?: (fileId: string) => Promise<string | null>;
@@ -126,6 +129,7 @@ export function createHostModules(options: {
   tts?: GuestTTS;
   onVoiceUnavailable?: (message: string) => void;
 }): HostModules {
+  const previewNames = new Map<string, string>();
   let requestSequence = 0;
   const voiceUnavailable = (message: string): Error => {
     options.onVoiceUnavailable?.(message);
@@ -232,7 +236,12 @@ export function createHostModules(options: {
           ...(input.upload === undefined ? {} : { upload: input.upload }),
         });
         // The native renderer owns upload timeouts and releases late upload opens.
-        const result = await (input.upload ? call : withTimeout(call, timeoutMs));
+        const graceMs = options.serviceCallReplyGraceMs;
+        const result = await (input.upload ? call : withTimeout(
+          call,
+          timeoutMs + (graceMs ?? 0),
+          graceMs === undefined ? undefined : 'The Host did not reply to the Service call.'
+        ));
         if (!result.success || typeof result.payloadBase64 !== 'string') {
           throw new Error(result.message ?? 'Service call failed');
         }
@@ -398,6 +407,9 @@ export function createHostModules(options: {
         if (selected.files.some((file) => ('fileId' in file) !== Boolean(input.cache || input.reference))) {
           throw new Error('The file picker returned a different attachment representation.');
         }
+        for (const file of selected.files) {
+          if ('fileId' in file) previewNames.set(file.fileId.toLowerCase(), file.name);
+        }
         return selected;
       },
       read: async (input) => {
@@ -413,14 +425,14 @@ export function createHostModules(options: {
       openPreview: async ({ fileId, reference }) => {
         await options.authorizeCapability('host:file-import.openPreview');
         if (!options.openFilePreview) throw new Error('The attachment preview is unavailable.');
-        if (reference === undefined) await options.openFilePreview(fileId);
-        else await options.openFilePreview(fileId, reference);
+        await options.openFilePreview(fileId, reference, previewNames.get(fileId.toLowerCase()));
       },
       release: async ({ fileId, reference }) => {
         await options.authorizeCapability('host:file-import.release');
         if (!options.releaseCachedFile) throw new Error('The attachment cache is unavailable.');
         if (reference === undefined) await options.releaseCachedFile(fileId);
         else await options.releaseCachedFile(fileId, reference);
+        previewNames.delete(fileId.toLowerCase());
       },
     },
     'host:file-export': {

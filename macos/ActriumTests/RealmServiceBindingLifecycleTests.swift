@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import Actrium
 
-private actor ControlledRealmServiceBinding: RealmServiceReplyStreaming {
+actor ControlledRealmServiceBinding: RealmServiceReplyStreaming {
     let id = UUID()
     private var subscribeContinuation: CheckedContinuation<Void, Error>?
     private var subscribeGeneration: UInt64 = 0
@@ -192,10 +192,12 @@ struct RealmServiceBindingLifecycleTests {
         let tab = UUID()
         let first = RealmServiceEventSubscription(id: UUID(), streamId: "reply")
         let (events, delivery) = AsyncStream<RealmServiceEvent>.makeStream()
+        let (acknowledgements, acknowledge) = AsyncStream<Void>.makeStream()
         bindings.replyStreamHandler = { tabId, event in
             #expect(tabId == tab)
             delivery.yield(event)
             delivery.finish()
+            for await _ in acknowledgements { break }
         }
         bindings.attach(original, to: tab)
         try await bindings.subscribe(first, tabId: tab)
@@ -206,7 +208,13 @@ struct RealmServiceBindingLifecycleTests {
         #expect(event.failure?.code == "realm_service_peer_changed")
         await original.waitForReplyTeardown()
         await original.finishReplyTeardown()
+        #expect(bindings.hasActiveRendererWork(for: tab))
+        acknowledge.finish()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while bindings.hasActiveRendererWork(for: tab), ContinuousClock.now < deadline { await Task.yield() }
+        #expect(!bindings.hasActiveRendererWork(for: tab))
         try await bindings.subscribe(.init(id: UUID(), streamId: "reply"), tabId: tab)
+        #expect(bindings.hasActiveRendererWork(for: tab))
         #expect(await replacement.replyRegistrationCount == 1)
     }
 
@@ -299,10 +307,13 @@ struct RealmServiceBindingLifecycleTests {
         let request = RealmServiceEventSubscription(
             id: subscriptionId, events: ["notes.changed"]
         )
+        #expect(!bindings.hasActiveRendererWork(for: tabId))
         let subscribe = Task {
             try await bindings.subscribe(request, tabId: tabId)
         }
         await binding.waitUntilSubscribeStarts()
+        #expect(bindings.hasActiveRendererWork(for: tabId))
+        #expect(!bindings.hasActiveRendererWork(for: UUID()))
 
         bindings.publish(bindingId: binding.id, event: "notes.changed", payload: Data([1, 2, 3]))
         for _ in 0..<20 where delivered.isEmpty {
@@ -312,7 +323,9 @@ struct RealmServiceBindingLifecycleTests {
 
         await binding.completeSubscribe(with: .success(()))
         try await subscribe.value
+        #expect(bindings.hasActiveRendererWork(for: tabId))
         bindings.unsubscribe(subscriptionId, tabId: tabId)
+        #expect(!bindings.hasActiveRendererWork(for: tabId))
         for _ in 0..<20 {
             if await binding.suspendCount == 1 { break }
             await Task.yield()

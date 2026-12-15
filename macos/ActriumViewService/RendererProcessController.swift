@@ -338,6 +338,13 @@ final class RendererProcessController {
         let timeout: Task<Void, Never>
         let reply: (GuestFileAccessReply) -> Void
     }
+    private lazy var activities = RendererActivityClient(connection: connection)
+
+    static func activityClient(for tab: String) -> RendererActivityClient? {
+        guard let controller = RendererProcessLifetime.shared.controller, controller.surfaces[tab] != nil else { return nil }
+        return controller.activities
+    }
+
     private lazy var fileExport = GuestFileExportClient(connection: connection)
     private var guestMenus: [String: (call: GuestMenuCall, reply: (GuestMenuReply) -> Void)] = [:]
     private let attachmentStorage: (cache: RendererAttachmentCache, lock: FileHandle)?
@@ -632,6 +639,7 @@ final class RendererProcessController {
         }
         connection.onHostEvent = { [weak self] name, json, tabId in
             guard let self else { return }
+            if activities.receive(name, json: json, tab: tabId) { return }
             if realmDiscovery.receive(name: name, json: json) { return }
             if name == GuestLocalStorageCall.responseEvent {
                 localStorage.receive(json: json, tabId: tabId)
@@ -845,6 +853,7 @@ final class RendererProcessController {
         if let pending = fileImports[tabId], pending.reloadKey != Int(request.reloadKey) {
             cancelFileImport(tabId)
         }
+        activities.close(tabId, preserving: Int(request.reloadKey))
         cancelFileAccess(tabId, preserving: Int(request.reloadKey))
         if let pending = guestMenus[tabId], pending.call.reloadKey != Int(request.reloadKey) {
             cancelGuestMenu(tabId)
@@ -1024,6 +1033,7 @@ final class RendererProcessController {
     }
 
     private func destroyTab(_ tabId: String) {
+        activities.close(tabId)
         cancelFileImport(tabId)
         cancelFileAccess(tabId)
         fileExport.close(tabId: tabId)

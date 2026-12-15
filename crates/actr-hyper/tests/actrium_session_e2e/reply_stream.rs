@@ -212,3 +212,335 @@ async fn start_ordinary_service(
         .await
         .unwrap()
 }
+
+const UPLOAD_TOTAL_BYTES: usize = 7 * 1024 * 1024;
+const UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
+const UPLOAD_CHUNKS: usize = UPLOAD_TOTAL_BYTES / UPLOAD_CHUNK_BYTES;
+const UPLOAD_STREAM_ID: &str = "attachment-upload-7mib";
+const BEGIN_UPLOAD_ROUTE: &str = "upload.BeginUpload";
+const FINISH_UPLOAD_ROUTE: &str = "upload.FinishUpload";
+const UPLOAD_OK: &[u8] = b"upload-verified";
+
+struct UploadWorkload {
+    expected: Arc<Vec<u8>>,
+    stalled: Arc<Notify>,
+    release_stall: Arc<Notify>,
+    received: Arc<std::sync::Mutex<Vec<u8>>>,
+    sequences: Arc<std::sync::Mutex<Vec<u64>>>,
+    chunks_done: Arc<tokio::sync::watch::Sender<usize>>,
+}
+
+#[async_trait::async_trait]
+impl actr_framework::Workload for UploadWorkload {
+    type Dispatcher = UploadDispatcher;
+}
+
+struct UploadDispatcher;
+
+#[async_trait::async_trait]
+impl actr_framework::MessageDispatcher for UploadDispatcher {
+    type Workload = UploadWorkload;
+
+    async fn dispatch<C: Context>(
+        workload: &Self::Workload,
+        envelope: actr_protocol::RpcEnvelope,
+        ctx: &C,
+    ) -> ActrResult<Bytes> {
+        match envelope.route_key.as_str() {
+            "echo" => Ok(envelope.payload.unwrap_or_default()),
+            BEGIN_UPLOAD_ROUTE => {
+                let stalled = workload.stalled.clone();
+                let release_stall = workload.release_stall.clone();
+                let received = workload.received.clone();
+                let sequences = workload.sequences.clone();
+                let chunks_done = workload.chunks_done.clone();
+                ctx.register_stream(UPLOAD_STREAM_ID.into(), move |chunk, _sender| {
+                    let stalled = stalled.clone();
+                    let release_stall = release_stall.clone();
+                    let received = received.clone();
+                    let sequences = sequences.clone();
+                    let chunks_done = chunks_done.clone();
+                    Box::pin(async move {
+                        if chunk.sequence == 1 {
+                            stalled.notify_one();
+                            release_stall.notified().await;
+                        }
+                        let count = {
+                            let mut seqs = sequences.lock().unwrap();
+                            seqs.push(chunk.sequence);
+                            received.lock().unwrap().extend_from_slice(&chunk.payload);
+                            seqs.len()
+                        };
+                        chunks_done.send_replace(count);
+                        Ok(())
+                    })
+                })
+                .await?;
+                Ok(Bytes::from_static(ACK))
+            }
+            FINISH_UPLOAD_ROUTE => {
+                let mut progress = workload.chunks_done.subscribe();
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    while *progress.borrow_and_update() < UPLOAD_CHUNKS {
+                        progress.changed().await.map_err(|_| {
+                            actr_protocol::ActrError::Internal("upload aborted".into())
+                        })?;
+                    }
+                    Ok::<(), actr_protocol::ActrError>(())
+                })
+                .await
+                .map_err(|_| {
+                    actr_protocol::ActrError::Internal("timed out waiting for upload chunks".into())
+                })??;
+                let expected_seqs: Vec<u64> = (1..=UPLOAD_CHUNKS as u64).collect();
+                let actual_seqs = workload.sequences.lock().unwrap().clone();
+                if actual_seqs != expected_seqs {
+                    return Err(actr_protocol::ActrError::Internal(format!(
+                        "out-of-order upload chunks: got {} sequences",
+                        actual_seqs.len()
+                    )));
+                }
+                {
+                    let actual_bytes = workload.received.lock().unwrap();
+                    if actual_bytes.as_slice() != workload.expected.as_slice() {
+                        return Err(actr_protocol::ActrError::Internal(format!(
+                            "uploaded content mismatch: got {} bytes, expected {}",
+                            actual_bytes.len(),
+                            workload.expected.len()
+                        )));
+                    }
+                }
+                let _ = ctx.unregister_stream(UPLOAD_STREAM_ID).await;
+                Ok(Bytes::from_static(UPLOAD_OK))
+            }
+            other => Err(actr_protocol::ActrError::InvalidArgument(format!(
+                "unknown route: {other}"
+            ))),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_seven_mib_upload_survives_stalled_service_receiver_and_preserves_second_peer() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
+    let mut server = TestSignalingServer::start_with_relay().await.unwrap();
+    server.pause_forwarding();
+
+    let payload: Vec<u8> = (0..UPLOAD_TOTAL_BYTES)
+        .map(|i| ((i.wrapping_mul(31) ^ (i >> 8)) & 0xff) as u8)
+        .collect();
+    let expected = Arc::new(payload);
+    let stalled = Arc::new(Notify::new());
+    let release_stall = Arc::new(Notify::new());
+    let (chunks_done, _) = tokio::sync::watch::channel(0usize);
+
+    let service_dir = TempDir::new().unwrap();
+    let uploader_dir = TempDir::new().unwrap();
+    let second_peer_dir = TempDir::new().unwrap();
+
+    let params = attach_params();
+    let service_hyper = actr_hyper::Hyper::new(actr_hyper::HyperConfig::new(
+        service_dir.path(),
+        Arc::new(actr_hyper::StaticTrust::dev_only()),
+    ))
+    .await
+    .unwrap();
+    let service = actr_hyper::Node::from_hyper(
+        service_hyper,
+        super::runtime_config(&service_dir, &server, service_type()),
+    )
+    .link(UploadWorkload {
+        expected: expected.clone(),
+        stalled: stalled.clone(),
+        release_stall: release_stall.clone(),
+        received: Arc::new(std::sync::Mutex::new(Vec::with_capacity(
+            UPLOAD_TOTAL_BYTES,
+        ))),
+        sequences: Arc::new(std::sync::Mutex::new(Vec::with_capacity(UPLOAD_CHUNKS))),
+        chunks_done: Arc::new(chunks_done),
+    })
+    .await
+    .unwrap()
+    .register(&format!("http://127.0.0.1:{}/issuer", server.port()))
+    .await
+    .unwrap()
+    .with_ordinary_service_authorization(FrontSessionMetadata {
+        service_type: service_type(),
+        front_actr_type: front_type(),
+        package_digest: params.package_digest,
+        guest_digest: params.guest_digest,
+        protocol_fingerprint: params.protocol_fingerprint,
+        runtime: params.runtime,
+        program_capabilities: BTreeSet::from([
+            READ.to_owned(),
+            "host:service-stream.send".to_owned(),
+        ]),
+        routes: BTreeMap::from([
+            (
+                BEGIN_UPLOAD_ROUTE.to_owned(),
+                BTreeSet::from([READ.to_owned()]),
+            ),
+            (
+                FINISH_UPLOAD_ROUTE.to_owned(),
+                BTreeSet::from([READ.to_owned()]),
+            ),
+            ("echo".to_owned(), BTreeSet::from([READ.to_owned()])),
+        ]),
+    })
+    .start()
+    .await
+    .unwrap();
+
+    let uploader = register_node(
+        &server,
+        &uploader_dir,
+        front_type(),
+        EchoWorkload::default(),
+    )
+    .await
+    .start()
+    .await
+    .unwrap();
+    let second_peer = register_node(
+        &server,
+        &second_peer_dir,
+        front_type(),
+        EchoWorkload::default(),
+    )
+    .await
+    .start()
+    .await
+    .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while server.relay_connection_count() != 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("all three nodes connect to Relay");
+
+    let target = service.actr_id();
+    uploader.prepare_peer_rpc(&target, 15_000).await.unwrap();
+    second_peer.prepare_peer_rpc(&target, 15_000).await.unwrap();
+
+    let uploader_ctx = uploader.app_context().await;
+    let second_ctx = second_peer.app_context().await;
+
+    assert_eq!(
+        uploader_ctx
+            .call_raw(
+                &Dest::Peer(target.clone()),
+                BEGIN_UPLOAD_ROUTE.into(),
+                PayloadType::RpcReliable,
+                Bytes::new(),
+                10_000,
+            )
+            .await
+            .unwrap(),
+        ACK
+    );
+
+    // Stream all 7 MiB (112 x 64 KiB chunks > 16) over Relay while the Service
+    // receiver is stalled on chunk 1.
+    let (sent_tx, mut sent_rx) = tokio::sync::watch::channel(0usize);
+    let send_ctx = uploader_ctx.clone();
+    let send_target = target.clone();
+    let send_payload = expected.clone();
+    let sender = tokio::spawn(async move {
+        for index in 0..UPLOAD_CHUNKS {
+            let start = index * UPLOAD_CHUNK_BYTES;
+            let end = start + UPLOAD_CHUNK_BYTES;
+            send_ctx
+                .send_data_chunk(
+                    &Dest::Peer(send_target.clone()),
+                    DataChunk {
+                        stream_id: UPLOAD_STREAM_ID.into(),
+                        sequence: (index + 1) as u64,
+                        payload: Bytes::copy_from_slice(&send_payload[start..end]),
+                        ..Default::default()
+                    },
+                    PayloadType::StreamReliable,
+                )
+                .await
+                .expect("send upload chunk over Relay");
+            let _ = sent_tx.send(index + 1);
+        }
+    });
+
+    tokio::time::timeout(Duration::from_secs(10), stalled.notified())
+        .await
+        .expect("Service receiver should stall on chunk 1");
+
+    // Wait until the uploader has pushed more than 16 chunks while the Service
+    // stream callback is still stalled. With default node capacities (64 stream
+    // worker slots + 100 lane slots), downstream queues can absorb these chunks;
+    // Relay-queue backlog past 16 slots is exercised deterministically by the
+    // 200-frame unit test in `wire/relay_tests.rs`, while this E2E test verifies
+    // 7 MiB Relay upload integrity, ordered delivery, `FinishUpload`, and
+    // concurrent second-peer RPC progress.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while *sent_rx.borrow_and_update() < 32 {
+            sent_rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("uploader should push more than 16 chunks while receiver is stalled");
+
+    // Second peer continues making progress over the shared Relay while upload is stalled.
+    assert_eq!(
+        second_ctx
+            .call_raw(
+                &Dest::Peer(target.clone()),
+                "echo".into(),
+                PayloadType::RpcReliable,
+                Bytes::from_static(b"second-peer-during-stall"),
+                10_000,
+            )
+            .await
+            .unwrap(),
+        Bytes::from_static(b"second-peer-during-stall")
+    );
+
+    release_stall.notify_one();
+    tokio::time::timeout(Duration::from_secs(30), sender)
+        .await
+        .expect("7 MiB upload sender should finish")
+        .unwrap();
+
+    assert_eq!(
+        uploader_ctx
+            .call_raw(
+                &Dest::Peer(target.clone()),
+                FINISH_UPLOAD_ROUTE.into(),
+                PayloadType::RpcReliable,
+                Bytes::new(),
+                30_000,
+            )
+            .await
+            .unwrap(),
+        UPLOAD_OK
+    );
+
+    assert_eq!(
+        second_ctx
+            .call_raw(
+                &Dest::Peer(target.clone()),
+                "echo".into(),
+                PayloadType::RpcReliable,
+                Bytes::from_static(b"second-peer-after-upload"),
+                10_000,
+            )
+            .await
+            .unwrap(),
+        Bytes::from_static(b"second-peer-after-upload")
+    );
+
+    for node in [uploader, second_peer, service] {
+        node.shutdown();
+        node.wait_for_shutdown().await;
+    }
+    server.shutdown().await;
+}

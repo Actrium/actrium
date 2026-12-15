@@ -90,3 +90,16 @@ A rollback checks the previous Service again when its Front can be downloaded.
 When the recorded previous selection uses a local Front, the Issuer verifies
 the selection and restores it at a new Profile sequence. Actrium checks the
 local archive when opening it.
+
+## Actr Service Provider
+
+Enable `[services.asp]` in the Loran configuration using the
+[ASP setup guide](../../../loran-asp/README.md#enable-asp-in-loran).
+Loran hosts the ASP listener and serves the **Services → ASP** page. Use
+**Manage ASP** to open the ASP console for resource pool management.
+
+From **Services → ASP**, select a signed release, an online resource pool, and
+the resource budget, then click **Prepare Service**. In **Applications**,
+choose **Create with prepared Service**, select a template and a prepared
+Service for each package. Services in one Application may use different pools.
+Open the resulting Application to see the bindings and launch Actrium.

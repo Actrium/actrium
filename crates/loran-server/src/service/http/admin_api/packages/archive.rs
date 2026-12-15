@@ -190,9 +190,12 @@ mod tests {
                 version: "1.0.0".to_string(),
             },
             workload: WorkloadDescriptor {
+                config: Default::default(),
+                http: Default::default(),
                 profile: KEEL_GUEST_PROFILE_V1.to_string(),
                 entry: "workload/guest.js".to_string(),
                 rpc_contract: None,
+                wasm: None,
                 oci: None,
                 keel: Some(KeelGuestDescriptor {
                     runtime: "js".to_string(),

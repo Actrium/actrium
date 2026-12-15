@@ -136,6 +136,9 @@ pub struct InitPayloadV1 {
     /// Realm name `<realm_id>@<domain>`.
     #[prost(string, tag = "5")]
     pub realm: String,
+    /// Validated workload parameters encoded as a JSON object.
+    #[prost(bytes = "vec", tag = "6")]
+    pub workload_config: Vec<u8>,
 }
 
 /// Runtime frame used by both host->guest and guest->host invocation.

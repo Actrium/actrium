@@ -64,13 +64,14 @@ required_files=(
   "windows/src/BrowserExternalProtocolPolicy.cs"
   "windows/src/BrowserFindBar.cs"
   "windows/src/BrowserFindPolicy.cs"
-  "windows/src/BrowserBookmarksDocumentPolicy.cs"
   "windows/src/BrowserBookmarkStore.cs"
-  "windows/src/BrowserHistoryDocumentPolicy.cs"
   "windows/src/BrowserHistoryStore.cs"
+  "windows/src/BrowserLibrarySession.cs"
+  "windows/src/BrowserLibrarySnapshot.cs"
   "windows/src/BrowserStartPagePolicy.cs"
   "windows/src/BrowserStartPage.cs"
-  "windows/src/BrowserLocalListDocumentPolicy.cs"
+  "windows/src/MainForm.Library.cs"
+  "windows/rnw/LibraryTab.tsx"
   "windows/src/BrowserAppMenu.cs"
   "windows/src/BrowserEscapePolicy.cs"
   "windows/src/BrowserMenuCommand.cs"
@@ -676,7 +677,6 @@ check_pattern_in_each_file \
   'BrowserDocumentStylePolicy.RootCss' \
   "Windows internal documents embed the shared stylesheet" \
   "Windows internal documents do not embed the shared stylesheet" \
-  windows/src/BrowserLocalListDocumentPolicy.cs \
   windows/src/BrowserNavigationErrorPolicy.cs
 
 if rg -q 'FlatStyle.System' windows/src/BrowserToolbar.cs windows/src/BrowserFindBar.cs; then
@@ -1191,7 +1191,7 @@ check_pattern_in_each_file \
   windows/tests/Program.cs
 
 missing_navigation_calls=()
-for navigation_call in GoBack GoForward Reload Stop NavigationPolicy HandleNavigationStarting HandleWebResourceRequested SyncStatusBarText NavigateBack NavigateForward NavigateHistoryDocument NavigateBookmarksDocument OpenNewWindowRequestAsync ReloadOrStopActiveTab ReloadActiveTab StopLoadingActiveTab OpenDeveloperTools OpenDownloadsFolder OpenLastDownload RevealLastDownloadInFolder TryGetLastCompletedDownloadPath SetLastCompletedDownload HasCompletedDownload ToggleActivePageBookmark RemoveBookmarkFromHostAsync RemoveHistoryEntryFromHostAsync IsAddressBookmarked RecordHistoryVisit ClearLocalHistory CopyActivePageAddress OpenActivePageInDefaultBrowser OpenLocalFile PrintActiveTab ClearBrowsingDataAsync SaveActiveTabAsPdfAsync ToggleContentBlocking PersistContentBlockingSettings SetSearchEngine SetRestorePreviousSession ZoomInActiveTab ZoomOutActiveTab ResetActiveTabZoom ToggleBrowserFullScreen OpenFindBar CloseFindBar FindInActiveTabAsync RepeatFind ReopenClosedTab DuplicateActiveTab RequestNewWindow TryHandleTabShortcut ProcessCmdKey; do
+for navigation_call in GoBack GoForward Reload Stop NavigationPolicy HandleNavigationStarting HandleWebResourceRequested SyncStatusBarText NavigateBack NavigateForward NavigateLibraryTab OpenNewWindowRequestAsync ReloadOrStopActiveTab ReloadActiveTab StopLoadingActiveTab OpenDeveloperTools OpenDownloadsFolder OpenLastDownload RevealLastDownloadInFolder TryGetLastCompletedDownloadPath SetLastCompletedDownload HasCompletedDownload ToggleActivePageBookmark IsAddressBookmarked RecordHistoryVisit ClearLocalHistory CopyActivePageAddress OpenActivePageInDefaultBrowser OpenLocalFile PrintActiveTab ClearBrowsingDataAsync SaveActiveTabAsPdfAsync ToggleContentBlocking PersistContentBlockingSettings SetSearchEngine SetRestorePreviousSession ZoomInActiveTab ZoomOutActiveTab ResetActiveTabZoom ToggleBrowserFullScreen OpenFindBar CloseFindBar FindInActiveTabAsync RepeatFind ReopenClosedTab DuplicateActiveTab RequestNewWindow TryHandleTabShortcut ProcessCmdKey; do
   if ! rg -q "$navigation_call" windows/src/MainForm.cs; then
     missing_navigation_calls+=("$navigation_call")
   fi
@@ -1382,51 +1382,50 @@ else
   print_ok "Windows browser bookmark store owns local bookmark persistence"
 fi
 
-missing_bookmarks_document_symbols=()
-for bookmarks_document_symbol in BuildDocument Title BrowserBookmarkItemSnapshot data-remove-bookmark; do
-  if ! rg -q "$bookmarks_document_symbol" windows/src/BrowserBookmarksDocumentPolicy.cs; then
-    missing_bookmarks_document_symbols+=("$bookmarks_document_symbol")
+missing_library_calls=()
+for library_call in NavigateLibraryTab RefreshLibraryAsync RemoveLibraryBookmark RemoveLibraryHistoryVisit; do
+  if ! rg -q "$library_call" windows/src/MainForm.Library.cs; then
+    missing_library_calls+=("$library_call")
   fi
 done
 
-if [[ "${#missing_bookmarks_document_symbols[@]}" -ne 0 ]]; then
-  print_failure "Windows bookmarks document policy is missing expected symbols"
-  printf '%s\n' "${missing_bookmarks_document_symbols[@]}"
+if [[ "${#missing_library_calls[@]}" -ne 0 ]]; then
+  print_failure "Windows shell is missing RN library actions"
+  printf '%s\n' "${missing_library_calls[@]}"
 else
-  print_ok "Windows bookmarks document policy owns safe bookmarks-page rendering"
+  print_ok "Windows shell owns RN library navigation, refresh and removal"
 fi
 
-missing_local_list_document_symbols=()
-for local_list_document_symbol in BuildDocument BrowserLocalListDocumentOptions BrowserLocalListDocumentItem data-page-size data-page-number removeHostMethod; do
-  if ! rg -q "$local_list_document_symbol" windows/src/BrowserLocalListDocumentPolicy.cs; then
-    missing_local_list_document_symbols+=("$local_list_document_symbol")
-  fi
-done
-
-if [[ "${#missing_local_list_document_symbols[@]}" -ne 0 ]]; then
-  print_failure "Windows local list document policy is missing expected symbols"
-  printf '%s\n' "${missing_local_list_document_symbols[@]}"
+if rg -q 'NavigateToString|NavigateGeneratedDocument|BuildDocument' \
+  windows/src/MainForm.Library.cs windows/src/BrowserLibrarySnapshot.cs; then
+  print_failure "Windows library still generates HTML"
 else
-  print_ok "Windows local list document policy owns shared generated list-page chrome"
+  print_ok "Windows library routes directly to the RN renderer"
 fi
 
 check_pattern_in_each_file \
-  'BrowserLocalListDocumentPolicy' \
-  "Windows generated list pages use the shared local list policy" \
-  "Windows generated list pages do not use the shared local list policy" \
-  windows/src/BrowserBookmarksDocumentPolicy.cs \
-  windows/src/BrowserHistoryDocumentPolicy.cs \
-  windows/tests/Actrium.Windows.Tests.csproj
+  'BrowserLibrarySnapshot' \
+  "Windows library builds and exercises RN snapshots" \
+  "Windows library is missing RN snapshot wiring" \
+  windows/src/MainForm.Library.cs \
+  windows/tests/Actrium.Windows.Tests.csproj \
+  windows/tests/Program.cs
+
+check_pattern_in_each_file \
+  'LibraryPage' \
+  "Windows renderer uses the shared RN library page" \
+  "Windows renderer does not use the shared RN library page" \
+  windows/rnw/LibraryTab.tsx
 
 check_pattern_in_each_file \
   'BrowserBookmark' \
-  "Windows tests exercise browser bookmark store and document policy" \
-  "Windows tests do not exercise browser bookmark store and document policy" \
+  "Windows tests exercise the browser bookmark store" \
+  "Windows tests do not exercise the browser bookmark store" \
   windows/tests/Actrium.Windows.Tests.csproj \
   windows/tests/Program.cs
 
 missing_bookmark_calls=()
-for bookmark_call in BookmarkPage ShowBookmarks NavigateBookmarksDocument ToggleActivePageBookmark RemoveBookmarkFromHostAsync BrowserBookmarksDocumentPolicy BrowserBookmarkStore IsAddressBookmarked; do
+for bookmark_call in BookmarkPage ShowBookmarks ToggleActivePageBookmark BrowserBookmarkStore IsAddressBookmarked; do
   if ! rg -q "$bookmark_call" windows/src/MainForm.cs; then
     missing_bookmark_calls+=("$bookmark_call")
   fi
@@ -1465,29 +1464,15 @@ else
   print_ok "Windows browser history store owns local visit persistence"
 fi
 
-missing_history_document_symbols=()
-for history_document_symbol in BuildDocument Title BrowserHistoryVisit data-remove-history; do
-  if ! rg -q "$history_document_symbol" windows/src/BrowserHistoryDocumentPolicy.cs; then
-    missing_history_document_symbols+=("$history_document_symbol")
-  fi
-done
-
-if [[ "${#missing_history_document_symbols[@]}" -ne 0 ]]; then
-  print_failure "Windows history document policy is missing expected symbols"
-  printf '%s\n' "${missing_history_document_symbols[@]}"
-else
-  print_ok "Windows history document policy owns safe history-page rendering"
-fi
-
 check_pattern_in_each_file \
   'BrowserHistory' \
-  "Windows tests exercise browser history store and document policy" \
-  "Windows tests do not exercise browser history store and document policy" \
+  "Windows tests exercise the browser history store" \
+  "Windows tests do not exercise the browser history store" \
   windows/tests/Actrium.Windows.Tests.csproj \
   windows/tests/Program.cs
 
 missing_history_calls=()
-for history_call in ShowHistory NavigateHistoryDocument BrowserHistoryDocumentPolicy BrowserHistoryStore RecordHistoryVisit RemoveHistoryEntryFromHostAsync ClearLocalHistory; do
+for history_call in ShowHistory BrowserHistoryStore RecordHistoryVisit ClearLocalHistory; do
   if ! rg -q "$history_call" windows/src/MainForm.cs; then
     missing_history_calls+=("$history_call")
   fi
@@ -1843,9 +1828,7 @@ for host_method in \
   'actro\.host\.selectTab' \
 	  'actro\.host\.navigate' \
 	  'actro\.host\.getTabs' \
-	  'actro\.host\.getActiveTab' \
-	  'actro\.host\.removeBookmark' \
-	  'actro\.host\.removeHistoryEntry'
+	  'actro\.host\.getActiveTab'
 do
   if ! rg -q "$host_method" windows/src/HostMessageBridge.cs windows/src/HostBridgeProtocol.cs; then
     missing_host_bridge_methods+=("$host_method")
@@ -1867,9 +1850,7 @@ for host_action in \
   SelectTabFromHostAsync \
 	  NavigateFromHostAsync \
 	  GetTabsForHost \
-	  GetActiveTabForHost \
-	  RemoveBookmarkFromHostAsync \
-	  RemoveHistoryEntryFromHostAsync
+	  GetActiveTabForHost
 do
   if ! rg -q "$host_action" windows/src/HostBridgeProtocol.cs windows/src/MainForm.cs; then
     missing_host_bridge_actions+=("$host_action")

@@ -25,6 +25,11 @@ const existingDirs = (paths) =>
 const resolveWithDefault = (context, moduleName, platform) =>
   context.resolveRequest(context, moduleName, platform);
 
+// The native Supramark renderer and its SVG backend are linked on both Apple
+// shells. The published @goaskaway packages (0.1.0-rc.6) ship iOS xcframeworks,
+// so iOS uses the same renderer as macOS without any local staging.
+const usesSupramarkRenderer = (platform) => platform === 'macos' || platform === 'ios';
+
 const defaultConfig = getDefaultConfig(projectRoot);
 const customConfig = {
   projectRoot,
@@ -65,18 +70,18 @@ const customConfig = {
           filePath: path.join(projectRoot, 'src/runtime-host/shims/keel-native-workers.stub.js'),
         };
       }
-      if (platform === 'macos' && moduleName === './guest-svg-renderer') {
+      if (moduleName === './guest-svg-renderer' && usesSupramarkRenderer(platform)) {
         return {
           type: 'sourceFile',
           filePath: path.join(projectRoot, 'src/runtime-host/guest-svg-renderer.rnsvg.js'),
         };
       }
-      if (platform === 'macos' && (
+      if ((
         moduleName === 'react-native-svg' || moduleName === 'react-native-svg/lib/commonjs/xml'
-      )) {
+      ) && usesSupramarkRenderer(platform)) {
         return { type: 'sourceFile', filePath: path.join(projectRoot, 'src/runtime-host/guest-diagram-svg.js') };
       }
-      if (platform === 'macos' && moduleName === './guest-markdown-renderer') {
+      if (moduleName === './guest-markdown-renderer' && usesSupramarkRenderer(platform)) {
         return {
           type: 'sourceFile',
           filePath: path.join(projectRoot, 'src/runtime-host/guest-markdown-renderer.supramark.js'),
@@ -144,7 +149,7 @@ const customConfig = {
       if (moduleName === 'tslib' && context.originModulePath !== tslibShimPath) {
         return { type: 'sourceFile', filePath: tslibShimPath };
       }
-      if (platform === 'macos' && moduleName === 'vega-loader' &&
+      if ((platform === 'macos' || platform === 'windows') && moduleName === 'vega-loader' &&
           context.originModulePath !== vegaLoaderShimPath) {
         return { type: 'sourceFile', filePath: vegaLoaderShimPath };
       }

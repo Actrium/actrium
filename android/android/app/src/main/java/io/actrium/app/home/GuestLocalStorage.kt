@@ -1,18 +1,44 @@
 package io.actrium.app.home
 
-import android.content.ContentValues
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import io.actrium.app.core.actr.CoreGuestStorage
 import io.actrium.app.renderer.KeelCapabilityRequest
 import io.actrium.app.renderer.KeelCapabilityResult
+import io.actrium.app.rust.GuestLocalStorageDeadline
+import io.actrium.app.rust.GuestLocalStorageItem
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import uniffi.actrium_core.GuestLocalStorageMutation.Remove
+import uniffi.actrium_core.GuestLocalStorageMutation.Replace
+import uniffi.actrium_core.GuestLocalStorageMutation.Set
+import io.actrium.app.rust.GuestLocalStorage as CoreLocalStorage
 
-/** Transactional, origin-scoped storage for the four Keel local-storage methods. */
-class GuestLocalStorage(context: Context) : KeelCapabilityBroker.LocalStorage {
+/**
+ * Transactional, publisher-scoped storage for the four Keel local-storage methods.
+ * Isolation matches macOS: the signed package principal carries the verified Realm's
+ * applicationTemplateId, which actrium-core maps to `publisher-template:{identity}:{templateId}`.
+ */
+class GuestLocalStorage(
+    context: Context,
+    storageDirectory: File? = null,
+) : KeelCapabilityBroker.LocalStorage {
+    private val appContext = context.applicationContext
+    private val storageDirectory = storageDirectory
     private val executor = Executors.newSingleThreadExecutor()
-    private val database = Database(context.applicationContext)
+    private var isolatedStores: CoreGuestStorage.Stores? = null
+    private var closed = false
+
+    private data class Binding(
+        val frontRevision: String,
+        val origin: String,
+        val principal: String,
+        val publisherIdentity: String,
+    )
+
+    private val bindings = mutableMapOf<String, Binding>()
 
     override fun perform(
         request: KeelCapabilityRequest,
@@ -20,151 +46,130 @@ class GuestLocalStorage(context: Context) : KeelCapabilityBroker.LocalStorage {
         input: JSONObject,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
-        executor.execute {
+        try {
+            executor.execute {
+                if (closed) {
+                    completion(KeelCapabilityResult.failure("Local storage is closed"))
+                    return@execute
+                }
             try {
                 val profile = request.profileJson?.let { JSONObject(it) }
-                val frontType = profile?.optString("frontType")?.takeIf { it.isNotEmpty() }
-                    ?: request.fingerprint
-                val origin = "${request.fingerprint}|$frontType"
+                    ?: error("The verified Guest profile is unavailable")
+                val frontType = profile.optString("frontType").takeIf { it.isNotEmpty() }
+                    ?: error("The verified Guest package type is unavailable")
+                val signingKey = profile.optString("trustedFrontKeyBase64").takeIf { it.isNotEmpty() }
+                    ?: error("The verified Guest signing key is unavailable")
+                val templateId = profile.optString("applicationTemplateId").takeIf { it.isNotEmpty() }
+                    ?: error("The verified Guest application template is unavailable")
+                val publisherIdentity = profile.optString("publisherStorageIdentity").takeIf { it.isNotEmpty() }
+                    ?: error("The verified Publisher storage identity is unavailable")
+                require(request.frontRevision.isNotEmpty()) { "The Front revision is unavailable" }
+
+                // The signed storage principal uses the program name without its package version.
+                val program = frontType.substringBeforeLast('@', missingDelimiterValue = frontType)
+                val principal = "signed:$signingKey:$program:$templateId"
+                val store = guestStore()
+                val binding = bindings[request.tabId]
+                    ?.takeIf {
+                        it.frontRevision == request.frontRevision &&
+                            it.principal == principal &&
+                            it.publisherIdentity == publisherIdentity
+                    }
+                    ?: Binding(
+                        frontRevision = request.frontRevision,
+                        origin = store.resolveSignedOrigin(principal, publisherIdentity, null),
+                        principal = principal,
+                        publisherIdentity = publisherIdentity,
+                    ).also { bindings[request.tabId] = it }
+                val deadline = OperationDeadline()
+
                 val result = when (operation) {
-                    "getItem" -> get(origin, input.getString("key"))
+                    "getItem" -> store.readAuthorized(
+                        binding.origin, binding.principal, binding.publisherIdentity,
+                        input.getString("key"), deadline,
+                    )?.let(::quote) ?: "null"
                     "setItem" -> {
-                        set(origin, input.getString("key"), input.getString("value"))
+                        store.writeAuthorized(
+                            binding.origin, binding.principal, binding.publisherIdentity,
+                            Set(input.getString("key"), input.getString("value")),
+                            deadline,
+                        )
                         "null"
                     }
                     "removeItem" -> {
-                        val key = input.getString("key")
-                        validateKey(key)
-                        database.writableDatabase.delete(TABLE, "origin = ? AND key = ?", arrayOf(origin, key))
+                        store.writeAuthorized(
+                            binding.origin, binding.principal, binding.publisherIdentity,
+                            Remove(input.getString("key")),
+                            deadline,
+                        )
                         "null"
                     }
                     "replaceItems" -> {
-                        replace(origin, input)
+                        store.writeAuthorized(
+                            binding.origin, binding.principal, binding.publisherIdentity,
+                            parseReplacement(input),
+                            deadline,
+                        )
                         "null"
                     }
                     else -> error("Unsupported local storage operation")
                 }
                 completion(KeelCapabilityResult.success(result))
-            } catch (e: Exception) {
-                completion(KeelCapabilityResult.failure(e.message ?: "Local storage operation failed"))
+                } catch (e: Exception) {
+                    completion(KeelCapabilityResult.failure(e.message ?: "Local storage operation failed"))
+                }
             }
+        } catch (_: RejectedExecutionException) {
+            completion(KeelCapabilityResult.failure("Local storage is closed"))
         }
     }
 
-    fun close() {
-        executor.execute { database.close() }
-        executor.shutdown()
-    }
-
-    private fun get(origin: String, key: String): String {
-        validateKey(key)
-        return database.writableDatabase.query(
-            TABLE, arrayOf("value"), "origin = ? AND key = ?", arrayOf(origin, key),
-            null, null, null,
-        ).use { cursor ->
-            if (cursor.moveToFirst()) JSONObject.quote(cursor.getString(0)) else "null"
+    private fun guestStore(): CoreLocalStorage {
+        storageDirectory?.let { directory ->
+            return isolatedStores?.guest ?: CoreGuestStorage.openForTesting(directory)
+                .also { isolatedStores = it }.guest
         }
+        return CoreGuestStorage.guestStore(appContext)
     }
 
-    private fun set(origin: String, key: String, value: String) {
-        validateKey(key)
-        validateValue(value)
-        val db = database.writableDatabase
-        db.beginTransaction()
-        try {
-            put(db, origin, key, value)
-            checkQuota(db, origin)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
-    }
-
-    private fun replace(origin: String, input: JSONObject) {
+    private fun parseReplacement(input: JSONObject): Replace {
         val key = input.getString("key")
-        validateKey(key)
         val replacement = input.getJSONObject("replacement")
         val expected = if (replacement.isNull("expected")) null else replacement.getString("expected")
-        if (expected != null) validateValue(expected)
         val removals = replacement.getJSONArray("remove")
         val writes = replacement.getJSONArray("set")
         require(removals.length() <= MAX_BATCH_ITEMS && writes.length() <= MAX_BATCH_ITEMS) {
             "The local storage replacement exceeds 1024 operations"
         }
-        val remove = (0 until removals.length()).map { removals.getString(it).also(::validateKey) }
+        val remove = (0 until removals.length()).map { removals.getString(it) }
         val set = (0 until writes.length()).map { index ->
             val item = writes.getJSONObject(index)
-            item.getString("key").also(::validateKey) to item.getString("value").also(::validateValue)
+            GuestLocalStorageItem(key = item.getString("key"), value = item.getString("value"))
         }
-        val db = database.writableDatabase
-        db.beginTransaction()
-        try {
-            val actual = db.query(
-                TABLE, arrayOf("value"), "origin = ? AND key = ?", arrayOf(origin, key),
-                null, null, null,
-            ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-            require(actual == expected) { "Local storage replacement conflict: $key" }
-            remove.forEach {
-                db.delete(TABLE, "origin = ? AND key = ?", arrayOf(origin, it))
-            }
-            set.forEach { (itemKey, value) -> put(db, origin, itemKey, value) }
-            checkQuota(db, origin)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+        return Replace(key, expected, remove, set)
     }
 
-    private fun put(db: SQLiteDatabase, origin: String, key: String, value: String) {
-        val values = ContentValues().apply {
-            put("origin", origin)
-            put("key", key)
-            put("value", value)
-            put("value_bytes", value.toByteArray(Charsets.UTF_8).size)
-        }
-        check(
-            db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L,
-        ) { "Could not write local storage" }
-    }
+    private fun quote(value: String): String = JSONObject.quote(value)
 
-    private fun checkQuota(db: SQLiteDatabase, origin: String) {
-        db.rawQuery(
-            "SELECT COUNT(*), COALESCE(SUM(value_bytes), 0) FROM $TABLE WHERE origin = ?",
-            arrayOf(origin),
-        ).use { cursor ->
-            cursor.moveToFirst()
-            require(cursor.getInt(0) <= MAX_ENTRIES && cursor.getLong(1) <= MAX_ORIGIN_BYTES) {
-                "The local storage origin quota is exhausted"
+    fun close() {
+        if (closed || executor.isShutdown) return
+        executor.execute {
+            closed = true
+            isolatedStores?.let {
+                runCatching { it.guest.close() }
+                runCatching { it.publisher.close() }
+                isolatedStores = null
             }
         }
+        executor.shutdown()
     }
 
-    private fun validateKey(key: String) {
-        require(key.toByteArray(Charsets.UTF_8).size <= MAX_KEY_BYTES) { "The local storage key is too long" }
-    }
-
-    private fun validateValue(value: String) {
-        require(value.toByteArray(Charsets.UTF_8).size <= MAX_VALUE_BYTES) { "The local storage value is too large" }
-    }
-
-    private class Database(context: Context) : SQLiteOpenHelper(context, "keel-local-storage.db", null, 1) {
-        override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL(
-                "CREATE TABLE $TABLE (" +
-                    "origin TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, " +
-                    "value_bytes INTEGER NOT NULL, PRIMARY KEY(origin, key))",
-            )
-        }
-
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    private class OperationDeadline : GuestLocalStorageDeadline {
+        private val expiresAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        override fun expired(): Boolean = System.nanoTime() >= expiresAt
     }
 
     companion object {
-        private const val TABLE = "entries"
-        private const val MAX_KEY_BYTES = 1024
-        private const val MAX_VALUE_BYTES = 64 * 1024
         private const val MAX_BATCH_ITEMS = 1024
-        private const val MAX_ENTRIES = 1024
-        private const val MAX_ORIGIN_BYTES = 1024 * 1024
     }
 }

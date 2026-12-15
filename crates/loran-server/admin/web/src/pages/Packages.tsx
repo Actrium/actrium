@@ -1,8 +1,11 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Check, Copy } from "lucide-react";
 import { ServicePageLayout } from "../components/layout/ServicePageLayout";
 import { ManagementDialog } from "../components/ui/ManagementDialog";
 import { ManagementStatus, ManagementTable, managementButton, managementCard, managementCell, managementRow } from "../components/ui/ManagementControls";
+import { TablePagination, usePagination } from "../components/ui/TablePagination";
 import { api, type PublisherRelease } from "../lib/api";
+import { copyText } from "../lib/utils";
 
 const releaseStatus = {
   pending_review: "Pending review",
@@ -127,12 +130,61 @@ function ReviewDialog({ release, onClose, onApproved }: {
   );
 }
 
+function CopyValuePill({
+  value,
+  display,
+  label,
+}: {
+  value: string;
+  display?: string;
+  label: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
+
+  async function handleCopy() {
+    try {
+      await copyText(value);
+      setCopied(true);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setCopied(false);
+      }, 1500);
+    } catch {
+      // Clipboard may be unavailable.
+    }
+  }
+
+  return (
+    <div className="inline-flex max-w-[220px] items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 font-mono text-xs text-gray-800">
+      <span className="truncate" title={value}>
+        {display ?? value}
+      </span>
+      <button
+        type="button"
+        aria-label={`Copy ${label}`}
+        onClick={() => void handleCopy()}
+        className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-sans font-medium text-blue-700 hover:underline"
+      >
+        {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
 export function Packages() {
   const [releases, setReleases] = useState<PublisherRelease[] | null>(null);
   const [uploading, setUploading] = useState(false);
   const [reviewing, setReviewing] = useState<PublisherRelease | null>(null);
   const [signing, setSigning] = useState<Set<number>>(() => new Set());
   const [error, setError] = useState("");
+  const pagination = usePagination(releases ?? [], 20);
 
   useEffect(() => {
     let active = true;
@@ -182,10 +234,35 @@ export function Packages() {
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {releases && (
         <div className={managementCard + " overflow-hidden"}>
-          <ManagementTable label="Publisher Releases" columns={["Candidate package", "Publisher", "Status", "Actions"]}>
-            {releases.map((item) => (
+          <ManagementTable
+            label="Publisher Releases"
+            columns={["actr_type", "Download URL", "SHA-256", "Publisher", "Status", "Actions"]}
+          >
+            {pagination.pagedItems.map((item) => (
               <tr className={managementRow} key={item.id}>
-                <td className={managementCell}><span className="font-medium text-gray-900">{item.actr_type}</span></td>
+                <td className={managementCell}>
+                  <code className="break-all font-mono text-xs font-medium text-gray-900">
+                    {item.actr_type}
+                  </code>
+                </td>
+                <td className={managementCell}>
+                  {item.published_href ? (
+                    <CopyValuePill value={item.published_href} label="download URL" />
+                  ) : (
+                    <span className="text-gray-400">—</span>
+                  )}
+                </td>
+                <td className={managementCell}>
+                  {item.package_sha256 ? (
+                    <CopyValuePill
+                      value={item.package_sha256}
+                      display={`${item.package_sha256.slice(0, 10)}…${item.package_sha256.slice(-6)}`}
+                      label="SHA-256"
+                    />
+                  ) : (
+                    <span className="text-gray-400">—</span>
+                  )}
+                </td>
                 <td className={managementCell}>{item.publisher}</td>
                 <td className={managementCell}><ManagementStatus tone={item.status === "signed" ? "success" : item.status === "approved" ? "info" : "neutral"}>{releaseStatus[item.status]}</ManagementStatus></td>
                 <td className={managementCell}>
@@ -211,8 +288,17 @@ export function Packages() {
                 </td>
               </tr>
             ))}
-            {releases.length === 0 && <tr><td colSpan={4} className={managementCell + " text-gray-500"}>No signing requests yet.</td></tr>}
+            {releases.length === 0 && <tr><td colSpan={6} className={managementCell + " text-gray-500"}>No signing requests yet.</td></tr>}
           </ManagementTable>
+          <TablePagination
+            label="Publisher Releases pagination"
+            page={pagination.page}
+            pageSize={pagination.pageSize}
+            totalItems={pagination.totalItems}
+            totalPages={pagination.totalPages}
+            onPageChange={pagination.setPage}
+            onPageSizeChange={pagination.setPageSize}
+          />
         </div>
       )}
       {uploading && <UploadDialog onClose={() => setUploading(false)} onUploaded={(item) => {

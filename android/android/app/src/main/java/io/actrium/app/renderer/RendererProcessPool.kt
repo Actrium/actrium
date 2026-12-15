@@ -132,6 +132,7 @@ class RendererProcessPool(
         frontRevision: String,
         attachmentId: String,
         reuseLoaded: Boolean = false,
+        isSystemPage: Boolean = false,
         shouldEmbed: () -> Boolean = { true },
         beforeCommit: () -> Unit = {},
         afterPublication: () -> Unit = {},
@@ -182,11 +183,14 @@ class RendererProcessPool(
                     RendererService.KEY_SURFACE_PACKAGE,
                     SurfaceControlViewHost.SurfacePackage::class.java,
                 ) ?: error("renderer returned no SurfacePackage")
-                val packageReplaced = packageBytes != null && !alreadyLoaded
+                val packageReplaced = (packageBytes != null || isSystemPage) && !alreadyLoaded
                 if (packageReplaced) {
-                    feedPackage(service, tabId, packageBytes!!, profileJson, frontRevision, attachmentId)?.let { message ->
-                        error(message)
+                    val stageError = if (isSystemPage) {
+                        service.stageSystemPage(tabId, profileJson, frontRevision, attachmentId)
+                    } else {
+                        feedPackage(service, tabId, packageBytes!!, profileJson, frontRevision, attachmentId)
                     }
+                    stageError?.let { message -> error(message) }
                 }
 
                 var adoptionSequence: Long? = null
@@ -777,6 +781,15 @@ class RendererProcessPool(
         execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
             runCatching { slot.service?.setViewport(tabId, width, height) }
+        }
+    }
+
+    /** Tells the renderer the host SurfaceView recreated its surface, so the
+     *  tab's next settled Guest commit re-configures the embedded child. */
+    fun surfaceRecreated(tabId: String) {
+        execute {
+            val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
+            runCatching { slot.service?.surfaceRecreated(tabId) }
         }
     }
 

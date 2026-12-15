@@ -18,6 +18,8 @@ fn rule() -> HttpsPermission {
     HttpsPermission {
         // Fail immediately if the transfer begins, without contacting a server.
         url: "invalid URL".into(),
+        destination: None,
+        scheme: None,
         method: "POST".into(),
         required: false,
         data_classes: vec!["public".into()],
@@ -36,6 +38,29 @@ fn permit() -> EgressPermit {
 
 fn open(streams: &HttpsStreams, invocation: &InvocationContext) -> ActrResult<String> {
     streams.open(invocation, rule(), HeaderMap::new(), permit(), Vec::new())
+}
+
+#[test]
+fn bearer_header_is_host_owned_and_matches_the_signed_terminal() {
+    let mut signed = rule();
+    assert!(headers_with(&signed, Some("MODEL_TOKEN"), |_| Ok("fixture".into())).is_err());
+    signed.bearer = true;
+    assert!(headers_with(&signed, None, |_| unreachable!()).is_err());
+    assert!(
+        headers_with(&signed, Some("MODEL_TOKEN"), |_| Err(
+            std::env::VarError::NotPresent
+        ))
+        .is_err()
+    );
+    assert!(headers_with(&signed, Some("MODEL_TOKEN"), |_| Ok("bad token".into())).is_err());
+    let headers = headers_with(&signed, Some("MODEL_TOKEN"), |name| {
+        assert_eq!(name, "MODEL_TOKEN");
+        Ok("fixture".into())
+    })
+    .unwrap();
+    let authorization = headers.get(AUTHORIZATION).unwrap();
+    assert_eq!(authorization, "Bearer fixture");
+    assert!(authorization.is_sensitive());
 }
 
 #[tokio::test(start_paused = true)]
@@ -66,7 +91,7 @@ async fn first_valid_read_starts_the_request_and_unread_handles_expire() {
     assert_eq!(streams.slots.available_permits(), MAX_STREAMS - 1);
     streams.entries.lock().unwrap()[&read]
         .access
-        .revocation
+        .stop_transfer
         .cancel();
     tokio::task::yield_now().await;
     assert!(streams.entries.lock().unwrap()[&read].reader.is_none());
@@ -80,6 +105,148 @@ async fn first_valid_read_starts_the_request_and_unread_handles_expire() {
     assert!(!streams.entries.lock().unwrap().contains_key(&unread));
     assert!(streams.entries.lock().unwrap().contains_key(&read));
     assert_eq!(streams.slots.available_permits(), MAX_STREAMS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_activation_stays_expired_until_worker_cleanup() {
+    let (start, mut activated) = oneshot::channel();
+    let (_sender, chunks) = mpsc::channel(1);
+    let mut reader = StreamReader {
+        activation: Some((Instant::now() + ACTIVATION_TIMEOUT, start)),
+        chunks,
+        previous: None,
+        next_cursor: 0,
+    };
+    let access = access(permit());
+    tokio::time::advance(ACTIVATION_TIMEOUT).await;
+    for _ in 0..2 {
+        assert!(matches!(
+            reader.read(&access, 0, || panic!("expired handles cannot start a request")),
+            Err(ActrError::PermissionDenied(message)) if message == "HTTPS stream activation expired"
+        ));
+    }
+    assert!(matches!(
+        activated.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+}
+
+#[cfg(feature = "wasm-engine")]
+#[tokio::test]
+async fn reply_expiry_before_registration_prevents_the_first_read_from_starting() {
+    let caller = invocation();
+    let streams = HttpsStreams::new(CancellationToken::new());
+    let handle = open(&streams, &caller).unwrap();
+    let scope = crate::request_scope::RequestScope::root(5_000);
+    let activations = scope.https_stream_activations();
+    let result = streams.read_with_activation(&caller, &handle, 0, |access| {
+        assert!(scope.is_active());
+        // The reply sweep wins between the scope check and registration.
+        assert!(matches!(scope.reply_timeout(), ActrError::TimedOut));
+        activations.track(access)
+    });
+    assert!(matches!(result, Err(ActrError::TimedOut)));
+    let entries = streams.entries.lock().unwrap();
+    let reader = entries[&handle].reader.as_ref().unwrap();
+    assert!(
+        reader.activation.is_some(),
+        "the worker must not be signaled"
+    );
+}
+
+#[cfg(feature = "wasm-engine")]
+#[test]
+fn expiry_before_invocation_allocation_closes_future_registrations() {
+    let scope = crate::request_scope::RequestScope::root(5_000);
+    assert!(matches!(scope.reply_timeout(), ActrError::TimedOut));
+    assert!(matches!(
+        scope.https_stream_activations().track(&access(permit())),
+        Err(ActrError::TimedOut)
+    ));
+}
+
+#[cfg(feature = "wasm-engine")]
+#[test]
+fn only_the_winning_expiry_blocks_a_registered_dispatch() {
+    let scope = crate::request_scope::RequestScope::root(5_000);
+    let sent = access(permit());
+    let pending = access(permit());
+    let activations = scope.https_stream_activations();
+    activations.track(&sent).unwrap();
+    activations.track(&pending).unwrap();
+    assert!(!scope.claim_reply_expiry(|| false));
+    let id = sent.prepare_dispatch(true).unwrap().unwrap();
+    assert!(scope.claim_reply_expiry(|| true));
+    // The worker runs after ownership changed but before transfer cleanup.
+    assert!(matches!(
+        pending.prepare_dispatch(true),
+        Err(ActrError::TimedOut)
+    ));
+    assert!(matches!(
+        scope.reply_timeout(),
+        ActrError::DeliveryUncertain { operation_id, .. } if operation_id == id
+    ));
+}
+
+#[cfg(feature = "wasm-engine")]
+#[tokio::test]
+async fn reply_expiry_stops_registered_post_before_dedup_writeback() {
+    use crate::lifecycle::dedup::{DedupKey, DedupOutcome, DedupState};
+    use crate::lifecycle::outstanding_replies::OutstandingReplies;
+    use crate::lifecycle::reply_deliver::{ReplyDeliver, ReplySink};
+    use crate::transport::HostTransport;
+
+    let scope = crate::request_scope::RequestScope::root(5_000);
+    let dedup = Arc::new(tokio::sync::Mutex::new(DedupState::new()));
+    let mut writeback = dedup.lock().await;
+    let key = DedupKey::test_request("pending-post");
+    assert!(matches!(writeback.check_or_mark(&key), DedupOutcome::Fresh));
+    let DedupOutcome::InFlight(mut waiter) = writeback.check_or_mark(&key) else {
+        panic!("duplicate must wait for expiry");
+    };
+    let outstanding = Arc::new(OutstandingReplies::new());
+    let (deliver, _) = ReplyDeliver::new(
+        None,
+        None,
+        dedup.clone(),
+        outstanding.clone(),
+        outstanding.allocate_attempt_id(),
+        key,
+        None,
+        None,
+        None,
+        Vec::new(),
+        None,
+        ReplySink::Inproc {
+            response_tx: Arc::new(HostTransport::new()),
+            span: tracing::Span::none(),
+        },
+        true,
+        Some(scope.clone()),
+    );
+    let streams = HttpsStreams::new(CancellationToken::new());
+    let caller = invocation();
+    let handle = open(&streams, &caller).unwrap();
+    // The current-thread worker has been signaled but has not run yet.
+    let (_, pending) = streams
+        .read_with_activation(&caller, &handle, 0, |access| {
+            scope.https_stream_activations().track(access)
+        })
+        .unwrap();
+    deliver.deliver_expired();
+    assert!(pending.abort.is_cancelled());
+    assert!(pending.prepare_dispatch(true).is_err());
+    assert!(pending.progress.lock().unwrap().dispatch_id.is_none());
+    assert!(waiter.borrow().is_none());
+    drop(writeback);
+    tokio::time::timeout(Duration::from_secs(3), waiter.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        waiter.borrow().as_ref(),
+        Some(Err(ActrError::TimedOut))
+    ));
 }
 
 #[tokio::test(start_paused = true)]
@@ -128,7 +295,7 @@ fn access(permit: EgressPermit) -> Arc<StreamAccess> {
     Arc::new(StreamAccess {
         abort: CancellationToken::new(),
         disconnect: CancellationToken::new(),
-        revocation: permit.revocation,
+        stop_transfer: permit.revocation.child_token(),
         deadline: permit.expires_at,
         progress: Mutex::default(),
     })
@@ -230,6 +397,55 @@ async fn revoking_a_post_acknowledged_by_the_upstream_preserves_its_id() {
     streams.close(&caller, &handle).unwrap();
 }
 
+#[cfg(feature = "wasm-engine")]
+#[tokio::test]
+async fn worker_reclaims_timed_out_post_before_store_retirement() {
+    let UpstreamPost {
+        streams,
+        caller,
+        handle,
+        queued,
+        revocation,
+        server,
+    } = start_post().await;
+    let scope = crate::request_scope::RequestScope::root(5_000);
+    scope.https_stream_activations().track(&queued).unwrap();
+    let ActrError::DeliveryUncertain { operation_id, .. } = scope.reply_timeout() else {
+        panic!("timeout must report the dispatched POST");
+    };
+    assert!(!revocation.is_cancelled(), "the policy grant is shared");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        server.await.unwrap();
+        // Force the worker to reclaim the reader before discard_store runs.
+        while streams.entries.lock().unwrap()[&handle].reader.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the worker must release the transport and reader");
+    streams.retire_store();
+    let mut stranger = caller.clone();
+    stranger.caller_id.as_mut().unwrap().serial_number += 1;
+    assert!(matches!(
+        streams.read(&stranger, &handle, 0),
+        Err(ActrError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        streams.read(&caller, &handle, 0),
+        Err(ActrError::DeliveryUncertain { operation_id: id, .. }) if id == operation_id
+    ));
+    streams.close(&caller, &handle).unwrap();
+    assert!(matches!(
+        streams.read(&caller, &handle, 0),
+        Err(ActrError::PermissionDenied(_))
+    ));
+}
+
+#[cfg(all(
+    feature = "oci-engine",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[tokio::test]
 async fn cancelled_rpc_can_close_an_active_upstream_and_release_its_slot() {
     use crate::oci::workload::prepare_host_request;
@@ -292,6 +508,11 @@ async fn cancelled_rpc_can_close_an_active_upstream_and_release_its_slot() {
     );
 }
 
+#[cfg(all(
+    feature = "oci-engine",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[test]
 fn cancelled_rpc_only_allows_owned_close_with_the_current_token() {
     use crate::oci::workload::prepare_host_request;
@@ -366,9 +587,60 @@ fn cancelled_rpc_only_allows_owned_close_with_the_current_token() {
 }
 
 #[test]
+#[cfg(feature = "wasm-engine")]
+fn known_pre_send_failure_survives_reply_expiry_and_store_retirement() {
+    let lookup = access(permit());
+    lookup.finish(Err(denied("HTTPS name lookup failed")));
+    assert!(matches!(
+        lookup.abort_activation(),
+        Some(ActrError::PermissionDenied(message)) if message == "HTTPS name lookup failed"
+    ));
+
+    let invocation = invocation();
+    let streams = HttpsStreams::new(CancellationToken::new());
+    let failed = access(permit());
+    failed.prepare_dispatch(true).unwrap().unwrap();
+    failed.finish(Err(denied("HTTPS request failed before sending")));
+    streams.entries.lock().unwrap().insert(
+        "failed".into(),
+        Stream {
+            caller: invocation.caller_id.clone().unwrap(),
+            owner: invocation.self_id.clone(),
+            access: failed.clone(),
+            reader: None,
+            retained_until: Some(Instant::now() + OUTCOME_RETENTION),
+        },
+    );
+
+    let scope = crate::request_scope::RequestScope::root(5_000);
+    scope.https_stream_activations().track(&failed).unwrap();
+    assert!(matches!(
+        scope.reply_timeout(),
+        ActrError::PermissionDenied(message) if message == "HTTPS request failed before sending"
+    ));
+    streams.retire_store();
+    for _ in 0..2 {
+        assert!(matches!(
+            streams.read(&invocation, "failed", 0),
+            Err(ActrError::PermissionDenied(message)) if message == "HTTPS request failed before sending"
+        ));
+    }
+
+    let sent = access(permit());
+    let id = sent.prepare_dispatch(true).unwrap().unwrap();
+    let mixed = StreamActivations::default();
+    mixed.track(&failed).unwrap();
+    mixed.track(&sent).unwrap();
+    assert!(matches!(
+        mixed.abort(),
+        Some(ActrError::DeliveryUncertain { operation_id, .. }) if operation_id == id
+    ));
+}
+
+#[test]
 fn grant_loss_preserves_the_recorded_delivery_outcome() {
     let before_send = access(permit());
-    before_send.revocation.cancel();
+    before_send.stop_transfer.cancel();
     assert!(matches!(
         before_send.prepare_dispatch(true),
         Err(ActrError::PermissionDenied(_))
@@ -377,7 +649,7 @@ fn grant_loss_preserves_the_recorded_delivery_outcome() {
 
     let sent = access(permit());
     let id = sent.prepare_dispatch(true).unwrap().unwrap();
-    sent.revocation.cancel();
+    sent.stop_transfer.cancel();
     for _ in 0..2 {
         assert!(matches!(
             sent.check(),
@@ -389,7 +661,7 @@ fn grant_loss_preserves_the_recorded_delivery_outcome() {
     let pre_send_failure = access(permit());
     pre_send_failure.prepare_dispatch(true).unwrap();
     pre_send_failure.finish(Err(denied("HTTPS request failed before sending")));
-    pre_send_failure.revocation.cancel();
+    pre_send_failure.stop_transfer.cancel();
     assert!(matches!(
         pre_send_failure.check(),
         Err(ActrError::PermissionDenied(message)) if message == "HTTPS request failed before sending"
@@ -398,7 +670,7 @@ fn grant_loss_preserves_the_recorded_delivery_outcome() {
     let successful = access(permit());
     let id = successful.prepare_dispatch(true).unwrap().unwrap();
     successful.finish(Ok(()));
-    successful.revocation.cancel();
+    successful.stop_transfer.cancel();
     assert!(matches!(
         successful.check(),
         Err(ActrError::DeliveryUncertain { operation_id, .. }) if operation_id == id
@@ -467,6 +739,11 @@ async fn expired_delivery_result_is_owner_bound_and_bounded() {
     }
 }
 
+#[cfg(all(
+    feature = "oci-engine",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[tokio::test]
 async fn read_replay_and_queued_reply_preserve_ownership_and_revocation() {
     use tokio::io::AsyncReadExt;
@@ -577,7 +854,7 @@ async fn read_replay_and_queued_reply_preserve_ownership_and_revocation() {
     ));
     assert!(futures_util::poll!(&mut write_task).is_pending());
     assert_eq!(writer.queue.capacity(), 1);
-    access.revocation.cancel();
+    access.stop_transfer.cancel();
     drop(writer);
     tokio::join!(write_task, async {
         guest.read_exact(&mut vec![0; pending_bytes]).await.unwrap();

@@ -44,9 +44,14 @@ import java.util.zip.ZipFile
 open class RendererService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val tabs = mutableMapOf<String, TabSurface>()
+    private val tabs = ConcurrentHashMap<String, TabSurface>()
     private val stagedPackages = ConcurrentHashMap<PackageKey, StagedPackage>()
     private val committedCandidates = ConcurrentHashMap<PackageKey, CommittedCandidate>()
+    private val surfaceRecovery = EmbeddedSurfaceRecovery(
+        post = { block -> mainHandler.post { block() } },
+        postDelayed = { block, delayMs -> mainHandler.postDelayed({ block() }, delayMs) },
+        currentTab = { tabs[it] },
+    )
 
     @Volatile
     private var host: IRendererHost? = null
@@ -67,15 +72,32 @@ open class RendererService : Service() {
         val mountedAtMs: Long,
     )
 
-    private data class TabSurface(
+    private class TabSurface(
         val scvh: SurfaceControlViewHost,
+        /** Stable root installed into the SCVH; committed Guests swap in as
+         *  its child because ViewRootImpl installs an SCVH root only once. */
         val container: FrameLayout,
         var view: ReactRootView?,
         val hostToken: IBinder?,
-        var width: Int,
-        var height: Int,
+        override var width: Int,
+        override var height: Int,
         var displayedRevision: String?,
-    )
+        /** A real re-configuration is still owed before frames reach the
+         *  screen. Set on attach and on surface recreation. Main thread only. */
+        override var needsReconfigure: Boolean = false,
+        /** A bounded fallback recovery is armed; cleared when it runs. */
+        override var deadlineScheduled: Boolean = false,
+        /** Monotonic per-recovery marker; stale deadlines are dropped. Read
+         *  from the settle path off the main thread, so it is volatile. */
+        @Volatile
+        override var recoveryGeneration: Int = 0,
+    ) : ReconfigurableSurface {
+        override fun relayout(width: Int, height: Int) = scvh.relayout(width, height)
+
+        override fun requestLayout() {
+            view?.requestLayout()
+        }
+    }
 
     private val binder = object : IRendererService.Stub() {
         override fun attachTab(
@@ -88,7 +110,10 @@ open class RendererService : Service() {
             config?.getString("frontRevision")?.takeIf { it.isNotEmpty() }
                 ?: error("The Front revision is missing")
             val existing = tabs[tabId]
+            if (existing != null) RendererGuestMenus.dismiss(tabId)
             if (existing != null && existing.hostToken == hostToken) {
+                existing.width = width
+                existing.height = height
                 existing.scvh.relayout(width, height)
                 existing.width = width
                 existing.height = height
@@ -112,16 +137,20 @@ open class RendererService : Service() {
             // ViewRootImpl installs a SurfaceControlViewHost root only once.
             // Keep this container stable and swap its child on adoption.
             scvh.setView(container, width, height)
-            tabs[tabId] = TabSurface(
-                scvh,
-                container,
-                view,
-                hostToken,
-                width,
-                height,
-                existing?.displayedRevision,
+            val tab = TabSurface(
+                scvh = scvh,
+                container = container,
+                view = view,
+                hostToken = hostToken,
+                width = width,
+                height = height,
+                displayedRevision = existing?.displayedRevision,
             )
+            tabs[tabId] = tab
             AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
+            // The first attach can race the host surface and drop the Guest's
+            // first frames; mark it so the settle/deadline reconfigures once.
+            surfaceRecovery.markNeedsReconfigure(tabId)
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
         }
 
@@ -147,6 +176,27 @@ open class RendererService : Service() {
                 stagedPackages.remove(key)
                 AppLog.e(TAG, e) { "failed to load package for $tabId" }
                 e.message ?: "Failed to load the guest package"
+            }
+        }
+
+        override fun stageSystemPage(
+            tabId: String,
+            profileJson: String?,
+            frontRevision: String?,
+            attachmentId: String?,
+        ): String? {
+            val key = PackageKey(tabId, attachmentId.orEmpty())
+            return try {
+                val revision = frontRevision?.takeIf { it.isNotEmpty() }
+                    ?: error("The Front revision is missing")
+                require(!attachmentId.isNullOrEmpty()) { "The renderer attachment ID is missing" }
+                val profile = JSONObject(profileJson ?: "{}")
+                require(profile.has("systemAppType")) { "The system page type is missing" }
+                stagedPackages[key] = StagedPackage(revision, "", profile.toString())
+                null
+            } catch (e: Exception) {
+                stagedPackages.remove(key)
+                e.message ?: "Failed to stage the system page"
             }
         }
 
@@ -257,12 +307,13 @@ open class RendererService : Service() {
 
         override fun setViewport(tabId: String, width: Int, height: Int) {
             mainHandler.post {
-                tabs[tabId]?.let {
-                    it.scvh.relayout(width, height)
-                    it.width = width
-                    it.height = height
-                }
+                val tab = tabs[tabId] ?: return@post
+                surfaceRecovery.onViewportChanged(tabId, tab, width, height)
             }
+        }
+
+        override fun surfaceRecreated(tabId: String) {
+            mainHandler.post { surfaceRecovery.markNeedsReconfigure(tabId) }
         }
 
         override fun captureTab(tabId: String, maxWidth: Int): ParcelFileDescriptor? =
@@ -334,7 +385,9 @@ open class RendererService : Service() {
             try {
                 val payload = CapabilityPayloadIO.read(payloadFd)
                 mainHandler.post {
-                    if (tabId in tabs) RendererGuestEventEmitter.emit(eventName, frontRevision.orEmpty(), payload)
+                    if (tabs.containsKey(tabId)) {
+                        RendererGuestEventEmitter.emit(eventName, frontRevision.orEmpty(), payload)
+                    }
                 }
             } catch (e: Exception) {
                 AppLog.e(TAG, e) { "failed to deliver guest event $eventName" }
@@ -345,7 +398,7 @@ open class RendererService : Service() {
     /** Removes every root and package for a tab on the renderer main thread. */
     private fun closeTabOnMain(tabId: String) {
         sweepStaleCommittedCandidates(tabId)
-        tabs.remove(tabId)?.let(::releaseTabSurface)
+        tabs.remove(tabId)?.let { releaseTabSurface(tabId, it) }
         stagedPackages.keys.removeIf { it.tabId == tabId }
         committedCandidates.entries.removeIf { (key, candidate) ->
             if (key.tabId == tabId) {
@@ -361,6 +414,7 @@ open class RendererService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        active = this
         RendererCapabilityDispatcher.setTransport { tabId, frontRevision, requestId, moduleId, method, payloadFd ->
             val currentHost = host ?: throw IllegalStateException("The host callback is not registered")
             currentHost.onCapabilityRequest(tabId, frontRevision, requestId, moduleId, method, payloadFd)
@@ -370,9 +424,11 @@ open class RendererService : Service() {
     override fun onBind(intent: Intent): IBinder = binder
 
     override fun onDestroy() {
+        if (active === this) active = null
         RendererCapabilityDispatcher.setTransport(null)
         mainHandler.post {
-            tabs.values.forEach(::releaseTabSurface)
+            tabs.forEach { (tabId, tab) -> releaseTabSurface(tabId, tab) }
+            RendererGuestMenus.dismissAll()
             tabs.clear()
             stagedPackages.clear()
             committedCandidates.values.forEach(::releaseCommittedCandidate)
@@ -389,8 +445,11 @@ open class RendererService : Service() {
 
     /** Runs on the renderer main thread so React can execute JS cleanup before
      *  the embedded surface and its native resources are released. */
-    private fun releaseTabSurface(tab: TabSurface) {
-        tab.view?.unmountReactApplication()
+    private fun releaseTabSurface(tabId: String, tab: TabSurface) {
+        tab.view?.let { view ->
+            RendererGuestMenus.unregister(tabId, view)
+            view.unmountReactApplication()
+        }
         tab.scvh.release()
     }
 
@@ -445,6 +504,7 @@ open class RendererService : Service() {
         reactRootView.setIsFabric(BuildConfig.IS_NEW_ARCHITECTURE_ENABLED)
         try {
             startGuestApplication(reactRootView, tabId, frontRevision)
+            RendererGuestMenus.register(tabId, reactRootView)
             return reactRootView
         } catch (e: Exception) {
             runCatching { reactRootView.unmountReactApplication() }
@@ -527,6 +587,16 @@ open class RendererService : Service() {
         private const val HOST_COMMIT_TIMEOUT_SECONDS = 20L
         private const val STALE_CANDIDATE_TTL_MS = (HOST_COMMIT_TIMEOUT_SECONDS + 280L) * 1000L
         const val KEY_SURFACE_PACKAGE = "surfacePackage"
+
+        /** The renderer process runs exactly one service instance. */
+        @Volatile
+        private var active: RendererService? = null
+
+        /** In-process entry point for the Guest Host's settle repaint. The
+         *  Guest Host runs in this process, so no binder hop is needed. */
+        fun requestSurfaceReconfigure(tabId: String) {
+            active?.surfaceRecovery?.requestReconfigure(tabId)
+        }
     }
 }
 

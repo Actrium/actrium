@@ -12,14 +12,15 @@ import {
 import { EventHandler } from 'askit/host-events';
 import { Engine, type ComponentMap } from 'keel/host';
 import {
-  FlatList,
   ScrollView as NativeScrollView,
   Switch,
   Text,
   View,
 } from 'keel/host/preset';
 
+import { guestLoadingColors } from './guest-loading';
 import { GuestTextInput } from './GuestTextInput';
+import { GuestFlatList } from './GuestFlatList';
 import { ActrErrorPage } from './ActrErrorPage';
 import { describeActrError } from './actr-error';
 import { hasDeclaredCapability } from './capabilities';
@@ -34,6 +35,7 @@ import {
 import { createHostModules, type ActrCall } from './host-modules';
 import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
 import { GuestPressable } from './GuestPressable';
+import { runWithRendererActivity } from './renderer-activity';
 import { GuestTTS, type GuestTTSBridge } from './guest-tts';
 import { guestImage } from './GuestFileImage';
 import {
@@ -52,7 +54,8 @@ import {
 import { Supramark } from './guest-markdown-renderer';
 import { Svg } from './guest-svg-renderer';
 import { DocumentSelectionSurface } from './DocumentSelectionSurface';
-import { CachedImagePreview } from './CachedImagePreview';
+import { AttachmentPreview } from './AttachmentPreview';
+import { textPreview, type AttachmentPreview as Preview } from './text-preview';
 import { verifyRuntimeCapabilityManifestJSON } from './runtime-capability-verify';
 import { callHttpService, callNativeService, closeNativeServiceUpload, sendNativeServiceUpload } from './service-call';
 import { NativeServiceStreams } from './service-streams';
@@ -66,6 +69,7 @@ import {
 import { bindV1HostModules, verifyV1RuntimeGuest } from './v1-guest';
 import type { TabConfig } from './types';
 import { isGuestSpeechAvailable, useGuestSpeech } from './use-guest-speech';
+import { isGuestSpeechTabActive } from './guest-speech-platform';
 
 type GuestButtonProps = {
   title: string;
@@ -135,11 +139,6 @@ const GuestImage: React.FC<GuestImageProps & { resolveAsset?: ResolveImageAsset 
   );
 };
 
-const GuestFlatList = React.forwardRef<unknown, Record<string, unknown>>((props, ref) =>
-  React.createElement(FlatList as unknown as React.ComponentType<Record<string, unknown>>, {
-    ...props, ref, nativeEndFollowing: Platform.OS === 'macos',
-  }));
-
 const hostComponents: ComponentMap = {
   Button: GuestButton as unknown as React.ComponentType<
     Record<string, unknown>
@@ -157,6 +156,7 @@ const hostComponents: ComponentMap = {
 type Props = {
   onLoadState?: (error?: string, code?: string) => void;
   nativeModules?: typeof NativeModules;
+  nativeServiceCallReplyGraceMs?: number;
   tab: TabConfig;
   isOverviewMode?: boolean;
   containerWidth?: number;
@@ -230,10 +230,18 @@ type FileImportBridge = {
   pickInWindow?: WindowedNativePick;
   pickCachedInWindow?: WindowedNativePick;
   pickReferenced?: NativePick;
+  pickReferencedInWindow?: WindowedNativePick;
+  setOfficePreview?(
+    tabId: string, reloadKey: number, fileId: string, placement: { session: number; top?: number }
+  ): Promise<void>;
   accessFile?(
-    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail',
+    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external',
     fileId: string, offset: number
-  ): Promise<string | null>;
+  ): Promise<unknown>;
+  accessFileInWindow?(
+    tabId: string, reloadKey: number, windowId: string,
+    operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external', fileId: string, offset: number
+  ): Promise<unknown>;
   cachedAttachment?<Action extends keyof CachedFileResult>(
     tabId: string, reloadKey: number, action: Action, fileId: string
   ): Promise<CachedFileResult[Action]>;
@@ -243,6 +251,9 @@ type FileImportBridge = {
 };
 type FileExportBridge = {
   save?(tabId: string, reloadKey: number, name: string, base64: string): Promise<FileExportSaveOutput>;
+  saveInWindow?(
+    tabId: string, reloadKey: number, windowId: string, name: string, base64: string
+  ): Promise<FileExportSaveOutput>;
 };
 
 const requestNativeCapabilityGrant = (
@@ -267,10 +278,11 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   containerHeight,
   onLoadState,
   nativeModules,
+  nativeServiceCallReplyGraceMs,
 }) => {
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
   const [error, setError] = React.useState<{ code: string; detail?: string } | null>(null);
-  const [preview, setPreview] = React.useState<{ fileId: string; uri: string } | null>(null);
+  const [preview, setPreview] = React.useState<Preview | null>(null);
   const [previewRequests] = React.useState(createFilePreviewRequests);
   const [voiceNotice, setVoiceNotice] = React.useState<{ message: string } | null>(null);
   React.useEffect(() => {
@@ -310,7 +322,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   );
   const capabilitySnapshotAvailable = capabilitySnapshot !== null;
   const { active: speechActive, request: recognizeSpeech, stop: stopSpeech, cancel: cancelSpeech } = useGuestSpeech(
-    isOverviewMode === false && capabilitySnapshot !== null &&
+    isGuestSpeechTabActive(isOverviewMode) && capabilitySnapshot !== null &&
       evaluateCapabilityAccess('host:speech.recognize', capabilitySnapshot).allowed
   );
   const authorizerRef = React.useRef<CapabilityAuthorizer | null>(null);
@@ -384,7 +396,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     }
     const menus = createGuestMenuComponents(tab.id, tab.reloadKey ?? 0, (error) => {
       logToNative(`[StandaloneGuestApp] Guest menu failed: ${String(error)}`);
-    }, nativeModules?.GuestMenu);
+    }, nativeModules?.GuestMenu, tab.windowId);
     if (v1?.ok && !menus && guestMenuNames.some((name) => v1.manifest.components.includes(name))) {
       failMissingFeature('Native menus are unavailable.');
       return;
@@ -396,12 +408,14 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     }
 
     let disposed = false;
+    const runActivity = runWithRendererActivity(nativeModules?.RendererActivity ?? NativeModules.RendererActivity,
+      tab.id, tab.reloadKey ?? 0, () => !disposed);
     const callLegacyActr: ActrCall = (request) => {
       const gatewayUrl =
         globalThis.__ACTRIUM_ACTR_GATEWAY_URL__ ??
         'http://127.0.0.1:8391/v1/call';
       logToNative(`[StandaloneGuestApp] legacy actr call ${request.route}`);
-      return callHttpService(gatewayUrl, request);
+      return runActivity(() => callHttpService(gatewayUrl, request));
     };
     const callServiceActr: ActrCall = (request) => {
       // The global echo gateway is legacy-bridge only. New service calls must
@@ -410,7 +424,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         return callNativeService(serviceBridge, tab.id, request, tab.reloadKey ?? 0, tab.windowId);
       }
       logToNative(`[StandaloneGuestApp] service call ${request.route}`);
-      return callHttpService(tab.serviceCallUrl, request);
+      const url = tab.serviceCallUrl;
+      return runActivity(() => callHttpService(url, request));
     };
     const localStorage = bindNativeLocalStorage(
       storageBridge, tab.id, tab.localStorageDocumentId
@@ -427,7 +442,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         const events = serviceEventsFromManifest(manifest);
         if (events.length > 0) {
           serviceEventSource = tab.serviceEventsUrl
-            ? createHttpServiceEventSource(tab.serviceEventsUrl, events)
+            ? createHttpServiceEventSource(tab.serviceEventsUrl, events, { runActivity })
             : createNativeServiceEventSource(
                 serviceBridge,
                 tab.id,
@@ -458,15 +473,21 @@ export const StandaloneGuestApp: React.FC<Props> = ({
 
     const fileImport = (nativeModules?.GuestFileImport ?? NativeModules.GuestFileImport) as FileImportBridge | undefined;
     const fileExport = (nativeModules?.GuestFileExport ?? NativeModules.GuestFileExport) as FileExportBridge | undefined;
-    const nativeSave = fileExport?.save?.bind(fileExport, tab.id, tab.reloadKey ?? 0);
+    const nativeSave = tab.windowId && fileExport?.saveInWindow
+      ? fileExport.saveInWindow.bind(fileExport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileExport?.save?.bind(fileExport, tab.id, tab.reloadKey ?? 0);
     const nativePick = tab.windowId && fileImport?.pickInWindow
       ? fileImport.pickInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
       : fileImport?.pick?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const nativePickCached = tab.windowId && fileImport?.pickCachedInWindow
       ? fileImport.pickCachedInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
       : fileImport?.pickCached?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
-    const nativePickReferenced = fileImport?.pickReferenced?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
-    const accessReferencedFile = fileImport?.accessFile?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const nativePickReferenced = tab.windowId && fileImport?.pickReferencedInWindow
+      ? fileImport.pickReferencedInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileImport?.pickReferenced?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const accessReferencedFile = tab.windowId && fileImport?.accessFileInWindow
+      ? fileImport.accessFileInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileImport?.accessFile?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const cachedAttachment = tab.windowId && fileImport?.cachedAttachmentInWindow
       ? fileImport.cachedAttachmentInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
       : fileImport?.cachedAttachment?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
@@ -487,7 +508,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const ttsAvailable = typeof ttsBridge?.speak === 'function' && typeof ttsBridge.stop === 'function';
     const tts = ttsLinked && ttsAvailable
       ? new GuestTTS({
-          bridge: ttsBridge,
+          bridge: ttsBridge, runActivity,
           authorize: (capability) => authorizer.authorize(capability),
           onRevoked: (capability, listener) => authorizer.onRevoked(capability, listener),
           onCleanupError: reportTTSCleanupError,
@@ -519,12 +540,15 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       if (disposed) return;
     const resolveFileImage = async (fileId: string, variant: 'image' | 'thumbnail') => {
       if (disposed || !accessReferencedFile) throw new Error('The selected image is unavailable.');
-      return (await accessReferencedFile(variant, fileId, 0)) ?? null;
+      const value = await accessReferencedFile(variant, fileId, 0);
+      if (value != null && typeof value !== 'string') throw new Error('Invalid native image preview.');
+      return value ?? null;
     };
     const hostModules = createHostModules({
       hasServiceCapability,
       hasServiceOnCapability,
       callActr: callServiceActr,
+      serviceCallReplyGraceMs: tab.serviceCallUrl ? undefined : nativeServiceCallReplyGraceMs,
       serviceEventSource,
       serviceStreams,
       sendServiceUpload: (input) => sendNativeServiceUpload(streamBridge, tab.id, tab.reloadKey ?? 0, input),
@@ -552,19 +576,39 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         return data;
       },
       fileThumbnail: (fileId) => resolveFileImage(fileId, 'thumbnail'),
-      openFilePreview: async (fileId, reference) => {
+      openFilePreview: async (fileId, reference, name) => {
         if (disposed) throw new Error('The attachment preview is unavailable.');
-        await previewRequests.open(fileId, async () => {
+        const access = async (operation: 'pdfPage' | 'external', index = 0) => {
+          await authorizer.authorize('host:file-import.openPreview');
+          if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
+          return accessReferencedFile(operation, fileId, index);
+        };
+        const openExternal = async () => { await access('external'); };
+        await previewRequests.open<Preview>(fileId, async () => {
+          if (reference && name && /\.(docx?|xlsx?|pptx?)$/i.test(name) && fileImport?.setOfficePreview) {
+            const update = fileImport.setOfficePreview.bind(fileImport, tab.id, tab.reloadKey ?? 0, fileId);
+            const place = (session: number, top: number | null) =>
+              update(top === null ? { session } : { session, top });
+            return { fileId, name, kind: 'office', place, openExternal };
+          }
+          if (reference && name && /\.pdf$/i.test(name)) {
+            return { fileId, name, kind: 'pdf', page: index => access('pdfPage', index), openExternal };
+          }
           if (reference) {
             const base64 = await resolveFileImage(fileId, 'image');
-            if (!base64) throw new Error('The selected file cannot be displayed as an image.');
-            return selectedFileImageURI(base64);
+            if (!base64) return null;
+            return { fileId, name: name || 'Image', uri: selectedFileImageURI(base64) };
           }
           if (!cachedAttachment) throw new Error('The attachment preview is unavailable.');
           const uri = await cachedAttachment('preview', fileId);
           if (typeof uri !== 'string' || !uri.startsWith('file:///')) throw new Error('Invalid native attachment preview.');
-          return uri;
-        }, (uri) => setPreview({ fileId, uri }));
+          return { fileId, name: name || 'Image', uri };
+        }, setPreview, async () => {
+          if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
+          const result = await accessReferencedFile('preview', fileId, 0);
+          if (result == null) return;
+          return { fileId, ...textPreview(result), openExternal };
+        });
       },
       releaseCachedFile: async (fileId, reference) => {
         if (reference) {
@@ -580,7 +624,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       },
       recognizeSpeech: speechAvailable ? (input, onInterim, onState) => {
         if (disposed) throw new Error('The speech recognition session has ended.');
-        return recognizeSpeech(input, onInterim, onState);
+        return recognizeSpeech(input, onInterim, onState, runActivity);
       } : undefined,
       stopSpeech: speechAvailable ? async () => {
         if (!disposed) await stopSpeech();
@@ -709,7 +753,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         unsubscribeRootError();
         engine.destroy();
       };
-      await engine.loadBundle(guestScript, { containerHeight, containerWidth });
+      await engine.loadBundle(guestScript, { containerHeight, containerWidth, platformOS: Platform.OS });
       update();
       setTimeout(update, 0);
     };
@@ -742,6 +786,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     stopSpeech,
     cancelSpeech,
     nativeModules,
+    nativeServiceCallReplyGraceMs,
     onLoadState,
   ]);
 
@@ -771,15 +816,15 @@ export const StandaloneGuestApp: React.FC<Props> = ({
               flex: 1,
               alignItems: 'center',
               justifyContent: 'center',
-              backgroundColor: '#101827',
+              backgroundColor: guestLoadingColors(Platform.OS).guest,
             }}
           >
             <NativeActivityIndicator color='#60a5fa' />
           </NativeView>
         )}
-        {preview ? <CachedImagePreview key={preview.uri} uri={preview.uri} close={() => {
-          previewRequests.invalidate();
-          setPreview(null);
+        {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
+          previewRequests.invalidate(preview.fileId);
+          setPreview(current => current === preview ? null : current);
         }} /> : null}
         {voiceNotice && (
           <NativeView pointerEvents="none" style={{

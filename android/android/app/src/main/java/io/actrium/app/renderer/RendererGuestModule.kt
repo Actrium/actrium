@@ -107,6 +107,13 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun removeListeners(count: Int) = Unit
 
+    /** The Guest Host's settle repaint: recover the embedded surface if the
+     *  host recreated it. No-op when nothing is pending. */
+    @ReactMethod
+    fun requestSurfaceReconfigure(tabId: String) {
+        RendererService.requestSurfaceReconfigure(tabId)
+    }
+
     @ReactMethod
     fun getGuestCode(tabId: String, frontRevision: String, promise: Promise) {
         val code = RendererGuestHolder.guestPackage(tabId, frontRevision)?.code
@@ -148,12 +155,34 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
             promise = promise,
         )
     }
+
+    /** Reports host-owned guest scroll positions over the verified tab channel. */
+    @ReactMethod
+    fun reportViewState(
+        tabId: String,
+        frontRevision: String,
+        payloadJson: String,
+        promise: Promise,
+    ) {
+        RendererCapabilityDispatcher.request(
+            cacheDir = reactApplicationContext.cacheDir,
+            tabId = tabId,
+            frontRevision = frontRevision,
+            moduleId = "host:tab",
+            method = "reportViewState",
+            payloadJson = payloadJson,
+            promise = promise,
+        )
+    }
 }
 
 /** Registered only in `:rendererN` processes (see MainApplication). */
 class RendererGuestPackage : ReactPackage {
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
-        listOf(RendererGuestModule(reactContext))
+        listOf(
+            RendererGuestModule(reactContext),
+            RendererGuestMenuModule(reactContext),
+        )
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
         emptyList()

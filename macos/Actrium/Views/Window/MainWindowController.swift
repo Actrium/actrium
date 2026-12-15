@@ -242,14 +242,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     var onWindowClosed: ((MainWindowController) -> Void)?
 
     func windowWillClose(_ notification: Notification) {
-        viewModel.invalidateRealmNavigationForWindowClose()
-        for tab in viewModel.tabs {
-            TabSnapshotCacheManager.shared.invalidate(tabId: tab.id)
-            WebViewHolderManager.shared.remove(tabId: tab.id)
-            ViewBridgeHostViewManager.shared.remove(tabId: tab.id)
-            RealmServiceBindings.shared.remove(tab.id)
-            CapabilityPermissionStore.shared.clearSessionGrants(tabId: tab.id)
-        }
+        viewModel.releaseRuntimeForWindowClose()
         onWindowClosed?(self)
     }
 

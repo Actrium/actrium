@@ -6,6 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CoreBindingsFile)' != ''">
+    <DefineConstants>$(DefineConstants);ACTRIUM_CORE_BINDINGS</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../../Actrium.Windows.csproj" />
     <None Include="$(PortableDirectory)/actrium_core.dll" Link="actrium_core.dll" CopyToOutputDirectory="Always" />

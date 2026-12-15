@@ -38,6 +38,7 @@ pub mod runtime_state;
 pub(crate) mod runtime_state;
 pub mod start;
 pub mod stop;
+pub mod verifier;
 pub mod version;
 
 use clap::ValueEnum;

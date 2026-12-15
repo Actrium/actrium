@@ -1,6 +1,8 @@
 import ActriumIPC
 import AppKit
 import Foundation
+import PDFKit
+import Quartz
 import Testing
 @testable import Actrium
 
@@ -39,6 +41,170 @@ struct RendererFileImportLifecycleTests {
         #expect(throws: RendererLocalFile.Failure.unavailable) { try broker.file(fileId, tabId: tabId, reloadKey: 1) }
     }
 
+    @Test func officePreviewOwnsQuickLookUntilTheSessionEnds() throws {
+        let surface = RendererSurfaceHostView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        let window = NSWindow(contentRect: surface.frame, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = surface
+        surface.isFocusedTab = true
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).docx")
+        let text = NSAttributedString(string: "Office preview")
+        try text.data(from: NSRange(location: 0, length: text.length),
+                      documentAttributes: [.documentType: NSAttributedString.DocumentType.officeOpenXML]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let overlay = GuestOfficePreview(fileId: UUID(), reloadKey: 1, session: 1, top: 52)
+        try overlay.show(url, on: surface)
+        defer { overlay.finish() }
+        let view = try #require(overlay.subviews.compactMap { $0 as? QLPreviewView }.first)
+        try #require(!view.shouldCloseWithWindow)
+        overlay.detach()
+        #expect(view.previewItem?.previewItemURL == url)
+        overlay.attach(to: surface)
+        #expect(view.previewItem?.previewItemURL == url)
+        window.close()
+        #expect(view.previewItem?.previewItemURL == url)
+        overlay.finish()
+        #expect(view.previewItem == nil)
+        #expect(surface.officePreview == nil)
+    }
+
+    @Test func officeOverlayKeepsTheHeaderInteractiveAndFollowsTheSurface() throws {
+        let surface = RendererSurfaceHostView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        let window = PickerTestWindow(contentRect: surface.frame, styleMask: [], backing: .buffered, defer: false)
+        let container = NSView(frame: surface.frame)
+        window.contentView = container
+        container.addSubview(surface)
+        surface.isFocusedTab = true
+        let overlay = GuestOfficePreview(fileId: UUID(), reloadKey: 1, session: 2, top: 52)
+        overlay.attach(to: surface)
+        #expect(overlay.frame == NSRect(x: 0, y: 52, width: 640, height: 428))
+        let header = surface.convert(NSPoint(x: 40, y: 20), to: surface.superview)
+        let body = surface.convert(NSPoint(x: 40, y: 140), to: surface.superview)
+        #expect(surface.hitTest(header) === surface)
+        #expect(surface.hitTest(body) === overlay)
+        surface.apply(size: NSSize(width: 900, height: 600), isOverviewMode: false)
+        #expect(overlay.frame == NSRect(x: 0, y: 52, width: 900, height: 548))
+        surface.isFocusedTab = false
+        #expect(overlay.isHidden)
+        surface.isFocusedTab = true
+        #expect(!overlay.isHidden)
+        surface.prepareForReuse()
+        #expect(overlay.superview == nil)
+    }
+
+    @Test func officePlacementRejectsInvalidInsetsAndStaleCloseRequests() {
+        let fileId = UUID()
+        let preview = GuestOfficePreview(fileId: fileId, reloadKey: 3, session: 10, top: 52)
+        #expect(!preview.matches(fileId: fileId, reloadKey: 3, session: 9))
+        #expect(!preview.matches(fileId: fileId, reloadKey: 2, session: 10))
+        #expect(!preview.matches(fileId: UUID(), reloadKey: 3, session: 10))
+        #expect(preview.matches(fileId: fileId, reloadKey: 3, session: 10))
+        #expect(!GuestFileAccessCall.OfficeLayout(session: 1, top: 51).isValid)
+        #expect(GuestFileAccessCall.OfficeLayout(session: 1, top: 52).isValid)
+        #expect(!GuestFileAccessCall.OfficeLayout(session: 1, top: .infinity).isValid)
+        #expect(GuestFileAccessCall.OfficeLayout(session: 1, top: nil).isValid)
+    }
+
+    @Test func closingAnOldOfficeSessionCannotRemoveItsReplacement() async throws {
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).docx")
+        try Data([1]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let selected = try RendererLocalFile(url: url)
+        let picker = ControlledPicker(result: .success([.reference(selected)]))
+        let broker = RendererFileImport(makePicker: { picker })
+        let tab = UUID()
+        _ = try await request(broker, tabId: tab, reloadKey: 1, reference: true) { window }
+        broker.previewWindow = { _, _ in window }
+        let id = selected.reference.fileId
+        func send(_ session: Int, top: Double?) {
+            let call = GuestFileAccessCall(reloadKey: 1, fileId: id, operation: .officeLayout,
+                                           office: .init(session: session, top: top))
+            broker.startAccess(call, tabId: tab, deliver: { _, _ in }, immediate: { reply in
+                #expect(reply.error == nil)
+            })
+        }
+        send(1, top: 52)
+        send(2, top: 52)
+        send(1, top: nil)
+        #expect(broker.officePreviews[tab]?.matches(fileId: id, reloadKey: 1, session: 2) == true)
+        send(2, top: nil)
+        #expect(broker.officePreviews[tab] == nil)
+        send(3, top: 52)
+        broker.update(tabId: tab, reloadKey: 2)
+        #expect(broker.officePreviews[tab] == nil)
+        broker.close(tabId: tab)
+    }
+
+    @Test func pdfPagesStayBoundedAndExpireOnRelease() async throws {
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).PDF")
+        let document = PDFDocument()
+        document.insert(PDFPage(), at: 0)
+        document.insert(PDFPage(), at: 1)
+        try #require(document.write(to: url))
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = try RendererLocalFile(url: url)
+        let picker = ControlledPicker(result: .success([.reference(original)]))
+        let broker = RendererFileImport(makePicker: { picker })
+        let tab = UUID()
+        _ = try await request(broker, tabId: tab, reloadKey: 1, reference: true) { window }
+        broker.previewWindow = { _, _ in window }
+        let id = original.reference.fileId
+        let result = await access(broker, .init(reloadKey: 1, fileId: id, operation: .pdfPage, offset: 1), tabId: tab)
+        let page = try #require(result.page)
+        #expect(page.count == 2)
+        #expect(page.width * page.height <= 2_000_000)
+        #expect(result.data?.starts(with: [0xff, 0xd8]) == true)
+        _ = await access(broker, .init(reloadKey: 1, fileId: id, operation: .release), tabId: tab)
+        let stale = await access(broker, .init(reloadKey: 1, fileId: id, operation: .pdfPage, offset: 0), tabId: tab)
+        #expect(stale.error != nil)
+    }
+
+    @Test func textPreviewReadsTheOwnedReferenceWithinBudget() async throws {
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        for (ext, count) in [("TXT", 0), ("md", 1), ("markdown", 65536), ("json", 65537)] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).\(ext)")
+            let bytes = Data(repeating: 65, count: count)
+            try bytes.write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let original = try RendererLocalFile(url: url)
+            let picker = ControlledPicker(result: .success([.reference(original)]))
+            let broker = RendererFileImport(makePicker: { picker })
+            let tab = UUID()
+            _ = try await request(broker, tabId: tab, reloadKey: 1, reference: true) { window }
+            broker.previewWindow = { _, _ in window }
+            let call = GuestFileAccessCall(reloadKey: 1, fileId: original.reference.fileId, operation: .preview)
+            let reply = await access(broker, call, tabId: tab)
+            #expect(reply.error == nil)
+            #expect(reply.previewName == url.lastPathComponent)
+            #expect(reply.data == (count > 65536 ? nil : bytes))
+            broker.close(tabId: tab)
+            let stale = await access(broker, call, tabId: tab)
+            #expect(stale.error != nil)
+        }
+    }
+
+    @Test func inactiveAndRevokedPreviewsDoNotReportAStaleFile() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).pdf")
+        try Data([1]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = try RendererLocalFile(url: url)
+        let picker = ControlledPicker(result: .success([.reference(original)]))
+        let broker = RendererFileImport(makePicker: { picker })
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let tabId = UUID()
+        _ = try await request(broker, tabId: tabId, reloadKey: 1, reference: true) { window }
+        for error in [RendererFileImport.PreviewFailure.inactive, .revoked, .busy, .undeclared] {
+            broker.previewWindow = { _, _ in throw error }
+            let call = GuestFileAccessCall(reloadKey: 1, fileId: original.reference.fileId, operation: .preview)
+            let reply = await access(broker, call, tabId: tabId)
+            #expect(reply.error == error.errorDescription)
+            #expect(reply.error != RendererLocalFile.Failure.unavailable.errorDescription)
+        }
+    }
+
     @Test func fileAccessKeepsItsDocumentQuotaWhileAReplyIsWaiting() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data([1]).write(to: url)
@@ -63,6 +229,8 @@ struct RendererFileImportLifecycleTests {
         let deadline = ContinuousClock.now + .seconds(1)
         while finishReply == nil && .now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         try #require(finishReply != nil)
+        #expect(broker.hasPendingAccess(tabId))
+        #expect(!broker.hasPendingAccess(UUID()))
 
         let second = GuestFileAccessCall(reloadKey: 1, fileId: original.reference.fileId, operation: .thumbnail)
         let denied = await access(broker, second, tabId: tabId)
@@ -77,6 +245,7 @@ struct RendererFileImportLifecycleTests {
         let cancelDeadline = ContinuousClock.now + .seconds(1)
         while replyCancelled == nil && .now < cancelDeadline { try await Task.sleep(for: .milliseconds(5)) }
         #expect(replyCancelled == true)
+        #expect(!broker.hasPendingAccess(tabId))
     }
 
     @Test func readsAndDecodesAnUnlinkedProviderFileThroughItsDescriptor() throws {
@@ -90,6 +259,16 @@ struct RendererFileImportLifecycleTests {
         #expect(try file.read(offset: 0, count: file.reference.size) == png)
         #expect(try file.image(thumbnail: true) != nil)
         #expect(try file.image(thumbnail: false) != nil)
+    }
+
+    @Test func documentPreviewRejectsAReplacementAtTheSelectedPath() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).docx")
+        try Data([1]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = try RendererLocalFile(url: url)
+        #expect(try file.documentURL() == url)
+        try Data([2]).write(to: url, options: .atomic)
+        #expect(throws: RendererLocalFile.Failure.changed) { try file.documentURL() }
     }
 
     @Test func rejectsAnOriginalEditedAfterSelection() throws {

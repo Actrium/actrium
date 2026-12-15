@@ -121,13 +121,14 @@ struct PhoneSafariToolbar: View {
                     .focused($isAddressFocused)
                     .onSubmit(commitAddress)
             } else if let tab, tab.url == nil {
-                // No address yet (start page): same English placeholder the
-                // macOS shell uses — WorkspaceMainView's address field.
+                // No address yet (start page): the same English placeholder the
+                // macOS address field shows. Truncate at the tail so the hint
+                // reads as one clipped phrase instead of a gap in the middle.
                 Text(Self.addressPlaceholder)
                     .font(ActriumTheme.Typography.iosAddress)
                     .foregroundStyle(ActriumTheme.secondaryLabel)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .center)
             } else {
                 Text(displayText)
@@ -139,8 +140,11 @@ struct PhoneSafariToolbar: View {
             }
 
             // The bookmark affordance lives inside the address capsule; tapping
-            // the icon toggles it for the current page.
-            bookmarkIcon
+            // the icon toggles it for the current page. Only http(s) pages can
+            // be bookmarked, so the star is hidden for other schemes.
+            if tab?.supportsBookmark == true {
+                bookmarkIcon
+            }
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
@@ -180,9 +184,10 @@ struct PhoneSafariToolbar: View {
 
     // MARK: - Actions
 
-    /// Mirrors `macos/Actrium/Views/WorkspaceMainView.swift` — the address field
-    /// is deliberately English there, so the iOS shell keeps the same wording.
-    private static let addressPlaceholder = "Enter URL (http/https) or app id"
+    /// Mirrors the macOS address field's placeholder — CustomTitlebar and the
+    /// window chrome both show "Search or enter website name", so the iOS
+    /// shell keeps the same wording.
+    private static let addressPlaceholder = "Search or enter website name"
 
     private var displayText: String {
         guard let tab else { return "" }
@@ -206,15 +211,7 @@ struct PhoneSafariToolbar: View {
     }
 
     private func toggleBookmark() {
-        guard let tab,
-              let index = viewModel.tabs.firstIndex(where: { $0.id == tab.id }) else { return }
-        let newStatus = !tab.isBookmarked
-        viewModel.tabs[index].isBookmarked = newStatus
-        viewModel.scheduleSaveTabs()
-        NotificationCenter.default.post(
-            name: .tabBookmarkChangedFromNative,
-            object: nil,
-            userInfo: tab.runtimeBookmarkChangedUserInfo(isBookmarked: newStatus)
-        )
+        guard let tab else { return }
+        viewModel.toggleBookmark(for: tab.id)
     }
 }

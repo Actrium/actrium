@@ -37,6 +37,7 @@ use futures_util::Sink;
 use futures_util::SinkExt;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tokio::sync::{Mutex, mpsc};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -898,8 +899,62 @@ pub(crate) struct WebSocketDataLane<S = WsWrite> {
     /// Direct-session retirement cancels writers before the sink is dropped.
     session: Option<super::SecureCell>,
 
-    /// Receive channel (independent, routed by dispatcher, uses Bytes for zero-copy)
-    rx: Arc<Mutex<mpsc::Receiver<bytes::Bytes>>>,
+    /// Receive channel (independent, routed by dispatcher, uses Bytes for zero-copy).
+    /// Wrapped in `Option` so connection teardown can drop buffered frames
+    /// immediately even if another handle still holds a clone of this lane.
+    rx: Arc<Mutex<Option<mpsc::Receiver<bytes::Bytes>>>>,
+
+    /// Sticky close flag paired with `RxLockGuard` so contended teardown never
+    /// leaves buffered frames behind once a pending `recv()` releases `rx`.
+    rx_closed: Arc<AtomicBool>,
+}
+
+/// Drops the underlying `mpsc::Receiver` as soon as a contended read exits or
+/// is cancelled after `close_receive_queue()` has set `rx_closed`.
+struct RxLockGuard<'a> {
+    mutex: &'a Mutex<Option<mpsc::Receiver<bytes::Bytes>>>,
+    receiver: Option<tokio::sync::MutexGuard<'a, Option<mpsc::Receiver<bytes::Bytes>>>>,
+    closed: &'a AtomicBool,
+}
+
+impl<'a> RxLockGuard<'a> {
+    fn new(
+        mutex: &'a Mutex<Option<mpsc::Receiver<bytes::Bytes>>>,
+        receiver: tokio::sync::MutexGuard<'a, Option<mpsc::Receiver<bytes::Bytes>>>,
+        closed: &'a AtomicBool,
+    ) -> Self {
+        Self {
+            mutex,
+            receiver: Some(receiver),
+            closed,
+        }
+    }
+
+    fn receiver_mut(&mut self) -> &mut Option<mpsc::Receiver<bytes::Bytes>> {
+        self.receiver
+            .as_mut()
+            .expect("RxLockGuard holds lock until Drop")
+    }
+}
+
+impl Drop for RxLockGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(mut receiver) = self.receiver.take() {
+            if self.closed.load(Ordering::SeqCst) {
+                receiver.take();
+                return;
+            }
+            drop(receiver);
+            // Re-check after releasing the mutex to close the window where
+            // `close_receive_queue()` set `closed` and missed `try_lock()` just
+            // before `receiver` was dropped.
+            if self.closed.load(Ordering::SeqCst)
+                && let Ok(mut receiver) = self.mutex.try_lock()
+            {
+                receiver.take();
+            }
+        }
+    }
 }
 
 // Cloning a lane shares the sink; the sink itself need not implement Clone.
@@ -910,6 +965,7 @@ impl<S> Clone for WebSocketDataLane<S> {
             payload_type: self.payload_type,
             session: self.session.clone(),
             rx: Arc::clone(&self.rx),
+            rx_closed: Arc::clone(&self.rx_closed),
         }
     }
 }
@@ -938,7 +994,19 @@ impl<S> WebSocketDataLane<S> {
             sink,
             payload_type,
             session: None,
-            rx: Arc::new(Mutex::new(rx)),
+            rx: Arc::new(Mutex::new(Some(rx))),
+            rx_closed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Mark the receive queue closed and drop any buffered inbound frames
+    /// without blocking the caller. If a pending `recv()` currently holds `rx`,
+    /// its `RxLockGuard` drops the receiver as soon as the read exits or is
+    /// cancelled, even if another handle still holds a clone of this lane.
+    pub(crate) fn close_receive_queue(&self) {
+        self.rx_closed.store(true, Ordering::SeqCst);
+        if let Ok(mut receiver) = self.rx.try_lock() {
+            receiver.take();
         }
     }
 }
@@ -1039,16 +1107,42 @@ where
     }
 
     async fn recv(&self) -> NetworkResult<bytes::Bytes> {
-        let mut receiver = self.rx.lock().await;
-        receiver
-            .recv()
-            .await
-            .ok_or_else(|| NetworkError::ChannelClosed("DataLane receiver closed".to_string()))
+        let mut guard = RxLockGuard::new(&self.rx, self.rx.lock().await, &self.rx_closed);
+        if self.rx_closed.load(Ordering::SeqCst) {
+            guard.receiver_mut().take();
+            return Err(NetworkError::ChannelClosed(
+                "DataLane receiver closed".to_string(),
+            ));
+        }
+        let Some(rx) = guard.receiver_mut().as_mut() else {
+            return Err(NetworkError::ChannelClosed(
+                "DataLane receiver closed".to_string(),
+            ));
+        };
+        let item = rx.recv().await;
+        if self.rx_closed.load(Ordering::SeqCst) {
+            guard.receiver_mut().take();
+            return Err(NetworkError::ChannelClosed(
+                "DataLane receiver closed".to_string(),
+            ));
+        }
+        item.ok_or_else(|| NetworkError::ChannelClosed("DataLane receiver closed".to_string()))
     }
 
     async fn try_recv(&self) -> NetworkResult<Option<bytes::Bytes>> {
-        let mut receiver = self.rx.lock().await;
-        match receiver.try_recv() {
+        let mut guard = RxLockGuard::new(&self.rx, self.rx.lock().await, &self.rx_closed);
+        if self.rx_closed.load(Ordering::SeqCst) {
+            guard.receiver_mut().take();
+            return Err(NetworkError::ChannelClosed(
+                "Lane receiver closed".to_string(),
+            ));
+        }
+        let Some(rx) = guard.receiver_mut().as_mut() else {
+            return Err(NetworkError::ChannelClosed(
+                "Lane receiver closed".to_string(),
+            ));
+        };
+        match rx.try_recv() {
             Ok(data) => Ok(Some(data)),
             Err(mpsc::error::TryRecvError::Empty) => Ok(None),
             Err(mpsc::error::TryRecvError::Disconnected) => Err(NetworkError::ChannelClosed(

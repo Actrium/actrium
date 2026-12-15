@@ -1,12 +1,11 @@
-//! Host-owned SSE connections, scoped to an OCI Actr and its authenticated caller.
+//! Host-owned SSE connections, scoped to a Service and its authenticated caller.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actr_config::OciHttpsGrant;
+use actr_framework::HttpsStreamBatch;
 use actr_pack::egress::HttpsPermission;
-use actr_protocol::oci::HttpsStreamBatch;
 use actr_protocol::{ActrError, ActrId, ActrResult};
 use bytes::Bytes;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
@@ -22,9 +21,9 @@ use crate::egress::{EgressPermit, send_https};
 use crate::timer;
 use crate::workload::InvocationContext;
 
-use super::denied;
+use crate::egress::deny as denied;
 
-pub(super) const STREAM_LIFETIME: Duration = Duration::from_secs(300);
+pub(crate) const STREAM_LIFETIME: Duration = Duration::from_secs(300);
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(15);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -35,12 +34,30 @@ const MAX_HANDLES: usize = 32;
 const CHUNK_BYTES: usize = 32 * 1024;
 const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
 
-pub(in crate::oci) struct HttpsStreams {
+pub(crate) struct HttpsStreams {
     entries: Arc<Mutex<HashMap<String, Stream>>>,
     slots: Arc<Semaphore>,
+    #[cfg(feature = "wasm-engine")]
+    retired: Mutex<std::collections::VecDeque<RetiredStream>>,
     #[cfg(test)]
     fixture: Option<Arc<crate::egress::HttpsFixture>>,
     disconnect: CancellationToken,
+}
+
+#[cfg(feature = "wasm-engine")]
+struct RetiredStream {
+    handle: String,
+    owner: ActrId,
+    caller: ActrId,
+    error: ActrError,
+    expires_at: Instant,
+}
+
+#[cfg(feature = "wasm-engine")]
+impl RetiredStream {
+    fn owned_by(&self, invocation: &InvocationContext) -> bool {
+        self.owner == invocation.self_id && invocation.caller_id.as_ref() == Some(&self.caller)
+    }
 }
 
 struct Stream {
@@ -58,19 +75,84 @@ struct StreamReader {
     next_cursor: u64,
 }
 
-pub(in crate::oci) struct StreamAccess {
+pub(crate) struct StreamAccess {
+    // Closing a handle also discards its outcome. Stopping just the transfer
+    // leaves the worker responsible for retaining the caller's terminal error.
     abort: CancellationToken,
     disconnect: CancellationToken,
-    revocation: CancellationToken,
+    stop_transfer: CancellationToken,
     deadline: Instant,
     progress: Mutex<TransferProgress>,
 }
 
 #[derive(Default)]
 struct TransferProgress {
+    #[cfg(feature = "wasm-engine")]
+    activation_closed: Option<Arc<Mutex<bool>>>,
     dispatch_id: Option<String>,
     outcome: Option<ActrResult<()>>,
     access_lost: Option<ActrError>,
+}
+
+impl TransferProgress {
+    fn recorded_error(&self) -> Option<&ActrError> {
+        self.access_lost
+            .as_ref()
+            .or_else(|| self.outcome.as_ref()?.as_ref().err())
+    }
+}
+
+/// Activations started by one WASM RPC. The request scope keeps them alive
+/// until the RPC reply is committed, even after the Guest returns.
+#[cfg(feature = "wasm-engine")]
+#[derive(Default)]
+pub(crate) struct StreamActivations {
+    closed: Arc<Mutex<bool>>,
+    accesses: Mutex<Vec<Arc<StreamAccess>>>,
+}
+
+#[cfg(feature = "wasm-engine")]
+impl StreamActivations {
+    pub(crate) fn track(&self, access: &Arc<StreamAccess>) -> ActrResult<()> {
+        let mut accesses = self.accesses.lock().unwrap();
+        if *self.closed.lock().unwrap() {
+            return Err(ActrError::TimedOut);
+        }
+        access.progress.lock().unwrap().activation_closed = Some(self.closed.clone());
+        accesses.push(Arc::clone(access));
+        Ok(())
+    }
+
+    /// Serialize the reply ownership decision with the last pre-send check.
+    /// A losing timeout must leave the normal reply's streams running.
+    pub(crate) fn claim_expiry(&self, claim: impl FnOnce() -> bool) -> bool {
+        let mut closed = self.closed.lock().unwrap();
+        if !claim() {
+            return false;
+        }
+        *closed = true;
+        true
+    }
+
+    pub(crate) fn abort(&self) -> Option<ActrError> {
+        // Release the gate before taking any transfer's progress lock.
+        *self.closed.lock().unwrap() = true;
+        let mut failure = None;
+        let mut uncertain = None;
+        for access in self.accesses.lock().unwrap().iter() {
+            match access.abort_activation() {
+                Some(error @ ActrError::DeliveryUncertain { .. }) => {
+                    uncertain.get_or_insert(error);
+                }
+                Some(error) => {
+                    failure.get_or_insert(error);
+                }
+                None => {}
+            }
+        }
+        // One known failure cannot rule out side effects from another POST.
+        uncertain.or(failure)
+    }
 }
 
 impl StreamAccess {
@@ -78,11 +160,46 @@ impl StreamAccess {
         let operation_id = may_have_side_effects.then(|| uuid::Uuid::new_v4().to_string());
         let mut progress = self.progress.lock().unwrap();
         self.check_locked(&mut progress)?;
+        // Holding progress until the ID is recorded ensures a timeout that
+        // loses this check observes the dispatch when it aborts the transfer.
+        #[cfg(feature = "wasm-engine")]
+        if progress
+            .activation_closed
+            .as_ref()
+            .is_some_and(|closed| *closed.lock().unwrap())
+        {
+            return Err(ActrError::TimedOut);
+        }
         progress.dispatch_id.clone_from(&operation_id);
         Ok(operation_id)
     }
 
-    pub(in crate::oci) fn check(&self) -> ActrResult<()> {
+    #[cfg(feature = "wasm-engine")]
+    fn abort_activation(&self) -> Option<ActrError> {
+        // Serialize cancellation with dispatch and completion. The ID is
+        // reserved before connecting, so a recorded failure takes precedence.
+        let mut progress = self.progress.lock().unwrap();
+        let error = progress.recorded_error().cloned().or_else(|| {
+            progress
+                .dispatch_id
+                .as_ref()
+                .map(|operation_id| ActrError::DeliveryUncertain {
+                    operation_id: operation_id.clone(),
+                    cause: "HTTPS stream interrupted after dispatch".into(),
+                })
+        });
+        if let Some(error) = &error {
+            // Publish the result before waking the worker. If it reclaims the
+            // reader first, retire_store can still move the error to the new Store.
+            progress.access_lost = Some(error.clone());
+            self.stop_transfer.cancel();
+        } else {
+            self.abort.cancel();
+        }
+        error
+    }
+
+    pub(crate) fn check(&self) -> ActrResult<()> {
         self.check_locked(&mut self.progress.lock().unwrap())
     }
 
@@ -90,7 +207,7 @@ impl StreamAccess {
         if self.disconnect.is_cancelled() || self.abort.is_cancelled() {
             return Err(denied("HTTPS stream handle is unavailable"));
         }
-        let (cause, error) = if self.revocation.is_cancelled() {
+        let (cause, error) = if self.stop_transfer.is_cancelled() {
             (
                 "HTTPS stream grant was revoked",
                 denied("HTTPS stream grant is inactive"),
@@ -101,10 +218,7 @@ impl StreamAccess {
             return Ok(());
         };
 
-        if let Some(recorded) = &progress.access_lost {
-            return Err(recorded.clone());
-        }
-        if let Some(Err(recorded)) = &progress.outcome {
+        if let Some(recorded) = progress.recorded_error() {
             return Err(recorded.clone());
         }
         let error = match &progress.dispatch_id {
@@ -136,17 +250,49 @@ impl Drop for Stream {
 }
 
 impl HttpsStreams {
-    pub(in crate::oci) fn new(disconnect: CancellationToken) -> Self {
+    pub(crate) fn new(disconnect: CancellationToken) -> Self {
         Self {
             entries: Arc::default(),
             slots: Arc::new(Semaphore::new(MAX_STREAMS)),
+            #[cfg(feature = "wasm-engine")]
+            retired: Mutex::default(),
             #[cfg(test)]
             fixture: None,
             disconnect,
         }
     }
 
-    pub(super) fn open(
+    #[cfg(all(test, feature = "wasm-engine"))]
+    pub(crate) fn with_fixture(fixture: crate::egress::HttpsFixture) -> Self {
+        let mut streams = Self::new(CancellationToken::new());
+        streams.fixture = Some(Arc::new(fixture));
+        streams
+    }
+
+    /// End this Store's transfers and retain caller-scoped dispatch outcomes.
+    #[cfg(feature = "wasm-engine")]
+    pub(crate) fn retire_store(&self) {
+        let mut entries = self.entries.lock().unwrap();
+        let mut retired = self.retired.lock().unwrap();
+        let now = Instant::now();
+        retired.retain(|entry| now < entry.expires_at);
+        for (handle, stream) in entries.drain() {
+            if let Some(error) = stream.access.abort_activation() {
+                if retired.len() >= MAX_HANDLES {
+                    retired.pop_front();
+                }
+                retired.push_back(RetiredStream {
+                    handle,
+                    owner: stream.owner.clone(),
+                    caller: stream.caller.clone(),
+                    error,
+                    expires_at: now + OUTCOME_RETENTION,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn open(
         &self,
         invocation: &InvocationContext,
         rule: HttpsPermission,
@@ -178,7 +324,8 @@ impl HttpsStreams {
         let access = Arc::new(StreamAccess {
             abort: CancellationToken::new(),
             disconnect: self.disconnect.clone(),
-            revocation: permit.revocation,
+            // A reply timeout must not revoke the policy grant for other streams.
+            stop_transfer: permit.revocation.child_token(),
             deadline,
             progress: Mutex::default(),
         });
@@ -209,7 +356,7 @@ impl HttpsStreams {
                 biased;
                 _ = access.abort.cancelled() => false,
                 _ = access.disconnect.cancelled() => false,
-                _ = access.revocation.cancelled() => false,
+                _ = access.stop_transfer.cancelled() => false,
                 ready = activated => ready.is_ok(),
                 _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_ACTIVATION, activation_deadline) => false,
             };
@@ -220,7 +367,7 @@ impl HttpsStreams {
                     biased;
                     _ = access.abort.cancelled() => {},
                     _ = access.disconnect.cancelled() => {},
-                    _ = access.revocation.cancelled() => {},
+                    _ = access.stop_transfer.cancelled() => {},
                     _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_LIFETIME, deadline) => {},
                     outcome = transfer(&access, rule, body, headers, &sender, #[cfg(test)] fixture.as_deref()) => {
                         access.finish(outcome);
@@ -233,7 +380,7 @@ impl HttpsStreams {
                     biased;
                     _ = access.abort.cancelled() => {},
                     _ = access.disconnect.cancelled() => {},
-                    _ = access.revocation.cancelled() => {},
+                    _ = access.stop_transfer.cancelled() => {},
                     _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_LIFETIME, deadline) => {},
                 }
             } else {
@@ -258,13 +405,39 @@ impl HttpsStreams {
         Ok(handle)
     }
 
-    pub(super) fn read(
+    #[cfg(any(
+        test,
+        all(
+            feature = "oci-engine",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    pub(crate) fn read(
         &self,
         invocation: &InvocationContext,
         handle: &str,
         cursor: u64,
     ) -> ActrResult<(HttpsStreamBatch, Arc<StreamAccess>)> {
+        self.read_with_activation(invocation, handle, cursor, |_| Ok(()))
+    }
+
+    pub(crate) fn read_with_activation(
+        &self,
+        invocation: &InvocationContext,
+        handle: &str,
+        cursor: u64,
+        on_activate: impl FnOnce(&Arc<StreamAccess>) -> ActrResult<()>,
+    ) -> ActrResult<(HttpsStreamBatch, Arc<StreamAccess>)> {
         let mut entries = self.entries.lock().unwrap();
+        #[cfg(feature = "wasm-engine")]
+        if let Some(retired) = self.retired.lock().unwrap().iter().find(|entry| {
+            entry.handle == handle
+                && entry.owned_by(invocation)
+                && Instant::now() < entry.expires_at
+        }) {
+            return Err(retired.error.clone());
+        }
         let stream = entries
             .get_mut(handle)
             .filter(|stream| stream.owned_by(invocation))
@@ -279,21 +452,28 @@ impl HttpsStreams {
             .reader
             .as_mut()
             .ok_or_else(|| denied("HTTPS stream handle is unavailable"))?;
-        let batch = reader.read(&stream.access, cursor)?;
+        let batch = reader.read(&stream.access, cursor, || on_activate(&stream.access))?;
         Ok((batch, Arc::clone(&stream.access)))
     }
 
-    pub(in crate::oci) fn close(
-        &self,
-        invocation: &InvocationContext,
-        handle: &str,
-    ) -> ActrResult<()> {
+    pub(crate) fn close(&self, invocation: &InvocationContext, handle: &str) -> ActrResult<()> {
         let mut entries = self.entries.lock().unwrap();
         if let Some(stream) = entries.get(handle) {
             if !stream.owned_by(invocation) {
                 return Err(denied("HTTPS stream handle is unavailable"));
             }
             entries.remove(handle);
+        }
+        #[cfg(feature = "wasm-engine")]
+        {
+            let mut retired = self.retired.lock().unwrap();
+            retired.retain(|entry| Instant::now() < entry.expires_at);
+            if let Some(index) = retired.iter().position(|entry| entry.handle == handle) {
+                if !retired[index].owned_by(invocation) {
+                    return Err(denied("HTTPS stream handle is unavailable"));
+                }
+                retired.remove(index);
+            }
         }
         Ok(())
     }
@@ -331,7 +511,12 @@ impl Stream {
 }
 
 impl StreamReader {
-    fn read(&mut self, access: &StreamAccess, cursor: u64) -> ActrResult<HttpsStreamBatch> {
+    fn read(
+        &mut self,
+        access: &StreamAccess,
+        cursor: u64,
+        on_activate: impl FnOnce() -> ActrResult<()>,
+    ) -> ActrResult<HttpsStreamBatch> {
         if let Some(previous) = &self.previous {
             if previous.next_cursor - 1 == cursor {
                 return Ok(previous.clone());
@@ -343,14 +528,16 @@ impl StreamReader {
         if cursor != self.next_cursor {
             return Err(denied("HTTPS stream cursor is invalid"));
         }
-        if let Some((deadline, _)) = &self.activation
-            && Instant::now() >= *deadline
-        {
-            return Err(denied("HTTPS stream activation expired"));
+        if let Some((deadline, _)) = &self.activation {
+            if Instant::now() >= *deadline {
+                return Err(denied("HTTPS stream activation expired"));
+            }
+            on_activate()?;
         }
         if let Some((_, start)) = self.activation.take()
             && start.send(()).is_err()
         {
+            access.abort.cancel();
             return Err(denied("HTTPS stream activation expired"));
         }
         let (data, finished) = match self.chunks.try_recv() {
@@ -380,8 +567,19 @@ impl StreamReader {
     }
 }
 
-pub(super) fn headers(rule: &HttpsPermission, grant: &OciHttpsGrant) -> ActrResult<HeaderMap> {
-    if rule.bearer != grant.bearer_token_env.is_some() {
+pub(crate) fn headers(
+    rule: &HttpsPermission,
+    bearer_token_env: Option<&str>,
+) -> ActrResult<HeaderMap> {
+    headers_with(rule, bearer_token_env, |name| std::env::var(name))
+}
+
+fn headers_with(
+    rule: &HttpsPermission,
+    bearer_token_env: Option<&str>,
+    read_env: impl FnOnce(&str) -> Result<String, std::env::VarError>,
+) -> ActrResult<HeaderMap> {
+    if rule.bearer != bearer_token_env.is_some() {
         return Err(denied(
             "HTTPS credential binding does not match the signed terminal",
         ));
@@ -389,9 +587,8 @@ pub(super) fn headers(rule: &HttpsPermission, grant: &OciHttpsGrant) -> ActrResu
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    if let Some(name) = &grant.bearer_token_env {
-        let token =
-            std::env::var(name).map_err(|_| denied("HTTPS bearer credential is unavailable"))?;
+    if let Some(name) = bearer_token_env {
+        let token = read_env(name).map_err(|_| denied("HTTPS bearer credential is unavailable"))?;
         if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
             return Err(denied("HTTPS bearer credential is invalid"));
         }

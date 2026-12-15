@@ -11,6 +11,7 @@ export type GuestTTSBridge = {
 
 type TTSOptions = {
   bridge: GuestTTSBridge;
+  runActivity?: (speak: () => Promise<TTSSpeakOutput>) => Promise<TTSSpeakOutput>;
   authorize: (capability: FrontCapability) => Promise<void>;
   onRevoked: (capability: FrontCapability, listener: () => void) => () => void;
   onCleanupError: (error: unknown) => void;
@@ -42,25 +43,22 @@ export class GuestTTS {
     let interrupt!: () => void;
     const interrupted = new Promise<void>((resolve) => { interrupt = resolve; });
     this.cancelAuthorization = interrupt;
+    let unsubscribe: (() => void) | undefined;
     try {
       await Promise.race([this.options.authorize('host:tts.speak'), interrupted]);
       if (this.cancelAuthorization !== interrupt) return { status: 'cancelled' };
-    } finally {
-      if (this.cancelAuthorization === interrupt) this.cancelAuthorization = undefined;
-    }
 
-    let revoked = false;
-    const unsubscribe = this.options.onRevoked('host:tts.speak', () => {
-      revoked = true;
-      void this.cancel().catch(this.options.onCleanupError);
-    });
-    try {
-      if (revoked) return { status: 'cancelled' };
-      return await this.options.bridge.speak(
-        this.sessionId, input.text, input.locale ?? null, input.voice ?? 'system'
-      );
+      unsubscribe = this.options.onRevoked('host:tts.speak', () => {
+        void this.cancel().catch(this.options.onCleanupError);
+      });
+      const play = (): Promise<TTSSpeakOutput> => {
+        if (this.cancelAuthorization !== interrupt) return Promise.resolve({ status: 'cancelled' });
+        return this.options.bridge.speak(this.sessionId, input.text, input.locale ?? null, input.voice ?? 'system');
+      };
+      return await (this.options.runActivity ? this.options.runActivity(play) : play());
     } finally {
-      unsubscribe();
+      unsubscribe?.();
+      if (this.cancelAuthorization === interrupt) this.cancelAuthorization = undefined;
     }
   }
 

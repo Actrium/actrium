@@ -405,9 +405,12 @@ pub(crate) mod tests {
                 version: "1.0.0".into(),
             },
             workload: actr_pack::WorkloadDescriptor {
+                config: Default::default(),
+                http: Default::default(),
                 profile: actr_pack::KEEL_GUEST_PROFILE_V1.to_owned(),
                 entry: "workload/guest.js".into(),
                 rpc_contract: None,
+                wasm: None,
                 oci: None,
                 keel: Some(actr_pack::KeelGuestDescriptor {
                     runtime: "js".into(),

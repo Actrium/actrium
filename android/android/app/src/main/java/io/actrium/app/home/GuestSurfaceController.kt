@@ -64,11 +64,12 @@ class GuestSurfaceController(
     fun showGuest(
         tabId: String,
         fingerprint: String,
-        packageBytes: ByteArray,
+        packageBytes: ByteArray?,
         profileJson: String,
         frontRevision: String,
         attachmentId: String,
         reuseLoaded: Boolean = false,
+        isSystemPage: Boolean = false,
         shouldEmbed: () -> Boolean = { true },
         beforeCommit: () -> Unit = {},
         onComplete: (result: RendererAttachResult, errorMessage: String?, embedded: Boolean) -> Unit =
@@ -88,6 +89,7 @@ class GuestSurfaceController(
                 frontRevision = frontRevision,
                 attachmentId = attachmentId,
                 reuseLoaded = reuseLoaded,
+                isSystemPage = isSystemPage,
                 shouldEmbed = {
                     val pending = pendingGuest
                     pending != null && pending.tabId == tabId &&
@@ -196,8 +198,16 @@ class GuestSurfaceController(
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
-        pendingSurfaceAttach?.invoke()
+        val pending = pendingSurfaceAttach
         pendingSurfaceAttach = null
+        if (pending != null) {
+            pending.invoke()
+            return
+        }
+        // An overlay Activity (the file picker) destroyed and recreated this
+        // surface under a Guest that is still on screen. Tell the renderer so
+        // the embedded child is re-configured before its frames are dropped.
+        showingTabId?.let { pool.surfaceRecreated(it) }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {

@@ -33,6 +33,13 @@ interface IRendererService {
      */
     String loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson, String frontRevision, String attachmentId);
 
+    /**
+     * Stages a built-in system page (about:history, about:bookmarks, ...)
+     * without a Guest package. The next commitPackage mounts ActriumGuestHost
+     * with this profileJson so it can render the shared RN system component.
+     */
+    String stageSystemPage(String tabId, String profileJson, String frontRevision, String attachmentId);
+
     /** Commits only this attachment's staged package on the renderer main
      *  thread: the candidate Guest mounts in its own root view while the
      *  displayed view keeps running, so a superseded commit never disturbs
@@ -52,6 +59,14 @@ interface IRendererService {
     oneway void discardPackage(String tabId, String attachmentId);
 
     void setViewport(String tabId, int width, int height);
+
+    /**
+     * The host's SurfaceView lost and recreated its surface (an overlay
+     * Activity such as the file picker came and went). Marks the tab so the
+     * Guest Host's settle repaint, or a bounded fallback, re-configures the
+     * embedded child; see EmbeddedSurfaceRecovery. No-op for an unknown tab.
+     */
+    oneway void surfaceRecreated(String tabId);
 
     /**
      * Renders the tab's view hierarchy into a PNG thumbnail, downscaled to

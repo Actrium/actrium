@@ -367,6 +367,73 @@ async fn channel_bound_rpc_fails_promptly_when_the_bound_channel_has_retired() {
     assert_eq!(relay.send_count.load(Ordering::Relaxed), 1);
 }
 
+/// Channel-bound traffic must stay on the wire carrying the bound Actr channel
+/// even when a higher-priority direct RTC wire can accept bytes. Ported from
+/// #528: the binding itself landed with #558, this is its routing coverage.
+#[tokio::test]
+async fn channel_bound_rpc_and_stream_prefer_verified_relay_over_sendable_rtc() {
+    let rtc = Arc::new(FakeWire::new(ConnType::WebRTC));
+    let relay = Arc::new(FakeWire::new(ConnType::WebSocket));
+    let channel_id = relay.verified_peer_context().unwrap().channel_id.clone();
+    let transport = test_transport(vec![rtc.clone(), relay.clone()]).await;
+
+    // Ordinary reliable traffic takes the higher-priority RTC wire, so a bound
+    // send that also used RTC would inherit that route rather than its channel.
+    transport
+        .send_with_identity(PayloadType::RpcReliable, b"ordinary rpc")
+        .await
+        .unwrap();
+
+    let request = actr_protocol::RpcEnvelope {
+        metadata: vec![actr_protocol::MetadataEntry {
+            key: crate::actrium::metadata::CHANNEL_ID.into(),
+            value: channel_id.clone(),
+        }],
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let chunk = actr_protocol::DataChunk {
+        metadata: vec![actr_protocol::MetadataEntry {
+            key: crate::actrium::metadata::CHANNEL_ID.into(),
+            value: channel_id,
+        }],
+        ..Default::default()
+    }
+    .encode_to_vec();
+
+    for (payload_type, bytes) in [
+        (PayloadType::RpcReliable, request.clone()),
+        (PayloadType::StreamReliable, chunk.clone()),
+    ] {
+        let attempt = transport
+            .send_with_progress(payload_type, &bytes, None)
+            .await;
+        assert!(
+            attempt.result.is_ok(),
+            "{payload_type:?}: {:?}",
+            attempt.result
+        );
+    }
+
+    // RTC carried the ordinary RPC only; neither bound payload fell back to it.
+    assert_eq!(rtc.send_count.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        rtc.recordings.lock().unwrap().as_slice(),
+        &[bytes::Bytes::from_static(b"ordinary rpc")]
+    );
+    for bound in [&request, &chunk] {
+        assert!(
+            relay
+                .recordings
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|data| data.as_ref() == bound.as_slice()),
+            "the bound payload must leave on its channel's wire"
+        );
+    }
+}
+
 #[tokio::test]
 async fn cancelling_handover_never_submits_the_application_chunk() {
     let (transport, rtc, relay) = handover_transport().await;

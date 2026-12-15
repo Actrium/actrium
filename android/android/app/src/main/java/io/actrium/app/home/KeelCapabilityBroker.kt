@@ -17,8 +17,20 @@ class KeelCapabilityBroker(
     private val fileImporter: FileImporter,
     private val speechRecognizer: SpeechRecognizer,
     private val textToSpeech: TextToSpeech,
+    private val viewStateReporter: ViewStateReporter,
+    private val systemPageHandler: SystemPageHandler,
     private val isFrontRevisionCurrent: (tabId: String, frontRevision: String) -> Boolean,
 ) : KeelCapabilityHandler {
+
+    interface SystemPageHandler {
+        fun open(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit)
+        fun remove(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit)
+        fun setPage(tabId: String, index: Int, completion: (KeelCapabilityResult) -> Unit)
+    }
+
+    fun interface ViewStateReporter {
+        fun report(tabId: String, offsets: Map<String, Pair<Double, Double>>, completion: (KeelCapabilityResult) -> Unit)
+    }
 
     fun interface FileExporter {
         fun save(
@@ -44,8 +56,43 @@ class KeelCapabilityBroker(
 
     interface FileImporter {
         fun pick(request: KeelCapabilityRequest, input: JSONObject, completion: (KeelCapabilityResult) -> Unit)
-        fun openPreview(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
-        fun release(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
+        fun openPreview(
+            request: KeelCapabilityRequest,
+            fileId: String,
+            reference: Boolean,
+            external: Boolean,
+            page: String?,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+        fun release(request: KeelCapabilityRequest, fileId: String, reference: Boolean, completion: (KeelCapabilityResult) -> Unit)
+        fun read(request: KeelCapabilityRequest, fileId: String, offset: Long, completion: (KeelCapabilityResult) -> Unit)
+        fun thumbnail(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
+
+        /** Open an attachment for host-driven upload streaming. Caller must close. */
+        fun openUpload(request: KeelCapabilityRequest, fileId: String): UploadSource
+
+        class UploadSource(
+            val size: Long,
+            val name: String,
+            private val descriptor: android.os.ParcelFileDescriptor,
+            private val expectedStat: android.system.StructStat? = null,
+        ) : java.io.Closeable {
+            @Throws(java.io.IOException::class)
+            fun read(offset: Long, count: Int): ByteArray {
+                expectedStat?.let { GuestSelectedFile.checkUnchanged(descriptor.fileDescriptor, it) }
+                val data = GuestSelectedFile.readAt(descriptor.fileDescriptor, offset, size, count)
+                expectedStat?.let { GuestSelectedFile.checkUnchanged(descriptor.fileDescriptor, it) }
+                return data
+            }
+
+            /** Bounded stream for BitmapFactory bounds probing and downsampling. */
+            fun openStream(): java.io.InputStream =
+                GuestSelectedFile.stream(descriptor.fileDescriptor, size)
+
+            override fun close() {
+                descriptor.close()
+            }
+        }
     }
 
     interface SpeechRecognizer {
@@ -113,7 +160,8 @@ class KeelCapabilityBroker(
             uploadId: String,
             streamId: String,
             chunkSize: Int,
-            payloadBase64: String,
+            payloadBase64: String?,
+            fileSource: FileImporter.UploadSource?,
             completion: (KeelCapabilityResult) -> Unit,
         )
 
@@ -138,6 +186,29 @@ class KeelCapabilityBroker(
                 authorizer.authorize(request, input.value.getString("capability"), completion)
             } catch (e: Exception) {
                 completion(KeelCapabilityResult.failure(e.message ?: "Invalid authorization input"))
+            }
+            return
+        }
+        // Host-internal ScrollRecoveryProvider report, not a guest-callable capability.
+        if (request.moduleId == "host:tab" && request.method == "reportViewState") {
+            try {
+                viewStateReporter.report(request.tabId, parseScrollOffsets(input.value), completion)
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure(e.message ?: "Invalid view state input"))
+            }
+            return
+        }
+        // Host-internal system-page actions (about:history / about:bookmarks).
+        // Only package-less system tabs on the dedicated system origin qualify.
+        if (request.moduleId == "host:system-page") {
+            if (!isSystemPageRequest(request)) {
+                completion(KeelCapabilityResult.failure("The tab is not a system page"))
+                return
+            }
+            try {
+                dispatchSystemPage(request, input.value, completion)
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure(e.message ?: "Invalid system page input"))
             }
             return
         }
@@ -186,7 +257,7 @@ class KeelCapabilityBroker(
             "${request.moduleId}.${request.method}"
         request.moduleId == "host:tts" && request.method in setOf("speak", "stop") ->
             "${request.moduleId}.${request.method}"
-        request.moduleId == "host:file-import" && request.method in setOf("pick", "openPreview", "release") ->
+        request.moduleId == "host:file-import" && request.method in setOf("pick", "read", "thumbnail", "openPreview", "release") ->
             "${request.moduleId}.${request.method}"
         request.moduleId == "host:file-export" && request.method == "save" -> "host:file-export.save"
         else -> null
@@ -224,11 +295,40 @@ class KeelCapabilityBroker(
             request.moduleId == "host:file-import" && request.method == "pick" -> {
                 fileImporter.pick(request, input, completion)
             }
+            request.moduleId == "host:file-import" && request.method == "read" -> {
+                fileImporter.read(request, input.getString("fileId"), input.getLong("offset"), completion)
+            }
+            request.moduleId == "host:file-import" && request.method == "thumbnail" -> {
+                fileImporter.thumbnail(request, input.getString("fileId"), completion)
+            }
             request.moduleId == "host:file-import" && request.method == "openPreview" -> {
-                fileImporter.openPreview(request, input.getString("fileId"), completion)
+                fileImporter.openPreview(
+                    request,
+                    input.getString("fileId"),
+                    input.optBoolean("reference", false),
+                    input.optBoolean("external", false),
+                    if (input.has("page")) input.getString("page") else null,
+                    completion,
+                )
             }
             request.moduleId == "host:file-import" && request.method == "release" -> {
-                fileImporter.release(request, input.getString("fileId"), completion)
+                fileImporter.release(
+                    request,
+                    input.getString("fileId"),
+                    input.optBoolean("reference", false),
+                    completion,
+                )
+            }
+            request.moduleId == "host:file-import" && request.method == "read" -> {
+                fileImporter.read(
+                    request,
+                    input.getString("fileId"),
+                    input.getLong("offset"),
+                    completion,
+                )
+            }
+            request.moduleId == "host:file-import" && request.method == "thumbnail" -> {
+                fileImporter.thumbnail(request, input.getString("fileId"), completion)
             }
             request.moduleId == "host:speech" && request.method == "recognize" -> {
                 speechRecognizer.recognize(
@@ -270,14 +370,26 @@ class KeelCapabilityBroker(
                 serviceInvoker.unregisterStream(request, input.getString("streamId"), completion)
             }
             request.moduleId == "host:service-stream" && request.method == "send" -> {
-                serviceInvoker.sendUpload(
-                    request,
-                    input.getString("uploadId"),
-                    input.getString("streamId"),
-                    input.getInt("chunkSize"),
-                    input.getString("payloadBase64"),
-                    completion,
-                )
+                val hasPayload = input.has("payloadBase64") && !input.isNull("payloadBase64")
+                val hasFile = input.has("fileId") && !input.isNull("fileId")
+                require(hasPayload xor hasFile) { "The Service upload accepts one file source" }
+                val fileSource = if (hasFile) {
+                    fileImporter.openUpload(request, input.getString("fileId"))
+                } else null
+                try {
+                    serviceInvoker.sendUpload(
+                        request,
+                        input.getString("uploadId"),
+                        input.getString("streamId"),
+                        input.getInt("chunkSize"),
+                        if (hasPayload) input.getString("payloadBase64") else null,
+                        fileSource,
+                        completion,
+                    )
+                } catch (e: Exception) {
+                    fileSource?.close()
+                    throw e
+                }
             }
             request.moduleId == "host:service-stream" && request.method == "closeUpload" -> {
                 serviceInvoker.closeUpload(request, input.getString("uploadId"), completion)
@@ -312,6 +424,28 @@ class KeelCapabilityBroker(
         }
     }
 
+    private fun isSystemPageRequest(request: KeelCapabilityRequest): Boolean {
+        if (request.fingerprint != SystemPage.SYSTEM_PAGE_FINGERPRINT || request.packageBytes != null) return false
+        return runCatching {
+            JSONObject(request.profileJson ?: "{}").has("systemAppType")
+        }.getOrDefault(false)
+    }
+
+    private fun dispatchSystemPage(
+        request: KeelCapabilityRequest,
+        input: JSONObject,
+        completion: (KeelCapabilityResult) -> Unit,
+    ) {
+        when (request.method) {
+            "open" -> systemPageHandler.open(request.tabId, input.getString("id"), completion)
+            "remove" -> systemPageHandler.remove(request.tabId, input.getString("id"), completion)
+            "setPage" -> systemPageHandler.setPage(request.tabId, input.getInt("index"), completion)
+            else -> completion(
+                KeelCapabilityResult.failure("Unsupported system page method: ${request.method}"),
+            )
+        }
+    }
+
     private fun decodeServiceRoute(moduleId: String): String {
         val encoded = moduleId.removePrefix(SERVICE_PREFIX)
         require(encoded.isNotEmpty() && encoded.length % 2 == 0 && encoded.all { it in HEX }) {
@@ -323,12 +457,33 @@ class KeelCapabilityBroker(
         }
     }
 
+    private fun parseScrollOffsets(input: JSONObject): Map<String, Pair<Double, Double>> {
+        val json = input.optJSONObject("scrollOffsets") ?: return emptyMap()
+        require(json.length() <= MAX_SCROLL_CONTAINERS) { "Too many scroll containers" }
+        val offsets = mutableMapOf<String, Pair<Double, Double>>()
+        json.keys().forEach { key ->
+            require(key.isNotBlank() && key.length <= MAX_SCROLL_KEY_LENGTH) {
+                "Invalid scroll container ID"
+            }
+            val value = json.optJSONObject(key) ?: error("Invalid scroll offset")
+            val x = value.optDouble("x", Double.NaN)
+            val y = value.optDouble("y", Double.NaN)
+            require(x.isFinite() && y.isFinite() && kotlin.math.abs(x) <= MAX_SCROLL_OFFSET &&
+                kotlin.math.abs(y) <= MAX_SCROLL_OFFSET) { "Invalid scroll offset" }
+            offsets[key] = x to y
+        }
+        return offsets
+    }
+
     companion object {
         private const val SERVICE_PREFIX = "host:service/"
         private const val HEX = "0123456789abcdef"
         private const val DEFAULT_SERVICE_TIMEOUT_MS = 30_000L
         private const val MAX_SERVICE_TIMEOUT_MS = 300_000L
         private const val MAX_FILE_BYTES = 7 * 1024 * 1024
+        private const val MAX_SCROLL_CONTAINERS = 32
+        private const val MAX_SCROLL_KEY_LENGTH = 128
+        private const val MAX_SCROLL_OFFSET = 10_000_000.0
         private val LOCAL_STORAGE_METHODS = setOf("getItem", "setItem", "removeItem", "replaceItems")
         private val SERVICE_ROUTE = Regex("[A-Za-z_][A-Za-z0-9_-]*(\\.[A-Za-z_][A-Za-z0-9_-]*)+")
     }

@@ -34,7 +34,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
-use crate::state::{MockState, RegisteredActr};
+use crate::state::{HeldIceCandidate, MockState, RegisteredActr};
 
 /// Legacy test-only query parameter. Production clients carry their actr
 /// identity in the `x-actr-id` upgrade header.
@@ -672,6 +672,29 @@ async fn handle_actr_relay(
     }
 
     if let Some(actr_relay::Payload::IceCandidate(_)) = relay.payload.as_ref() {
+        let held = {
+            let mut hold = state
+                .ice_candidate_hold
+                .lock()
+                .expect("ICE candidate hold mutex poisoned");
+            match hold.as_mut() {
+                Some(pending) => {
+                    pending.push(HeldIceCandidate {
+                        envelope: envelope.clone(),
+                        relay: relay.clone(),
+                        sender_id: sender_id.to_string(),
+                    });
+                    true
+                }
+                None => false,
+            }
+        };
+
+        if held {
+            tracing::warn!("🧪 Holding test ICE candidate relay until released");
+            return;
+        }
+
         let delay = {
             let delay_until = *state
                 .ice_candidate_delay_until
@@ -849,6 +872,30 @@ impl MockRelayEgress {
             }
         }
     }
+}
+
+/// Forward every ICE candidate held back by the test, in arrival order, and let
+/// later candidates flow normally again. Returns how many were released.
+pub(crate) async fn release_held_ice_candidates(state: &Arc<MockState>) -> usize {
+    let held = {
+        let mut hold = state
+            .ice_candidate_hold
+            .lock()
+            .expect("ICE candidate hold mutex poisoned");
+        hold.take().unwrap_or_default()
+    };
+
+    let count = held.len();
+    for candidate in held {
+        forward_relay_to_target(
+            &candidate.envelope,
+            &candidate.relay,
+            &candidate.sender_id,
+            state,
+        )
+        .await;
+    }
+    count
 }
 
 async fn forward_relay_to_target(

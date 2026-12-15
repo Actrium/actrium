@@ -209,20 +209,53 @@ public final class AppleBrowserStorageDatabase {
     }
 
     public func loadRecentBookmarks(limit: Int = 500) -> [AppleBrowserBookmarkItem] {
-        database.query(sql.selectBookmarksRecent, params: [limit]).map { row in
-            AppleBrowserBookmarkItem(
-                id: stringValue(row["id"]),
-                folderId: optionalStringValue(row["folder_id"]),
-                title: stringValue(row["title"]),
-                address: stringValue(row["address"]),
-                createdAtUnixSeconds: int64Value(row["created_at"]),
-                updatedAtUnixSeconds: int64Value(row["updated_at"]),
-                sortOrder: int32Value(row["sort_order"]),
-                favicon: optionalStringValue(row["favicon"]),
-                ownerKind: optionalStringValue(row["owner_kind"]) ?? "user",
-                ownerId: optionalStringValue(row["owner_id"]) ?? ""
-            )
-        }
+        database.query(sql.selectBookmarksRecent, params: [limit]).map(bookmark(from:))
+    }
+
+    /// Every live bookmark, ignoring the UI's recency cap.
+    ///
+    /// Identity maintenance (deletion, dedupe, legacy migration) must see the
+    /// whole table: a matching row older than the newest page can otherwise
+    /// survive a delete and reappear as a starred entry on the next refresh.
+    public func loadAllBookmarks() -> [AppleBrowserBookmarkItem] {
+        // Same projection as `select_bookmarks_recent`, without the LIMIT.
+        database.query(
+            """
+            SELECT id, folder_id, title, address, created_at, updated_at, sort_order, favicon, owner_kind, owner_id
+            FROM browser_bookmarks
+            WHERE is_deleted = 0 AND deleted_at IS NULL
+            """,
+            params: []
+        ).map(bookmark(from:))
+    }
+
+    /// Tombstoned bookmarks whose stable ids and stored addresses can be reused
+    /// when a local user explicitly re-stars the same canonical address.
+    public func loadDeletedBookmarks() -> [AppleBrowserBookmarkItem] {
+        database.query(
+            """
+            SELECT id, folder_id, title, address, created_at, updated_at, sort_order, favicon, owner_kind, owner_id
+            FROM browser_bookmarks
+            WHERE is_deleted = 1 OR deleted_at IS NOT NULL
+            ORDER BY updated_at DESC, id ASC
+            """,
+            params: []
+        ).map(bookmark(from:))
+    }
+
+    private func bookmark(from row: [String: Any]) -> AppleBrowserBookmarkItem {
+        AppleBrowserBookmarkItem(
+            id: stringValue(row["id"]),
+            folderId: optionalStringValue(row["folder_id"]),
+            title: stringValue(row["title"]),
+            address: stringValue(row["address"]),
+            createdAtUnixSeconds: int64Value(row["created_at"]),
+            updatedAtUnixSeconds: int64Value(row["updated_at"]),
+            sortOrder: int32Value(row["sort_order"]),
+            favicon: optionalStringValue(row["favicon"]),
+            ownerKind: optionalStringValue(row["owner_kind"]) ?? "user",
+            ownerId: optionalStringValue(row["owner_id"]) ?? ""
+        )
     }
 
     @discardableResult

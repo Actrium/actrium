@@ -3,12 +3,11 @@ import Foundation
 
 /// Persists accepted trust before a Front is acquired or started.
 ///
-/// iOS port of the macOS store: only the UserDefaults-backed variants are
-/// kept. The database-backed publisher trust ordering gate
-/// (`withPublisherKeys` / `requirePublisherKeys`) and the local-Front
-/// verification-key lookup are macOS-only and intentionally not ported —
-/// iOS verifies the manifest signature inline during package extraction
-/// instead of holding a trust-ordering gate across a storage commit.
+/// iOS port of the macOS store. Publisher trust is anchored in the shared
+/// `GuestStorageDatabase` (the same publisher library the Rust storage layer
+/// validates against), with UserDefaults as the verification snapshot. The
+/// local-Front verification-key lookup remains macOS-only — iOS has no local
+/// Realm fronts.
 @MainActor
 enum RealmProfileStore {
     static let didRetire = Notification.Name("ActriumRealmDidRetire")
@@ -261,6 +260,75 @@ enum RealmProfileStore {
         )
         preferences.set(["body": body, "pins": accepted.pinsJson], forKey: key)
         return accepted.profile
+    }
+
+    struct KeyRequirement {
+        let publicKey: Data
+        let domain: String
+    }
+
+    static func requirePublisherKeys(
+        _ requirements: [KeyRequirement], database: GuestStorageDatabase
+    ) async throws {
+        try await withPublisherKeys(requirements, database: database) { }
+    }
+
+    /// Keep the trust ordering gate until the synchronous Front commit has finished.
+    static func withPublisherKeys<T>(
+        _ requirements: [KeyRequirement], database: GuestStorageDatabase,
+        commit: () throws -> T
+    ) async throws -> T {
+        try await database.withPublisherTrust {
+            let domains = Array(Set(requirements.map(\.domain))).sorted()
+            let profiles = try await database.acceptedPublishers(domains: domains)
+            try validatePublisherKeys(requirements, profiles: profiles)
+            try Task.checkCancellation()
+            return try commit()
+        }
+    }
+
+    private static func validatePublisherKeys(
+        _ requirements: [KeyRequirement], profiles: [PublisherProfileInfo]
+    ) throws {
+        for requirement in requirements {
+            guard let profile = profiles.first(where: { $0.domain == requirement.domain }) else {
+                throw RealmServiceError(message: "The accepted Publisher is unavailable.")
+            }
+            guard profile.fixedArchiveVerificationKeys.contains(requirement.publicKey) else {
+                throw RealmServiceError(message: "The Publisher key is no longer trusted for this package.")
+            }
+        }
+    }
+
+    /// Keep the UserDefaults verification snapshot while the shared database owns storage identity/history.
+    static func acceptPublisher(
+        body: String, domain: String, preferences: UserDefaults, database: GuestStorageDatabase,
+        fallbackPins: () throws -> String? = { nil }
+    ) async throws -> PublisherProfileInfo {
+        let storedPins = try await database.acceptedPublisherPins(domain: domain)
+        let bootstrap = try publisherBootstrap(domain: domain, preferences: preferences, fallbackPins: fallbackPins, storedPins: storedPins)
+        let accepted = try await database.acceptPublisherProfile(
+            body: body, domain: domain, previousPins: bootstrap.pins, previousProfile: bootstrap.body
+        )
+        preferences.set(["body": body, "pins": accepted.pinsJson], forKey: publisherKey(domain))
+        return accepted.profile
+    }
+
+    private static func publisherBootstrap(
+        domain: String, preferences: UserDefaults, fallbackPins: () throws -> String?, storedPins: String?
+    ) throws -> (pins: String?, body: String?) {
+        if let storedPins { return (storedPins, nil) }
+        let key = publisherKey(domain)
+        let saved = preferences.dictionary(forKey: key)
+        let pins = saved?["pins"] as? String ?? preferences.string(forKey: key)
+        if preferences.object(forKey: key) != nil && pins == nil {
+            throw CoreError.AuthorityDescriptorInvalid(message: "Saved Publisher trust could not be read; it was not reset.")
+        }
+        let previousBody = saved?["body"] as? String
+        if saved?["body"] != nil && previousBody == nil {
+            throw CoreError.AuthorityDescriptorInvalid(message: "Saved Publisher Profile could not be read; it was not reset.")
+        }
+        return (try pins ?? fallbackPins(), previousBody)
     }
 
     private static func authorityState(_ realmName: String, preferences: UserDefaults) -> [String: Any]? {

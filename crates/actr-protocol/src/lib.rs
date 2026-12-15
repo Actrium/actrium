@@ -12,6 +12,9 @@ pub const SIGNALING_ENVELOPE_VERSION: u32 = 2;
 
 // Include generated protobuf code from prost
 pub mod generated {
+    pub mod privacy_v1 {
+        include!(concat!(env!("OUT_DIR"), "/actrium.privacy.v1.rs"));
+    }
     pub mod actr {
         include!(concat!(env!("OUT_DIR"), "/actr.rs"));
     }
@@ -34,6 +37,7 @@ pub mod actr_key_proof;
 pub mod app_profile;
 pub mod authority;
 pub mod error;
+pub mod managed_egress;
 pub mod message;
 pub mod name;
 #[cfg(feature = "oci-ipc")]
@@ -44,6 +48,7 @@ pub mod signed_json;
 pub mod transport_control;
 pub mod turn;
 pub mod uri;
+pub mod verifier;
 
 // Re-export key utilities for convenience
 pub use actr_ext::*;

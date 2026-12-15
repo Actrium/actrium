@@ -22,19 +22,53 @@ struct SingleTabRootView: View {
     let containerSize: CGSize
 
     var body: some View {
-        let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
-        SingleTabRootRepresentable(
-            tab: tab,
-            viewModel: viewModel,
-            historyVM: historyVM,
-            containerSize: containerSize
-        )
-        .id(SingleTabRootIdentity(
+        Group {
+            if tab.isWebPage {
+                // Ordinary http/https pages render in WKWebView. The identity is
+                // fixed per tab id so URL/title updates never recreate the view;
+                // it also stays clear of the RN pool's fingerprint space.
+                WebTabRepresentable(
+                    tab: tab,
+                    viewModel: viewModel,
+                    historyVM: historyVM,
+                    containerSize: containerSize
+                )
+                .id(SingleTabRootIdentity(
+                    tabId: tab.id,
+                    windowId: viewModel.windowId,
+                    runtimeFingerprint: "web.\(tab.id.uuidString)",
+                    rebuildGeneration: 0
+                ))
+            } else {
+                let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
+                SingleTabRootRepresentable(
+                    tab: tab,
+                    viewModel: viewModel,
+                    historyVM: historyVM,
+                    containerSize: containerSize
+                )
+                .id(SingleTabRootIdentity(
+                    tabId: tab.id,
+                    windowId: viewModel.windowId,
+                    runtimeFingerprint: fingerprint,
+                    rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
+                ))
+            }
+        }
+        // The cached React root outlives this SwiftUI view. Push the native
+        // foreground transition so a running Guest speech session stops when
+        // the user switches tabs or leaves fullscreen.
+        .onAppear { updateForeground(true) }
+        .onDisappear { updateForeground(false) }
+    }
+
+    private func updateForeground(_ isForeground: Bool) {
+        guard !tab.isWebPage else { return }
+        ActriumReactNativeHost.shared.updateTabForeground(
             tabId: tab.id,
             windowId: viewModel.windowId,
-            runtimeFingerprint: fingerprint,
-            rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
-        ))
+            isForeground: isForeground
+        )
     }
 }
 
@@ -196,18 +230,15 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
 
             switch systemType {
             case .history:
+                tabDict.merge(
+                    LibraryTabData.configuration(
+                        for: .history,
+                        history: historyVM?.allItems ?? [],
+                        bookmarks: [],
+                        historyPage: tab.historyPageIndex
+                    )
+                ) { _, new in new }
                 if let historyVM = historyVM {
-                    tabDict["historyItems"] = historyVM.allItems.map { item in
-                        var itemDict: [String: Any] = [
-                            "id": item.id.uuidString,
-                            "title": item.title,
-                            "visitTime": item.visitTime.timeIntervalSince1970 * 1000
-                        ]
-                        if let url = item.appURL {
-                            itemDict["appURL"] = url.absoluteString
-                        }
-                        return itemDict
-                    }
                     tabDict["historyGroups"] = historyVM.closedGroups.map { group in
                         [
                             "id": group.id.uuidString,
@@ -225,15 +256,14 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
                     }
                 }
             case .bookmarks:
-                break
-            case .login:
-                // Login tab currently doesn't need extra data from native
-                break
-            case .settings:
-                // Settings tab currently doesn't need extra data from native
-                break
-            case .globalSearch:
-                // Global search tab currently doesn't need extra data from native
+                tabDict.merge(
+                    LibraryTabData.configuration(
+                        for: .bookmarks,
+                        history: [],
+                        bookmarks: viewModel.bookmarks
+                    )
+                ) { _, new in new }
+            case .login, .settings, .globalSearch:
                 break
             }
         } else {
@@ -269,6 +299,18 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
                     revision: capabilitySnapshot.revision
                 ) {
                     tabDict["capabilitySnapshotJSON"] = snapshot
+                }
+                // Mint the guest's local storage document from the prepared
+                // (resolved) origin when activation produced one, else the
+                // tab's own origin (dev fronts).
+                if let origin = tab.preparedLocalStorage?.origin ?? tab.localStorageOrigin {
+                    tabDict["localStorageDocumentId"] = GuestLocalStorageManager.shared.prepare(
+                        tabId: tab.id, reloadKey: tab.reloadNonce,
+                        origin: origin,
+                        principal: tab.preparedLocalStorage?.principal ?? origin,
+                        publisherIdentity: tab.localStoragePublisherIdentity,
+                        manifest: capabilityManifestJSON, permissions: tab.permissions
+                    )
                 }
             }
 
@@ -309,6 +351,10 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
 
         var props = runtimeProperties.root
         props[RuntimeRootPropsContract.tab] = tabDict
+        // iOS only mounts this root while the tab is on screen. A cached root
+        // receives `isOverviewMode = true` through `updateTabForeground` when
+        // the tab leaves the foreground.
+        props["isOverviewMode"] = false
         // Preserve the previous UIKit-provided numeric values for iOS layout.
         props[RuntimeBridgeContract.containerWidth] = containerSize.width
         props[RuntimeBridgeContract.containerHeight] = containerSize.height
