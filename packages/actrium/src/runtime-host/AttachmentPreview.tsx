@@ -1,5 +1,7 @@
 import React from 'react';
 import { Pressable, ScrollView, Text, View, useColorScheme } from 'react-native';
+import { Action, type PreviewControls } from './PreviewControls';
+import { PDFPreview } from './PDFPreview';
 import { CachedImagePreview } from './CachedImagePreview';
 import { formatJson, type AttachmentPreview as Preview } from './text-preview';
 
@@ -19,25 +21,16 @@ const night = {
   string: '#8ddcb3', number: '#ffb571', literal: '#d9a3ff',
 };
 
-function Action({ id, label, onPress, color }: {
-  id: string; label: string; onPress: () => void; color: string;
-}) {
-  return <Pressable accessibilityRole="button" testID={id} onPress={onPress}
-    style={{ paddingHorizontal: 10, paddingVertical: 12 }}>
-    <Text style={{ color, fontSize: 15, fontWeight: '600' }}>{label}</Text>
-  </Pressable>;
-}
-
 class MarkdownBoundary extends React.Component<React.PropsWithChildren<{ fallback: React.ReactNode }>> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   render() { return this.state.failed ? this.props.fallback : this.props.children; }
 }
 
-type DocumentProps = Omit<Props, 'preview'> & { preview: Extract<Preview, { name: string }> };
+type DocumentProps = Omit<Props, 'preview'> & { preview: Extract<Preview, { text: string | null }> };
 
-function DocumentBody({ preview, Markdown, dark, openExternal }: Pick<DocumentProps, 'preview' | 'Markdown'> & {
-  dark: boolean; openExternal: () => void;
+function DocumentBody({ preview, Markdown, dark }: Pick<DocumentProps, 'preview' | 'Markdown'> & {
+  dark: boolean;
 }) {
   const { text, kind } = preview;
   const colors = dark ? night : light;
@@ -50,7 +43,6 @@ function DocumentBody({ preview, Markdown, dark, openExternal }: Pick<DocumentPr
 
   if (text === null) return <View style={{ alignItems: 'center' }}>
     <Text style={{ color: colors.punctuation }}>This file exceeds the 64 KiB text preview limit.</Text>
-    <Action id="preview-open-external" label="Open in another app" onPress={openExternal} color={colors.key} />
   </View>;
   if (!text) return <Text style={{ color: colors.punctuation }}>Empty file</Text>;
   if (kind !== 'markdown' || !Markdown || literal) return original;
@@ -59,12 +51,17 @@ function DocumentBody({ preview, Markdown, dark, openExternal }: Pick<DocumentPr
   </MarkdownBoundary>;
 }
 
-function TextDocument({ preview, Markdown, copy, close }: DocumentProps) {
-  const { text, name } = preview;
+export function AttachmentPreview({ preview, Markdown, copy, close }: Props) {
   const dark = useColorScheme() === 'dark';
   const colors = dark ? night : light;
   const [message, setMessage] = React.useState('');
-
+  const [failed, setFailed] = React.useState(false);
+  const [opening, setOpening] = React.useState(false);
+  const controls = {
+    accent: colors.key, foreground: colors.punctuation, border: colors.line,
+    fail: () => setFailed(true),
+  };
+  const text = 'text' in preview ? preview.text : null;
   function copySource() {
     if (text === null) return;
     try {
@@ -74,12 +71,14 @@ function TextDocument({ preview, Markdown, copy, close }: DocumentProps) {
       setMessage('Could not copy the text.');
     }
   }
-
   async function openExternal() {
+    if (!('openExternal' in preview) || opening) return;
+    setOpening(true);
     try {
       await preview.openExternal();
       close();
     } catch {
+      setOpening(false);
       setMessage('Could not open this file in another app.');
     }
   }
@@ -87,20 +86,33 @@ function TextDocument({ preview, Markdown, copy, close }: DocumentProps) {
   return <View accessibilityViewIsModal style={{
     position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100, backgroundColor: colors.background,
   }}>
-    <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 4,
-      borderBottomColor: colors.line, borderBottomWidth: 1 }}>
-      <Text numberOfLines={1} style={{ flex: 1, color: colors.punctuation, fontWeight: '600', fontSize: 16 }}>{name}</Text>
-      {text ? <Action id="preview-copy" label="Copy source" color={colors.key} onPress={copySource} /> : null}
+    <View testID="preview-header" style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 16,
+      paddingRight: 7, minHeight: 52, borderBottomColor: colors.line, borderBottomWidth: 1 }}>
+      <Text testID="preview-title" numberOfLines={1} ellipsizeMode="middle"
+        style={{ flex: 1, color: colors.punctuation, fontWeight: '600', fontSize: 16 }}>{preview.name}</Text>
+      {text ? <Action id="preview-copy" label="Copy" title="Copy source" color={colors.key} onPress={copySource} /> : null}
+      {'openExternal' in preview && <Action id="preview-open-external" label="Open in…" disabled={opening}
+        onPress={openExternal} color={colors.key} />}
       <Action id="preview-close" label="Close" color={colors.key} onPress={close} />
     </View>
     {message ? <Text accessibilityLiveRegion="polite" style={{ color: colors.punctuation, margin: 12 }}>{message}</Text> : null}
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 18 }}>
-      <DocumentBody preview={preview} Markdown={Markdown} dark={dark} openExternal={openExternal} />
-    </ScrollView>
+    <PreviewBody preview={preview} Markdown={Markdown} controls={controls} failed={failed} dark={dark} />
   </View>;
 }
 
-export function AttachmentPreview({ preview, ...props }: Props) {
-  return 'uri' in preview ? <CachedImagePreview uri={preview.uri} close={props.close} />
-    : <TextDocument {...props} preview={preview} />;
+function PreviewBody({ preview, Markdown, controls, failed, dark }: Pick<Props, 'preview' | 'Markdown'> & {
+  controls: PreviewControls; failed: boolean; dark: boolean;
+}) {
+  if (failed) return <View style={{ flex: 1, justifyContent: 'center', padding: 24 }}>
+    <Text testID="preview-error" style={{ color: controls.foreground, textAlign: 'center' }}>
+      {'uri' in preview ? 'Could not load this image.' : 'This PDF is locked or could not be read.'}
+    </Text>
+  </View>;
+  if ('text' in preview) return <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 18 }}>
+    <DocumentBody preview={preview} Markdown={Markdown} dark={dark} />
+  </ScrollView>;
+  return <View style={{ flex: 1, backgroundColor: dark ? '#101218' : '#eef1f5' }}>
+    {'uri' in preview ? <CachedImagePreview uri={preview.uri} controls={controls} />
+      : <PDFPreview source={preview} controls={controls} />}
+  </View>;
 }

@@ -23,7 +23,8 @@ function createTestHostModules(options?: {
   trackServiceEventSubscription?: (cleanup: () => void) => () => void;
   writeClipboardText?: (text: string) => Promise<void>;
   setTabTitle?: (title: string) => void;
-  openFilePreview?: (fileId: string, reference?: boolean) => Promise<void>;
+  openFilePreview?: (fileId: string, reference?: boolean, name?: string) => Promise<void>;
+  releaseCachedFile?: (id: string, reference?: boolean) => Promise<void>;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
   saveFile?: HostModules['host:file-export']['save'];
   recognizeSpeech?: Parameters<typeof createHostModules>[0]['recognizeSpeech'];
@@ -42,6 +43,7 @@ function createTestHostModules(options?: {
     writeClipboardText: options?.writeClipboardText ?? (async () => {}),
     setTabTitle: options?.setTabTitle,
     openFilePreview: options?.openFilePreview,
+    releaseCachedFile: options?.releaseCachedFile,
     pickFiles: options?.pickFiles,
     saveFile: options?.saveFile,
     recognizeSpeech: options?.recognizeSpeech,
@@ -905,4 +907,19 @@ test('document preview does not request read access or return native text to the
   const reply = await modules['host:file-import'].openPreview({ fileId, reference: true });
   expect(reply).toBeUndefined();
   expect(calls).toEqual(['host:file-import.openPreview', 'display']);
+});
+
+test('preview titles use native picker metadata and expire with the reference', async () => {
+  const fileId = '12345678-1234-1234-1234-123456789abc';
+  const names: Array<string | undefined> = [];
+  const modules = createTestHostModules({
+    pickFiles: async () => ({ files: [{ fileId, name: 'draft.PDF', type: 'application/pdf', size: 100 }] }),
+    openFilePreview: async (_id, _reference, name) => { names.push(name); },
+    releaseCachedFile: async () => {},
+  })['host:file-import'];
+  await modules.pick({ reference: true });
+  await modules.openPreview({ fileId: fileId.toUpperCase(), reference: true });
+  await modules.release({ fileId, reference: true });
+  await modules.openPreview({ fileId, reference: true });
+  expect(names).toEqual(['draft.PDF', undefined]);
 });

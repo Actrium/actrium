@@ -1,3 +1,5 @@
+import type { PdfSource } from './pdf-preview';
+
 export type TextPreview = {
   name: string;
   kind: 'text' | 'markdown' | 'json';
@@ -6,7 +8,8 @@ export type TextPreview = {
 };
 
 export type AttachmentPreview = { fileId: string } & (
-  | { uri: string }
+  | { uri: string; name: string }
+  | PdfSource
   | (TextPreview & { openExternal: () => Promise<void> })
 );
 

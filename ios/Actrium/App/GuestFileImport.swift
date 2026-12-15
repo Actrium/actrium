@@ -1,4 +1,6 @@
+import ActriumCore
 import Foundation
+import PDFKit
 import ImageIO
 import PhotosUI
 import QuickLook
@@ -268,6 +270,9 @@ final class GuestFileImportModule: NSObject {
                 } catch {
                     reject("file_access_failed", error.localizedDescription, error as NSError)
                 }
+            case .pdfPage:
+                Self.renderPDF(id, tabId: tabId, reloadKey: revision, windowId: windowId, index: start,
+                               resolve: resolve, reject: reject)
             case .preview, .external:
                 Task { @MainActor in
                     await Self.previewDocument(id, tabId: tabId, reloadKey: revision, windowId: windowId,
@@ -501,6 +506,38 @@ final class GuestFileImportModule: NSObject {
     ]
 
     @MainActor
+    private static func renderPDF(
+        _ id: UUID, tabId: String, reloadKey: Int, windowId: String?, index: Int,
+        resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+    ) {
+        do {
+            let file = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
+            guard (file.name as NSString).pathExtension.lowercased() == "pdf" else {
+                throw GuestFileImportFailure.unsupportedPreview
+            }
+            guard rendersInFlight < maxRendersInFlight else { throw GuestFileImportFailure.previewsBusy }
+            rendersInFlight += 1
+            let data = file.data
+            renderQueue.async {
+                let result = Result { try GuestPDFPage(document: PDFDocument(data: data), index: index) }
+                DispatchQueue.main.async {
+                    rendersInFlight -= 1
+                    do {
+                        _ = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
+                        let page = try result.get()
+                        resolve(["count": page.count, "width": page.width, "height": page.height,
+                                 "base64": page.jpeg.base64EncodedString()])
+                    } catch {
+                        reject("file_access_failed", error.localizedDescription, error as NSError)
+                    }
+                }
+            }
+        } catch {
+            reject("file_access_failed", error.localizedDescription, error as NSError)
+        }
+    }
+
+    @MainActor
     private static func previewDocument(
         _ id: UUID, tabId: String, reloadKey: Int, windowId: String?, external: Bool,
         resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
@@ -521,7 +558,7 @@ final class GuestFileImportModule: NSObject {
                   let presenter = presenter(in: window), !(presenter is QLPreviewController),
                   !presenter.isBeingDismissed else { throw GuestFileImportFailure.unavailable }
             let item = url as NSURL
-            if officeExtensions.contains(ext),
+            if !external, officeExtensions.contains(ext),
                QLPreviewController.canPreview(item) {
                 let source = GuestOfficePreview(item: item)
                 cachedFiles[id]?.officeSource = source

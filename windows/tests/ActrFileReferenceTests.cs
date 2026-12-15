@@ -9,6 +9,8 @@ internal static class ActrFileReferenceTests
         {
             Check(ActrFileReferences.IsOfficeDocument("Budget.XLSX"));
             Check(ActrFileReferences.IsOfficeDocument("deck.ppt"));
+            Check(ActrFileReferences.IsPdfDocument("book.PDF"));
+            Check(!ActrFileReferences.IsPdfDocument("book.pdf.exe"));
             Check(ActrFileReferences.IsTextDocument("notes.MARKDOWN"));
             Check(!ActrFileReferences.IsTextDocument("notes.txt.exe"));
             Check(!ActrFileReferences.IsOfficeDocument("letter.docx.exe"));

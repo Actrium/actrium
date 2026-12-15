@@ -45,6 +45,7 @@ class GuestFileImportController(
         val canPreview: Boolean,
     )
 
+    private val pdfPreviews = mutableMapOf<String, GuestPdfPreview>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val cacheRoot by lazy(LazyThreadSafetyMode.NONE) {
         File(activity.cacheDir, "keel-guest-import").apply {
@@ -173,6 +174,7 @@ class GuestFileImportController(
         fileId: String,
         reference: Boolean,
         external: Boolean,
+        page: String?,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
         scope.launch {
@@ -181,6 +183,11 @@ class GuestFileImportController(
                     require(ownedCachedFile(request, fileId).canPreview) { "The attachment cannot be previewed" }
                 }
                 val id = UUID.fromString(fileId)
+                if (page != null) {
+                    require(reference && !external)
+                    completion(KeelCapabilityResult.success(pdfPage(request, id, page)))
+                    return@launch
+                }
                 val payload = withContext(Dispatchers.IO) {
                     openSource(request, id).use { source -> previewPayload(source, reference && !external) }
                 }
@@ -214,6 +221,31 @@ class GuestFileImportController(
             references[request.tabId]?.get(id) ?: error("The attachment is unavailable")
         }
 
+    private suspend fun pdfPage(request: KeelCapabilityRequest, id: UUID, page: String): String {
+        val tab = request.tabId
+        val current = pdfPreviews[tab]
+        if (page == "close") {
+            if (current?.fileId == id) pdfPreviews.remove(tab)?.close()
+            return "null"
+        }
+        val file = requireCurrentReference(request, id)
+        require(file.name.endsWith(".pdf", ignoreCase = true) && GuestTabStore.activeTabId == tab) {
+            "PDF preview requires an active tab and a PDF attachment"
+        }
+        val reader = if (current != null && current.fileId == id) current else {
+            current?.close()
+            GuestPdfPreview(activity, file).also { pdfPreviews[tab] = it }
+        }
+        try {
+            val result = reader.page(page.toInt())
+            check(pdfPreviews[tab] === reader && requireCurrentReference(request, id) === file)
+            return result
+        } catch (error: Exception) {
+            if (pdfPreviews[tab] === reader) pdfPreviews.remove(tab)?.close()
+            throw error
+        }
+    }
+
     private fun openDocument(request: KeelCapabilityRequest, id: UUID) {
         val file = requireCurrentReference(request, id)
         check(GuestTabStore.activeTabId == request.tabId && activity.hasWindowFocus()) {
@@ -243,6 +275,7 @@ class GuestFileImportController(
                             if (references[request.tabId]?.isEmpty() == true) references.remove(request.tabId)
                         }
                     }
+                    if (pdfPreviews[request.tabId]?.fileId == id) pdfPreviews.remove(request.tabId)?.close()
                     owned?.close()
                     return@runOnUiThread completion(KeelCapabilityResult.success())
                 }
@@ -295,6 +328,7 @@ class GuestFileImportController(
 
     fun closeTab(tabId: String) {
         activity.runOnUiThread {
+            pdfPreviews.remove(tabId)?.close()
             pending?.takeIf { it.request.tabId == tabId }?.let {
                 pending = null
                 it.completion(KeelCapabilityResult.failure("The guest tab closed"))
@@ -313,6 +347,8 @@ class GuestFileImportController(
     }
 
     fun close() {
+        pdfPreviews.values.forEach { it.close() }
+        pdfPreviews.clear()
         val currentPending: Pending?
         val retiredCached: List<File>
         val retiredRefs: List<GuestSelectedFile>

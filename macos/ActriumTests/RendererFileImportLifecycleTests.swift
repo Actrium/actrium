@@ -1,6 +1,7 @@
 import ActriumIPC
 import AppKit
 import Foundation
+import PDFKit
 import Testing
 @testable import Actrium
 
@@ -37,6 +38,31 @@ struct RendererFileImportLifecycleTests {
         #expect(throws: RendererLocalFile.Failure.unavailable) { try broker.file(fileId, tabId: UUID(), reloadKey: 1) }
         broker.update(tabId: tabId, reloadKey: 2)
         #expect(throws: RendererLocalFile.Failure.unavailable) { try broker.file(fileId, tabId: tabId, reloadKey: 1) }
+    }
+
+    @Test func pdfPagesStayBoundedAndExpireOnRelease() async throws {
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).PDF")
+        let document = PDFDocument()
+        document.insert(PDFPage(), at: 0)
+        document.insert(PDFPage(), at: 1)
+        try #require(document.write(to: url))
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = try RendererLocalFile(url: url)
+        let picker = ControlledPicker(result: .success([.reference(original)]))
+        let broker = RendererFileImport(makePicker: { picker })
+        let tab = UUID()
+        _ = try await request(broker, tabId: tab, reloadKey: 1, reference: true) { window }
+        broker.previewWindow = { _, _ in window }
+        let id = original.reference.fileId
+        let result = await access(broker, .init(reloadKey: 1, fileId: id, operation: .pdfPage, offset: 1), tabId: tab)
+        let page = try #require(result.page)
+        #expect(page.count == 2)
+        #expect(page.width * page.height <= 2_000_000)
+        #expect(result.data?.starts(with: [0xff, 0xd8]) == true)
+        _ = await access(broker, .init(reloadKey: 1, fileId: id, operation: .release), tabId: tab)
+        let stale = await access(broker, .init(reloadKey: 1, fileId: id, operation: .pdfPage, offset: 0), tabId: tab)
+        #expect(stale.error != nil)
     }
 
     @Test func textPreviewReadsTheOwnedReferenceWithinBudget() async throws {

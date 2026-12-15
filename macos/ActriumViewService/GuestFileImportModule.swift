@@ -94,6 +94,9 @@ final class GuestFileImportModule: NSObject {
             RendererProcessController.accessFile(call, tabId: tabId) { response in
                 if let error = response.error {
                     reject("file_access_failed", error, nil)
+                } else if let page = response.page, let data = response.data {
+                    resolve(["count": page.count, "width": page.width, "height": page.height,
+                             "base64": data.base64EncodedString()])
                 } else if let name = response.previewName {
                     let text: Any = response.data.map { String(decoding: $0, as: UTF8.self) as Any } ?? NSNull()
                     resolve(["name": name, "text": text])

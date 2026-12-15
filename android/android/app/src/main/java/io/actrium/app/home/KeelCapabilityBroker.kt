@@ -56,7 +56,14 @@ class KeelCapabilityBroker(
 
     interface FileImporter {
         fun pick(request: KeelCapabilityRequest, input: JSONObject, completion: (KeelCapabilityResult) -> Unit)
-        fun openPreview(request: KeelCapabilityRequest, fileId: String, reference: Boolean, external: Boolean, completion: (KeelCapabilityResult) -> Unit)
+        fun openPreview(
+            request: KeelCapabilityRequest,
+            fileId: String,
+            reference: Boolean,
+            external: Boolean,
+            page: String?,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
         fun release(request: KeelCapabilityRequest, fileId: String, reference: Boolean, completion: (KeelCapabilityResult) -> Unit)
         fun read(request: KeelCapabilityRequest, fileId: String, offset: Long, completion: (KeelCapabilityResult) -> Unit)
         fun thumbnail(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
@@ -300,6 +307,7 @@ class KeelCapabilityBroker(
                     input.getString("fileId"),
                     input.optBoolean("reference", false),
                     input.optBoolean("external", false),
+                    if (input.has("page")) input.getString("page") else null,
                     completion,
                 )
             }

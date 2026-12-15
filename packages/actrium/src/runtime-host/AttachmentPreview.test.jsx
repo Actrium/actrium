@@ -3,7 +3,7 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 
 mock.module('react-native', () => ({
-  View: 'view', Pressable: 'pressable', Text: 'text', ScrollView: 'scroll', Image: 'image',
+  ActivityIndicator: 'spinner', View: 'view', Pressable: 'pressable', Text: 'text', ScrollView: 'scroll', Image: 'image',
   useColorScheme: () => 'light',
 }));
 const { AttachmentPreview } = await import('./AttachmentPreview');
@@ -76,4 +76,54 @@ test('the size warning remains dismissible when no application can open the file
 test('image previews continue to use the native image URI', async () => {
   await render({ uri: 'file:///sample.png' });
   expect(renderer.root.findByType('image').props.source.uri).toBe('file:///sample.png');
+});
+
+test('image previews share the document header and expose zoom without copying', async () => {
+  const { press, close } = await render({ uri: 'file:///photo.jpg', name: 'photo.jpg' });
+  expect(renderer.root.findByProps({ testID: 'preview-title' }).props.children).toBe('photo.jpg');
+  expect(renderer.root.findAllByProps({ testID: 'preview-copy' })).toHaveLength(0);
+  await press('preview-zoom-in');
+  expect(renderer.root.findByProps({ testID: 'preview-fit' }).findByType('text').props.children).toBe('125%');
+  await press('preview-close');
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+test('PDF uses the same title, zoom, navigation and close controls', async () => {
+  const page = mock(async () => ({ count: 2, width: 600, height: 800, base64: '/9j/AAAA' }));
+  const { press, close } = await render({ kind: 'pdf', name: 'file.pdf', page });
+  expect(renderer.root.findByProps({ testID: 'preview-title' }).props.children).toBe('file.pdf');
+  await press('preview-next');
+  expect(renderer.root.findByProps({ testID: 'preview-page' }).props.children).toBe('2 / 2');
+  await press('preview-zoom-in');
+  await press('preview-close');
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+test('broken PDF stays in the preview until the user opts to open externally', async () => {
+  const { press, preview } = await render({ kind: 'pdf', name: 'bad.pdf', page: async () => { throw Error('locked'); } });
+  expect(renderer.root.findByProps({ testID: 'preview-error' })).toBeDefined();
+  expect(preview.openExternal).not.toHaveBeenCalled();
+  await press('preview-open-external');
+  expect(preview.openExternal).toHaveBeenCalledTimes(1);
+});
+
+test('closing a PDF stops page requests and releases the native reader', async () => {
+  let resolve;
+  const page = mock(() => new Promise(complete => { resolve = complete; }));
+  const dispose = mock(() => {});
+  await render({ name: 'report.pdf', kind: 'pdf', page, dispose });
+  expect(page).toHaveBeenCalledTimes(1);
+  await act(async () => renderer.unmount());
+  renderer = null;
+  await act(async () => resolve({ count: 12, width: 600, height: 800, base64: '/9j/AAAA' }));
+  expect(page).toHaveBeenCalledTimes(1);
+  expect(dispose).toHaveBeenCalledTimes(1);
+});
+
+test('image load failure leaves the same close action available', async () => {
+  const { press, close } = await render({ uri: 'file:///bad.png', name: 'bad.png' });
+  await act(async () => renderer.root.findByType('image').props.onError());
+  expect(renderer.root.findByProps({ testID: 'preview-error' }).props.children).toContain('image');
+  await press('preview-close');
+  expect(close).toHaveBeenCalledTimes(1);
 });

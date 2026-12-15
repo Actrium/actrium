@@ -303,6 +303,20 @@ final class GuestFileAccessTests: XCTestCase {
         }
     }
 
+    func testPDFPageRequiresAnOwnedPDFAndValidIndex() throws {
+        let tab = UUID()
+        let window = UUID()
+        defer { GuestFileImportModule.discardCachedFiles(forTab: tab, windowId: window) }
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 240, height: 360))
+        let data = renderer.pdfData { context in context.beginPage() }
+        let module = GuestFileImportModule()
+        let id = try seed(data, name: "book.PDF", tabId: tab, windowId: window)
+        let page = access(module, tabId: tab, windowId: window, operation: "pdfPage", fileId: id)
+        XCTAssertEqual((page.value as? [String: Any])?["count"] as? Int, 1)
+        XCTAssertNotNil(access(module, tabId: tab, windowId: window, operation: "pdfPage", fileId: id, offset: 1).rejected)
+        XCTAssertNotNil(access(module, tabId: tab, windowId: UUID(), operation: "pdfPage", fileId: id).rejected)
+    }
+
     func testReleaseDismissesOfficePreviewBeforeRemovingItsDocument() throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let tabId = UUID()

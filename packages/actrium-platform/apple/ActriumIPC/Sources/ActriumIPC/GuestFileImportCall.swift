@@ -94,7 +94,7 @@ public struct GuestFileAccessCall: Codable, Sendable {
     public static let chunkBytes = 256 * 1024
     public static let previewBytes = 2 * 1024 * 1024
 
-    public enum Operation: String, Codable, Sendable { case read, image, thumbnail, preview, external, release }
+    public enum Operation: String, Codable, Sendable { case read, image, thumbnail, preview, pdfPage, external, release }
 
     public struct Cancellation: Codable, Sendable {
         public static let event = "com.actrium.fileAccess.cancel"
@@ -128,8 +128,22 @@ public struct GuestFileAccessReply: Codable, Sendable {
     public let error: String?
 
     public let previewName: String?
+    public let page: Page?
 
-    public init(id: UUID, data: Data? = nil, error: String? = nil, previewName: String? = nil) {
+    public struct Page: Codable, Sendable {
+        public let count: Int
+        public let width: Int
+        public let height: Int
+
+        public init(count: Int, width: Int, height: Int) {
+            self.count = count
+            self.width = width
+            self.height = height
+        }
+    }
+
+    public init(id: UUID, data: Data? = nil, error: String? = nil, previewName: String? = nil, page: Page? = nil) {
+        self.page = page
         self.id = id
         self.previewName = previewName
         self.data = data

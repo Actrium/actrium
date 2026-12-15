@@ -2,14 +2,24 @@
 
 Guest 调用 `file.preview()`。Keel Host 复用 `host:file-import.openPreview`，根据文件类型和平台选择预览方式，负责展示、关闭和资源释放。首版只读，不新增 Guest 自定义预览组件。PDF 和视频均不依赖 WebView。
 
-第二阶段支持图片、TXT、Markdown 和 JSON 内置预览，Office 沿用第一阶段的分发方式。PDF 和视频暂时交给外部应用。
+## 统一预览界面
+
+四端共用 Keel Host 的 RN `AttachmentPreview`。顶部左侧显示文件名，右侧依次放置当前文件支持的操作和关闭按钮。文本提供原文复制，图片和 PDF 共用底部缩放条，PDF 增加页码和翻页控件。加载失败后仍可关闭预览。文件名来自当前 Host 文件选择结果。
+
+Office 是例外。macOS 的 Quick Look 需要在持有文件访问授权的主进程中展示，使用相同标题栏布局的原生面板。iOS 使用系统 Quick Look 控制器。Windows 和 Android 交给外部应用。
+
+## PDF 预览
+
+Guest 只调用 `host:file-import.openPreview`。Host 的 RN 容器按需请求页面，原生层校验文件引用和页码，返回受限的 JPEG 页图、尺寸和页数。Guest 不接收页图或原文。Apple 两端使用 PDFKit，Windows 使用 Windows.Data.Pdf，Android 在隔离服务中使用 PdfRenderer。
+
+RN 只保留可见页和相邻页。关闭时清除当前预览，Android 同时释放隔离服务连接。每页最多 200 万像素和 2 MiB。页图支持连续滚动、翻页和缩放，不提供文字选择，放大后清晰度有限。遇到加密、损坏或不支持的文档时，可手动选择外部应用。
 
 ## 文本预览
 
 - Host 使用 `host:file-import.openPreview` 读取当前引用的 UTF-8 文本。Guest 只收到操作结果，预览无需声明 `host:file-import.read`。
 - TXT、Markdown 和 JSON 的内置预览上限为 64 KiB。超过上限时由用户选择是否交给外部应用，不截取前半段展示。
 - Markdown 使用 Supramark 渲染，解析或渲染失败时显示原文。JSON 格式化保留重复键和数字原文，非法、嵌套过深或高亮片段过多时显示原文。
-- “Copy source” 复制原文。关闭预览不影响上传，移除附件会取消未完成的展示。
+- “Copy” 复制原文。关闭预览不影响上传，移除附件会取消未完成的展示。
 
 ## 四端选型（四阶段完成后）
 
@@ -22,7 +32,7 @@ Guest 调用 `file.preview()`。Keel Host 复用 `host:file-import.openPreview`�
 | TXT | .txt | RN 文本组件 | RN 文本组件 | RN Windows 文本组件 | RN 文本组件 |
 | Markdown | .md、.markdown | Supramark | Supramark | Supramark | Supramark |
 | JSON | .json | RN 格式化与高亮 | RN 格式化与高亮 | RN Windows 格式化与高亮 | RN 格式化与高亮 |
-| PDF | .pdf | PDFKit · PDFView | PDFKit · PDFView | Windows.Data.Pdf | PdfRenderer |
+| PDF | .pdf | PDFKit | PDFKit | Windows.Data.Pdf | PdfRenderer |
 | 视频 | .mp4、.mov、.m4v、.webm 等 | AVPlayerView | AVPlayerViewController | WinForms ElementHost + WPF MediaElement | Media3 ExoPlayer + PlayerView |
 | 白名单内的其他文件 | 包括音频、压缩包等 | 外部应用 | 外部应用 | 外部应用 | 外部应用 |
 | 白名单以外的文件 | 如安装包、磁盘映像、脚本、HTML | 拒绝外部打开 | 拒绝外部打开 | 拒绝外部打开 | 拒绝外部打开 |
@@ -55,7 +65,7 @@ Guest 调用 `file.preview()`。Keel Host 复用 `host:file-import.openPreview`�
 | --- | --- | --- |
 | 1. 统一入口、图片、Office 和外部打开 | Host 校验文件引用并按类型分发。保留图片预览。Apple 两端接 Quick Look，Windows 和 Android 用外部应用打开 Office。其余允许的类型走外部打开，名单外类型拒绝打开。 | 同一 Guest 调用能在四端走到表中对应路径。图片体验不变。Quick Look 不支持时可转外部打开。没有关联应用时明确提示。失效引用无法打开。 |
 | 2. TXT、Markdown 和 JSON | 共用文本读取和预览窗口。TXT 支持换行、滚动、选择和复制。Markdown 复用 Supramark。JSON 支持格式化和高亮。 | 中文和长文本可读。无效 JSON 或 Markdown 渲染失败时显示原文。超过预览大小限制时提供外部打开选项。 |
-| 3. PDF | Apple 两端使用 PDFKit。Windows 和 Android 按需渲染可见页，补齐滚动、缩放和页面缓存。 | 多页文件可连续滚动、翻页和缩放。反复打开、关闭后释放文件和缓存。渲染失败时提供外部打开选项。 |
+| 3. PDF | 原生层按需渲染，RN 统一管理滚动、缩放和页面缓存。 | 多页文件可连续滚动、翻页和缩放。反复打开、关闭后释放文件和缓存。渲染失败时提供外部打开选项。 |
 | 4. 视频 | 接入四端播放器，提供播放、暂停、进度拖动和全屏。Windows 通过 ElementHost 承载 WPF 播放控件。 | 验证播放、拖动、退出全屏和关闭后停止播放。设备无法解码时可转外部打开。 |
 
 先做外部打开，后续每部分都能复用同一条失败处理路径。PDF 和视频可以在第一部分完成后独立推进。

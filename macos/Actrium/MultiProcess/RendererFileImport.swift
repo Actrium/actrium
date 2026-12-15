@@ -1,4 +1,6 @@
+import ActriumCore
 import ActriumIPC
+import PDFKit
 import AppKit
 import PhotosUI
 import Quartz
@@ -49,6 +51,7 @@ final class RendererFileImport {
     private let makePicker: () -> any FileImportPicking
     private let timeout: TimeInterval
     private let fileIO: RendererFileIO
+    private var officePanels: [UUID: GuestOfficePanel] = [:]
     private var pending: [UUID: Pending] = [:]
     private var references: [UUID: (reloadKey: Int, files: [UUID: RendererLocalFile])] = [:]
     private var accesses: [UUID: [UUID: PendingAccess]] = [:]
@@ -88,6 +91,7 @@ final class RendererFileImport {
     }
 
     func update(tabId: UUID, reloadKey: Int) {
+        if let panel = officePanels[tabId], panel.reloadKey != reloadKey { panel.finish() }
         if references[tabId]?.reloadKey != reloadKey { references.removeValue(forKey: tabId) }
         accesses[tabId]?.values.filter { $0.reloadKey != reloadKey }.forEach { $0.task.cancel() }
         guard let request = pending[tabId] else { return }
@@ -97,6 +101,7 @@ final class RendererFileImport {
     }
 
     func close(tabId: UUID) {
+        officePanels[tabId]?.finish()
         references.removeValue(forKey: tabId)
         accesses[tabId]?.values.forEach { $0.task.cancel() }
         cancel(tabId: tabId)
@@ -123,7 +128,10 @@ final class RendererFileImport {
     ) {
         guard accesses[tabId]?[call.id] == nil else { return }
         if call.operation == .release {
-            if references[tabId]?.reloadKey == call.reloadKey { references[tabId]?.files.removeValue(forKey: call.fileId) }
+            if references[tabId]?.reloadKey == call.reloadKey {
+                if officePanels[tabId]?.fileId == call.fileId { officePanels[tabId]?.finish() }
+                references[tabId]?.files.removeValue(forKey: call.fileId)
+            }
             immediate(.init(id: call.id))
             return
         }
@@ -165,6 +173,20 @@ final class RendererFileImport {
         _ call: GuestFileAccessCall, tabId: UUID, selected: RendererLocalFile, lease: RendererFileIO.Lease
     ) async -> GuestFileAccessReply {
         do {
+            if call.operation == .pdfPage {
+                guard (selected.reference.name as NSString).pathExtension.lowercased() == "pdf",
+                      let index = call.offset else { throw PreviewFailure.unsupported }
+                _ = try authorizedPreviewWindow(call, tabId: tabId)
+                let page = try await lease.perform {
+                    let url = try selected.documentURL()
+                    let rendered = try GuestPDFPage(document: PDFDocument(url: url), index: index)
+                    _ = try selected.documentURL()
+                    return rendered
+                }
+                _ = try authorizedPreviewWindow(call, tabId: tabId)
+                return .init(id: call.id, data: page.jpeg,
+                             page: .init(count: page.count, width: page.width, height: page.height))
+            }
             if call.operation == .preview || call.operation == .external {
                 let name = selected.reference.name
                 let ext = (name as NSString).pathExtension.lowercased()
@@ -184,7 +206,7 @@ final class RendererFileImport {
                 switch call.operation {
                 case .read: try selected.read(offset: call.offset ?? -1, count: GuestFileAccessCall.chunkBytes)
                 case .image, .thumbnail: try selected.image(thumbnail: call.operation == .thumbnail)
-                case .release, .preview, .external: nil
+                case .release, .preview, .pdfPage, .external: nil
                 }
             }
             _ = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
@@ -204,20 +226,16 @@ final class RendererFileImport {
 
     private func presentDocument(_ url: URL, call: GuestFileAccessCall, tabId: UUID) throws {
         let window = try authorizedPreviewWindow(call, tabId: tabId)
-        guard Self.isOfficeDocument(url.lastPathComponent),
-              let view = QLPreviewView(frame: NSRect(x: 0, y: 0, width: 700, height: 480), style: .normal) else {
+        guard call.operation == .preview, Self.isOfficeDocument(url.lastPathComponent),
+              let panel = GuestOfficePanel(url: url, fileId: call.fileId, reloadKey: call.reloadKey, parent: window) else {
             try Self.openExternal(url)
             return
         }
-        let sheet = NSAlert()
-        sheet.messageText = url.lastPathComponent
-        sheet.addButton(withTitle: "Done")
-        sheet.addButton(withTitle: "Open Externally")
-        view.previewItem = url as NSURL
-        sheet.accessoryView = view
-        sheet.beginSheetModal(for: window) { [weak self] result in
-            view.close()
-            guard result == .alertSecondButtonReturn, let self else { return }
+        officePanels[tabId] = panel
+        window.beginSheet(panel) { [weak self, weak panel] result in
+            guard let self, self.officePanels[tabId] === panel else { return }
+            self.officePanels.removeValue(forKey: tabId)
+            guard result == .OK else { return }
             do {
                 guard try self.previewWindow?(tabId, call.reloadKey) === window else { return }
                 let current = try self.file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)

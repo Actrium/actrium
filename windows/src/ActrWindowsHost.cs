@@ -264,7 +264,7 @@ internal sealed class ActrWindowsHost(
         RequireCapability(operation switch
         {
             "read" => "host:file-import.read",
-            "image" or "preview" or "external" => "host:file-import.openPreview",
+            "image" or "preview" or "pdfPage" or "external" => "host:file-import.openPreview",
             "thumbnail" => "host:file-import.thumbnail",
             "release" => "host:file-import.release",
             _ => throw new InvalidDataException("Unknown ACTR file reference operation."),
@@ -283,6 +283,19 @@ internal sealed class ActrWindowsHost(
         var file = FileReferences.Acquire(fileId);
         try
         {
+            if (operation == "pdfPage")
+            {
+                if (!input.TryGetProperty("offset", out var offset) || !offset.TryGetInt32(out int index))
+                    throw new InvalidDataException("Missing PDF page index.");
+                await OnUiAsync(() =>
+                {
+                    RequireActiveGrant("host:file-import.pick");
+                    return Task.FromResult<object?>(null);
+                }, deadline.Token);
+                var page = await ActrPdfPage.RenderAsync(file, index, deadline.Token).ConfigureAwait(false);
+                FileReferences.RequireCurrent(fileId);
+                return new ActrRendererReply(page, file);
+            }
             var read = operation == "read"
                 ? ReadSelectedFileAsync(input, file, deadline.Token)
                 : ActrSelectedFileImage.RenderAsync(file, operation == "thumbnail", deadline.Token);

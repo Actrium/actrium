@@ -187,6 +187,7 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       saveFile: (input) => invoke('host:file-export', 'save', input),
       openFilePreview: async (fileId, reference, external = false) =>
         invoke('host:file-import', 'openPreview', { fileId, reference, external }),
+      pdf: (fileId, page) => invoke('host:file-import', 'openPreview', { fileId, reference: true, page: String(page) }),
       releaseCachedFile: async (fileId, reference) =>
         invoke('host:file-import', 'release', reference === undefined ? { fileId } : { fileId, reference }),
       recognizeSpeech: (input, onInterim, onState) => {
@@ -343,22 +344,32 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     const subscriptions = new Set();
     const hostModules = createHostModules({
       ...native.adapters,
-      openFilePreview: async (fileId, reference) => {
+      openFilePreview: async (fileId, reference, name) => {
         await previewRequests.open(
           fileId,
           async () => {
+            const openExternal = () => native.adapters.openFilePreview(fileId, true, true);
+            if (reference && name && /\.pdf$/i.test(name)) {
+              return {
+                fileId, name, kind: 'pdf', openExternal,
+                page: index => native.adapters.pdf(fileId, index),
+                dispose: () => native.adapters.pdf(fileId, 'close').catch(() => {
+                  console.warn('[ActriumGuestHost] Could not release the PDF preview.');
+                }),
+              };
+            }
             const uri = await native.adapters.openFilePreview(fileId, reference);
             if (reference && uri === null) return null;
             if (reference && typeof uri === 'object') {
               return {
                 fileId, ...textPreview(uri),
-                openExternal: () => native.adapters.openFilePreview(fileId, true, true),
+                openExternal,
               };
             }
             if (typeof uri !== 'string' || !uri.startsWith('data:image/')) {
               throw new Error('The attachment preview is unavailable.');
             }
-            return { fileId, uri };
+            return { fileId, name: name || 'Image', uri };
           },
           setPreview,
         );

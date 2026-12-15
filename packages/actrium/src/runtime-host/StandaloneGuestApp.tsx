@@ -231,12 +231,12 @@ type FileImportBridge = {
   pickReferenced?: NativePick;
   pickReferencedInWindow?: WindowedNativePick;
   accessFile?(
-    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'external',
+    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external',
     fileId: string, offset: number
   ): Promise<unknown>;
   accessFileInWindow?(
     tabId: string, reloadKey: number, windowId: string,
-    operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'external', fileId: string, offset: number
+    operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external', fileId: string, offset: number
   ): Promise<unknown>;
   cachedAttachment?<Action extends keyof CachedFileResult>(
     tabId: string, reloadKey: number, action: Action, fileId: string
@@ -572,30 +572,32 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         return data;
       },
       fileThumbnail: (fileId) => resolveFileImage(fileId, 'thumbnail'),
-      openFilePreview: async (fileId, reference) => {
+      openFilePreview: async (fileId, reference, name) => {
         if (disposed) throw new Error('The attachment preview is unavailable.');
+        const access = async (operation: 'pdfPage' | 'external', index = 0) => {
+          await authorizer.authorize('host:file-import.openPreview');
+          if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
+          return accessReferencedFile(operation, fileId, index);
+        };
+        const openExternal = async () => { await access('external'); };
         await previewRequests.open<Preview>(fileId, async () => {
+          if (reference && name && /\.pdf$/i.test(name)) {
+            return { fileId, name, kind: 'pdf', page: index => access('pdfPage', index), openExternal };
+          }
           if (reference) {
             const base64 = await resolveFileImage(fileId, 'image');
             if (!base64) return null;
-            return { fileId, uri: selectedFileImageURI(base64) };
+            return { fileId, name: name || 'Image', uri: selectedFileImageURI(base64) };
           }
           if (!cachedAttachment) throw new Error('The attachment preview is unavailable.');
           const uri = await cachedAttachment('preview', fileId);
           if (typeof uri !== 'string' || !uri.startsWith('file:///')) throw new Error('Invalid native attachment preview.');
-          return { fileId, uri };
+          return { fileId, name: name || 'Image', uri };
         }, setPreview, async () => {
           if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
           const result = await accessReferencedFile('preview', fileId, 0);
           if (result == null) return;
-          return {
-            fileId, ...textPreview(result),
-            openExternal: async () => {
-              await authorizer.authorize('host:file-import.openPreview');
-              if (disposed) throw new Error('The selected file session has ended.');
-              await accessReferencedFile('external', fileId, 0);
-            },
-          };
+          return { fileId, ...textPreview(result), openExternal };
         });
       },
       releaseCachedFile: async (fileId, reference) => {
