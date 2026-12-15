@@ -335,6 +335,14 @@ class HomeActivity : AppCompatActivity() {
             ),
         )
 
+        // Round buttons are white now, so their white vector glyphs take a
+        // dark tint (same for the view switcher and the edit-close X).
+        val darkGlyph = Color.parseColor("#1D1D1F")
+        binding.ivBack.setColorFilter(darkGlyph)
+        binding.ivNavBack.setColorFilter(darkGlyph)
+        binding.ivNavForward.setColorFilter(darkGlyph)
+        binding.ivTabs.setColorFilter(darkGlyph)
+
         binding.ivBack.setOnClickListener { showNavigationButtons() }
         binding.ivNavBack.setOnClickListener { navigateBack() }
         binding.ivNavForward.setOnClickListener { navigateForward() }
@@ -585,11 +593,14 @@ class HomeActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            // Only the keyboard pushes the content up. The system navigation
+            // bar no longer reserves a bottom strip: pages and the start page
+            // extend behind it, so no black band sits under the bottom bar.
             view.setPadding(
                 systemBars.left,
                 0,
                 systemBars.right,
-                maxOf(systemBars.bottom, ime.bottom),
+                ime.bottom,
             )
             insets
         }
@@ -1509,7 +1520,7 @@ class HomeActivity : AppCompatActivity() {
             binding.ivBack.visibility = View.GONE
             binding.llNavButtons.visibility = View.GONE
             binding.ivTabs.setImageResource(R.drawable.ic_close)
-            binding.ivTabs.setColorFilter(Color.WHITE)
+            binding.ivTabs.setColorFilter(Color.parseColor("#1D1D1F"))
             return
         }
 
@@ -1532,7 +1543,7 @@ class HomeActivity : AppCompatActivity() {
             binding.llNavButtons.visibility = View.GONE
         }
         binding.ivTabs.setImageResource(R.drawable.ic_home_tabs)
-        binding.ivTabs.clearColorFilter()
+        binding.ivTabs.setColorFilter(Color.parseColor("#1D1D1F"))
     }
 
     private fun onTabsButtonClick() {
