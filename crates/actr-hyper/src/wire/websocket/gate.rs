@@ -813,15 +813,27 @@ impl WebSocketGate {
                                                         // Per-lane task: a full StreamReliable
                                                         // queue blocks only this stream lane, not
                                                         // the RPC lanes (unlike the WebRTC single
-                                                        // receive loop).
-                                                        registry
-                                                            .dispatch_with_context(
+                                                        // receive loop). Interrupt blocked dispatch
+                                                        // on session teardown so this task drops its
+                                                        // lane receiver and any buffered frames
+                                                        // carrying shared Relay receive permits.
+                                                        let terminated = tokio::select! {
+                                                            biased;
+                                                            _ = secure.wait_terminal() => true,
+                                                            _ = registry.dispatch_with_context(
                                                                 chunk,
                                                                 sender_id,
                                                                 peer_context,
                                                                 pt,
-                                                            )
-                                                            .await;
+                                                            ) => false,
+                                                        };
+                                                        if terminated {
+                                                            tracing::info!(
+                                                                "🔌 WS lane {:?} closed during stream dispatch",
+                                                                pt
+                                                            );
+                                                            break;
+                                                        }
                                                     }
                                                     Err(e) => {
                                                         tracing::error!(
