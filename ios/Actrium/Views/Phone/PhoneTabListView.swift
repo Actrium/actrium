@@ -625,13 +625,26 @@ struct PhoneBrowserView: View {
     @ObservedObject var viewModel: BrowserViewModel
     var historyVM: HistoryViewModel
 
+    private var pageSafeAreaInsets: RuntimeSafeAreaInsets {
+        let windowInsets = UIApplication.shared.keyWindowSafeAreaInsets
+        return RuntimeSafeAreaInsets(
+            top: windowInsets.top,
+            right: windowInsets.right,
+            bottom: windowInsets.bottom
+                + ActriumTheme.Metrics.iosControlHeight
+                + ActriumTheme.Metrics.iosControlBottomPadding,
+            left: windowInsets.left
+        )
+    }
+
     var body: some View {
         GeometryReader { geometry in
             SingleTabRootView(
                 tab: tab,
                 viewModel: viewModel,
                 historyVM: historyVM,
-                containerSize: geometry.size
+                containerSize: geometry.size,
+                safeAreaInsets: pageSafeAreaInsets
             )
             .id(tab.id)
             .onAppear {

@@ -82,12 +82,21 @@ export type TabConfig = {
   appId?: string;
 };
 
+export type SafeAreaInsets = {
+  top?: number;
+  right?: number;
+  bottom?: number;
+  left?: number;
+};
+
 export type RuntimeProps = {
   tabs: TabConfig[];
   currentTabId?: string;
   // Native Size of the container passed (when ensuring window shrinks) RN I can feel it.
   containerWidth?: number;
   containerHeight?: number;
+  /** Insets covered by system chrome and host overlays (e.g. the phone toolbar). */
+  safeAreaInsets?: SafeAreaInsets;
 };
 
 // TabRouter receives all tabs (both actr and system apps)
@@ -98,6 +107,8 @@ export type TabRouterProps = RuntimeProps & {
   // Native Size of the container passed (when ensuring window shrinks) RN I can feel it.
   containerWidth?: number;
   containerHeight?: number;
+  /** Insets covered by system chrome and host overlays (e.g. the phone toolbar). */
+  safeAreaInsets?: SafeAreaInsets;
 
   // FIXME These should be put in. tab Inside?
   // Preset App URL, when the time is up LoadApp Autoload without manual user input

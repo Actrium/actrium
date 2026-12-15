@@ -13,6 +13,7 @@ enum RuntimeBridgeContract {
     static let isBookmarked = runtimeBridgeIsBookmarkedKey()
     static let containerWidth = runtimeBridgeContainerWidthKey()
     static let containerHeight = runtimeBridgeContainerHeightKey()
+    static let safeAreaInsets = "safeAreaInsets"
     static let systemAppType = RuntimeOpenTabContract.systemAppType
     static let tabEnteredFullscreenEvent = runtimeTabEnteredFullscreenEventName()
     static let tabExitedFullscreenEvent = runtimeTabExitedFullscreenEventName()
@@ -36,6 +37,24 @@ enum RuntimeRootPropsContract {
     static let currentTabId = runtimeRootPropsCurrentTabIdKey()
     static let isLeftPanelVisible = runtimeRootPropsIsLeftPanelVisibleKey()
     static let isRightPanelVisible = runtimeRootPropsIsRightPanelVisibleKey()
+}
+
+struct RuntimeSafeAreaInsets: Equatable {
+    var top: CGFloat
+    var right: CGFloat
+    var bottom: CGFloat
+    var left: CGFloat
+
+    static let zero = RuntimeSafeAreaInsets(top: 0, right: 0, bottom: 0, left: 0)
+
+    var dictionary: [String: Double] {
+        [
+            "top": Double(top),
+            "right": Double(right),
+            "bottom": Double(bottom),
+            "left": Double(left)
+        ]
+    }
 }
 
 struct RuntimeOpenTabPlan {
@@ -213,7 +232,8 @@ extension Tab {
     func runtimeSingleRootProperties(
         isLeftPanelVisible: Bool,
         containerHeight: Int32,
-        containerWidth: Int32
+        containerWidth: Int32,
+        safeAreaInsets: RuntimeSafeAreaInsets = .zero
     ) -> (tab: [String: Any], root: [String: Any]) {
         let runtimeTab = runtimeTabInfo
         let runtimeProps = runtimeRootPropsFromRuntimeTabs(
@@ -228,6 +248,7 @@ extension Tab {
 
         var root = runtimeProps.reactNativeInitialProperties
         root.removeValue(forKey: RuntimeRootPropsContract.tabs)
+        root[RuntimeBridgeContract.safeAreaInsets] = safeAreaInsets.dictionary
         return (runtimeProps.tab.reactNativeInitialProperties, root)
     }
 

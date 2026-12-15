@@ -20,6 +20,7 @@ struct SingleTabRootView: View {
     @ObservedObject private var runtimePool = RuntimeInstancePool.shared
     var historyVM: HistoryViewModel?
     let containerSize: CGSize
+    var safeAreaInsets: RuntimeSafeAreaInsets = .zero
 
     var body: some View {
         Group {
@@ -45,7 +46,8 @@ struct SingleTabRootView: View {
                     tab: tab,
                     viewModel: viewModel,
                     historyVM: historyVM,
-                    containerSize: containerSize
+                    containerSize: containerSize,
+                    safeAreaInsets: safeAreaInsets
                 )
                 .id(SingleTabRootIdentity(
                     tabId: tab.id,
@@ -77,6 +79,7 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
     @ObservedObject var viewModel: BrowserViewModel
     var historyVM: HistoryViewModel?
     let containerSize: CGSize
+    var safeAreaInsets: RuntimeSafeAreaInsets = .zero
 
     func makeCoordinator() -> Coordinator {
         Coordinator(tab: tab, viewModel: viewModel)
@@ -207,7 +210,8 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         let runtimeProperties = tab.runtimeSingleRootProperties(
             isLeftPanelVisible: viewModel.isLeftPanelVisible(for: tab.id),
             containerHeight: runtimeDimension(containerSize.height),
-            containerWidth: runtimeDimension(containerSize.width)
+            containerWidth: runtimeDimension(containerSize.width),
+            safeAreaInsets: safeAreaInsets
         )
 
         var tabDict = runtimeProperties.tab

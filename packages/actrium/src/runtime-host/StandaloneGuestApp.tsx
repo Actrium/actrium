@@ -67,7 +67,7 @@ import {
   type ServiceEventSource,
 } from './service-events';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './v1-guest';
-import type { TabConfig } from './types';
+import type { SafeAreaInsets, TabConfig } from './types';
 import { isGuestSpeechAvailable, useGuestSpeech } from './use-guest-speech';
 import { isGuestSpeechTabActive } from './guest-speech-platform';
 
@@ -161,6 +161,37 @@ type Props = {
   isOverviewMode?: boolean;
   containerWidth?: number;
   containerHeight?: number;
+  safeAreaInsets?: SafeAreaInsets;
+};
+
+const normalizeSafeAreaInsets = (insets?: SafeAreaInsets): SafeAreaInsets => ({
+  top: Math.max(0, insets?.top ?? 0),
+  right: Math.max(0, insets?.right ?? 0),
+  bottom: Math.max(0, insets?.bottom ?? 0),
+  left: Math.max(0, insets?.left ?? 0),
+});
+
+const withSafeAreaPadding = (
+  content: React.ReactElement | null,
+  insets: SafeAreaInsets,
+): React.ReactElement | null => {
+  if (!content) return content;
+  const top = insets.top ?? 0;
+  const right = insets.right ?? 0;
+  const bottom = insets.bottom ?? 0;
+  const left = insets.left ?? 0;
+  if (top === 0 && right === 0 && bottom === 0 && left === 0) return content;
+  const paddingStyle = {
+    paddingTop: top,
+    paddingRight: right,
+    paddingBottom: bottom,
+    paddingLeft: left,
+  };
+  if (content.type === React.Fragment) {
+    return <NativeView style={{ flex: 1, ...paddingStyle }}>{content}</NativeView>;
+  }
+  const element = content as React.ReactElement<{ style?: unknown }>;
+  return React.cloneElement(element, { style: [element.props.style, paddingStyle] });
 };
 
 const logToNative = (message: string) => {
@@ -276,10 +307,15 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   isOverviewMode,
   containerWidth,
   containerHeight,
+  safeAreaInsets,
   onLoadState,
   nativeModules,
   nativeServiceCallReplyGraceMs,
 }) => {
+  const safeArea = React.useMemo(
+    () => normalizeSafeAreaInsets(safeAreaInsets),
+    [safeAreaInsets?.top, safeAreaInsets?.right, safeAreaInsets?.bottom, safeAreaInsets?.left],
+  );
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
   const [error, setError] = React.useState<{ code: string; detail?: string } | null>(null);
   const [preview, setPreview] = React.useState<Preview | null>(null);
@@ -753,7 +789,12 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         unsubscribeRootError();
         engine.destroy();
       };
-      await engine.loadBundle(guestScript, { containerHeight, containerWidth, platformOS: Platform.OS });
+      await engine.loadBundle(guestScript, {
+        containerHeight,
+        containerWidth,
+        platformOS: Platform.OS,
+        safeAreaInsets: safeArea,
+      });
       update();
       setTimeout(update, 0);
     };
@@ -788,6 +829,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     nativeModules,
     nativeServiceCallReplyGraceMs,
     onLoadState,
+    safeArea,
   ]);
 
   if (error) {
@@ -810,7 +852,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
             <GuestButton title='Cancel' onPress={cancelSpeech} />
           </NativeView>
         )}
-        {content ?? (
+        {content ? withSafeAreaPadding(content, safeArea) : (
           <NativeView
             style={{
               flex: 1,
