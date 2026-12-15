@@ -150,8 +150,8 @@ chooses the viewer. Without the adapter, `preview()` rejects.
 Images, text, Markdown, JSON and PDF files share the Host preview container.
 PDFs use bounded page images for scrolling, navigation and zoom. Text selection
 inside a PDF requires an external viewer. Page data is never returned to the Guest.
-Office documents use Quick Look on macOS and iOS
-when available. External viewers receive only [allowed file types](../../docs/architecture/guest-file-preview.zh.md).
+On macOS, Office documents use an embedded Quick Look view below the same
+Host header. iOS uses the system Quick Look controller. External viewers receive only [allowed file types](../../docs/architecture/guest-file-preview.zh.md).
 Handle preview errors, including unsupported types and missing viewers.
 Keep the reference until the attachment is removed. Releasing it can close
 an active preview.

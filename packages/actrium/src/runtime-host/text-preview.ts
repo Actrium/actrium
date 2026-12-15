@@ -10,6 +10,8 @@ export type TextPreview = {
 export type AttachmentPreview = { fileId: string } & (
   | { uri: string; name: string }
   | PdfSource
+  | { kind: 'office'; name: string; place: (session: number, top: number | null) => Promise<void>;
+      openExternal: () => Promise<void> }
   | (TextPreview & { openExternal: () => Promise<void> })
 );
 

@@ -3,7 +3,6 @@ import ActriumIPC
 import PDFKit
 import AppKit
 import PhotosUI
-import Quartz
 import UniformTypeIdentifiers
 
 @MainActor
@@ -51,7 +50,7 @@ final class RendererFileImport {
     private let makePicker: () -> any FileImportPicking
     private let timeout: TimeInterval
     private let fileIO: RendererFileIO
-    private var officePanels: [UUID: GuestOfficePanel] = [:]
+    private(set) var officePreviews: [UUID: GuestOfficePreview] = [:]
     private var pending: [UUID: Pending] = [:]
     private var references: [UUID: (reloadKey: Int, files: [UUID: RendererLocalFile])] = [:]
     private var accesses: [UUID: [UUID: PendingAccess]] = [:]
@@ -91,7 +90,9 @@ final class RendererFileImport {
     }
 
     func update(tabId: UUID, reloadKey: Int) {
-        if let panel = officePanels[tabId], panel.reloadKey != reloadKey { panel.finish() }
+        if let preview = officePreviews[tabId], preview.reloadKey != reloadKey {
+            officePreviews.removeValue(forKey: tabId)?.finish()
+        }
         if references[tabId]?.reloadKey != reloadKey { references.removeValue(forKey: tabId) }
         accesses[tabId]?.values.filter { $0.reloadKey != reloadKey }.forEach { $0.task.cancel() }
         guard let request = pending[tabId] else { return }
@@ -101,7 +102,7 @@ final class RendererFileImport {
     }
 
     func close(tabId: UUID) {
-        officePanels[tabId]?.finish()
+        officePreviews.removeValue(forKey: tabId)?.finish()
         references.removeValue(forKey: tabId)
         accesses[tabId]?.values.forEach { $0.task.cancel() }
         cancel(tabId: tabId)
@@ -127,9 +128,18 @@ final class RendererFileImport {
         immediate: (GuestFileAccessReply) -> Void
     ) {
         guard accesses[tabId]?[call.id] == nil else { return }
+        if call.operation == .officeLayout, let placement = call.office, placement.top == nil {
+            if officePreviews[tabId]?.matches(fileId: call.fileId, reloadKey: call.reloadKey, session: placement.session) == true {
+                officePreviews.removeValue(forKey: tabId)?.finish()
+            }
+            immediate(.init(id: call.id))
+            return
+        }
         if call.operation == .release {
             if references[tabId]?.reloadKey == call.reloadKey {
-                if officePanels[tabId]?.fileId == call.fileId { officePanels[tabId]?.finish() }
+                if officePreviews[tabId]?.fileId == call.fileId {
+                    officePreviews.removeValue(forKey: tabId)?.finish()
+                }
                 references[tabId]?.files.removeValue(forKey: call.fileId)
             }
             immediate(.init(id: call.id))
@@ -138,6 +148,9 @@ final class RendererFileImport {
         do {
             let selected = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
             let lease = try fileIO.reserve(tabId: tabId)
+            if call.operation == .officeLayout {
+                try beginOfficePreview(call, file: selected, tabId: tabId)
+            }
             let task = Task {
                 defer {
                     // Keep quota through delivery even if the reply waits in the IPC queue.
@@ -187,6 +200,10 @@ final class RendererFileImport {
                 return .init(id: call.id, data: page.jpeg,
                              page: .init(count: page.count, width: page.width, height: page.height))
             }
+            if call.operation == .officeLayout {
+                try await showOfficePreview(call, tabId: tabId, selected: selected, lease: lease)
+                return .init(id: call.id)
+            }
             if call.operation == .preview || call.operation == .external {
                 let name = selected.reference.name
                 let ext = (name as NSString).pathExtension.lowercased()
@@ -199,14 +216,16 @@ final class RendererFileImport {
                     return .init(id: call.id, data: bytes, previewName: name)
                 }
                 let url = try await lease.perform { try selected.documentURL() }
-                try presentDocument(url, call: call, tabId: tabId)
+                _ = try authorizedPreviewWindow(call, tabId: tabId)
+                guard call.operation == .external || !Self.isOfficeDocument(name) else { throw PreviewFailure.unsupported }
+                try Self.openExternal(url)
                 return .init(id: call.id)
             }
             let data = try await lease.perform { () throws -> Data? in
                 switch call.operation {
                 case .read: try selected.read(offset: call.offset ?? -1, count: GuestFileAccessCall.chunkBytes)
                 case .image, .thumbnail: try selected.image(thumbnail: call.operation == .thumbnail)
-                case .release, .preview, .pdfPage, .external: nil
+                case .release, .preview, .pdfPage, .officeLayout, .external: nil
                 }
             }
             _ = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
@@ -224,25 +243,34 @@ final class RendererFileImport {
         return window
     }
 
-    private func presentDocument(_ url: URL, call: GuestFileAccessCall, tabId: UUID) throws {
-        let window = try authorizedPreviewWindow(call, tabId: tabId)
-        guard call.operation == .preview, Self.isOfficeDocument(url.lastPathComponent),
-              let panel = GuestOfficePanel(url: url, fileId: call.fileId, reloadKey: call.reloadKey, parent: window) else {
-            try Self.openExternal(url)
-            return
+    private func beginOfficePreview(_ call: GuestFileAccessCall, file: RendererLocalFile, tabId: UUID) throws {
+        guard let placement = call.office, placement.isValid, let top = placement.top,
+              Self.isOfficeDocument(file.reference.name) else { throw PreviewFailure.unsupported }
+        _ = try authorizedPreviewWindow(call, tabId: tabId)
+        officePreviews.removeValue(forKey: tabId)?.finish()
+        officePreviews[tabId] = GuestOfficePreview(fileId: call.fileId, reloadKey: call.reloadKey,
+                                                 session: placement.session, top: top)
+    }
+
+    private func showOfficePreview(
+        _ call: GuestFileAccessCall, tabId: UUID, selected: RendererLocalFile, lease: RendererFileIO.Lease
+    ) async throws {
+        guard let placement = call.office, let preview = officePreviews[tabId],
+              preview.matches(fileId: call.fileId, reloadKey: call.reloadKey, session: placement.session) else {
+            throw CancellationError()
         }
-        officePanels[tabId] = panel
-        window.beginSheet(panel) { [weak self, weak panel] result in
-            guard let self, self.officePanels[tabId] === panel else { return }
-            self.officePanels.removeValue(forKey: tabId)
-            guard result == .OK else { return }
-            do {
-                guard try self.previewWindow?(tabId, call.reloadKey) === window else { return }
-                let current = try self.file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
-                try Self.openExternal(current.documentURL())
-            } catch {
-                NSAlert(error: error).beginSheetModal(for: window)
+        do {
+            let url = try await lease.perform { try selected.documentURL() }
+            guard officePreviews[tabId] === preview else { throw CancellationError() }
+            let window = try authorizedPreviewWindow(call, tabId: tabId)
+            guard let surface = ViewBridgeCoordinatorManager.shared.existingRendererSurface(for: tabId),
+                  surface.window === window, surface.isFocusedTab, surface.allowsInput else {
+                throw PreviewFailure.inactive
             }
+            try preview.show(url, on: surface)
+        } catch {
+            if officePreviews[tabId] === preview { officePreviews.removeValue(forKey: tabId)?.finish() }
+            throw error
         }
     }
 

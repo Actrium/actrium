@@ -6,7 +6,9 @@ Guest 调用 `file.preview()`。Keel Host 复用 `host:file-import.openPreview`�
 
 四端共用 Keel Host 的 RN `AttachmentPreview`。顶部左侧显示文件名，右侧依次放置当前文件支持的操作和关闭按钮。文本提供原文复制，图片和 PDF 共用底部缩放条，PDF 增加页码和翻页控件。加载失败后仍可关闭预览。文件名来自当前 Host 文件选择结果。
 
-Office 是例外。macOS 的 Quick Look 需要在持有文件访问授权的主进程中展示，使用相同标题栏布局的原生面板。iOS 使用系统 Quick Look 控制器。Windows 和 Android 交给外部应用。
+macOS 的 Word、Excel 和 PowerPoint 也使用这个 RN 容器。RN 保留标题栏、“Open in…” 和“Close”，把正文区域的顶部位置交给主进程。主进程校验文件引用、预览能力声明和文件选择授权，在当前标签页的渲染表面内嵌 `QLPreviewView`，文件路径留在主进程。调整窗口时正文随标签页缩放，切换标签页时隐藏。关闭、释放文件或重新加载时移除原生视图。旧预览的关闭请求不会影响新预览。
+
+iOS 的 Office 使用系统 Quick Look 控制器，Windows 和 Android 交给外部应用。
 
 ## PDF 预览
 

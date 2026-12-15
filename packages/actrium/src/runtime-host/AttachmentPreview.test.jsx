@@ -127,3 +127,39 @@ test('image load failure leaves the same close action available', async () => {
   await press('preview-close');
   expect(close).toHaveBeenCalledTimes(1);
 });
+
+test('Office uses the RN header and only attaches Quick Look below the measured header', async () => {
+  const place = mock(async () => {});
+  const { preview, press, close } = await render({ kind: 'office', name: 'slides.pptx', place });
+  expect(renderer.root.findByProps({ testID: 'preview-title' }).props.children).toBe('slides.pptx');
+  expect(place).not.toHaveBeenCalled();
+  const layout = renderer.root.findByProps({ testID: 'preview-office' }).props.onLayout;
+  await act(async () => layout({ nativeEvent: { layout: { y: 53, width: 600, height: 400 } } }));
+  const [first, top] = place.mock.calls[0];
+  expect(top).toBe(53);
+  await act(async () => layout({ nativeEvent: { layout: { y: 53, width: 800, height: 500 } } }));
+  expect(place).toHaveBeenCalledTimes(1);
+  await act(async () => layout({ nativeEvent: { layout: { y: 80, width: 800, height: 473 } } }));
+  expect(place.mock.calls[1]).toEqual([first, null]);
+  const [last, nextTop] = place.mock.calls[2];
+  expect(last).not.toBe(first);
+  expect(nextTop).toBe(80);
+  await press('preview-close');
+  expect(close).toHaveBeenCalledTimes(1);
+  await act(async () => renderer.unmount());
+  renderer = null;
+  expect(place.mock.calls.at(-1)).toEqual([last, null]);
+  expect(preview.openExternal).not.toHaveBeenCalled();
+});
+
+test('failed Office presentation keeps manual Open In and Close available', async () => {
+  const place = mock(async (_, top) => { if (top !== null) throw Error('unavailable'); });
+  const { press, preview } = await render({ kind: 'office', name: 'notes.doc', place });
+  await act(async () => renderer.root.findByProps({ testID: 'preview-office' }).props.onLayout({
+    nativeEvent: { layout: { y: 52, width: 600, height: 400 } },
+  }));
+  expect(renderer.root.findByProps({ testID: 'preview-error' }).props.children).toContain('Office');
+  expect(preview.openExternal).not.toHaveBeenCalled();
+  await press('preview-open-external');
+  expect(preview.openExternal).toHaveBeenCalledTimes(1);
+});
