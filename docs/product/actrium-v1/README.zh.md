@@ -104,6 +104,8 @@ Tab
 12. [参考协议与样例](12-reference-spec.md)：Manifest、Publisher/App Profile、握手消息和术语。
 13. [Actrium 隐私标记与图汇聚](13-privacy-state-and-aggregation.md)：把现行安全模型落到 Tab / Front / Actr Host。
 14. [隐私原语、远程证明与可信算力](14-privacy-primitives-and-attestation.md)：全过程加密、WASM/CC 分工、RATS、密钥释放与 CPU/GPU/NPU 组合证明。
+15. [Actr 网络开发工具](15-network-developer-tools.zh.html)（非规范提案，HTML）：排查 Realm 接入问题的四条只读命令与七段接入链路图解，附详细图例。
+16. [Tracing 采集与 Skills 日志分析](16-network-tracing-and-log-analysis.zh.html)（非规范设计草案，HTML）：以七关 span 规范采集 tracing，汇成脱敏诊断包，由脚本计算事实、Claude Code skill 给出网络问题判定。
 
 另有非规范性的[应用开发建议](app-development-guidance.zh.md)：写 Service 时的授权与信任建议，不属于平台规则。
 

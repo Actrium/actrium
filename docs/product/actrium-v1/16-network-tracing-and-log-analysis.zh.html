@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tracing 采集与 Skills 日志分析 · Actrium v1</title>
+<style>
+:root {
+  --paper: #f7f5ef; --paper-2: #efede4; --card: #fffdf8;
+  --ink: #1e2430; --ink-2: #4a5262; --ink-3: #8a90a0;
+  --line: #dcd8cb; --line-2: #c9c4b4;
+  --accent: #0e6e5c; --accent-soft: #e3efe9;
+  --amber: #9a6206; --amber-soft: #f6ecd8;
+  --red: #a03a2e; --red-soft: #f7e6e2;
+  --blue: #2b5d8a; --blue-soft: #e4ecf4;
+  --grey-soft: #eceae3; --code-bg: #23262e; --code-ink: #e8e6df;
+  --mono: "SF Mono", "JetBrains Mono", "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --serif: "Songti SC", "Noto Serif SC", "STSong", Georgia, serif;
+  --sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, sans-serif;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+body { font-family: var(--sans); background: var(--paper); color: var(--ink);
+  font-size: 15px; line-height: 1.8; -webkit-font-smoothing: antialiased; }
+code { font-family: var(--mono); font-size: .88em; background: var(--paper-2);
+  padding: 1px 5px; border-radius: 4px; color: var(--accent); word-break: break-word; }
+a { color: var(--accent); }
+.topbar { position: fixed; top: 0; left: 0; right: 0; height: 56px; z-index: 60;
+  background: rgba(247,245,239,.94); backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: 14px; padding: 0 20px; flex-wrap: wrap; }
+.topbar .brand { font-family: var(--serif); font-size: 19px; font-weight: 700; }
+.topbar .meta { font-size: 12px; color: var(--ink-3); margin-left: auto; }
+.pill { display: inline-block; font-size: 11.5px; line-height: 1.6; padding: 1px 9px;
+  border-radius: 20px; border: 1px solid transparent; white-space: nowrap; font-weight: 600; }
+.pill.draft { background: var(--blue-soft); color: var(--blue); border-color: #c8d9e8; }
+.pill.grey { background: var(--grey-soft); color: var(--ink-2); border-color: var(--line-2); }
+.pill.amber { background: var(--amber-soft); color: var(--amber); border-color: #e6d3ab; }
+.pill.green { background: var(--accent-soft); color: var(--accent); border-color: #c3dcd1; }
+.layout { display: flex; max-width: 1500px; margin: 56px auto 0; }
+.sidebar { width: 268px; flex-shrink: 0; position: sticky; top: 56px;
+  height: calc(100vh - 56px); overflow-y: auto; padding: 26px 16px 40px 24px;
+  border-right: 1px solid var(--line); }
+.sidebar h4 { font-size: 11px; letter-spacing: 1.5px; color: var(--ink-3);
+  text-transform: uppercase; margin-bottom: 10px; }
+.sidebar a { display: block; padding: 6px 10px; border-radius: 6px; font-size: 13.5px;
+  color: var(--ink-2); text-decoration: none; }
+.sidebar a:hover { background: var(--paper-2); color: var(--accent); }
+.main { flex: 1; min-width: 0; padding: 34px 44px 90px; }
+section { margin-bottom: 48px; }
+h1 { font-family: var(--serif); font-size: 30px; line-height: 1.4; margin-bottom: 12px; }
+h2 { font-family: var(--serif); font-size: 23px; margin-bottom: 16px;
+  padding-bottom: 9px; border-bottom: 2px solid var(--line); }
+h3 { font-size: 17px; margin: 26px 0 10px; }
+p { margin-bottom: 12px; color: var(--ink-2); }
+ul, ol { margin: 0 0 14px 22px; color: var(--ink-2); }
+li { margin-bottom: 6px; }
+.lead { font-size: 16px; color: var(--ink); }
+.note { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--blue);
+  border-radius: 8px; padding: 14px 18px; margin: 18px 0; }
+.note.warn { border-left-color: var(--amber); }
+.note p:last-child { margin-bottom: 0; }
+.table-wrap { overflow-x: auto; margin: 16px 0; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--card); }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--paper-2); font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+tr:last-child td { border-bottom: none; }
+pre { background: var(--code-bg); color: var(--code-ink); border-radius: 10px;
+  padding: 16px 18px; overflow-x: auto; font-family: var(--mono);
+  font-size: 12.8px; line-height: 1.75; margin: 16px 0; }
+pre .ok { color: #7fc8a9; } pre .bad { color: #f0a79c; }
+pre .dim { color: #8a90a0; } pre .hint { color: #e6c886; }
+figure { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 22px 22px 18px; margin: 24px 0; overflow-x: auto; }
+.fig-title { font-size: 15px; font-weight: 700; margin-bottom: 4px; }
+.fig-sub { font-size: 13px; color: var(--ink-3); margin-bottom: 20px; }
+figcaption { border-top: 1px dashed var(--line-2); margin-top: 20px; padding-top: 14px; }
+.legend-title { font-size: 12.5px; font-weight: 700; color: var(--ink);
+  letter-spacing: .5px; margin-bottom: 10px; }
+.legend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(255px, 1fr)); gap: 10px 22px; }
+.legend-item { display: flex; gap: 10px; align-items: flex-start; font-size: 12.8px;
+  line-height: 1.65; color: var(--ink-2); }
+.legend-item .sw { flex-shrink: 0; margin-top: 3px; }
+.sw-box { width: 26px; height: 17px; border-radius: 4px; border: 1px solid var(--line-2); }
+.sw-box.green { background: var(--accent-soft); border-color: #a9cbbd; }
+.sw-box.amber { background: var(--amber-soft); border-color: #e0c893; }
+.sw-box.grey { background: var(--grey-soft); }
+.sw-box.red { background: var(--red-soft); border-color: #e0b6ad; }
+.sw-box.blue { background: var(--blue-soft); border-color: #c0d3e4; }
+.sw-line { width: 30px; border-top: 2px solid var(--ink-2); position: relative; }
+.sw-line::after { content: ""; position: absolute; right: -1px; top: -5px;
+  border-left: 7px solid var(--ink-2); border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent; }
+.sw-line.dashed { border-top-style: dashed; }
+.sw-line.red { border-top-color: var(--red); }
+.sw-line.red::after { border-left-color: var(--red); }
+.sw-num { width: 21px; height: 21px; border-radius: 50%; background: var(--accent);
+  color: #fff; font-size: 11.5px; font-weight: 700; display: flex; align-items: center;
+  justify-content: center; font-family: var(--mono); }
+.sw-cmd { font-family: var(--mono); font-size: 11.5px; background: var(--paper-2);
+  padding: 2px 6px; border-radius: 4px; color: var(--accent); white-space: nowrap; }
+.how-to { margin-top: 14px; font-size: 12.8px; color: var(--ink-2);
+  background: var(--paper); border-radius: 8px; padding: 11px 14px; }
+.how-to b { color: var(--ink); }
+.analogy { margin-top: 12px; font-size: 13px; line-height: 1.75; color: var(--ink);
+  background: var(--accent-soft); border: 1px solid #c3dcd1; border-radius: 8px; padding: 12px 15px; }
+.analogy b { color: var(--accent); }
+.misread { margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.misread .mr-h { background: var(--paper-2); padding: 8px 14px; font-size: 12.5px;
+  font-weight: 700; color: var(--ink); }
+.misread table { font-size: 12.8px; }
+.misread td { padding: 8px 14px; }
+.misread td:first-child { white-space: nowrap; font-weight: 600; color: var(--red); }
+.story { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  padding: 18px 20px; margin: 18px 0; }
+.story .st-t { font-weight: 700; margin-bottom: 8px; color: var(--ink); }
+.talk { color: var(--ink); background: var(--paper); border-left: 3px solid var(--line-2);
+  padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 12px 0; font-size: 14px; }
+.frow { display: flex; gap: 12px; align-items: stretch; }
+.fcol { display: flex; flex-direction: column; gap: 10px; }
+.fbox { border: 1px solid var(--line-2); border-radius: 9px; padding: 10px 13px;
+  background: var(--paper); font-size: 12.5px; line-height: 1.65; color: var(--ink-2); }
+.fbox b { color: var(--ink); }
+.fbox.blue { background: var(--blue-soft); border-color: #c0d3e4; }
+.fbox.green { background: var(--accent-soft); border-color: #bcd6ca; }
+.fbox.amber { background: var(--amber-soft); border-color: #e0c893; }
+.fbox.red { background: var(--red-soft); border-color: #e0b6ad; }
+.fbox.grey { background: var(--grey-soft); }
+.fbox.dashed { border-style: dashed; }
+.farrow { align-self: center; color: var(--ink-3); font-size: 18px; flex-shrink: 0; }
+.flabel { font-size: 11.5px; font-weight: 700; color: var(--ink-3);
+  letter-spacing: .5px; margin-bottom: 6px; }
+.span-tree { font-family: var(--mono); font-size: 12.3px; line-height: 1.9; }
+.span-row { border-left: 2px solid var(--line-2); padding-left: 14px; margin-left: 6px; }
+.span-row.ok { border-left-color: #7fc8a9; }
+.span-row.bad { border-left-color: #f0a79c; }
+.span-row.miss { border-left-color: var(--line-2); border-left-style: dashed; color: var(--ink-3); }
+.span-row .attr { font-family: var(--sans); color: var(--ink-2); font-size: 12px; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.kv { font-size: 12.3px; line-height: 1.7; color: var(--ink-2); }
+.kv li { margin-bottom: 4px; }
+@media (max-width: 1100px) {
+  .sidebar { display: none; }
+  .main { padding: 26px 20px 70px; }
+  h1 { font-size: 25px; }
+  .two-col { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand">Tracing 采集与 Skills 日志分析</div>
+  <span class="pill draft">非规范设计草案</span>
+  <span class="pill grey">Actrium v1 · 文档 16</span>
+  <div class="meta">2026-12-15 · 依据：代码树审计 + 当前 Victoria 可观测性栈部署（kubekey / CCE）</div>
+</div>
+
+<div class="layout">
+<nav class="sidebar">
+  <h4>目录</h4>
+  <a href="#s1">1. 全链路（图 1）</a>
+  <a href="#s2">2. 收集（图 2）</a>
+  <a href="#s3">3. 传输（图 3）</a>
+  <a href="#s4">4. 分析（图 4）</a>
+  <a href="#s5">5. 展示（图 5）</a>
+  <a href="#s6">6. 判定规则</a>
+  <a href="#s7">7. 分期与待决</a>
+</nav>
+
+<main class="main">
+
+<h1>Tracing 采集与 Skills 日志分析</h1>
+<p class="lead">把「连不上」变成<b>可重复、可核对的判定</b>：<b>收集</b>三方（Front 客户端 / Service 对端 / <code>loran-server</code>）span 与日志 → <b>传输</b>到现有 Vector + Victoria 栈或本地包 → 脚本<b>拉取/解析并算事实</b> → skill 给<b>结论</b> → 以判定卡和报告<b>展示</b>。</p>
+<p>核心主张：<b>能算出来的事实，绝不让模型去猜。</b>skill 只做解释与建议，结论必须能指回证据行号。与 <a href="15-network-developer-tools.zh.html">15 网络开发工具</a> 及 <a href="07-realm-network-and-identity.zh.md">07 §7.1–7.3</a> 共用同一套七关顺序。</p>
+
+<section id="s1">
+<h2>1. 全链路</h2>
+
+<figure>
+  <div class="fig-title">图 1 · 收集 → 传输 → 分析 → 展示，五段与现状</div>
+  <div class="fig-sub">读法：从左往右。底色表示今天有没有；上方是联网路径（对接现有 Victoria 栈），下方是离线兜底。</div>
+
+  <div class="fcol">
+    <div class="frow" style="min-width:900px">
+      <div class="fbox amber" style="flex:1"><b>① 收集</b><br>OTLP traces/logs 已有<br>七关 span 与 ICE 开关待补<br><span class="pill amber">部分已有</span></div>
+      <div class="farrow">→</div>
+      <div class="fbox amber" style="flex:1.15"><b>② 传输</b><br>OTLP gRPC(TLS) → Vector 已有<br>远程拉取与本地落盘新增<br><span class="pill amber">部分已有</span></div>
+      <div class="farrow">→</div>
+      <div class="fbox green" style="flex:1.1"><b>③ 后端 / 包</b><br>VictoriaTraces / VictoriaLogs（现有）<br>统一诊断包（新增）<br><span class="pill green">后端已有</span></div>
+      <div class="farrow">→</div>
+      <div class="fbox grey dashed" style="flex:1.15"><b>④ 分析</b><br>脚本拉取/算事实、skill 判定<br><span class="pill grey">新增</span></div>
+      <div class="farrow">→</div>
+      <div class="fbox amber" style="flex:1.1"><b>⑤ 展示</b><br>VT/VL UI 已有<br>判定卡 / 报告 / Shell 新增<br><span class="pill amber">部分已有</span></div>
+    </div>
+    <div class="frow">
+      <div class="fbox amber" style="flex:1"><b>离线兜底</b><br>Unix detached CLI 本地日志已有；前台 / Shell / 移动端需补落盘</div>
+      <div class="farrow">→</div>
+      <div class="fbox grey dashed" style="flex:1.2"><b>统一诊断包</b><br>M1：raw log + meta（联网含拉取的 spans）<br>M3：离线补本地 spans.ndjson</div>
+      <div class="farrow">→</div>
+      <div class="fbox grey dashed" style="flex:1.15"><b>本地分析</b><br>脚本离线跑，与联网拉取包同管线</div>
+      <div class="farrow">→</div>
+      <div class="fbox grey dashed" style="flex:1.1"><b>终端 + 报告文件</b><br>判定卡可读，绕开 7d/14d 保留期</div>
+    </div>
+  </div>
+
+  <figcaption>
+    <div class="legend-title">图例</div>
+    <div class="legend-grid">
+      <div class="legend-item"><span class="sw sw-box green"></span><span><b>绿 = 已有。</b>Vector + VictoriaLogs/Traces 已部署（Compose 与 CCE K8s）。</span></div>
+      <div class="legend-item"><span class="sw sw-box amber"></span><span><b>黄 = 部分已有。</b>主干在，缺七关埋点、多端本地落盘与结构化展示。</span></div>
+      <div class="legend-item"><span class="sw sw-box grey"></span><span><b>灰虚线 = 要新做。</b>拉取/解析脚本、诊断包规范与判定展示。</span></div>
+      <div class="legend-item"><span class="sw sw-line"></span><span><b>上排联网、下排离线</b>，均先归一为标准诊断包，再共用同一份分析脚本。</span></div>
+    </div>
+    <div class="how-to"><b>要点：</b>联网路径从现有 VictoriaTraces/VictoriaLogs 联合拉取三方证据（Front 客户端 + Service 对端 + <code>loran-server</code>），离线路径靠本地文件；<b>两条路径统一收敛到同一诊断包格式</b>。</div>
+  </figcaption>
+</figure>
+</section>
+
+<section id="s2">
+<h2>2. 收集</h2>
+<p>收集侧已有本地文本日志（限 Unix detached CLI）与 OTLP traces/logs。补一层七关 span，根 span 命名为 <code>actr.connect</code>（避免与第 6 关 <code>attach</code> 及运行时 <code>Node::attach(&amp;package)</code> 混淆），顺序严格对齐 <code>07 §7.2</code> 与文档 <code>15</code>，与现有组件 span 并存。</p>
+
+<figure>
+  <div class="fig-title">图 2 · <code>actr.connect</code> 七关 span 树：成功 vs 第五关失败</div>
+  <div class="fig-sub">读法：失败之后不是报错，而是<b>根本没有那些 span</b>；第 3/4 关按 07 §7.2 为 <code>credential → signaling</code>，第 7 关与文档 15 同名 <code>data</code>。</div>
+  <div class="two-col">
+    <div>
+      <div class="flabel">成功</div>
+      <div class="span-tree">
+        <div>actr.connect <span class="attr">trace_id=9f2c…</span></div>
+        <div class="span-row ok">├ 1 resolve <span class="attr">84 ms · ok</span></div>
+        <div class="span-row ok">├ 2 enroll <span class="attr">120 ms · ok</span></div>
+        <div class="span-row ok">├ 3 credential <span class="attr">41 ms · ok</span></div>
+        <div class="span-row ok">├ 4 signaling <span class="attr">62 ms · ok</span></div>
+        <div class="span-row ok">├ 5 handshake <span class="attr">1.8 s · ok · network_path=Direct</span></div>
+        <div class="span-row ok">├ 6 attach <span class="attr">95 ms · ok · role=editor</span></div>
+        <div class="span-row ok">└ 7 data <span class="attr">派生（会话就绪）</span></div>
+      </div>
+    </div>
+    <div>
+      <div class="flabel">第五关超时</div>
+      <div class="span-tree">
+        <div>actr.connect <span class="attr">trace_id=71ab…</span></div>
+        <div class="span-row ok">├ 1 resolve <span class="attr">81 ms · ok</span></div>
+        <div class="span-row ok">├ 2 enroll <span class="attr">118 ms · ok</span></div>
+        <div class="span-row ok">├ 3 credential <span class="attr">39 ms · ok</span></div>
+        <div class="span-row ok">├ 4 signaling <span class="attr">60 ms · ok</span></div>
+        <div class="span-row bad">├ 5 handshake <span class="attr">15 s · error.kind=Timeout</span></div>
+        <div class="span-row miss">├ 6 attach <span class="attr">缺失：未执行</span></div>
+        <div class="span-row miss">└ 7 data <span class="attr">缺失：未执行</span></div>
+      </div>
+    </div>
+  </div>
+  <figcaption>
+    <div class="legend-title">图例</div>
+    <div class="legend-grid">
+      <div class="legend-item"><span class="sw sw-box green"></span><span><b>绿树线 = 成功</b>，附耗时。</span></div>
+      <div class="legend-item"><span class="sw sw-box red"></span><span><b>红树线 = 失败</b>，带 <code>error.kind</code>。</span></div>
+      <div class="legend-item"><span class="sw sw-line dashed"></span><span><b>灰虚线 = span 缺失</b>，缺失本身是信息。</span></div>
+      <div class="legend-item"><span class="sw sw-cmd">network_path</span><span><b>属性是判定原料</b>。</span></div>
+    </div>
+  </figcaption>
+</figure>
+
+<h3>现有收集能力与代码缺口</h3>
+<div class="table-wrap"><table>
+<tr><th>维度</th><th>代码现状</th><th>对诊断的影响与 M3 修正</th></tr>
+<tr><td>本地文本日志</td><td>仅 Unix detached 进程 <code>dup2</code> 到 <code>hyper/logs/actr-&lt;wid&gt;.log</code>（<code>actr logs &lt;wid&gt; [-f]</code>）；前台仅 stderr；Windows 不支持 detached；移动端/Shell 走 <code>init_observability_with_layer</code>（Logcat / os_log）</td><td>M1 离线脚本先覆盖 Unix detached CLI；Shell 与移动端需在 M3 补本地诊断落盘</td></tr>
+<tr><td>文本格式与关联</td><td><code>fmt::layer()</code> 纯文本，带 target/级别/文件行号；Unix 含 ANSI；<b>无 <code>trace_id</code></b>；<code>envelope_id</code> 仅出现在 signaling 阶段</td><td>纯文本降级在前三关与 ICE 缺跨组件关联键，只能产出组件级事实</td></tr>
+<tr><td>客户端级别过滤（<code>actr-hyper</code>）</td><td><code>RUST_LOG</code> <b>仅控制本地 <code>fmt::layer()</code></b>；OTLP 使用 <code>otel_targets_filter(cfg)</code> 解析单个 <code>filter_level</code>（复合指令如 <code>info,rtc_ice=debug</code> 会静默回退 <code>INFO</code>），且硬编码将 <code>rtc_ice</code>、<code>rtc_mdns::conn</code>、<code>rtc_sctp</code> 压到 WARN</td><td>今天无法靠 <code>RUST_LOG</code> 放开 OTLP 的 ICE 细节；M3 改为 <code>EnvFilter</code> 并加限时诊断开关</td></tr>
+<tr><td>服务端采集（<code>loran-server</code>）</td><td>独立 <code>[recording]</code> 配置（<code>otlp+*</code> 通道、<code>logs_enabled</code>、<code>ca_cert_path</code>），过滤受 <code>OTEL_SPAN_FILTER</code> 与全局 <code>EnvFilter</code> 双重控制</td><td>信令 401/403、吊销原因、TURN 丢包等需联合服务端遥测，联网查询应一并拉取</td></tr>
+<tr><td>OTLP 日志与 Trace 关联</td><td><b>已实测打通</b>（2026-12-15 冒烟）：同进程 <code>tracing</code> span 内通过 <code>OpenTelemetryTracingBridge</code> 发出的 OTLP 日志在 VictoriaLogs 中已自动携带与 VictoriaTraces 一致的 <code>trace_id</code> 与 <code>span_id</code></td><td>进程内已可直接按 <code>trace_id</code> 关联 VT/VL；跨进程未传 <code>traceparent</code> 的阶段仍需时间窗 + id 兜底</td></tr>
+<tr><td>跨进程传播与三方视角</td><td><code>traceparent</code> 仅在 <code>SignalingEnvelope</code> 与 <code>RpcEnvelope</code> 传播；前 3 关 HTTP、WS 握手 401/403、TURN 无 <code>traceparent</code>；且第 5/6 关大量根因只在 <b>Service 对端</b>可见</td><td>不能把 <code>trace_id</code> 当唯一关联键；M1 须按 <code>(时间窗 + realm + actr.id / actr.peer)</code> 拉取 Front / Service / <code>loran-server</code> 三方数据，M3 补 HTTP <code>traceparent</code></td></tr>
+<tr><td>默认开关与公网 TLS</td><td><code>actr-config</code> 默认关闭，但部分模板（Android <code>Actr.toml</code>、<code>actriumCoreContract.ts</code>）当前设了 <code>tracing_enabled = true</code> 且未透传 <code>logs_enabled</code> / <code>ca_cert_path</code>；<code>actr-hyper</code> 与 <code>loran-server</code> 现已支持 <code>otlp+https://</code>（内置 <code>reqwest</code> 根证书，免自签 <code>ca_cert_path</code>，已实测通过）</td><td>M3 需将客户端模板统一收回默认关闭，并透传 <code>logs_enabled</code> / <code>ca_cert_path</code></td></tr>
+</table></div>
+
+<h3>最小属性集</h3>
+<div class="table-wrap"><table>
+<tr><th>属性</th><th>用途</th></tr>
+<tr><td><code>actr.stage</code> / <code>actr.outcome</code></td><td>按七关归并；慢 ≠ 失败</td></tr>
+<tr><td><code>actr.error.kind</code> / <code>actr.error.code</code></td><td>判定来源；服务端原始码原样保留（含 <code>target-unavailable</code> 等）</td></tr>
+<tr><td><code>actr.network_path</code></td><td><code>Direct</code> / <code>Relayed</code></td></tr>
+<tr><td><code>actr.realm</code> / <code>actr.id</code> / <code>actr.peer</code></td><td>分组与三方关联（「谁连谁」）</td></tr>
+<tr><td><code>actr.attempt</code></td><td>防自动重连混成一次尝试</td></tr>
+</table></div>
+<ul>
+<li><b>采样策略</b>：默认关闭、诊断会话显式短时开启；开启期间保持 <code>AlwaysOn</code>，<b>不做「仅对 <code>actr.connect</code> 树全采」的自定义 <code>Sampler</code></b>（<code>signaling</code> / <code>peer controller</code> / <code>rtc_ice</code> 跑在独立后台 tokio task，按根 span 过滤极易静默丢弃关键证据），改靠限时自动关闭与查询侧过滤控噪。</li>
+<li>每次尝试（含重连）独立成树、生成新 <code>trace_id</code> 并递增 <code>actr.attempt</code>；ICE 放量限时、限实例。</li>
+</ul>
+</section>
+
+<section id="s3">
+<h2>3. 传输</h2>
+<p>传输已有两条基础路径：<b>OTLP 推送</b>（kubekey 公网走 <code>nginx-public</code> 终结 TLS 后经 <b>OTLP HTTP</b> 转发 <code>vector:4318</code>，兼容 HTTP/1.1 边缘代理；Compose/CCE 及集群内可走 <b>OTLP gRPC</b> <code>:4316</code>/<code>:4317</code>）和<b>本地文件</b>。<b>新增的是统一诊断包（远程拉取 / 本地导出）</b>。</p>
+
+<figure>
+  <div class="fig-title">图 3 · 传输路径、现有 Victoria 部署与失败回退</div>
+  <div class="fig-sub">读法：Front 客户端、Service 对端与 <code>loran-server</code> 同走 OTLP 进 Vector；离线与归档走统一诊断包。</div>
+
+  <div class="frow" style="min-width:880px;align-items:flex-start">
+    <div class="fcol" style="flex:.95">
+      <div class="fbox green"><b>运行时（三方）</b><br>Front / Service <code>actr-hyper</code><br>服务端 <code>loran-server</code><br>span + 日志 + 级别配置</div>
+    </div>
+    <div class="farrow">→</div>
+    <div class="fcol" style="flex:2.35">
+      <div class="fbox green"><b>路径 1 · OTLP HTTP / gRPC (TLS) → Vector</b><br>kubekey 公网经 <code>nginx-public</code> 走 <b>OTLP HTTP</b>（<code>vector:4318</code>，<code>otlp+https://obs-otlp.example.com</code>）；Compose/CCE 经 <code>:4316</code> gRPC TLS；Vector 带 256MiB disk buffer，按 OTLP HTTP 分发<br><span class="pill green">已有（kubekey / CCE / Compose）</span></div>
+      <div class="fbox amber"><b>路径 2 · 本地文本日志</b><br>Unix detached 重定向到 <code>hyper/logs/actr-&lt;wid&gt;.log</code>；前台 / Shell / 移动端待补落盘<br><span class="pill amber">部分已有</span></div>
+      <div class="fbox grey dashed"><b>路径 3 · 统一诊断包</b><br>联网从 VT/VL 拉取三方数据，或离线打包（M1：raw log + meta；M3 补本地 <code>spans.ndjson</code>），脱敏压缩<br><span class="pill grey">新增</span></div>
+    </div>
+    <div class="farrow">→</div>
+    <div class="fcol" style="flex:2.25">
+      <div class="fbox blue"><b>Victoria 观测栈（现有）</b><br>VictoriaTraces <code>:10428</code>（保留 7d）<br>VictoriaLogs <code>:9428</code>（保留 14d）<br>VictoriaMetrics <code>:8428</code>（保留 30d）<br><span class="pill green">已有（ns: actrium-observability）</span></div>
+      <div class="fbox blue"><b>本地文件系统</b><br>日志文件，<code>actr logs</code> 直接读</div>
+      <div class="fbox blue"><b>可分享归档包</b><br>zip 给同事或附 bug 报告，不受 7d/14d TTL 限制</div>
+      <div class="fbox red"><b>回退与安全边界</b><br>推送失败 → Vector 磁盘缓冲 + 本地日志仍有效；VL/VT 查询口无认证须由边缘鉴权或走 <code>port-forward</code>；<b>公网 OTLP 写入口须补 Token Header 校验或限流</b></div>
+    </div>
+  </div>
+
+  <figcaption>
+    <div class="legend-title">图例</div>
+    <div class="legend-grid">
+      <div class="legend-item"><span class="sw sw-box green"></span><span><b>绿 = 已有。</b>OTLP gRPC(TLS) 推送与 Vector + Victoria 部署已运行。</span></div>
+      <div class="legend-item"><span class="sw sw-box amber"></span><span><b>黄 = 部分已有。</b>本地日志目前仅覆盖 Unix detached CLI。</span></div>
+      <div class="legend-item"><span class="sw sw-box grey"></span><span><b>灰虚线 = 新增。</b>远程拉取与离线导出归一为同一诊断包格式。</span></div>
+      <div class="legend-item"><span class="sw sw-box red"></span><span><b>红 = 回退与安全。</b>推送失败不丢证据；读写两面均不可公网裸奔。</span></div>
+    </div>
+    <div class="how-to"><b>要点：</b>联网优先从 Vector + Victoria 栈拉取三方联合证据；无网络或超 7d/14d 保留期时靠本地诊断包兜底。</div>
+  </figcaption>
+</figure>
+
+<h3>传输参数与现有部署对照</h3>
+<div class="table-wrap"><table>
+<tr><th>配置 / 组件</th><th>现状与说明</th></tr>
+<tr><td><code>[observability]</code>（<code>actr.toml</code>）</td><td><code>tracing_enabled</code>、<code>logs_enabled</code>、<code>tracing_endpoint</code>（默认 <code>http://localhost:4317</code> gRPC；kubekey 公网用 <code>otlp+https://obs-otlp.example.com</code> 走 OTLP HTTP，无需自签 <code>ca_cert_path</code>；CCE 走 <code>https://&lt;host&gt;:4316</code> + <code>ca_cert_path</code>）、<code>tracing_service_name</code></td></tr>
+<tr><td><code>[recording]</code>（<code>loran-server</code>）</td><td><code>otlp+http(s)://</code> / <code>otlp+grpc(s)://</code> 通道端点、<code>logs_enabled</code>、<code>ca_cert_path</code>；与客户端共用同一 Vector 入口</td></tr>
+<tr><td>kubekey 集群部署（<code>k8s-kubekey/</code>）</td><td>命名空间 <code>actrium-observability</code>，<code>openebs-hostpath</code> RWO 卷 + <code>ClusterIP</code> Service；通过 <code>nginx-public</code> 暴露 4 个子域名（<code>obs-otlp</code> 走 <code>vector:4318</code> OTLP HTTP，<code>obs-vl</code> / <code>obs-vt</code> / <code>obs-vm</code>）；注意调度应避免将 Vector 放在 control-plane 节点</td></tr>
+<tr><td>Compose / CCE 部署（<code>deploy/</code>）</td><td>Vector <code>:4316</code> TLS（NodePort <code>30316</code>）→ VL <code>:9428</code> / VT <code>:10428</code> / VM <code>:8428</code>；仓库内 <code>tests/benchmarks/loran/jaeger-compose.yml</code> <b>仅用于本地基准压测</b></td></tr>
+<tr><td>边缘代理与传输协议</td><td>f1 边缘当前仅协商 HTTP/1.1，已切换为 <b>OTLP HTTP</b>（<code>vector:4318</code>，<code>application/x-protobuf</code>），客户端 <code>actr-hyper</code> 与服务端 <code>loran-server</code> 均已支持 <code>otlp+https://</code> 并自动拆分 <code>/v1/traces</code> 与 <code>/v1/logs</code></td></tr>
+<tr><td>Metrics 衔接现状</td><td><code>loran-server</code> 当前暴露 Prometheus 拉取式 <code>/metrics</code>，代码树未启用 OTLP metrics exporter；Vector 配了 OTLP → VM sink，两头暂未打通（不阻塞本方案）</td></tr>
+</table></div>
+<ul>
+<li>推送失败只记日志、不中断运行时（现有 exporter 行为），Vector 侧另有 256MiB disk buffer 兜底后端短暂重启。</li>
+<li><b>公网写入口防护</b>：面向外部开发机/客户端开放 OTLP 写入口时，必须在边缘代理或 Ingress 层补充鉴权（如固定 Token Header 或源 IP 限制）与限流，防止恶意写入打满后端 20Gi PVC 并污染排障数据。</li>
+<li><b>脱敏分三层落地</b>：M0 先在 <b>Vector VRL transform</b> 层加兜底清洗（拦截落入 VL/VT 前的敏感字段）；M1（不改运行时）在<b>诊断包导出/拉取阶段</b>清洗私钥、邀请码、ticket、TURN 口令、ICE <code>remotePwd</code>、URL query 身份参数与 payload；M3（改运行时）推进到<b>写出之前脱敏</b>。</li>
+<li><b>离线 <code>spans.ndjson</code> 口径</b>：M1/M2 离线模式下仅有本地文本日志（无 <code>spans.ndjson</code>）；M3 在运行时增加本地 span/JSON 导出后，离线包才具备与 VT 同源的 <code>spans.ndjson</code>。</li>
+</ul>
+</section>
+
+<section id="s4">
+<h2>4. 分析</h2>
+<pre>.claude/skills/actr-net-triage/
+├── SKILL.md              何时用、流程、输出格式、护栏（与 debug-actr 职责边界见下）
+├── scripts/
+│   ├── fetch_victoria.py 从 VT / VL 按 trace_id 及 (时间窗 + realm + actr.id/peer) 拉取三方数据 → 标准包
+│   ├── collect_local.sh  收本地日志（Unix CLI）与配置摘要 → meta.json
+│   ├── parse_text_log.py 文本日志 → logs.ndjson（含脱敏）
+│   ├── parse_bundle.py   有 spans.ndjson 时按 trace_id 建树，并用时间窗/id 关联三方日志
+│   ├── timeline.py       七关顺序（resolve→enroll→credential→signaling→handshake→attach→data）、首败关
+│   ├── classify.py       按 error.kind / code / 缺失模式归类
+│   └── render_facts.py   → facts.json + 证据行号 + 解析覆盖率
+└── rules/stages.md       七关含义与下一步建议</pre>
+<div class="note"><p><b>与现有 <code>debug-actr</code> skill 的关系：</b><code>debug-actr</code> 面向通用 VictoriaLogs/Traces 线上排查；<code>actr-net-triage</code> 复用其 LogsQL 查询约定（通过环境变量 / <code>port-forward</code> 地址传入，不硬编码公网 IP），专注网络接入七关的确定性计算与结构化判定卡。</p></div>
+<div class="note warn"><p><b>定位与复用边界（避免架构分裂）：</b><code>.claude/skills/actr-net-triage/scripts/*.py</code> 面向<b>研发与 AI 排障</b>，Shell（macOS/iOS/Android/Windows）与 Rust CLI 无法直接执行 Python 脚本。若 M4 决定让 Shell 诊断 UI 与文档 15 的 <code>actr net</code> 共用同一套计算逻辑，须将核心 <code>bundle → facts.json</code> 引擎下沉为独立 Rust crate（如 <code>actr-diag</code>），避免 Python 与 Rust 两套判定规则分裂。</p></div>
+<div class="note warn"><p><b>降级模式：</b>只有纯文本日志（离线且未到 M3）时，<code>envelope_id</code> 仅覆盖 signaling 阶段，前几关与 ICE 缺跨组件关联键，且缺少 Service 对端与服务端视角；此时只产出<b>组件级事实</b>，判定卡须注明并标低置信度，<b>不允许写成七关级结论</b>。</p></div>
+
+<figure>
+  <div class="fig-title">图 4 · 脚本算什么，skill 说什么</div>
+  <div class="fig-sub">读法：联网先由 <code>fetch_victoria.py</code> 拉成标准包，离线直接收本地包，随后共用确定性计算；<code>facts.json</code> 是唯一交接物。</div>
+  <div class="fcol">
+    <div class="frow" style="min-width:840px">
+      <div class="fbox green" style="flex:1"><b>诊断包 / VT+VL</b><br>LogsQL 拉取或本地包<br>spans · logs · meta</div>
+      <div class="farrow">→</div>
+      <div class="fbox blue" style="flex:1.2"><b>脚本：重建 + 计算</b><br>脱敏、归树、排序、首败关、归类</div>
+      <div class="farrow">→</div>
+      <div class="fbox green" style="flex:1"><b>facts.json</b><br>事实 + 证据行号<br>同包必同结果</div>
+    </div>
+    <div class="frow" style="min-width:840px">
+      <div class="fbox amber" style="flex:1.2"><b>skill：读事实</b><br>不重算、不改数值</div>
+      <div class="farrow">→</div>
+      <div class="fbox amber" style="flex:1.3"><b>skill：给判定</b><br>结论、依据、下一步</div>
+      <div class="farrow">或</div>
+      <div class="fbox red" style="flex:1.1"><b>证据不足</b><br>说「无法判定」，列缺口</div>
+    </div>
+  </div>
+  <figcaption>
+    <div class="legend-title">图例</div>
+    <div class="legend-grid">
+      <div class="legend-item"><span class="sw sw-box blue"></span><span><b>蓝 = 脚本。</b>可重复、可测试。</span></div>
+      <div class="legend-item"><span class="sw sw-box amber"></span><span><b>琥珀 = 模型。</b>只解释，不产生数值。</span></div>
+      <div class="legend-item"><span class="sw sw-box green"></span><span><b><code>facts.json</code> = 唯一交接物。</b></span></div>
+      <div class="legend-item"><span class="sw sw-box red"></span><span><b>红 = 允许说不知道。</b></span></div>
+    </div>
+  </figcaption>
+</figure>
+</section>
+
+<section id="s5">
+<h2>5. 展示</h2>
+<p>分析结果有三种消费者：终端里的人、需要分享的同事、以及 Shell 界面。三者都吃同一份 <code>facts.json</code>，不各自重算。</p>
+
+<figure>
+  <div class="fig-title">图 5 · 同一份事实，四种展示形态</div>
+  <div class="fig-sub">读法：左侧是唯一事实源，中间是四种受众形态，右侧对应实际观测后端与约束。</div>
+
+  <div class="frow" style="min-width:880px;align-items:flex-start">
+    <div class="fcol" style="flex:1.4">
+      <div class="fbox green"><b>facts.json</b><br>首败关 · 耗时 · 错误分类 · 证据行号 · 解析覆盖率</div>
+    </div>
+    <div class="farrow">→</div>
+    <div class="fcol" style="flex:2.4">
+      <div class="fbox blue"><b>① 终端判定卡</b><br>结论 / 依据 / 下一步 / 置信度<br>给人当场看，可复制<br><span class="pill grey">新增</span></div>
+      <div class="fbox blue"><b>② Markdown / HTML 报告</b><br>判定卡 + 七关时间线 + 证据摘录<br>附在 bug 报告或 PR，长期留档<br><span class="pill grey">新增</span></div>
+      <div class="fbox amber"><b>③ VictoriaTraces / Logs 深链</b><br>按 <code>trace_id</code> / 时间窗跳 VT 看 span 树、VL 看三方日志（经边缘鉴权或 <code>port-forward</code>，7d/14d 内有效）<br><span class="pill amber">后端已有，深链新增</span></div>
+      <div class="fbox grey dashed"><b>④ Shell 诊断 UI</b><br>对应 07 §5 产品需求条目，消费同构 <code>facts.json</code> schema（若共享引擎须走 Rust crate，不调 Python）<br><span class="pill grey">界面与接口均待开发</span></div>
+    </div>
+    <div class="farrow">→</div>
+    <div class="fcol" style="flex:1.6">
+      <div class="fbox green"><b>VictoriaTraces / Logs</b><br>trace 详情与 LogsQL 检索（7d / 14d）</div>
+      <div class="fbox green"><b>终端 / 文件</b><br>判定卡与离线报告</div>
+      <div class="fbox amber"><b>VictoriaMetrics / <code>/metrics</code></b><br>长期趋势（<code>loran-server /metrics</code> 与 VM 暂未打通）</div>
+      <div class="fbox red"><b>展示只读</b><br>不提供「一键修复」按钮</div>
+    </div>
+  </div>
+
+  <figcaption>
+    <div class="legend-title">图例</div>
+    <div class="legend-grid">
+      <div class="legend-item"><span class="sw sw-box green"></span><span><b>绿 = 事实与已有后端。</b>单一来源，避免多个界面口径不一致。</span></div>
+      <div class="legend-item"><span class="sw sw-box blue"></span><span><b>蓝 = 新增展示。</b>终端判定卡与可归档报告。</span></div>
+      <div class="legend-item"><span class="sw sw-box amber"></span><span><b>琥珀 = 后端已有待衔接。</b>VT/VL 深链与 Metrics 链路。</span></div>
+      <div class="legend-item"><span class="sw sw-box grey"></span><span><b>灰虚线 = 待开发。</b>Shell 诊断 UI（07 §5 目前仅为需求项）。</span></div>
+      <div class="legend-item"><span class="sw sw-box red"></span><span><b>红 = 只读护栏。</b>展示层不给操作按钮。</span></div>
+    </div>
+    <div class="how-to"><b>要点：</b>终端给当场答案，报告给长期交接（绕开 7d/14d 保留期），VictoriaTraces/Logs 给深挖，Shell 给产品内用户。</div>
+  </figcaption>
+</figure>
+
+<h3>判定卡样例（终端与报告共用）</h3>
+<pre>结论    直连建连失败（第五关超时），非权限问题
+依据    spans.ndjson:412  credential ok
+        spans.ndjson:421  handshake Timeout，无 network_path
+        logs.ndjson:1873  同 trace / 同时间窗下无 candidate pair 选中
+对照    强制中继复采（probe 落地后用 --via turn；现阶段临时设 [webrtc] force_relay=true）：第五关 ok，network_path=Relayed
+下一步  当前网络走中继，或交网络管理员查 UDP / NAT
+置信度  高（两次采集对照）
+证据不足  输出「无法判定」+ 建议补采开关</pre>
+</section>
+
+<section id="s6">
+<h2>6. 判定规则</h2>
+<div class="table-wrap"><table>
+<tr><th>包里看到的模式</th><th>判定</th><th>下一步</th></tr>
+<tr><td><code>resolve</code> Untrusted</td><td>域名未受信 / 验签失败</td><td>走信任流程</td></tr>
+<tr><td><code>enroll</code> 失败、无客户端 key</td><td>设备没加入 Realm</td><td><code>actr app join</code></td></tr>
+<tr><td><code>credential</code> Revoked（可由 <code>loran-server</code> 日志佐证）</td><td>key 被吊销 / 成员被移除</td><td>找管理员</td></tr>
+<tr><td><code>credential</code> 已过期</td><td>凭据过期</td><td>续期</td></tr>
+<tr><td><code>signaling</code> 无响应 / TLS 失败</td><td>端点不可达</td><td>查网络 / 证书</td></tr>
+<tr><td><code>signaling</code> 401/403（联合 <code>loran-server</code> 鉴权日志）</td><td>身份未被信令接受</td><td>回查凭据与 membership</td></tr>
+<tr><td><code>handshake</code> 超时、无 <code>network_path</code>（可对照 Service 对端 / TURN 日志）</td><td>直连失败</td><td>强制中继对照（<code>--via turn</code> 或 <code>force_relay=true</code>）</td></tr>
+<tr><td>对照后 <code>Relayed</code> 成功</td><td>直连不通、中继可用</td><td>找网络管理员查 UDP / NAT</td></tr>
+<tr><td><code>attach</code> digest 不符（常由 Service 对端日志给出具体期望值）</td><td>版本不一致</td><td>核对包选择</td></tr>
+<tr><td><code>attach</code> 角色被拒（常由 Service 对端日志给出拒绝原因）</td><td>权限不足</td><td>找 owner</td></tr>
+<tr><td>前四关 ok 且信令明确返回目标离线码（如 <code>target-unavailable</code>）</td><td>对端离线（FR-NET-011）</td><td>确认对端在线状态（仅超时无回执不得直接判离线）</td></tr>
+<tr><td>采集不完整或仅文本降级缺关键段</td><td><b>无法判定</b></td><td>补采（开启 OTLP 或拉取服务端日志）</td></tr>
+</table></div>
+</section>
+
+<section id="s7">
+<h2>7. 分期与待决</h2>
+<div class="table-wrap"><table>
+<tr><th>期</th><th>内容</th><th>改运行时</th><th>产出 / 展示</th></tr>
+<tr><td>M0</td><td><b>已完成</b>：kubekey 栈部署、f1 公网域名接入、切换 OTLP HTTP（<code>vector:4318</code>）、<code>actr-hyper</code>/<code>loran-server</code> 补 <code>otlp+https://</code> 并通过端到端冒烟（含 VT/VL 同 <code>trace_id</code> 验证）；<b>待补</b>：公网写入口 Token/限流与 Vector VRL 兜底脱敏</td><td>已完成（OTLP HTTP）</td><td>公网链路已通 + 实测基线</td></tr>
+<tr><td>M1</td><td><code>fetch_victoria.py</code>（支持 <code>trace_id</code> + 时间窗/id 拉取 Front / Service / <code>loran-server</code> 三方数据）、<code>collect_local.sh</code>（Unix CLI）、文本解析、<b>导出期脱敏</b>、统一诊断包</td><td>否</td><td>标准诊断包（联网含 spans+logs，离线含 raw log+meta）</td></tr>
+<tr><td>M2</td><td>确定性分析脚本与单测：归组、七关时间线、归类、<code>facts.json</code>；<code>actr-net-triage</code> skill 跑通联网与离线降级</td><td>否</td><td><code>facts.json</code> + 终端判定卡（初版）</td></tr>
+<tr><td>M3</td><td><code>actr.connect</code> 七关 span（诊断会话保持 <code>AlwaysOn</code>，不做脆弱自定义 Sampler）、<code>otel_targets_filter</code> 改 <code>EnvFilter</code> + ICE 开关、补 HTTP <code>traceparent</code> 跨进程传播、<b>写出前脱敏</b>、本地 span/JSON 落盘（补齐 Shell/移动端/离线 <code>spans.ndjson</code>）、统一客户端模板默认关闭并透传配置</td><td>是</td><td>七关完整判定 + 离线 <code>spans.ndjson</code> + VT/VL 深链</td></tr>
+<tr><td>M4</td><td>Markdown/HTML 报告、VT/VL 深链；Shell 诊断 UI 与接口（07 §5，若共享分析逻辑须下沉为 Rust crate <code>actr-diag</code>）；可选打通 <code>loran-server /metrics</code> 与 VictoriaMetrics</td><td>按需</td><td>终端 / HTML / Shell</td></tr>
+</table></div>
+<p>M0 先验证链路与关键代码假设，M1/M2 不改运行时先跑通研发排障闭环；<b>分析脚本必须先于 skill</b>。</p>
+<h3>待决</h3>
+<ol>
+<li><b>引擎复用边界</b>：<code>facts.json</code> 计算引擎是仅停留在研发 Python 脚本（Shell UI 独立读运行时状态），还是下沉为共享 Rust crate（<code>actr-diag</code>）供 CLI / Shell / skill 共用？</li>
+<li><b>与现有 <code>debug-actr</code> skill 的关系</b>：合并为子能力，还是共用 <code>fetch_victoria.py</code> 查询层？</li>
+<li><b>公网读写安全与协议路线</b>：OTLP 公网写入口采用何种鉴权/限流（Token Header / 源 IP）；若边缘不支持 7 层 gRPC，选 4 层透传还是给 <code>actr-hyper</code> 补 OTLP HTTP？</li>
+<li><b>M3 本地 span 落盘形态</b>：带 span 上下文的 JSON 本地日志，还是独立 File SpanExporter 写 <code>spans.ndjson</code>（含 Shell / 移动端存储位置与滚动策略）。</li>
+<li><b>降级与归档口径</b>：「没执行」与「没采到」的区分口径、覆盖率低于何阈值强制「无法判定」，以及报告存放位置（终端、仓库临时目录还是 PR 附件）。</li>
+</ol>
+</section>
+
+</main>
+</div>
+</body>
+</html>

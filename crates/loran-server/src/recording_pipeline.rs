@@ -112,7 +112,12 @@ fn has_any_otlp_sink(config: &RecordingConfig) -> bool {
     ]
     .into_iter()
     .filter_map(normalize_optional_string)
-    .any(|sink| sink.starts_with("otlp+http://") || sink.starts_with("otlp+grpc://"))
+    .any(|sink| {
+        sink.starts_with("otlp+http://")
+            || sink.starts_with("otlp+https://")
+            || sink.starts_with("otlp+grpc://")
+            || sink.starts_with("otlp+grpcs://")
+    })
 }
 
 fn parse_recording_sink(uri: &str) -> Result<RecordingSink> {
@@ -124,10 +129,10 @@ fn parse_recording_sink(uri: &str) -> Result<RecordingSink> {
             .to_file_path()
             .map(RecordingSink::File)
             .map_err(|_| Error::custom(format!("Invalid file URI path '{uri}'"))),
-        "otlp+http" => Ok(RecordingSink::OtlpHttp),
-        "otlp+grpc" => Ok(RecordingSink::OtlpGrpc),
+        "otlp+http" | "otlp+https" => Ok(RecordingSink::OtlpHttp),
+        "otlp+grpc" | "otlp+grpcs" => Ok(RecordingSink::OtlpGrpc),
         other => Err(Error::custom(format!(
-            "Unsupported recording sink scheme '{other}', expected file://, otlp+http:// or otlp+grpc://"
+            "Unsupported recording sink scheme '{other}', expected file://, otlp+http(s):// or otlp+grpc(s)://"
         ))),
     }
 }
@@ -187,14 +192,32 @@ fn build_writer_from_sink(
 
 #[cfg(feature = "opentelemetry")]
 fn otlp_endpoint_from_sink_uri(uri: &str) -> Result<String> {
+    if let Some(rest) = uri.strip_prefix("otlp+https://") {
+        return Ok(format!("https://{rest}"));
+    }
     if let Some(rest) = uri.strip_prefix("otlp+http://") {
         return Ok(format!("http://{rest}"));
+    }
+    if let Some(rest) = uri.strip_prefix("otlp+grpcs://") {
+        return Ok(format!("https://{rest}"));
     }
     if let Some(rest) = uri.strip_prefix("otlp+grpc://") {
         return Ok(format!("http://{rest}"));
     }
 
     Err(Error::custom(format!("Invalid OTLP sink URI '{uri}'")))
+}
+
+#[cfg(feature = "opentelemetry")]
+fn otlp_http_signal_endpoint(endpoint: &str, signal_path: &str) -> String {
+    let trimmed = endpoint.trim_end_matches('/');
+    let base = trimmed
+        .strip_suffix("/v1/traces")
+        .or_else(|| trimmed.strip_suffix("/v1/logs"))
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    let suffix = signal_path.trim_start_matches('/');
+    format!("{base}/{suffix}")
 }
 
 #[cfg(feature = "opentelemetry")]
@@ -664,14 +687,12 @@ fn build_tracing_provider(
         }
         OtlpTransport::Http => {
             let client = build_http_client(config)?;
-            let builder = opentelemetry_otlp::SpanExporter::builder()
+            let signal_endpoint = otlp_http_signal_endpoint(&endpoint, "/v1/traces");
+            opentelemetry_otlp::SpanExporter::builder()
                 .with_http()
-                .with_endpoint(&endpoint);
-            let builder = match client {
-                Some(client) => builder.with_http_client(client),
-                None => builder,
-            };
-            builder.build()
+                .with_http_client(client)
+                .with_endpoint(&signal_endpoint)
+                .build()
         }
     }
     .map_err(|error| Error::custom(format!("Failed to build OTLP exporter: {error}")))?;
@@ -725,9 +746,46 @@ fn build_tls_config(config: &LoranConfig) -> Result<Option<ClientTlsConfig>> {
     }
 }
 
+#[cfg(feature = "opentelemetry")]
+#[derive(Debug)]
+struct BackgroundTokioRuntime(Option<tokio::runtime::Runtime>);
+
+#[cfg(feature = "opentelemetry")]
+impl BackgroundTokioRuntime {
+    fn new(thread_name: &str) -> Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .thread_name(thread_name)
+            .build()
+            .map_err(|e| Error::custom(format!("Failed to build OTLP HTTP tokio runtime: {e}")))?;
+        Ok(Self(Some(rt)))
+    }
+
+    fn handle(&self) -> tokio::runtime::Handle {
+        self.0
+            .as_ref()
+            .expect("background tokio runtime is alive until drop")
+            .handle()
+            .clone()
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+impl Drop for BackgroundTokioRuntime {
+    fn drop(&mut self) {
+        if let Some(rt) = self.0.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 #[cfg(feature = "opentelemetry")]
-struct OtlpHttpClient(reqwest::Client);
+struct OtlpHttpClient {
+    client: reqwest::Client,
+    runtime: std::sync::Arc<BackgroundTokioRuntime>,
+}
 
 #[cfg(feature = "opentelemetry")]
 #[async_trait::async_trait]
@@ -736,35 +794,41 @@ impl HttpClient for OtlpHttpClient {
         &self,
         request: Request<Bytes>,
     ) -> std::result::Result<Response<Bytes>, HttpError> {
-        let request = request.try_into()?;
-        let mut response = self.0.execute(request).await?.error_for_status()?;
-        let headers = std::mem::take(response.headers_mut());
-        let mut response = Response::builder()
-            .status(response.status())
-            .body(response.bytes().await?)?;
-        *response.headers_mut() = headers;
-        Ok(response)
+        let client = self.client.clone();
+        self.runtime
+            .handle()
+            .spawn(async move {
+                let request = request.try_into()?;
+                let mut response = client.execute(request).await?.error_for_status()?;
+                let headers = std::mem::take(response.headers_mut());
+                let mut response = Response::builder()
+                    .status(response.status())
+                    .body(response.bytes().await?)?;
+                *response.headers_mut() = headers;
+                Ok::<_, HttpError>(response)
+            })
+            .await
+            .map_err(|e| Box::new(e) as HttpError)?
     }
 }
 
-/// Build an HTTP client with the configured OTLP CA certificate, if any.
+/// Build an HTTP client using reqwest's default root CAs plus the configured
+/// OTLP CA certificate, if any.
 #[cfg(feature = "opentelemetry")]
-fn build_http_client(config: &LoranConfig) -> Result<Option<OtlpHttpClient>> {
-    match &config.recording_config().ca_cert_path {
-        Some(path) => {
-            let pem = std::fs::read(path)
-                .map_err(|e| Error::custom(format!("Failed to read OTLP CA cert '{path}': {e}")))?;
-            let certificate = reqwest::Certificate::from_pem(&pem).map_err(|e| {
-                Error::custom(format!("Failed to parse OTLP CA cert '{path}': {e}"))
-            })?;
-            let client = reqwest::Client::builder()
-                .add_root_certificate(certificate)
-                .build()
-                .map_err(|e| Error::custom(format!("Failed to build OTLP HTTP client: {e}")))?;
-            Ok(Some(OtlpHttpClient(client)))
-        }
-        None => Ok(None),
+fn build_http_client(config: &LoranConfig) -> Result<OtlpHttpClient> {
+    let mut builder = reqwest::Client::builder();
+    if let Some(path) = &config.recording_config().ca_cert_path {
+        let pem = std::fs::read(path)
+            .map_err(|e| Error::custom(format!("Failed to read OTLP CA cert '{path}': {e}")))?;
+        let certificate = reqwest::Certificate::from_pem(&pem)
+            .map_err(|e| Error::custom(format!("Failed to parse OTLP CA cert '{path}': {e}")))?;
+        builder = builder.add_root_certificate(certificate);
     }
+    let client = builder
+        .build()
+        .map_err(|e| Error::custom(format!("Failed to build OTLP HTTP client: {e}")))?;
+    let runtime = std::sync::Arc::new(BackgroundTokioRuntime::new("loran-otlp-http")?);
+    Ok(OtlpHttpClient { client, runtime })
 }
 
 /// When TLS is enabled, upgrade an `http://` OTLP endpoint to `https://`.
@@ -803,14 +867,12 @@ fn build_logs_provider(config: &LoranConfig, otlp: &OtlpEndpoint) -> Result<SdkL
         }
         OtlpTransport::Http => {
             let client = build_http_client(config)?;
-            let builder = opentelemetry_otlp::LogExporter::builder()
+            let signal_endpoint = otlp_http_signal_endpoint(&endpoint, "/v1/logs");
+            opentelemetry_otlp::LogExporter::builder()
                 .with_http()
-                .with_endpoint(&endpoint);
-            let builder = match client {
-                Some(client) => builder.with_http_client(client),
-                None => builder,
-            };
-            builder.build()
+                .with_http_client(client)
+                .with_endpoint(&signal_endpoint)
+                .build()
         }
     }
     .map_err(|e| Error::custom(format!("Failed to build OTLP logs exporter: {e}")))?;

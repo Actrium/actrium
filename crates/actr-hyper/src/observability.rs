@@ -12,9 +12,11 @@ use opentelemetry::{KeyValue, trace::TracerProvider as _};
 #[cfg(feature = "opentelemetry")]
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 #[cfg(feature = "opentelemetry")]
+use opentelemetry_http::{Bytes, HttpClient, HttpError, Request, Response};
+#[cfg(feature = "opentelemetry")]
 use opentelemetry_otlp::tonic_types::transport::{Certificate, ClientTlsConfig};
 #[cfg(feature = "opentelemetry")]
-use opentelemetry_otlp::{WithExportConfig, WithTonicConfig};
+use opentelemetry_otlp::{WithExportConfig, WithHttpConfig, WithTonicConfig};
 #[cfg(feature = "opentelemetry")]
 use opentelemetry_sdk::{
     logs::SdkLoggerProvider, propagation::TraceContextPropagator, resource::Resource,
@@ -215,18 +217,228 @@ where
 }
 
 #[cfg(feature = "opentelemetry")]
-fn build_otel_provider(config: &ObservabilityConfig) -> ActrResult<SdkTracerProvider> {
-    let tls = build_tls_config(config)?;
-    let builder = opentelemetry_otlp::SpanExporter::builder()
-        .with_tonic()
-        .with_endpoint(apply_tls_scheme(&config.tracing_endpoint, tls.is_some()));
-    let builder = match tls {
-        Some(tls) => builder.with_tls_config(tls),
-        None => builder,
-    };
-    let exporter = builder.build().map_err(|e| {
-        actr_protocol::ActrError::Internal(format!("OTLP exporter build failed: {e}"))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OtlpTransport {
+    Grpc,
+    Http,
+}
+
+#[cfg(feature = "opentelemetry")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedOtlpEndpoint {
+    transport: OtlpTransport,
+    /// Normalized `http://` or `https://` base URL (for HTTP, without a trailing
+    /// `/v1/traces` or `/v1/logs` signal suffix).
+    base_url: String,
+}
+
+/// Resolve an OTLP endpoint string into a transport (`Grpc` or `Http`) and base URL.
+///
+/// Supported forms:
+/// - `otlp+https://host[:port][/prefix]` -> OTLP HTTP over HTTPS
+/// - `otlp+http://host[:port][/prefix]`  -> OTLP HTTP (upgraded to HTTPS if `tls_enabled`)
+/// - `otlp+grpcs://host[:port]`          -> OTLP gRPC over TLS
+/// - `otlp+grpc://host[:port]`           -> OTLP gRPC (upgraded to HTTPS if `tls_enabled`)
+/// - `http(s)://.../v1/traces` or `/v1/logs` -> OTLP HTTP (signal suffix stripped to base URL)
+/// - `http(s)://host:4318[/...]`         -> OTLP HTTP (standard OTLP/HTTP port)
+/// - other `http(s)://...`               -> OTLP gRPC (default, backward compatible)
+#[cfg(feature = "opentelemetry")]
+fn resolve_otlp_endpoint(endpoint: &str, tls_enabled: bool) -> ResolvedOtlpEndpoint {
+    let trimmed = endpoint.trim();
+
+    if let Some(rest) = trimmed.strip_prefix("otlp+https://") {
+        return ResolvedOtlpEndpoint {
+            transport: OtlpTransport::Http,
+            base_url: strip_otlp_signal_suffix(&format!("https://{rest}")),
+        };
+    }
+    if let Some(rest) = trimmed.strip_prefix("otlp+http://") {
+        let url = apply_tls_scheme(&format!("http://{rest}"), tls_enabled);
+        return ResolvedOtlpEndpoint {
+            transport: OtlpTransport::Http,
+            base_url: strip_otlp_signal_suffix(&url),
+        };
+    }
+    if let Some(rest) = trimmed.strip_prefix("otlp+grpcs://") {
+        return ResolvedOtlpEndpoint {
+            transport: OtlpTransport::Grpc,
+            base_url: format!("https://{rest}"),
+        };
+    }
+    if let Some(rest) = trimmed.strip_prefix("otlp+grpc://") {
+        return ResolvedOtlpEndpoint {
+            transport: OtlpTransport::Grpc,
+            base_url: apply_tls_scheme(&format!("http://{rest}"), tls_enabled),
+        };
+    }
+
+    let normalized = apply_tls_scheme(trimmed, tls_enabled);
+    if let Ok(parsed) = url::Url::parse(&normalized) {
+        let path = parsed.path().trim_end_matches('/');
+        if path.ends_with("/v1/traces") || path.ends_with("/v1/logs") {
+            return ResolvedOtlpEndpoint {
+                transport: OtlpTransport::Http,
+                base_url: strip_otlp_signal_suffix(&normalized),
+            };
+        }
+        if parsed.port() == Some(4318) {
+            return ResolvedOtlpEndpoint {
+                transport: OtlpTransport::Http,
+                base_url: normalized.trim_end_matches('/').to_string(),
+            };
+        }
+    }
+
+    ResolvedOtlpEndpoint {
+        transport: OtlpTransport::Grpc,
+        base_url: normalized,
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+fn strip_otlp_signal_suffix(url: &str) -> String {
+    let trimmed = url.trim_end_matches('/');
+    trimmed
+        .strip_suffix("/v1/traces")
+        .or_else(|| trimmed.strip_suffix("/v1/logs"))
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+#[cfg(feature = "opentelemetry")]
+fn http_signal_endpoint(base_url: &str, signal_path: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    let suffix = signal_path.trim_start_matches('/');
+    format!("{base}/{suffix}")
+}
+
+#[cfg(feature = "opentelemetry")]
+#[derive(Debug)]
+struct BackgroundTokioRuntime(Option<tokio::runtime::Runtime>);
+
+#[cfg(feature = "opentelemetry")]
+impl BackgroundTokioRuntime {
+    fn new(thread_name: &str) -> ActrResult<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .thread_name(thread_name)
+            .build()
+            .map_err(|e| {
+                actr_protocol::ActrError::Internal(format!(
+                    "OTLP HTTP tokio runtime build failed: {e}"
+                ))
+            })?;
+        Ok(Self(Some(rt)))
+    }
+
+    fn handle(&self) -> tokio::runtime::Handle {
+        self.0
+            .as_ref()
+            .expect("background tokio runtime is alive until drop")
+            .handle()
+            .clone()
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+impl Drop for BackgroundTokioRuntime {
+    fn drop(&mut self) {
+        if let Some(rt) = self.0.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+#[derive(Debug, Clone)]
+struct OtlpHttpClient {
+    client: reqwest::Client,
+    runtime: std::sync::Arc<BackgroundTokioRuntime>,
+}
+
+#[cfg(feature = "opentelemetry")]
+#[async_trait::async_trait]
+impl HttpClient for OtlpHttpClient {
+    async fn send_bytes(
+        &self,
+        request: Request<Bytes>,
+    ) -> std::result::Result<Response<Bytes>, HttpError> {
+        let client = self.client.clone();
+        // `opentelemetry_sdk`'s BatchProcessor polls exporters on a dedicated std::thread
+        // without a Tokio reactor; run reqwest on our background Tokio runtime so DNS/TLS
+        // I/O always has a reactor regardless of caller context.
+        self.runtime
+            .handle()
+            .spawn(async move {
+                let request = request.try_into()?;
+                let mut response = client.execute(request).await?.error_for_status()?;
+                let headers = std::mem::take(response.headers_mut());
+                let mut response = Response::builder()
+                    .status(response.status())
+                    .body(response.bytes().await?)?;
+                *response.headers_mut() = headers;
+                Ok::<_, HttpError>(response)
+            })
+            .await
+            .map_err(|e| Box::new(e) as HttpError)?
+    }
+}
+
+/// Build an OTLP HTTP client using `actr-hyper`'s `reqwest::Client` (which ships
+/// with both native and webpki roots) plus an optional custom CA certificate.
+#[cfg(feature = "opentelemetry")]
+fn build_http_client(config: &ObservabilityConfig) -> ActrResult<OtlpHttpClient> {
+    let mut builder = reqwest::Client::builder();
+    if let Some(path) = &config.ca_cert_path {
+        let pem = std::fs::read(path).map_err(|e| {
+            actr_protocol::ActrError::Internal(format!(
+                "failed to read OTLP CA cert '{}': {e}",
+                path.display()
+            ))
+        })?;
+        let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| {
+            actr_protocol::ActrError::Internal(format!(
+                "failed to parse OTLP CA cert '{}': {e}",
+                path.display()
+            ))
+        })?;
+        builder = builder.add_root_certificate(cert);
+    }
+    let client = builder.build().map_err(|e| {
+        actr_protocol::ActrError::Internal(format!("OTLP HTTP client build failed: {e}"))
     })?;
+    let runtime = std::sync::Arc::new(BackgroundTokioRuntime::new("actr-otlp-http")?);
+    Ok(OtlpHttpClient { client, runtime })
+}
+
+#[cfg(feature = "opentelemetry")]
+fn build_otel_provider(config: &ObservabilityConfig) -> ActrResult<SdkTracerProvider> {
+    let resolved = resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some());
+    let exporter = match resolved.transport {
+        OtlpTransport::Grpc => {
+            let tls = build_tls_config(config, &resolved.base_url)?;
+            let builder = opentelemetry_otlp::SpanExporter::builder()
+                .with_tonic()
+                .with_endpoint(&resolved.base_url);
+            let builder = match tls {
+                Some(tls) => builder.with_tls_config(tls),
+                None => builder,
+            };
+            builder.build()
+        }
+        OtlpTransport::Http => {
+            let client = build_http_client(config)?;
+            let endpoint = http_signal_endpoint(&resolved.base_url, "/v1/traces");
+            opentelemetry_otlp::SpanExporter::builder()
+                .with_http()
+                .with_http_client(client)
+                .with_endpoint(endpoint)
+                .build()
+        }
+    }
+    .map_err(|e| actr_protocol::ActrError::Internal(format!("OTLP exporter build failed: {e}")))?;
 
     let resource = Resource::builder()
         .with_service_name(config.tracing_service_name.clone())
@@ -250,15 +462,30 @@ fn build_otel_provider(config: &ObservabilityConfig) -> ActrResult<SdkTracerProv
 /// can correlate logs with spans.
 #[cfg(feature = "opentelemetry")]
 fn build_logs_provider(config: &ObservabilityConfig) -> ActrResult<SdkLoggerProvider> {
-    let tls = build_tls_config(config)?;
-    let builder = opentelemetry_otlp::LogExporter::builder()
-        .with_tonic()
-        .with_endpoint(apply_tls_scheme(&config.tracing_endpoint, tls.is_some()));
-    let builder = match tls {
-        Some(tls) => builder.with_tls_config(tls),
-        None => builder,
-    };
-    let exporter = builder.build().map_err(|e| {
+    let resolved = resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some());
+    let exporter = match resolved.transport {
+        OtlpTransport::Grpc => {
+            let tls = build_tls_config(config, &resolved.base_url)?;
+            let builder = opentelemetry_otlp::LogExporter::builder()
+                .with_tonic()
+                .with_endpoint(&resolved.base_url);
+            let builder = match tls {
+                Some(tls) => builder.with_tls_config(tls),
+                None => builder,
+            };
+            builder.build()
+        }
+        OtlpTransport::Http => {
+            let client = build_http_client(config)?;
+            let endpoint = http_signal_endpoint(&resolved.base_url, "/v1/logs");
+            opentelemetry_otlp::LogExporter::builder()
+                .with_http()
+                .with_http_client(client)
+                .with_endpoint(endpoint)
+                .build()
+        }
+    }
+    .map_err(|e| {
         actr_protocol::ActrError::Internal(format!("OTLP logs exporter build failed: {e}"))
     })?;
 
@@ -275,11 +502,13 @@ fn build_logs_provider(config: &ObservabilityConfig) -> ActrResult<SdkLoggerProv
     Ok(logger_provider)
 }
 
-/// Build a tonic `ClientTlsConfig` from the configured CA cert, if any.
-///
-/// Returns `Ok(None)` when no `ca_cert_path` is configured (plaintext endpoint).
+/// Build a tonic `ClientTlsConfig` from the configured CA cert, or default root
+/// certificates when targeting an `https://` endpoint without a custom CA.
 #[cfg(feature = "opentelemetry")]
-fn build_tls_config(config: &ObservabilityConfig) -> ActrResult<Option<ClientTlsConfig>> {
+fn build_tls_config(
+    config: &ObservabilityConfig,
+    endpoint: &str,
+) -> ActrResult<Option<ClientTlsConfig>> {
     match &config.ca_cert_path {
         Some(path) => {
             let pem = std::fs::read(path).map_err(|e| {
@@ -290,6 +519,9 @@ fn build_tls_config(config: &ObservabilityConfig) -> ActrResult<Option<ClientTls
             })?;
             let ca = Certificate::from_pem(pem);
             Ok(Some(ClientTlsConfig::new().ca_certificate(ca)))
+        }
+        None if endpoint.starts_with("https://") => {
+            Ok(Some(ClientTlsConfig::new().with_enabled_roots()))
         }
         None => Ok(None),
     }

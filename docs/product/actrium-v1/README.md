@@ -104,6 +104,8 @@ Recommended reading order:
 12. [Reference protocol and samples](12-reference-spec.md): the manifest, Publisher/App Profile, handshake messages and terminology.
 13. [Actrium privacy marks and graph aggregation](13-privacy-state-and-aggregation.md): grounding the current security model in Tab / Front / Actr Host.
 14. [Privacy primitives, remote attestation and trusted compute](14-privacy-primitives-and-attestation.md): end-to-end encryption, the WASM/CC division of labor, RATS, key release and combined CPU/GPU/NPU attestation.
+15. [Actr network developer tools](15-network-developer-tools.zh.html) (non-normative proposal, Chinese HTML): four read-only commands for debugging Realm attachment and a staged view of the attachment path.
+16. [Tracing collection and Skills log analysis](16-network-tracing-and-log-analysis.zh.html) (non-normative design draft, Chinese HTML): stage-oriented span collection into a redacted diagnostic bundle, deterministic fact extraction by scripts, and network verdicts from a Claude Code skill.
 
 There is also non-normative [application development guidance](app-development-guidance.md): authorization and trust advice for writing a Service; it is not a platform rule.
 

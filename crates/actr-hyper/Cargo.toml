@@ -22,6 +22,7 @@ oci-engine = ["actr-protocol/oci-ipc", "dep:libc"]
 opentelemetry = [
   "actr-config/opentelemetry",
   "dep:opentelemetry",
+  "dep:opentelemetry-http",
   "dep:opentelemetry-otlp",
   "dep:opentelemetry-appender-tracing",
   "dep:opentelemetry_sdk",
@@ -78,6 +79,7 @@ hex = "0.4"
 
 # === Observability (optional) ===
 opentelemetry = { workspace = true, optional = true }
+opentelemetry-http = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }
 opentelemetry-appender-tracing = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
