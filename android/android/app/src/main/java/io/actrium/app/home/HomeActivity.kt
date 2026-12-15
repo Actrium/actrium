@@ -492,20 +492,26 @@ class HomeActivity : AppCompatActivity() {
                 // Only the failed tab's sessions are unreliable. A different
                 // displayed tab remains healthy when this attempt never embedded.
                 closeGuestSessions(setOf(tab.tabId))
-                if (!embedded && previousWebTabId != null &&
+                val webTabStillOpen = !embedded && previousWebTabId != null &&
                     GuestTabStore.tabs().any { it.tabId == previousWebTabId }
-                ) {
+                if (webTabStillOpen) {
                     // The invalidated open replaced a still-visible web page,
                     // which has no renderer registration to retain. Put it
                     // back instead of leaving the content area blank.
                     GuestTabStore.setActive(previousWebTabId)
                     restoreWebContent(previousWebTabId)
-                    viewModel.displayAddress(previousActive?.address.orEmpty())
-                } else {
-                    viewModel.displayAddress(
-                        if (retainedPreviousTab) currentTabAddress(previousActive?.tabId) else "",
-                    )
                 }
+                viewModel.displayAddress(
+                    failedOpenRollbackAddress(
+                        webTabStillOpen = webTabStillOpen,
+                        webAddress = previousActive?.address.orEmpty(),
+                        restoredGuestAddress = if (retainedPreviousTab) {
+                            currentTabAddress(previousActive?.tabId)
+                        } else {
+                            ""
+                        },
+                    ),
+                )
                 presentError(
                     "Could Not Open Guest",
                     errorMessage ?: "The Guest renderer was invalidated",
@@ -526,8 +532,20 @@ class HomeActivity : AppCompatActivity() {
             // A failed guest navigation must leave the previous page on
             // screen, same as the guest-to-guest path keeps the old surface.
             restoreWebContent(previousWebTabId)
+            // A restored web page keeps its own address: web tabs never
+            // activate a FrontRevisionRegistry entry, so the registration
+            // check cannot recognize them.
             viewModel.displayAddress(
-                if (previousRestored) currentTabAddress(previousActive?.tabId) else "",
+                failedOpenRollbackAddress(
+                    webTabStillOpen = previousWebTabId != null &&
+                        GuestTabStore.tabs().any { it.tabId == previousWebTabId },
+                    webAddress = previousActive?.address.orEmpty(),
+                    restoredGuestAddress = if (previousRestored) {
+                        currentTabAddress(previousActive?.tabId)
+                    } else {
+                        ""
+                    },
+                ),
             )
             presentError(
                 "Could Not Open Guest",
@@ -1603,3 +1621,14 @@ class HomeActivity : AppCompatActivity() {
         private val WEB_VIEW_SCHEMES = setOf("http", "https", "about", "data", "blob")
     }
 }
+
+/** The address the bar shows after a failed or invalidated verified open.
+ *  A still-open outgoing web tab keeps its own address; otherwise a
+ *  restorable previous Guest keeps its address; a blank content area clears
+ *  the bar. Web tabs never activate a [FrontRevisionRegistry] entry, so the
+ *  registration check alone cannot recognize them. */
+internal fun failedOpenRollbackAddress(
+    webTabStillOpen: Boolean,
+    webAddress: String,
+    restoredGuestAddress: String,
+): String = if (webTabStillOpen) webAddress else restoredGuestAddress
