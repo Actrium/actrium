@@ -1563,13 +1563,12 @@ impl RelayClient {
             return Ok(key);
         }
         let realm = self.session.actr_id().await.realm;
-        let key: IssuerKey = bounded_json(
-            crate::wire::webrtc::trace::inject_span_context_to_reqwest(
+        let key: IssuerKey =
+            bounded_json(crate::wire::webrtc::trace::inject_span_context_to_reqwest(
                 &tracing::Span::current(),
                 secure_http_client()?.get(self.ais_url(&format!("relay-key/{realm}/{id}"))?),
-            ),
-        )
-        .await?;
+            ))
+            .await?;
         if key.key_id != id || key.expires_at <= now_secs() {
             return Err(closed());
         }

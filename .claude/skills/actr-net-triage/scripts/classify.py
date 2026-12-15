@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic rule-based classifier implementing Doc 16 §6 (判定规则).
+"""Deterministic rule-based classifier for Actrium 7-stage network triage.
 
 Pure function of `(bundle, timeline)` -> deterministic verdict dict.
 """
@@ -19,40 +19,37 @@ def classify(bundle: dict[str, Any], timeline: dict[str, Any]) -> dict[str, Any]
     coverage = float(bundle.get("parse_coverage") or 0.0)
     first_fail = timeline.get("first_failed_stage")
 
-    # Collect top evidence refs from failed or key stages
     def refs_for(*stages: str) -> list[dict[str, str]]:
         out: list[dict[str, str]] = []
         for st in stages:
             out.extend(smap[st].get("evidence", [])[:3])
         return out
 
-    # Low coverage or completely empty bundle -> inconclusive
     if (not bundle["spans"] and not bundle["logs"]) or (mode == "text_only_degraded" and coverage < 0.5):
         return {
             "category": "inconclusive",
-            "verdict": "无法判定（采集不完整或解析覆盖率过低）",
+            "verdict": "Inconclusive (incomplete capture or low parse coverage)",
             "confidence": "low",
-            "next_step": "开启 OTLP 采集或使用 fetch_victoria.py 拉取三方（Front/Service/Loran）完整日志后重跑",
+            "next_step": "Enable OTLP export or run fetch_victoria.py to collect tri-party (Front/Service/Loran) telemetry and retry",
             "evidence": [],
             "degraded": mode == "text_only_degraded",
         }
 
-    # Check explicit 12 rules from Doc 16 §6
     if first_fail == "resolve" and smap["resolve"]["error_kind"] == "Untrusted":
         return _result(
             "resolve_untrusted",
-            "域名未受信 / 包验签失败（第一关 resolve）",
+            "Untrusted domain or package signature verification failed (stage 1: resolve)",
             mode,
-            "核对 [[trust]] 公钥配置与发布者信任链，重新走信任流程",
+            "Verify [[trust]] public key configuration and publisher trust chain",
             refs_for("resolve"),
         )
 
     if first_fail == "enroll":
         return _result(
             "enroll_missing_key",
-            "设备尚未加入 Realm 或缺少客户端密钥（第二关 enroll）",
+            "Device is not enrolled in Realm or missing client key (stage 2: enroll)",
             mode,
-            "执行 `actr app join` 完成入组并检查 `realm_client_key` 路径",
+            "Run `actr app join` to enroll and verify `realm_client_key` path",
             refs_for("enroll"),
         )
 
@@ -61,24 +58,24 @@ def classify(bundle: dict[str, Any], timeline: dict[str, Any]) -> dict[str, Any]
         if ek == "Revoked":
             return _result(
                 "credential_revoked",
-                "客户端密钥已被吊销或成员已被移除（第三关 credential）",
+                "Client key revoked or member removed (stage 3: credential)",
                 mode,
-                "联系 Realm 管理员核查成员状态并重新签发邀请",
+                "Contact the Realm administrator to verify membership and reissue an invite",
                 refs_for("credential"),
             )
         if ek == "Expired":
             return _result(
                 "credential_expired",
-                "凭据已过期（第三关 credential）",
+                "Credential expired (stage 3: credential)",
                 mode,
-                "触发凭据续期或重新注册 Issuer 凭据",
+                "Trigger credential renewal or re-register with the Issuer",
                 refs_for("credential"),
             )
         return _result(
             "credential_failed",
-            "Issuer 凭据签发或校验失败（第三关 credential）",
+            "Issuer credential bootstrap or verification failed (stage 3: credential)",
             mode,
-            "联合 loran-server Issuer 日志排查注册请求与客户端签名",
+            "Correlate with loran-server Issuer logs to inspect registration request and client signature",
             refs_for("credential"),
         )
 
@@ -88,32 +85,32 @@ def classify(bundle: dict[str, Any], timeline: dict[str, Any]) -> dict[str, Any]
         if ec == "target-unavailable":
             return _result(
                 "peer_offline",
-                "对端离线（信令明确返回 target-unavailable，前四关正常）",
+                "Peer offline (signaling explicitly returned target-unavailable after stages 1-4 succeeded)",
                 mode,
-                "确认目标 Service 节点是否在线且已注册到同一 Realm",
+                "Verify the target Service node is online and registered in the same Realm",
                 refs_for("credential", "signaling"),
             )
         if ec in ("401", "403"):
             return _result(
                 "signaling_auth_rejected",
-                f"身份未被信令接受（第四关 signaling 返回 {ec}）",
+                f"Identity rejected by signaling (stage 4: signaling returned {ec})",
                 mode,
-                "联合 loran-server 鉴权日志回查凭据、App Profile 与 membership 状态",
+                "Correlate with loran-server auth logs to verify credential, App Profile, and membership state",
                 refs_for("credential", "signaling"),
             )
         if ek == "RoleDenied":
             return _result(
                 "signaling_acl_denied",
-                "信令 ACL 拒绝转发（第四关 signaling，RoleDenied）",
+                "Signaling ACL denied relay (stage 4: signaling, RoleDenied)",
                 mode,
-                "核对通信双方 `actr.toml` 中的 `[[acl.rules]]` 双向授权规则",
+                "Check bidirectional `[[acl.rules]]` authorization rules in both peers' `actr.toml`",
                 refs_for("signaling"),
             )
         return _result(
             "signaling_unreachable",
-            f"信令端点不可达或 TLS 握手失败（第四关 signaling，{ek or 'Unreachable'}）",
+            f"Signaling endpoint unreachable or TLS handshake failed (stage 4: signaling, {ek or 'Unreachable'})",
             mode,
-            "检查网络连通性、DNS 与服务器 TLS 证书信任链",
+            "Check network reachability, DNS resolution, and TLS certificate trust chain",
             refs_for("signaling"),
         )
 
@@ -122,16 +119,16 @@ def classify(bundle: dict[str, Any], timeline: dict[str, Any]) -> dict[str, Any]
         if hs["error_kind"] == "Timeout" and not hs["network_path"]:
             return _result(
                 "handshake_direct_timeout",
-                "直连建连失败（第五关 handshake 超时，无 network_path）",
+                "Direct peer connection failed (stage 5: handshake Timeout with no network_path)",
                 mode,
-                "使用强制中继对照复采（临时设 `[webrtc] force_relay = true` 或启用 Loran Relay），若中继成功则排查 UDP / NAT",
+                "Re-capture with forced relay (temporarily set `[webrtc] force_relay = true` or enable Loran Relay); if Relayed succeeds, investigate UDP/NAT",
                 refs_for("credential", "signaling", "handshake"),
             )
         return _result(
             "handshake_failed",
-            f"第五关 handshake 失败（{hs['error_kind'] or 'unknown'}）",
+            f"Stage 5 handshake failed ({hs['error_kind'] or 'unknown'})",
             mode,
-            "对照 Service 对端与 TURN/Relay 日志检查 ICE 候选与中继配置",
+            "Compare with Service peer and TURN/Relay logs to inspect ICE candidates and relay configuration",
             refs_for("signaling", "handshake"),
         )
 
@@ -140,64 +137,62 @@ def classify(bundle: dict[str, Any], timeline: dict[str, Any]) -> dict[str, Any]
         if ek == "DigestMismatch":
             return _result(
                 "attach_digest_mismatch",
-                "版本不一致：包 digest 不符（第六关 attach）",
+                "Package version/digest mismatch (stage 6: attach)",
                 mode,
-                "核对 App Profile 包选择与本地 `.actr` 包版本/SHA-256",
+                "Verify App Profile package selection against the local `.actr` SHA-256 digest",
                 refs_for("attach"),
             )
         if ek == "RoleDenied":
             return _result(
                 "attach_role_denied",
-                "权限不足：角色或 ACL 被拒（第六关 attach）",
+                "Insufficient permissions: role or ACL denied (stage 6: attach)",
                 mode,
-                "联系 Realm Owner 检查成员角色与 `[[acl.rules]]` 配置",
+                "Contact the Realm Owner to check member role and `[[acl.rules]]`",
                 refs_for("attach"),
             )
         return _result(
             "attach_failed",
-            "第六关 attach 失败",
+            "Stage 6 attach failed",
             mode,
-            "查看 Service 对端日志确认 attach 拒绝原因",
+            "Inspect Service peer logs to determine the attach rejection reason",
             refs_for("attach"),
         )
 
     if first_fail == "data":
         return _result(
             "data_failed",
-            f"第七关数据面 RPC 失败（{smap['data']['error_kind'] or 'error'}）",
+            f"Stage 7 data-plane RPC failed ({smap['data']['error_kind'] or 'error'})",
             mode,
-            "结合 Caller 与 Service 对端日志检查路由与业务处理超时（仅超时不得直接判对端离线）",
+            "Inspect Caller and Service logs for routing or handler timeouts (do not infer peer offline from a bare timeout)",
             refs_for("handshake", "data"),
         )
 
-    # No failed stage: check if data succeeded or handshake succeeded via Relayed
     if smap["data"]["status"] == "ok":
         net_path = smap["handshake"]["network_path"] or smap["data"]["network_path"] or "unknown"
         if net_path == "Relayed":
             return _result(
                 "healthy_relayed",
-                "链路连通正常（通过 Relayed 中继路径完成数据面 RPC）",
+                "Connectivity healthy (data-plane RPC succeeded via Relayed path)",
                 mode,
-                "若预期直连，可进一步检查本机 UDP / NAT / STUN 配置",
+                "If direct P2P was expected, inspect local UDP / NAT / STUN configuration",
                 refs_for("credential", "signaling", "handshake", "data"),
                 confidence="high" if mode == "spans+logs" else "low",
             )
         return _result(
             "healthy",
-            f"链路连通正常（数据面 RPC 成功，network_path={net_path}）",
+            f"Connectivity healthy (data-plane RPC succeeded, network_path={net_path})",
             mode,
-            "无需修复；如需进一步分析耗时可在 VictoriaTraces 查看完整 Span 瀑布图",
+            "No action required; inspect the full span waterfall in VictoriaTraces if latency analysis is needed",
             refs_for("credential", "signaling", "handshake", "data"),
             confidence="high" if mode == "spans+logs" else "low",
         )
 
-    # Observed only partial stages without failure or data completion -> inconclusive
     observed = [s["stage"] for s in timeline["stages"] if s["status"] == "ok"]
     return {
         "category": "inconclusive",
-        "verdict": f"无法判定（仅观测到阶段: {', '.join(observed) or '无'}，缺少后续阶段证据）",
+        "verdict": f"Inconclusive (only observed stages: {', '.join(observed) or 'none'}; downstream evidence missing)",
         "confidence": "low",
-        "next_step": "扩大查询时间窗或补采 Front / Service / loran-server 三方 OTLP 数据",
+        "next_step": "Expand the query time window or collect tri-party (Front / Service / loran-server) OTLP telemetry",
         "evidence": refs_for(*observed[:3]),
         "degraded": mode == "text_only_degraded",
     }
@@ -214,7 +209,7 @@ def _result(
     degraded = mode == "text_only_degraded"
     conf = confidence or ("low" if degraded else "high")
     if degraded:
-        verdict = f"[组件级降级] {verdict}"
+        verdict = f"[component-level degraded] {verdict}"
     return {
         "category": category,
         "verdict": verdict,

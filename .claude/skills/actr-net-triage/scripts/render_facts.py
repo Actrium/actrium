@@ -2,7 +2,7 @@
 """Render deterministic `facts.json`, terminal verdict card, and optional
 Markdown report from a standard actr-net-triage diagnostic bundle.
 
-Same bundle always produces byte-identical `facts.json` (excluding nothing).
+The same bundle always produces byte-identical `facts.json`.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ def _build_deep_links(bundle: dict[str, Any], timeline: dict[str, Any]) -> dict[
     query_meta = bundle.get("meta", {}).get("query", {})
     tid = query_meta.get("trace_id") or ""
     if not tid:
-        # Prefer trace_id from first_failed_stage, then data stage, then first trace
         ff = timeline.get("first_failed_stage")
         for st in timeline["stages"]:
             if ff and st["stage"] == ff and st["trace_ids"]:
@@ -77,37 +76,37 @@ def build_facts(bundle_dir: Path) -> dict[str, Any]:
 def format_verdict_card(facts: dict[str, Any]) -> str:
     v = facts["verdict"]
     lines = [
-        f"结论    {v['verdict']}",
-        f"模式    {facts['mode']}（scope={facts['scope']}, parse_coverage={facts['parse_coverage']:.0%}）",
+        f"Verdict     {v['verdict']}",
+        f"Mode        {facts['mode']} (scope={facts['scope']}, parse_coverage={facts['parse_coverage']:.0%})",
     ]
     if v["evidence"]:
         for idx, ev in enumerate(v["evidence"]):
-            prefix = "依据    " if idx == 0 else "        "
+            prefix = "Evidence    " if idx == 0 else "            "
             lines.append(f"{prefix}{ev['ref']}  {ev['summary']}")
     else:
-        lines.append("依据    （无足够证据）")
-    lines.append(f"下一步  {v['next_step']}")
-    lines.append(f"置信度  {v['confidence']}")
+        lines.append("Evidence    (insufficient evidence)")
+    lines.append(f"Next Step   {v['next_step']}")
+    lines.append(f"Confidence  {v['confidence']}")
     if facts["deep_links"]:
         for k, url in facts["deep_links"].items():
-            lines.append(f"深链    {k}: {url}")
+            lines.append(f"Deep Link   {k}: {url}")
     return "\n".join(lines)
 
 
 def format_markdown_report(facts: dict[str, Any]) -> str:
     v = facts["verdict"]
     out = [
-        "# Actrium 网络接入诊断报告",
+        "# Actrium Network Connectivity Triage Report",
         "",
-        "## 判定卡",
+        "## Verdict Card",
         "",
         "```text",
         format_verdict_card(facts),
         "```",
         "",
-        "## 七关时间线",
+        "## 7-Stage Timeline",
         "",
-        "| 关 | 状态 | 最大耗时 (ms) | network_path | 错误 | Span / Log 数 |",
+        "| Stage | Status | Max Duration (ms) | network_path | Error | Spans / Logs |",
         "|---|---|---|---|---|---|",
     ]
     for st in facts["stages"]:
@@ -116,14 +115,14 @@ def format_markdown_report(facts: dict[str, Any]) -> str:
             f"| `{st['stage']}` | `{st['status']}` | {st['max_duration_ms']:.2f} | "
             f"{st['network_path'] or '-'} | {err} | {st['span_count']} / {st['log_count']} |"
         )
-    out.extend(["", "## 证据摘录", ""])
+    out.extend(["", "## Evidence Excerpts", ""])
     if v["evidence"]:
         for ev in v["evidence"]:
             out.append(f"- `{ev['ref']}`: {ev['summary']}")
     else:
-        out.append("- （无足够证据）")
+        out.append("- (insufficient evidence)")
     if facts["deep_links"]:
-        out.extend(["", "## 观测深链", ""])
+        out.extend(["", "## Observability Deep Links", ""])
         for k, url in facts["deep_links"].items():
             out.append(f"- **{k}**: {url}")
     return "\n".join(out) + "\n"

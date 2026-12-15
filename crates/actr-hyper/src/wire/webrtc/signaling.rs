@@ -1565,7 +1565,10 @@ impl WebSocketSignalingClient {
         // enabled before each state check, closing the check/subscribe race.
         let connect = async {
             use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-            let mut request = url.as_str().into_client_request().map_err(NetworkError::from)?;
+            let mut request = url
+                .as_str()
+                .into_client_request()
+                .map_err(NetworkError::from)?;
             crate::wire::webrtc::trace::inject_span_context_to_ws_request(
                 &tracing::Span::current(),
                 &mut request,

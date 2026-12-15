@@ -66,6 +66,7 @@ dependencies = [
  "num_cpus",
  "opentelemetry",
  "opentelemetry-appender-tracing",
+ "opentelemetry-http",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "prost",
