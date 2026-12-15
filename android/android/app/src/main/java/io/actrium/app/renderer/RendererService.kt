@@ -605,9 +605,22 @@ open class RendererService : Service() {
         private var active: RendererService? = null
 
         /** In-process entry point for the Guest Host's settle repaint. The
-         *  Guest Host runs in this process, so no binder hop is needed. */
+         *  Guest Host runs in this process, so no binder hop is needed.
+         *
+         *  Two duties: recover the embedded surface when the host recreated
+         *  it, and — because the renderer process has no Activity driving
+         *  vsync — force the pending Guest frame to present when a Fabric
+         *  commit would otherwise sit unpresented until the next input. */
         fun requestSurfaceReconfigure(tabId: String) {
-            active?.surfaceRecovery?.requestReconfigure(tabId)
+            val service = active ?: return
+            service.mainHandler.post {
+                val tab = service.tabs[tabId] ?: return@post
+                if (tab.needsReconfigure) {
+                    service.surfaceRecovery.requestReconfigure(tabId)
+                } else {
+                    service.surfaceRecovery.forceFrame(tabId)
+                }
+            }
         }
     }
 }

@@ -135,6 +135,83 @@ class EmbeddedSurfaceRecoveryTest {
     }
 
     @Test
+    fun forceFramePresentsWithoutAnyRecoveryMark() {
+        val fixture = Fixture()
+        val surface = FakeSurface()
+        fixture.surfaces["tab"] = surface
+
+        fixture.recovery.forceFrame("tab")
+        fixture.scheduler.advanceBy(0)
+        assertEquals(listOf(1080 to 2399), surface.relayouts)
+
+        // The restore lands after the shrunk traversal commits.
+        fixture.scheduler.advanceBy(100)
+        assertEquals(listOf(1080 to 2399, 1080 to 2400), surface.relayouts)
+        assertEquals(1, surface.requestLayouts)
+        // A repaint is not a recovery: no flags change.
+        assertFalse(surface.needsReconfigure)
+        assertFalse(surface.deadlineScheduled)
+    }
+
+    @Test
+    fun forceFrameDoesNotConsumeAPendingRecovery() {
+        val fixture = Fixture()
+        val surface = FakeSurface()
+        fixture.surfaces["tab"] = surface
+
+        fixture.recovery.markNeedsReconfigure("tab")
+        fixture.recovery.forceFrame("tab")
+        fixture.scheduler.advanceBy(0)
+        assertEquals(listOf(1080 to 2399), surface.relayouts)
+        assertTrue(surface.needsReconfigure)
+        assertTrue(surface.deadlineScheduled)
+    }
+
+    @Test
+    fun queuedForceFrameSkipsAfterANewerRecoveryIsMarked() {
+        val fixture = Fixture()
+        val surface = FakeSurface()
+        fixture.surfaces["tab"] = surface
+
+        fixture.recovery.forceFrame("tab")
+        fixture.recovery.markNeedsReconfigure("tab")
+        fixture.scheduler.advanceBy(0)
+
+        assertTrue(surface.relayouts.isEmpty())
+        assertTrue(surface.needsReconfigure)
+    }
+
+    @Test
+    fun forceFrameSkipsWhenTabWasReplaced() {
+        val fixture = Fixture()
+        val surface = FakeSurface()
+        fixture.surfaces["tab"] = surface
+
+        fixture.recovery.forceFrame("tab")
+        val replacement = FakeSurface()
+        fixture.surfaces["tab"] = replacement
+        fixture.scheduler.advanceBy(0)
+
+        assertTrue(surface.relayouts.isEmpty())
+        assertTrue(replacement.relayouts.isEmpty())
+    }
+
+    @Test
+    fun forceFrameWaitsForValidDimensions() {
+        val fixture = Fixture()
+        val surface = FakeSurface(width = 0, height = 0)
+        fixture.surfaces["tab"] = surface
+
+        fixture.recovery.forceFrame("tab")
+        fixture.scheduler.advanceBy(0)
+        assertTrue(surface.relayouts.isEmpty())
+
+        fixture.scheduler.advanceBy(100)
+        assertTrue(surface.relayouts.isEmpty())
+        assertEquals(0, surface.requestLayouts)
+    }
+
+    @Test
     fun repeatedMarkArmsAFallbackForEachRecovery() {
         val fixture = Fixture()
         val surface = FakeSurface()

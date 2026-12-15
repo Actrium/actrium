@@ -107,8 +107,10 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun removeListeners(count: Int) = Unit
 
-    /** The Guest Host's settle repaint: recover the embedded surface if the
-     *  host recreated it. No-op when nothing is pending. */
+    /** The Guest Host's settle repaint. Recovers the embedded surface when
+     *  the host recreated it, and otherwise forces the pending Guest frame
+     *  to present — the renderer process has no Activity driving vsync, so a
+     *  Fabric commit can mount without ever reaching the screen. */
     @ReactMethod
     fun requestSurfaceReconfigure(tabId: String) {
         RendererService.requestSurfaceReconfigure(tabId)
