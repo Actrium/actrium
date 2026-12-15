@@ -53,11 +53,15 @@ class RendererProcessPool(
 
     private val appContext = context.applicationContext
     private val executor = Executors.newSingleThreadExecutor()
-    /** Dedicated lane for the only blocking binder call (captureTab): a
-     *  wedged renderer main thread must never freeze the pool executor, or
-     *  every attach/close/viewport behind it would stall. A stuck capture
-     *  only occupies this sacrificial thread. */
+    /** Dedicated lane for the blocking captureTab binder call: a wedged
+     *  renderer main thread must never freeze the pool executor, or every
+     *  attach/close/viewport behind it would stall. A stuck capture only
+     *  occupies this sacrificial thread. */
     private val snapshotExecutor = Executors.newSingleThreadExecutor()
+    /** Dedicated lane for the blocking commitPackage call. A claimed commit
+     *  can wait on the renderer's swap indefinitely, so it must not occupy
+     *  the pool executor either. */
+    private val commitDispatcher = RendererCommitDispatcher()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
 
@@ -181,12 +185,12 @@ class RendererProcessPool(
                         return@embedCheck
                     }
                     // commitPackage blocks until the renderer finishes mounting
-                    // the guest (its runOnMainAndWait can take seconds), so it
-                    // must not run on Home's main thread: a slow mount would
-                    // freeze host input and the surface swap would never happen.
-                    // The binder call stays synchronous on the pool executor;
-                    // only the surface swap needs the main thread.
-                    val committed = execute {
+                    // the guest (its runOnMainAndWait can take seconds), and a
+                    // claimed swap may wait without a deadline, so it must not
+                    // occupy the pool executor: a wedged renderer would stall
+                    // attach/close/viewport for every slot. Only the surface
+                    // swap needs the main thread.
+                    val committed = commitDispatcher.dispatch {
                         val commitError = try {
                             // A dead renderer or missing stage must still enter
                             // the normal attach failure path.
@@ -440,6 +444,7 @@ class RendererProcessPool(
         }
         executor.shutdown()
         snapshotExecutor.shutdown()
+        commitDispatcher.close()
     }
 
     private fun execute(block: () -> Unit): Boolean {
