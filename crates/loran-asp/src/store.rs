@@ -1144,9 +1144,44 @@ impl Store {
                         |row| row.get(0),
                     )
                     .optional()?;
-                ensure!(last_seen.is_some_and(recent), "Service resource pool is offline");
+                ensure!(
+                    last_seen.is_some_and(recent),
+                    "Service resource pool is offline"
+                );
             }
-            ensure!(matches!(service.state.as_str(), "running" | "stopped" | "failed"), "Service has no completed deployment action");
+            if service.state == "blocked" {
+                // A previously deployed actr can lose a dependency while starting
+                // again. Supersede that task and queue normal Agent cleanup in the
+                // same transaction. An initial deployment still uses cancellation.
+                ensure!(
+                    action == Action::Delete
+                        && service.application.is_some()
+                        && service.actr_id.is_some()
+                        && service.deployment.is_some()
+                        && service.pool_id.is_some(),
+                    "only a deployed blocked Service can be deleted"
+                );
+                let active = latest_service_operation(tx, id)?;
+                ensure!(
+                    active.service_id == id
+                        && active.revision == service.revision
+                        && matches!(active.action, Action::Start | Action::Restart)
+                        && matches!(
+                            active.phase,
+                            Phase::Queued
+                                | Phase::WaitingForAgent
+                                | Phase::WaitingForInvite
+                                | Phase::Running
+                        ),
+                    "Service has no active blocked start or restart"
+                );
+                cancel_operation(tx, active, "Superseded by Service deletion")?;
+            } else {
+                ensure!(
+                    matches!(service.state.as_str(), "running" | "stopped" | "failed"),
+                    "Service has no completed deployment action"
+                );
+            }
             ensure!(
                 action != Action::Start || matches!(service.state.as_str(), "stopped" | "failed"),
                 "only stopped or failed Services can be started"
@@ -1160,8 +1195,8 @@ impl Store {
                     service.pool_id = None;
                     service.lease_id = None;
                     service.lease_until = None;
-                    let needs_retirement = service.realm.is_some()
-                        && !realm_has_other_services(tx, &service)?;
+                    let needs_retirement =
+                        service.realm.is_some() && !realm_has_other_services(tx, &service)?;
                     if needs_retirement {
                         service.state = "retiring".into();
                         operation.phase = Phase::Running;
@@ -1184,11 +1219,7 @@ impl Store {
                     service.state == "failed" && action == Action::Start,
                     "Service has not been provisioned"
                 );
-                let prior: String = tx.query_row(
-                    "SELECT document FROM operations WHERE service_id=?1 ORDER BY rowid DESC LIMIT 1",
-                    [id.to_string()], |row| row.get(0),
-                )?;
-                let previous: Operation = serde_json::from_str(&prior)?;
+                let previous = latest_service_operation(tx, id)?;
                 let mut operation = begin_operation(tx, &mut service, action)?;
                 operation.needs_realm = true;
                 operation.detail = previous
@@ -1225,25 +1256,14 @@ impl Store {
                     ),
                 "Service has no cancelable managed deployment"
             );
-            let raw: String = tx.query_row(
-                "SELECT document FROM operations WHERE service_id=?1 ORDER BY rowid DESC LIMIT 1",
-                [id.to_string()],
-                |row| row.get(0),
-            )?;
-            let mut active: Operation = serde_json::from_str(&raw)?;
+            let active = latest_service_operation(tx, id)?;
             let needs_cleanup = active.claimed
                 || active.phase == Phase::Running
                 || active.cancel_deployment
                 // Older journals or an earlier failed start can have left resources.
                 || (service.revision > 1 && service.deployment.is_some())
                 || (active.phase == Phase::Failed && service.deployment.is_some());
-            active.phase = Phase::Canceled;
-            active.detail = "Deployment canceled by administrator".into();
-            tx.execute(
-                "UPDATE operations SET task=NULL WHERE id=?1",
-                [active.id.to_string()],
-            )?;
-            save_operation(tx, &active)?;
+            cancel_operation(tx, active, "Deployment canceled by administrator")?;
 
             let mut cancellation = begin_operation(tx, &mut service, Action::Delete)?;
             cancellation.cancel_deployment = true;
@@ -2013,6 +2033,25 @@ fn load_operation(tx: &Transaction<'_>, id: Uuid) -> Result<Operation> {
     Ok(serde_json::from_str(&raw)?)
 }
 
+fn latest_service_operation(tx: &Transaction<'_>, service_id: Uuid) -> Result<Operation> {
+    let raw: String = tx.query_row(
+        "SELECT document FROM operations WHERE service_id=?1 ORDER BY rowid DESC LIMIT 1",
+        [service_id.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+fn cancel_operation(tx: &Transaction<'_>, mut operation: Operation, detail: &str) -> Result<()> {
+    operation.phase = Phase::Canceled;
+    operation.detail = detail.into();
+    tx.execute(
+        "UPDATE operations SET document=?2, task=NULL WHERE id=?1",
+        params![operation.id.to_string(), serde_json::to_string(&operation)?],
+    )?;
+    Ok(())
+}
+
 fn save_operation(tx: &Transaction<'_>, operation: &Operation) -> Result<()> {
     tx.execute(
         "UPDATE operations SET document=?2 WHERE id=?1",
@@ -2697,7 +2736,12 @@ mod tests {
     fn inline_services_reserve_together_replay_and_cancel_without_becoming_available() -> Result<()>
     {
         let (_dir, store, pool, [a, b]) = application_fixture()?;
-        let batch = || inline_specs(&store, pool, [a, b]);
+        let source = Uuid::new_v4();
+        let batch = || -> Result<_> {
+            let mut specs = inline_specs(&store, pool, [a, b])?;
+            specs.get_mut("main").unwrap().package.publisher_id = Some(source);
+            Ok(specs)
+        };
         let operation = Uuid::new_v4();
         store.delete_prepared(a)?;
         assert!(
@@ -2712,6 +2756,17 @@ mod tests {
         let replay = store.reserve_inline(operation, "batch", "main", batch()?)?;
         assert_eq!(service.service_id, replay.service_id);
         assert_eq!(service.dependency_services, replay.dependency_services);
+        assert_eq!(
+            store.service(replay.service_id)?.package.publisher_id,
+            Some(source)
+        );
+        assert_eq!(
+            store
+                .service(replay.dependency_services["worker"])?
+                .package
+                .publisher_id,
+            None
+        );
         assert!(store.inline_bindings(operation, "other").is_err());
         for id in [service.service_id, service.dependency_services["worker"]] {
             assert_eq!(store.service(id)?.state, "application_reserved");
@@ -4083,6 +4138,128 @@ mod tests {
         Ok(())
     }
 
+    fn running_dependent_pair(
+        store: &Store,
+        pool: Uuid,
+        upstream: Uuid,
+        downstream: Uuid,
+    ) -> Result<Capacity> {
+        let capacity = dependent_application(store, pool, upstream, downstream)?;
+        for (id, actor) in [
+            (upstream, "1.test@example.com"),
+            (downstream, "2.test@example.com"),
+        ] {
+            store.provisioned(
+                pending_job(store, id)?,
+                deployment_fixture(&store.service(id)?),
+                None,
+            )?;
+            let task = store
+                .poll(pool, "certificate", &capacity, &[], &[], false)?
+                .context("initial start")?;
+            assert_eq!(task.service_id, id);
+            let ready = WorkloadObservation {
+                service_id: id,
+                revision: task.revision,
+                health: WorkloadHealth::Ready,
+                reason: None,
+            };
+            let report = successful_report(&task, Some(actor.into()));
+            store.poll(pool, "certificate", &capacity, &[report], &[ready], true)?;
+            assert_eq!(store.service(id)?.state, "running");
+        }
+        Ok(capacity)
+    }
+
+    #[test]
+    fn blocked_start_of_a_stopped_actr_still_requires_agent_cleanup() -> Result<()> {
+        let (_dir, store, pool, [upstream, downstream]) = application_fixture()?;
+        let capacity = running_dependent_pair(&store, pool, upstream, downstream)?;
+        let poll =
+            |reports: &[Report]| store.poll(pool, "certificate", &capacity, reports, &[], false);
+        for (id, action) in [(downstream, Action::Stop), (upstream, Action::Delete)] {
+            store.action(id, action, &id.to_string())?;
+            let task = poll(&[])?.context("stop or delete")?;
+            assert_eq!((task.service_id, task.action), (id, action));
+            assert!(poll(&[successful_report(&task, None)])?.is_none());
+        }
+        let start = store.action(downstream, Action::Start, "start-again")?;
+        assert!(poll(&[])?.is_none());
+        assert_eq!(store.service(downstream)?.state, "blocked");
+        assert!(!store.operation(start.id)?.claimed);
+        let delete = store.action(downstream, Action::Delete, "delete-blocked")?;
+        assert_eq!(store.operation(start.id)?.phase, Phase::Canceled);
+        assert_eq!(store.service(downstream)?.pool_id, Some(pool));
+        let cleanup = poll(&[])?.context("cleanup must bypass the deleted dependency")?;
+        assert_eq!(
+            (cleanup.operation_id, cleanup.action),
+            (delete.id, Action::Delete)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_a_blocked_dependent_supersedes_its_restart_and_reclaims_capacity() -> Result<()> {
+        let (_dir, store, pool, [upstream, downstream]) = application_fixture()?;
+        // A replacement requesting the entire pool cannot fit until both actrs are gone.
+        let mut replacement = store.service(downstream)?;
+        replacement.id = Uuid::new_v4();
+        let capacity = running_dependent_pair(&store, pool, upstream, downstream)?;
+        replacement.prepared_resources = Some(Resources::from_capacity(&capacity));
+        let place_replacement = || store.tx(|tx| check_pool(tx, pool, &replacement));
+        let poll =
+            |reports: &[Report]| store.poll(pool, "certificate", &capacity, reports, &[], false);
+
+        // The Agent claimed the restart but lost its response. Redelivery must
+        // recheck dependencies after the upstream has been destroyed.
+        let restart = store.action(downstream, Action::Restart, "restart-consumer")?;
+        let old_task = poll(&[])?.context("restart task")?;
+        assert_eq!(old_task.operation_id, restart.id);
+        store.action(upstream, Action::Delete, "delete-index")?;
+        let remove = poll(&[])?.context("upstream cleanup")?;
+        assert_eq!(remove.service_id, upstream);
+        assert!(poll(&[successful_report(&remove, None)])?.is_none());
+        assert_eq!(store.service(upstream)?.state, "deleted");
+        let blocked = store.service(downstream)?;
+        assert_eq!(blocked.state, "blocked");
+        assert!(blocked.actr_id.is_some());
+        assert!(
+            store
+                .cancel_service_deployment(downstream, Uuid::new_v4())
+                .is_err()
+        );
+        for action in [Action::Start, Action::Stop, Action::Restart] {
+            assert!(store.action(downstream, action, "invalid").is_err());
+        }
+
+        let delete = store.action(downstream, Action::Delete, "delete-consumer")?;
+        assert_eq!(
+            store
+                .action(downstream, Action::Delete, "delete-consumer")?
+                .id,
+            delete.id
+        );
+        assert_eq!(delete.revision, restart.revision + 1);
+        assert_eq!(store.operation(restart.id)?.phase, Phase::Canceled);
+        assert!(store.tx(|tx| Ok(tx.query_row(
+            "SELECT task IS NULL FROM operations WHERE id=?1",
+            [restart.id.to_string()],
+            |row| row.get::<_, bool>(0),
+        )?))?);
+        let late = successful_report(&old_task, blocked.actr_id);
+        let cleanup = poll(std::slice::from_ref(&late))?.context("dependent cleanup")?;
+        assert_eq!(cleanup.operation_id, delete.id);
+        assert_eq!(cleanup.action, Action::Delete);
+        assert_eq!(store.service(downstream)?.state, "pending");
+        assert!(place_replacement().is_err());
+        assert!(poll(&[successful_report(&cleanup, None)])?.is_none());
+        assert_eq!(store.service(downstream)?.state, "retiring");
+        store.retired(store.operation(delete.id)?)?;
+        assert!(poll(&[late])?.is_none());
+        assert_eq!(store.service(downstream)?.state, "deleted");
+        place_replacement()
+    }
+
     #[test]
     fn canceling_blocked_service_releases_capacity_and_fences_old_provisioning() -> Result<()> {
         let (_dir, store, pool, [upstream, downstream]) = application_fixture()?;
@@ -4090,6 +4267,11 @@ mod tests {
         let child = pending_job(&store, downstream)?;
         store.provisioning_failed(pending_job(&store, upstream)?, "index failed".into())?;
         assert!(store.dependency_bindings(&child)?.is_none());
+        assert!(
+            store
+                .action(downstream, Action::Delete, "not-deployed")
+                .is_err()
+        );
         let request = Uuid::new_v4();
         let canceled = store.cancel_service_deployment(downstream, request)?;
         assert_eq!(
