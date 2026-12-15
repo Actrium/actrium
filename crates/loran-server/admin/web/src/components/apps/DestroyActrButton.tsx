@@ -13,10 +13,14 @@ export function DestroyActrButton({
   onConfirm: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
-  // ASP uses cancellation for managed deployments that failed before provisioning.
+  // A first start can be canceled. A blocked restart still owns a deployment.
   const canDestroy =
     service.state === "running" ||
     service.state === "stopped" ||
+    (service.state === "blocked" &&
+      service.application_managed &&
+      !!service.actr_id &&
+      service.profile_sequence != null) ||
     (service.state === "failed" &&
       (!service.application_managed || service.profile_sequence != null));
   if (!canDestroy) return null;

@@ -156,6 +156,11 @@ try {
     application_managed: true, dependency_service_ids: [], profile_sequence: index === 3 ? null : 1,
     pool_online: true, health: index === 0 ? "ready" : "unknown", actr_id: index < 2 ? "actr-" + index : null,
   }));
+  const blocked = { ...inventory.services[1], state: "blocked", dependency_service_ids: ["deleted-upstream"] };
+  inventory.services.push(
+    { ...blocked, id: "service-4", name: "Blocked restart", actr_id: "actr-4" },
+    { ...blocked, id: "service-5", name: "Blocked first start", actr_id: null },
+  );
   await page.goto(base + "/admin/services/asp?tab=prepared");
   await button(page, "Prepare actr").click();
   const prepare = page.getByRole("dialog", { name: "Prepare actr" });
@@ -173,6 +178,8 @@ try {
   assert.equal(actions.length, 0);
   assert.equal(await button(row("Notes 2"), "Destroy actr").count(), 0);
   assert.equal(await button(row("Notes 3"), "Destroy actr").count(), 0);
+  assert.equal(await button(row("Blocked restart"), "Destroy actr").count(), 1);
+  assert.equal(await button(row("Blocked first start"), "Destroy actr").count(), 0);
   await button(row("Notes 0"), "Destroy actr").click();
   await button(destroy, "Confirm destruction").click();
   await page.getByRole("alert").filter({ hasText: "ASP unavailable" }).waitFor();
@@ -199,13 +206,23 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base + "/admin" + appPath);
   const managed = page.getByRole("region", { name: "Managed actrs" });
-  await button(managed, "Destroy actr").click();
+  const item = (name) => managed.getByRole("listitem").filter({ hasText: name });
+  await button(item("Notes 1"), "Destroy actr").click();
   assert(await destroy.evaluate(d => d.scrollWidth <= d.clientWidth));
   await button(destroy, "Confirm destruction").click();
   await managed.getByText(/Notes 1/).waitFor({ state: "hidden" });
   assert.equal(actions.length, 3);
   assert.equal(actions[2].path, "/asp-management/services/service-1/actions");
   assert.equal(actions[2].body.action, "delete");
+  assert.equal(await button(item("Blocked first start"), "Cancel actr deployment").count(), 1);
+  assert.equal(await button(item("Blocked first start"), "Destroy actr").count(), 0);
+  assert.equal(await button(item("Blocked restart"), "Cancel actr deployment").count(), 0);
+  await button(item("Blocked restart"), "Destroy actr").click();
+  await button(destroy, "Confirm destruction").click();
+  await item("Blocked restart").waitFor({ state: "hidden" });
+  assert.equal(actions.length, 4);
+  assert.equal(actions[3].path, "/asp-management/services/service-4/actions");
+  assert.equal(actions[3].body.action, "delete");
   assert.deepEqual(errors, []);
   console.log("PASS Loran dependency tree, JSON switch, network restore and ASP actr destruction");
 } finally {
