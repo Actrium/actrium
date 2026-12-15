@@ -192,7 +192,9 @@ pub(super) async fn prepare(
             "Application changes are disabled on this node.",
         ));
     }
-    package_store(&state)?;
+    if input.publisher_id.is_none() {
+        package_store(&state)?;
+    }
     let service = hosted_asp(&state)?
         .prepare_published(input)
         .await
@@ -1457,6 +1459,30 @@ mod tests {
             "signaling":[], "ice":[], "apps_base":"https://provider.example/actr/apps/"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn inline_request_keeps_a_separate_source_for_each_service() {
+        let publisher = Uuid::new_v4();
+        let service = json!({
+            "service_digest": "a".repeat(64), "pool_id": Uuid::new_v4(),
+            "resources": {"cpu_millis":100, "memory_bytes":1024, "storage_bytes":2048}
+        });
+        let mut request = json!({
+            "name":"Chat", "template_id":"chat","request_id":Uuid::new_v4(),
+            "owner_device_public_key":"owner",
+            "services":{"chat":service, "worker":service}
+        });
+        request["services"]["worker"]["service_digest"] = json!("b".repeat(64));
+        request["services"]["chat"]["publisher_id"] = json!(publisher);
+        let ApplicationRequest::Inline(parsed) = serde_json::from_value(request.clone()).unwrap()
+        else {
+            panic!("expected inline services");
+        };
+        assert_eq!(parsed.services["chat"].publisher_id, Some(publisher));
+        assert_eq!(parsed.services["worker"].publisher_id, None);
+        request["services"]["worker"]["publisher_url"] = json!("https://other.example");
+        assert!(serde_json::from_value::<ApplicationRequest>(request).is_err());
     }
 
     #[test]

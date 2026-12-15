@@ -2697,7 +2697,12 @@ mod tests {
     fn inline_services_reserve_together_replay_and_cancel_without_becoming_available() -> Result<()>
     {
         let (_dir, store, pool, [a, b]) = application_fixture()?;
-        let batch = || inline_specs(&store, pool, [a, b]);
+        let source = Uuid::new_v4();
+        let batch = || -> Result<_> {
+            let mut specs = inline_specs(&store, pool, [a, b])?;
+            specs.get_mut("main").unwrap().package.publisher_id = Some(source);
+            Ok(specs)
+        };
         let operation = Uuid::new_v4();
         store.delete_prepared(a)?;
         assert!(
@@ -2712,6 +2717,17 @@ mod tests {
         let replay = store.reserve_inline(operation, "batch", "main", batch()?)?;
         assert_eq!(service.service_id, replay.service_id);
         assert_eq!(service.dependency_services, replay.dependency_services);
+        assert_eq!(
+            store.service(replay.service_id)?.package.publisher_id,
+            Some(source)
+        );
+        assert_eq!(
+            store
+                .service(replay.dependency_services["worker"])?
+                .package
+                .publisher_id,
+            None
+        );
         assert!(store.inline_bindings(operation, "other").is_err());
         for id in [service.service_id, service.dependency_services["worker"]] {
             assert_eq!(store.service(id)?.state, "application_reserved");

@@ -674,14 +674,15 @@ impl Server {
         })
     }
 
-    pub async fn verified_service_archive(
+    // Profile generation, explicit preparation and inline reservation must
+    // use the same trust and download path. Never fetch a template's href.
+    async fn resolve_service_package(
         &self,
         service_digest: &str,
         publisher_id: Option<Uuid>,
-    ) -> Api<std::path::PathBuf> {
-        let state = self.state.clone();
-        let package = if let Some(id) = publisher_id {
-            let state = state.clone();
+    ) -> Api<crate::protocol::Package> {
+        let state = &self.state;
+        Ok(if let Some(id) = publisher_id {
             let publisher = store_blocking({
                 let state = state.clone();
                 move || state.store.publisher(id)
@@ -696,8 +697,18 @@ impl Server {
                 .loran
                 .prepare_package(service_digest, None, &state.catalog)
                 .await?
-        };
-        Ok(state.catalog.path(&package.service.sha256)?)
+        })
+    }
+
+    pub async fn verified_service_archive(
+        &self,
+        service_digest: &str,
+        publisher_id: Option<Uuid>,
+    ) -> Api<std::path::PathBuf> {
+        let package = self
+            .resolve_service_package(service_digest, publisher_id)
+            .await?;
+        Ok(self.state.catalog.path(&package.service.sha256)?)
     }
 
     // Prepare verifies the package independently of the UI's signed form projection.
@@ -733,9 +744,8 @@ impl Server {
         let service = match existing {
             Some(service) => service,
             None => {
-                let package = state
-                    .loran
-                    .prepare_package(&input.service_digest, None, &state.catalog)
+                let package = self
+                    .resolve_service_package(&input.service_digest, input.publisher_id)
                     .await?;
                 let name = input.name;
                 let pool = input.pool_id;
@@ -804,11 +814,11 @@ impl Server {
             {
                 return Err(invalid("Invalid Service binding in the selected template"));
             }
-            let package = state
-                .loran
-                .prepare_package(&spec.service_digest, None, &state.catalog)
+            let package = self
+                .resolve_service_package(&spec.service_digest, spec.publisher_id)
                 .await?;
-            if package.service.actor_type != reference.r#type
+            if package.service.sha256 != spec.service_digest
+                || package.service.actor_type != reference.r#type
                 || (!reference.dependencies.is_empty() && package.profile != "actr.component/1")
             {
                 return Err(invalid(
