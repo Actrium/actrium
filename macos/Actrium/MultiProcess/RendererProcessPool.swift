@@ -171,7 +171,7 @@ final class RendererProcessPool: ObservableObject {
             return nil
         }
     }()
-    func officePreview(for tabId: UUID) -> GuestOfficePreview? { fileImport.officePreviews[tabId] }
+    func nativePreview(for tabId: UUID) -> GuestNativePreview? { fileImport.nativePreviews[tabId] }
     var documentWindow: ((UUID, Int) -> NSWindow?)?
     var filePreviewWindow: ((UUID, Int) throws -> NSWindow)? {
         didSet { fileImport.previewWindow = filePreviewWindow }

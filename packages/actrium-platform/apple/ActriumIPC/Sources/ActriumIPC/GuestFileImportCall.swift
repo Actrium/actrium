@@ -94,7 +94,7 @@ public struct GuestFileAccessCall: Codable, Sendable {
     public static let chunkBytes = 256 * 1024
     public static let previewBytes = 2 * 1024 * 1024
 
-    public enum Operation: String, Codable, Sendable { case read, image, thumbnail, preview, pdfPage, officeLayout, external, release }
+    public enum Operation: String, Codable, Sendable { case read, image, thumbnail, preview, pdfPage, previewLayout, external, release }
 
     public struct Cancellation: Codable, Sendable {
         public static let event = "com.actrium.fileAccess.cancel"
@@ -112,9 +112,9 @@ public struct GuestFileAccessCall: Codable, Sendable {
     public let fileId: UUID
     public let operation: Operation
     public let offset: Int?
-    public let office: OfficeLayout?
+    public let placement: PreviewLayout?
 
-    public struct OfficeLayout: Codable, Sendable {
+    public struct PreviewLayout: Codable, Sendable {
         public let session: Int
         /// Points from the top of the tab. A nil inset detaches this session.
         public let top: Double?
@@ -130,8 +130,8 @@ public struct GuestFileAccessCall: Codable, Sendable {
     }
 
     public init(reloadKey: Int, fileId: UUID, operation: Operation, offset: Int? = nil,
-                office: OfficeLayout? = nil) {
-        self.office = office
+                placement: PreviewLayout? = nil) {
+        self.placement = placement
         id = UUID()
         self.reloadKey = reloadKey
         self.fileId = fileId

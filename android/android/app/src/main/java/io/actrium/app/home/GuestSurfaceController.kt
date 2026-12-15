@@ -16,6 +16,7 @@ import io.actrium.app.renderer.RendererProcessPool
 class GuestSurfaceController(
     private val surfaceView: SurfaceView,
     private val pool: RendererProcessPool,
+    private val onDisplay: (String?) -> Unit,
 ) : SurfaceHolder.Callback {
 
     private data class DisplayedGuest(
@@ -37,6 +38,10 @@ class GuestSurfaceController(
     private var surfaceReady = false
     private var pendingSurfaceAttach: (() -> Unit)? = null
     private var displayed: DisplayedGuest? = null
+        set(value) {
+            field = value
+            onDisplay(value?.tabId)
+        }
     private var pendingGuest: PendingGuest? = null
 
     init {

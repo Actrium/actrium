@@ -4,11 +4,21 @@ internal static class ActrFileReferenceTests
 {
     internal static async Task RunAsync()
     {
+        var id = Guid.NewGuid();
+        var replacement = new ActrVideoSession(id, 2);
+        Check(!replacement.Matches(id, 1));
+        Check(!replacement.Matches(Guid.NewGuid(), 2));
+        Check(replacement.Matches(id, 2));
+
         var root = Directory.CreateTempSubdirectory("actrium-selected-files-");
         try
         {
             Check(ActrFileReferences.IsOfficeDocument("Budget.XLSX"));
             Check(ActrFileReferences.IsOfficeDocument("deck.ppt"));
+            foreach (var ext in new[] { "MP4", "MOV", "m4v", "webm", "mkv", "avi", "mpeg", "mpg", "3gp" })
+                Check(ActrFileReferences.IsVideoDocument("movie." + ext));
+            Check(!ActrFileReferences.IsVideoDocument("movie.mp4.exe"));
+            Check(!ActrFileReferences.IsVideoDocument("playlist.m3u8"));
             Check(ActrFileReferences.IsPdfDocument("book.PDF"));
             Check(!ActrFileReferences.IsPdfDocument("book.pdf.exe"));
             Check(ActrFileReferences.IsTextDocument("notes.MARKDOWN"));

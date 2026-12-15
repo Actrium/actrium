@@ -303,6 +303,71 @@ final class GuestFileAccessTests: XCTestCase {
         }
     }
 
+    func testRepeatedVideoPreparationSharesTheWriteAndReleaseRemovesTheFile() async throws {
+        let tab = UUID(), window = UUID()
+        let data = Data([1, 2, 3])
+        let id = try seed(data, name: "clip.mp4", tabId: tab, windowId: window)
+        let fileId = try XCTUnwrap(UUID(uuidString: id))
+        defer { GuestFileImportModule.discardCachedFiles(forTab: tab, windowId: window) }
+        func prepare() throws -> Task<URL, Error> {
+            try GuestFileImportModule.prepareDocument(fileId, tabId: tab.uuidString, reloadKey: 7,
+                                                      windowId: window.uuidString)
+        }
+        // No suspension between requests: the first main-actor task cannot have finished.
+        let first = try prepare()
+        let second = try prepare()
+        XCTAssertEqual(first, second)
+        let url = try await second.value
+        XCTAssertEqual(try Data(contentsOf: url), data)
+        GuestFileImportModule.discardCachedFiles(forTab: tab, windowId: window)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertThrowsError(try prepare())
+    }
+
+    func testReleaseDuringSharedPreparationInvalidatesBothWaiters() async throws {
+        let tab = UUID(), window = UUID()
+        let id = try seed(Data([1]), name: "clip.mp4", tabId: tab, windowId: window)
+        let fileId = try XCTUnwrap(UUID(uuidString: id))
+        let tasks = try (0..<2).map { _ in
+            try GuestFileImportModule.prepareDocument(fileId, tabId: tab.uuidString, reloadKey: 7,
+                                                      windowId: window.uuidString)
+        }
+        GuestFileImportModule.discardCachedFiles(forTab: tab, windowId: window)
+        for task in tasks {
+            if case .success = await task.result { XCTFail("Released file became available") }
+        }
+    }
+
+    func testStaleVideoCloseKeepsTheReplacement() {
+        let replacement = GuestVideoPreview(session: 2)
+        var current: GuestVideoPreview? = replacement
+        current = current?.closing(session: 1)
+        XCTAssertTrue(current === replacement)
+        current = current?.closing(session: 2)
+        XCTAssertNil(current)
+    }
+
+    func testVideoPlacementChecksScopeAndRejectsNonVideoAttachments() throws {
+        let tab = UUID()
+        let window = UUID()
+        let id = try seed(Data([0]), name: "file.txt", tabId: tab, windowId: window)
+        defer { GuestFileImportModule.discardCachedFiles(forTab: tab, windowId: window) }
+        let module = GuestFileImportModule()
+        for owner in [window, UUID()] {
+            let settled = expectation(description: "reject an invalid video mount")
+            module.setPreviewLayoutInWindow(
+                tab.uuidString, reloadKey: 7, windowId: owner.uuidString, fileId: id,
+                placement: ["session": 1, "top": 52],
+                resolver: { _ in XCTFail("Unexpected player"); settled.fulfill() },
+                rejecter: { code, _, _ in
+                    XCTAssertEqual(code, "file_access_failed")
+                    settled.fulfill()
+                }
+            )
+            wait(for: [settled], timeout: 3)
+        }
+    }
+
     func testPDFPageRequiresAnOwnedPDFAndValidIndex() throws {
         let tab = UUID()
         let window = UUID()

@@ -1,14 +1,16 @@
 import AppKit
+import AVKit
 import Quartz
 
-/// The RN header lives in the renderer. Only Quick Look lives above its remote content layer.
+/// The RN header lives in the renderer. Quick Look and AVKit share the space below it.
 @MainActor
-final class GuestOfficePreview: NSView {
+final class GuestNativePreview: NSView {
     let fileId: UUID
     let reloadKey: Int
     private let session: Int
     private let top: CGFloat
     private var preview: QLPreviewView?
+    private var video: AVPlayerView?
 
     init(fileId: UUID, reloadKey: Int, session: Int, top: CGFloat) {
         self.fileId = fileId
@@ -42,11 +44,22 @@ final class GuestOfficePreview: NSView {
         view.previewItem = url as NSURL
     }
 
+    func showVideo(_ player: AVPlayer, on surface: RendererSurfaceHostView) {
+        attach(to: surface)
+        let view = AVPlayerView(frame: bounds)
+        view.autoresizingMask = [.width, .height]
+        view.controlsStyle = .floating
+        view.showsFullScreenToggleButton = true
+        view.player = player
+        video = view
+        addSubview(view)
+    }
+
     func attach(to surface: RendererSurfaceHostView) {
         if superview !== surface {
             detach()
             surface.addSubview(self)
-            surface.officePreview = self
+            surface.nativePreview = self
         }
         updateFrame(in: surface)
     }
@@ -56,14 +69,18 @@ final class GuestOfficePreview: NSView {
         let next = NSRect(x: area.minX, y: area.minY + top, width: area.width, height: max(0, area.height - top))
         if frame != next { frame = next }
         let hidden = !surface.isFocusedTab || !surface.allowsInput || frame.isEmpty
-        if hidden && !isHidden { relinquishFocus(in: surface) }
+        if hidden && !isHidden {
+            video?.player?.pause()
+            relinquishFocus(in: surface)
+        }
         if isHidden != hidden { isHidden = hidden }
     }
 
     func detach() {
+        video?.player?.pause()
         guard let surface = superview as? RendererSurfaceHostView else { return }
         relinquishFocus(in: surface)
-        surface.officePreview = nil
+        surface.nativePreview = nil
         removeFromSuperview()
     }
 
@@ -74,6 +91,9 @@ final class GuestOfficePreview: NSView {
 
     func finish() {
         detach()
+        video?.player?.replaceCurrentItem(with: nil)
+        video?.player = nil
+        video = nil
         preview?.close()
         preview = nil
     }

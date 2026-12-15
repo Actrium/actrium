@@ -50,7 +50,7 @@ final class RendererFileImport {
     private let makePicker: () -> any FileImportPicking
     private let timeout: TimeInterval
     private let fileIO: RendererFileIO
-    private(set) var officePreviews: [UUID: GuestOfficePreview] = [:]
+    private(set) var nativePreviews: [UUID: GuestNativePreview] = [:]
     private var pending: [UUID: Pending] = [:]
     private var references: [UUID: (reloadKey: Int, files: [UUID: RendererLocalFile])] = [:]
     private var accesses: [UUID: [UUID: PendingAccess]] = [:]
@@ -90,8 +90,8 @@ final class RendererFileImport {
     }
 
     func update(tabId: UUID, reloadKey: Int) {
-        if let preview = officePreviews[tabId], preview.reloadKey != reloadKey {
-            officePreviews.removeValue(forKey: tabId)?.finish()
+        if let preview = nativePreviews[tabId], preview.reloadKey != reloadKey {
+            nativePreviews.removeValue(forKey: tabId)?.finish()
         }
         if references[tabId]?.reloadKey != reloadKey { references.removeValue(forKey: tabId) }
         accesses[tabId]?.values.filter { $0.reloadKey != reloadKey }.forEach { $0.task.cancel() }
@@ -102,7 +102,7 @@ final class RendererFileImport {
     }
 
     func close(tabId: UUID) {
-        officePreviews.removeValue(forKey: tabId)?.finish()
+        nativePreviews.removeValue(forKey: tabId)?.finish()
         references.removeValue(forKey: tabId)
         accesses[tabId]?.values.forEach { $0.task.cancel() }
         cancel(tabId: tabId)
@@ -128,17 +128,17 @@ final class RendererFileImport {
         immediate: (GuestFileAccessReply) -> Void
     ) {
         guard accesses[tabId]?[call.id] == nil else { return }
-        if call.operation == .officeLayout, let placement = call.office, placement.top == nil {
-            if officePreviews[tabId]?.matches(fileId: call.fileId, reloadKey: call.reloadKey, session: placement.session) == true {
-                officePreviews.removeValue(forKey: tabId)?.finish()
+        if call.operation == .previewLayout, let placement = call.placement, placement.top == nil {
+            if nativePreviews[tabId]?.matches(fileId: call.fileId, reloadKey: call.reloadKey, session: placement.session) == true {
+                nativePreviews.removeValue(forKey: tabId)?.finish()
             }
             immediate(.init(id: call.id))
             return
         }
         if call.operation == .release {
             if references[tabId]?.reloadKey == call.reloadKey {
-                if officePreviews[tabId]?.fileId == call.fileId {
-                    officePreviews.removeValue(forKey: tabId)?.finish()
+                if nativePreviews[tabId]?.fileId == call.fileId {
+                    nativePreviews.removeValue(forKey: tabId)?.finish()
                 }
                 references[tabId]?.files.removeValue(forKey: call.fileId)
             }
@@ -148,8 +148,8 @@ final class RendererFileImport {
         do {
             let selected = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
             let lease = try fileIO.reserve(tabId: tabId)
-            if call.operation == .officeLayout {
-                try beginOfficePreview(call, file: selected, tabId: tabId)
+            if call.operation == .previewLayout {
+                try beginNativePreview(call, file: selected, tabId: tabId)
             }
             let task = Task {
                 defer {
@@ -200,8 +200,8 @@ final class RendererFileImport {
                 return .init(id: call.id, data: page.jpeg,
                              page: .init(count: page.count, width: page.width, height: page.height))
             }
-            if call.operation == .officeLayout {
-                try await showOfficePreview(call, tabId: tabId, selected: selected, lease: lease)
+            if call.operation == .previewLayout {
+                try await showNativePreview(call, tabId: tabId, selected: selected, lease: lease)
                 return .init(id: call.id)
             }
             if call.operation == .preview || call.operation == .external {
@@ -217,7 +217,8 @@ final class RendererFileImport {
                 }
                 let url = try await lease.perform { try selected.documentURL() }
                 _ = try authorizedPreviewWindow(call, tabId: tabId)
-                guard call.operation == .external || !Self.isOfficeDocument(name) else { throw PreviewFailure.unsupported }
+                guard call.operation == .external || !(Self.isOfficeDocument(name) || GuestVideo.supports(name))
+                else { throw PreviewFailure.unsupported }
                 try Self.openExternal(url)
                 return .init(id: call.id)
             }
@@ -225,7 +226,7 @@ final class RendererFileImport {
                 switch call.operation {
                 case .read: try selected.read(offset: call.offset ?? -1, count: GuestFileAccessCall.chunkBytes)
                 case .image, .thumbnail: try selected.image(thumbnail: call.operation == .thumbnail)
-                case .release, .preview, .pdfPage, .officeLayout, .external: nil
+                case .release, .preview, .pdfPage, .previewLayout, .external: nil
                 }
             }
             _ = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
@@ -243,48 +244,53 @@ final class RendererFileImport {
         return window
     }
 
-    private func beginOfficePreview(_ call: GuestFileAccessCall, file: RendererLocalFile, tabId: UUID) throws {
-        guard let placement = call.office, placement.isValid, let top = placement.top,
-              Self.isOfficeDocument(file.reference.name) else { throw PreviewFailure.unsupported }
+    private func beginNativePreview(_ call: GuestFileAccessCall, file: RendererLocalFile, tabId: UUID) throws {
+        guard let placement = call.placement, placement.isValid, let top = placement.top,
+              Self.isOfficeDocument(file.reference.name) || GuestVideo.supports(file.reference.name) else { throw PreviewFailure.unsupported }
         _ = try authorizedPreviewWindow(call, tabId: tabId)
-        officePreviews.removeValue(forKey: tabId)?.finish()
-        officePreviews[tabId] = GuestOfficePreview(fileId: call.fileId, reloadKey: call.reloadKey,
+        nativePreviews.removeValue(forKey: tabId)?.finish()
+        nativePreviews[tabId] = GuestNativePreview(fileId: call.fileId, reloadKey: call.reloadKey,
                                                  session: placement.session, top: top)
     }
 
-    private func showOfficePreview(
+    private func showNativePreview(
         _ call: GuestFileAccessCall, tabId: UUID, selected: RendererLocalFile, lease: RendererFileIO.Lease
     ) async throws {
-        guard let placement = call.office, let preview = officePreviews[tabId],
+        guard let placement = call.placement, let preview = nativePreviews[tabId],
               preview.matches(fileId: call.fileId, reloadKey: call.reloadKey, session: placement.session) else {
             throw CancellationError()
         }
         do {
             let url = try await lease.perform { try selected.documentURL() }
-            guard officePreviews[tabId] === preview else { throw CancellationError() }
+            let player = GuestVideo.supports(selected.reference.name) ? try await GuestVideo.player(for: url) : nil
+            if player != nil { _ = try await lease.perform { try selected.documentURL() } }
+            guard nativePreviews[tabId] === preview else { throw CancellationError() }
             let window = try authorizedPreviewWindow(call, tabId: tabId)
             guard let surface = ViewBridgeCoordinatorManager.shared.existingRendererSurface(for: tabId),
                   surface.window === window, surface.isFocusedTab, surface.allowsInput else {
                 throw PreviewFailure.inactive
             }
-            try preview.show(url, on: surface)
+            if let player {
+                preview.showVideo(player, on: surface)
+            } else {
+                try preview.show(url, on: surface)
+            }
         } catch {
-            if officePreviews[tabId] === preview { officePreviews.removeValue(forKey: tabId)?.finish() }
+            if nativePreviews[tabId] === preview { nativePreviews.removeValue(forKey: tabId)?.finish() }
             throw error
         }
     }
 
     private static let externalExtensions: Set<String> = [
         "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "rtf",
-        "odt", "ods", "odp", "pages", "numbers", "key", "epub", "mp4",
-        "mov", "m4v", "webm", "mkv", "avi", "mpeg", "mpg", "3gp",
+        "odt", "ods", "odp", "pages", "numbers", "key", "epub",
         "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aif",
         "aiff", "zip", "7z", "rar", "tar", "gz", "tgz", "bz2",
         "xz",
     ]
 
     static func allowsExternalPreview(_ name: String) -> Bool {
-        isOfficeDocument(name) || externalExtensions.contains((name as NSString).pathExtension.lowercased())
+        isOfficeDocument(name) || GuestVideo.supports(name) || externalExtensions.contains((name as NSString).pathExtension.lowercased())
     }
 
     private static func openExternal(_ url: URL) throws {

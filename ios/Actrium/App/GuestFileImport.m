@@ -53,6 +53,21 @@ RCT_EXTERN_METHOD(pickReferencedInWindow:(NSString *)tabId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(setPreviewLayout:(NSString *)tabId
+                  reloadKey:(nonnull NSNumber *)reloadKey
+                  fileId:(NSString *)fileId
+                  placement:(NSDictionary *)placement
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(setPreviewLayoutInWindow:(NSString *)tabId
+                  reloadKey:(nonnull NSNumber *)reloadKey
+                  windowId:(NSString *)windowId
+                  fileId:(NSString *)fileId
+                  placement:(NSDictionary *)placement
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(accessFile:(NSString *)tabId
                   reloadKey:(NSNumber *)reloadKey
                   operation:(NSString *)operation

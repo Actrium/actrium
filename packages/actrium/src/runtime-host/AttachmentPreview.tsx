@@ -1,5 +1,6 @@
 import React from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, View, useColorScheme } from 'react-native';
+import type { NativePreview } from './native-preview';
 import { Action, type PreviewControls } from './PreviewControls';
 import { PDFPreview } from './PDFPreview';
 import { CachedImagePreview } from './CachedImagePreview';
@@ -101,16 +102,16 @@ export function AttachmentPreview({ preview, Markdown, copy, close }: Props) {
   </View>;
 }
 
-let nextOfficeSession = 0;
+let nextPreviewSession = 0;
 
-function OfficeBody({ preview, fail }: {
-  preview: Extract<Preview, { kind: 'office' }>; fail: () => void;
+function NativeBody({ preview, fail }: {
+  preview: NativePreview; fail: () => void;
 }) {
   const [top, setTop] = React.useState<number>();
   const [ready, setReady] = React.useState(false);
   React.useLayoutEffect(() => {
     if (top == null) return;
-    const session = ++nextOfficeSession;
+    const session = ++nextPreviewSession;
     let active = true;
     setReady(false);
     preview.place(session, top).then(() => {
@@ -121,12 +122,12 @@ function OfficeBody({ preview, fail }: {
     return () => {
       active = false;
       preview.place(session, null).catch(() => {
-        console.warn('[Actrium] Could not detach the Office preview.');
+        console.warn('[Actrium] Could not detach the native preview.');
       });
     };
   }, [preview, top, fail]);
 
-  return <View testID="preview-office" style={{ flex: 1, justifyContent: 'center' }}
+  return <View testID={`preview-${preview.kind}`} style={{ flex: 1, justifyContent: 'center' }}
     onLayout={({ nativeEvent: { layout } }) => setTop(layout.height > 0 && layout.width > 0 ? layout.y : undefined)}>
     {!ready && <ActivityIndicator />}
   </View>;
@@ -138,10 +139,11 @@ function PreviewBody({ preview, Markdown, controls, failed, dark }: Pick<Props, 
   if (failed) return <View style={{ flex: 1, justifyContent: 'center', padding: 24 }}>
     <Text testID="preview-error" style={{ color: controls.foreground, textAlign: 'center' }}>
       {'uri' in preview ? 'Could not load this image.' : preview.kind === 'office'
-        ? 'Could not preview this Office document.' : 'This PDF is locked or could not be read.'}
+        ? 'Could not preview this Office document.' : preview.kind === 'video'
+        ? 'Could not play this video.' : 'This PDF is locked or could not be read.'}
     </Text>
   </View>;
-  if ('kind' in preview && preview.kind === 'office') return <OfficeBody preview={preview} fail={controls.fail} />;
+  if ('place' in preview) return <NativeBody preview={preview} fail={controls.fail} />;
   if ('text' in preview) return <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 18 }}>
     <DocumentBody preview={preview} Markdown={Markdown} dark={dark} />
   </ScrollView>;

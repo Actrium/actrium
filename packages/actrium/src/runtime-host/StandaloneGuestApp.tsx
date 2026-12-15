@@ -54,6 +54,7 @@ import {
 import { Supramark } from './guest-markdown-renderer';
 import { Svg } from './guest-svg-renderer';
 import { DocumentSelectionSurface } from './DocumentSelectionSurface';
+import { nativePreview, type PreviewPlacement } from './native-preview';
 import { AttachmentPreview } from './AttachmentPreview';
 import { textPreview, type AttachmentPreview as Preview } from './text-preview';
 import { verifyRuntimeCapabilityManifestJSON } from './runtime-capability-verify';
@@ -256,8 +257,9 @@ type FileImportBridge = {
   pickCachedInWindow?: WindowedNativePick;
   pickReferenced?: NativePick;
   pickReferencedInWindow?: WindowedNativePick;
-  setOfficePreview?(
-    tabId: string, reloadKey: number, fileId: string, placement: { session: number; top?: number }
+  setPreviewLayout?(tabId: string, reloadKey: number, fileId: string, placement: PreviewPlacement): Promise<void>;
+  setPreviewLayoutInWindow?(
+    tabId: string, reloadKey: number, windowId: string, fileId: string, placement: PreviewPlacement
   ): Promise<void>;
   accessFile?(
     tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external',
@@ -524,6 +526,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const nativePickReferenced = tab.windowId && fileImport?.pickReferencedInWindow
       ? fileImport.pickReferencedInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
       : fileImport?.pickReferenced?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const setPreviewLayout = tab.windowId && fileImport?.setPreviewLayoutInWindow
+      ? fileImport.setPreviewLayoutInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileImport?.setPreviewLayout?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const accessReferencedFile = tab.windowId && fileImport?.accessFileInWindow
       ? fileImport.accessFileInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
       : fileImport?.accessFile?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
@@ -624,11 +629,10 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         };
         const openExternal = async () => { await access('external'); };
         await previewRequests.open<Preview>(fileId, async () => {
-          if (reference && name && /\.(docx?|xlsx?|pptx?)$/i.test(name) && fileImport?.setOfficePreview) {
-            const update = fileImport.setOfficePreview.bind(fileImport, tab.id, tab.reloadKey ?? 0, fileId);
-            const place = (session: number, top: number | null) =>
-              update(top === null ? { session } : { session, top });
-            return { fileId, name, kind: 'office', place, openExternal };
+          if (reference && name && setPreviewLayout) {
+            const native = nativePreview(fileId, name, Platform.OS === 'macos',
+              placement => setPreviewLayout(fileId, placement), openExternal);
+            if (native) return native;
           }
           if (reference && name && /\.pdf$/i.test(name)) {
             return { fileId, name, kind: 'pdf', page: index => access('pdfPage', index), openExternal };

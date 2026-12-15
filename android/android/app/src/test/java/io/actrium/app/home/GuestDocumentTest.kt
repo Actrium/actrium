@@ -6,6 +6,29 @@ import org.junit.Test
 
 class GuestDocumentTest {
     @Test
+    fun staleCloseCannotRemoveTheReplacementVideo() {
+        val id = java.util.UUID.randomUUID()
+        val close = VideoPlacement(session = 1, top = null)
+        assertEquals(false, close.closes(id, id, 2))
+        assertEquals(false, close.closes(id, java.util.UUID.randomUUID(), 1))
+        assertEquals(true, close.closes(id, id, 1))
+    }
+
+    @Test
+    fun videoLayoutMustBeScopedAndBelowThePreviewHeader() {
+        val mount = VideoPlacement.parse(org.json.JSONObject("""{"session":7,"top":52}"""))
+        assertEquals(7, mount.session)
+        assertEquals(52.0, requireNotNull(mount.top), 0.0)
+        assertNull(VideoPlacement.parse(org.json.JSONObject("""{"session":7}""")).top)
+        for (bad in listOf("""{"session":0}""", """{"session":1,"top":51}""", """{"session":1,"top":null}""")) {
+            org.junit.Assert.assertTrue(runCatching { VideoPlacement.parse(org.json.JSONObject(bad)) }.isFailure)
+        }
+        assertEquals(true, isVideoPreview("demo.MOV"))
+        assertEquals(false, isVideoPreview("demo.mov.apk"))
+        assertEquals(false, isVideoPreview("demo.m3u8"))
+    }
+
+    @Test
     fun boundsPdfRastersAndPreservesAspectRatio() {
         val size = pdfRasterSize(1200, 2400, 5000)
         assertEquals(true, size.first * size.second <= 2_000_000)

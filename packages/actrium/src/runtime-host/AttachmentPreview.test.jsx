@@ -163,3 +163,31 @@ test('failed Office presentation keeps manual Open In and Close available', asyn
   await press('preview-open-external');
   expect(preview.openExternal).toHaveBeenCalledTimes(1);
 });
+
+test('video shares the header and releases the same session after dismissal', async () => {
+  const place = mock(async () => {});
+  const { preview } = await render({ kind: 'video', name: 'clip.mp4', place });
+  expect(renderer.root.findByProps({ testID: 'preview-title' }).props.children).toBe('clip.mp4');
+  expect(renderer.root.findAllByProps({ testID: 'preview-copy' })).toHaveLength(0);
+  const layout = renderer.root.findByProps({ testID: 'preview-video' }).props.onLayout;
+  await act(async () => layout({ nativeEvent: { layout: { y: 52, width: 640, height: 360 } } }));
+  const session = place.mock.calls[0][0];
+  await act(async () => layout({ nativeEvent: { layout: { y: 52, width: 800, height: 450 } } }));
+  expect(place).toHaveBeenCalledTimes(1);
+  await act(async () => renderer.unmount());
+  renderer = null;
+  expect(place.mock.calls[1]).toEqual([session, null]);
+  expect(preview.openExternal).not.toHaveBeenCalled();
+});
+
+test('a video error never launches another application without a press', async () => {
+  const place = mock(async (_, top) => { if (top !== null) throw Error('unsupported'); });
+  const { press, preview } = await render({ kind: 'video', name: 'broken.mov', place });
+  await act(async () => renderer.root.findByProps({ testID: 'preview-video' }).props.onLayout({
+    nativeEvent: { layout: { y: 52, width: 320, height: 200 } },
+  }));
+  expect(renderer.root.findByProps({ testID: 'preview-error' }).props.children).toContain('video');
+  expect(preview.openExternal).not.toHaveBeenCalled();
+  await press('preview-open-external');
+  expect(preview.openExternal).toHaveBeenCalledTimes(1);
+});

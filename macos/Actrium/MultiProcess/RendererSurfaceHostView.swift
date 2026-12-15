@@ -56,12 +56,12 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     )
     private let rendererPool: RendererProcessPool
     weak var coordinator: ViewBridgeCoordinator?
-    weak var officePreview: GuestOfficePreview?
+    weak var nativePreview: GuestNativePreview?
     var tabId: UUID? {
         didSet {
             guard tabId != oldValue else { return }
             documentInteraction.reset()
-            officePreview?.detach()
+            nativePreview?.detach()
         }
     }
     private lazy var documentInteraction = RendererDocumentInteraction(surface: self)
@@ -69,7 +69,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     var allowsInput = true {
         didSet {
             guard allowsInput != oldValue else { return }
-            officePreview?.updateFrame(in: self)
+            nativePreview?.updateFrame(in: self)
             documentInteraction.updateOutsidePressMonitor()
             if allowsInput {
                 scheduleKeyboardFocusRestore()
@@ -85,7 +85,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     /// instead of one per mounted tab per frame.
     var isFocusedTab = false {
         didSet {
-            officePreview?.updateFrame(in: self)
+            nativePreview?.updateFrame(in: self)
             if !isFocusedTab { hideLoadingIndicator() }
             guard isFocusedTab, !oldValue else { return }
             if let tabId, rendererPool.isTabUnloaded(tabId) {
@@ -411,7 +411,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     func apply(size: CGSize, isOverviewMode: Bool) {
         guard size.width > 0, size.height > 0 else { return }
         setFrameSize(size)
-        officePreview?.updateFrame(in: self)
+        nativePreview?.updateFrame(in: self)
         hostLayer?.frame = bounds
         guard size != lastSentSize, tabId != nil else { return }
         lastSentSize = size
@@ -489,7 +489,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     }
 
     override func prepareForReuse() {
-        officePreview?.detach()
+        nativePreview?.detach()
         hideLoadingIndicator()
         documentInteraction.reset()
         allowsInput = false
@@ -578,7 +578,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         ]
         layer?.addSublayer(newLayer)
         hostLayer = newLayer
-        if let tabId { rendererPool.officePreview(for: tabId)?.attach(to: self) }
+        if let tabId { rendererPool.nativePreview(for: tabId)?.attach(to: self) }
         contextId = newContextId
         hideLoadingIndicator()
         recoveryAttempts.recordReady()
@@ -608,7 +608,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     }
 
     private func showPlaceholder() {
-        officePreview?.detach()
+        nativePreview?.detach()
         hideLoadingIndicator()
         documentInteraction.reset()
         viewportThrottleTimer?.invalidate()
@@ -695,7 +695,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     override func layout() {
         super.layout()
         hostLayer?.frame = bounds
-        officePreview?.updateFrame(in: self)
+        nativePreview?.updateFrame(in: self)
     }
 
     override func updateTrackingAreas() {
@@ -813,7 +813,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     override func accessibilityChildren() -> [Any]? {
         if let failureLabel, !failureLabel.isHidden { return [failureLabel] }
         if let loadingIndicator, !loadingIndicator.isHidden { return [loadingIndicator] }
-        if let officePreview, !officePreview.isHidden { return (accessibilityElements as [Any]) + [officePreview] }
+        if let nativePreview, !nativePreview.isHidden { return (accessibilityElements as [Any]) + [nativePreview] }
         return accessibilityElements
     }
 
@@ -821,8 +821,8 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         guard let window else { return self }
         let inWindow = window.convertFromScreen(NSRect(origin: point, size: .zero)).origin
         let local = convert(inWindow, from: nil)
-        if let officePreview, !officePreview.isHidden, officePreview.frame.contains(local) {
-            return officePreview.accessibilityHitTest(point)
+        if let nativePreview, !nativePreview.isHidden, nativePreview.frame.contains(local) {
+            return nativePreview.accessibilityHitTest(point)
         }
         if let nodeId = RemoteAccessibilitySnapshot.hitTest(accessibilityTree, point: local),
            let element = accessibilityById[nodeId] {
@@ -878,7 +878,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard allowsInput, let hit = super.hitTest(point) else { return nil }
-        if let officePreview, hit === officePreview || hit.isDescendant(of: officePreview) { return hit }
+        if let nativePreview, hit === nativePreview || hit.isDescendant(of: nativePreview) { return hit }
         return self
     }
 
