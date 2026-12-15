@@ -16,6 +16,8 @@ private struct SurfaceProbe: NSViewRepresentable {
 
 @MainActor
 struct RendererLayoutTests {
+    // Changes to isFocused or isTransitioning must preserve the surface's structural identity.
+    // This probe covers the layout modifier only. Its caller must also keep a single view branch.
     @Test func focusChangesKeepTheSameSurfaceAndPosition() throws {
         var mounts: [NSView] = []
         func layer(_ rect: CGRect) -> some View {

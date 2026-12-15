@@ -23,6 +23,10 @@ struct RendererSurfaceKeyboardFocusTests {
         #expect(window.firstResponder !== ime)
         surface.activateIMEComposition()
         #expect(window.firstResponder !== ime)
+
+        surface.allowsInput = true
+        surface.activateIMEComposition()
+        #expect(window.firstResponder === ime)
     }
 
     @Test @MainActor func losingFocusBeforeTheSurfaceTaskRunsKeepsTheTabDormant() async throws {
