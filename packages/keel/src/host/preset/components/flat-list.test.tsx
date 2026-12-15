@@ -342,3 +342,43 @@ test('an explicit end request targets the vertical axis even when content is wid
     frames.restore();
   }
 });
+
+test.each([false, true])('native end request waits for the appended rows (scroll away: %s)', async (away) => {
+  const offsets: number[] = [];
+  let list: ReturnType<typeof create> | undefined;
+  const native = () => list!.root.findByType(nativeListTag);
+  const tree = (ids: string[], scrollRequest?: ScrollRequest) => (
+    <FlatList rowIds={ids} renderedRowIds={ids} onRenderRows={() => {}}
+      nativeEndFollowing scrollToEndOnLayout scrollRequest={scrollRequest}>
+      {ids.map((id) => <Text key={id}>{id}</Text>)}
+    </FlatList>
+  );
+  const scroll = (y: number) => native().props.onScroll({ nativeEvent: {
+    contentOffset: { x: 0, y }, contentSize: { width: 600, height: 1000 },
+    layoutMeasurement: { width: 600, height: 300 },
+  } });
+  try {
+    await act(async () => {
+      list = create(tree(['old']), { createNodeMock: () => ({
+        scrollToOffset: ({ offset }: { offset: number }) => offsets.push(offset),
+      }) });
+    });
+    await act(async () => {
+      native().props.onLayout({ nativeEvent: { layout: { width: 600, height: 300 } } });
+      native().props.onContentSizeChange(600, 1000);
+      scroll(700);
+    });
+    await act(async () => {
+      list!.update(tree(['old', 'question', 'reply'], { id: 1, target: 'end' }));
+    });
+    expect(offsets).toEqual([]);
+    await act(async () => {
+      if (away) scroll(600);
+      native().props.onContentSizeChange(600, 1160);
+      native().props.onContentSizeChange(600, 1220);
+    });
+    expect(offsets).toEqual(away ? [] : [860]);
+  } finally {
+    await act(async () => { list?.unmount(); });
+  }
+});
