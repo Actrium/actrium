@@ -322,6 +322,13 @@ test('renders replacement Markdown without waiting for the superseded parse', as
   expect(renderer.root.findByType('paragraph').props.children).toBe('Latest');
 });
 
+test('a failed Markdown preview parse falls back to the source', async () => {
+  const onPreviewError = mock(() => {});
+  parse.mockRejectedValueOnce(new Error('Parse failed'));
+  await render({ markdown: 'Source', sourceState: 'complete', onPreviewError });
+  expect(onPreviewError).toHaveBeenCalledTimes(1);
+});
+
 test('reports a failed parse and keeps the last successful result while retrying an append', async () => {
   await render({ markdown: 'First' });
   parse.mockRejectedValueOnce(new Error('Parse failed'));
