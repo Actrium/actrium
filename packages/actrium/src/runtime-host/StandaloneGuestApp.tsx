@@ -68,7 +68,7 @@ import {
 } from './service-events';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './v1-guest';
 import type { SafeAreaInsets, TabConfig } from './types';
-import { normalizeSafeAreaInsets, safeAreaPaddingStyle } from './safe-area';
+import { normalizeSafeAreaInsets, safeAreaPaddingStyle, type ResolvedSafeAreaInsets } from './safe-area';
 import { isGuestSpeechAvailable, useGuestSpeech } from './use-guest-speech';
 import { isGuestSpeechTabActive } from './guest-speech-platform';
 
@@ -164,6 +164,29 @@ type Props = {
   containerHeight?: number;
   safeAreaInsets?: SafeAreaInsets;
 };
+
+/**
+ * Position full-surface overlays (attachment preview, voice notice) inside the
+ * host safe area so their controls stay clear of the status bar and toolbar.
+ */
+export const GuestOverlayLayer: React.FC<{
+  insets: ResolvedSafeAreaInsets;
+  children?: React.ReactNode;
+}> = ({ insets, children }) => (
+  <NativeView
+    testID="guest-overlay-layer"
+    pointerEvents="box-none"
+    style={{
+      position: 'absolute',
+      top: insets.top,
+      right: insets.right,
+      bottom: insets.bottom,
+      left: insets.left,
+    }}
+  >
+    {children}
+  </NativeView>
+);
 
 const logToNative = (message: string) => {
   console.log(message);
@@ -848,22 +871,24 @@ export const StandaloneGuestApp: React.FC<Props> = ({
             </NativeView>
           )}
         </NativeView>
-        {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
-          previewRequests.invalidate(preview.fileId);
-          setPreview(current => current === preview ? null : current);
-        }} /> : null}
-        {voiceNotice && (
-          <NativeView pointerEvents="none" style={{
-            position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
-          }}>
-            <NativeText accessibilityLiveRegion="polite" style={{
-              color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
-              paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+        <GuestOverlayLayer insets={safeArea}>
+          {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
+            previewRequests.invalidate(preview.fileId);
+            setPreview(current => current === preview ? null : current);
+          }} /> : null}
+          {voiceNotice && (
+            <NativeView pointerEvents="none" style={{
+              position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
             }}>
-              {voiceNotice.message}
-            </NativeText>
-          </NativeView>
-        )}
+              <NativeText accessibilityLiveRegion="polite" style={{
+                color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
+                paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+              }}>
+                {voiceNotice.message}
+              </NativeText>
+            </NativeView>
+          )}
+        </GuestOverlayLayer>
       </>
     </ScrollRecoveryProvider>
   );

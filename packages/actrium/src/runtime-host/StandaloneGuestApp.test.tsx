@@ -125,7 +125,8 @@ mock.module('keel/host/preset', () => ({
 }));
 
 fakeEngineActive = true;
-const { StandaloneGuestApp } = await import('./StandaloneGuestApp');
+const { StandaloneGuestApp, GuestOverlayLayer } = await import('./StandaloneGuestApp');
+const { AttachmentPreview } = await import('./AttachmentPreview');
 
 const { create } = require('react-test-renderer') as {
   create(element: React.ReactElement): {
@@ -305,5 +306,56 @@ test('inset-only updates change padding without destroying the Guest or its stat
   expect(engine.destroyed).toBe(false);
   expect(engine.updateCalls).toContainEqual({
     safeAreaInsets: { top: 59, right: 0, bottom: 94, left: 0 },
+  });
+});
+
+test('attachment preview header and bottom controls stay inside the safe area', async () => {
+  const close = mock(() => {});
+  const copy = mock(() => {});
+  const preview = { fileId: 'image-1', name: 'photo.png', uri: 'file:///tmp/photo.png' };
+  const insets = { top: 59, right: 0, bottom: 94, left: 0 };
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  await act(async () => {
+    renderer = create(
+      React.createElement(
+        GuestOverlayLayer,
+        { insets },
+        React.createElement(AttachmentPreview, { preview, Markdown: undefined, copy, close }),
+      ),
+    );
+  });
+
+  const layer = renderer!.root.findByProps({ testID: 'guest-overlay-layer' });
+  expect(flattenStyle(layer.props.style)).toEqual({
+    position: 'absolute',
+    top: 59,
+    right: 0,
+    bottom: 94,
+    left: 0,
+  });
+  const header = renderer!.root.findByProps({ testID: 'preview-header' });
+  expect(flattenStyle(header.props.style).minHeight).toBe(52);
+  expect(renderer!.root.findByProps({ testID: 'preview-tools' })).toBeDefined();
+  const closeButton = renderer!.root.findByProps({ testID: 'preview-close' });
+  act(() => {
+    (closeButton.props.onPress as () => void)();
+  });
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+test('StandaloneGuestApp mounts overlay controls inside the safe area', async () => {
+  const guestRoot = React.createElement('view', {
+    testID: 'guest-root',
+    style: { flex: 1 },
+  });
+  const guest = await renderGuest({ top: 59, bottom: 94 }, guestRoot);
+  const layer = guest.root.findByProps({ testID: 'guest-overlay-layer' });
+  expect(flattenStyle(layer.props.style)).toEqual({
+    position: 'absolute',
+    top: 59,
+    right: 0,
+    bottom: 94,
+    left: 0,
   });
 });
