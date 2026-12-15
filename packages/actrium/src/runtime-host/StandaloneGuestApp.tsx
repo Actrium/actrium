@@ -353,7 +353,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     [tab.capabilitySnapshotJSON]
   );
   const capabilitySnapshotAvailable = capabilitySnapshot !== null;
-  const { active: speechActive, request: recognizeSpeech, stop: stopSpeech, cancel: cancelSpeech } = useGuestSpeech(
+  const { request: recognizeSpeech, stop: stopSpeech, cancel: cancelSpeech } = useGuestSpeech(
     isGuestSpeechTabActive(isOverviewMode) && capabilitySnapshot !== null &&
       evaluateCapabilityAccess('host:speech.recognize', capabilitySnapshot).allowed
   );
@@ -856,12 +856,6 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     >
       <>
         <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(safeArea) }}>
-          {speechActive && (
-            <NativeView style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 8 }}>
-              <NativeText accessibilityLiveRegion='polite'>Speech recognition in progress</NativeText>
-              <GuestButton title='Cancel' onPress={cancelSpeech} />
-            </NativeView>
-          )}
           {content ?? (
             <NativeView
               style={{
