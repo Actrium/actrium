@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
 import React, { act } from 'react';
 import * as RealKeelHost from 'keel/host';
 
@@ -342,6 +342,21 @@ test('attachment preview header and bottom controls stay inside the safe area', 
     (closeButton.props.onPress as () => void)();
   });
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+test('recording leaves the Guest content visible without a Host speech banner', async () => {
+  const speech = await import('./use-guest-speech');
+  const hook = spyOn(speech, 'useGuestSpeech').mockReturnValue({
+    active: true, request: mock(), stop: mock(), cancel: mock(),
+  });
+  try {
+    const guest = await renderGuest({}, React.createElement('view', { testID: 'guest-root' }));
+    expect(guest.root.findByProps({ testID: 'guest-root' })).toBeDefined();
+    expect(guest.root.findAllByProps({ children: 'Speech recognition in progress' })).toHaveLength(0);
+    expect(guest.root.findAllByProps({ accessibilityLabel: 'Cancel' })).toHaveLength(0);
+  } finally {
+    hook.mockRestore();
+  }
 });
 
 test('StandaloneGuestApp mounts overlay controls inside the safe area', async () => {
