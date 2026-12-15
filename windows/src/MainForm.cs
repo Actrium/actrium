@@ -454,16 +454,8 @@ internal sealed partial class MainForm : Form
         toolbar.ForwardRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.Forward);
         toolbar.ReloadRequested += (_, _) => ReloadOrStopActiveTab();
         toolbar.BookmarkRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.BookmarkPage);
-        toolbar.MenuRequested += (_, _) => ToggleAppMenu();
+        toolbar.BindAppMenu(appMenu);
         toolbar.AddressRequested += (_, args) => NavigateAddress(args.Address);
-    }
-
-    private void ToggleAppMenu()
-    {
-        if (appMenu.Visible)
-            appMenu.Close();
-        else
-            toolbar.ShowAppMenu(appMenu);
     }
 
     /// <summary>
