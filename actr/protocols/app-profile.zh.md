@@ -239,11 +239,11 @@ App Profile 指定之外的任何 Actr Facility Provider，包括 authority desc
 
 邀请制托管测试应用可使用保留名 `dev.actr.invalid`。仅所选 Front 可以使用该名称。AFP 沿用已发布模板的程序名、精确版本和依赖，保持所有 Service 不变，将 `dependencies.service` 绑定到主 Service。开发实例的选包不可更改。更换密钥或修改程序名、版本时须新建实例。
 
-开发 Front 使用单个 `.actr` 文件名，设置 `allow_rebuild: true` 并省略 `sha256`。签名 App Profile 中的 `local_path.development` 必须包含 `public_key` 和 `expires_at`。公钥为 32 字节 Ed25519 公钥的标准 Base64 编码，有效期使用 RFC 3339。根据完整公钥重算 `signing_key_id`，使用完整公钥验签。保留名禁止注册为 Publisher 或用于域名发现。
+开发 Front 使用单个 `.actr` 文件名，设置 `allow_rebuild: true` 并省略 `sha256`。签名 App Profile 中的 `local_path.development` 只包含 `public_key`，即 32 字节 Ed25519 公钥的标准 Base64 编码。根据完整公钥重算 `signing_key_id`，使用完整公钥验签。保留名禁止注册为 Publisher 或用于域名发现。
 
-仅已验证的 App Profile 可以授予当前应用的 Front 使用该公钥的权限。每次加载均需检查有效期、成员资格、类型、签名、载荷和 Service 依赖。按应用与公钥隔离本地文件授权和数据。未签名选包仅可用于一致性检查。
+仅已验证的 App Profile 可以授予当前应用的 Front 使用该公钥的权限。每次加载均需检查授权状态、成员资格、类型、签名、载荷和 Service 依赖。按应用与公钥隔离本地文件授权和数据。未签名选包仅可用于一致性检查。
 
-Issuer 在注册、续期、重签和回放时复核授权。身份凭证标记 `development=true`，截止时间不能晚于开发授权。撤权后停用应用并回收工作负载。普通本地 Front 仍按原有 Publisher Profile 验签。
+Issuer 在注册、续期、重签和回放时复核授权。开发授权持续至撤销或应用删除。身份凭证标记 `development=true`，有效期遵循 Issuer 的常规配置。撤权后停用应用并回收工作负载。普通本地 Front 仍按原有 Publisher Profile 验签。
 
 ### 6.1 Realm issuer key
 

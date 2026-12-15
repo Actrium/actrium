@@ -29,11 +29,12 @@ in the authenticated capabilities response.
 Send the original downloadable template snapshot and include
 `development_front` on the inline application request. Its fields are
 `filename`, `expected_template_front_type` and `grant`. The grant contains
-`public_key` and `expires_at` as defined in the [App Profile](../../../../actr/protocols/app-profile.md).
-All Services must use listed pools. The maximum grant is 24 hours.
+only `public_key` as defined in the [App Profile](../../../../actr/protocols/app-profile.md).
+All Services must use listed pools. Delete the App or revoke its grant to
+release the test resources when debugging is complete.
 Do not configure DNS or release signers for `dev.actr.invalid`.
 
-To revoke early, POST the original `owner_device_public_key` as a JSON field to
+To revoke access, POST the original `owner_device_public_key` as a JSON field to
 `/admin/api/services/asp/applications/{operation_id}/revoke-development`.
 Retry until `cleaned` is true. A disabled App immediately loses authorization
 even when an offline Agent still owes cleanup. Client support is tracked in

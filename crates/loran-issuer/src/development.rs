@@ -16,14 +16,14 @@ fn db_error(err: sqlx::Error) -> AidError {
 pub(crate) struct Binding {
     reference: String,
     pub(crate) public_key: [u8; 32],
-    pub deadline: i64,
 }
 
 impl Binding {
     async fn load(db: &mut SqliteConnection, realm: &str, ty: &ActrType) -> Result<Self, AidError> {
         let document: Option<String> = sqlx::query_scalar(
             "SELECT p.document FROM realm_profile p JOIN realm r ON p.realm=r.name
-             WHERE p.realm=? AND r.status='active' AND r.enabled AND r.expires_at>unixepoch()",
+             WHERE p.realm=? AND r.status='active' AND r.enabled
+             AND (r.expires_at IS NULL OR r.expires_at>unixepoch())",
         )
         .bind(realm)
         .fetch_optional(&mut *db)
@@ -52,9 +52,6 @@ impl Binding {
             reference: selection.front_package.clone(),
             public_key: grant
                 .public_bytes()
-                .map_err(|_| AidError::PublisherNotVerified)?,
-            deadline: grant
-                .deadline()
                 .map_err(|_| AidError::PublisherNotVerified)?,
         })
     }
@@ -89,9 +86,17 @@ impl Binding {
         {
             return Err(AidError::PublisherNotVerified);
         }
-        sqlx::query("INSERT INTO issued_development_front(realm,serial_number,front_ref,public_key,expires_at) VALUES(?,?,?,?,?)")
-            .bind(&req.realm).bind(serial).bind(&self.reference).bind(self.public_key.as_slice()).bind(self.deadline)
-            .execute(db).await.map_err(db_error)?;
+        sqlx::query(
+            "INSERT INTO issued_development_front(realm,serial_number,front_ref,public_key)
+             VALUES(?,?,?,?)",
+        )
+        .bind(&req.realm)
+        .bind(serial)
+        .bind(&self.reference)
+        .bind(self.public_key.as_slice())
+        .execute(db)
+        .await
+        .map_err(db_error)?;
         Ok(())
     }
 
@@ -102,26 +107,25 @@ impl Binding {
         id: &ActrId,
         ty: &ActrType,
         signer: &Signer,
-    ) -> Result<u64, AidError> {
+    ) -> Result<(), AidError> {
         if signer.role != Role::Owner || signer.realm != id.realm {
             return Err(AidError::PublisherNotVerified);
         }
         let binding = Self::load(db, &id.realm, ty).await?;
         let bound: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM issued_development_front WHERE realm=? AND serial_number=?
-             AND front_ref=? AND public_key=? AND expires_at=? AND expires_at>unixepoch())",
+             AND front_ref=? AND public_key=?)",
         )
         .bind(&id.realm)
         .bind(id.serial_number as i64)
         .bind(binding.reference)
         .bind(binding.public_key.as_slice())
-        .bind(binding.deadline)
         .fetch_one(db)
         .await
         .map_err(db_error)?;
         if !bound {
             return Err(AidError::PublisherNotVerified);
         }
-        Ok(binding.deadline as u64)
+        Ok(())
     }
 }

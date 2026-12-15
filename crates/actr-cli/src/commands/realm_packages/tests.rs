@@ -863,7 +863,6 @@ async fn development_front_never_discovers_or_pins_the_reserved_publisher() {
         expected_template_front_type: selection.packages["view"].r#type.clone(),
         grant: DevelopmentGrant {
             public_key: STANDARD.encode(key.verifying_key().to_bytes()),
-            expires_at: (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
         },
     };
     let selected = selection.with_development_front(&override_front).unwrap();

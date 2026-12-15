@@ -361,20 +361,13 @@ async fn persist_application_plan(
     .execute(&mut *tx)
     .await
     .map_err(storage_error)?;
-    if let Some(grant) = selection.development_grant() {
-        sqlx::query(
-            "INSERT INTO development_application(operation_id,realm,expires_at) VALUES (?,?,?)",
-        )
-        .bind(&operation)
-        .bind(realm)
-        .bind(
-            grant
-                .deadline()
-                .map_err(|reason| error(StatusCode::BAD_REQUEST, reason))?,
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(storage_error)?;
+    if selection.development_grant().is_some() {
+        sqlx::query("INSERT INTO development_application(operation_id,realm) VALUES (?,?)")
+            .bind(&operation)
+            .bind(realm)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_error)?;
     }
     if let Some(key) = owner_key {
         sqlx::query(
@@ -575,11 +568,9 @@ pub(super) async fn create_application(
                     let (_, specs, _) = inline.as_ref().ok_or_else(|| {
                         error(StatusCode::BAD_REQUEST, "Missing inline placement")
                     })?;
-                    development::validate(
-                        override_front,
+                    development::check_pools(
                         specs.values().map(|s| s.pool_id),
                         &development::pools(),
-                        chrono::Utc::now().timestamp(),
                     )?;
                     template.selection = template
                         .selection
@@ -755,18 +746,6 @@ pub(super) async fn create_application(
                         }
                         return Err(error(StatusCode::CONFLICT, detail));
                     }
-                    let expires_at = selection
-                        .development_grant()
-                        .map(|grant| grant.deadline())
-                        .transpose()
-                        .map_err(|reason| error(StatusCode::BAD_REQUEST, reason))?
-                        .unwrap_or(0);
-                    if expires_at != 0 && expires_at <= chrono::Utc::now().timestamp() {
-                        return Err(error(
-                            StatusCode::CONFLICT,
-                            "Development authorization expired.",
-                        ));
-                    }
                     let membership = if input.open {
                         MembershipMode::Open
                     } else {
@@ -791,7 +770,7 @@ pub(super) async fn create_application(
                         realm: realm.clone(),
                         enabled: true,
                         credential: dummy_credential(),
-                        expires_at: expires_at as u64,
+                        expires_at: 0,
                     };
                     let outcome = if agent_redeems_invite {
                         state
@@ -1572,7 +1551,6 @@ mod tests {
             expected_template_front_type: "apps.example/echo@0.1.0".into(),
             grant: DevelopmentGrant {
                 public_key: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=".into(),
-                expires_at: (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
             },
         };
         let overridden = selection.with_development_front(&request).unwrap();
@@ -1599,7 +1577,7 @@ mod tests {
         let mut different = overridden.clone();
         different.packages.get_mut("main").unwrap().href = "https://apps.example/other.actr".into();
         assert!(check_plan(&mut conn, realm, &different).await.is_err());
-        sqlx::query("UPDATE development_application SET expires_at=unixepoch()-1 WHERE realm=?")
+        sqlx::query("UPDATE development_application SET revoked=1 WHERE realm=?")
             .bind(realm)
             .execute(&mut *conn)
             .await

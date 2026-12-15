@@ -146,12 +146,10 @@ impl LocalRealmFront {
     pub fn matches_signing_key(&self, key: &PackageSigningKey) -> bool {
         key.id == self.signing_key_id
             && (key.status == KeyStatus::Active || !self.allow_rebuild)
-            && self.development.as_ref().is_none_or(|grant| {
-                key.public_key == grant.public_key
-                    && grant
-                        .deadline()
-                        .is_ok_and(|t| t > chrono::Utc::now().timestamp())
-            })
+            && self
+                .development
+                .as_ref()
+                .is_none_or(|grant| key.public_key == grant.public_key)
     }
 }
 

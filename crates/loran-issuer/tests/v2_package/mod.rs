@@ -857,7 +857,7 @@ fn debug_front(realm: &str, key: &SigningKey) -> RegisterRequest {
     req
 }
 
-async fn grant_debug_front(realm: &str, key: &SigningKey, expiration: i64) {
+async fn grant_debug_front(realm: &str, key: &SigningKey) {
     use actr_protocol::app_profile::{AppPackageSelection, DevelopmentFront, DevelopmentGrant};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let pool = platform::storage::db::get_database().get_pool();
@@ -871,9 +871,6 @@ async fn grant_debug_front(realm: &str, key: &SigningKey, expiration: i64) {
             expected_template_front_type: "publisher.example/echo-ui@0.1.0".into(),
             grant: DevelopmentGrant {
                 public_key: public.clone(),
-                expires_at: chrono::DateTime::from_timestamp(expiration, 0)
-                    .unwrap()
-                    .to_rfc3339(),
             },
         })
         .unwrap();
@@ -891,12 +888,6 @@ async fn grant_debug_front(realm: &str, key: &SigningKey, expiration: i64) {
         "realm-test",
         &SigningKey::from_bytes(&rand::random()),
     );
-    sqlx::query("UPDATE realm SET expires_at=? WHERE name=?")
-        .bind(expiration)
-        .bind(realm)
-        .execute(pool)
-        .await
-        .unwrap();
     sqlx::query("INSERT INTO realm_profile (realm,sequence,digest,document,accepted_at) VALUES(?,1,'debug',?,1)")
         .bind(realm).bind(document.to_string()).execute(pool).await.unwrap();
     sqlx::query(
@@ -913,10 +904,9 @@ async fn grant_debug_front(realm: &str, key: &SigningKey, expiration: i64) {
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO development_application(operation_id,realm,expires_at) VALUES(?,?,?)")
+    sqlx::query("INSERT INTO development_application(operation_id,realm) VALUES(?,?)")
         .bind(realm)
         .bind(realm)
-        .bind(expiration)
         .execute(pool)
         .await
         .unwrap();
@@ -932,7 +922,8 @@ async fn development_front_is_app_scoped_and_rechecks_cached_credentials() {
     let alice = SigningKey::from_bytes(&rand::random());
     let bob = SigningKey::from_bytes(&rand::random());
     let label = Some(ROUTE_KEY_LABEL);
-    let expiry = chrono::Utc::now().timestamp() + 120;
+    let config = default_issuer_config(&env.issuer_temp_dir);
+    let before = chrono::Utc::now().timestamp();
     for (realm, signer) in [(a, &alice), (b, &bob)] {
         seed_realm(realm, label).await;
         // No fallback to the generic unregistered-publisher path.
@@ -940,7 +931,7 @@ async fn development_front_is_app_scoped_and_rechecks_cached_credentials() {
             error_code(&post_register(app.clone(), debug_front(realm, signer), label).await),
             Some(403)
         );
-        grant_debug_front(realm, signer, expiry).await;
+        grant_debug_front(realm, signer).await;
     }
     for (realm, wrong) in [(a, &bob), (b, &alice)] {
         assert_eq!(
@@ -957,8 +948,19 @@ async fn development_front_is_app_scoped_and_rechecks_cached_credentials() {
     let req = debug_front(a, &alice);
     let ok = success(post_register(app.clone(), req.clone(), label).await);
     assert_eq!(development(&ok), Some(true));
-    assert!(ok.credential_expires_at.unwrap().seconds <= expiry);
-    assert_eq!(ok.renewal_token_expires_at.unwrap().seconds, expiry);
+    // App authorization remains in force while access and renewal tokens
+    // still use the same bounded lifetimes as ordinary registrations.
+    let check_ttl = |seconds: i64, ttl: u64| {
+        assert!((before..=chrono::Utc::now().timestamp()).contains(&(seconds - ttl as i64)));
+    };
+    check_ttl(
+        ok.credential_expires_at.unwrap().seconds,
+        config.token_ttl_secs,
+    );
+    check_ttl(
+        ok.renewal_token_expires_at.unwrap().seconds,
+        config.renewal_token_ttl_secs,
+    );
     let reissue = ReissueCredentialRequest {
         actr_id: ok.actr_id.clone(),
         registration: req,
@@ -966,7 +968,10 @@ async fn development_front_is_app_scoped_and_rechecks_cached_credentials() {
         attempt_id: control_attempt_id(),
     };
     let next = success(post_reissue(app.clone(), reissue.clone(), label).await);
-    assert!(next.credential_expires_at.unwrap().seconds <= expiry);
+    check_ttl(
+        next.credential_expires_at.unwrap().seconds,
+        config.token_ttl_secs,
+    );
     let renewal = RenewCredentialRequest {
         actr_id: ok.actr_id,
         renewal_token: next.renewal_token.unwrap(),
@@ -977,8 +982,11 @@ async fn development_front_is_app_scoped_and_rechecks_cached_credentials() {
     let Some(renew_credential_response::Result::Success(renewed)) = renewed.result else {
         panic!("renewal failed")
     };
-    assert!(renewed.credential_expires_at.unwrap().seconds <= expiry);
-    assert!(renewed.renewal_token_expires_at.unwrap().seconds <= expiry);
+    check_ttl(
+        renewed.credential_expires_at.unwrap().seconds,
+        config.token_ttl_secs,
+    );
+    assert!(renewed.renewal_token_expires_at.unwrap().seconds > before);
     // Revoke the grant without disabling the Realm, to exercise the binding
     // guard independently of normal Realm validation and membership checks.
     let db = platform::storage::db::get_database().get_pool();

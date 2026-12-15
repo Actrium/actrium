@@ -17,16 +17,9 @@ pub fn is_development_name(name: &str) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct DevelopmentGrant {
     pub public_key: String,
-    pub expires_at: String,
 }
 
 impl DevelopmentGrant {
-    pub fn deadline(&self) -> Result<i64, String> {
-        chrono::DateTime::parse_from_rfc3339(&self.expires_at)
-            .map(|time| time.timestamp())
-            .map_err(|_| "invalid development expiry".into())
-    }
-
     pub fn public_bytes(&self) -> Result<[u8; 32], String> {
         let invalid = || "invalid development Ed25519 key".to_owned();
         let bytes: [u8; 32] = BASE64
@@ -49,7 +42,7 @@ impl DevelopmentGrant {
             public_key: self.public_key.clone(),
             status: KeyStatus::Active,
             not_before: None,
-            not_after: Some(self.expires_at.clone()),
+            not_after: None,
         })
     }
 }
@@ -63,9 +56,6 @@ impl AppProfilePackage {
         match self.development() {
             None if !is_development_name(publisher) => Ok(()),
             Some(grant) if publisher == DEVELOPMENT_PUBLISHER && !self.href.contains('/') => {
-                // Parsing an expired Profile is necessary for retirement and cleanup.
-                // Consumers check the clock at each use, including replay.
-                grant.deadline()?;
                 let id = package_key_id(&grant.public_bytes()?);
                 if self
                     .local_path

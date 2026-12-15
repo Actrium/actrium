@@ -300,18 +300,19 @@ to the primary Service. The signed selection is immutable for this App.
 Use a new App for a different key, program or version.
 
 A development Front requires a bare `.actr` filename, `allow_rebuild: true`
-and no `sha256`. The signed `local_path.development` contains `public_key`,
-the standard Base64 encoding of a 32-byte Ed25519 public key, and `expires_at`,
-an RFC 3339 expiration. Recompute `signing_key_id` and verify the signature
+and no `sha256`. The signed `local_path.development` contains only `public_key`,
+the standard Base64 encoding of a 32-byte Ed25519 public key.
+Recompute `signing_key_id` and verify the signature
 with the complete key. This reserved name MUST NOT be resolved or registered
 as a Publisher. The verified App Profile authorizes the key solely for this
 App and Front. Keep file grants and local state isolated by App and key.
-Check expiry, membership, type, signature, payload and Service bindings on
+Check authorization, membership, type, signature, payload and Service bindings on
 every load. An unsigned selection can establish consistency only.
 
 The Issuer checks the current managed grant on registration, renewal,
-reissue and replay. It sets `development=true` and caps credentials at
-the grant deadline. Revocation disables the App and queues workload cleanup.
+reissue and replay. The grant remains active until revoked or the App is removed.
+Credentials carry `development=true` and use the normal Issuer lifetimes.
+Revocation disables the App and queues workload cleanup.
 Ordinary Publisher-signed local Fronts continue to use Publisher discovery.
 
 ### 6.1 Realm issuer keys

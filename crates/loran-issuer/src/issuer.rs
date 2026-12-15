@@ -161,7 +161,6 @@ pub(crate) struct IssuedActr {
     pub(crate) actr_type: ActrType,
     pub(crate) auth_mode: Option<i32>,
     pub(crate) development: bool,
-    pub(crate) development_expiry: Option<u64>,
     /// `None` only for identities migrated from schema 10.
     pub(crate) actr_public_key: Option<Vec<u8>>,
 }
@@ -474,10 +473,6 @@ impl AIdIssuer {
         // binding grace window), so anchoring the successor on the proof's
         // expiry alone could mint an already-dead token.
         let anchor = proof.binding_expires_at.max(crate::renewal::now_secs());
-        let deadline = register_ok
-            .renewal_token_expires_at
-            .as_ref()
-            .map_or(i64::MAX, |t| t.seconds);
         Ok(PreparedReissue {
             register_ok,
             successor_hash: crate::renewal::hash_token(&proof.successor),
@@ -485,8 +480,7 @@ impl AIdIssuer {
             successor_expires_at: crate::renewal::successor_expires_at(
                 anchor,
                 self.config.renewal_token_ttl_secs,
-            )
-            .min(deadline),
+            ),
             proof_hash: proof.proof_hash,
             binding_expires_at: proof.binding_expires_at,
             package: provenance.is_some(),
@@ -631,7 +625,6 @@ impl AIdIssuer {
         } else {
             None
         };
-        let deadline = binding.as_ref().map(|b| b.deadline).unwrap_or(i64::MAX);
 
         // Reserve the identity and its optional legacy target. V2 manifests
         // describe execution through workload/host profiles and have no target.
@@ -661,9 +654,7 @@ impl AIdIssuer {
 
         // Build IdentityClaims (proto type, plaintext).
         let (key_id, verifying_key) = self.realm_key(&actr_id.realm).await?;
-        let expr_time = now_secs()
-            .saturating_add(self.config.token_ttl_secs)
-            .min(deadline as u64);
+        let expr_time = now_secs().saturating_add(self.config.token_ttl_secs);
         let claims_proto = IdentityClaims {
             realm: actr_id.realm.clone(),
             actr_id: actr_id.to_string_repr(),
@@ -707,7 +698,7 @@ impl AIdIssuer {
         let turn_credential = self.generate_turn_credential(&actr_id, &signer.key_id, expr_time);
 
         let (renewal_token, renewal_token_expires_at) =
-            self.issue_fresh_renewal_token(&actr_id, deadline).await?;
+            self.issue_fresh_renewal_token(&actr_id).await?;
 
         Ok(register_response::RegisterOk {
             actr_id,
@@ -1187,7 +1178,6 @@ impl AIdIssuer {
     async fn issue_fresh_renewal_token(
         &self,
         actr_id: &ActrId,
-        deadline: i64,
     ) -> Result<(Bytes, Timestamp), AidError> {
         if self.config.renewal_token_secret.is_empty() {
             return Err(AidError::GenerationFailed(
@@ -1196,7 +1186,7 @@ impl AIdIssuer {
         }
 
         let token = self.generate_renewal_token();
-        let expires_at = self.calculate_renewal_expiry_time().min(deadline);
+        let expires_at = self.calculate_renewal_expiry_time();
         let token_hash = crate::renewal::hash_token(&token);
         crate::renewal::insert_renewal_token(actr_id, &token_hash, expires_at)
             .await
@@ -1268,7 +1258,6 @@ impl AIdIssuer {
             actr_type,
             auth_mode,
             development,
-            development_expiry: None,
             actr_public_key,
         })
     }
@@ -1352,15 +1341,14 @@ impl AIdIssuer {
 
         // AIS-03(b): recheck Publisher status for package identities.
         // The Actr type is the one recorded when the identity was issued.
-        let mut issued = Self::issued_actr(&mut *conn, actr_id).await?;
+        let issued = Self::issued_actr(&mut *conn, actr_id).await?;
         if is_development_name(&issued.actr_type.publisher) {
             if !issued.development
                 || issued.auth_mode != Some(actr_protocol::RegisterAuthMode::Package as i32)
             {
                 return Err(AidError::PublisherNotVerified);
             }
-            issued.development_expiry =
-                Some(Binding::recheck(conn, actr_id, &issued.actr_type, signer).await?);
+            Binding::recheck(conn, actr_id, &issued.actr_type, signer).await?;
             return Ok(issued);
         }
         let (actr_type, auth_mode) = (&issued.actr_type, issued.auth_mode);
@@ -1509,9 +1497,7 @@ impl AIdIssuer {
 
         // Build IdentityClaims.
         let (key_id, verifying_key) = self.realm_key(&actr_id.realm).await?;
-        let expr_time = now_secs()
-            .saturating_add(self.config.token_ttl_secs)
-            .min(issued.development_expiry.unwrap_or(u64::MAX));
+        let expr_time = now_secs().saturating_add(self.config.token_ttl_secs);
         let claims_proto = IdentityClaims {
             realm: actr_id.realm.clone(),
             actr_id: actr_id.to_string_repr(),
@@ -1562,10 +1548,7 @@ impl AIdIssuer {
             signing_pubkey: Bytes::from(verifying_key.as_bytes().to_vec()),
             signing_key_id: key_id,
             renewal_token: None,
-            renewal_token_expires_at: issued.development_expiry.map(|t| Timestamp {
-                seconds: t as i64,
-                nanos: 0,
-            }),
+            renewal_token_expires_at: None,
         })
     }
 

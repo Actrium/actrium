@@ -761,7 +761,6 @@ impl Database {
             "CREATE TABLE IF NOT EXISTS development_application (
                 operation_id TEXT PRIMARY KEY REFERENCES asp_application_dispatch(operation_id),
                 realm TEXT NOT NULL UNIQUE,
-                expires_at INTEGER NOT NULL,
                 revoked INTEGER NOT NULL DEFAULT 0,
                 cleaned INTEGER NOT NULL DEFAULT 0
             )",
@@ -774,7 +773,6 @@ impl Database {
                 serial_number INTEGER NOT NULL,
                 front_ref TEXT NOT NULL,
                 public_key BLOB NOT NULL CHECK(length(public_key)=32),
-                expires_at INTEGER NOT NULL,
                 PRIMARY KEY(realm,serial_number),
                 FOREIGN KEY(realm,serial_number) REFERENCES issued_actr_identity(realm,serial_number) ON DELETE CASCADE
             )",

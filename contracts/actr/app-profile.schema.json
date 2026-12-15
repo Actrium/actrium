@@ -191,11 +191,10 @@
             "allow_rebuild": {"type": "boolean"},
             "development": {
               "type": "object",
-              "required": ["public_key", "expires_at"],
+              "required": ["public_key"],
               "additionalProperties": false,
               "properties": {
-                "public_key": {"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$"},
-                "expires_at": {"type": "string", "format": "date-time"}
+                "public_key": {"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$"}
               }
             }
           }

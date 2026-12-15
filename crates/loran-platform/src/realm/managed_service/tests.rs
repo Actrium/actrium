@@ -100,7 +100,6 @@ fn signed_selection_limits_service_authority_to_unambiguous_direct_edges() {
         expected_template_front_type: FRONT.into(),
         grant: actr_protocol::app_profile::DevelopmentGrant {
             public_key: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=".into(),
-            expires_at: (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
         },
     };
     let selected = template.with_development_front(&override_front).unwrap();

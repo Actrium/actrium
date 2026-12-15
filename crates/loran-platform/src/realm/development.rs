@@ -1,5 +1,5 @@
 //! Access to a development Front is scoped to one immutable, AFP-managed
-//! selection. The plan and its lifetime are persisted before provisioning.
+//! selection. The plan is persisted before provisioning and rechecked on use.
 use super::error::RealmError;
 use actr_protocol::app_profile::AppPackageSelection;
 
@@ -8,27 +8,28 @@ pub async fn check_plan(
     realm: &str,
     selection: &AppPackageSelection,
 ) -> Result<(), RealmError> {
-    let row: Option<(String, i64, bool)> = sqlx::query_as(
-        "SELECT p.selection,g.expires_at,
-                g.revoked=0 AND g.expires_at>unixepoch() AND p.canceled=0 AND p.creation_failure IS NULL
+    let row: Option<(String, bool)> = sqlx::query_as(
+        "SELECT p.selection,g.revoked=0 AND p.canceled=0 AND p.creation_failure IS NULL
          FROM development_application g
          JOIN asp_application_plan p USING(operation_id)
          JOIN asp_application_dispatch d USING(operation_id)
-         WHERE g.realm=? AND d.realm=g.realm"
-    ).bind(realm).fetch_optional(db).await?;
+         WHERE g.realm=? AND d.realm=g.realm",
+    )
+    .bind(realm)
+    .fetch_optional(db)
+    .await?;
     match (row, selection.development_grant()) {
         (None, None) => Ok(()),
-        (Some((raw, expires, true)), Some(grant))
-            if grant.deadline().ok() == Some(expires)
-                && serde_json::from_str::<AppPackageSelection>(&raw)
-                    .as_ref()
-                    .ok()
-                    == Some(selection) =>
+        (Some((raw, true)), Some(_))
+            if serde_json::from_str::<AppPackageSelection>(&raw)
+                .as_ref()
+                .ok()
+                == Some(selection) =>
         {
             Ok(())
         }
         _ => Err(RealmError::Conflict(
-            "missing, expired or mismatched managed development grant".into(),
+            "missing, revoked or mismatched managed development grant".into(),
         )),
     }
 }

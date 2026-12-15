@@ -1033,7 +1033,7 @@ async fn renew_credential(
 
     // 3. Validate the token and prepare its rotation; nothing is written yet.
     let issuer = &state.issuer;
-    let mut prepared = match crate::renewal::prepare_renewal_token_rotation(
+    let prepared = match crate::renewal::prepare_renewal_token_rotation(
         actr_id,
         &request.renewal_token,
         &issuer.config.renewal_token_secret,
@@ -1106,11 +1106,6 @@ async fn renew_credential(
     };
 
     // 6. Attach the renewal token and commit it with the response.
-    if let Some(deadline) = &register_ok.renewal_token_expires_at {
-        let (crate::renewal::RotationOutcome::Unchanged { expires_at, .. }
-        | crate::renewal::RotationOutcome::Rotated { expires_at, .. }) = &mut prepared.outcome;
-        *expires_at = (*expires_at).min(deadline.seconds);
-    }
     let (token, expires_at) = match &prepared.outcome {
         crate::renewal::RotationOutcome::Unchanged { token, expires_at }
         | crate::renewal::RotationOutcome::Rotated { token, expires_at } => {

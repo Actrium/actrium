@@ -1,9 +1,6 @@
 //! Operator opt-in. Only explicitly listed test pools may run these workloads.
 use super::*;
-use actr_protocol::app_profile::DevelopmentFront;
 use std::collections::BTreeSet;
-
-const MAX_LIFETIME: i64 = 24 * 60 * 60;
 
 pub(in crate::service::http::admin_api) fn pools() -> BTreeSet<Uuid> {
     std::env::var("LORAN_DEVELOPMENT_FRONT_POOLS")
@@ -16,7 +13,10 @@ pub(in crate::service::http::admin_api) fn pools() -> BTreeSet<Uuid> {
         .unwrap_or_default()
 }
 
-fn check_pools(ids: impl Iterator<Item = Uuid>, allowed: &BTreeSet<Uuid>) -> Result<(), ApiError> {
+pub(super) fn check_pools(
+    ids: impl Iterator<Item = Uuid>,
+    allowed: &BTreeSet<Uuid>,
+) -> Result<(), ApiError> {
     let mut ids = ids.peekable();
     if ids.peek().is_none() || !ids.into_iter().all(|id| allowed.contains(&id)) {
         return Err(error(
@@ -27,40 +27,11 @@ fn check_pools(ids: impl Iterator<Item = Uuid>, allowed: &BTreeSet<Uuid>) -> Res
     Ok(())
 }
 
-pub(super) fn validate(
-    front: &DevelopmentFront,
-    ids: impl Iterator<Item = Uuid>,
-    allowed: &BTreeSet<Uuid>,
-    now: i64,
-) -> Result<(), ApiError> {
-    check_pools(ids, allowed)?;
-    let expires = front
-        .grant
-        .deadline()
-        .map_err(|e| error(StatusCode::BAD_REQUEST, e))?;
-    if expires <= now || expires > now + MAX_LIFETIME {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "Development authorization must expire within 24 hours.",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn check_dispatch(input: &DispatchApplication) -> Result<(), ApiError> {
     let selection: AppPackageSelection = serde_json::from_str(&input.realm_profile)
         .map_err(|_| unavailable("Invalid stored App Profile."))?;
-    if let Some(grant) = selection.development_grant() {
+    if selection.development_grant().is_some() {
         check_pools(input.placements.values().copied(), &pools())?;
-        if !grant
-            .deadline()
-            .is_ok_and(|expiry| expiry > chrono::Utc::now().timestamp())
-        {
-            return Err(error(
-                StatusCode::CONFLICT,
-                "Development authorization expired.",
-            ));
-        }
     }
     Ok(())
 }
@@ -156,9 +127,11 @@ async fn cleanup(
 
 pub(super) async fn reap(asp: &loran_asp::server::Server) {
     let db = get_database().get_pool();
-    let rows=sqlx::query_scalar::<_,String>(
-        "SELECT operation_id FROM development_application WHERE cleaned=0 AND (revoked=1 OR expires_at<=unixepoch())"
-    ).fetch_all(db).await;
+    let rows = sqlx::query_scalar::<_, String>(
+        "SELECT operation_id FROM development_application WHERE cleaned=0 AND revoked=1",
+    )
+    .fetch_all(db)
+    .await;
     match rows {
         Ok(ids) => {
             for op in ids {
@@ -177,33 +150,12 @@ pub(super) async fn reap(asp: &loran_asp::server::Server) {
 mod tests {
     use super::*;
     #[test]
-    fn test_pool_opt_in_and_deadline_are_mandatory() {
-        let now = chrono::Utc::now().timestamp();
+    fn development_requires_explicit_test_pools() {
         let pool = Uuid::new_v4();
         let allowed = BTreeSet::from([pool]);
-        let input = |ttl| DevelopmentFront {
-            filename: "ui.actr".into(),
-            expected_template_front_type: "publisher.example/ui@1.0.0".into(),
-            grant: actr_protocol::app_profile::DevelopmentGrant {
-                public_key: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=".into(),
-                expires_at: chrono::DateTime::from_timestamp(now + ttl, 0)
-                    .unwrap()
-                    .to_rfc3339(),
-            },
-        };
-        assert!(validate(&input(MAX_LIFETIME), [pool].into_iter(), &allowed, now).is_ok());
-        for ttl in [-1, 0, MAX_LIFETIME + 1] {
-            assert!(validate(&input(ttl), [pool].into_iter(), &allowed, now).is_err());
-        }
-        assert!(
-            validate(
-                &input(60),
-                [pool, Uuid::new_v4()].into_iter(),
-                &allowed,
-                now
-            )
-            .is_err()
-        );
-        assert!(validate(&input(60), [pool].into_iter(), &BTreeSet::new(), now).is_err());
+        assert!(check_pools([pool].into_iter(), &allowed).is_ok());
+        assert!(check_pools([].into_iter(), &allowed).is_err());
+        assert!(check_pools([pool, Uuid::new_v4()].into_iter(), &allowed).is_err());
+        assert!(check_pools([pool].into_iter(), &BTreeSet::new()).is_err());
     }
 }
