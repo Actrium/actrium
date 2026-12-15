@@ -454,13 +454,8 @@ internal sealed partial class MainForm : Form
         toolbar.ForwardRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.Forward);
         toolbar.ReloadRequested += (_, _) => ReloadOrStopActiveTab();
         toolbar.BookmarkRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.BookmarkPage);
-        toolbar.MenuRequested += (_, _) => ShowAppMenu();
+        toolbar.BindAppMenu(appMenu);
         toolbar.AddressRequested += (_, args) => NavigateAddress(args.Address);
-    }
-
-    private void ShowAppMenu()
-    {
-        toolbar.ShowAppMenu(appMenu);
     }
 
     /// <summary>
@@ -652,7 +647,7 @@ internal sealed partial class MainForm : Form
             case Keys.Alt | Keys.E:
             case Keys.Alt | Keys.F:
             case Keys.F10:
-                ShowAppMenu();
+                toolbar.ShowAppMenu(appMenu);
                 return true;
             case Keys.Control | Keys.L:
                 ExecuteCommand(BrowserMenuCommand.FocusAddress);

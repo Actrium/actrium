@@ -500,7 +500,7 @@ check_pattern_in_each_file \
   windows/tests/Program.cs
 
 missing_toolbar_events=()
-for toolbar_event in AddressRequested BackRequested ForwardRequested ReloadRequested NewTabRequested OverviewToggleRequested CloseActiveTabRequested BookmarkRequested MenuRequested; do
+for toolbar_event in AddressRequested BackRequested ForwardRequested ReloadRequested NewTabRequested OverviewToggleRequested CloseActiveTabRequested BookmarkRequested; do
   if ! rg -q "$toolbar_event" windows/src/BrowserToolbar.cs; then
     missing_toolbar_events+=("$toolbar_event")
   fi
@@ -512,6 +512,12 @@ if [[ "${#missing_toolbar_events[@]}" -ne 0 ]]; then
 else
   print_ok "Windows browser toolbar exposes navigation events"
 fi
+
+check_pattern_in_each_file \
+  '^\s*toolbar\.BindAppMenu\(\s*appMenu\s*\);' \
+  "Windows shell binds the app menu to the toolbar" \
+  "Windows shell does not bind the app menu to the toolbar" \
+  windows/src/MainForm.cs
 
 # Explicit decision (Chrome/Edge default): no toolbar Home button. Home
 # stays a menu command plus Alt+Home, routed through the command router.
