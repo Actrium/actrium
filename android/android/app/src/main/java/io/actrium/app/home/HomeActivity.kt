@@ -83,7 +83,7 @@ class HomeActivity : AppCompatActivity() {
     }
     private val favoritesListener: () -> Unit = { updateStar() }
     private val permissionController: GuestPermissionController by lazy {
-        GuestPermissionController(this, frontRevisionRegistry::isCurrent)
+        GuestPermissionController(this, ::isFrontRevisionLive)
     }
     private val frontRevisionRegistry = FrontRevisionRegistry()
     private val realmServiceInvoker: RealmServiceInvoker by lazy {
@@ -122,7 +122,7 @@ class HomeActivity : AppCompatActivity() {
                 }
             },
             systemPageHandler = systemPageHandler,
-            isFrontRevisionCurrent = frontRevisionRegistry::isCurrent,
+            isFrontRevisionCurrent = ::isFrontRevisionLive,
         )
     }
     private val rendererPool: RendererProcessPool by lazy {
@@ -1184,6 +1184,14 @@ class HomeActivity : AppCompatActivity() {
         frontRevisionRegistry.restoreIfAbsent(registration)
         return frontRevisionRegistry.registration(registration.tabId) == registration
     }
+
+    /** A revision may use Host capabilities while it is the tab's active
+     *  registration or still pending publication. A committed candidate
+     *  starts its Guest before adoption, so its startup requests carry a
+     *  revision the Home registry has not activated yet. */
+    private fun isFrontRevisionLive(tabId: String, frontRevision: String): Boolean =
+        frontRevisionRegistry.isCurrent(tabId, frontRevision) ||
+            rendererPool.isRevisionLiveOrPending(tabId, frontRevision)
 
     private fun closeInvalidatedGuestSession(attachment: RendererTabAttachment) {
         if (::guestSurfaceController.isInitialized) {

@@ -296,8 +296,29 @@ class RendererProcessPool(
                                 return@post
                             }
                             if (!publishable || (!candidateAdopted && !shouldEmbed())) {
-                                restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
-                                    onComplete(RendererAttachResult.SUPERSEDED, null)
+                                if (!publishable && slot.service !== service) {
+                                    // The renderer confirmed the swap, then
+                                    // disconnected before the Host published
+                                    // it. Nothing alive owns the surface, so
+                                    // this must finish as a failure rather
+                                    // than a supersession; Home would
+                                    // otherwise restore a dead previous owner.
+                                    execute {
+                                        rejectAttachment(
+                                            slot,
+                                            service,
+                                            pendingAttachment,
+                                            attachmentId,
+                                            previous,
+                                            "The renderer disconnected after adopting the Guest",
+                                            onComplete,
+                                            failure = true,
+                                        )
+                                    }
+                                } else {
+                                    restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                        onComplete(RendererAttachResult.SUPERSEDED, null)
+                                    }
                                 }
                                 return@post
                             }
@@ -354,6 +375,11 @@ class RendererProcessPool(
                                     slot.service === service && tabId in slot.tabIds &&
                                     slot.pendingAttachments.containsKey(attachmentId)
                                 if (!publishable || !shouldEmbed()) {
+                                    // A renderer that exits after its commit
+                                    // reply, before the adoption request, has
+                                    // taken the surface with it: report the
+                                    // open as failed instead of superseded.
+                                    val rendererGone = !publishable && slot.service !== service
                                     execute {
                                         rejectAttachment(
                                             slot,
@@ -361,8 +387,13 @@ class RendererProcessPool(
                                             pendingAttachment,
                                             attachmentId,
                                             previous,
-                                            "The Guest renderer state is uncertain",
+                                            if (rendererGone) {
+                                                "The renderer disconnected before the Guest adoption"
+                                            } else {
+                                                "The Guest renderer state is uncertain"
+                                            },
                                             onComplete,
+                                            failure = rendererGone,
                                         )
                                     }
                                     return@post
@@ -774,6 +805,20 @@ class RendererProcessPool(
             synchronized(slot) {
                 slot.tabRevisions[tabId] == frontRevision &&
                     slot.tabAttachments[tabId] == attachmentId
+            }
+        }
+
+    /** True while [frontRevision] is the tab's committed owner or still
+     *  pending publication. A committed candidate starts its Guest before
+     *  the Host adopts it, so its startup capability requests may carry a
+     *  revision the Home registry has not activated yet. */
+    fun isRevisionLiveOrPending(tabId: String, frontRevision: String): Boolean =
+        slots.any { slot ->
+            synchronized(slot) {
+                slot.tabRevisions[tabId] == frontRevision ||
+                    slot.pendingAttachments.values.any {
+                        it.tabId == tabId && it.frontRevision == frontRevision
+                    }
             }
         }
 
