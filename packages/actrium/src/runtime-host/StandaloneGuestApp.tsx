@@ -68,12 +68,7 @@ import {
 } from './service-events';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './v1-guest';
 import type { SafeAreaInsets, TabConfig } from './types';
-import {
-  addSafeAreaPaddingStyle,
-  normalizeSafeAreaInsets,
-  safeAreaPaddingStyle,
-  type ResolvedSafeAreaInsets,
-} from './safe-area';
+import { normalizeSafeAreaInsets, safeAreaPaddingStyle } from './safe-area';
 import { isGuestSpeechAvailable, useGuestSpeech } from './use-guest-speech';
 import { isGuestSpeechTabActive } from './guest-speech-platform';
 
@@ -168,21 +163,6 @@ type Props = {
   containerWidth?: number;
   containerHeight?: number;
   safeAreaInsets?: SafeAreaInsets;
-};
-
-const withSafeAreaPadding = (
-  content: React.ReactElement | null,
-  insets: ResolvedSafeAreaInsets,
-): React.ReactElement | null => {
-  if (!content) return content;
-  if (insets.top === 0 && insets.right === 0 && insets.bottom === 0 && insets.left === 0) return content;
-  if (content.type === React.Fragment) {
-    return <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(insets) }}>{content}</NativeView>;
-  }
-  const element = content as React.ReactElement<{ style?: unknown }>;
-  return React.cloneElement(element, {
-    style: [element.props.style, addSafeAreaPaddingStyle(element.props.style, insets)],
-  });
 };
 
 const logToNative = (message: string) => {
@@ -848,24 +828,26 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       reportViewState={reportTabViewState}
     >
       <>
-        {speechActive && (
-          <NativeView style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 8 }}>
-            <NativeText accessibilityLiveRegion='polite'>Speech recognition in progress</NativeText>
-            <GuestButton title='Cancel' onPress={cancelSpeech} />
-          </NativeView>
-        )}
-        {content ? withSafeAreaPadding(content, safeArea) : (
-          <NativeView
-            style={{
-              flex: 1,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: guestLoadingColors(Platform.OS).guest,
-            }}
-          >
-            <NativeActivityIndicator color='#60a5fa' />
-          </NativeView>
-        )}
+        <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(safeArea) }}>
+          {speechActive && (
+            <NativeView style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 8 }}>
+              <NativeText accessibilityLiveRegion='polite'>Speech recognition in progress</NativeText>
+              <GuestButton title='Cancel' onPress={cancelSpeech} />
+            </NativeView>
+          )}
+          {content ?? (
+            <NativeView
+              style={{
+                flex: 1,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: guestLoadingColors(Platform.OS).guest,
+              }}
+            >
+              <NativeActivityIndicator color='#60a5fa' />
+            </NativeView>
+          )}
+        </NativeView>
         {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
           previewRequests.invalidate(preview.fileId);
           setPreview(current => current === preview ? null : current);

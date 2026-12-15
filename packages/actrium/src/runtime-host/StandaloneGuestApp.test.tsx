@@ -130,7 +130,10 @@ const { StandaloneGuestApp } = await import('./StandaloneGuestApp');
 const { create } = require('react-test-renderer') as {
   create(element: React.ReactElement): {
     root: {
-      findByProps(props: Record<string, unknown>): { props: Record<string, unknown> };
+      findByProps(props: Record<string, unknown>): {
+        props: Record<string, unknown>;
+        parent: { props: Record<string, unknown> } | null;
+      };
       findAllByProps(props: Record<string, unknown>): { props: Record<string, unknown> }[];
     };
     update(element: React.ReactElement): void;
@@ -226,11 +229,31 @@ test('default safe-area padding preserves a single-root Guest View spacing', asy
   const guest = await renderGuest({ top: 59, bottom: 94 }, guestRoot);
 
   const root = guest.root.findByProps({ testID: 'guest-root' });
-  expect(resolvedPadding(root.props.style)).toEqual({
-    top: 75,
-    right: 16,
-    bottom: 106,
-    left: 16,
+  expect(flattenStyle(root.props.style)).toEqual({ flex: 1, padding: 16, paddingBottom: 12 });
+  const rootPadding = resolvedPadding(root.props.style);
+  const insetPadding = resolvedPadding(root.parent?.props.style);
+  expect({
+    top: rootPadding.top + insetPadding.top,
+    right: rootPadding.right + insetPadding.right,
+    bottom: rootPadding.bottom + insetPadding.bottom,
+    left: rootPadding.left + insetPadding.left,
+  }).toEqual({ top: 75, right: 16, bottom: 106, left: 16 });
+});
+
+test('default safe-area padding preserves percentage Guest spacing', async () => {
+  const guestRoot = React.createElement('view', {
+    testID: 'guest-root',
+    style: { flex: 1, paddingLeft: '5%', paddingTop: 16 },
+  });
+  const guest = await renderGuest({ top: 59, bottom: 94 }, guestRoot);
+
+  const root = guest.root.findByProps({ testID: 'guest-root' });
+  expect(flattenStyle(root.props.style)).toEqual({ flex: 1, paddingLeft: '5%', paddingTop: 16 });
+  expect(resolvedPadding(root.parent?.props.style)).toEqual({
+    top: 59,
+    right: 0,
+    bottom: 94,
+    left: 0,
   });
 });
 
@@ -269,11 +292,12 @@ test('inset-only updates change padding without destroying the Guest or its stat
   });
 
   const root = guest.root.findByProps({ testID: 'guest-root' });
-  expect(resolvedPadding(root.props.style)).toEqual({
-    top: 75,
-    bottom: 110,
-    left: 16,
-    right: 16,
+  expect(flattenStyle(root.props.style)).toEqual({ flex: 1, padding: 16 });
+  expect(resolvedPadding(root.parent?.props.style)).toEqual({
+    top: 59,
+    right: 0,
+    bottom: 94,
+    left: 0,
   });
   expect(guest.root.findByProps({ testID: 'guest-input' }).props.value).toBe('unsaved draft');
   expect(engines).toHaveLength(1);
