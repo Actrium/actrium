@@ -396,6 +396,7 @@ impl RelayClient {
         }
     }
 
+    #[tracing::instrument(name = "relay.discover", skip_all)]
     async fn discover(&self) -> NetworkResult<Option<String>> {
         let mut url = url::Url::parse(&self.signaling_url)
             .map_err(|_| NetworkError::InvalidArgument("Invalid signaling URL".into()))?;
@@ -415,11 +416,13 @@ impl RelayClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| NetworkError::ConnectionError(error.to_string()))?;
-        let mut response = client
-            .get(url.clone())
-            .send()
-            .await
-            .map_err(|error| NetworkError::ConnectionError(error.to_string()))?;
+        let mut response = crate::wire::webrtc::trace::inject_span_context_to_reqwest(
+            &tracing::Span::current(),
+            client.get(url.clone()),
+        )
+        .send()
+        .await
+        .map_err(|error| NetworkError::ConnectionError(error.to_string()))?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -527,63 +530,78 @@ impl RelayClient {
         let generation = snapshot.generation;
         let initial_token = snapshot.credential.encode_to_vec();
         let expires_at = snapshot.credential_expires_at.seconds;
-        let (identity, actr_identity) = self
-            .certified_identity(&endpoint, &snapshot.renewal_token)
-            .await?;
-        let mut request = url.into_client_request()?;
-        request
-            .headers_mut()
-            .insert("Sec-WebSocket-Protocol", SUBPROTOCOL.parse().unwrap());
-        let (mut socket, response) = timer::timeout(
-            timer::ids::RELAY_SOCKET_CONNECT,
-            CONNECT_TIMEOUT,
-            connect_async_with_config(
-                request,
-                Some(
-                    WebSocketConfig::default()
-                        .max_message_size(Some(actr_relay_security::MAX_RECORD_BYTES + 8))
-                        .max_frame_size(Some(actr_relay_security::MAX_RECORD_BYTES + 8))
-                        .max_write_buffer_size(QUEUE_BYTES),
-                ),
-                true,
-            ),
-        )
-        .await
-        .map_err(|_| closed())??;
-        if response
-            .headers()
-            .get("sec-websocket-protocol")
-            .is_none_or(|header| header != SUBPROTOCOL)
-        {
-            return Err(NetworkError::ConnectionError(
-                "Relay subprotocol not negotiated".into(),
-            ));
-        }
-        let hello = ClientControl::Hello {
-            endpoint,
-            token: STANDARD
-                .encode(serde_json::to_vec(&identity.relay_credential()).map_err(|_| closed())?),
+        let (socket, identity, actr_identity) = {
+            use tracing::Instrument;
+            let connect_span = tracing::info_span!("relay.connect", endpoint = %endpoint);
+            async {
+                let (identity, actr_identity) = self
+                    .certified_identity(&endpoint, &snapshot.renewal_token)
+                    .await?;
+                let mut request = url.into_client_request()?;
+                request
+                    .headers_mut()
+                    .insert("Sec-WebSocket-Protocol", SUBPROTOCOL.parse().unwrap());
+                crate::wire::webrtc::trace::inject_span_context_to_ws_request(
+                    &tracing::Span::current(),
+                    &mut request,
+                );
+                let (mut socket, response) = timer::timeout(
+                    timer::ids::RELAY_SOCKET_CONNECT,
+                    CONNECT_TIMEOUT,
+                    connect_async_with_config(
+                        request,
+                        Some(
+                            WebSocketConfig::default()
+                                .max_message_size(Some(actr_relay_security::MAX_RECORD_BYTES + 8))
+                                .max_frame_size(Some(actr_relay_security::MAX_RECORD_BYTES + 8))
+                                .max_write_buffer_size(QUEUE_BYTES),
+                        ),
+                        true,
+                    ),
+                )
+                .await
+                .map_err(|_| closed())??;
+                if response
+                    .headers()
+                    .get("sec-websocket-protocol")
+                    .is_none_or(|header| header != SUBPROTOCOL)
+                {
+                    return Err(NetworkError::ConnectionError(
+                        "Relay subprotocol not negotiated".into(),
+                    ));
+                }
+                let hello = ClientControl::Hello {
+                    endpoint,
+                    token: STANDARD.encode(
+                        serde_json::to_vec(&identity.relay_credential()).map_err(|_| closed())?,
+                    ),
+                };
+                timer::timeout(
+                    timer::ids::RELAY_AUTHENTICATION,
+                    IO_TIMEOUT,
+                    socket.send(Message::Text(serde_json::to_string(&hello).unwrap().into())),
+                )
+                .await
+                .map_err(|_| closed())??;
+                let welcome =
+                    timer::timeout(timer::ids::RELAY_AUTHENTICATION, IO_TIMEOUT, socket.next())
+                        .await
+                        .map_err(|_| closed())?
+                        .ok_or_else(closed)??;
+                let Message::Text(text) = welcome else {
+                    return Err(closed());
+                };
+                if !matches!(
+                    serde_json::from_str::<ServerControl>(&text),
+                    Ok(ServerControl::Welcome { .. })
+                ) {
+                    return Err(closed());
+                }
+                Ok::<_, NetworkError>((socket, identity, actr_identity))
+            }
+            .instrument(connect_span)
+            .await?
         };
-        timer::timeout(
-            timer::ids::RELAY_AUTHENTICATION,
-            IO_TIMEOUT,
-            socket.send(Message::Text(serde_json::to_string(&hello).unwrap().into())),
-        )
-        .await
-        .map_err(|_| closed())??;
-        let welcome = timer::timeout(timer::ids::RELAY_AUTHENTICATION, IO_TIMEOUT, socket.next())
-            .await
-            .map_err(|_| closed())?
-            .ok_or_else(closed)??;
-        let Message::Text(text) = welcome else {
-            return Err(closed());
-        };
-        if !matches!(
-            serde_json::from_str::<ServerControl>(&text),
-            Ok(ServerControl::Welcome { .. })
-        ) {
-            return Err(closed());
-        }
         let (mut sink, mut stream) = socket.split();
         let (tx, mut rx) = mpsc::channel::<Outgoing>(OUTGOING_QUEUE_SLOTS + CLOSE_QUEUE_SLOTS);
         let cancel = self.shutdown.child_token();
@@ -1317,6 +1335,7 @@ impl RelayClient {
             .map(|(_, actr)| actr)
     }
 
+    #[tracing::instrument(name = "auth.relay_identity", skip_all, fields(endpoint = %endpoint))]
     async fn certified_identity(
         &self,
         endpoint: &str,
@@ -1396,9 +1415,12 @@ impl RelayClient {
             })
             .map_err(|_| closed())?;
             let actr = ActrId::from_string_repr(endpoint).map_err(|_| closed())?;
-            let mut request = client
-                .post(self.ais_url("relay-identity")?)
-                .header(reqwest::header::CONTENT_TYPE, "application/json");
+            let mut request = crate::wire::webrtc::trace::inject_span_context_to_reqwest(
+                &tracing::Span::current(),
+                client
+                    .post(self.ais_url("relay-identity")?)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json"),
+            );
             if let Some(key) = &self.client_key {
                 let proof = key
                     .proof(
@@ -1528,6 +1550,7 @@ impl RelayClient {
         url.set_path(&format!("{}/{path}", url.path().trim_end_matches('/')));
         Ok(url)
     }
+    #[tracing::instrument(name = "auth.relay_issuer_key", skip_all, fields(key_id = id))]
     pub(crate) async fn issuer(&self, id: u32) -> NetworkResult<IssuerKey> {
         if let Some(key) = self
             .issuers
@@ -1541,7 +1564,10 @@ impl RelayClient {
         }
         let realm = self.session.actr_id().await.realm;
         let key: IssuerKey = bounded_json(
-            secure_http_client()?.get(self.ais_url(&format!("relay-key/{realm}/{id}"))?),
+            crate::wire::webrtc::trace::inject_span_context_to_reqwest(
+                &tracing::Span::current(),
+                secure_http_client()?.get(self.ais_url(&format!("relay-key/{realm}/{id}"))?),
+            ),
         )
         .await?;
         if key.key_id != id || key.expires_at <= now_secs() {

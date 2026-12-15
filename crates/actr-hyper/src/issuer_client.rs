@@ -577,6 +577,11 @@ impl IssuerClient {
     }
 
     /// Soft renewal: authenticate with the renewal token bound to the current ActrId.
+    #[tracing::instrument(
+        name = "auth.issuer_renew",
+        skip_all,
+        fields(realm = %req.actr_id.realm)
+    )]
     pub async fn renew_credential(
         &self,
         req: RenewCredentialRequest,
@@ -594,11 +599,13 @@ impl IssuerClient {
         let mut last_transport_error = None;
         let mut retry_count = 0u32;
         loop {
-            let mut builder = self
-                .http
-                .post(&url)
-                .header("Content-Type", "application/x-protobuf")
-                .header("Accept", "application/x-protobuf");
+            let mut builder = crate::wire::webrtc::trace::inject_span_context_to_reqwest(
+                &tracing::Span::current(),
+                self.http
+                    .post(&url)
+                    .header("Content-Type", "application/x-protobuf")
+                    .header("Accept", "application/x-protobuf"),
+            );
             // Each try is signed anew: the proof's nonce is single-use.
             if let Some((name, value)) = self
                 .proof_header(ProofOp::Renew, &req.actr_id.realm, &body)
@@ -714,6 +721,11 @@ impl IssuerClient {
     }
 
     /// Send a protobuf request that returns [`RegisterResponse`].
+    #[tracing::instrument(
+        name = "auth.issuer_request",
+        skip_all,
+        fields(op = ?op, realm = %realm)
+    )]
     async fn do_protobuf_request(
         &self,
         op: ProofOp,
@@ -738,11 +750,13 @@ impl IssuerClient {
         let mut last_error = None;
         let mut retry_count = 0u32;
         loop {
-            let mut request_builder = self
-                .http
-                .post(&url)
-                .header("Content-Type", "application/x-protobuf")
-                .header("Accept", "application/x-protobuf");
+            let mut request_builder = crate::wire::webrtc::trace::inject_span_context_to_reqwest(
+                &tracing::Span::current(),
+                self.http
+                    .post(&url)
+                    .header("Content-Type", "application/x-protobuf")
+                    .header("Accept", "application/x-protobuf"),
+            );
 
             if let Some((name, value)) = self.proof_header(op, realm, &body).map_err(|_| {
                 ProtobufRequestError::Protocol("Realm client signer unavailable".into())

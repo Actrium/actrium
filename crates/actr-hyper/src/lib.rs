@@ -991,6 +991,7 @@ impl Node<Init> {
     /// Register a Front with a host-side business-event route. Services publish
     /// an event as a reliable Tell whose route is the declared event name and
     /// whose payload is the unmodified business payload.
+    #[tracing::instrument(name = "hyper.attach_front", skip_all)]
     pub async fn attach_front_with_events(
         self,
         front: &WorkloadPackage,
@@ -1121,6 +1122,7 @@ impl Node<Init> {
     /// binary (WASM or dynclib), and advances the node to
     /// `Node<Attached>`.
     /// Attach a packaged workload (`wasm` / `dyn lib`) to this node.
+    #[tracing::instrument(name = "hyper.attach", skip_all)]
     pub async fn attach(self, package: &WorkloadPackage) -> HyperResult<Node<Attached>> {
         let runtime_config = self
             .pending_runtime_config
@@ -1150,6 +1152,7 @@ impl Node<Init> {
     }
 
     /// Verify a local OCI package and attach it to this Node.
+    #[tracing::instrument(name = "hyper.attach_oci", skip_all)]
     pub async fn attach_oci(
         self,
         path: impl AsRef<std::path::Path>,
@@ -1228,6 +1231,11 @@ impl Node<Init> {
             .ok_or_else(|| HyperError::Config("OCI requires [hyper.oci] host configuration".into()))
     }
 
+    #[tracing::instrument(
+        name = "hyper.finish_attach",
+        skip_all,
+        fields(actr_type = %loaded.verified.manifest.actr_type().to_program_identity())
+    )]
     async fn finish_package_attach(
         self,
         loaded: LoadedWorkload,
@@ -2226,6 +2234,7 @@ fn resolve_storage_path_for(
 /// so a malicious or buggy provider cannot smuggle an unsafe identity into
 /// binary detection / workload loading / storage derivation (CWE-22 / CWE-73).
 #[cfg(not(target_arch = "wasm32"))]
+#[tracing::instrument(name = "hyper.verify_package", skip_all)]
 async fn verify_package_for_hyper(
     inner: &HyperInner,
     bytes: &[u8],
@@ -2301,6 +2310,7 @@ async fn load_oci_workload(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[tracing::instrument(name = "hyper.load_package", skip_all)]
 pub(crate) async fn load_workload_package_inner(
     inner: &HyperInner,
     package: &WorkloadPackage,
@@ -2550,6 +2560,15 @@ struct CredentialBootstrapRequest<'a> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[tracing::instrument(
+    name = "auth.bootstrap_credential",
+    skip_all,
+    fields(
+        realm = %request.realm,
+        issuer_endpoint = %request.issuer_endpoint,
+        actr_type = %verified.manifest.actr_type().to_program_identity()
+    )
+)]
 async fn bootstrap_credential_inner(
     inner: &HyperInner,
     verified: &VerifiedRuntimePackage,

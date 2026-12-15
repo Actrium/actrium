@@ -1525,6 +1525,7 @@ impl WebSocketSignalingClient {
         })
     }
 
+    #[tracing::instrument(name = "signaling.connect", skip_all, fields(intent = ?intent))]
     async fn establish_connection_once_with_intent(
         &self,
         intent: ConnectIntent,
@@ -1563,11 +1564,17 @@ impl WebSocketSignalingClient {
         // lifecycle generation invalidation. The retained Notify futures are
         // enabled before each state check, closing the check/subscribe race.
         let connect = async {
+            use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+            let mut request = url.as_str().into_client_request().map_err(NetworkError::from)?;
+            crate::wire::webrtc::trace::inject_span_context_to_ws_request(
+                &tracing::Span::current(),
+                &mut request,
+            );
             let result = if let Some(deadline) = deadline {
                 crate::timer::timeout_at(
                     crate::timer::ids::SIGNALING_CONNECT,
                     deadline,
-                    connect_async_with_config(url.as_str(), Some(config), false),
+                    connect_async_with_config(request, Some(config), false),
                 )
                 .await
                 .map_err(|_| {
@@ -1577,7 +1584,7 @@ impl WebSocketSignalingClient {
                     ))
                 })?
             } else {
-                connect_async_with_config(url.as_str(), Some(config), false).await
+                connect_async_with_config(request, Some(config), false).await
             };
             result.map_err(NetworkError::from)
         };
