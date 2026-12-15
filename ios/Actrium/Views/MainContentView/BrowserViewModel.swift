@@ -94,6 +94,7 @@ class BrowserViewModel: ObservableObject {
 
     // MARK: - Persistence
     private let tabsKey = "persistedTabs"
+    private let tabGroupsKey = "persistedTabGroups"
     private let browserDataRepository = BrowserDataRepository.shared
     private var cancellables = Set<AnyCancellable>()
 
@@ -144,7 +145,11 @@ class BrowserViewModel: ObservableObject {
     var previousSystemTabType: SystemTabType? = nil
 
     // MARK: - Tab Groups
-    @Published var tabGroups: [TabGroup] = []
+    @Published var tabGroups: [TabGroup] = [] {
+        didSet {
+            scheduleSaveTabs()
+        }
+    }
 
     /// Actrium display mode (Overview vs Focus)
     /// Stored here to survive view recreation when DevTools layout changes
@@ -215,6 +220,7 @@ class BrowserViewModel: ObservableObject {
         }
 
         // First, try to load persisted tabs
+        loadPersistedTabGroups()
         if loadPersistedTabs() {
             initializeSlotPositions()
             logger.notice("📦 [BrowserViewModel] Loaded \(self.tabs.count) A Protracted Tab")
@@ -497,6 +503,15 @@ class BrowserViewModel: ObservableObject {
         }
     }
 
+    private func loadPersistedTabGroups() {
+        guard let data = UserDefaults.standard.data(forKey: tabGroupsKey) else { return }
+        do {
+            tabGroups = try JSONDecoder().decode([TabGroup].self, from: data)
+        } catch {
+            logger.error("❌ [BrowserViewModel] Failed to load tab groups: \(error)")
+        }
+    }
+
     /// Load persisted tabs from UserDefaults and create full Tab objects
     /// - Returns: true if tabs were loaded, false if no persisted data or error
     private func loadPersistedTabs() -> Bool {
@@ -516,15 +531,18 @@ class BrowserViewModel: ObservableObject {
             // actr:// and about: tabs are not restored: their runtime binding
             // or in-memory systemTabType is gone after a restart, so restoring
             // the shell would show a dead tab.
+            let knownGroupIds = Set(tabGroups.map(\.id))
             let restoredTabs = persistedTabs.compactMap { persistedTab -> Tab? in
                 let scheme = persistedTab.appUrl?.scheme?.lowercased()
                 if scheme == "actr" || scheme == "about" { return nil }
+                let groupId = persistedTab.groupId.flatMap { knownGroupIds.contains($0) ? $0 : nil }
                 return Tab(
                     id: persistedTab.id,
                     title: persistedTab.title,
                     icon: persistedTab.icon,
                     url: persistedTab.appUrl,
                     appId: persistedTab.appId,
+                    groupId: groupId,
                     hasUnreadMessage: persistedTab.hasUnreadMessage,
                     isBookmarked: persistedTab.isBookmarked,
                     status: persistedTab.status,
@@ -1013,8 +1031,10 @@ class BrowserViewModel: ObservableObject {
         do {
             let data = try JSONEncoder().encode(persistedTabs)
             UserDefaults.standard.set(data, forKey: tabsKey)
+            let groupData = try JSONEncoder().encode(tabGroups)
+            UserDefaults.standard.set(groupData, forKey: tabGroupsKey)
 
-            logger.debug("💾 [BrowserViewModel] Saved \(persistedTabs.count) Tab")
+            logger.debug("💾 [BrowserViewModel] Saved \(persistedTabs.count) Tab, \(self.tabGroups.count) Group")
         } catch {
             logger.error("❌ [BrowserViewModel] Failed to save tab: \(error)")
         }
@@ -2149,6 +2169,33 @@ class BrowserViewModel: ObservableObject {
             loadFromDevDirectory(url)
         }
         return route
+    }
+
+    /// Duplicates a tab into a new tab, preserving its group membership.
+    @discardableResult
+    func duplicateTab(_ tab: Tab) -> Tab? {
+        guard let url = tab.url, let route = Self.historyEntryRoute(for: url) else { return nil }
+        let groupId = tab.groupId.flatMap { id in
+            tabGroups.contains { $0.id == id } ? id : nil
+        }
+        switch route {
+        case .web(let webURL):
+            let newTab = addNewTab()
+            if let groupId { addTabToGroup(tabId: newTab.id, groupId: groupId) }
+            navigateCurrentTabToWebURL(webURL, tabId: newTab.id)
+            return newTab
+        case .realm(let realmRoute):
+            let newTab = addNewTab()
+            if let groupId { addTabToGroup(tabId: newTab.id, groupId: groupId) }
+            openRealmRoute(realmRoute)
+            return newTab
+        case .localPackage(let localURL):
+            importACTRPackage(from: localURL)
+            return nil
+        case .localDirectory(let localURL):
+            loadFromDevDirectory(localURL)
+            return nil
+        }
     }
 
     private func recordVisit(_ tab: Tab, when shouldRecord: Bool = true) {

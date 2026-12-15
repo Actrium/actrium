@@ -94,10 +94,10 @@ final class HistoryViewModel: ObservableObject {
     }
 
     /// Delete a single history item
-    func deleteItem(_ item: HistoryItem) {
+    func deleteItem(_ item: HistoryItem, limit: Int = 10) {
         repository.deleteItem(id: item.id)
         browserDataRepository.removeHistory(item: item)
-        loadRecent()
+        loadRecent(limit: limit)
         loadAll()
     }
 
