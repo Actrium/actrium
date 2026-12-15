@@ -1,6 +1,7 @@
 import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
 import React, { act } from 'react';
 import * as RealKeelHost from 'keel/host';
+import type { GuestSpeechOptions } from './use-guest-speech';
 
 type Style = Record<string, unknown>;
 type EngineInstance = {
@@ -133,7 +134,7 @@ const { create } = require('react-test-renderer') as {
     root: {
       findByProps(props: Record<string, unknown>): {
         props: Record<string, unknown>;
-        parent: { props: Record<string, unknown> } | null;
+        parent: { props: Record<string, unknown>; children: unknown[] } | null;
       };
       findAllByProps(props: Record<string, unknown>): { props: Record<string, unknown> }[];
     };
@@ -344,16 +345,33 @@ test('attachment preview header and bottom controls stay inside the safe area', 
   expect(close).toHaveBeenCalledTimes(1);
 });
 
-test('recording leaves the Guest content visible without a Host speech banner', async () => {
+test('starting and stopping dictation keeps the Guest alone in the full content area', async () => {
   const speech = await import('./use-guest-speech');
-  const hook = spyOn(speech, 'useGuestSpeech').mockReturnValue({
-    active: true, request: mock(), stop: mock(), cancel: mock(),
+  const useSpeech = speech.useGuestSpeech;
+  let session!: ReturnType<typeof useSpeech>;
+  const options: GuestSpeechOptions = {
+    recognize: (_input, _signal, _interim, controls) => new Promise(resolve => {
+      controls!.onStarted(() => resolve({ text: 'hello' }));
+    }),
+  };
+  const hook = spyOn(speech, 'useGuestSpeech').mockImplementation(() => {
+    session = useSpeech(true, options);
+    return session;
   });
   try {
     const guest = await renderGuest({}, React.createElement('view', { testID: 'guest-root' }));
-    expect(guest.root.findByProps({ testID: 'guest-root' })).toBeDefined();
-    expect(guest.root.findAllByProps({ children: 'Speech recognition in progress' })).toHaveLength(0);
-    expect(guest.root.findAllByProps({ accessibilityLabel: 'Cancel' })).toHaveLength(0);
+    const root = guest.root.findByProps({ testID: 'guest-root' });
+    const renders = hook.mock.calls.length;
+    const onState = mock();
+    let result!: ReturnType<typeof session.request>;
+    act(() => { result = session.request({ locale: 'en-US' }, undefined, onState); });
+    expect(onState).toHaveBeenCalledWith({ state: 'recording' });
+    expect(root.parent?.children).toHaveLength(1);
+    expect(root.parent?.children[0]).toBe(root);
+    expect(flattenStyle(root.parent?.props.style).flex).toBe(1);
+    await act(async () => { await session.stop(); });
+    expect(await result).toEqual({ text: 'hello' });
+    expect(hook).toHaveBeenCalledTimes(renders);
   } finally {
     hook.mockRestore();
   }

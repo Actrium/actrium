@@ -100,7 +100,7 @@ test('cancels an in-flight recording when the tab leaves the foreground', async 
   });
   act(() => emit('start'));
   expect(backend.start).toHaveBeenCalledTimes(1);
-  expect(latest.active).toBe(true);
+  expect(backend.abort).not.toHaveBeenCalled();
 
   act(() => {
     renderer!.update(React.createElement(Harness, { allowed: false }));
@@ -113,7 +113,6 @@ test('cancels an in-flight recording when the tab leaves the foreground', async 
   expect(outcome.ok).toBe(false);
   expect(String(outcome.ok ? '' : outcome.error)).toContain('cancelled');
   expect(backend.abort).toHaveBeenCalledTimes(1);
-  expect(latest.active).toBe(false);
   await expect(latest.request({ locale: 'zh-CN' })).rejects.toThrow('active, authorized tab');
 
   act(() => renderer!.unmount());

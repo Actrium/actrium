@@ -49,14 +49,12 @@ export function useGuestSpeech(allowed: boolean, options?: GuestSpeechOptions) {
   const recognizeWith = options?.recognize;
   const currentRequest = React.useRef<SpeechRequest | null>(null);
   const canRecognize = React.useRef(false);
-  const [active, setActive] = React.useState(false);
 
   const cancel = React.useCallback(() => {
     const request = currentRequest.current;
     if (!request) return;
     request.controller.abort();
     currentRequest.current = null;
-    setActive(false);
   }, []);
 
   React.useLayoutEffect(() => {
@@ -81,7 +79,6 @@ export function useGuestSpeech(allowed: boolean, options?: GuestSpeechOptions) {
     if (currentRequest.current) throw new Error('Speech recognition is already in progress.');
     const session: SpeechRequest = { controller: new AbortController() };
     currentRequest.current = session;
-    setActive(true);
     try {
       const start = () => (recognizeWith ?? getRecognizer())(input, session.controller.signal, onInterim, {
         onStarted: (finish) => { session.finish = finish; onState?.({ state: 'recording' }); },
@@ -91,10 +88,9 @@ export function useGuestSpeech(allowed: boolean, options?: GuestSpeechOptions) {
     } finally {
       if (currentRequest.current === session) {
         currentRequest.current = null;
-        setActive(false);
       }
     }
   }, [recognizeWith]);
 
-  return { active, request, stop, cancel };
+  return { request, stop, cancel };
 }
