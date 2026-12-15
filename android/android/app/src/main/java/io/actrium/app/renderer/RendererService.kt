@@ -11,7 +11,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
-import android.os.SystemClock
 import android.view.Display
 import android.view.SurfaceControlViewHost
 import android.widget.FrameLayout
@@ -54,7 +53,6 @@ open class RendererService : Service() {
     private val commitQueue = GuestCommitQueue(
         post = { block -> mainHandler.post { block() } },
         isMainThread = { Looper.myLooper() == Looper.getMainLooper() },
-        now = SystemClock::uptimeMillis,
         deadlineMs = TimeUnit.SECONDS.toMillis(ATTACH_TIMEOUT_SECONDS),
     )
 
@@ -117,7 +115,8 @@ open class RendererService : Service() {
             val display = getSystemService(DisplayManager::class.java)
                 .getDisplay(Display.DEFAULT_DISPLAY)
             val displayContext = createDisplayContext(display)
-            val view = existing?.view ?: buildGuestView(displayContext, tabId, frontRevision)
+            val view = existing?.view
+                ?: buildGuestView(displayContext, tabId, frontRevision, attachmentId = null)
             existing?.container?.removeView(view)
             existing?.scvh?.release()
             val container = FrameLayout(displayContext)
@@ -312,29 +311,40 @@ open class RendererService : Service() {
     }
 
     /** Consumes the staged package and mounts the replacement. [GuestCommitQueue]
-     *  invokes this only while the attempt is live; [GuestCommitAttempt.isLive]
-     *  is checked again after the slow root start, so a Host timeout or discard
-     *  that lands meanwhile leaves the previous Guest mounted. */
+     *  cancels the attempt while it is still starting; [GuestCommitAttempt.claim]
+     *  is the mutually exclusive point of no return before the swap, so a Host
+     *  timeout or discard that lands meanwhile leaves the previous Guest
+     *  mounted, and a claimed swap reports its actual outcome. */
     private fun applyStagedGuest(key: PackageKey, attempt: GuestCommitAttempt): String? {
         val staged = stagedPackages.remove(key)
             ?: return "The staged Guest package is no longer available"
         val tab = tabs[key.tabId]
             ?: return "The Guest renderer tab is no longer available"
-        RendererGuestHolder.setGuestCode(key.tabId, staged.code, staged.profileJson)
+        // The starting root reads this candidate by attachment ID; the tab's
+        // displayed package keeps serving every other reader until the swap.
+        RendererGuestHolder.stageCandidate(key, staged.code, staged.profileJson)
         // Mount the committed Guest in a fresh root view. Unmounting and
         // restarting the same ReactRootView loses the root when the RN
         // context is still initializing, leaving the surface blank. Only
         // the container's child swaps; the SCVH root stays attached.
-        val newView = buildGuestView(tab.view.context, key.tabId, staged.frontRevision)
-        if (!attempt.isLive()) {
+        val newView = try {
+            buildGuestView(tab.view.context, key.tabId, staged.frontRevision, key.attachmentId)
+        } catch (t: Throwable) {
+            RendererGuestHolder.discardCandidate(key)
+            throw t
+        }
+        if (!attempt.claim()) {
             // The Host gave up on this attachment while the replacement root
             // was starting. Release the candidate and keep the mounted Guest.
+            RendererGuestHolder.discardCandidate(key)
             RendererGuestMenus.unregister(key.tabId, newView)
             RendererGuestMenus.register(key.tabId, tab.view)
             runCatching { newView.unmountReactApplication() }
                 .onFailure { AppLog.w(TAG, it) { "failed to release abandoned Guest root for ${key.tabId}" } }
             return GuestCommitQueue.EXPIRED_MESSAGE
         }
+        // Point of no return: a waiting Host now reports this commit's actual
+        // outcome instead of a timeout.
         tab.container.removeAllViews()
         tab.container.addView(
             newView,
@@ -345,6 +355,7 @@ open class RendererService : Service() {
         )
         tab.view.unmountReactApplication()
         tab.view = newView
+        RendererGuestHolder.promoteCandidate(key)
         AppLog.i(TAG) { "guest bundle committed for ${key.tabId} (pid=${Process.myPid()})" }
         return null
     }
@@ -352,19 +363,29 @@ open class RendererService : Service() {
     /** Starts this process's RN instance on the ActriumGuestHost component.
      *  loadPackage only stages verified code; commitPackage publishes it and
      *  restarts this root at Home's navigation commit boundary. */
-    private fun buildGuestView(context: Context, tabId: String, frontRevision: String): ReactRootView {
+    private fun buildGuestView(
+        context: Context,
+        tabId: String,
+        frontRevision: String,
+        attachmentId: String?,
+    ): ReactRootView {
         val reactRootView = ReactRootView(context)
         // ReactDelegate does this for Activity-hosted roots. A manually created
         // root defaults to Paper; in the app's bridgeless/Fabric runtime that
         // runs JS with a root tag that Paper never registers, so every
         // UIManager.createView fails with "Root node ... doesn't exist".
         reactRootView.setIsFabric(BuildConfig.IS_NEW_ARCHITECTURE_ENABLED)
-        startGuestApplication(reactRootView, tabId, frontRevision)
+        startGuestApplication(reactRootView, tabId, frontRevision, attachmentId)
         RendererGuestMenus.register(tabId, reactRootView)
         return reactRootView
     }
 
-    private fun startGuestApplication(reactRootView: ReactRootView, tabId: String, frontRevision: String) {
+    private fun startGuestApplication(
+        reactRootView: ReactRootView,
+        tabId: String,
+        frontRevision: String,
+        attachmentId: String?,
+    ) {
         val reactInstanceManager = (application as ReactApplication)
             .reactNativeHost.reactInstanceManager
         // There is no Activity in a renderer process to deliver this lifecycle
@@ -374,6 +395,9 @@ open class RendererService : Service() {
         val initialProps = Bundle().apply {
             putString("tabId", tabId)
             putString("frontRevision", frontRevision)
+            // Scopes the JS package pull to this root's candidate until the
+            // commit is promoted to the tab's displayed package.
+            putString("attachmentId", attachmentId)
         }
         reactRootView.startReactApplication(
             reactInstanceManager,

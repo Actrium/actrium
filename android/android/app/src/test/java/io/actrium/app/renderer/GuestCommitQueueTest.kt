@@ -7,12 +7,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class GuestCommitQueueTest {
 
     private val key = PackageKey("tab-1", "attachment-1")
-
-    private class FakeClock(var now: Long = 1_000L)
 
     /** Deterministic stand-in for the renderer main looper. */
     private class ManualMainThread {
@@ -43,13 +43,11 @@ class GuestCommitQueueTest {
     }
 
     private class Fixture {
-        val clock = FakeClock()
         val main = ManualMainThread()
         val staged = mutableMapOf<PackageKey, String>()
         val queue = GuestCommitQueue(
             post = main::post,
             isMainThread = { false },
-            now = { clock.now },
             await = main::await,
             deadlineMs = GuestCommitQueue.COMMIT_DEADLINE_MS,
         )
@@ -61,7 +59,7 @@ class GuestCommitQueueTest {
         fixture.staged[key] = "guest-bundle"
 
         val result = fixture.queue.commit(key) { attempt ->
-            assertTrue(attempt.isLive())
+            assertTrue(attempt.claim())
             fixture.staged.remove(key)
             null
         }
@@ -86,7 +84,6 @@ class GuestCommitQueueTest {
             // The Host enters its failure path.
         }
 
-        fixture.clock.now += GuestCommitQueue.COMMIT_DEADLINE_MS
         fixture.main.release()
 
         assertEquals("guest-bundle", fixture.staged[key])
@@ -119,27 +116,59 @@ class GuestCommitQueueTest {
     }
 
     @Test
-    fun `attempt abandoned while the replacement root starts is not live`() {
-        val clock = FakeClock()
-        val attempt = GuestCommitAttempt({ clock.now }, clock.now + GuestCommitQueue.COMMIT_DEADLINE_MS)
-        assertTrue(attempt.claim())
+    fun `claimed commit reports its actual outcome after the deadline`() {
+        val claimed = CountDownLatch(1)
+        val releaseSwap = CountDownLatch(1)
+        val queue = GuestCommitQueue(
+            post = { task -> Thread(task, "renderer-main").apply { isDaemon = true }.start() },
+            isMainThread = { false },
+            await = { _, _ ->
+                // The Host deadline expires after the commit claimed the swap
+                // but before the swap completed.
+                assertTrue(claimed.await(5, TimeUnit.SECONDS))
+                false
+            },
+            deadlineMs = GuestCommitQueue.COMMIT_DEADLINE_MS,
+        )
+        val outcome = AtomicReference<String?>()
+        val failure = AtomicReference<Throwable>()
+        val waiter = Thread {
+            try {
+                outcome.set(
+                    queue.commit(key) { attempt ->
+                        assertTrue(attempt.claim())
+                        claimed.countDown()
+                        releaseSwap.await(5, TimeUnit.SECONDS)
+                        "swapped"
+                    },
+                )
+            } catch (t: Throwable) {
+                failure.set(t)
+            }
+        }.apply { start() }
 
-        // The slow root start outlives the Host deadline and its failure
-        // path discards the attachment before the swap.
-        attempt.abandon()
+        assertTrue(claimed.await(5, TimeUnit.SECONDS))
+        // The waiter must not report a timeout while the claimed swap is
+        // still running; it blocks for the commit's actual outcome.
+        assertTrue(waiter.isAlive)
+        releaseSwap.countDown()
+        waiter.join(5_000)
 
-        assertFalse(attempt.isLive())
+        assertFalse(waiter.isAlive)
+        assertNull(failure.get())
+        assertEquals("swapped", outcome.get())
     }
 
     @Test
-    fun `attempt released after the deadline cannot be claimed`() {
-        val clock = FakeClock()
-        val attempt = GuestCommitAttempt({ clock.now }, clock.now + GuestCommitQueue.COMMIT_DEADLINE_MS)
+    fun `claim and cancel are mutually exclusive`() {
+        val claimed = GuestCommitAttempt()
+        assertTrue(claimed.claim())
+        assertFalse(claimed.cancel())
 
-        clock.now += GuestCommitQueue.COMMIT_DEADLINE_MS
-
-        assertFalse(attempt.claim())
-        assertFalse(attempt.isLive())
+        val cancelled = GuestCommitAttempt()
+        assertTrue(cancelled.cancel())
+        assertFalse(cancelled.claim())
+        assertTrue(cancelled.cancel())
     }
 
     @Test
@@ -147,7 +176,6 @@ class GuestCommitQueueTest {
         val queue = GuestCommitQueue(
             post = { fail("a main thread commit must not post") },
             isMainThread = { true },
-            now = { 1_000L },
             deadlineMs = GuestCommitQueue.COMMIT_DEADLINE_MS,
         )
 

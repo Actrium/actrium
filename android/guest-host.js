@@ -328,7 +328,7 @@ function SystemPageView({ tabId, frontRevision, profile }) {
   );
 }
 
-function ActriumGuestHost({ tabId, frontRevision }) {
+function ActriumGuestHost({ tabId, frontRevision, attachmentId }) {
   const [source, setSource] = useState(null);
   const [profile, setProfile] = useState(null);
   const [error, setError] = useState(null);
@@ -449,10 +449,12 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     const pull = () => {
       if (!mounted || !RendererGuestModule) return;
       // One process hosts multiple tabs of the same fingerprint, so the pull
-      // is keyed by tabId — each root gets its own package and profile.
+      // is keyed by tabId — each root gets its own package and profile. The
+      // attachment ID scopes this root to the candidate staged for its commit
+      // until that commit is promoted to the tab's displayed package.
       Promise.all([
-        RendererGuestModule.getGuestCode(tabId),
-        RendererGuestModule.getGuestProfile(tabId),
+        RendererGuestModule.getGuestCode(tabId, attachmentId ?? null),
+        RendererGuestModule.getGuestProfile(tabId, attachmentId ?? null),
       ])
         .then(([code, profileJson]) => {
           if (!mounted) return;

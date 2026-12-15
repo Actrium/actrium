@@ -17,23 +17,52 @@ import java.lang.ref.WeakReference
  * after loadPackage). Keyed by tabId because one process hosts multiple tabs
  * of the same fingerprint — a single slot would let a later tab's package
  * overwrite a not-yet-started tab's code and capability declarations.
+ *
+ * A replacement root starts while the previous Guest is still mounted, so
+ * its package is staged as a candidate keyed by attachment ID and only
+ * promoted to the tab's displayed package once the commit wins its swap. An
+ * abandoned candidate is dropped, and every reader of the tab keeps
+ * resolving the Guest that is actually mounted.
  */
-object RendererGuestHolder {
+internal object RendererGuestHolder {
     data class GuestPackage(val code: String, val profileJson: String)
 
-    private val packages = mutableMapOf<String, GuestPackage>()
+    private val displayed = mutableMapOf<String, GuestPackage>()
+    private val candidates = mutableMapOf<PackageKey, GuestPackage>()
 
+    /** Stages the replacement for [key]'s candidate root. The tab's
+     *  displayed package keeps serving every other reader until the swap. */
     @Synchronized
-    fun setGuestCode(tabId: String, code: String, profileJson: String) {
-        packages[tabId] = GuestPackage(code, profileJson)
+    fun stageCandidate(key: PackageKey, code: String, profileJson: String) {
+        candidates[key] = GuestPackage(code, profileJson)
+    }
+
+    /** Resolves the package for a root: its own candidate while the commit
+     *  is still starting, otherwise the tab's displayed package. */
+    @Synchronized
+    fun guestPackage(tabId: String, attachmentId: String?): GuestPackage? {
+        val candidate = attachmentId?.takeIf { it.isNotEmpty() }
+            ?.let { candidates[PackageKey(tabId, it)] }
+        return candidate ?: displayed[tabId]
+    }
+
+    /** Publishes the claimed candidate as the tab's displayed package. */
+    @Synchronized
+    fun promoteCandidate(key: PackageKey) {
+        val candidate = candidates.remove(key) ?: return
+        displayed[key.tabId] = candidate
+    }
+
+    /** Drops a candidate whose commit was abandoned before the swap. */
+    @Synchronized
+    fun discardCandidate(key: PackageKey) {
+        candidates.remove(key)
     }
 
     @Synchronized
-    fun guestPackage(tabId: String): GuestPackage? = packages[tabId]
-
-    @Synchronized
     fun remove(tabId: String) {
-        packages.remove(tabId)
+        displayed.remove(tabId)
+        candidates.keys.removeIf { it.tabId == tabId }
     }
 }
 
@@ -91,8 +120,8 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun getGuestCode(tabId: String, promise: Promise) {
-        val code = RendererGuestHolder.guestPackage(tabId)?.code
+    fun getGuestCode(tabId: String, attachmentId: String?, promise: Promise) {
+        val code = RendererGuestHolder.guestPackage(tabId, attachmentId)?.code
         if (code != null) {
             promise.resolve(code)
         } else {
@@ -101,8 +130,8 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun getGuestProfile(tabId: String, promise: Promise) {
-        val profile = RendererGuestHolder.guestPackage(tabId)?.profileJson
+    fun getGuestProfile(tabId: String, attachmentId: String?, promise: Promise) {
+        val profile = RendererGuestHolder.guestPackage(tabId, attachmentId)?.profileJson
         if (profile != null) {
             promise.resolve(profile)
         } else {
