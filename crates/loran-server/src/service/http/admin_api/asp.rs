@@ -35,6 +35,8 @@ use super::{
     package_upload::{PackageUploads, PublishedPackage},
 };
 
+pub(super) mod development;
+
 type ApiError = (StatusCode, Json<Value>);
 
 fn error(status: StatusCode, message: impl Into<String>) -> ApiError {
@@ -359,6 +361,21 @@ async fn persist_application_plan(
     .execute(&mut *tx)
     .await
     .map_err(storage_error)?;
+    if let Some(grant) = selection.development_grant() {
+        sqlx::query(
+            "INSERT INTO development_application(operation_id,realm,expires_at) VALUES (?,?,?)",
+        )
+        .bind(&operation)
+        .bind(realm)
+        .bind(
+            grant
+                .deadline()
+                .map_err(|reason| error(StatusCode::BAD_REQUEST, reason))?,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(storage_error)?;
+    }
     if let Some(key) = owner_key {
         sqlx::query(
             "INSERT INTO asp_application_owner(operation_id,public_key,key_id) VALUES (?1,?2,?3)",
@@ -405,6 +422,10 @@ pub(super) async fn create_application(
         ));
     }
     let asp = hosted_asp(&state)?;
+    let development = match &request {
+        ApplicationRequest::Inline(req) => req.development_front.clone(),
+        _ => None,
+    };
     let (mut input, inline) = match request {
         ApplicationRequest::Prepared(input) => (input, None),
         ApplicationRequest::Inline(request) => {
@@ -452,6 +473,17 @@ pub(super) async fn create_application(
     let db = get_database().get_pool();
     let operation = input.request_id.to_string();
     let guard = CREATE_APPLICATION.lock().await;
+    if development.is_some()
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM canceled_development_request WHERE operation_id=?)",
+        )
+        .bind(&operation)
+        .fetch_one(db)
+        .await
+        .map_err(storage_error)?
+    {
+        return Err(error(StatusCode::CONFLICT, "Development request canceled."));
+    }
     let existing = stored_application_plan(db, &operation).await?;
     let realm = format!("app-{}@{}", input.request_id.simple(), asp.provider());
     if (input.open || input.use_afp_owner) && input.owner_device_public_key.is_some()
@@ -538,7 +570,22 @@ pub(super) async fn create_application(
                     .ok_or_else(|| unavailable("Managed Profile signing is unavailable."))?;
                 validate_managed_connections(input.connection_overrides.as_ref(), &endpoints)?;
                 let snapshot = inline.as_ref().map_or(&input.template_id, |(id, _, _)| id);
-                let template = super::application_templates::find(db, snapshot).await?;
+                let mut template = super::application_templates::find(db, snapshot).await?;
+                if let Some(override_front) = development.as_ref() {
+                    let (_, specs, _) = inline.as_ref().ok_or_else(|| {
+                        error(StatusCode::BAD_REQUEST, "Missing inline placement")
+                    })?;
+                    development::validate(
+                        override_front,
+                        specs.values().map(|s| s.pool_id),
+                        &development::pools(),
+                        chrono::Utc::now().timestamp(),
+                    )?;
+                    template.selection = template
+                        .selection
+                        .with_development_front(override_front)
+                        .map_err(|reason| error(StatusCode::BAD_REQUEST, reason))?;
+                }
                 if state
                     .service
                     .get_app_profile_direct(&realm)
@@ -708,6 +755,18 @@ pub(super) async fn create_application(
                         }
                         return Err(error(StatusCode::CONFLICT, detail));
                     }
+                    let expires_at = selection
+                        .development_grant()
+                        .map(|grant| grant.deadline())
+                        .transpose()
+                        .map_err(|reason| error(StatusCode::BAD_REQUEST, reason))?
+                        .unwrap_or(0);
+                    if expires_at != 0 && expires_at <= chrono::Utc::now().timestamp() {
+                        return Err(error(
+                            StatusCode::CONFLICT,
+                            "Development authorization expired.",
+                        ));
+                    }
                     let membership = if input.open {
                         MembershipMode::Open
                     } else {
@@ -732,7 +791,7 @@ pub(super) async fn create_application(
                         realm: realm.clone(),
                         enabled: true,
                         credential: dummy_credential(),
-                        expires_at: 0,
+                        expires_at: expires_at as u64,
                     };
                     let outcome = if agent_redeems_invite {
                         state
@@ -1098,7 +1157,8 @@ async fn send_dispatch(
     let operation = dispatch.operation_id.to_string();
     let (queued, active, canceled, authorized): (bool, bool, bool, bool) = sqlx::query_as(
         "SELECT d.queued, EXISTS(
-             SELECT 1 FROM realm r WHERE r.name=d.realm AND r.status='active'
+             SELECT 1 FROM realm r WHERE r.name=d.realm AND r.status='active' AND r.enabled
+              AND (r.expires_at IS NULL OR r.expires_at>unixepoch())
          ), COALESCE(p.canceled, 0), COALESCE(o.authorized, 0)
          FROM asp_application_dispatch d
          LEFT JOIN asp_application_plan p ON p.operation_id=d.operation_id
@@ -1130,6 +1190,7 @@ async fn send_dispatch(
             "Application is awaiting Owner authorization.",
         ));
     }
+    development::check_dispatch(dispatch)?;
     match asp.dispatch_application(dispatch).await {
         Ok(receipt) => {
             sqlx::query("UPDATE asp_application_dispatch SET queued=1 WHERE operation_id=?1")
@@ -1186,6 +1247,9 @@ async fn retry_dispatches(state: Weak<AdminApiState>) {
         let Ok(asp) = hosted_asp(&state) else {
             break;
         };
+        if state.realm_writes_enabled {
+            development::reap(asp).await;
+        }
         if state.realm_writes_enabled && state.app_management.is_some() {
             if let Err(error) = managed_owner::refresh_local(&state).await {
                 tracing::debug!(status=?error.0, "Could not refresh AFP-owned actr invitations");
@@ -1488,6 +1552,59 @@ mod tests {
         };
         validate_managed_connections(Some(&overrides), &endpoints).unwrap();
         validate_managed_connections(None, &endpoints).unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_the_reserved_managed_plan_can_issue_a_development_profile() {
+        use actr_protocol::app_profile::{DevelopmentFront, DevelopmentGrant};
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::new(dir.path()).await.unwrap();
+        let db = database.get_pool();
+        let selection:AppPackageSelection=serde_json::from_value(json!({
+            "primary_package":"main","front_package":"guest",
+            "packages":{
+                "guest":{"type":"apps.example/echo@0.1.0","href":"https://apps.example/guest.actr","sha256":"ab".repeat(32)},
+                "main":{"type":"apps.example/backend@0.1.0","href":"https://apps.example/main.actr","sha256":"cd".repeat(32)}
+            }
+        })).unwrap();
+        let request = DevelopmentFront {
+            filename: "echo.actr".into(),
+            expected_template_front_type: "apps.example/echo@0.1.0".into(),
+            grant: DevelopmentGrant {
+                public_key: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=".into(),
+                expires_at: (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+            },
+        };
+        let overridden = selection.with_development_front(&request).unwrap();
+        let realm = "development@provider.example";
+        let input:CreatePublishedApplication=serde_json::from_value(json!({
+            "request_id":Uuid::new_v4(),"name":"Echo","template_id":"tmpl","service_id":Uuid::new_v4(),
+            "owner_device_public_key":"fixture","open":false
+        })).unwrap();
+        let mut conn = db.acquire().await.unwrap();
+        use platform::realm::development::check_plan;
+        assert!(check_plan(&mut conn, realm, &overridden).await.is_err());
+        drop(conn);
+        persist_application_plan(db, &input, realm, &overridden, &endpoints(), Some([7; 32]))
+            .await
+            .unwrap();
+        let mut conn = db.acquire().await.unwrap();
+        check_plan(&mut conn, realm, &overridden).await.unwrap();
+        assert!(check_plan(&mut conn, realm, &selection).await.is_err());
+        assert!(
+            check_plan(&mut conn, "other@provider.example", &overridden)
+                .await
+                .is_err()
+        );
+        let mut different = overridden.clone();
+        different.packages.get_mut("main").unwrap().href = "https://apps.example/other.actr".into();
+        assert!(check_plan(&mut conn, realm, &different).await.is_err());
+        sqlx::query("UPDATE development_application SET expires_at=unixepoch()-1 WHERE realm=?")
+            .bind(realm)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        assert!(check_plan(&mut conn, realm, &overridden).await.is_err());
     }
 
     #[tokio::test]

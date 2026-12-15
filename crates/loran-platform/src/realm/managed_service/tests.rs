@@ -93,6 +93,24 @@ fn signed_selection_limits_service_authority_to_unambiguous_direct_edges() {
         BTreeSet::from([FRONT.into(), WORKER.into()])
     );
     assert!(!auth.allowed_sources(REALM).unwrap().contains(HIDDEN));
+    let mut dev = document(REALM);
+    let template: AppPackageSelection = serde_json::from_value(dev.clone()).unwrap();
+    let override_front = actr_protocol::app_profile::DevelopmentFront {
+        filename: "ui.actr".into(),
+        expected_template_front_type: FRONT.into(),
+        grant: actr_protocol::app_profile::DevelopmentGrant {
+            public_key: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=".into(),
+            expires_at: (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+        },
+    };
+    let selected = template.with_development_front(&override_front).unwrap();
+    dev["packages"] = json!(selected.packages);
+    auth.document = dev.to_string();
+    assert_eq!(
+        auth.allowed_sources(REALM).unwrap(),
+        BTreeSet::from(["dev.actr.invalid/ui@1.0.0".into(), WORKER.into()])
+    );
+    auth.document = document(REALM).to_string();
     assert!(auth.selection("other@acme.com").is_err());
     auth.package_ref = "ui".into();
     assert!(auth.selection(REALM).is_err());

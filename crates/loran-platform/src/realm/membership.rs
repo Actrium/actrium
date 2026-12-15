@@ -1300,6 +1300,21 @@ pub async fn create_invite(
     let now = now_secs();
     let mut tx = begin().await?;
     let signer = recheck(&mut tx, signer).await?;
+    if (signer.role != Role::Owner
+        || member_id != Some(signer.member_id.as_str())
+        || role.is_some())
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM development_application WHERE realm=?)",
+        )
+        .bind(&signer.realm)
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return fail(
+            Code::Forbidden,
+            "Development Apps admit only the owner's devices",
+        );
+    }
     match (role, member_id) {
         (Some(_), None) => require_owner(&signer)?,
         (None, Some(target)) => {
@@ -1552,6 +1567,18 @@ pub async fn transfer_owner(
     let mut tx = begin().await?;
     let signer = recheck(&mut tx, signer).await?;
     require_owner(&signer)?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM development_application WHERE realm=?)",
+    )
+    .bind(&signer.realm)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return fail(
+            Code::Forbidden,
+            "Development App ownership cannot be transferred",
+        );
+    }
     if previous_owner_role == Role::Owner {
         return fail(
             Code::InvalidRequest,

@@ -170,6 +170,8 @@ pub struct InlineApplication {
     #[serde(default)]
     pub snapshot_id: Option<String>,
     pub services: BTreeMap<String, InlineService>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub development_front: Option<actr_protocol::app_profile::DevelopmentFront>,
     pub owner_device_public_key: String,
     #[serde(default)]
     pub connection_overrides: Option<actr_protocol::app_profile::ConnectionOverrides>,

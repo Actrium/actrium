@@ -68,6 +68,7 @@
 #![deny(clippy::disallowed_macros)]
 
 pub mod app_profile;
+mod development;
 pub mod handlers;
 mod idempotency;
 pub mod identity;

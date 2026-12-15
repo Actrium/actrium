@@ -28,6 +28,19 @@ with `actr pkg pack --key` to sign packages for that Publisher. The command
 prints both local paths and the `actr-pub-…` fingerprint. Use a new output path
 for another pair, or explicitly pass `--force` to replace both files.
 
+## Development Fronts
+
+Use `actr publisher developer keygen --publisher dev.actr.invalid --output "$HOME/front-dev-key.json"`
+for a dedicated development signing key. Register only `front-dev-public.json`
+with Console. Keep the template Front name, exact version and Service bindings
+in the development manifest. Set its publisher to `dev.actr.invalid`.
+
+`actr app check-selection --selection selection.json --local-front echo.actr --output ./check`
+checks the selected archive and its compatibility. An unsigned selection does
+not grant runtime trust. `actr app fetch-packages` reads the signed App Profile
+and fetches the remote packages. Both commands use the development key only
+for that Front and skip discovery of the reserved domain.
+
 ## Publisher Profile keys and signing
 
 The Publisher Profile signing key signs the domain's public metadata. The

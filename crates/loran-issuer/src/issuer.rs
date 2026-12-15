@@ -50,6 +50,8 @@ use crate::publisher_profiles::PublisherProfileRefresher;
 use crate::signer_client_wrapper::SignerClientWrapper;
 use crate::sn::{AIdSerialNumberIssuer, SerialNumber};
 
+use crate::development::Binding;
+use actr_protocol::app_profile::is_development_name;
 use actr_protocol::{
     AIdCredential, ActrId, ActrType, ErrorResponse, IdentityClaims, RegisterRequest,
     RegisterResponse, actr_key_proof::ActrKeyProofOperation, register_response,
@@ -151,6 +153,7 @@ struct ActrRegistrationIdentity<'a> {
     signer: &'a Signer,
     actr_public_key: &'a [u8; 32],
     managed_digest: Option<[u8; 32]>,
+    front: Option<(&'a Binding, &'a RegisterRequest)>,
 }
 
 /// What Issuer recorded when it issued an Actr identity.
@@ -158,6 +161,7 @@ pub(crate) struct IssuedActr {
     pub(crate) actr_type: ActrType,
     pub(crate) auth_mode: Option<i32>,
     pub(crate) development: bool,
+    pub(crate) development_expiry: Option<u64>,
     /// `None` only for identities migrated from schema 10.
     pub(crate) actr_public_key: Option<Vec<u8>>,
 }
@@ -470,6 +474,10 @@ impl AIdIssuer {
         // binding grace window), so anchoring the successor on the proof's
         // expiry alone could mint an already-dead token.
         let anchor = proof.binding_expires_at.max(crate::renewal::now_secs());
+        let deadline = register_ok
+            .renewal_token_expires_at
+            .as_ref()
+            .map_or(i64::MAX, |t| t.seconds);
         Ok(PreparedReissue {
             register_ok,
             successor_hash: crate::renewal::hash_token(&proof.successor),
@@ -477,7 +485,8 @@ impl AIdIssuer {
             successor_expires_at: crate::renewal::successor_expires_at(
                 anchor,
                 self.config.renewal_token_ttl_secs,
-            ),
+            )
+            .min(deadline),
             proof_hash: proof.proof_hash,
             binding_expires_at: proof.binding_expires_at,
             package: provenance.is_some(),
@@ -614,6 +623,15 @@ impl AIdIssuer {
         let actr_public_key = Self::verify_actr_key(request, ActrKeyProofOperation::Register)?;
         let provenance = self.verify_registration_identity(request).await?;
         let development = provenance == Some(Provenance::Development);
+        let binding = if is_development_name(&request.actr_type.publisher) {
+            if managed_digest.is_some() || !development {
+                return Err(AidError::PublisherNotVerified);
+            }
+            Some(Binding::registration(&mut *Self::db_connection().await?, request).await?)
+        } else {
+            None
+        };
+        let deadline = binding.as_ref().map(|b| b.deadline).unwrap_or(i64::MAX);
 
         // Reserve the identity and its optional legacy target. V2 manifests
         // describe execution through workload/host profiles and have no target.
@@ -636,13 +654,16 @@ impl AIdIssuer {
                     signer,
                     actr_public_key: &actr_public_key,
                     managed_digest,
+                    front: binding.as_ref().map(|b| (b, request)),
                 },
             )
             .await?;
 
         // Build IdentityClaims (proto type, plaintext).
         let (key_id, verifying_key) = self.realm_key(&actr_id.realm).await?;
-        let expr_time = now_secs().saturating_add(self.config.token_ttl_secs);
+        let expr_time = now_secs()
+            .saturating_add(self.config.token_ttl_secs)
+            .min(deadline as u64);
         let claims_proto = IdentityClaims {
             realm: actr_id.realm.clone(),
             actr_id: actr_id.to_string_repr(),
@@ -686,7 +707,7 @@ impl AIdIssuer {
         let turn_credential = self.generate_turn_credential(&actr_id, &signer.key_id, expr_time);
 
         let (renewal_token, renewal_token_expires_at) =
-            self.issue_fresh_renewal_token(&actr_id).await?;
+            self.issue_fresh_renewal_token(&actr_id, deadline).await?;
 
         Ok(register_response::RegisterOk {
             actr_id,
@@ -813,6 +834,19 @@ impl AIdIssuer {
         })?;
         let signing_key_id = manifest.signing_key_id().ok_or(AidError::InvalidFormat)?;
 
+        if is_development_name(&actr_type.publisher) {
+            if manifest.workload_profile() != "keel.guest/1" {
+                return Err(AidError::PublisherNotVerified);
+            }
+            let binding =
+                Binding::registration(&mut *Self::db_connection().await?, request).await?;
+            let key = VerifyingKey::from_bytes(&binding.public_key)
+                .map_err(|_| AidError::PublisherNotVerified)?;
+            manifest
+                .verify_signature(signature, &key)
+                .map_err(|_| AidError::PublisherNotVerified)?;
+            return Ok(Provenance::Development);
+        }
         let pool = platform::storage::db::get_database().get_pool().clone();
         let manager = loran_publisher_registry::PublisherRegistryManager::new(pool);
         let (public_key, provenance) = match self
@@ -1063,6 +1097,11 @@ impl AIdIssuer {
             })?
             .rows_affected();
             if reserved == 1 {
+                if let Some((binding, request)) = identity.front {
+                    binding
+                        .record(&mut tx, request, serial_number as i64, identity.signer)
+                        .await?;
+                }
                 if let Some(digest) = identity.managed_digest {
                     sqlx::query(
                         "INSERT INTO managed_actr_registration
@@ -1148,6 +1187,7 @@ impl AIdIssuer {
     async fn issue_fresh_renewal_token(
         &self,
         actr_id: &ActrId,
+        deadline: i64,
     ) -> Result<(Bytes, Timestamp), AidError> {
         if self.config.renewal_token_secret.is_empty() {
             return Err(AidError::GenerationFailed(
@@ -1156,7 +1196,7 @@ impl AIdIssuer {
         }
 
         let token = self.generate_renewal_token();
-        let expires_at = self.calculate_renewal_expiry_time();
+        let expires_at = self.calculate_renewal_expiry_time().min(deadline);
         let token_hash = crate::renewal::hash_token(&token);
         crate::renewal::insert_renewal_token(actr_id, &token_hash, expires_at)
             .await
@@ -1228,6 +1268,7 @@ impl AIdIssuer {
             actr_type,
             auth_mode,
             development,
+            development_expiry: None,
             actr_public_key,
         })
     }
@@ -1311,7 +1352,17 @@ impl AIdIssuer {
 
         // AIS-03(b): recheck Publisher status for package identities.
         // The Actr type is the one recorded when the identity was issued.
-        let issued = Self::issued_actr(&mut *conn, actr_id).await?;
+        let mut issued = Self::issued_actr(&mut *conn, actr_id).await?;
+        if is_development_name(&issued.actr_type.publisher) {
+            if !issued.development
+                || issued.auth_mode != Some(actr_protocol::RegisterAuthMode::Package as i32)
+            {
+                return Err(AidError::PublisherNotVerified);
+            }
+            issued.development_expiry =
+                Some(Binding::recheck(conn, actr_id, &issued.actr_type, signer).await?);
+            return Ok(issued);
+        }
         let (actr_type, auth_mode) = (&issued.actr_type, issued.auth_mode);
         let managed_key: Option<String> = sqlx::query_scalar(
             "SELECT client_key_id FROM managed_actr_registration
@@ -1458,7 +1509,9 @@ impl AIdIssuer {
 
         // Build IdentityClaims.
         let (key_id, verifying_key) = self.realm_key(&actr_id.realm).await?;
-        let expr_time = now_secs().saturating_add(self.config.token_ttl_secs);
+        let expr_time = now_secs()
+            .saturating_add(self.config.token_ttl_secs)
+            .min(issued.development_expiry.unwrap_or(u64::MAX));
         let claims_proto = IdentityClaims {
             realm: actr_id.realm.clone(),
             actr_id: actr_id.to_string_repr(),
@@ -1509,7 +1562,10 @@ impl AIdIssuer {
             signing_pubkey: Bytes::from(verifying_key.as_bytes().to_vec()),
             signing_key_id: key_id,
             renewal_token: None,
-            renewal_token_expires_at: None,
+            renewal_token_expires_at: issued.development_expiry.map(|t| Timestamp {
+                seconds: t as i64,
+                nanos: 0,
+            }),
         })
     }
 

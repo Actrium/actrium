@@ -455,6 +455,14 @@ impl AppProfiles {
                     )
                 })?;
             selection.check().map_err(ProfileError::Invalid)?;
+            if selection.development_grant().is_some() {
+                let mut conn = platform::storage::db::get_database()
+                    .get_pool()
+                    .acquire()
+                    .await
+                    .map_err(RealmError::from)?;
+                platform::realm::development::check_plan(&mut conn, realm, &selection).await?;
+            }
             Some(selection)
         };
         let display_name = change

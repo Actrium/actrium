@@ -441,6 +441,16 @@ impl AppProfileRecord {
         if current.status == super::model::RealmStatus::Retired {
             return Err(RealmError::Retired);
         }
+        if let Some(selection) = profile.selection.as_ref()
+            && profile.app.status == AppStatus::Active
+        {
+            if selection.development_grant().is_some() && !matches!(write, ProfileWrite::Issue) {
+                return Err(RealmError::Conflict(
+                    "Only managed creation can authorize a development Front".into(),
+                ));
+            }
+            super::development::check_plan(&mut tx, name, selection).await?;
+        }
         if let Some(owner) = owner {
             require_owner(&check_key_on(&mut tx, name, &owner.key_id).await?)?;
         }

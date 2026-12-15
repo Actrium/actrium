@@ -1838,6 +1838,9 @@ fn verify_realm_front(
                             actr_protocol::app_profile::LocalRealmFront {
                                 signing_key_id: local.signing_key_id,
                                 allow_rebuild: local.allow_rebuild,
+                                // Older bindings cannot convey a development grant. Selection
+                                // validation rejects the reserved publisher without it.
+                                development: None,
                             }
                         }),
                         extensions: BTreeMap::new(),

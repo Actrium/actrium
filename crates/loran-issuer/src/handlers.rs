@@ -658,6 +658,16 @@ async fn persist_registration_state(
     let managed = check_managed_registration(&mut *tx, request, &signer)
         .await
         .map_err(|error| (error.code, error.message))?;
+    if actr_protocol::app_profile::is_development_name(&request.actr_type.publisher) {
+        crate::development::Binding::recheck(
+            &mut tx,
+            &register_ok.actr_id,
+            &request.actr_type,
+            &signer,
+        )
+        .await
+        .map_err(aid_error_to_response)?;
+    }
     if !managed {
         check_realm_registration(&mut *tx, request, &signer)
             .await
@@ -1023,7 +1033,7 @@ async fn renew_credential(
 
     // 3. Validate the token and prepare its rotation; nothing is written yet.
     let issuer = &state.issuer;
-    let prepared = match crate::renewal::prepare_renewal_token_rotation(
+    let mut prepared = match crate::renewal::prepare_renewal_token_rotation(
         actr_id,
         &request.renewal_token,
         &issuer.config.renewal_token_secret,
@@ -1096,6 +1106,11 @@ async fn renew_credential(
     };
 
     // 6. Attach the renewal token and commit it with the response.
+    if let Some(deadline) = &register_ok.renewal_token_expires_at {
+        let (crate::renewal::RotationOutcome::Unchanged { expires_at, .. }
+        | crate::renewal::RotationOutcome::Rotated { expires_at, .. }) = &mut prepared.outcome;
+        *expires_at = (*expires_at).min(deadline.seconds);
+    }
     let (token, expires_at) = match &prepared.outcome {
         crate::renewal::RotationOutcome::Unchanged { token, expires_at }
         | crate::renewal::RotationOutcome::Rotated { token, expires_at } => {

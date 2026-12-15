@@ -224,6 +224,12 @@ async fn submit(
 ) -> Result<Json<ReleaseView>, ApiError> {
     let catalog = catalog(&state)?;
     let (candidate, payloads) = upload::read_upload(multipart, &catalog.staging_parent).await?;
+    if actr_protocol::app_profile::is_development_name(&candidate.manifest.actr.publisher) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Development Fronts cannot be published.",
+        ));
+    }
     let digest = hex::encode(Sha256::digest(&candidate.document));
     let (candidate, snapshot) =
         archive::stage(catalog.archive_directory(), candidate, payloads).await?;

@@ -91,6 +91,26 @@ impl AppPackageSelection {
         }
     }
 
+    /// Managed Service ACLs and Issuer admission must use the same direct
+    /// edges from the final signed selection, including a replaced Front.
+    pub fn direct_peer_types(&self, reference: &str) -> BTreeSet<String> {
+        let Some(package) = self.packages.get(reference) else {
+            return BTreeSet::new();
+        };
+        self.packages
+            .iter()
+            .filter(|(name, other)| {
+                name.as_str() != reference
+                    && (package.dependencies.values().any(|target| target == *name)
+                        || other
+                            .dependencies
+                            .values()
+                            .any(|target| target == reference))
+            })
+            .map(|(_, entry)| entry.r#type.clone())
+            .collect()
+    }
+
     /// Resolve the Service and Front in that order.
     pub fn selected(&self) -> Result<(&AppProfilePackage, &AppProfilePackage), String> {
         let lookup = |name: &str| {
@@ -160,6 +180,11 @@ impl AppPackageSelection {
     }
 
     pub fn check_successor(&self, next: &Self) -> Result<(), String> {
+        if (self.development_grant().is_some() || next.development_grant().is_some())
+            && self != next
+        {
+            return Err("a development selection is immutable; create a new App".into());
+        }
         let (service, front) = self.selected()?;
         let (next_service, next_front) = next.selected()?;
         if !service.same_program(next_service)? && front.r#type == next_front.r#type {

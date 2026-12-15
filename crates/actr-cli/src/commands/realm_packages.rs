@@ -242,11 +242,11 @@ fn declares_lock(manifest: &ActrPackageManifest) -> bool {
 
 fn buffered_metadata(
     reference: &AppProfilePackage,
-    keys: &PublisherKeys,
+    keys: &[actr_protocol::PackageSigningKey],
     bytes: &[u8],
 ) -> Result<ArchiveMetadata> {
     let manifest =
-        verify_realm_archive(reference, bytes, &keys.keys, LOCAL_FRONT_ARCHIVE_LIMIT)?.manifest;
+        verify_realm_archive(reference, bytes, keys, LOCAL_FRONT_ARCHIVE_LIMIT)?.manifest;
     ensure!(
         manifest.workload.profile != CONTAINER_PROFILE,
         "OCI packages require file-backed verification"
@@ -595,7 +595,17 @@ where
         let (profile, _, _) =
             resolve_profile(realm, None, |url| get(url, DOCUMENT_LIMIT), None).await?;
         ensure!(profile.app.status == AppStatus::Active, "Realm is retired");
+        if selection.development_grant().is_some() {
+            ensure!(
+                profile.selection.as_ref() == Some(&selection),
+                "development probe needs the exact signed selection"
+            );
+        }
         probe.check_ready(&profile, &selection, &result).await?;
+    }
+    if selection.development_grant().is_some() {
+        result["development_check"] =
+            json!("selection consistency only; authorization requires a signed App Profile");
     }
     result["selection"] = serde_json::to_value(&selection)?;
     Ok(result)
@@ -635,25 +645,39 @@ where
             .get(&name)
             .with_context(|| format!("unknown package reference {name:?}"))?;
         let domain = entry.actr_type().map_err(anyhow::Error::msg)?.publisher;
-        let keys = match publishers.entry(domain.clone()) {
-            std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                let uri = ActrUri::from_domain(&domain)?;
-                let document = get(
-                    uri.discovery_url().context("Publisher URL")?,
-                    DOCUMENT_LIMIT,
-                )
-                .await?;
-                let keys = publisher_keys(&domain, &uri, &document, cache)?;
-                write_atomic(path, &serde_json::to_vec(&cache)?)?;
-                slot.insert(keys)
-            }
+        // An app-scoped key must never be persisted in Publisher pins or
+        // resolved through discovery. Unsigned selections only check consistency.
+        let development_key = entry
+            .development()
+            .map(|grant| grant.package_key())
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
+        let publisher = if development_key.is_some() {
+            None
+        } else {
+            Some(match publishers.entry(domain.clone()) {
+                std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    let uri = ActrUri::from_domain(&domain)?;
+                    let document = get(
+                        uri.discovery_url().context("Publisher URL")?,
+                        DOCUMENT_LIMIT,
+                    )
+                    .await?;
+                    let keys = publisher_keys(&domain, &uri, &document, cache)?;
+                    write_atomic(path, &serde_json::to_vec(&cache)?)?;
+                    slot.insert(keys)
+                }
+            })
         };
         queue.extend(entry.dependencies.values().cloned());
         let (destination, metadata) = if let Some(local) = &entry.local_path {
+            let keys = match publisher {
+                Some(keys) => keys.keys.as_slice(),
+                None => development_key.as_slice(),
+            };
             ensure!(
-                keys.keys
-                    .iter()
+                keys.iter()
                     .any(|key| local.matches_signing_key(key) && key.verification_key().is_ok()),
                 "The publisher does not trust the signing key for {}.",
                 entry.r#type
@@ -668,6 +692,7 @@ where
             write_atomic(&destination, &bytes)?;
             (destination, metadata)
         } else {
+            let keys = publisher.context("a development Front must be local")?;
             let destination = output.join(format!("{}.actr", entry.sha256));
             let metadata =
                 archive(entry, keys, &destination, MAX_ARCHIVE_BYTES, get_archive).await?;

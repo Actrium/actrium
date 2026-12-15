@@ -248,6 +248,7 @@ async fn get_node_services(State(state): State<Arc<AdminApiState>>) -> impl Into
 }
 
 async fn get_admin_capabilities(State(state): State<Arc<AdminApiState>>) -> impl IntoResponse {
+    let development_pools = asp::development::pools();
     let package_verifier_available =
         state.realm_writes_enabled && app_profiles::package_verifier(&state).await.is_some();
     (
@@ -263,6 +264,10 @@ async fn get_admin_capabilities(State(state): State<Arc<AdminApiState>>) -> impl
             "wss_relay_url":state.relay["config"]["public_url"],
             "owner_device_registration":state.app_management.is_some(),
             "package_verifier_available":package_verifier_available,
+            "managed_application_development_front": !development_pools.is_empty()
+                && state.realm_writes_enabled && state.asp.as_ref().is_some_and(|asp|asp.supports_inline_services())
+                && state.app_management.is_some() && state.creation_endpoints.is_some(),
+            "development_front_pool_ids": development_pools,
             "managed_application_inline_services": state.realm_writes_enabled
                 && state.asp.as_ref().is_some_and(|asp| asp.supports_inline_services())
                 && state.app_management.is_some() && state.creation_endpoints.is_some(),
@@ -1293,6 +1298,10 @@ pub fn build_admin_api_router(
         .route(
             "/admin/api/services/asp/applications",
             post(asp::create_application),
+        )
+        .route(
+            "/admin/api/services/asp/applications/{id}/revoke-development",
+            post(asp::development::revoke),
         )
         .route(
             "/admin/api/services/asp/applications/{id}/cancel",
