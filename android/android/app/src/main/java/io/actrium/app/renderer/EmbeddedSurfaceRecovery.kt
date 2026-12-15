@@ -61,14 +61,16 @@ internal class EmbeddedSurfaceRecovery(
     }
 
     /** The Guest Host's settle path: recover now if a recovery is pending.
-     *  Captures the surface up front so a request queued behind a surface
-     *  replacement cannot recover the replacement. */
+     *  Captures the surface and its generation up front so a request queued
+     *  behind a surface replacement or a newer recreation on the same surface
+     *  cannot recover the wrong recovery. */
     fun requestReconfigure(tabId: String) {
         val tab = currentTab(tabId) ?: return
+        val generation = tab.recoveryGeneration
         post {
             if (currentTab(tabId) !== tab) return@post
             if (!tab.needsReconfigure) return@post
-            run(tabId, tab, tab.recoveryGeneration)
+            run(tabId, tab, generation)
         }
     }
 
