@@ -303,7 +303,7 @@ impl WebSocketConnection {
             *router.write().await = [None, None, None, None, None];
             let drained = std::mem::take(&mut *raw_lanes.write().await);
             for lane in drained.into_iter().flatten() {
-                lane.try_close_receive_queue();
+                lane.close_receive_queue();
             }
 
             tracing::debug!("📡 WebSocket dispatcher rollback exit ");
@@ -450,7 +450,7 @@ impl WebSocketConnection {
         // cloned DataLane.
         let drained = std::mem::take(&mut *self.raw_lanes.write().await);
         for lane in drained.into_iter().flatten() {
-            lane.try_close_receive_queue();
+            lane.close_receive_queue();
         }
 
         tracing::info!("WebSocketConnection closed");

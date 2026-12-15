@@ -153,3 +153,78 @@ async fn close_terminates_dispatcher_without_peer_close_echo() {
         .expect("close must not wait for a peer Close echo")
         .unwrap();
 }
+
+#[tokio::test]
+async fn close_recovers_budgeted_frames_when_pending_recv_contends_with_teardown() {
+    use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+    struct BudgetedFrame {
+        payload: Vec<u8>,
+        _permit: OwnedSemaphorePermit,
+    }
+    impl AsRef<[u8]> for BudgetedFrame {
+        fn as_ref(&self) -> &[u8] {
+            &self.payload
+        }
+    }
+
+    let budget = Arc::new(Semaphore::new(4096));
+    let (tx, rx) = tokio::sync::mpsc::channel::<WsMessage>(16);
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx).map(Ok);
+    let sink = futures_util::sink::unfold((), |(), _: WsMessage| async {
+        Ok::<_, tokio_tungstenite::tungstenite::Error>(())
+    });
+    let conn = WebSocketConnection::from_parts(Box::pin(sink), stream);
+    let lane = conn.get_lane(PayloadType::StreamReliable).await.unwrap();
+    let retained_clone = Arc::clone(&lane);
+
+    // Poll recv() to Pending on an empty queue so the underlying WebSocketDataLane
+    // holds its `rx` mutex across teardown.
+    let mut recv_fut = Box::pin(lane.recv());
+    assert!(futures_util::poll!(recv_fut.as_mut()).is_pending());
+
+    // Push multiple budgeted StreamReliable frames through the virtual connection
+    // dispatcher and wait until the dispatcher has moved all of them into the lane.
+    for seq in 0..4u8 {
+        let permit = budget.clone().try_acquire_many_owned(1024).unwrap();
+        let mut frame = Vec::with_capacity(5 + 16);
+        frame.push(PayloadType::StreamReliable as u8);
+        frame.extend_from_slice(&16u32.to_be_bytes());
+        frame.extend_from_slice(&[seq; 16]);
+        tx.send(WsMessage::Binary(bytes::Bytes::from_owner(BudgetedFrame {
+            payload: frame,
+            _permit: permit,
+        })))
+        .await
+        .unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while tx.capacity() < tx.max_capacity() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("dispatcher should drain all incoming frames into the lane");
+    assert_eq!(budget.available_permits(), 0);
+
+    // Tear down the connection before polling the contended reader again.
+    conn.close().await.unwrap();
+
+    // Let the pending SecureDataLane::recv() observe terminal retirement and exit.
+    let err = tokio::time::timeout(std::time::Duration::from_secs(1), recv_fut)
+        .await
+        .expect("pending read must exit after connection close")
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        NetworkError::ConnectionClosed(_) | NetworkError::ChannelClosed(_)
+    ));
+
+    // Full permit recovery must happen while `retained_clone` is still alive.
+    assert_eq!(
+        budget.available_permits(),
+        4096,
+        "all shared permits must recover while a lane clone is still retained"
+    );
+    drop(retained_clone);
+}
