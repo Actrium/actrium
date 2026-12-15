@@ -164,6 +164,9 @@ internal sealed class ActrFileReferences : IDisposable
             ".aiff" or ".zip" or ".7z" or ".rar" or ".tar" or ".gz" or ".tgz" or ".bz2" or
             ".xz";
 
+    internal static bool IsVideoDocument(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".mp4" or ".mov" or ".m4v" or ".webm" or ".mkv" or ".avi" or ".mpeg" or ".mpg" or ".3gp";
+
     internal static bool IsPdfDocument(string path) =>
         string.Equals(Path.GetExtension(path), ".pdf", StringComparison.OrdinalIgnoreCase);
 

@@ -62,6 +62,7 @@ class KeelCapabilityBroker(
             reference: Boolean,
             external: Boolean,
             page: String?,
+            placement: JSONObject?,
             completion: (KeelCapabilityResult) -> Unit,
         )
         fun release(request: KeelCapabilityRequest, fileId: String, reference: Boolean, completion: (KeelCapabilityResult) -> Unit)
@@ -308,6 +309,7 @@ class KeelCapabilityBroker(
                     input.optBoolean("reference", false),
                     input.optBoolean("external", false),
                     if (input.has("page")) input.getString("page") else null,
+                    if (input.has("placement")) input.getJSONObject("placement") else null,
                     completion,
                 )
             }

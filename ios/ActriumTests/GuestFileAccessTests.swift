@@ -303,6 +303,27 @@ final class GuestFileAccessTests: XCTestCase {
         }
     }
 
+    func testVideoPlacementChecksScopeAndRejectsNonVideoAttachments() throws {
+        let tab = UUID()
+        let window = UUID()
+        let id = try seed(Data([0]), name: "file.txt", tabId: tab, windowId: window)
+        defer { GuestFileImportModule.discardCachedFiles(forTab: tab, windowId: window) }
+        let module = GuestFileImportModule()
+        for owner in [window, UUID()] {
+            let settled = expectation(description: "reject an invalid video mount")
+            module.setPreviewLayoutInWindow(
+                tab.uuidString, reloadKey: 7, windowId: owner.uuidString, fileId: id,
+                placement: ["session": 1, "top": 52],
+                resolver: { _ in XCTFail("Unexpected player"); settled.fulfill() },
+                rejecter: { code, _, _ in
+                    XCTAssertEqual(code, "file_access_failed")
+                    settled.fulfill()
+                }
+            )
+            wait(for: [settled], timeout: 3)
+        }
+    }
+
     func testPDFPageRequiresAnOwnedPDFAndValidIndex() throws {
         let tab = UUID()
         let window = UUID()

@@ -1,3 +1,4 @@
+import type { NativePreview } from './native-preview';
 import type { PdfSource } from './pdf-preview';
 
 export type TextPreview = {
@@ -10,8 +11,7 @@ export type TextPreview = {
 export type AttachmentPreview = { fileId: string } & (
   | { uri: string; name: string }
   | PdfSource
-  | { kind: 'office'; name: string; place: (session: number, top: number | null) => Promise<void>;
-      openExternal: () => Promise<void> }
+  | NativePreview
   | (TextPreview & { openExternal: () => Promise<void> })
 );
 

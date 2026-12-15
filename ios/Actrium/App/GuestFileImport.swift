@@ -67,6 +67,7 @@ final class GuestFileImportModule: NSObject {
         var previewURL: URL?
         var interaction: UIDocumentInteractionController?
         var officeSource: GuestOfficePreview?
+        var video: GuestVideoPreview?
         var preparingPreview = false
     }
 
@@ -212,6 +213,75 @@ final class GuestFileImportModule: NSObject {
             }
             Self.activePicker = picker
             picker.present()
+        }
+    }
+
+    @objc(setPreviewLayout:reloadKey:fileId:placement:resolver:rejecter:)
+    func setPreviewLayout(
+        _ tabId: String, reloadKey: NSNumber, fileId: String, placement: NSDictionary,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        setVideo(tabId, reloadKey.intValue, nil, fileId, placement, resolve, reject)
+    }
+
+    @objc(setPreviewLayoutInWindow:reloadKey:windowId:fileId:placement:resolver:rejecter:)
+    func setPreviewLayoutInWindow(
+        _ tabId: String, reloadKey: NSNumber, windowId: String, fileId: String, placement: NSDictionary,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        setVideo(tabId, reloadKey.intValue, windowId, fileId, placement, resolve, reject)
+    }
+
+    private func setVideo(
+        _ tabId: String, _ revision: Int, _ windowId: String?, _ fileId: String, _ placement: NSDictionary,
+        _ resolve: @escaping RCTPromiseResolveBlock, _ reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let id = UUID(uuidString: fileId), revision >= 0,
+              let session = placement["session"] as? Int, session > 0,
+              placement["top"] == nil || placement["top"] is NSNumber else {
+            reject("invalid_file_access", "Invalid video placement.", nil)
+            return
+        }
+        let top = (placement["top"] as? NSNumber)?.doubleValue
+        Task { @MainActor in
+            do {
+                if top == nil && Self.cachedFiles[id] == nil { resolve(nil); return }
+                let file = try Self.cachedFile(id, tabId: tabId, reloadKey: revision, windowId: windowId)
+                if let top {
+                    try await Self.mountVideo(id, file: file, session: session, top: top)
+                } else if file.video?.session == session {
+                    file.video?.finish()
+                    Self.cachedFiles[id]?.video = nil
+                }
+                resolve(nil)
+            } catch {
+                reject("file_access_failed", error.localizedDescription, error as NSError)
+            }
+        }
+    }
+
+    @MainActor
+    private static func mountVideo(_ id: UUID, file: CachedFile, session: Int, top: Double) async throws {
+        guard GuestVideo.supports(file.name), top.isFinite, (52...16384).contains(top),
+              let tab = UUID(uuidString: file.tabId),
+              let model = BrowserViewModel.instance(windowId: file.windowId.flatMap { UUID(uuidString: $0) },
+                                                    containingTabId: tab, reloadNonce: file.reloadKey),
+              model.currentTabId == tab else { throw GuestFileImportFailure.unavailable }
+        file.video?.finish()
+        let video = GuestVideoPreview(session: session)
+        cachedFiles[id]?.video = video
+        do {
+            let url = try await documentURL(id, file: file)
+            let player = try await GuestVideo.player(for: url)
+            guard cachedFiles[id]?.video === video, model.currentTabId == tab,
+                  let root = ActriumReactNativeHost.shared.cachedViewForTab(tabId: tab, windowId: model.windowId),
+                  let window = root.window, let parent = window.rootViewController else {
+                throw GuestFileImportFailure.unavailable
+            }
+            video.attach(player: player, root: root, parent: parent, top: top, model: model, tab: tab)
+        } catch {
+            if cachedFiles[id]?.video === video { cachedFiles[id]?.video = nil }
+            throw error
         }
     }
 
@@ -640,6 +710,7 @@ final class GuestFileImportModule: NSObject {
     @MainActor
     private static func discard(_ id: UUID) {
         guard let file = cachedFiles.removeValue(forKey: id) else { return }
+        file.video?.finish()
         file.interaction?.dismissMenu(animated: false)
         guard let url = file.previewURL else { return }
         if let source = file.officeSource {

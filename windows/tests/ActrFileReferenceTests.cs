@@ -9,6 +9,10 @@ internal static class ActrFileReferenceTests
         {
             Check(ActrFileReferences.IsOfficeDocument("Budget.XLSX"));
             Check(ActrFileReferences.IsOfficeDocument("deck.ppt"));
+            foreach (var ext in new[] { "MP4", "MOV", "m4v", "webm", "mkv", "avi", "mpeg", "mpg", "3gp" })
+                Check(ActrFileReferences.IsVideoDocument("movie." + ext));
+            Check(!ActrFileReferences.IsVideoDocument("movie.mp4.exe"));
+            Check(!ActrFileReferences.IsVideoDocument("playlist.m3u8"));
             Check(ActrFileReferences.IsPdfDocument("book.PDF"));
             Check(!ActrFileReferences.IsPdfDocument("book.pdf.exe"));
             Check(ActrFileReferences.IsTextDocument("notes.MARKDOWN"));

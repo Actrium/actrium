@@ -27,6 +27,7 @@ import java.util.UUID
 /** System file/photo picker and tab-owned attachment cache for Keel file-import. */
 class GuestFileImportController(
     private val activity: AppCompatActivity,
+    private val videoAnchor: () -> android.view.View,
 ) : KeelCapabilityBroker.FileImporter {
     private data class Pending(
         val request: KeelCapabilityRequest,
@@ -45,6 +46,7 @@ class GuestFileImportController(
         val canPreview: Boolean,
     )
 
+    private val videos = mutableMapOf<String, GuestVideoPreview>()
     private val pdfPreviews = mutableMapOf<String, GuestPdfPreview>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val cacheRoot by lazy(LazyThreadSafetyMode.NONE) {
@@ -175,6 +177,7 @@ class GuestFileImportController(
         reference: Boolean,
         external: Boolean,
         page: String?,
+        placement: JSONObject?,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
         scope.launch {
@@ -183,6 +186,12 @@ class GuestFileImportController(
                     require(ownedCachedFile(request, fileId).canPreview) { "The attachment cannot be previewed" }
                 }
                 val id = UUID.fromString(fileId)
+                if (placement != null) {
+                    require(reference && !external && page == null)
+                    placeVideo(request, id, VideoPlacement.parse(placement))
+                    completion(KeelCapabilityResult.success())
+                    return@launch
+                }
                 if (page != null) {
                     require(reference && !external)
                     completion(KeelCapabilityResult.success(pdfPage(request, id, page)))
@@ -220,6 +229,36 @@ class GuestFileImportController(
             check(!closed) { "The browser closed" }
             references[request.tabId]?.get(id) ?: error("The attachment is unavailable")
         }
+
+    private suspend fun placeVideo(request: KeelCapabilityRequest, id: UUID, placement: VideoPlacement) {
+        val tab = request.tabId
+        val current = videos[tab]
+        if (placement.top == null) {
+            if (current?.fileId == id && current.session == placement.session) videos.remove(tab)?.close()
+            return
+        }
+        val file = requireCurrentReference(request, id)
+        require(isVideoPreview(file.name) && GuestTabStore.activeTabId == tab) { "Invalid video preview" }
+        videos.remove(tab)?.close()
+        val viewer = GuestVideoPreview(activity, videoAnchor(), id, placement.session, placement.top)
+        videos[tab] = viewer
+        var descriptor: ParcelFileDescriptor? = null
+        try {
+            withContext(Dispatchers.IO) { descriptor = file.openBorrowed() }
+            check(videos[tab] === viewer && requireCurrentReference(request, id) === file && GuestTabStore.activeTabId == tab)
+            viewer.start(checkNotNull(descriptor), file.size)
+            descriptor = null
+        } catch (error: Exception) {
+            if (videos[tab] === viewer) videos.remove(tab)?.close()
+            throw error
+        } finally {
+            descriptor?.close()
+        }
+    }
+
+    fun showVideosFor(tab: String?) {
+        videos.forEach { (id, video) -> video.setVisible(id == tab) }
+    }
 
     private suspend fun pdfPage(request: KeelCapabilityRequest, id: UUID, page: String): String {
         val tab = request.tabId
@@ -275,6 +314,7 @@ class GuestFileImportController(
                             if (references[request.tabId]?.isEmpty() == true) references.remove(request.tabId)
                         }
                     }
+                    if (videos[request.tabId]?.fileId == id) videos.remove(request.tabId)?.close()
                     if (pdfPreviews[request.tabId]?.fileId == id) pdfPreviews.remove(request.tabId)?.close()
                     owned?.close()
                     return@runOnUiThread completion(KeelCapabilityResult.success())
@@ -328,6 +368,7 @@ class GuestFileImportController(
 
     fun closeTab(tabId: String) {
         activity.runOnUiThread {
+            videos.remove(tabId)?.close()
             pdfPreviews.remove(tabId)?.close()
             pending?.takeIf { it.request.tabId == tabId }?.let {
                 pending = null
@@ -347,6 +388,8 @@ class GuestFileImportController(
     }
 
     fun close() {
+        videos.values.forEach { it.close() }
+        videos.clear()
         pdfPreviews.values.forEach { it.close() }
         pdfPreviews.clear()
         val currentPending: Pending?
@@ -743,6 +786,9 @@ private val previewTypes = mapOf(
     "bz2" to "application/x-bzip2",
     "xz" to "application/x-xz",
 )
+
+internal fun isVideoPreview(name: String): Boolean =
+    previewTypes[name.substringAfterLast('.', "").lowercase()]?.startsWith("video/") == true
 
 internal fun isTextPreview(name: String): Boolean =
     when (name.substringAfterLast('.', "").lowercase()) {

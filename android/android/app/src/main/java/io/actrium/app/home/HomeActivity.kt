@@ -72,7 +72,7 @@ import java.util.UUID
 class HomeActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityHomeBinding
-    private val guestFileImporter = GuestFileImportController(this)
+    private val guestFileImporter = GuestFileImportController(this) { binding.flGuestContent }
     private val guestSpeech = GuestSpeechController(this) { tabId, eventName, payload ->
         rendererPool.emitGuestEvent(tabId, eventName, payload)
     }
@@ -294,7 +294,7 @@ class HomeActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        guestSurfaceController = GuestSurfaceController(surfaceView, rendererPool)
+        guestSurfaceController = GuestSurfaceController(surfaceView, rendererPool, guestFileImporter::showVideosFor)
 
         // Web pages share the content area with the guest surface; exactly
         // one of the two is visible at a time.
@@ -992,6 +992,7 @@ class HomeActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        guestFileImporter.showVideosFor(guestSurfaceController.showingTabId)
         // Only reconcile after a trip to the tab overview: on a plain launch
         // the store is empty and applying it would blank the fresh tab.
         if (awaitingOverviewResult) {
@@ -1084,6 +1085,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        guestFileImporter.showVideosFor(null)
         webView.onPause()
         super.onPause()
     }

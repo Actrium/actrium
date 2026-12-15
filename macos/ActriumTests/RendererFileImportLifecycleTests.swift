@@ -1,4 +1,6 @@
+import ActriumCore
 import ActriumIPC
+import AVKit
 import AppKit
 import Foundation
 import PDFKit
@@ -41,6 +43,30 @@ struct RendererFileImportLifecycleTests {
         #expect(throws: RendererLocalFile.Failure.unavailable) { try broker.file(fileId, tabId: tabId, reloadKey: 1) }
     }
 
+    @Test func videoSurfacePausesOnHideAndReleasesThePlayerOnClose() throws {
+        let surface = RendererSurfaceHostView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        surface.isFocusedTab = true
+        let overlay = GuestNativePreview(fileId: UUID(), reloadKey: 1, session: 1, top: 52)
+        let player = AVPlayer()
+        overlay.showVideo(player, on: surface)
+        let view = try #require(overlay.subviews.compactMap { $0 as? AVPlayerView }.first)
+        #expect(view.player === player)
+        #expect(view.showsFullScreenToggleButton)
+        surface.isFocusedTab = false
+        #expect(overlay.isHidden && player.rate == 0)
+        overlay.finish()
+        #expect(view.player == nil && surface.nativePreview == nil)
+    }
+
+    @Test func invalidLocalVideoDoesNotStartAPlayer() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).MP4")
+        try Data([1, 2]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(GuestVideo.supports(url.lastPathComponent))
+        #expect(!GuestVideo.supports("movie.mp4.exe"))
+        await #expect(throws: (any Error).self) { try await GuestVideo.player(for: url) }
+    }
+
     @Test func officePreviewOwnsQuickLookUntilTheSessionEnds() throws {
         let surface = RendererSurfaceHostView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
         let window = NSWindow(contentRect: surface.frame, styleMask: .titled, backing: .buffered, defer: false)
@@ -53,7 +79,7 @@ struct RendererFileImportLifecycleTests {
                       documentAttributes: [.documentType: NSAttributedString.DocumentType.officeOpenXML]).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let overlay = GuestOfficePreview(fileId: UUID(), reloadKey: 1, session: 1, top: 52)
+        let overlay = GuestNativePreview(fileId: UUID(), reloadKey: 1, session: 1, top: 52)
         try overlay.show(url, on: surface)
         defer { overlay.finish() }
         let view = try #require(overlay.subviews.compactMap { $0 as? QLPreviewView }.first)
@@ -66,7 +92,7 @@ struct RendererFileImportLifecycleTests {
         #expect(view.previewItem?.previewItemURL == url)
         overlay.finish()
         #expect(view.previewItem == nil)
-        #expect(surface.officePreview == nil)
+        #expect(surface.nativePreview == nil)
     }
 
     @Test func officeOverlayKeepsTheHeaderInteractiveAndFollowsTheSurface() throws {
@@ -76,7 +102,7 @@ struct RendererFileImportLifecycleTests {
         window.contentView = container
         container.addSubview(surface)
         surface.isFocusedTab = true
-        let overlay = GuestOfficePreview(fileId: UUID(), reloadKey: 1, session: 2, top: 52)
+        let overlay = GuestNativePreview(fileId: UUID(), reloadKey: 1, session: 2, top: 52)
         overlay.attach(to: surface)
         #expect(overlay.frame == NSRect(x: 0, y: 52, width: 640, height: 428))
         let header = surface.convert(NSPoint(x: 40, y: 20), to: surface.superview)
@@ -95,15 +121,15 @@ struct RendererFileImportLifecycleTests {
 
     @Test func officePlacementRejectsInvalidInsetsAndStaleCloseRequests() {
         let fileId = UUID()
-        let preview = GuestOfficePreview(fileId: fileId, reloadKey: 3, session: 10, top: 52)
+        let preview = GuestNativePreview(fileId: fileId, reloadKey: 3, session: 10, top: 52)
         #expect(!preview.matches(fileId: fileId, reloadKey: 3, session: 9))
         #expect(!preview.matches(fileId: fileId, reloadKey: 2, session: 10))
         #expect(!preview.matches(fileId: UUID(), reloadKey: 3, session: 10))
         #expect(preview.matches(fileId: fileId, reloadKey: 3, session: 10))
-        #expect(!GuestFileAccessCall.OfficeLayout(session: 1, top: 51).isValid)
-        #expect(GuestFileAccessCall.OfficeLayout(session: 1, top: 52).isValid)
-        #expect(!GuestFileAccessCall.OfficeLayout(session: 1, top: .infinity).isValid)
-        #expect(GuestFileAccessCall.OfficeLayout(session: 1, top: nil).isValid)
+        #expect(!GuestFileAccessCall.PreviewLayout(session: 1, top: 51).isValid)
+        #expect(GuestFileAccessCall.PreviewLayout(session: 1, top: 52).isValid)
+        #expect(!GuestFileAccessCall.PreviewLayout(session: 1, top: .infinity).isValid)
+        #expect(GuestFileAccessCall.PreviewLayout(session: 1, top: nil).isValid)
     }
 
     @Test func closingAnOldOfficeSessionCannotRemoveItsReplacement() async throws {
@@ -119,8 +145,8 @@ struct RendererFileImportLifecycleTests {
         broker.previewWindow = { _, _ in window }
         let id = selected.reference.fileId
         func send(_ session: Int, top: Double?) {
-            let call = GuestFileAccessCall(reloadKey: 1, fileId: id, operation: .officeLayout,
-                                           office: .init(session: session, top: top))
+            let call = GuestFileAccessCall(reloadKey: 1, fileId: id, operation: .previewLayout,
+                                           placement: .init(session: session, top: top))
             broker.startAccess(call, tabId: tab, deliver: { _, _ in }, immediate: { reply in
                 #expect(reply.error == nil)
             })
@@ -128,12 +154,12 @@ struct RendererFileImportLifecycleTests {
         send(1, top: 52)
         send(2, top: 52)
         send(1, top: nil)
-        #expect(broker.officePreviews[tab]?.matches(fileId: id, reloadKey: 1, session: 2) == true)
+        #expect(broker.nativePreviews[tab]?.matches(fileId: id, reloadKey: 1, session: 2) == true)
         send(2, top: nil)
-        #expect(broker.officePreviews[tab] == nil)
+        #expect(broker.nativePreviews[tab] == nil)
         send(3, top: 52)
         broker.update(tabId: tab, reloadKey: 2)
-        #expect(broker.officePreviews[tab] == nil)
+        #expect(broker.nativePreviews[tab] == nil)
         broker.close(tabId: tab)
     }
 

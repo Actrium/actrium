@@ -34,6 +34,7 @@ import { Supramark } from './actrium-runtime/src/runtime-host/guest-markdown-ren
 import { GuestTextInput } from './actrium-runtime/src/runtime-host/GuestTextInput';
 import { GuestFlatList } from './actrium-runtime/src/runtime-host/GuestFlatList';
 import { DocumentSelectionSurface } from './actrium-runtime/src/runtime-host/DocumentSelectionSurface';
+import { nativePreview } from './actrium-runtime/src/runtime-host/native-preview';
 import { AttachmentPreview } from './actrium-runtime/src/runtime-host/AttachmentPreview';
 import { textPreview } from './actrium-runtime/src/runtime-host/text-preview';
 import { createFilePreviewRequests } from './actrium-runtime/src/runtime-host/image-asset';
@@ -187,6 +188,7 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       saveFile: (input) => invoke('host:file-export', 'save', input),
       openFilePreview: async (fileId, reference, external = false) =>
         invoke('host:file-import', 'openPreview', { fileId, reference, external }),
+      video: (fileId, placement) => invoke('host:file-import', 'openPreview', { fileId, reference: true, placement }),
       pdf: (fileId, page) => invoke('host:file-import', 'openPreview', { fileId, reference: true, page: String(page) }),
       releaseCachedFile: async (fileId, reference) =>
         invoke('host:file-import', 'release', reference === undefined ? { fileId } : { fileId, reference }),
@@ -349,6 +351,11 @@ function ActriumGuestHost({ tabId, frontRevision }) {
           fileId,
           async () => {
             const openExternal = () => native.adapters.openFilePreview(fileId, true, true);
+            if (reference && name) {
+              const video = nativePreview(fileId, name, false,
+                placement => native.adapters.video(fileId, placement), openExternal);
+              if (video) return video;
+            }
             if (reference && name && /\.pdf$/i.test(name)) {
               return {
                 fileId, name, kind: 'pdf', openExternal,

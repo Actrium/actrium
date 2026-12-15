@@ -79,23 +79,23 @@ final class GuestFileImportModule: NSObject {
         }
     }
 
-    @objc(setOfficePreview:reloadKey:fileId:placement:resolver:rejecter:)
-    func setOfficePreview(
+    @objc(setPreviewLayout:reloadKey:fileId:placement:resolver:rejecter:)
+    func setPreviewLayout(
         _ tabId: String, reloadKey: NSNumber, fileId: String, placement: NSDictionary,
         resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         guard let id = UUID(uuidString: fileId), reloadKey.intValue >= 0,
               let session = placement["session"] as? Int,
               placement["top"] == nil || placement["top"] is NSNumber else {
-            reject("invalid_file_access", "Invalid Office preview request.", nil)
+            reject("invalid_file_access", "Invalid native preview request.", nil)
             return
         }
-        let layout = GuestFileAccessCall.OfficeLayout(session: session, top: (placement["top"] as? NSNumber)?.doubleValue)
+        let layout = GuestFileAccessCall.PreviewLayout(session: session, top: (placement["top"] as? NSNumber)?.doubleValue)
         guard layout.isValid else {
-            reject("invalid_file_access", "Invalid Office preview placement.", nil)
+            reject("invalid_file_access", "Invalid native preview placement.", nil)
             return
         }
-        let call = GuestFileAccessCall(reloadKey: reloadKey.intValue, fileId: id, operation: .officeLayout, office: layout)
+        let call = GuestFileAccessCall(reloadKey: reloadKey.intValue, fileId: id, operation: .previewLayout, placement: layout)
         DispatchQueue.main.async {
             RendererProcessController.accessFile(call, tabId: tabId) { reply in
                 if let error = reply.error {
