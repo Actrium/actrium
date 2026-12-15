@@ -179,7 +179,10 @@ try {
             '-p:EnableCoreMrtTooling=false', '-p:EnableMsixTooling=false', '-p:MsixPackageSupport=false',
             '-p:IncludeCopyLocalFilesOutputGroup=false',
             '-p:WindowsAppSDKSelfContained=true', '-m:3', '-nologo', '-verbosity:minimal')
-        $quick = Join-Path $work 'quickjs'
+        # A CMake build directory records its generator, so each Visual Studio
+        # generator gets its own QuickJS tree; switching versions can then
+        # reuse this workspace without CMake rejecting the stale cache.
+        $quick = Join-Path $work ("quickjs-" + ($cmakeGenerator -replace ' ', '-'))
         Invoke-Checked $Cmake @('-S', (Join-Path $repo 'examples/keel/windows-demo/windows/KeelSandboxNative'),
             '-B', $quick, '-G', $cmakeGenerator, '-A', 'x64', "-DRNW_CXX_DIR=$($rnw.Replace('\','/'))")
         Invoke-Checked $Cmake @('--build', $quick, '--config', 'Release', '--parallel', '4')

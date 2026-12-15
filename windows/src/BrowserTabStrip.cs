@@ -155,9 +155,9 @@ internal sealed class BrowserTabStrip : Panel
         }
 
         if (leading is { } leadingFold)
-            DrawFoldedEdge(args.Graphics, visible[leadingFold.Index], leadingFold);
+            DrawFoldedEdge(args.Graphics, visible, leadingFold);
         if (trailing is { } trailingFold)
-            DrawFoldedEdge(args.Graphics, visible[trailingFold.Index], trailingFold);
+            DrawFoldedEdge(args.Graphics, visible, trailingFold);
 
         if (dragging && FindTab(pressedTabId) is var source && source >= 0
             && dropIndex < slots.Length && source != dropIndex)
@@ -167,39 +167,46 @@ internal sealed class BrowserTabStrip : Panel
     /// <summary>
     /// Pins an overflowing tab at the strip edge and, unless it is the active
     /// tab, draws one 1px-spaced "C" side contour per accumulated tab (macOS
-    /// #589 accordion), clipped to a short cap at that edge.
+    /// #589 accordion). Only the strip the adjacent tab leaves exposed is
+    /// painted — the same region <see cref="HitFolded"/> claims — so a
+    /// neighbour slid over the pinned tab keeps its click target.
     /// </summary>
-    private void DrawFoldedEdge(Graphics graphics, Rectangle visibleBounds, BrowserToolbarLayoutPolicy.FoldEdge fold)
+    private void DrawFoldedEdge(Graphics graphics, IReadOnlyList<Rectangle> visible, BrowserToolbarLayoutPolicy.FoldEdge fold)
     {
-        var pinned = new Rectangle(
-            visibleBounds.X + fold.OffsetX,
-            visibleBounds.Y,
-            visibleBounds.Width,
-            visibleBounds.Height);
+        var bounds = BrowserToolbarLayoutPolicy.FoldedTabBounds(visible, fold);
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+            return;
+
+        var pinned = BrowserToolbarLayoutPolicy.PinnedTabBounds(visible[fold.Index], fold);
         var tab = tabs[fold.Index];
+        var state = graphics.Save();
+        graphics.SetClip(bounds);
         DrawTab(graphics, pinned, tab, hovered: false);
 
-        if (tab.Id == activeTabId)
-            return;
-
-        var offsets = BrowserToolbarLayoutPolicy.StackOffsets(fold.StackDepth, DeviceDpi);
-        if (offsets.Length == 0)
-            return;
-
-        var cap = BrowserToolbarLayoutPolicy.StackCapWidth(DeviceDpi);
-        var region = fold.Leading
-            ? new Rectangle(pinned.Left, pinned.Top, cap, pinned.Height)
-            : new Rectangle(pinned.Right - cap, pinned.Top, cap, pinned.Height);
-        var state = graphics.Save();
-        graphics.SetClip(region);
-        using var pen = new Pen(theme.Border, 1);
-        foreach (var offset in offsets)
+        if (tab.Id != activeTabId)
         {
-            var dx = (int)Math.Round(offset) * (fold.Leading ? 1 : -1);
-            var contour = Rectangle.Inflate(pinned, -1, -1);
-            contour.Offset(dx, 0);
-            using var path = RoundedTab(contour);
-            graphics.DrawPath(pen, path);
+            var offsets = BrowserToolbarLayoutPolicy.StackOffsets(fold.StackDepth, DeviceDpi);
+            if (offsets.Length > 0)
+            {
+                var cap = BrowserToolbarLayoutPolicy.StackCapWidth(DeviceDpi);
+                var capRegion = fold.Leading
+                    ? new Rectangle(pinned.Left, pinned.Top, cap, pinned.Height)
+                    : new Rectangle(pinned.Right - cap, pinned.Top, cap, pinned.Height);
+                var contourClip = Rectangle.Intersect(bounds, capRegion);
+                if (contourClip.Width > 0 && contourClip.Height > 0)
+                {
+                    graphics.SetClip(contourClip);
+                    using var pen = new Pen(theme.Border, 1);
+                    foreach (var offset in offsets)
+                    {
+                        var dx = (int)Math.Round(offset) * (fold.Leading ? 1 : -1);
+                        var contour = Rectangle.Inflate(pinned, -1, -1);
+                        contour.Offset(dx, 0);
+                        using var path = RoundedTab(contour);
+                        graphics.DrawPath(pen, path);
+                    }
+                }
+            }
         }
         graphics.Restore(state);
     }
@@ -207,19 +214,15 @@ internal sealed class BrowserTabStrip : Panel
     private BrowserToolbarLayoutPolicy.FoldEdge? HitFolded(Point location)
     {
         var visible = VisibleSlots();
-        if (BrowserToolbarLayoutPolicy.LeadingFold(visible, DeviceDpi) is { } leading)
+        if (BrowserToolbarLayoutPolicy.LeadingFold(visible, DeviceDpi) is { } leading
+            && BrowserToolbarLayoutPolicy.FoldedTabBounds(visible, leading).Contains(location))
         {
-            var slot = visible[leading.Index];
-            var pinned = new Rectangle(slot.X + leading.OffsetX, slot.Y, slot.Width, slot.Height);
-            if (pinned.Contains(location))
-                return leading;
+            return leading;
         }
-        if (BrowserToolbarLayoutPolicy.TrailingFold(visible, Width, DeviceDpi) is { } trailing)
+        if (BrowserToolbarLayoutPolicy.TrailingFold(visible, Width, DeviceDpi) is { } trailing
+            && BrowserToolbarLayoutPolicy.FoldedTabBounds(visible, trailing).Contains(location))
         {
-            var slot = visible[trailing.Index];
-            var pinned = new Rectangle(slot.X + trailing.OffsetX, slot.Y, slot.Width, slot.Height);
-            if (pinned.Contains(location))
-                return trailing;
+            return trailing;
         }
         return null;
     }

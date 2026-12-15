@@ -145,6 +145,58 @@ internal static class BrowserToolbarLayoutPolicy
         return null;
     }
 
+    /// <summary>The pinned rectangle of a folded tab: its slot moved to the edge inset.</summary>
+    public static Rectangle PinnedTabBounds(Rectangle slot, FoldEdge fold) =>
+        new(slot.X + fold.OffsetX, slot.Y, slot.Width, slot.Height);
+
+    /// <summary>
+    /// The part of a folded tab that belongs to the fold: its pinned rectangle
+    /// clipped where the adjacent tab — the next slot for a leading fold, the
+    /// previous slot for a trailing fold — is still on screen. The pinned tab
+    /// can extend under its neighbour; only the strip the neighbour leaves
+    /// exposed is painted and hit-tested as the fold, so the fully visible
+    /// neighbour keeps the rest of its own click target.
+    /// </summary>
+    public static Rectangle FoldedTabBounds(IReadOnlyList<Rectangle> visibleSlots, FoldEdge fold)
+    {
+        if (fold.Index < 0 || fold.Index >= visibleSlots.Count)
+        {
+            return Rectangle.Empty;
+        }
+
+        var pinned = PinnedTabBounds(visibleSlots[fold.Index], fold);
+        if (fold.Leading)
+        {
+            if (fold.Index + 1 >= visibleSlots.Count)
+            {
+                return pinned;
+            }
+
+            var neighbourLeft = visibleSlots[fold.Index + 1].Left;
+            if (neighbourLeft >= pinned.Right)
+            {
+                return pinned;
+            }
+
+            var exposedRight = Math.Max(pinned.Left, Math.Min(pinned.Right, neighbourLeft));
+            return Rectangle.FromLTRB(pinned.Left, pinned.Top, exposedRight, pinned.Bottom);
+        }
+
+        if (fold.Index <= 0)
+        {
+            return pinned;
+        }
+
+        var neighbourRight = visibleSlots[fold.Index - 1].Right;
+        if (neighbourRight <= pinned.Left)
+        {
+            return pinned;
+        }
+
+        var exposedLeft = Math.Max(pinned.Left, Math.Min(pinned.Right, neighbourRight));
+        return Rectangle.FromLTRB(exposedLeft, pinned.Top, pinned.Right, pinned.Bottom);
+    }
+
     /// <summary>
     /// One point per accumulated layer up to a five-point span, then even
     /// subpixel steps inside the same span for deeper stacks.

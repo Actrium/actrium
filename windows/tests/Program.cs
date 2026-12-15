@@ -76,6 +76,58 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(1, trailingEdge.StackDepth);
         return Task.CompletedTask;
     }),
+    ("keeps a fully visible neighbour clickable next to a fold", () =>
+    {
+        // 68 px tabs and a 4 px gap scrolled by 64 px: the leading slot spans
+        // [-64, 4) and pins to [2, 70) over the neighbour at [8, 76). Only the
+        // sliver the neighbour leaves exposed, [2, 8), belongs to the fold.
+        var leadingOverlap = new[]
+        {
+            new Rectangle(-64, 0, 68, 32),
+            new Rectangle(8, 0, 68, 32),
+            new Rectangle(80, 0, 68, 32),
+        };
+        var leadingFold = BrowserToolbarLayoutPolicy.LeadingFold(leadingOverlap, 96);
+        AssertTrue(leadingFold is not null);
+        var leadingEdge = leadingFold.GetValueOrDefault();
+        AssertEqual(66, leadingEdge.OffsetX);
+        AssertEqual(
+            new Rectangle(2, 0, 68, 32),
+            BrowserToolbarLayoutPolicy.PinnedTabBounds(leadingOverlap[leadingEdge.Index], leadingEdge)
+        );
+        var leadingBounds = BrowserToolbarLayoutPolicy.FoldedTabBounds(leadingOverlap, leadingEdge);
+        AssertEqual(new Rectangle(2, 0, 6, 32), leadingBounds);
+        AssertTrue(leadingBounds.Contains(new Point(5, 16)));
+        AssertTrue(!leadingBounds.Contains(new Point(40, 16))); // the neighbour keeps x = 40
+        AssertTrue(leadingOverlap[1].Contains(new Point(40, 16)));
+        AssertTrue(BrowserToolbarLayoutPolicy.TrailingFold(leadingOverlap, 160, 96) is null);
+
+        // Trailing mirror: the last slot spans [146, 214) and pins to
+        // [90, 158); the neighbour ends at x = 142, so only [142, 158) is
+        // exposed.
+        var trailingOverlap = new[]
+        {
+            new Rectangle(-70, 0, 68, 32),
+            new Rectangle(2, 0, 68, 32),
+            new Rectangle(74, 0, 68, 32),
+            new Rectangle(146, 0, 68, 32),
+        };
+        AssertTrue(BrowserToolbarLayoutPolicy.LeadingFold(trailingOverlap, 96) is null);
+        var trailingFold = BrowserToolbarLayoutPolicy.TrailingFold(trailingOverlap, 160, 96);
+        AssertTrue(trailingFold is not null);
+        var trailingEdge = trailingFold.GetValueOrDefault();
+        AssertEqual(3, trailingEdge.Index);
+        AssertEqual(
+            new Rectangle(90, 0, 68, 32),
+            BrowserToolbarLayoutPolicy.PinnedTabBounds(trailingOverlap[trailingEdge.Index], trailingEdge)
+        );
+        var trailingBounds = BrowserToolbarLayoutPolicy.FoldedTabBounds(trailingOverlap, trailingEdge);
+        AssertEqual(new Rectangle(142, 0, 16, 32), trailingBounds);
+        AssertTrue(trailingBounds.Contains(new Point(150, 16)));
+        AssertTrue(!trailingBounds.Contains(new Point(100, 16))); // the neighbour keeps x = 100
+        AssertTrue(trailingOverlap[2].Contains(new Point(100, 16)));
+        return Task.CompletedTask;
+    }),
     ("round trips a bounded renderer message and detects EOF", async () =>
     {
         const string utf8Text = "\u4F60\u597D\nACTR";

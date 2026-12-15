@@ -1081,7 +1081,7 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        Bitmap captured;
+        Bitmap? captured = null;
         try
         {
             captured = new Bitmap(startPage.Width, startPage.Height);
@@ -1089,14 +1089,17 @@ internal sealed partial class MainForm : Form
         }
         catch (ArgumentException)
         {
+            captured?.Dispose();
             return;
         }
         catch (InvalidOperationException)
         {
+            captured?.Dispose();
             return;
         }
         catch (ExternalException)
         {
+            captured?.Dispose();
             return;
         }
 

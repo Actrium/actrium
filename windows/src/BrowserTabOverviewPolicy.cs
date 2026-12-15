@@ -95,8 +95,8 @@ internal static class BrowserTabOverviewPolicy
             // panel scrolls vertically only, and the overflow would push the
             // right-hand cards (and the "+" tile) outside the viewport.
             var renderedWidth = Math.Max(Math.Ceiling(candidate), minCardWidth);
-            var gridWidth = (renderedWidth * columns) + ((columns - 1) * hSpacingPx);
-            if (gridWidth > viewportWidth)
+            var candidateGridWidth = (renderedWidth * columns) + ((columns - 1) * hSpacingPx);
+            if (candidateGridWidth > viewportWidth)
             {
                 continue;
             }
