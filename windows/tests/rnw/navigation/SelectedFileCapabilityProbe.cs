@@ -10,6 +10,8 @@ internal static class SelectedFileCapabilityProbe
         await VerifyOperationAsync(form, profile, path, "host:file-import.openPreview", "image", "thumbnail");
         await VerifyOperationAsync(form, profile, path, "host:file-import.thumbnail", "thumbnail", "image");
         await VerifyOperationAsync(form, profile, path, "host:file-import.thumbnail", "thumbnail", "preview");
+        await VerifyOperationAsync(form, profile, path, "host:file-import.thumbnail", "thumbnail", "external");
+        await VerifyOperationAsync(form, profile, path, "host:file-import.thumbnail", "thumbnail", "pdfPage");
         Console.WriteLine("[ok] Windows Host requires the signed manifest capability for previews and thumbnails");
     }
 

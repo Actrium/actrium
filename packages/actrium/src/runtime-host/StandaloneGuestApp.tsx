@@ -54,7 +54,8 @@ import {
 import { Supramark } from './guest-markdown-renderer';
 import { Svg } from './guest-svg-renderer';
 import { DocumentSelectionSurface } from './DocumentSelectionSurface';
-import { CachedImagePreview } from './CachedImagePreview';
+import { AttachmentPreview } from './AttachmentPreview';
+import { textPreview, type AttachmentPreview as Preview } from './text-preview';
 import { verifyRuntimeCapabilityManifestJSON } from './runtime-capability-verify';
 import { callHttpService, callNativeService, closeNativeServiceUpload, sendNativeServiceUpload } from './service-call';
 import { NativeServiceStreams } from './service-streams';
@@ -230,14 +231,17 @@ type FileImportBridge = {
   pickCachedInWindow?: WindowedNativePick;
   pickReferenced?: NativePick;
   pickReferencedInWindow?: WindowedNativePick;
+  setOfficePreview?(
+    tabId: string, reloadKey: number, fileId: string, placement: { session: number; top?: number }
+  ): Promise<void>;
   accessFile?(
-    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview',
+    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external',
     fileId: string, offset: number
-  ): Promise<string | null>;
+  ): Promise<unknown>;
   accessFileInWindow?(
     tabId: string, reloadKey: number, windowId: string,
-    operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview', fileId: string, offset: number
-  ): Promise<string | null>;
+    operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external', fileId: string, offset: number
+  ): Promise<unknown>;
   cachedAttachment?<Action extends keyof CachedFileResult>(
     tabId: string, reloadKey: number, action: Action, fileId: string
   ): Promise<CachedFileResult[Action]>;
@@ -278,7 +282,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
 }) => {
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
   const [error, setError] = React.useState<{ code: string; detail?: string } | null>(null);
-  const [preview, setPreview] = React.useState<{ fileId: string; uri: string } | null>(null);
+  const [preview, setPreview] = React.useState<Preview | null>(null);
   const [previewRequests] = React.useState(createFilePreviewRequests);
   const [voiceNotice, setVoiceNotice] = React.useState<{ message: string } | null>(null);
   React.useEffect(() => {
@@ -536,7 +540,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       if (disposed) return;
     const resolveFileImage = async (fileId: string, variant: 'image' | 'thumbnail') => {
       if (disposed || !accessReferencedFile) throw new Error('The selected image is unavailable.');
-      return (await accessReferencedFile(variant, fileId, 0)) ?? null;
+      const value = await accessReferencedFile(variant, fileId, 0);
+      if (value != null && typeof value !== 'string') throw new Error('Invalid native image preview.');
+      return value ?? null;
     };
     const hostModules = createHostModules({
       hasServiceCapability,
@@ -570,21 +576,38 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         return data;
       },
       fileThumbnail: (fileId) => resolveFileImage(fileId, 'thumbnail'),
-      openFilePreview: async (fileId, reference) => {
+      openFilePreview: async (fileId, reference, name) => {
         if (disposed) throw new Error('The attachment preview is unavailable.');
-        await previewRequests.open(fileId, async () => {
+        const access = async (operation: 'pdfPage' | 'external', index = 0) => {
+          await authorizer.authorize('host:file-import.openPreview');
+          if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
+          return accessReferencedFile(operation, fileId, index);
+        };
+        const openExternal = async () => { await access('external'); };
+        await previewRequests.open<Preview>(fileId, async () => {
+          if (reference && name && /\.(docx?|xlsx?|pptx?)$/i.test(name) && fileImport?.setOfficePreview) {
+            const update = fileImport.setOfficePreview.bind(fileImport, tab.id, tab.reloadKey ?? 0, fileId);
+            const place = (session: number, top: number | null) =>
+              update(top === null ? { session } : { session, top });
+            return { fileId, name, kind: 'office', place, openExternal };
+          }
+          if (reference && name && /\.pdf$/i.test(name)) {
+            return { fileId, name, kind: 'pdf', page: index => access('pdfPage', index), openExternal };
+          }
           if (reference) {
             const base64 = await resolveFileImage(fileId, 'image');
             if (!base64) return null;
-            return selectedFileImageURI(base64);
+            return { fileId, name: name || 'Image', uri: selectedFileImageURI(base64) };
           }
           if (!cachedAttachment) throw new Error('The attachment preview is unavailable.');
           const uri = await cachedAttachment('preview', fileId);
           if (typeof uri !== 'string' || !uri.startsWith('file:///')) throw new Error('Invalid native attachment preview.');
-          return uri;
-        }, (uri) => setPreview({ fileId, uri }), async () => {
+          return { fileId, name: name || 'Image', uri };
+        }, setPreview, async () => {
           if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
-          await accessReferencedFile('preview', fileId, 0);
+          const result = await accessReferencedFile('preview', fileId, 0);
+          if (result == null) return;
+          return { fileId, ...textPreview(result), openExternal };
         });
       },
       releaseCachedFile: async (fileId, reference) => {
@@ -799,9 +822,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
             <NativeActivityIndicator color='#60a5fa' />
           </NativeView>
         )}
-        {preview ? <CachedImagePreview key={preview.uri} uri={preview.uri} close={() => {
-          previewRequests.invalidate();
-          setPreview(null);
+        {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
+          previewRequests.invalidate(preview.fileId);
+          setPreview(current => current === preview ? null : current);
         }} /> : null}
         {voiceNotice && (
           <NativeView pointerEvents="none" style={{

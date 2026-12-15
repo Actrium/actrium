@@ -214,10 +214,21 @@ internal sealed class ActrWindowsHost(
         return files.Cached(action, ReadString(input, "fileId", 40));
     }
 
-    private async Task<object?> PreviewDocumentAsync(Guid id, CancellationToken cancellation)
+    private async Task<object?> PreviewDocumentAsync(Guid id, bool external, CancellationToken cancellation)
     {
         RequireActiveGrant("host:file-import.pick");
         using var selected = FileReferences.Acquire(id);
+        if (!external && ActrFileReferences.IsTextDocument(selected.Name))
+        {
+            selected.CheckUnchanged();
+            var text = selected.Size <= 64 * 1024
+                ? Encoding.UTF8.GetString(await selected.ReadAsync(0, (int)selected.Size, cancellation))
+                : null;
+            cancellation.ThrowIfCancellationRequested();
+            RequireActiveGrant("host:file-import.pick");
+            FileReferences.RequireCurrent(id);
+            return new { name = selected.Name, text };
+        }
         using var guard = selected.LockPreviewPath(out var path);
         if (!ActrFileReferences.AllowsExternalPreview(path))
             throw new InvalidDataException("This file type is not supported for preview.");
@@ -253,7 +264,7 @@ internal sealed class ActrWindowsHost(
         RequireCapability(operation switch
         {
             "read" => "host:file-import.read",
-            "image" or "preview" => "host:file-import.openPreview",
+            "image" or "preview" or "pdfPage" or "external" => "host:file-import.openPreview",
             "thumbnail" => "host:file-import.thumbnail",
             "release" => "host:file-import.release",
             _ => throw new InvalidDataException("Unknown ACTR file reference operation."),
@@ -264,14 +275,27 @@ internal sealed class ActrWindowsHost(
             return null;
         }
 
-        if (operation == "preview")
-            return await OnUiAsync(() => PreviewDocumentAsync(fileId, cancellation), cancellation);
+        if (operation is "preview" or "external")
+            return await OnUiAsync(() => PreviewDocumentAsync(fileId, operation == "external", cancellation), cancellation);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         var file = FileReferences.Acquire(fileId);
         try
         {
+            if (operation == "pdfPage")
+            {
+                if (!input.TryGetProperty("offset", out var offset) || !offset.TryGetInt32(out int index))
+                    throw new InvalidDataException("Missing PDF page index.");
+                await OnUiAsync(() =>
+                {
+                    RequireActiveGrant("host:file-import.pick");
+                    return Task.FromResult<object?>(null);
+                }, deadline.Token);
+                var page = await ActrPdfPage.RenderAsync(file, index, deadline.Token).ConfigureAwait(false);
+                FileReferences.RequireCurrent(fileId);
+                return new ActrRendererReply(page, file);
+            }
             var read = operation == "read"
                 ? ReadSelectedFileAsync(input, file, deadline.Token)
                 : ActrSelectedFileImage.RenderAsync(file, operation == "thumbnail", deadline.Token);

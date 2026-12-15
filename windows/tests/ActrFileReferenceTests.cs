@@ -9,6 +9,10 @@ internal static class ActrFileReferenceTests
         {
             Check(ActrFileReferences.IsOfficeDocument("Budget.XLSX"));
             Check(ActrFileReferences.IsOfficeDocument("deck.ppt"));
+            Check(ActrFileReferences.IsPdfDocument("book.PDF"));
+            Check(!ActrFileReferences.IsPdfDocument("book.pdf.exe"));
+            Check(ActrFileReferences.IsTextDocument("notes.MARKDOWN"));
+            Check(!ActrFileReferences.IsTextDocument("notes.txt.exe"));
             Check(!ActrFileReferences.IsOfficeDocument("letter.docx.exe"));
             foreach (var name in new[] { "report.DOCX", "book.pdf", "notes.txt", "data.json", "clip.mp4" })
                 Check(ActrFileReferences.AllowsExternalPreview(name));

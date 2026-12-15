@@ -6,6 +6,20 @@ import org.junit.Test
 
 class GuestDocumentTest {
     @Test
+    fun boundsPdfRastersAndPreservesAspectRatio() {
+        val size = pdfRasterSize(1200, 2400, 5000)
+        assertEquals(true, size.first * size.second <= 2_000_000)
+        assertEquals(size.first * 2, size.second)
+        assertEquals(400 to 200, pdfRasterSize(800, 400, 400))
+    }
+
+    @Test
+    fun selectsOnlySupportedTextPreviews() {
+        for (ext in listOf("TXT", "md", "markdown", "JSON")) assertEquals(true, isTextPreview("report.$ext"))
+        for (ext in listOf("pdf", "docx", "txt.exe", "js")) assertEquals(false, isTextPreview("report.$ext"))
+    }
+
+    @Test
     fun resolvesOfficeTypesWhenThePickerReportsGenericBytes() {
         assertEquals("application/msword", previewMime("report.DOC", "application/octet-stream"))
         assertEquals("application/vnd.ms-excel", previewMime("report.xls", ""))

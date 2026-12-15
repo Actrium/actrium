@@ -94,7 +94,7 @@ public struct GuestFileAccessCall: Codable, Sendable {
     public static let chunkBytes = 256 * 1024
     public static let previewBytes = 2 * 1024 * 1024
 
-    public enum Operation: String, Codable, Sendable { case read, image, thumbnail, preview, release }
+    public enum Operation: String, Codable, Sendable { case read, image, thumbnail, preview, pdfPage, officeLayout, external, release }
 
     public struct Cancellation: Codable, Sendable {
         public static let event = "com.actrium.fileAccess.cancel"
@@ -112,8 +112,26 @@ public struct GuestFileAccessCall: Codable, Sendable {
     public let fileId: UUID
     public let operation: Operation
     public let offset: Int?
+    public let office: OfficeLayout?
 
-    public init(reloadKey: Int, fileId: UUID, operation: Operation, offset: Int? = nil) {
+    public struct OfficeLayout: Codable, Sendable {
+        public let session: Int
+        /// Points from the top of the tab. A nil inset detaches this session.
+        public let top: Double?
+
+        public init(session: Int, top: Double?) {
+            self.session = session
+            self.top = top
+        }
+
+        public var isValid: Bool {
+            session > 0 && (top.map { $0.isFinite && (52...16384).contains($0) } ?? true)
+        }
+    }
+
+    public init(reloadKey: Int, fileId: UUID, operation: Operation, offset: Int? = nil,
+                office: OfficeLayout? = nil) {
+        self.office = office
         id = UUID()
         self.reloadKey = reloadKey
         self.fileId = fileId
@@ -127,8 +145,25 @@ public struct GuestFileAccessReply: Codable, Sendable {
     public let data: Data?
     public let error: String?
 
-    public init(id: UUID, data: Data? = nil, error: String? = nil) {
+    public let previewName: String?
+    public let page: Page?
+
+    public struct Page: Codable, Sendable {
+        public let count: Int
+        public let width: Int
+        public let height: Int
+
+        public init(count: Int, width: Int, height: Int) {
+            self.count = count
+            self.width = width
+            self.height = height
+        }
+    }
+
+    public init(id: UUID, data: Data? = nil, error: String? = nil, previewName: String? = nil, page: Page? = nil) {
+        self.page = page
         self.id = id
+        self.previewName = previewName
         self.data = data
         self.error = error
     }

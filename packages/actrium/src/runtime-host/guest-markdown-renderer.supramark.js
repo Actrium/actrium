@@ -111,7 +111,7 @@ function useParsedMarkdown(markdown, error) {
   return result;
 }
 
-function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, variant, onOpenHtmlPage }) {
+function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, variant, onOpenHtmlPage, onPreviewError }) {
   const error = variant === 'error';
   const result = useParsedMarkdown(markdown, error);
   const literalKey = error ? markdown : undefined;
@@ -128,6 +128,9 @@ function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, var
   const failed = !literal && result.failedMarkdown === markdown;
   const selection = useMarkdownSelection(!failed && document ? literalKey : null);
 
+  useEffect(() => {
+    if (failed && typeof onPreviewError === 'function') onPreviewError();
+  }, [failed, onPreviewError]);
   if (failed) {
     return <InitialScrollContent><Text style={styles?.root}>Could not parse Markdown.</Text></InitialScrollContent>;
   }
@@ -136,11 +139,11 @@ function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, var
     {document ? <SupramarkRenderer key={literalKey} markdown={document.markdown} ast={document.ast}
       sourceState={document.markdown === markdown ? sourceState : 'streaming'}
       config={config} theme={theme} selection={selection} styles={styles}
-      onOpenHtmlPage={openPage} containerRenderers={containerRenderers} /> : null}
+      onOpenHtmlPage={openPage} onError={onPreviewError} containerRenderers={containerRenderers} /> : null}
   </InitialScrollContent>;
 }
 
-export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant, onOpenHtmlPage }) {
+export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant, onOpenHtmlPage, onPreviewError }) {
   if (typeof markdown !== 'string' || (variant !== 'error' && markdown.length > 64 * 1024)) {
     return <Text>Invalid Markdown source.</Text>;
   }
@@ -155,5 +158,5 @@ export function Supramark({ markdown, sourceState = 'streaming', theme, paddingH
   }
   return <MarkdownDocument key={variant} markdown={markdown} sourceState={sourceState}
     theme={theme === 'dark' ? 'dark' : 'light'} paddingHorizontal={paddingHorizontal} variant={variant}
-    onOpenHtmlPage={onOpenHtmlPage} />;
+    onOpenHtmlPage={onOpenHtmlPage} onPreviewError={onPreviewError} />;
 }

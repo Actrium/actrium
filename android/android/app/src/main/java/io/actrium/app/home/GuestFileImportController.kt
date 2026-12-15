@@ -45,6 +45,7 @@ class GuestFileImportController(
         val canPreview: Boolean,
     )
 
+    private val pdfPreviews = mutableMapOf<String, GuestPdfPreview>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val cacheRoot by lazy(LazyThreadSafetyMode.NONE) {
         File(activity.cacheDir, "keel-guest-import").apply {
@@ -172,6 +173,8 @@ class GuestFileImportController(
         request: KeelCapabilityRequest,
         fileId: String,
         reference: Boolean,
+        external: Boolean,
+        page: String?,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
         scope.launch {
@@ -180,15 +183,21 @@ class GuestFileImportController(
                     require(ownedCachedFile(request, fileId).canPreview) { "The attachment cannot be previewed" }
                 }
                 val id = UUID.fromString(fileId)
-                val dataUri = withContext(Dispatchers.IO) {
-                    openSource(request, id).use { source -> buildPreviewDataUri(source) }
+                if (page != null) {
+                    require(reference && !external)
+                    completion(KeelCapabilityResult.success(pdfPage(request, id, page)))
+                    return@launch
                 }
-                if (dataUri == null) {
+                val payload = withContext(Dispatchers.IO) {
+                    openSource(request, id).use { source -> previewPayload(source, reference && !external) }
+                }
+                if (payload == null) {
                     require(reference) { "The attachment preview is unavailable" }
                     openDocument(request, id)
                     completion(KeelCapabilityResult.success())
                 } else {
-                    completion(KeelCapabilityResult.success(JSONObject.quote(dataUri)))
+                    if (reference) requireCurrentReference(request, id)
+                    completion(KeelCapabilityResult.success(payload))
                 }
             } catch (e: ActivityNotFoundException) {
                 completion(KeelCapabilityResult.failure("No application can open this document"))
@@ -198,11 +207,47 @@ class GuestFileImportController(
         }
     }
 
-    private fun openDocument(request: KeelCapabilityRequest, id: UUID) {
-        val file = synchronized(registryLock) {
+    private fun previewPayload(source: KeelCapabilityBroker.FileImporter.UploadSource, allowText: Boolean): String? {
+        if (!allowText || !isTextPreview(source.name)) return buildPreviewDataUri(source)?.let { JSONObject.quote(it) }
+        val text = if (source.size <= 64 * 1024) {
+            String(source.read(0, source.size.toInt()), Charsets.UTF_8)
+        } else JSONObject.NULL
+        return JSONObject().put("name", source.name).put("text", text).toString()
+    }
+
+    private fun requireCurrentReference(request: KeelCapabilityRequest, id: UUID): GuestSelectedFile =
+        synchronized(registryLock) {
             check(!closed) { "The browser closed" }
             references[request.tabId]?.get(id) ?: error("The attachment is unavailable")
         }
+
+    private suspend fun pdfPage(request: KeelCapabilityRequest, id: UUID, page: String): String {
+        val tab = request.tabId
+        val current = pdfPreviews[tab]
+        if (page == "close") {
+            if (current?.fileId == id) pdfPreviews.remove(tab)?.close()
+            return "null"
+        }
+        val file = requireCurrentReference(request, id)
+        require(file.name.endsWith(".pdf", ignoreCase = true) && GuestTabStore.activeTabId == tab) {
+            "PDF preview requires an active tab and a PDF attachment"
+        }
+        val reader = if (current != null && current.fileId == id) current else {
+            current?.close()
+            GuestPdfPreview(activity, file).also { pdfPreviews[tab] = it }
+        }
+        try {
+            val result = reader.page(page.toInt())
+            check(pdfPreviews[tab] === reader && requireCurrentReference(request, id) === file)
+            return result
+        } catch (error: Exception) {
+            if (pdfPreviews[tab] === reader) pdfPreviews.remove(tab)?.close()
+            throw error
+        }
+    }
+
+    private fun openDocument(request: KeelCapabilityRequest, id: UUID) {
+        val file = requireCurrentReference(request, id)
         check(GuestTabStore.activeTabId == request.tabId && activity.hasWindowFocus()) {
             "The preview requires an active tab"
         }
@@ -230,6 +275,7 @@ class GuestFileImportController(
                             if (references[request.tabId]?.isEmpty() == true) references.remove(request.tabId)
                         }
                     }
+                    if (pdfPreviews[request.tabId]?.fileId == id) pdfPreviews.remove(request.tabId)?.close()
                     owned?.close()
                     return@runOnUiThread completion(KeelCapabilityResult.success())
                 }
@@ -282,6 +328,7 @@ class GuestFileImportController(
 
     fun closeTab(tabId: String) {
         activity.runOnUiThread {
+            pdfPreviews.remove(tabId)?.close()
             pending?.takeIf { it.request.tabId == tabId }?.let {
                 pending = null
                 it.completion(KeelCapabilityResult.failure("The guest tab closed"))
@@ -300,6 +347,8 @@ class GuestFileImportController(
     }
 
     fun close() {
+        pdfPreviews.values.forEach { it.close() }
+        pdfPreviews.clear()
         val currentPending: Pending?
         val retiredCached: List<File>
         val retiredRefs: List<GuestSelectedFile>
@@ -694,6 +743,12 @@ private val previewTypes = mapOf(
     "bz2" to "application/x-bzip2",
     "xz" to "application/x-xz",
 )
+
+internal fun isTextPreview(name: String): Boolean =
+    when (name.substringAfterLast('.', "").lowercase()) {
+        "txt", "md", "markdown", "json" -> true
+        else -> false
+    }
 
 internal fun previewMime(name: String, reported: String): String? {
     if (reported.equals("application/vnd.android.package-archive", ignoreCase = true)) return null

@@ -139,22 +139,9 @@ The Actrium Host supplies the route from the verified binding. The Guest supplie
 the payload and optional timeout. Product v1 uses the default Keel footer and
 strict dependency validation.
 
-### Selected files
+### Selected files on macOS
 
-`createFilePicker(pick, { read, release, openPreview })` returns scoped `File` references.
-Supply the optional `openPreview` adapter from `host:file-import` and declare
-`host:file-import.openPreview` to enable `await file.preview()`. One capability
-covers all supported formats. The host resolves the selected reference and
-chooses the viewer. Without the adapter, `preview()` rejects.
-
-Images stay in the app. Office documents use Quick Look on macOS and iOS
-when available. External viewers receive only [allowed file types](../../docs/architecture/guest-file-preview.zh.md).
-Handle preview errors, including unsupported types and missing viewers.
-Keep the reference until the attachment is removed. Releasing it can close
-an active preview.
-
-### Reading selected files on macOS
-
+`createFilePicker(pick, { read, release })` returns scoped `File` references.
 `file.stream()` requests one bounded chunk at a time as its async iterator is
 consumed. The macOS Host serves up to 256 KiB per request. `file.arrayBuffer()`
 and `file.text()` use the same sequence of requests and materialize the complete
