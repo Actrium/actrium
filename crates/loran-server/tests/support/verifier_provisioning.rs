@@ -357,6 +357,21 @@ async fn admin_ready(client: &reqwest::Client, base: &str, token: &str) -> Value
     .expect("Verifier did not become ready")
 }
 
+async fn app_signing_keys(client: &reqwest::Client, base: &str) -> RealmSigningKeys {
+    let descriptor: Value = client
+        .get(format!("{base}/.well-known/actr"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let (keys, _) = RealmSigningKeys::accept(&descriptor["app_signing_keys"], None).unwrap();
+    keys
+}
+
 fn profile_url(base: &str, realm: &str) -> String {
     let (id, domain) = realm.split_once('@').unwrap();
     format!("{base}/actr/apps/{domain}/{id}")
@@ -438,6 +453,123 @@ async fn start_with_default() -> DefaultFixture {
     }
 }
 
+/// Pause only the admin RPC. Forward health checks, key provisioning and
+/// signing to the disposable Loran's real Signer without waiting on this gate.
+#[tokio::test]
+#[serial]
+async fn pending_admin_key_lookup_does_not_block_assurance_signing() {
+    use tokio::sync::{mpsc, oneshot};
+    use tonic::transport::{
+        Endpoint, Server,
+        server::{TcpConnectInfo, TcpIncoming},
+    };
+    use tower::ServiceExt as _;
+
+    let DefaultFixture {
+        mut instance,
+        publisher,
+        front_archive,
+        service_archive,
+        keel,
+        rules,
+        ..
+    } = start_with_default().await;
+    let incoming = TcpIncoming::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let proxy_port = incoming.local_addr().unwrap().port();
+    let signer =
+        Endpoint::from_shared(format!("http://127.0.0.1:{}", instance.harness.signer_port))
+            .unwrap()
+            .connect_lazy();
+    let (started, mut pending) = mpsc::unbounded_channel();
+    let proxy = tower::service_fn(move |request: axum::http::Request<tonic::body::Body>| {
+        let started = started.clone();
+        let signer = signer.clone();
+        async move {
+            if request.uri().path() == "/signer.v1.Signer/LookupNamedKeys" {
+                let peer = request
+                    .extensions()
+                    .get::<TcpConnectInfo>()
+                    .unwrap()
+                    .remote_addr()
+                    .unwrap();
+                let (release, wait) = oneshot::channel::<()>();
+                started.send((peer, release)).unwrap();
+                let _ = wait.await;
+            }
+            signer.oneshot(request).await
+        }
+    });
+    let server = tokio::spawn(Server::builder().serve_with_incoming(proxy, incoming));
+    // Reconnect every client through the proxy before provisioning this Realm.
+    instance.signer.target.store(proxy_port, Ordering::Release);
+    instance.restart_with_default("v1").await;
+
+    let client = test_http_client();
+    let base = instance.harness.base_url();
+    let token = admin_token(&client, &base).await;
+    admin_ready(&client, &base, &token).await;
+    let mut body = package_selection(&base, &front_archive, &service_archive);
+    body["app_id"] = json!(REALM);
+    body["application_template_id"] = json!("precheck");
+    let created = create_provider_realm_with(&client, &base, &token, body).await;
+    let label = "concurrent-verifier";
+    assert_eq!(
+        join(
+            &base,
+            REALM,
+            created["owner_invite"].as_str().unwrap(),
+            label
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let front =
+        Reporter::register(&instance.harness, REALM, &front_archive, &publisher, label).await;
+    let keys = app_signing_keys(&client, &base).await;
+    let profile =
+        AppProfile::verify(&profile_bytes(&client, &base, REALM).await, REALM, &keys).unwrap();
+    let verifier = profile.verifier.unwrap();
+
+    let mut lookup_peer = None;
+    for revision in 1..=2 {
+        // Each fresh revision requires a real signature, even within the cache TTL.
+        let evidence = front.evidence(
+            revision,
+            &front_archive,
+            &keel,
+            &rules,
+            &["service.call"],
+            &[],
+        );
+        let status = admin_status(&client, &base, &token);
+        tokio::pin!(status);
+        let (peer, release) = tokio::select! {
+            result = &mut status => panic!("admin returned before lookup: {result}"),
+            event = tokio::time::timeout(START_TIMEOUT, pending.recv()) => event.unwrap().unwrap(),
+        };
+        assert_eq!(
+            *lookup_peer.get_or_insert(peer),
+            peer,
+            "admin client must be reused"
+        );
+        let assurance = tokio::select! {
+            biased;
+            result = &mut status => panic!("admin finished before fresh Assurance: {result}"),
+            signed = front.submit(&evidence) => signed,
+        };
+        let claims = verify_actr_assurance(&verifier, &assurance, &front.id(), now_ms()).unwrap();
+        assert_eq!(claims.subject, evidence.state);
+        release
+            .send(())
+            .expect("lookup still pending after signing");
+        let result = status.await;
+        assert_eq!(result["realms"][0]["profile_status"], "published");
+        assert_eq!(result["enabled_realm_count"], 1);
+    }
+    server.abort();
+}
+
 #[tokio::test]
 #[serial]
 async fn verifier_admin_requires_the_current_signer_key_without_creating_it() {
@@ -476,15 +608,7 @@ async fn verifier_admin_requires_the_current_signer_key_without_creating_it() {
     assert_status(admin_ready(&client, &base, &token).await, "published", 2);
 
     // Simulate a valid domain signature over another Realm's Verifier key.
-    let descriptor: Value = client
-        .get(format!("{base}/.well-known/actr"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let (keys, _) = RealmSigningKeys::accept(&descriptor["app_signing_keys"], None).unwrap();
+    let keys = app_signing_keys(&client, &base).await;
     let original = profile_bytes(&client, &base, REALM).await;
     let other = AppProfile::verify(
         &profile_bytes(&client, &base, AFP_REALM).await,
@@ -686,17 +810,7 @@ async fn new_realms_serve_verifier_from_the_first_profile_through_asp_and_afp() 
         original_mtime
     );
 
-    let descriptor: Value = client
-        .get(format!("{base}/.well-known/actr"))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let (keys, _) = RealmSigningKeys::accept(&descriptor["app_signing_keys"], None).unwrap();
+    let keys = app_signing_keys(&client, &base).await;
 
     let open_label = "asp-verifier-test";
     let mut join_request = membership_request(MembershipOp::Join, &asp_realm);

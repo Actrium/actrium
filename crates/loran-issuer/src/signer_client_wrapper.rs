@@ -24,6 +24,12 @@ impl SignerClientWrapper {
         }
     }
 
+    /// Reuse the connection settings with a separate lazy channel and lock.
+    /// Cloning the wrapper would share the existing RPC lock.
+    pub(crate) fn independent_client(&self) -> Self {
+        Self::new(self.grpc_config.clone())
+    }
+
     /// Run one Signer RPC against the cached client, optionally rebuilding the
     /// client once after a retryable transport failure.
     ///

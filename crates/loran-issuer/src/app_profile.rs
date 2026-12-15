@@ -184,6 +184,9 @@ impl From<AppProfileError> for ProfileError {
 pub struct AppProfiles {
     endpoints: ProviderEndpoints,
     signer: SignerClientWrapper,
+    /// Admin polls may span multiple batches and retries. Keep their lock off
+    /// the path used to provision keys and sign Profiles and Assurances.
+    verifier_key_reader: SignerClientWrapper,
     /// Longest Actr credential lifetime, which a retired issuer key
     /// outlives.
     credential_ttl_secs: u64,
@@ -205,6 +208,7 @@ impl AppProfiles {
     ) -> Self {
         Self {
             endpoints,
+            verifier_key_reader: signer.independent_client(),
             signer,
             credential_ttl_secs,
             sqlite_path,
@@ -249,12 +253,15 @@ impl AppProfiles {
         &self,
         realms: &[&str],
     ) -> Result<BTreeMap<String, [u8; 32]>, ProfileError> {
+        if realms.is_empty() {
+            return Ok(BTreeMap::new());
+        }
         let names: Vec<_> = realms
             .iter()
             .map(|realm| verifier_key_name(realm))
             .collect();
         let mut keys = self
-            .signer
+            .verifier_key_reader
             .lookup_named_keys(&names)
             .await
             .map_err(|error| ProfileError::Unavailable(format!("Verifier Signer: {error}")))?;
