@@ -58,6 +58,19 @@ internal sealed class BrowserAppMenu : ContextMenuStrip
 
     public event EventHandler<BrowserMenuCommandEventArgs>? CommandRequested;
 
+    protected override void OnClosing(ToolStripDropDownClosingEventArgs e)
+    {
+        // WinForms dismisses the menu on mouse-down, before the opener's
+        // Click can toggle it on mouse-up. Let that click handle closing.
+        if (e.CloseReason == ToolStripDropDownCloseReason.AppClicked &&
+            SourceControl is { } opener &&
+            opener.ClientRectangle.Contains(opener.PointToClient(MousePosition)))
+        {
+            e.Cancel = true;
+        }
+        base.OnClosing(e);
+    }
+
     public BrowserAppMenu()
     {
         foreach (var model in BrowserMenuModel.BuildItems())
