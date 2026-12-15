@@ -79,13 +79,16 @@ struct PhoneSafariToolbar: View {
                 initialTitle: tab?.title ?? "",
                 initialAddress: tab?.url?.absoluteString ?? ""
             ) { title, address in
-                _ = BrowserDataRepository.shared.setBookmark(
+                let saved = BrowserDataRepository.shared.setBookmark(
                     title: title,
                     address: address,
                     favicon: nil,
                     bookmarked: true
                 )
-                viewModel.refreshBookmarks()
+                if saved {
+                    viewModel.refreshBookmarks()
+                }
+                return saved
             }
         }
     }
@@ -441,18 +444,20 @@ struct PhoneSafariToolbar: View {
 private struct PhoneAddBookmarkSheet: View {
     let initialTitle: String
     let initialAddress: String
-    let onSave: (String, String) -> Void
+    /// Writes the bookmark and reports whether the store accepted it.
+    let onSave: (String, String) -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
     @State private var address: String
+    @State private var errorMessage: String?
     @State private var icon: UIImage?
     @FocusState private var isAddressFocused: Bool
 
     init(
         initialTitle: String,
         initialAddress: String,
-        onSave: @escaping (String, String) -> Void
+        onSave: @escaping (String, String) -> Bool
     ) {
         self.initialTitle = initialTitle
         self.initialAddress = initialAddress
@@ -509,7 +514,15 @@ private struct PhoneAddBookmarkSheet: View {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(Color(uiColor: .systemGray6))
                         )
+
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
+                .onChange(of: address) { _, _ in errorMessage = nil }
 
                 Spacer(minLength: 0)
             }
@@ -527,8 +540,7 @@ private struct PhoneAddBookmarkSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        onSave(title.trimmingCharacters(in: .whitespacesAndNewlines), address)
-                        dismiss()
+                        saveBookmark()
                     }
                     .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -545,5 +557,26 @@ private struct PhoneAddBookmarkSheet: View {
             guard let pageURL else { return }
             icon = await PhoneFaviconCache.shared.image(for: pageURL)
         }
+    }
+
+    /// Validates the form and commits it through `onSave`, dismissing only
+    /// when the store accepted the write. A rejected address or a failed write
+    /// keeps the sheet open with the user's input and an error message.
+    private func saveBookmark() {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmedAddress),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            errorMessage = "Enter a complete address, like https://example.com."
+            return
+        }
+        guard onSave(trimmedTitle, trimmedAddress) else {
+            errorMessage = "Couldn't save this bookmark. Try again."
+            return
+        }
+        errorMessage = nil
+        dismiss()
     }
 }
