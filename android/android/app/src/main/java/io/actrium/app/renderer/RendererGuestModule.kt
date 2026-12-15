@@ -83,13 +83,6 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun removeListeners(count: Int) = Unit
 
-    /** Runs the pending embedded-surface re-configuration, if the host
-     *  recreated the surface. The Guest Host calls this once its UI settles. */
-    @ReactMethod
-    fun requestSurfaceReconfigure(tabId: String) {
-        RendererService.requestSurfaceReconfigure(tabId)
-    }
-
     @ReactMethod
     fun getGuestCode(tabId: String, promise: Promise) {
         val code = RendererGuestHolder.guestPackage(tabId)?.code

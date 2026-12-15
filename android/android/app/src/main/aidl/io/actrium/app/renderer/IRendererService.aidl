@@ -49,10 +49,10 @@ interface IRendererService {
 
     /**
      * The host's SurfaceView lost and recreated its surface (an overlay
-     * Activity such as the file picker came and went). Marks the tab so its
-     * next settled Guest commit re-configures the embedded surface; see
-     * RendererService.reconfigureSurface for why a same-size relayout is not
-     * enough. No-op for an unknown tab.
+     * Activity such as the file picker came and went). Marks the tab and
+     * schedules a bounded re-configuration of the embedded child from the
+     * surface lifecycle; see EmbeddedSurfaceRecovery. No-op for an unknown
+     * tab.
      */
     oneway void surfaceRecreated(String tabId);
 
