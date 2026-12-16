@@ -1124,6 +1124,7 @@ impl Node<Init> {
     /// Attach a packaged workload (`wasm` / `dyn lib`) to this node.
     #[tracing::instrument(name = "hyper.attach", skip_all)]
     pub async fn attach(self, package: &WorkloadPackage) -> HyperResult<Node<Attached>> {
+        let started = std::time::Instant::now();
         let runtime_config = self
             .pending_runtime_config
             .as_ref()
@@ -1132,13 +1133,23 @@ impl Node<Init> {
             runtime_config.wasi_data_dir.as_deref(),
             runtime_config.wasi_data_access,
         );
-        let loaded = load_workload_package_inner(
+        let loaded = match load_workload_package_inner(
             &self.hyper,
             package,
             wasi_data_dir,
             runtime_config.workload_config.clone(),
         )
-        .await?;
+        .await
+        {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                crate::observability::record_attach_duration(
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    "error",
+                );
+                return Err(err);
+            }
+        };
         let precheck = runtime_config.verifier.as_ref().map(|_| {
             let RuntimePackageManifest::V2(manifest) = &loaded.verified.manifest;
             verifier::Snapshot::package(
@@ -1148,7 +1159,12 @@ impl Node<Init> {
                 loaded.scoped_egress,
             )
         });
-        self.finish_package_attach(loaded, precheck).await
+        let result = self.finish_package_attach(loaded, precheck).await;
+        crate::observability::record_attach_duration(
+            started.elapsed().as_secs_f64() * 1000.0,
+            if result.is_ok() { "ok" } else { "error" },
+        );
+        result
     }
 
     /// Verify a local OCI package and attach it to this Node.

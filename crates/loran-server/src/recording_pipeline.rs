@@ -27,6 +27,8 @@ use opentelemetry_otlp::{WithExportConfig, WithHttpConfig, WithTonicConfig};
 #[cfg(feature = "opentelemetry")]
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 #[cfg(feature = "opentelemetry")]
+use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
+#[cfg(feature = "opentelemetry")]
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 #[cfg(feature = "opentelemetry")]
 use opentelemetry_sdk::{Resource, trace::SdkTracerProvider};
@@ -263,6 +265,8 @@ pub struct RecordingPipelineGuard {
     tracer_providers: Vec<SdkTracerProvider>,
     #[cfg(feature = "opentelemetry")]
     logger_providers: Vec<SdkLoggerProvider>,
+    #[cfg(feature = "opentelemetry")]
+    meter_providers: Vec<SdkMeterProvider>,
     log_guards: Vec<WorkerGuard>,
 }
 
@@ -278,6 +282,12 @@ impl Drop for RecordingPipelineGuard {
         for provider in self.logger_providers.drain(..) {
             if let Err(error) = provider.shutdown() {
                 eprintln!("Failed to shutdown logger provider: {error:?}");
+            }
+        }
+        #[cfg(feature = "opentelemetry")]
+        for provider in self.meter_providers.drain(..) {
+            if let Err(error) = provider.shutdown() {
+                eprintln!("Failed to shutdown meter provider: {error:?}");
             }
         }
     }
@@ -633,6 +643,27 @@ fn init_subscriber(
             }
         }
 
+        // OTLP metrics provider: export Loran metrics to the same OTLP endpoint
+        // (`/v1/metrics` for HTTP, or gRPC).
+        if let Some(otlp) = observability_otlp
+            .as_ref()
+            .or(audit_otlp.as_ref())
+            .or(security_otlp.as_ref())
+            .or(operations_otlp.as_ref())
+        {
+            let provider = build_meter_provider(config, otlp)?;
+            opentelemetry::global::set_meter_provider(provider.clone());
+            let meter = opentelemetry::global::meter("loran-server");
+            meter.u64_counter("loran_startup_total").build().add(
+                1,
+                &[
+                    KeyValue::new("service.instance.id", config.name.clone()),
+                    KeyValue::new("service.environment", config.env.clone()),
+                ],
+            );
+            guard.meter_providers.push(provider);
+        }
+
         tracing_subscriber::registry()
             .with(create_env_filter(recording_config))
             .with(fmt_layer)
@@ -886,6 +917,49 @@ fn build_logs_provider(config: &LoranConfig, otlp: &OtlpEndpoint) -> Result<SdkL
     Ok(SdkLoggerProvider::builder()
         .with_resource(resource)
         .with_batch_exporter(exporter)
+        .build())
+}
+
+/// Build the OTLP metrics provider (`SdkMeterProvider`) exporting to the same
+/// OTLP endpoint (`/v1/metrics` for HTTP, or gRPC).
+#[cfg(feature = "opentelemetry")]
+fn build_meter_provider(config: &LoranConfig, otlp: &OtlpEndpoint) -> Result<SdkMeterProvider> {
+    let endpoint = apply_tls_scheme(
+        &otlp.endpoint,
+        config.recording_config().ca_cert_path.is_some(),
+    );
+    let exporter = match otlp.transport {
+        OtlpTransport::Grpc => {
+            let tls = build_tls_config(config, &endpoint)?;
+            let builder = opentelemetry_otlp::MetricExporter::builder()
+                .with_tonic()
+                .with_endpoint(&endpoint);
+            let builder = match tls {
+                Some(tls) => builder.with_tls_config(tls),
+                None => builder,
+            };
+            builder.build()
+        }
+        OtlpTransport::Http => {
+            let client = build_http_client(config)?;
+            let signal_endpoint = otlp_http_signal_endpoint(&endpoint, "/v1/metrics");
+            opentelemetry_otlp::MetricExporter::builder()
+                .with_http()
+                .with_http_client(client)
+                .with_endpoint(&signal_endpoint)
+                .build()
+        }
+    }
+    .map_err(|e| Error::custom(format!("Failed to build OTLP metrics exporter: {e}")))?;
+
+    let resource = build_otel_resource(config, None);
+    let reader = PeriodicReader::builder(exporter)
+        .with_interval(std::time::Duration::from_secs(15))
+        .build();
+
+    Ok(SdkMeterProvider::builder()
+        .with_resource(resource)
+        .with_reader(reader)
         .build())
 }
 

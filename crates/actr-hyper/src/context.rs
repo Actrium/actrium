@@ -450,9 +450,18 @@ impl RuntimeContext {
     ) -> ActrResult<Bytes> {
         // Sender-side argument validation and the single absolute deadline
         // for this operation. Receivers stay permissive.
+        let started = std::time::Instant::now();
+        let metric_route = route_key.clone();
         let deadline = crate::transport::RpcDeadline::from_timeout_ms(timeout_ms)?;
-        self.call_raw_with_deadline(target, route_key, payload_type, payload, deadline, None)
-            .await
+        let result = self
+            .call_raw_with_deadline(target, route_key, payload_type, payload, deadline, None)
+            .await;
+        crate::observability::record_rpc_call(
+            &metric_route,
+            started.elapsed().as_secs_f64() * 1000.0,
+            if result.is_ok() { "ok" } else { "error" },
+        );
+        result
     }
 
     pub(crate) async fn prepare_peer_rpc(&self, peer: &ActrId, timeout_ms: i64) -> ActrResult<()> {

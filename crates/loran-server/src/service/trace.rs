@@ -29,8 +29,18 @@ impl<B> MakeSpan<B> for HttpMakeSpan {
         );
 
         #[cfg(feature = "opentelemetry")]
-        if let Some(context) = extract_remote_context(request.headers()) {
-            let _ = span.set_parent(context);
+        {
+            if let Some(context) = extract_remote_context(request.headers()) {
+                let _ = span.set_parent(context);
+            }
+            let meter = opentelemetry::global::meter("loran-server");
+            meter.u64_counter("loran_http_requests_total").build().add(
+                1,
+                &[
+                    opentelemetry::KeyValue::new("method", request.method().as_str().to_owned()),
+                    opentelemetry::KeyValue::new("path", request.uri().path().to_owned()),
+                ],
+            );
         }
 
         span

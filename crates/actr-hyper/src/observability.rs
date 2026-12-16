@@ -19,7 +19,10 @@ use opentelemetry_otlp::tonic_types::transport::{Certificate, ClientTlsConfig};
 use opentelemetry_otlp::{WithExportConfig, WithHttpConfig, WithTonicConfig};
 #[cfg(feature = "opentelemetry")]
 use opentelemetry_sdk::{
-    logs::SdkLoggerProvider, propagation::TraceContextPropagator, resource::Resource,
+    logs::SdkLoggerProvider,
+    metrics::{PeriodicReader, SdkMeterProvider},
+    propagation::TraceContextPropagator,
+    resource::Resource,
     trace::SdkTracerProvider,
 };
 #[cfg(feature = "opentelemetry")]
@@ -41,6 +44,8 @@ pub struct ObservabilityGuard {
     tracer_provider: Option<SdkTracerProvider>,
     #[cfg(feature = "opentelemetry")]
     logger_provider: Option<SdkLoggerProvider>,
+    #[cfg(feature = "opentelemetry")]
+    meter_provider: Option<SdkMeterProvider>,
 }
 
 impl Drop for ObservabilityGuard {
@@ -55,6 +60,11 @@ impl Drop for ObservabilityGuard {
             if let Some(provider) = self.logger_provider.take() {
                 if let Err(err) = provider.shutdown() {
                     tracing::warn!("Failed to shutdown logger provider: {err:?}");
+                }
+            }
+            if let Some(provider) = self.meter_provider.take() {
+                if let Err(err) = provider.shutdown() {
+                    tracing::warn!("Failed to shutdown meter provider: {err:?}");
                 }
             }
         }
@@ -165,6 +175,7 @@ where
 
     let mut tracer_provider = None;
     let mut logger_provider = None;
+    let mut meter_provider = None;
 
     if cfg.tracing_enabled {
         let provider = build_otel_provider(cfg)?;
@@ -175,6 +186,10 @@ where
             .boxed();
         layers.push(otel_layer);
         tracer_provider = Some(provider);
+
+        let meter = build_meter_provider(cfg)?;
+        opentelemetry::global::set_meter_provider(meter.clone());
+        meter_provider = Some(meter);
     }
 
     if cfg.logs_enabled {
@@ -191,6 +206,7 @@ where
     Ok(ObservabilityGuard {
         tracer_provider,
         logger_provider,
+        meter_provider,
     })
 }
 
@@ -500,6 +516,124 @@ fn build_logs_provider(config: &ObservabilityConfig) -> ActrResult<SdkLoggerProv
         .build();
 
     Ok(logger_provider)
+}
+
+/// Build the OTLP metrics provider (`SdkMeterProvider`) exporting to the same
+/// OTLP endpoint (`/v1/metrics` for HTTP, or gRPC) with matching `service.name`.
+#[cfg(feature = "opentelemetry")]
+fn build_meter_provider(config: &ObservabilityConfig) -> ActrResult<SdkMeterProvider> {
+    let resolved = resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some());
+    let exporter = match resolved.transport {
+        OtlpTransport::Grpc => {
+            let tls = build_tls_config(config, &resolved.base_url)?;
+            let builder = opentelemetry_otlp::MetricExporter::builder()
+                .with_tonic()
+                .with_endpoint(&resolved.base_url);
+            let builder = match tls {
+                Some(tls) => builder.with_tls_config(tls),
+                None => builder,
+            };
+            builder.build()
+        }
+        OtlpTransport::Http => {
+            let client = build_http_client(config)?;
+            let endpoint = http_signal_endpoint(&resolved.base_url, "/v1/metrics");
+            opentelemetry_otlp::MetricExporter::builder()
+                .with_http()
+                .with_http_client(client)
+                .with_endpoint(endpoint)
+                .build()
+        }
+    }
+    .map_err(|e| {
+        actr_protocol::ActrError::Internal(format!("OTLP metrics exporter build failed: {e}"))
+    })?;
+
+    let resource = Resource::builder()
+        .with_service_name(config.tracing_service_name.clone())
+        .with_attributes([KeyValue::new("telemetry.sdk.language", "rust")])
+        .build();
+
+    let reader = PeriodicReader::builder(exporter)
+        .with_interval(std::time::Duration::from_secs(15))
+        .build();
+
+    Ok(SdkMeterProvider::builder()
+        .with_resource(resource)
+        .with_reader(reader)
+        .build())
+}
+
+/// Record workload attach latency and outcome.
+pub(crate) fn record_attach_duration(duration_ms: f64, outcome: &'static str) {
+    #[cfg(feature = "opentelemetry")]
+    {
+        let meter = opentelemetry::global::meter("actr-hyper");
+        let hist = meter
+            .f64_histogram("actr_attach_duration_ms")
+            .with_unit("ms")
+            .build();
+        hist.record(duration_ms, &[KeyValue::new("outcome", outcome)]);
+    }
+    #[cfg(not(feature = "opentelemetry"))]
+    {
+        let _ = (duration_ms, outcome);
+    }
+}
+
+/// Record a signaling WebSocket connect attempt outcome.
+pub(crate) fn record_signaling_connect(outcome: &'static str) {
+    #[cfg(feature = "opentelemetry")]
+    {
+        let meter = opentelemetry::global::meter("actr-hyper");
+        let counter = meter.u64_counter("actr_signaling_connect_total").build();
+        counter.add(1, &[KeyValue::new("outcome", outcome)]);
+    }
+    #[cfg(not(feature = "opentelemetry"))]
+    {
+        let _ = outcome;
+    }
+}
+
+/// Record an RPC call count and latency.
+pub(crate) fn record_rpc_call(route_key: &str, duration_ms: f64, outcome: &'static str) {
+    #[cfg(feature = "opentelemetry")]
+    {
+        let meter = opentelemetry::global::meter("actr-hyper");
+        let attrs = [
+            KeyValue::new("route_key", route_key.to_owned()),
+            KeyValue::new("outcome", outcome),
+        ];
+        meter
+            .u64_counter("actr_rpc_calls_total")
+            .build()
+            .add(1, &attrs);
+        meter
+            .f64_histogram("actr_rpc_duration_ms")
+            .with_unit("ms")
+            .build()
+            .record(duration_ms, &attrs);
+    }
+    #[cfg(not(feature = "opentelemetry"))]
+    {
+        let _ = (route_key, duration_ms, outcome);
+    }
+}
+
+/// Record an ActrNode startup event.
+pub(crate) fn record_node_start(actr_type: &str) {
+    #[cfg(feature = "opentelemetry")]
+    {
+        let meter = opentelemetry::global::meter("actr-hyper");
+        meter
+            .u64_counter("actr_node_starts_total")
+            .build()
+            .add(1, &[KeyValue::new("actr_type", actr_type.to_owned())]);
+    }
+    #[cfg(not(feature = "opentelemetry"))]
+    {
+        let _ = actr_type;
+    }
 }
 
 /// Build a tonic `ClientTlsConfig` from the configured CA cert, or default root
