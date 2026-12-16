@@ -111,12 +111,17 @@ object GuestTabStore {
                     val id = g.optString("id")
                     val name = g.optString("name")
                     if (id.isNotEmpty() && name.isNotEmpty()) {
-                        restoredGroups += TabGroup(id, name)
+                        val restoredName = if (id == DEFAULT_GROUP_ID) DEFAULT_GROUP_NAME else name
+                        restoredGroups += TabGroup(id, restoredName)
                     }
                 }
             }
-            if (restoredGroups.none { it.id == DEFAULT_GROUP_ID }) {
+            val defaultIndex = restoredGroups.indexOfFirst { it.id == DEFAULT_GROUP_ID }
+            if (defaultIndex < 0) {
                 restoredGroups.add(0, TabGroup(DEFAULT_GROUP_ID, DEFAULT_GROUP_NAME))
+            } else if (defaultIndex > 0) {
+                val defaultGroup = restoredGroups.removeAt(defaultIndex)
+                restoredGroups.add(0, defaultGroup)
             }
             tabGroups.clear()
             tabGroups.addAll(restoredGroups)
@@ -171,7 +176,11 @@ object GuestTabStore {
 
     fun tabs(): List<GuestTab> = openTabs.toList()
 
-    fun groups(): List<TabGroup> = tabGroups.toList()
+    fun groups(): List<TabGroup> {
+        if (tabGroups.firstOrNull()?.id == DEFAULT_GROUP_ID) return tabGroups.toList()
+        val defaultGroup = tabGroups.firstOrNull { it.id == DEFAULT_GROUP_ID } ?: return tabGroups.toList()
+        return listOf(defaultGroup) + tabGroups.filter { it.id != DEFAULT_GROUP_ID }
+    }
 
     fun tabsInGroup(groupId: String): List<GuestTab> = openTabs.filter { it.groupId == groupId }
 
@@ -403,7 +412,7 @@ object GuestTabStore {
     }
 
     const val DEFAULT_GROUP_ID = "default"
-    const val DEFAULT_GROUP_NAME = "Tabs"
+    const val DEFAULT_GROUP_NAME = "No Tab Group"
     private const val SCROLL_PERSIST_DEBOUNCE_MS = 1_000L
     private const val SESSION_FILE_NAME = "tab_session.json"
     private const val SNAPSHOT_DIR_NAME = "tab_snapshots"

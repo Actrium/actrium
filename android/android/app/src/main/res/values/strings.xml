@@ -24,4 +24,5 @@
     <string name="tab_overview_recently_visited">History</string>
     <string name="tab_overview_favorites">Favorites</string>
     <string name="tab_overview_done">Done</string>
+    <string name="tab_overview_no_group">No Tab Group</string>
 </resources>
