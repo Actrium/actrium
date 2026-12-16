@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Windows.Forms;
 
@@ -22,6 +23,7 @@ internal sealed class BrowserToolbar : UserControl
     private readonly TextBox addressBox;
     private readonly ToolTip toolTip;
     private BrowserTheme theme = BrowserTheme.Light;
+    private Rectangle actionCapsuleBounds;
     private bool isBookmarked;
     private bool isOverviewActive;
 
@@ -53,6 +55,7 @@ internal sealed class BrowserToolbar : UserControl
         bookmarkButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.BookmarkPage), "toolbar.tooltip.bookmark");
         closeTabButton = CreateGlyphButton(BrowserGlyphs.Stop, "toolbar.tooltip.closeTab");
         menuButton = CreateGlyphButton(BrowserGlyphs.AppMenu, "toolbar.tooltip.menu");
+        menuButton.Visible = false;
 
         addressBox = new TextBox
         {
@@ -65,7 +68,6 @@ internal sealed class BrowserToolbar : UserControl
         Controls.Add(TabStrip);
         Controls.Add(newTabButton);
         Controls.Add(overviewButton);
-        Controls.Add(menuButton);
         TabStrip.Controls.AddRange([backButton, forwardButton, addressPanel, reloadStopButton, bookmarkButton, closeTabButton]);
         TabStrip.ActiveBoundsChanged += (_, _) => LayoutActiveTab();
         TabStrip.MouseMove += (_, _) => LayoutActiveTab();
@@ -86,6 +88,8 @@ internal sealed class BrowserToolbar : UserControl
         reloadStopButton.Click += (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty);
         bookmarkButton.Click += (_, _) => BookmarkRequested?.Invoke(this, EventArgs.Empty);
         addressBox.KeyDown += OnAddressKeyDown;
+        addressBox.GotFocus += (_, _) => TabStrip.SetAddressEditing(true);
+        addressBox.LostFocus += (_, _) => TabStrip.SetAddressEditing(false);
 
         ApplyTheme(BrowserTheme.Light);
         SetNavigationState(canGoBack: false, canGoForward: false, isLoading: false);
@@ -116,6 +120,9 @@ internal sealed class BrowserToolbar : UserControl
 
         foreach (var button in new[] { backButton, forwardButton, reloadStopButton, bookmarkButton, closeTabButton })
             button.RestingBackground = theme.TabActiveBackground;
+        var capsuleBg = theme.IsDark ? theme.CardBackground : Color.White;
+        newTabButton.RestingBackground = capsuleBg;
+        overviewButton.RestingBackground = capsuleBg;
         UpdateBookmarkButton();
         UpdateOverviewButton();
 
@@ -213,10 +220,20 @@ internal sealed class BrowserToolbar : UserControl
     /// </summary>
     public void ShowAppMenu(ContextMenuStrip menu)
     {
-        menu.Show(
-            menuButton,
-            new Point(menuButton.Width, menuButton.Height),
-            ToolStripDropDownDirection.BelowLeft);
+        if (menuButton.Visible)
+        {
+            menu.Show(
+                menuButton,
+                new Point(menuButton.Width, menuButton.Height),
+                ToolStripDropDownDirection.BelowLeft);
+        }
+        else
+        {
+            menu.Show(
+                this,
+                new Point(ClientSize.Width - BrowserToolbarLayoutPolicy.EdgePadding(DeviceDpi), Height),
+                ToolStripDropDownDirection.BelowLeft);
+        }
     }
 
     protected override void OnResize(EventArgs args)
@@ -246,13 +263,43 @@ internal sealed class BrowserToolbar : UserControl
 
         var stripWidth = BrowserToolbarLayoutPolicy.TabStripWidth(ClientSize.Width, dpi);
         TabStrip.SetBounds(edgePadding, 0, stripWidth, ClientSize.Height);
-        var x = edgePadding + stripWidth + buttonGap;
-        foreach (var button in new[] { newTabButton, overviewButton, menuButton })
+        var capsuleStartX = edgePadding + stripWidth + buttonGap;
+        var x = capsuleStartX;
+        foreach (var button in new[] { newTabButton, overviewButton })
         {
             button.SetBounds(x, top, buttonWidth, buttonHeight);
             x += buttonWidth + buttonGap;
         }
+        var capsuleEndX = overviewButton.Right;
+        var padX = BrowserTheme.Metrics.Scale(4, dpi);
+        var padY = BrowserTheme.Metrics.Scale(2, dpi);
+        actionCapsuleBounds = Rectangle.FromLTRB(
+            Math.Max(0, capsuleStartX - padX),
+            Math.Max(0, top - padY),
+            Math.Min(ClientSize.Width - 1, capsuleEndX + padX),
+            Math.Min(ClientSize.Height - 1, top + buttonHeight + padY));
         LayoutActiveTab();
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (actionCapsuleBounds.Width <= 0 || actionCapsuleBounds.Height <= 0)
+            return;
+
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var d = Math.Min(actionCapsuleBounds.Width, actionCapsuleBounds.Height);
+        using var path = new GraphicsPath();
+        path.AddArc(actionCapsuleBounds.Left, actionCapsuleBounds.Top, d, d, 180, 90);
+        path.AddArc(actionCapsuleBounds.Right - d, actionCapsuleBounds.Top, d, d, 270, 90);
+        path.AddArc(actionCapsuleBounds.Right - d, actionCapsuleBounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(actionCapsuleBounds.Left, actionCapsuleBounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+
+        var capsuleBg = theme.IsDark ? theme.CardBackground : Color.White;
+        using var brush = new SolidBrush(capsuleBg);
+        e.Graphics.FillPath(brush, path);
     }
 
     private void LayoutActiveTab()
@@ -296,7 +343,7 @@ internal sealed class BrowserToolbar : UserControl
         bookmarkButton.Text = (isBookmarked
             ? BrowserGlyphs.BookmarkStarFilled
             : BrowserGlyphs.BookmarkStar).ToString();
-        bookmarkButton.EnabledForeground = isBookmarked ? theme.Accent : null;
+        bookmarkButton.EnabledForeground = isBookmarked ? Color.FromArgb(245, 178, 0) : null;
         var label = BrowserStrings.Get(isBookmarked ? "toolbar.tooltip.removeBookmark" : "toolbar.tooltip.bookmark");
         bookmarkButton.AccessibleName = label;
         toolTip.SetToolTip(bookmarkButton, label);

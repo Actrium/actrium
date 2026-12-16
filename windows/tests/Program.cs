@@ -17,7 +17,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("persists Guest permission decisions within the verified package and Realm scope", ActrGuestPermissionTests.RunAsync),
     ("compresses the top tab strip before overflowing it", () =>
     {
-        AssertEqual(1166, BrowserToolbarLayoutPolicy.TabStripWidth(1296, 96));
+        AssertEqual(1204, BrowserToolbarLayoutPolicy.TabStripWidth(1296, 96));
         AssertEqual(0, BrowserToolbarLayoutPolicy.TabStripWidth(100, 192));
         AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 700, 96).SequenceEqual([150, 230, 150]));
         var compact = BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 410, 96);
@@ -487,7 +487,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("Favorite <site>", page.Favorites.Single().Title);
         AssertEqual("https://favorite.example/?x=1&y=2", page.Favorites.Single().Address);
         AssertEqual(3, page.Recent.Count);
-        AssertEqual("recent.example", page.Recent[0].Label);
+        AssertEqual("Recently opened", page.Recent[0].Label);
         AssertEqual("file:///C:/fixture/Guest.actr", page.Recent[1].Address);
         AssertEqual("actr://realm.example/echo", page.Recent[2].Address);
         return Task.CompletedTask;
@@ -4262,7 +4262,7 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         var lightColors = BrowserTheme.Light.Colors;
         var darkColors = BrowserTheme.Dark.Colors;
-        AssertEqual(16, lightColors.Count);
+        AssertEqual(17, lightColors.Count);
         AssertEqual(lightColors.Count, darkColors.Count);
         foreach (var (role, lightColor) in lightColors)
         {
@@ -4688,14 +4688,16 @@ var tests = new (string Name, Func<Task> Run)[]
     ("computes overview card grid columns and rectangles", () =>
     {
         // Four cells or fewer collapse to a fixed 2x2 grid.
-        AssertEqual(2, BrowserTabOverviewPolicy.Columns(1280, 800, 4, 96));
+        AssertEqual(4, BrowserTabOverviewPolicy.Columns(1280, 800, 4, 96));
         var four = BrowserTabOverviewPolicy.CardRects(1280, 800, 4, 96);
         AssertEqual(4, four.Count);
         AssertEqual(four[0].Y, four[1].Y);          // first row shares a top edge
         AssertTrue(four[0].X < four[1].X);          // second card sits to the right
         AssertEqual(four[0].X, four[2].X);          // second row stays in the left column
         AssertTrue(four[2].Y > four[0].Y);          // second row sits lower
-        AssertEqual(2, BrowserTabOverviewPolicy.Columns(1280, 800, 2, 96));
+        AssertEqual(4, BrowserTabOverviewPolicy.Columns(1280, 800, 2, 96));
+        AssertEqual(2, BrowserTabOverviewPolicy.Columns(600, 800, 4, 96));
+        AssertEqual(1, BrowserTabOverviewPolicy.Columns(400, 800, 4, 96));
 
         // Over four cells the grid opens up columns; every cell is placed.
         AssertTrue(BrowserTabOverviewPolicy.Columns(1280, 800, 8, 96) >= 1);

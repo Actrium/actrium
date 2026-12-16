@@ -65,59 +65,28 @@ internal static class BrowserTabOverviewPolicy
 
         var titleBarHeight = TitleBarHeight(dpi);
         var minCardWidth = MinCardWidth(dpi);
-        var forced2x2 = cellCount <= InitialCapacity;
-        var effectiveCards = Math.Max(cellCount, InitialCapacity);
+        var targetCardWidth = BrowserTheme.Metrics.Scale(240, dpi);
+        var hSpacingPx = BrowserTheme.Metrics.Scale(24, dpi);
+        var hMarginMin = BrowserTheme.Metrics.Scale(28, dpi);
+        var vSpacingPx = BrowserTheme.Metrics.Scale(20, dpi) + titleBarHeight;
+        var verticalMarginPx = BrowserTheme.Metrics.Scale(24, dpi) + titleBarHeight;
 
-        // macOS spacing model: a base step scales with the viewport width,
-        // the horizontal gap is the larger of it and 25, and the vertical
-        // stride keeps room for the floating title bar above each card.
-        var baseSpacing = Math.Max(BrowserTheme.Metrics.Scale(16, dpi), viewportWidth / (effectiveCards * 7.0));
-        var hSpacing = Math.Max(BrowserTheme.Metrics.Scale(25, dpi), baseSpacing * 2.0);
-        var vSpacing = baseSpacing + titleBarHeight;
-        var verticalMargin = (baseSpacing * 1.25) + titleBarHeight + BrowserTheme.Metrics.Scale(15, dpi);
+        // Adapt column count automatically to the window width.
+        var usableWidth = Math.Max(0, viewportWidth - (2 * hMarginMin));
+        var columns = Math.Max(1, (usableWidth + hSpacingPx) / (targetCardWidth + hSpacingPx));
 
-        var minColumns = forced2x2 ? 2 : 1;
-        var maxColumns = forced2x2 ? 2 : cellCount;
-        var hSpacingPx = (int)Math.Round(hSpacing);
-        var bestColumns = minColumns;
-        var bestWidth = 0.0;
-        for (var columns = minColumns; columns <= maxColumns; columns++)
-        {
-            var candidateRows = forced2x2 ? 2 : (int)Math.Ceiling(cellCount / (double)columns);
-            var cardWidthFromH = (viewportWidth - ((columns + 1) * hSpacing) - (0.5 * hSpacing)) / columns;
-            var availableHeight = viewportHeight - (verticalMargin * 2);
-            var cardHeightFromV = (availableHeight - ((candidateRows - 1) * vSpacing)) / candidateRows;
-            var cardWidthFromV = cardHeightFromV * aspect;
-            var candidate = Math.Min(cardWidthFromH, cardWidthFromV);
+        var availableCardWidth = columns > 0
+            ? (usableWidth - ((columns - 1) * hSpacingPx)) / columns
+            : minCardWidth;
+        var cardWidth = Math.Max(availableCardWidth, minCardWidth);
+        var clampedAspect = Math.Clamp(aspect, 1.2, 2.0);
+        var cardHeight = Math.Max(1, (int)Math.Round(cardWidth / clampedAspect));
+        var rows = (int)Math.Ceiling(cellCount / (double)columns);
 
-            // Cards never render narrower than minCardWidth, so a column count
-            // whose minimum-width grid exceeds the viewport is not viable: the
-            // panel scrolls vertically only, and the overflow would push the
-            // right-hand cards (and the "+" tile) outside the viewport.
-            var renderedWidth = Math.Max(Math.Ceiling(candidate), minCardWidth);
-            var candidateGridWidth = (renderedWidth * columns) + ((columns - 1) * hSpacingPx);
-            if (candidateGridWidth > viewportWidth)
-            {
-                continue;
-            }
-
-            if (candidate > bestWidth)
-            {
-                bestWidth = candidate;
-                bestColumns = columns;
-            }
-        }
-
-        var cardWidth = Math.Max((int)Math.Round(bestWidth), minCardWidth);
-        var cardHeight = Math.Max(1, (int)Math.Round(cardWidth / aspect));
-        var rows = forced2x2 ? 2 : (int)Math.Ceiling(cellCount / (double)bestColumns);
-
-        var vSpacingPx = (int)Math.Round(vSpacing);
-        var verticalMarginPx = (int)Math.Round(verticalMargin);
-        var gridWidth = (bestColumns * cardWidth) + ((bestColumns - 1) * hSpacingPx);
+        var gridWidth = (columns * cardWidth) + ((columns - 1) * hSpacingPx);
         var horizontalMargin = Math.Max((viewportWidth - gridWidth) / 2, 0);
 
-        return new Grid(bestColumns, rows, cardWidth, cardHeight,
+        return new Grid(columns, rows, cardWidth, cardHeight,
             horizontalMargin, verticalMarginPx, hSpacingPx, vSpacingPx);
     }
 
