@@ -101,7 +101,7 @@ pub async fn build_realm_profiles(
         .services
         .verifier
         .as_ref()
-        .filter(|verifier| !verifier.realms.is_empty())
+        .filter(|_| origin.starts_with("https://"))
         .map(|verifier| {
             let directory = config_path
                 .and_then(std::path::Path::parent)

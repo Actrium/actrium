@@ -2,14 +2,15 @@ use base64::Engine as _;
 use loran_proto::{
     admin::v1::NonceCredential,
     signer::v1::{
-        EnsureNamedKeyRequest, HealthCheckRequest, SignRequest, signer_client::SignerClient,
+        EnsureNamedKeyRequest, HealthCheckRequest, LookupNamedKeysRequest, SignRequest,
+        signer_client::SignerClient,
     },
 };
 use nonce_auth::{CredentialBuilder, storage::MemoryStorage};
 use signer::{
     GrpcClient, GrpcClientConfig, KeyEncryptor, KeyStorage, SignerError, SignerServiceConfig,
     create_grpc_service,
-    types::{ensure_named_key_payload, sign_request_payload},
+    types::{ensure_named_key_payload, lookup_named_keys_payload, sign_request_payload},
 };
 use tempfile::TempDir;
 use tokio::{
@@ -292,6 +293,78 @@ async fn test_grpc_rejects_stale_timestamp() {
         .await
         .expect_err("stale timestamp should be rejected");
     assert_eq!(err.code(), Code::Unauthenticated);
+}
+
+#[tokio::test]
+async fn lookup_named_keys_is_authenticated_and_never_provisions_or_revives_keys() {
+    let psk = "lookup-test";
+    let server = start_grpc_server(psk).await;
+    let mut client = connect_client(&server.endpoint).await;
+    let mut lookup = LookupNamedKeysRequest {
+        names: vec!["first".into(), "second".into()],
+        credential: sign_credential(psk, &lookup_named_keys_payload(&["firstsecond".into()])),
+    };
+    assert_eq!(
+        client
+            .lookup_named_keys(lookup.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    lookup.credential = sign_credential(psk, &lookup_named_keys_payload(&lookup.names));
+    assert!(
+        client
+            .lookup_named_keys(lookup.clone())
+            .await
+            .unwrap()
+            .into_inner()
+            .verifying_keys
+            .is_empty()
+    );
+    assert!(client.lookup_named_keys(lookup).await.is_err());
+    let health = || HealthCheckRequest {
+        credential: sign_credential(psk, "health_check"),
+    };
+    assert_eq!(
+        client
+            .health_check(health())
+            .await
+            .unwrap()
+            .into_inner()
+            .key_count,
+        0
+    );
+
+    let mut signer = GrpcClient::new(&GrpcClientConfig {
+        endpoint: server.endpoint.clone(),
+        loran_shared_key: psk.into(),
+        timeout_seconds: 5,
+        enable_tls: false,
+        tls_domain: None,
+        ca_cert: None,
+        client_cert: None,
+        client_key: None,
+    })
+    .await
+    .unwrap();
+    let (_, key) = signer.ensure_named_key("first").await.unwrap();
+    signer.retire_named_key("second").await.unwrap();
+    let mut names: Vec<_> = (0..128).map(|i| format!("missing-{i}")).collect();
+    names.extend(["first".into(), "second".into()]);
+    assert_eq!(
+        signer.lookup_named_keys(&names).await.unwrap(),
+        [("first".into(), key)].into()
+    );
+    assert_eq!(
+        client
+            .health_check(health())
+            .await
+            .unwrap()
+            .into_inner()
+            .key_count,
+        2
+    );
 }
 
 #[tokio::test]

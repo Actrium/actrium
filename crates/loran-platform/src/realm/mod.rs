@@ -17,6 +17,7 @@ pub mod open_service;
 pub mod profile;
 pub mod turn_secret;
 pub mod validation;
+mod verifier_policy;
 
 // Public API exports
 pub use acl::ActrAcl;
@@ -28,6 +29,7 @@ pub use model::{Realm, RealmStatus};
 pub use profile::{AppPackageReleaseRecord, AppProfileRecord, PackageRelease};
 pub use turn_secret::realm_turn_secret;
 pub use validation::RealmValidationError;
+pub use verifier_policy::VerifierPolicyBinding;
 
 /// Deadline for the package verifier subprocess to download, verify, and probe a selection.
 pub const PACKAGE_VERIFICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);

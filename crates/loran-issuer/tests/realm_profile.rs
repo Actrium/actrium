@@ -1276,6 +1276,125 @@ mod management {
 
     #[tokio::test]
     #[serial]
+    async fn default_verifier_is_offered_in_external_drafts_for_the_holder_to_sign() {
+        use actr_protocol::verifier::{
+            HostArtifact, HostManifest, HostPolicy, KEEL_PROFILE, PrecheckPolicy,
+        };
+        use platform::{
+            config::verifier::VerifierConfig,
+            realm::{RealmDomain, VerifierPolicyBinding},
+        };
+
+        let (profiles, dir) = setup().await;
+        let host = HostManifest {
+            workload_profile: KEEL_PROFILE.into(),
+            artifacts: [(
+                "Contents/MacOS/Actrium".into(),
+                HostArtifact::File {
+                    sha256: "aa".repeat(32),
+                },
+            )]
+            .into(),
+            catalog: serde_json::from_value(
+                json!({"capabilities": {}, "aliases": {}, "components": []}),
+            )
+            .unwrap(),
+        };
+        let rules = PrecheckPolicy {
+            assurance_ttl_ms: "10000".into(),
+            host_catalogs: vec![HostPolicy {
+                workload_profile: KEEL_PROFILE.into(),
+                host_build_digest: hex::encode(host.build_digest()),
+                catalog_digest: hex::encode(host.catalog_digest()),
+                capability_classes: Default::default(),
+            }],
+        };
+        std::fs::write(
+            dir.path().join("host.json"),
+            serde_json::to_vec(&host).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("rules.json"),
+            serde_json::to_vec(&rules).unwrap(),
+        )
+        .unwrap();
+        let config: VerifierConfig = serde_json::from_value(json!({
+            "default_policy": "v1",
+            "policies": { "v1": {"rules_file":"rules.json", "host_manifest_files":["host.json"]} },
+        }))
+        .unwrap();
+        let url = format!("https://{PROVIDER}/verifier/v1");
+        let profiles = Arc::try_unwrap(profiles)
+            .ok()
+            .unwrap()
+            .with_verifier(Some(Arc::new(config.load(dir.path(), url.clone()))));
+        let (domain, descriptor) = acme();
+        let config = RealmConfig::default();
+        for (realm, keep_verifier) in [
+            ("verifier@acme.com", true),
+            ("holder-choice@acme.com", false),
+        ] {
+            let created = send(
+                &profiles,
+                &config,
+                &descriptor,
+                &signed(
+                    &create(realm, &format!("{realm}-create"), None),
+                    &domain,
+                    "rs-1",
+                ),
+            )
+            .await
+            .unwrap();
+            let mut draft = created["profile"].clone();
+            assert!(draft.get("signature").is_none());
+            assert!(AppProfileRecord::get(realm).await.unwrap().is_none());
+            assert_eq!(draft["verifier"]["url"], url);
+            assert_eq!(
+                draft["verifier"]["policy_digest"],
+                hex::encode(rules.digest())
+            );
+            let binding =
+                VerifierPolicyBinding::get(realm, platform::storage::db::get_database().get_pool())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(binding.policy_version, "v1");
+            assert_eq!(binding.policy_digest, rules.digest());
+            assert!(matches!(
+                profiles.issue(realm, ProfileChange::default()).await,
+                Err(issuer::app_profile::ProfileError::Invalid(_))
+            ));
+
+            draft["app"]["application_template_id"] = "notes".into();
+            if !keep_verifier {
+                draft.as_object_mut().unwrap().remove("verifier");
+            }
+            send(
+                &profiles,
+                &config,
+                &descriptor,
+                &publish(realm, &format!("{realm}-publish"), draft, &domain),
+            )
+            .await
+            .unwrap();
+            let keys = RealmDomain::get("acme.com").await.unwrap().unwrap().keys;
+            let accepted = AppProfileRecord::get(realm)
+                .await
+                .unwrap()
+                .unwrap()
+                .verify(&keys)
+                .unwrap();
+            assert_eq!(accepted.verifier.is_some(), keep_verifier);
+            if let Some(verifier) = accepted.verifier {
+                assert_eq!(verifier.policy_bytes().unwrap(), rules.digest());
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn creates_activates_and_retires_other_domains_realms() {
         let (profiles, _dir) = setup().await;
         let (acme, descriptor) = acme();

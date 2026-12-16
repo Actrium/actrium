@@ -282,6 +282,17 @@ impl KeyStorageBackend for PostgresBackend {
         Ok(())
     }
 
+    async fn lookup_named_keys(&self, names: &[String]) -> SignerResult<Vec<(String, String)>> {
+        sqlx::query_as(
+            "SELECT n.name, k.public_key FROM key_names n JOIN keys k ON k.key_id = n.key_id
+             WHERE k.secret_key <> '' AND n.name = ANY($1)",
+        )
+        .bind(names)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| SignerError::Internal(format!("Failed to look up named keys: {e}")))
+    }
+
     async fn ensure_named_key(&self, name: &str) -> SignerResult<KeyPair> {
         if let Some(key_pair) = self.named_key(name).await? {
             return Ok(key_pair);
@@ -532,6 +543,15 @@ mod tests {
         // Query public key
         let public_key = backend.get_public_key(key_pair.key_id).await.unwrap();
         assert_eq!(public_key, Some(key_pair.verifying_key.clone()));
+
+        let names = vec!["k1".to_string(), "missing".to_string()];
+        assert_eq!(
+            backend.lookup_named_keys(&names).await.unwrap(),
+            vec![("k1".to_string(), key_pair.verifying_key)]
+        );
+        backend.retire_named_key("k1").await.unwrap();
+        assert!(backend.lookup_named_keys(&names).await.unwrap().is_empty());
+        assert_eq!(backend.get_key_count().await.unwrap(), 1);
 
         cleanup_test_data(&backend).await;
     }

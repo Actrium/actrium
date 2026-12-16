@@ -18,6 +18,9 @@ pub trait KeyStorageBackend: Send + Sync {
     /// Performs necessary initialization operations such as creating tables, indexes, etc.
     async fn init(&self) -> SignerResult<()>;
 
+    /// Read only the public keys for active names. Retired names are omitted.
+    async fn lookup_named_keys(&self, names: &[String]) -> SignerResult<Vec<(String, String)>>;
+
     /// Return the key named `name`, generating and storing it if missing
     ///
     /// Concurrent calls for the same name return the same key.

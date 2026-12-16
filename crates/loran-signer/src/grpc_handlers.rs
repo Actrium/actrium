@@ -3,7 +3,10 @@
 use crate::{
     error::SignerError,
     storage::KeyStorage,
-    types::{ensure_named_key_payload, retire_named_key_payload, sign_request_payload},
+    types::{
+        NAMED_KEY_BATCH_LIMIT, ensure_named_key_payload, lookup_named_keys_payload,
+        retire_named_key_payload, sign_request_payload,
+    },
 };
 use nonce_auth::{CredentialVerifier, NonceError, storage::NonceStorage};
 use std::sync::Arc;
@@ -128,6 +131,30 @@ impl Signer for SignerGrpcService {
         Ok(Response::new(GetVerifyingKeyResponse {
             key_id,
             verifying_key: key_record.public_key,
+        }))
+    }
+
+    async fn lookup_named_keys(
+        &self,
+        request: Request<LookupNamedKeysRequest>,
+    ) -> Result<Response<LookupNamedKeysResponse>, Status> {
+        let req = request.into_inner();
+        if req.names.is_empty()
+            || req.names.len() > NAMED_KEY_BATCH_LIMIT
+            || req.names.iter().any(String::is_empty)
+        {
+            return Err(Status::invalid_argument("invalid key names or batch size"));
+        }
+        self.verify_credential(&req.credential, &lookup_named_keys_payload(&req.names))
+            .await
+            .map_err(Status::from)?;
+        let keys = self
+            .storage
+            .lookup_named_keys(&req.names)
+            .await
+            .map_err(Status::from)?;
+        Ok(Response::new(LookupNamedKeysResponse {
+            verifying_keys: keys.into_iter().collect(),
         }))
     }
 

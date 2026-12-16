@@ -444,6 +444,20 @@ impl AppProfileRecord {
         if let Some(owner) = owner {
             require_owner(&check_key_on(&mut tx, name, &owner.key_id).await?)?;
         }
+        if matches!(write, ProfileWrite::Issue)
+            && profile.app.status == AppStatus::Active
+            && let Some(binding) = super::VerifierPolicyBinding::get(name, &mut *tx).await?
+            && profile
+                .verifier
+                .as_ref()
+                .and_then(|config| config.policy_bytes().ok())
+                .is_none_or(|digest| digest != binding.policy_digest.as_slice())
+        {
+            return Err(RealmError::Conflict(
+                "locally issued App Profile does not match the Realm Verifier policy binding"
+                    .into(),
+            ));
+        }
         if let ProfileWrite::Release(release) = write {
             let update = release.update();
             update.check().map_err(RealmError::Conflict)?;

@@ -1,4 +1,5 @@
 //! Files supplying the enabled Realm Verifier policies.
+use crate::realm::VerifierPolicyBinding;
 use actr_protocol::verifier::{LoadedPolicy, PrecheckPolicy, parse_host_manifest};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,6 +11,12 @@ use std::{
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifierConfig {
+    /// Version automatically assigned to newly created Realms.
+    pub default_policy: Option<String>,
+    /// Deployment-owned files for the current and previously assigned versions.
+    #[serde(default)]
+    pub policies: BTreeMap<String, VerifierRealmConfig>,
+    #[serde(default)]
     pub realms: BTreeMap<String, VerifierRealmConfig>,
 }
 
@@ -26,6 +33,41 @@ pub struct VerifierRealmConfig {
 pub struct VerifierPolicies {
     pub url: String,
     pub realms: BTreeMap<String, Option<Arc<LoadedPolicy>>>,
+    default_policy: Option<String>,
+    versions: BTreeMap<String, Arc<LoadedPolicy>>,
+}
+
+pub enum RealmPolicyLookup<'a> {
+    Unconfigured,
+    Unavailable,
+    Loaded(&'a Arc<LoadedPolicy>),
+}
+
+impl VerifierPolicies {
+    pub fn default_policy(&self) -> Option<(&str, Option<&LoadedPolicy>)> {
+        let version = self.default_policy.as_deref()?;
+        Some((version, self.versions.get(version).map(Arc::as_ref)))
+    }
+
+    pub fn for_realm(
+        &self,
+        realm: &str,
+        binding: Option<&VerifierPolicyBinding>,
+    ) -> RealmPolicyLookup<'_> {
+        if let Some(binding) = binding {
+            // A missing or changed version cannot fall back to another policy.
+            return self
+                .versions
+                .get(&binding.policy_version)
+                .filter(|policy| policy.digest == binding.policy_digest.as_slice())
+                .map_or(RealmPolicyLookup::Unavailable, RealmPolicyLookup::Loaded);
+        }
+        match self.realms.get(realm) {
+            None => RealmPolicyLookup::Unconfigured,
+            Some(None) => RealmPolicyLookup::Unavailable,
+            Some(Some(policy)) => RealmPolicyLookup::Loaded(policy),
+        }
+    }
 }
 
 impl VerifierConfig {
@@ -34,7 +76,7 @@ impl VerifierConfig {
             .realms
             .iter()
             .map(|(realm, files)| {
-                let policy = match files.load(configuration_dir) {
+                let policy = match files.load(configuration_dir, false) {
                     Ok(policy) => Some(Arc::new(policy)),
                     Err(error) => {
                         crate::recording::warn!(
@@ -46,12 +88,41 @@ impl VerifierConfig {
                 (realm.clone(), policy)
             })
             .collect();
-        VerifierPolicies { url, realms }
+        let versions: BTreeMap<_, _> = self
+            .policies
+            .iter()
+            .filter_map(|(version, files)| {
+                if version.is_empty() {
+                    crate::recording::warn!("Ignoring a Verifier policy with an empty version");
+                    return None;
+                }
+                match files.load(configuration_dir, true) {
+                    Ok(policy) => Some((version.clone(), Arc::new(policy))),
+                    Err(error) => {
+                        crate::recording::warn!(
+                            "Verifier policy version {version} could not be loaded: {error}"
+                        );
+                        None
+                    }
+                }
+            })
+            .collect();
+        if let Some(version) = &self.default_policy
+            && !versions.contains_key(version)
+        {
+            crate::recording::warn!("Default Verifier policy version {version} is unavailable");
+        }
+        VerifierPolicies {
+            url,
+            realms,
+            default_policy: self.default_policy.clone(),
+            versions,
+        }
     }
 }
 
 impl VerifierRealmConfig {
-    fn load(&self, root: &Path) -> anyhow::Result<LoadedPolicy> {
+    fn load(&self, root: &Path, require_exact_hosts: bool) -> anyhow::Result<LoadedPolicy> {
         use anyhow::Context as _;
         let read = |relative: &Path| {
             let path = root.join(relative);
@@ -63,6 +134,15 @@ impl VerifierRealmConfig {
             .iter()
             .map(|path| parse_host_manifest(&read(path)?).map_err(anyhow::Error::msg))
             .collect::<anyhow::Result<Vec<_>>>()?;
+        // LoadedPolicy checks each rule's Host build, catalog and capability
+        // classes. A versioned policy also requires a manifest for each rule
+        // and rejects extra manifests or an empty Host set.
+        if require_exact_hosts {
+            anyhow::ensure!(
+                !manifests.is_empty() && manifests.len() == policy.host_catalogs.len(),
+                "expected one Host manifest per Host policy and at least one Host"
+            );
+        }
         LoadedPolicy::new(&policy, manifests).map_err(anyhow::Error::msg)
     }
 }

@@ -24,6 +24,12 @@ impl SignerClientWrapper {
         }
     }
 
+    /// Reuse the connection settings with a separate lazy channel and lock.
+    /// Cloning the wrapper would share the existing RPC lock.
+    pub(crate) fn independent_client(&self) -> Self {
+        Self::new(self.grpc_config.clone())
+    }
+
     /// Run one Signer RPC against the cached client, optionally rebuilding the
     /// client once after a retryable transport failure.
     ///
@@ -103,6 +109,17 @@ impl SignerClientWrapper {
     pub async fn get_verifying_key(&self, key_id: u32) -> Result<[u8; 32], signer::SignerError> {
         self.call_with_rebuild("get_verifying_key", true, |client| {
             Box::pin(client.get_verifying_key(key_id))
+        })
+        .await
+    }
+
+    pub async fn lookup_named_keys(
+        &self,
+        names: &[String],
+    ) -> Result<std::collections::BTreeMap<String, [u8; 32]>, signer::SignerError> {
+        self.call_with_rebuild("lookup_named_keys", true, move |client| {
+            let names = names.to_vec();
+            Box::pin(async move { client.lookup_named_keys(&names).await })
         })
         .await
     }
