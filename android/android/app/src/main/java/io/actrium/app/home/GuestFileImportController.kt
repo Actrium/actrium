@@ -289,7 +289,11 @@ class GuestFileImportController(
 
     private fun openDocument(request: KeelCapabilityRequest, id: UUID) {
         val file = requireCurrentReference(request, id)
-        check(GuestTabStore.activeTabId == request.tabId && activity.hasWindowFocus()) {
+        // The embedded Guest surface owns input focus, so the host Activity
+        // reports hasWindowFocus() == false even while its tab is on screen
+        // (and after the file picker overlay closes). Require only that the
+        // requesting tab is the active one before launching an external viewer.
+        check(GuestTabStore.activeTabId == request.tabId) {
             "The preview requires an active tab"
         }
         val type = previewMime(file.name, file.type)
