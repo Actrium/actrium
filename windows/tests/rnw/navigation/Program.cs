@@ -107,7 +107,10 @@ internal static partial class Program
             throw new InvalidOperationException("The Guest tab lost its address.");
         VerifySavedGuestAddress(form, guest);
 
+        var guestSnapshot = Value(tab, "Snapshot");
         Navigate(nextPage);
+        if (ReferenceEquals(guestSnapshot, Value(tab, "Snapshot")))
+            throw new InvalidOperationException("The web page inherited the previous Guest thumbnail.");
         await WaitForAsync(() => Value(tab, "ActrContent") is null && browser.Source == nextPage,
             "Explicit navigation did not switch the same tab back to web content.");
     }

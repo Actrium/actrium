@@ -4,12 +4,12 @@
 
 #include <activation.h>
 #include <algorithm>
+#include <cstring>
 #include <d3d11.h>
 #include <memory>
 #include <stdexcept>
 #include <thread>
 #include <vector>
-#include <wincodec.h>
 #include <winrt/Microsoft.Graphics.DirectX.h>
 #include <winrt/Microsoft.UI.Composition.Interop.h>
 #include <winrt/Microsoft.UI.Input.h>
@@ -19,7 +19,6 @@
 #include <winrt/Windows.Storage.Streams.h>
 
 #pragma comment(lib, "d3d11.lib")
-#pragma comment(lib, "windowscodecs.lib")
 
 namespace actrium {
 namespace composition = winrt::Microsoft::UI::Composition;
@@ -70,24 +69,6 @@ winrt::com_ptr<ID3D11Device> SnapshotDevice() {
   return device;
 }
 
-json::JsonObject ScaleSnapshot(IWICBitmap* source, UINT width, UINT height, IWICImagingFactory* factory) {
-  constexpr UINT maxEdge = 512;
-  auto edge = std::max({width, height, maxEdge});
-  width = std::max(1u, width * maxEdge / edge);
-  height = std::max(1u, height * maxEdge / edge);
-  winrt::com_ptr<IWICBitmapScaler> scaler;
-  winrt::check_hresult(factory->CreateBitmapScaler(scaler.put()));
-  winrt::check_hresult(scaler->Initialize(source, width, height, WICBitmapInterpolationModeFant));
-  std::vector<uint8_t> pixels(width * height * 4);
-  winrt::check_hresult(scaler->CopyPixels(nullptr, width * 4, static_cast<UINT>(pixels.size()), pixels.data()));
-  using Buffer = winrt::Windows::Security::Cryptography::CryptographicBuffer;
-  json::JsonObject result;
-  result.SetNamedValue(L"width", json::JsonValue::CreateNumberValue(width));
-  result.SetNamedValue(L"height", json::JsonValue::CreateNumberValue(height));
-  Put(result, L"bgra", Buffer::EncodeToBase64String(Buffer::CreateFromByteArray(pixels)));
-  return result;
-}
-
 json::JsonObject ReadSnapshot(ID3D11Device* device, composition::ICompositionSurface const& surface,
                               UINT width, UINT height) {
   D3D11_TEXTURE2D_DESC desc{width, height, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0},
@@ -96,8 +77,7 @@ json::JsonObject ReadSnapshot(ID3D11Device* device, composition::ICompositionSur
   winrt::check_hresult(device->CreateTexture2D(&desc, nullptr, texture.put()));
   winrt::check_hresult(surface.as<composition::ICompositionDrawingSurfaceInterop2>()->CopySurface(
       texture.get(), 0, 0, nullptr));
-  auto factory = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory);
-  winrt::com_ptr<IWICBitmap> bitmap;
+  std::vector<uint8_t> pixels(width * height * 4);
   {
     // The D3D immediate context is shared by captures in this Helper.
     static std::mutex gate;
@@ -106,12 +86,17 @@ json::JsonObject ReadSnapshot(ID3D11Device* device, composition::ICompositionSur
     device->GetImmediateContext(context.put());
     D3D11_MAPPED_SUBRESOURCE map{};
     winrt::check_hresult(context->Map(texture.get(), 0, D3D11_MAP_READ, 0, &map));
-    auto hr = factory->CreateBitmapFromMemory(width, height, GUID_WICPixelFormat32bppPBGRA, map.RowPitch,
-                                             map.RowPitch * height, static_cast<BYTE*>(map.pData), bitmap.put());
+    auto rowBytes = width * 4;
+    for (UINT y = 0; y < height; ++y)
+      std::memcpy(pixels.data() + y * rowBytes, static_cast<BYTE*>(map.pData) + y * map.RowPitch, rowBytes);
     context->Unmap(texture.get(), 0);
-    winrt::check_hresult(hr);
   }
-  return ScaleSnapshot(bitmap.get(), width, height, factory.get());
+  using Buffer = winrt::Windows::Security::Cryptography::CryptographicBuffer;
+  json::JsonObject result;
+  result.SetNamedValue(L"width", json::JsonValue::CreateNumberValue(width));
+  result.SetNamedValue(L"height", json::JsonValue::CreateNumberValue(height));
+  Put(result, L"bgra", Buffer::EncodeToBase64String(Buffer::CreateFromByteArray(pixels)));
+  return result;
 }
 
 class View {
@@ -342,12 +327,24 @@ class Renderer {
         throw std::runtime_error("Invalid RNW snapshot size.");
       auto device = SnapshotDevice();
       composition::ICompositionGraphicsDevice graphics{nullptr};
-      winrt::check_hresult(visual.Compositor().as<composition::ICompositorInterop>()->CreateGraphicsDevice(
+      auto compositor = visual.Compositor();
+      winrt::check_hresult(compositor.as<composition::ICompositorInterop>()->CreateGraphicsDevice(
           device.get(), &graphics));
-      auto width = static_cast<int>(size.x);
-      auto height = static_cast<int>(size.y);
+      // Scale a separate visual so the live island keeps its layout and only thumbnail pixels reach the CPU.
+      auto source = compositor.CreateVisualSurface();
+      source.SourceVisual(visual);
+      source.SourceSize(size);
+      auto brush = compositor.CreateSurfaceBrush(source);
+      brush.Stretch(composition::CompositionStretch::Fill);
+      auto preview = compositor.CreateSpriteVisual();
+      constexpr int maxEdge = 512;
+      auto scale = maxEdge / std::max({size.x, size.y, static_cast<float>(maxEdge)});
+      auto width = std::clamp(static_cast<int>(size.x * scale), 1, maxEdge);
+      auto height = std::clamp(static_cast<int>(size.y * scale), 1, maxEdge);
+      preview.Size({static_cast<float>(width), static_cast<float>(height)});
+      preview.Brush(brush);
       auto surface = co_await graphics.as<composition::CompositionGraphicsDevice>().CaptureAsync(
-          visual, {width, height}, dx::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+          preview, {width, height}, dx::DirectXPixelFormat::B8G8R8A8UIntNormalized,
           dx::DirectXAlphaMode::Premultiplied, 1.f);
       result = ReadSnapshot(device.get(), surface, width, height);
     } catch (winrt::hresult_error const& error) {

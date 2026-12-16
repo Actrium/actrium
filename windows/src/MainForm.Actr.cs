@@ -27,6 +27,11 @@ internal sealed partial class MainForm
 
     private void ShowWebContent(BrowserTab tab)
     {
+        if (tab.RendererPresentation is not null)
+        {
+            CancelSnapshotCapture(tab);
+            tab.Snapshot = null;
+        }
         tab.CloseLibrary();
         CloseActrContent(tab);
         tab.IsShowingStartPage = false;
