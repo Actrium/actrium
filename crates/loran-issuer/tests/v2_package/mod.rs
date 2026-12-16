@@ -836,3 +836,178 @@ async fn v2_reissue_clears_a_legacy_target_without_changing_actr_id() {
     assert_eq!(renewed.actr_id, registered.actr_id);
     env.shutdown_signer().await;
 }
+
+fn debug_front(realm: &str, key: &SigningKey) -> RegisterRequest {
+    use actr_protocol::app_profile::DEVELOPMENT_PUBLISHER;
+    let request = v2_request_for_publisher(realm, DEVELOPMENT_PUBLISHER, key);
+    let source = include_str!("../../../../examples/actrium/echo/app/manifest.toml")
+        .replace(
+            "publisher = \"actrium\"",
+            "publisher = \"dev.actr.invalid\"",
+        )
+        .replace(
+            "placeholder",
+            &actr_pack::compute_key_id(key.verifying_key().as_bytes()),
+        );
+    let mut req = resign(&request, source.as_bytes(), key);
+    req.actr_type = RegistrationManifest::parse(source.as_bytes())
+        .unwrap()
+        .actr_type()
+        .clone();
+    req
+}
+
+async fn grant_debug_front(realm: &str, key: &SigningKey) {
+    use actr_protocol::app_profile::{AppPackageSelection, DevelopmentFront, DevelopmentGrant};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let pool = platform::storage::db::get_database().get_pool();
+    let mut source = package_selection("publisher.example/echo@1.0.0");
+    source["packages"]["ui"]["type"] = serde_json::json!("publisher.example/echo-ui@0.1.0");
+    let source: AppPackageSelection = serde_json::from_value(source).unwrap();
+    let public = STANDARD.encode(key.verifying_key().as_bytes());
+    let selection = source
+        .with_development_front(&DevelopmentFront {
+            filename: "echo.actr".into(),
+            expected_template_front_type: "publisher.example/echo-ui@0.1.0".into(),
+            grant: DevelopmentGrant {
+                public_key: public.clone(),
+            },
+        })
+        .unwrap();
+    let mut document = serde_json::json!({"schema":"actr.app/v1","sequence":1,
+        "app":{"name":realm,"display_name":"Echo","status":"active","application_template_id":"echo"},
+        "issuer":{"url":"https://afp.example/issuer","keys":[{"id":"1","algorithm":"Ed25519","public_key":public,"status":"active"}]},
+        "provider":{"id":"afp.example","ice":[],"signaling":[]},
+        "policy":{"membership":"invite-only"},"issued_at":chrono::Utc::now().to_rfc3339()});
+    document
+        .as_object_mut()
+        .unwrap()
+        .extend(serde_json::json!(selection).as_object().unwrap().clone());
+    actr_protocol::app_profile::sign_document(
+        &mut document,
+        "realm-test",
+        &SigningKey::from_bytes(&rand::random()),
+    );
+    sqlx::query("INSERT INTO realm_profile (realm,sequence,digest,document,accepted_at) VALUES(?,1,'debug',?,1)")
+        .bind(realm).bind(document.to_string()).execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO asp_application_dispatch(operation_id,realm,fingerprint) VALUES(?,?,'test')",
+    )
+    .bind(realm)
+    .bind(realm)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO asp_application_plan(operation_id,selection) VALUES(?,?)")
+        .bind(realm)
+        .bind(serde_json::to_string(&selection).unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO development_application(operation_id,realm) VALUES(?,?)")
+        .bind(realm)
+        .bind(realm)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[serial]
+async fn development_front_is_app_scoped_and_rechecks_cached_credentials() {
+    let mut env = setup_test_environment().await;
+    let app = create_test_router(&env).await;
+    let a = "front-a@example.com";
+    let b = "front-b@example.com";
+    let alice = SigningKey::from_bytes(&rand::random());
+    let bob = SigningKey::from_bytes(&rand::random());
+    let label = Some(ROUTE_KEY_LABEL);
+    let config = default_issuer_config(&env.issuer_temp_dir);
+    let before = chrono::Utc::now().timestamp();
+    for (realm, signer) in [(a, &alice), (b, &bob)] {
+        seed_realm(realm, label).await;
+        // No fallback to the generic unregistered-publisher path.
+        assert_eq!(
+            error_code(&post_register(app.clone(), debug_front(realm, signer), label).await),
+            Some(403)
+        );
+        grant_debug_front(realm, signer).await;
+    }
+    for (realm, wrong) in [(a, &bob), (b, &alice)] {
+        assert_eq!(
+            error_code(&post_register(app.clone(), debug_front(realm, wrong), label).await),
+            Some(403)
+        );
+    }
+    let mut tampered = debug_front(a, &alice);
+    tampered.publisher_signature = debug_front(b, &bob).publisher_signature;
+    assert_eq!(
+        error_code(&post_register(app.clone(), tampered, label).await),
+        Some(403)
+    );
+    let req = debug_front(a, &alice);
+    let ok = success(post_register(app.clone(), req.clone(), label).await);
+    assert_eq!(development(&ok), Some(true));
+    // App authorization remains in force while access and renewal tokens
+    // still use the same bounded lifetimes as ordinary registrations.
+    let check_ttl = |seconds: i64, ttl: u64| {
+        assert!((before..=chrono::Utc::now().timestamp()).contains(&(seconds - ttl as i64)));
+    };
+    check_ttl(
+        ok.credential_expires_at.unwrap().seconds,
+        config.token_ttl_secs,
+    );
+    check_ttl(
+        ok.renewal_token_expires_at.unwrap().seconds,
+        config.renewal_token_ttl_secs,
+    );
+    let reissue = ReissueCredentialRequest {
+        actr_id: ok.actr_id.clone(),
+        registration: req,
+        renewal_proof: ok.renewal_token,
+        attempt_id: control_attempt_id(),
+    };
+    let next = success(post_reissue(app.clone(), reissue.clone(), label).await);
+    check_ttl(
+        next.credential_expires_at.unwrap().seconds,
+        config.token_ttl_secs,
+    );
+    let renewal = RenewCredentialRequest {
+        actr_id: ok.actr_id,
+        renewal_token: next.renewal_token.unwrap(),
+        attempt_id: control_attempt_id(),
+    };
+    let (status, renewed) = post_renew_raw(app.clone(), renewal.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let Some(renew_credential_response::Result::Success(renewed)) = renewed.result else {
+        panic!("renewal failed")
+    };
+    check_ttl(
+        renewed.credential_expires_at.unwrap().seconds,
+        config.token_ttl_secs,
+    );
+    assert!(renewed.renewal_token_expires_at.unwrap().seconds > before);
+    // Revoke the grant without disabling the Realm, to exercise the binding
+    // guard independently of normal Realm validation and membership checks.
+    let db = platform::storage::db::get_database().get_pool();
+    sqlx::query("UPDATE development_application SET revoked=1 WHERE realm=?")
+        .bind(a)
+        .execute(db)
+        .await
+        .unwrap();
+    assert_ne!(post_renew_raw(app.clone(), renewal).await.0, StatusCode::OK);
+    let mut replay = reissue;
+    sign_test_actr_key(&mut replay.registration, ActrKeyProofOperation::Reissue);
+    assert_eq!(
+        error_code(&post_reissue_raw(app.clone(), replay, label).await.1),
+        Some(403)
+    );
+    assert!(platform::realm::development::revoke(a).await.unwrap());
+    assert_eq!(
+        development(&success(
+            post_register(app, debug_front(b, &bob), label).await
+        )),
+        Some(true)
+    );
+    env.shutdown_signer().await;
+}

@@ -943,6 +943,48 @@ impl Server {
             .application_placements(operation, &services)
     }
 
+    /// A dispatch may have reached ASP just before the AFP crashed. First
+    /// cancel unclaimed reservations, then reconcile only the bound App's IDs.
+    pub fn cleanup_development(
+        &self,
+        realm: &str,
+        input: &crate::protocol::CreatePublishedApplication,
+    ) -> Result<bool> {
+        if self.cancel_application(input.request_id).is_ok() {
+            return Ok(true);
+        }
+        let mut complete = true;
+        for id in
+            std::iter::once(input.service_id).chain(input.dependency_services.values().copied())
+        {
+            let service = self.state.store.service(id)?;
+            if matches!(service.state.as_str(), "deleted" | "canceled") {
+                continue;
+            }
+            anyhow::ensure!(
+                service.realm.as_deref() == Some(realm) && service.application.is_some(),
+                "wrong development App"
+            );
+            complete = false;
+            match service.state.as_str() {
+                "pending" | "blocked" | "failed" | "cancel_failed" if service.actr_id.is_none() => {
+                    self.state
+                        .store
+                        .cancel_service_deployment(id, Uuid::new_v4())?;
+                }
+                "running" | "stopped" | "failed" => {
+                    self.state.store.action(
+                        id,
+                        Action::Delete,
+                        &format!("development-cleanup:{id}:{}", service.revision),
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        Ok(complete)
+    }
+
     pub fn cancel_application(&self, operation: Uuid) -> Result<()> {
         self.state.store.cancel_application(operation)
     }

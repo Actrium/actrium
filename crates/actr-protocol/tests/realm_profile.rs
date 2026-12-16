@@ -434,3 +434,76 @@ fn dependency_selection_example_round_trips_and_allows_cycles() {
         [("notes".into(), "notes".into())].into();
     selection.check().unwrap();
 }
+
+#[test]
+fn development_is_an_immutable_app_scoped_front_only() {
+    use actr_protocol::app_profile::{DevelopmentFront, DevelopmentGrant};
+    let mut doc = vectors()["profiles"]["active"]["document"].clone();
+    let source: AppPackageSelection = serde_json::from_value(doc.clone()).unwrap();
+    let key = SigningKey::from_bytes(&rand::random());
+    let mut requested = DevelopmentFront {
+        filename: "notes.actr".to_owned(),
+        expected_template_front_type: source.packages["ui"].r#type.clone(),
+        grant: DevelopmentGrant {
+            public_key: BASE64.encode(key.verifying_key().to_bytes()),
+        },
+    };
+    let selected = source.with_development_front(&requested).unwrap();
+    assert_eq!(selected.packages["notes"], source.packages["notes"]);
+    assert_eq!(selected.packages["ui"].dependencies["service"], "notes");
+    assert!(source.packages["ui"].local_path.is_none());
+    assert!(source.check_successor(&selected).is_err());
+    assert!(selected.check_successor(&source).is_err());
+    let mut encoded = json!(selected);
+    assert!(encoded["packages"]["ui"].get("sha256").is_none());
+    assert_eq!(
+        encoded["packages"]["ui"]["local_path"]["development"],
+        json!({"public_key":requested.grant.public_key})
+    );
+    assert!(requested.grant.package_key().unwrap().not_after.is_none());
+    doc["packages"] = encoded["packages"].clone();
+    let validator = schema();
+    assert!(validator.is_valid(&doc));
+    for path in [
+        "/Users/me/notes.actr",
+        "../notes.actr",
+        "file:///notes.actr",
+    ] {
+        requested.filename = path.into();
+        assert!(source.with_development_front(&requested).is_err());
+    }
+    for (field, value) in [
+        ("/type", json!("acme.com/ui@1.0.0")),
+        (
+            "/local_path/signing_key_id",
+            json!("actr-pub-0000000000000000"),
+        ),
+        ("/local_path/allow_rebuild", json!(false)),
+        (
+            "/local_path/development/public_key",
+            json!(BASE64.encode([0; 32])),
+        ),
+    ] {
+        let mut wrong = encoded.clone();
+        *wrong["packages"]["ui"].pointer_mut(field).unwrap() = value;
+        assert!(
+            serde_json::from_value::<AppPackageSelection>(wrong)
+                .unwrap()
+                .check()
+                .is_err(),
+            "{field}"
+        );
+    }
+    encoded["packages"]["ui"]["local_path"]
+        .as_object_mut()
+        .unwrap()
+        .remove("development");
+    doc["packages"] = encoded["packages"].clone();
+    assert!(!validator.is_valid(&doc));
+    assert!(
+        serde_json::from_value::<AppPackageSelection>(encoded)
+            .unwrap()
+            .check()
+            .is_err()
+    );
+}

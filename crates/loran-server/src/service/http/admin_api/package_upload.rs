@@ -507,6 +507,12 @@ async fn publisher_key(
     manifest: &ActrPackageManifest,
     headers: &HeaderMap,
 ) -> Result<VerifyingKey, ApiError> {
+    if actr_protocol::app_profile::is_development_name(&manifest.actr.publisher) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Development Fronts cannot be published.",
+        ));
+    }
     if let Some(value) = headers.get("x-actr-publisher-key") {
         let key = value
             .to_str()

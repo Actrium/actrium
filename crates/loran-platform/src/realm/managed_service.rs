@@ -89,18 +89,6 @@ impl Authorization {
     /// dependency edge. In particular the Front has no blanket internal access.
     pub fn allowed_sources(&self, realm: &str) -> Result<BTreeSet<String>, String> {
         let selection = self.selection(realm)?;
-        let package = &selection.packages[&self.package_ref];
-        Ok(selection
-            .packages
-            .iter()
-            .filter(|(name, other)| {
-                package.dependencies.values().any(|target| target == *name)
-                    || other
-                        .dependencies
-                        .values()
-                        .any(|target| target == &self.package_ref)
-            })
-            .map(|(_, package)| package.r#type.clone())
-            .collect())
+        Ok(selection.direct_peer_types(&self.package_ref))
     }
 }

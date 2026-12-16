@@ -658,6 +658,16 @@ async fn persist_registration_state(
     let managed = check_managed_registration(&mut *tx, request, &signer)
         .await
         .map_err(|error| (error.code, error.message))?;
+    if actr_protocol::app_profile::is_development_name(&request.actr_type.publisher) {
+        crate::development::Binding::recheck(
+            &mut tx,
+            &register_ok.actr_id,
+            &request.actr_type,
+            &signer,
+        )
+        .await
+        .map_err(aid_error_to_response)?;
+    }
     if !managed {
         check_realm_registration(&mut *tx, request, &signer)
             .await

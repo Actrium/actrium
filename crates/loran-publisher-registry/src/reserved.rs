@@ -23,6 +23,11 @@ pub fn canonical_publisher_domain(input: &str) -> Result<String, crate::Publishe
     };
 
     let domain = domain.to_ascii_lowercase();
+    if actr_protocol::app_profile::is_development_name(&domain) {
+        return Err(crate::PublisherRegistryError::InvalidName(
+            "the development Front namespace is reserved".into(),
+        ));
+    }
     if !domain.contains('.') {
         return Err(crate::PublisherRegistryError::InvalidName(
             "publisher domain must contain at least one dot".to_string(),
@@ -71,6 +76,8 @@ mod tests {
         for invalid in [
             "",
             "localhost",
+            "dev.actr.invalid",
+            "Dev.ACTR.invalid.",
             "https://example.com",
             "example.com:8443",
             "user@example.com",

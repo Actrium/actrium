@@ -19,6 +19,10 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 mod connections;
+mod development;
+pub use development::{
+    DEVELOPMENT_PUBLISHER, DevelopmentFront, DevelopmentGrant, is_development_name,
+};
 mod selection;
 pub use connections::ConnectionOverrides;
 pub use selection::{AppPackageSelection, FrontUpdate, PackageSelectionChange};
@@ -133,12 +137,19 @@ pub struct AppProfilePackage {
 pub struct LocalRealmFront {
     pub signing_key_id: String,
     pub allow_rebuild: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub development: Option<DevelopmentGrant>,
 }
 
 impl LocalRealmFront {
     /// Check the declared key ID and require an active key for rebuildable archives.
     pub fn matches_signing_key(&self, key: &PackageSigningKey) -> bool {
-        key.id == self.signing_key_id && (key.status == KeyStatus::Active || !self.allow_rebuild)
+        key.id == self.signing_key_id
+            && (key.status == KeyStatus::Active || !self.allow_rebuild)
+            && self
+                .development
+                .as_ref()
+                .is_none_or(|grant| key.public_key == grant.public_key)
     }
 }
 
@@ -182,6 +193,7 @@ impl AppProfilePackage {
             return Err("package.sha256 is not lowercase hex SHA-256".into());
         }
         let actr = self.actr_type()?;
+        self.check_development(&actr.publisher)?;
         semver::Version::parse(&actr.version)
             .map_err(|e| format!("package.type needs an exact version: {e}"))?;
         Ok(())
@@ -699,6 +711,15 @@ impl AppProfile {
             && self.app.status == AppStatus::Active
         {
             return Err("active Realm needs primary_package, front_package and packages".into());
+        }
+        if self
+            .selection
+            .as_ref()
+            .and_then(AppPackageSelection::development_grant)
+            .is_some()
+            && self.policy.membership != MembershipMode::InviteOnly
+        {
+            return Err("development Apps must be invite-only".into());
         }
         if let Some(verifier) = &self.verifier {
             verifier.validate()?;

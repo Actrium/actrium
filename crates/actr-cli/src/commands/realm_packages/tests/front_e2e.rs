@@ -146,6 +146,7 @@ async fn realm_front_release_fixture() -> Result<()> {
                 &request.package_key,
             )?),
             allow_rebuild: false,
+            development: None,
         });
         front::release_with(
             realm,

@@ -41,6 +41,9 @@ impl ApplicationTemplate {
             return Err("Template name must contain 1–64 characters.".into());
         }
         self.selection.check()?;
+        if self.selection.development_grant().is_some() {
+            return Err("Development grants cannot be published as templates.".into());
+        }
         self.name = name.to_owned();
         Ok(())
     }

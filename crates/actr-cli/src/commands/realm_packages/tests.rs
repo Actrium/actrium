@@ -50,6 +50,24 @@ fn package_artifact(
     version: &str,
     name: Option<&str>,
 ) -> (Value, Vec<u8>) {
+    package_for_domain(
+        workload,
+        proto,
+        publisher,
+        version,
+        name,
+        "publisher.example",
+    )
+}
+
+fn package_for_domain(
+    workload: &str,
+    proto: &[u8],
+    publisher: &SigningKey,
+    version: &str,
+    name: Option<&str>,
+    domain: &str,
+) -> (Value, Vec<u8>) {
     let is_front = workload == KEEL_GUEST_PROFILE_V1;
     let template = if is_front {
         include_str!(concat!(
@@ -64,7 +82,7 @@ fn package_artifact(
     };
     let mut m = ActrPackageManifest::from_toml(template).unwrap();
     m.workload.profile = workload.into();
-    m.actr.publisher = "publisher.example".into();
+    m.actr.publisher = domain.into();
     m.actr.version = version.into();
     if let Some(name) = name {
         m.actr.name = name.into();
@@ -824,4 +842,77 @@ async fn checks_the_archive_and_rpc_contract_of_an_explicit_local_front() {
     write_selection(&selection);
     let error = check_selection_with(&args, check).await.unwrap_err();
     assert!(error.to_string().contains("The RPC definitions"), "{error}");
+}
+
+#[tokio::test]
+async fn development_front_never_discovers_or_pins_the_reserved_publisher() {
+    use actr_protocol::app_profile::{DEVELOPMENT_PUBLISHER, DevelopmentFront, DevelopmentGrant};
+    let (docs, rk, mut profile, _) = fixture(PROTO);
+    let key = SigningKey::from_bytes(&rand::random());
+    let (_, bytes) = package_for_domain(
+        KEEL_GUEST_PROFILE_V1,
+        PROTO,
+        &key,
+        "1.0.0",
+        None,
+        DEVELOPMENT_PUBLISHER,
+    );
+    let selection: AppPackageSelection = serde_json::from_value(profile.clone()).unwrap();
+    let override_front = DevelopmentFront {
+        filename: "echo.actr".into(),
+        expected_template_front_type: selection.packages["view"].r#type.clone(),
+        grant: DevelopmentGrant {
+            public_key: STANDARD.encode(key.verifying_key().to_bytes()),
+        },
+    };
+    let selected = selection.with_development_front(&override_front).unwrap();
+    profile["packages"] = json!(selected.packages);
+    publish_profile(&docs, &rk, &mut profile, 2);
+    let dir = tempfile::tempdir().unwrap();
+    let result = from_fixture(
+        &FetchArgs {
+            realm: REALM.into(),
+            output: dir.path().join("fetch"),
+            additional: vec![],
+        },
+        &docs,
+    )
+    .await
+    .unwrap();
+    assert!(result["front"].is_null());
+    let file = dir.path().join("echo.actr");
+    std::fs::write(&file, bytes).unwrap();
+    let path = dir.path().join("selection.json");
+    std::fs::write(&path, serde_json::to_vec(&selected).unwrap()).unwrap();
+    let args = CheckArgs {
+        selection: path,
+        output: dir.path().join("verified"),
+        trust_dir: None,
+        local_front: Some(file.clone()),
+        probe_realm: None,
+        probe: Default::default(),
+    };
+    let get = |url: String, _: usize| {
+        std::future::ready(
+            docs.borrow()
+                .get(&url)
+                .cloned()
+                .with_context(|| format!("unexpected fetch: {url}")),
+        )
+    };
+    let result = check_selection_with(&args, get).await.unwrap();
+    assert!(result["front"].is_string());
+    let state = std::fs::read_to_string(args.output.join("selection-state.json")).unwrap();
+    assert!(!state.contains(DEVELOPMENT_PUBLISHER));
+    let imposter = SigningKey::from_bytes(&rand::random());
+    let (_, wrong) = package_for_domain(
+        KEEL_GUEST_PROFILE_V1,
+        PROTO,
+        &imposter,
+        "1.0.0",
+        None,
+        DEVELOPMENT_PUBLISHER,
+    );
+    std::fs::write(&file, wrong).unwrap();
+    assert!(check_selection_with(&args, get).await.is_err());
 }

@@ -745,6 +745,39 @@ impl Database {
         .execute(&mut *tx)
         .await?;
 
+        // Fence a timed-out request even when revocation beats its first
+        // reservation. Operation IDs cannot be reused after cancellation.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS canceled_development_request (
+            operation_id TEXT PRIMARY KEY
+        )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        // Only managed inline creation installs a development grant. Keep
+        // revocation durable while offline Agents finish deleting workloads.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS development_application (
+                operation_id TEXT PRIMARY KEY REFERENCES asp_application_dispatch(operation_id),
+                realm TEXT NOT NULL UNIQUE,
+                revoked INTEGER NOT NULL DEFAULT 0,
+                cleaned INTEGER NOT NULL DEFAULT 0
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS issued_development_front (
+                realm TEXT NOT NULL,
+                serial_number INTEGER NOT NULL,
+                front_ref TEXT NOT NULL,
+                public_key BLOB NOT NULL CHECK(length(public_key)=32),
+                PRIMARY KEY(realm,serial_number),
+                FOREIGN KEY(realm,serial_number) REFERENCES issued_actr_identity(realm,serial_number) ON DELETE CASCADE
+            )",
+        ).execute(&mut *tx).await?;
+
         // Version 10 databases predate long-term Actr keys. ADD COLUMN is
         // nullable so existing identities remain readable and renewable; their
         // first successful reissue explicitly establishes the Actr-key binding.

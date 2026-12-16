@@ -329,6 +329,11 @@ async fn create_realm(
             "create_realm requires primary_package, front_package and packages".into(),
         )
     })?;
+    if selection.development_grant().is_some() {
+        return Err(ManagementError::Invalid(
+            "External applications cannot authorize development Fronts".into(),
+        ));
+    }
     let policy = request.policy.unwrap_or_default();
     if policy
         .max_members

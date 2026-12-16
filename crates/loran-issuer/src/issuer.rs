@@ -50,6 +50,8 @@ use crate::publisher_profiles::PublisherProfileRefresher;
 use crate::signer_client_wrapper::SignerClientWrapper;
 use crate::sn::{AIdSerialNumberIssuer, SerialNumber};
 
+use crate::development::Binding;
+use actr_protocol::app_profile::is_development_name;
 use actr_protocol::{
     AIdCredential, ActrId, ActrType, ErrorResponse, IdentityClaims, RegisterRequest,
     RegisterResponse, actr_key_proof::ActrKeyProofOperation, register_response,
@@ -151,6 +153,7 @@ struct ActrRegistrationIdentity<'a> {
     signer: &'a Signer,
     actr_public_key: &'a [u8; 32],
     managed_digest: Option<[u8; 32]>,
+    front: Option<(&'a Binding, &'a RegisterRequest)>,
 }
 
 /// What Issuer recorded when it issued an Actr identity.
@@ -614,6 +617,14 @@ impl AIdIssuer {
         let actr_public_key = Self::verify_actr_key(request, ActrKeyProofOperation::Register)?;
         let provenance = self.verify_registration_identity(request).await?;
         let development = provenance == Some(Provenance::Development);
+        let binding = if is_development_name(&request.actr_type.publisher) {
+            if managed_digest.is_some() || !development {
+                return Err(AidError::PublisherNotVerified);
+            }
+            Some(Binding::registration(&mut *Self::db_connection().await?, request).await?)
+        } else {
+            None
+        };
 
         // Reserve the identity and its optional legacy target. V2 manifests
         // describe execution through workload/host profiles and have no target.
@@ -636,6 +647,7 @@ impl AIdIssuer {
                     signer,
                     actr_public_key: &actr_public_key,
                     managed_digest,
+                    front: binding.as_ref().map(|b| (b, request)),
                 },
             )
             .await?;
@@ -813,6 +825,19 @@ impl AIdIssuer {
         })?;
         let signing_key_id = manifest.signing_key_id().ok_or(AidError::InvalidFormat)?;
 
+        if is_development_name(&actr_type.publisher) {
+            if manifest.workload_profile() != "keel.guest/1" {
+                return Err(AidError::PublisherNotVerified);
+            }
+            let binding =
+                Binding::registration(&mut *Self::db_connection().await?, request).await?;
+            let key = VerifyingKey::from_bytes(&binding.public_key)
+                .map_err(|_| AidError::PublisherNotVerified)?;
+            manifest
+                .verify_signature(signature, &key)
+                .map_err(|_| AidError::PublisherNotVerified)?;
+            return Ok(Provenance::Development);
+        }
         let pool = platform::storage::db::get_database().get_pool().clone();
         let manager = loran_publisher_registry::PublisherRegistryManager::new(pool);
         let (public_key, provenance) = match self
@@ -1063,6 +1088,11 @@ impl AIdIssuer {
             })?
             .rows_affected();
             if reserved == 1 {
+                if let Some((binding, request)) = identity.front {
+                    binding
+                        .record(&mut tx, request, serial_number as i64, identity.signer)
+                        .await?;
+                }
                 if let Some(digest) = identity.managed_digest {
                     sqlx::query(
                         "INSERT INTO managed_actr_registration
@@ -1312,6 +1342,15 @@ impl AIdIssuer {
         // AIS-03(b): recheck Publisher status for package identities.
         // The Actr type is the one recorded when the identity was issued.
         let issued = Self::issued_actr(&mut *conn, actr_id).await?;
+        if is_development_name(&issued.actr_type.publisher) {
+            if !issued.development
+                || issued.auth_mode != Some(actr_protocol::RegisterAuthMode::Package as i32)
+            {
+                return Err(AidError::PublisherNotVerified);
+            }
+            Binding::recheck(conn, actr_id, &issued.actr_type, signer).await?;
+            return Ok(issued);
+        }
         let (actr_type, auth_mode) = (&issued.actr_type, issued.auth_mode);
         let managed_key: Option<String> = sqlx::query_scalar(
             "SELECT client_key_id FROM managed_actr_registration

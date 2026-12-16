@@ -18,6 +18,28 @@ signed again with the same key, select **Allow rebuilds signed by this key**.
 The signed Profile carries the selection, including the path. The client
 requests permission and checks the archive before opening it.
 
+### Managed development Apps
+
+This opt-in management API requires an inline-capable AFP. Set
+`LORAN_DEVELOPMENT_FRONT_POOLS` to comma-separated test pool UUIDs on the
+AFP process. A missing, blank or malformed list disables creation. Inspect
+`managed_application_development_front` and `development_front_pool_ids`
+in the authenticated capabilities response.
+
+Send the original downloadable template snapshot and include
+`development_front` on the inline application request. Its fields are
+`filename`, `expected_template_front_type` and `grant`. The grant contains
+only `public_key` as defined in the [App Profile](../../../../actr/protocols/app-profile.md).
+All Services must use listed pools. Delete the App or revoke its grant to
+release the test resources when debugging is complete.
+Do not configure DNS or release signers for `dev.actr.invalid`.
+
+To revoke access, POST the original `owner_device_public_key` as a JSON field to
+`/admin/api/services/asp/applications/{operation_id}/revoke-development`.
+Retry until `cleaned` is true. A disabled App immediately loses authorization
+even when an offline Agent still owes cleanup. Client support is tracked in
+[Actrium #763](https://github.com/Actrium/actrium/issues/763).
+
 ## Application Publisher
 
 Use **Applications** to manage instances and **Application Templates** to

@@ -293,8 +293,10 @@ impl Realm {
     pub async fn save(&mut self) -> Result<(), RealmError> {
         let now = Utc::now().timestamp();
         let result = sqlx::query(
-            "UPDATE realm SET enabled = ?, expires_at = ?, updated_at = ?
-             WHERE name = ? AND status != 'retired'",
+            "UPDATE realm SET enabled = ?1, expires_at = ?2, updated_at = ?3
+             WHERE name = ?4 AND status != 'retired'
+               AND NOT EXISTS (SELECT 1 FROM development_application d WHERE d.realm=?4
+                 AND ?1 AND d.revoked)",
         )
         .bind(self.enabled as i32)
         .bind(self.expires_at.map(|v| v as i64))
@@ -304,6 +306,9 @@ impl Realm {
         .await?;
         if result.rows_affected() == 0 {
             return Err(match Self::get(&self.name).await? {
+                Some(current) if current.status != RealmStatus::Retired => {
+                    RealmError::Conflict("cannot reactivate a revoked development App".into())
+                }
                 Some(_) => RealmError::Retired,
                 None => RealmError::NotFound,
             });

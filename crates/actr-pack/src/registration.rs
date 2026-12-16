@@ -18,6 +18,7 @@ pub struct RegistrationManifest<'a> {
     raw: &'a [u8],
     actr_type: ActrType,
     signing_key_id: Option<String>,
+    workload_profile: String,
 }
 
 impl<'a> RegistrationManifest<'a> {
@@ -45,11 +46,16 @@ impl<'a> RegistrationManifest<'a> {
             raw,
             actr_type,
             signing_key_id: Some(manifest.signature.key_id),
+            workload_profile: manifest.workload.profile,
         })
     }
 
     pub fn actr_type(&self) -> &ActrType {
         &self.actr_type
+    }
+
+    pub fn workload_profile(&self) -> &str {
+        &self.workload_profile
     }
 
     pub fn signing_key_id(&self) -> Option<&str> {

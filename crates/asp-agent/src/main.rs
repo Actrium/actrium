@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     net::{IpAddr, SocketAddr},
     num::NonZeroU64,
@@ -2203,19 +2203,7 @@ async fn workload(
         );
         let (reference, package) = matches[0];
         if deployment.generate_peer_acl {
-            let peers: BTreeSet<_> = selection
-                .packages
-                .iter()
-                .filter(|(peer, entry)| {
-                    *peer != reference
-                        && (package.dependencies.values().any(|target| target == *peer)
-                            || entry
-                                .dependencies
-                                .values()
-                                .any(|target| target == reference))
-                })
-                .map(|(_, entry)| &entry.r#type)
-                .collect();
+            let peers = selection.direct_peer_types(reference);
             acl = Some(json!({"rules": peers.into_iter().map(|peer| {
                 json!({"permission":"allow","type":peer,"realm":"self"})
             }).collect::<Vec<_>>() }));

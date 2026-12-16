@@ -291,6 +291,30 @@ Actr Host **MUST** report an error. In every case the Actr Host **MUST NOT**
 use any Actr Facility Provider other than the one named by the accepted App Profile,
 including services listed in the authority descriptor.
 
+#### Development Fronts
+
+An invite-only managed test App can use `dev.actr.invalid` for the selected
+Front only. The AFP derives the program, exact version and bindings from a
+published template. It preserves every Service and binds `dependencies.service`
+to the primary Service. The signed selection is immutable for this App.
+Use a new App for a different key, program or version.
+
+A development Front requires a bare `.actr` filename, `allow_rebuild: true`
+and no `sha256`. The signed `local_path.development` contains only `public_key`,
+the standard Base64 encoding of a 32-byte Ed25519 public key.
+Recompute `signing_key_id` and verify the signature
+with the complete key. This reserved name MUST NOT be resolved or registered
+as a Publisher. The verified App Profile authorizes the key solely for this
+App and Front. Keep file grants and local state isolated by App and key.
+Check authorization, membership, type, signature, payload and Service bindings on
+every load. An unsigned selection can establish consistency only.
+
+The Issuer checks the current managed grant on registration, renewal,
+reissue and replay. The grant remains active until revoked or the App is removed.
+Credentials carry `development=true` and use the normal Issuer lifetimes.
+Revocation disables the App and queues workload cleanup.
+Ordinary Publisher-signed local Fronts continue to use Publisher discovery.
+
 ### 6.1 Realm issuer keys
 
 `issuer.keys` lists 1 to 3 Realm issuer keys, each with an `id`, `algorithm`
