@@ -228,8 +228,7 @@ final class GuestFileImportModule: NSObject {
                     reject("file_import_failed", error.localizedDescription, error as NSError)
                 case .success(let files):
                     importLogger.notice(
-                        "[GuestFileImport] picker succeeded tab=\(tabId) count=\(files.count) "
-                            + "names=\(files.map(\.name))"
+                        "[GuestFileImport] picker succeeded tab=\(tabId) count=\(files.count)"
                     )
                     // The picker can finish after a tab was closed or replaced.
                     // Do not let that late result allocate cache for a dead Guest.
@@ -949,16 +948,32 @@ private final class GuestFileImportPicker: NSObject {
         )
     }
 
+    /// File-read failures for a picked URL surface as `NSError`s whose
+    /// `userInfo` and description embed the document path. Map anything that is
+    /// not one of our own failures to a generic category before it reaches the
+    /// release log or the JS rejection.
+    private static func sanitizedFailure(_ error: Error) -> GuestFileImportFailure {
+        (error as? GuestFileImportFailure) ?? .unreadableItem
+    }
+
+    /// A path-free failure label for logging: our own case name, or the error
+    /// domain and numeric code for anything else.
+    private static func errorCategory(_ error: Error) -> String {
+        if let failure = error as? GuestFileImportFailure { return String(describing: failure) }
+        let nsError = error as NSError
+        return "\(nsError.domain) #\(nsError.code)"
+    }
+
     private func finish(_ result: Result<[GuestImportedFile], Error>) {
         let complete = completion
         completion = nil
         switch result {
         case .success(let files):
-            importLogger.notice(
-                "[GuestFileImport] finish success count=\(files.count) names=\(files.map(\.name))"
-            )
+            importLogger.notice("[GuestFileImport] finish success count=\(files.count)")
         case .failure(let error):
-            importLogger.error("[GuestFileImport] finish failure error=\(error.localizedDescription)")
+            // Only the failure category leaves the picker: a raw Cocoa/PhotoKit
+            // error carries the selected URL in its userInfo and description.
+            importLogger.error("[GuestFileImport] finish failure category=\(Self.errorCategory(error))")
         }
         DispatchQueue.main.async {
             complete?(result)
@@ -982,7 +997,7 @@ private final class GuestFileImportPicker: NSObject {
                 }
                 self.finish(.success(files))
             } catch {
-                self.finish(.failure(error))
+                self.finish(.failure(Self.sanitizedFailure(error)))
             }
         }
     }
@@ -1025,9 +1040,9 @@ private final class GuestFileImportPicker: NSObject {
                 )
             } catch {
                 importLogger.error(
-                    "[GuestFileImport] readPhoto failed index=\(index) error=\(error.localizedDescription)"
+                    "[GuestFileImport] readPhoto failed index=\(index) category=\(Self.errorCategory(error))"
                 )
-                self.finish(.failure(error))
+                self.finish(.failure(Self.sanitizedFailure(error)))
             }
         }
     }
@@ -1037,13 +1052,13 @@ private final class GuestFileImportPicker: NSObject {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         importLogger.debug(
-            "[GuestFileImport] readFile url=\(url.lastPathComponent) scoped=\(scoped) "
+            "[GuestFileImport] readFile scoped=\(scoped) "
                 + "isRegular=\(String(describing: values.isRegularFile)) "
                 + "size=\(String(describing: values.fileSize)) limit=\(limit)"
         )
         guard values.isRegularFile == true, let size = values.fileSize, size <= limit else {
             importLogger.error(
-                "[GuestFileImport] readFile rejected url=\(url.lastPathComponent) "
+                "[GuestFileImport] readFile rejected "
                     + "isRegular=\(String(describing: values.isRegularFile)) "
                     + "size=\(String(describing: values.fileSize)) limit=\(limit)"
             )
@@ -1052,14 +1067,13 @@ private final class GuestFileImportPicker: NSObject {
         let data = try Data(contentsOf: url)
         guard data.count <= limit else {
             importLogger.error(
-                "[GuestFileImport] readFile actual size exceeds limit url=\(url.lastPathComponent) "
-                    + "count=\(data.count) limit=\(limit)"
+                "[GuestFileImport] readFile actual size exceeds limit count=\(data.count) limit=\(limit)"
             )
             throw GuestFileImportFailure.tooLarge(limit)
         }
         let image = Self.inspectImage(data: data, fileExtension: url.pathExtension)
         importLogger.debug(
-            "[GuestFileImport] readFile ok url=\(url.lastPathComponent) bytes=\(data.count) "
+            "[GuestFileImport] readFile ok bytes=\(data.count) "
                 + "canPreview=\(image.canPreview) hasThumbnail=\(image.thumbnail != nil)"
         )
         return GuestImportedFile(
@@ -1094,10 +1108,7 @@ private final class GuestFileImportPicker: NSObject {
 
 extension GuestFileImportPicker: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        importLogger.notice(
-            "[GuestFileImport] documentPicker didPick count=\(urls.count) "
-                + "names=\(urls.map(\.lastPathComponent))"
-        )
+        importLogger.notice("[GuestFileImport] documentPicker didPick count=\(urls.count)")
         read(urls)
     }
 
