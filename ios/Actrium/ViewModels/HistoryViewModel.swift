@@ -56,6 +56,11 @@ final class HistoryViewModel: ObservableObject {
         browserDataRepository.recordVisit(tab: tab)
 
         loadRecent()
+        // A Realm activation settles asynchronously, so an already-open
+        // History page may be showing data from before this visit. If it is on
+        // screen, push the new row in instead of waiting for the user to leave
+        // and re-enter; a hidden page refreshes itself when it is next entered.
+        BrowserViewModel.reloadVisibleHistorySystemTabs()
     }
 
     /// Record a visit from history item (when reopening)
@@ -69,6 +74,7 @@ final class HistoryViewModel: ObservableObject {
         browserDataRepository.recordVisit(item: item)
 
         loadRecent()
+        BrowserViewModel.reloadVisibleHistorySystemTabs()
     }
 
     /// Load recent history items
@@ -94,10 +100,10 @@ final class HistoryViewModel: ObservableObject {
     }
 
     /// Delete a single history item
-    func deleteItem(_ item: HistoryItem) {
+    func deleteItem(_ item: HistoryItem, limit: Int = 10) {
         repository.deleteItem(id: item.id)
         browserDataRepository.removeHistory(item: item)
-        loadRecent()
+        loadRecent(limit: limit)
         loadAll()
     }
 

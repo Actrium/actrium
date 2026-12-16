@@ -640,7 +640,7 @@ WHERE deleted_at IS NULL
 ORDER BY last_visited_at DESC
 LIMIT ?
 "#,
-        delete_history_by_address: "UPDATE browser_history_pages SET deleted_at = CAST(strftime('%s', 'now') AS INTEGER), updated_at = CAST(strftime('%s', 'now') AS INTEGER), sync_state = 'local', sync_revision = sync_revision + 1 WHERE LOWER(address) = LOWER(?) AND deleted_at IS NULL",
+        delete_history_by_address: "UPDATE browser_history_pages SET deleted_at = CAST(strftime('%s', 'now') AS INTEGER), updated_at = CAST(strftime('%s', 'now') AS INTEGER), sync_state = 'local', sync_revision = sync_revision + 1 WHERE address = ? AND deleted_at IS NULL",
         delete_all_history: "UPDATE browser_history_pages SET deleted_at = CAST(strftime('%s', 'now') AS INTEGER), updated_at = CAST(strftime('%s', 'now') AS INTEGER), sync_state = 'local', sync_revision = sync_revision + 1 WHERE deleted_at IS NULL",
         upsert_bookmark: r#"
 INSERT INTO browser_bookmarks (id, folder_id, title, address, created_at, updated_at, sort_order, favicon, owner_kind, owner_id, is_deleted)
@@ -36014,6 +36014,47 @@ mod tests {
         );
         assert!(browser_storage_repository_sql_json().contains("upsertHistoryPage"));
         assert!(browser_storage_table_names_json().contains("browser_bookmarks"));
+    }
+
+    #[test]
+    fn browser_history_delete_matches_the_exact_address() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        for statement in BROWSER_STORAGE_SCHEMA_STATEMENTS {
+            connection.execute(statement, []).unwrap();
+        }
+
+        let mut insert = connection
+            .prepare(
+                "INSERT INTO browser_history_pages \
+                 (address, title, visit_count, last_visited_at, created_at, updated_at) \
+                 VALUES (?, ?, 1, 1, 1, 1)",
+            )
+            .unwrap();
+        for address in ["https://example.com/Docs", "https://example.com/docs"] {
+            insert.execute([address, "Docs"]).unwrap();
+        }
+        drop(insert);
+
+        let repository_sql = browser_storage_repository_sql();
+        let updated = connection
+            .execute(
+                repository_sql.delete_history_by_address,
+                ["https://example.com/Docs"],
+            )
+            .unwrap();
+        assert_eq!(updated, 1);
+
+        let live: Vec<String> = connection
+            .prepare(
+                "SELECT address FROM browser_history_pages \
+                 WHERE deleted_at IS NULL ORDER BY address",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(live, vec!["https://example.com/docs".to_string()]);
     }
 
     #[test]

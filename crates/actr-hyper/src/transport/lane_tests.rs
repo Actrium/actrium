@@ -619,3 +619,72 @@ fn poisoned_delivery_progress_is_always_uncertain() {
         Some(DeliveryProgress::Unknown)
     );
 }
+
+#[tokio::test]
+async fn websocket_close_receive_queue_recovers_permits_after_contended_pending_recv() {
+    use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+    struct BudgetedFrame {
+        payload: Vec<u8>,
+        _permit: OwnedSemaphorePermit,
+    }
+    impl AsRef<[u8]> for BudgetedFrame {
+        fn as_ref(&self) -> &[u8] {
+            &self.payload
+        }
+    }
+
+    for cancel_pending_read in [false, true] {
+        let budget = Arc::new(Semaphore::new(4096));
+        let (tx, rx) = mpsc::channel(16);
+        let sink: WsSink = Arc::new(Mutex::new(None));
+        let lane = WebSocketDataLane::new(sink, PayloadType::StreamReliable, rx);
+        let retained_clone = lane.clone();
+
+        // Poll recv() to Pending on an empty queue so it holds the `rx` mutex.
+        let mut recv_fut = Box::pin(lane.recv());
+        assert!(futures_util::poll!(recv_fut.as_mut()).is_pending());
+
+        // Enqueue multiple budgeted frames while recv() still holds the mutex.
+        for seq in 0..4u8 {
+            let permit = budget.clone().try_acquire_many_owned(1024).unwrap();
+            tx.try_send(Bytes::from_owner(BudgetedFrame {
+                payload: vec![seq; 16],
+                _permit: permit,
+            }))
+            .unwrap();
+        }
+        assert_eq!(budget.available_permits(), 0);
+
+        // Initiate teardown while the mutex is contended, before polling recv() again.
+        lane.close_receive_queue();
+        assert_eq!(
+            budget.available_permits(),
+            0,
+            "frames stay buffered until the contended recv() releases the lock"
+        );
+
+        // Let the pending read exit (either cancelled/dropped or polled to completion).
+        if cancel_pending_read {
+            drop(recv_fut);
+        } else {
+            let err = tokio::time::timeout(std::time::Duration::from_secs(1), recv_fut)
+                .await
+                .expect("closed lane recv must exit promptly")
+                .unwrap_err();
+            assert!(matches!(err, NetworkError::ChannelClosed(_)));
+        }
+
+        // All buffered frames and permits must be released while `retained_clone` is still alive.
+        assert_eq!(
+            budget.available_permits(),
+            4096,
+            "all permits must recover while retained lane clone is still alive (cancel={cancel_pending_read})"
+        );
+        assert!(matches!(
+            retained_clone.try_recv().await,
+            Err(NetworkError::ChannelClosed(_))
+        ));
+        drop(retained_clone);
+    }
+}

@@ -182,6 +182,12 @@
             android:exported="true"
             android:targetActivity="io.actrium.app.wxapi.WXEntryActivity" />
 
+        <service
+            android:name="io.actrium.app.home.GuestPdfService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":pdf" />
+
         <!-- Renderer process slots: one process per fingerprint (publisher
              domain) for site isolation; the pool binds them by class. -->
         <service

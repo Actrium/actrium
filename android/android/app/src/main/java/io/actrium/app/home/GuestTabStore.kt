@@ -8,6 +8,7 @@ import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
@@ -26,6 +27,16 @@ import java.util.concurrent.Executors
  */
 object GuestTabStore {
 
+    data class TabGroup(
+        val id: String,
+        var name: String,
+    )
+
+    enum class StartPageSection {
+        FAVORITES,
+        HISTORY,
+    }
+
     /** Everything needed to (re)attach a tab's guest. Plain class: the byte
      *  array makes a data class's structural equality meaningless.
      *  fingerprint/packageBytes/profileJson are null for a tab restored from
@@ -39,6 +50,7 @@ object GuestTabStore {
         val profileJson: String?,
         val frontRevision: String? = null,
         val scrollOffsets: ScrollOffsetBook = ScrollOffsetBook(),
+        var groupId: String = DEFAULT_GROUP_ID,
     ) {
         /** The guest payload is available to show without re-resolving. */
         val isLoaded: Boolean get() = packageBytes != null && profileJson != null &&
@@ -46,6 +58,10 @@ object GuestTabStore {
     }
 
     private val openTabs = mutableListOf<GuestTab>()
+    private val tabGroups = mutableListOf(TabGroup(DEFAULT_GROUP_ID, DEFAULT_GROUP_NAME))
+
+    var activeGroupId: String = DEFAULT_GROUP_ID
+        private set
 
     /** Content thumbnails keyed by tabId, persisted to disk (one PNG per tab
      *  under filesDir/tab_snapshots) so a session restored after a restart
@@ -60,6 +76,8 @@ object GuestTabStore {
     /** An address the overview asked HomeActivity to open as a tab (favorites
      *  grid). Consumed by [takeOpenRequest]. */
     private var openRequest: String? = null
+    private var openInNewTabRequest: String? = null
+    private var startPageRequest: StartPageSection? = null
 
     var activeTabId: String? = null
         private set
@@ -85,10 +103,36 @@ object GuestTabStore {
         if (!file.exists()) return
         runCatching {
             val json = JSONObject(file.readText())
+            val restoredGroups = mutableListOf<TabGroup>()
+            val groupsArray = json.optJSONArray("groups")
+            if (groupsArray != null) {
+                for (index in 0 until groupsArray.length()) {
+                    val g = groupsArray.getJSONObject(index)
+                    val id = g.optString("id")
+                    val name = g.optString("name")
+                    if (id.isNotEmpty() && name.isNotEmpty()) {
+                        restoredGroups += TabGroup(id, name)
+                    }
+                }
+            }
+            if (restoredGroups.none { it.id == DEFAULT_GROUP_ID }) {
+                restoredGroups.add(0, TabGroup(DEFAULT_GROUP_ID, DEFAULT_GROUP_NAME))
+            }
+            tabGroups.clear()
+            tabGroups.addAll(restoredGroups)
+            val persistedGroupId = json.optString("activeGroupId")
+            activeGroupId = if (restoredGroups.any { it.id == persistedGroupId }) {
+                persistedGroupId
+            } else {
+                DEFAULT_GROUP_ID
+            }
+
             val restored = mutableListOf<GuestTab>()
             val array = json.optJSONArray("tabs") ?: JSONArray()
             for (index in 0 until array.length()) {
                 val tab = array.getJSONObject(index)
+                val rawGroupId = tab.optString("groupId").ifEmpty { DEFAULT_GROUP_ID }
+                val validGroupId = if (restoredGroups.any { it.id == rawGroupId }) rawGroupId else DEFAULT_GROUP_ID
                 restored += GuestTab(
                     tabId = tab.getString("tabId"),
                     title = tab.optString("title"),
@@ -97,6 +141,7 @@ object GuestTabStore {
                     packageBytes = null,
                     profileJson = null,
                     scrollOffsets = ScrollOffsetBook.fromJson(tab.optJSONObject("scrollOffsets")),
+                    groupId = validGroupId,
                 )
             }
             openTabs.clear()
@@ -126,6 +171,50 @@ object GuestTabStore {
 
     fun tabs(): List<GuestTab> = openTabs.toList()
 
+    fun groups(): List<TabGroup> = tabGroups.toList()
+
+    fun tabsInGroup(groupId: String): List<GuestTab> = openTabs.filter { it.groupId == groupId }
+
+    fun addGroup(name: String): TabGroup {
+        val group = TabGroup(id = UUID.randomUUID().toString(), name = name)
+        tabGroups.add(group)
+        persist()
+        return group
+    }
+
+    fun setActiveGroup(groupId: String) {
+        if (tabGroups.any { it.id == groupId }) {
+            activeGroupId = groupId
+            persist()
+        }
+    }
+
+    fun moveTabToGroup(tabId: String, targetGroupId: String) {
+        if (tabGroups.none { it.id == targetGroupId }) return
+        val tab = openTabs.firstOrNull { it.tabId == tabId } ?: return
+        tab.groupId = targetGroupId
+        persist()
+    }
+
+    fun duplicateTab(tabId: String): GuestTab? {
+        val index = openTabs.indexOfFirst { it.tabId == tabId }
+        if (index < 0) return null
+        val source = openTabs[index]
+        val copy = GuestTab(
+            tabId = UUID.randomUUID().toString(),
+            title = source.title,
+            address = source.address,
+            fingerprint = null,
+            packageBytes = null,
+            profileJson = null,
+            groupId = source.groupId,
+        )
+        openTabs.add(index + 1, copy)
+        snapshots[source.tabId]?.let { setSnapshot(copy.tabId, it) }
+        persist()
+        return copy
+    }
+
     fun activeTab(): GuestTab? = openTabs.firstOrNull { it.tabId == activeTabId }
 
     fun snapshot(tabId: String): Bitmap? = snapshots[tabId]
@@ -148,15 +237,20 @@ object GuestTabStore {
     }
 
     /** Adds the tab or replaces the payload of an existing one (same tabId),
-     *  keeping its position, and makes it active. */
-    fun upsert(tab: GuestTab) {
+     *  keeping its position. Only a foreground embed may change the active tab;
+     *  a background adoption must preserve the user's newer selection. */
+    fun upsert(tab: GuestTab, activate: Boolean = true) {
         val index = openTabs.indexOfFirst { it.tabId == tab.tabId }
         if (index >= 0) {
+            tab.groupId = openTabs[index].groupId
             openTabs[index] = tab
         } else {
+            if (tab.groupId == DEFAULT_GROUP_ID && tabGroups.any { it.id == activeGroupId }) {
+                tab.groupId = activeGroupId
+            }
             openTabs.add(tab)
         }
-        activeTabId = tab.tabId
+        if (activate) activeTabId = tab.tabId
         persist()
     }
 
@@ -174,6 +268,22 @@ object GuestTabStore {
     }
 
     fun takeOpenRequest(): String? = openRequest.also { openRequest = null }
+
+    fun requestOpenInNewTab(address: String) {
+        openInNewTabRequest = address
+        selectionVersion++
+    }
+
+    fun takeOpenInNewTabRequest(): String? = openInNewTabRequest.also { openInNewTabRequest = null }
+
+    fun requestStartPage(section: StartPageSection) {
+        startPageRequest = section
+        activeTabId = null
+        selectionVersion++
+        persist()
+    }
+
+    fun takeStartPageRequest(): StartPageSection? = startPageRequest.also { startPageRequest = null }
 
     fun updateTitle(tabId: String, title: String) {
         openTabs.firstOrNull { it.tabId == tabId }?.let {
@@ -216,14 +326,28 @@ object GuestTabStore {
         val title: String,
         val address: String,
         val scrollOffsets: Map<String, ScrollOffset>,
+        val groupId: String,
+    )
+
+    private data class GroupSnapshot(
+        val id: String,
+        val name: String,
     )
 
     private data class SessionSnapshot(
         val activeTabId: String?,
+        val activeGroupId: String,
+        val groups: List<GroupSnapshot>,
         val tabs: List<TabSnapshot>,
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("activeTabId", activeTabId ?: "")
+            .put("activeGroupId", activeGroupId)
+            .put("groups", JSONArray().apply {
+                groups.forEach { group ->
+                    put(JSONObject().put("id", group.id).put("name", group.name))
+                }
+            })
             .put("tabs", JSONArray().apply {
                 tabs.forEach { tab ->
                     put(
@@ -231,6 +355,7 @@ object GuestTabStore {
                             .put("tabId", tab.tabId)
                             .put("title", tab.title)
                             .put("address", tab.address)
+                            .put("groupId", tab.groupId)
                             .put(
                                 "scrollOffsets",
                                 JSONObject().apply {
@@ -266,8 +391,10 @@ object GuestTabStore {
         }
         val snapshot = SessionSnapshot(
             activeTabId = activeTabId,
+            activeGroupId = activeGroupId,
+            groups = tabGroups.map { GroupSnapshot(it.id, it.name) },
             tabs = openTabs.map { tab ->
-                TabSnapshot(tab.tabId, tab.title, tab.address, tab.scrollOffsets.snapshot())
+                TabSnapshot(tab.tabId, tab.title, tab.address, tab.scrollOffsets.snapshot(), tab.groupId)
             },
         )
         persistExecutor.execute {
@@ -275,6 +402,8 @@ object GuestTabStore {
         }
     }
 
+    const val DEFAULT_GROUP_ID = "default"
+    const val DEFAULT_GROUP_NAME = "Tabs"
     private const val SCROLL_PERSIST_DEBOUNCE_MS = 1_000L
     private const val SESSION_FILE_NAME = "tab_session.json"
     private const val SNAPSHOT_DIR_NAME = "tab_snapshots"

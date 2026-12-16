@@ -13,7 +13,7 @@ const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 const textLineHeight = 26;
 const createMessageScheduler = createMarkdownParseScheduler();
 
-export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant, onOpenHtmlPage }) {
+export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant, onOpenHtmlPage, onPreviewError }) {
   const selection = useGuestSelection();
   const openPage = useHtmlPageHandler(onOpenHtmlPage);
   const scheduleDocumentParse = React.useMemo(createMessageScheduler, []);
@@ -40,7 +40,7 @@ export function Supramark({ markdown, sourceState = 'streaming', theme, paddingH
       <SupramarkRenderer markdown={markdown} sourceState={sourceState}
         scheduleDocumentParse={scheduleDocumentParse} theme={dark ? 'dark' : 'light'}
         config={config} styles={styles} selection={selection} containerRenderers={containerRenderers}
-        onOpenHtmlPage={openPage} />
+        onOpenHtmlPage={openPage} onError={onPreviewError} />
     )}
   </InitialScrollContent>;
 }

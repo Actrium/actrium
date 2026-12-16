@@ -3,11 +3,22 @@
 #include "Transport.h"
 
 #include <activation.h>
+#include <algorithm>
+#include <cstring>
+#include <d3d11.h>
 #include <memory>
 #include <stdexcept>
 #include <thread>
+#include <vector>
+#include <winrt/Microsoft.Graphics.DirectX.h>
+#include <winrt/Microsoft.UI.Composition.Interop.h>
 #include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Microsoft.UI.Interop.h>
+#include <winrt/Windows.Graphics.h>
+#include <winrt/Windows.Security.Cryptography.h>
+#include <winrt/Windows.Storage.Streams.h>
+
+#pragma comment(lib, "d3d11.lib")
 
 namespace actrium {
 namespace composition = winrt::Microsoft::UI::Composition;
@@ -39,6 +50,53 @@ void WriteValue(rn::IJSValueWriter const& writer, json::IJsonValue const& value)
       writer.WriteArrayEnd();
       break;
   }
+}
+
+// Read the island itself, including hidden tabs. HWND printing misses composition content.
+winrt::com_ptr<ID3D11Device> SnapshotDevice() {
+  static std::mutex gate;
+  static winrt::com_ptr<ID3D11Device> device;
+  std::lock_guard lock(gate);
+  if (!device || FAILED(device->GetDeviceRemovedReason())) {
+    device = nullptr;
+    auto create = [](D3D_DRIVER_TYPE driver, ID3D11Device** output) {
+      return D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                               D3D11_SDK_VERSION, output, nullptr, nullptr);
+    };
+    if (FAILED(create(D3D_DRIVER_TYPE_HARDWARE, device.put())))
+      winrt::check_hresult(create(D3D_DRIVER_TYPE_WARP, device.put()));
+  }
+  return device;
+}
+
+json::JsonObject ReadSnapshot(ID3D11Device* device, composition::ICompositionSurface const& surface,
+                              UINT width, UINT height) {
+  D3D11_TEXTURE2D_DESC desc{width, height, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0},
+                            D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+  winrt::com_ptr<ID3D11Texture2D> texture;
+  winrt::check_hresult(device->CreateTexture2D(&desc, nullptr, texture.put()));
+  winrt::check_hresult(surface.as<composition::ICompositionDrawingSurfaceInterop2>()->CopySurface(
+      texture.get(), 0, 0, nullptr));
+  std::vector<uint8_t> pixels(width * height * 4);
+  {
+    // The D3D immediate context is shared by captures in this Helper.
+    static std::mutex gate;
+    std::lock_guard lock(gate);
+    winrt::com_ptr<ID3D11DeviceContext> context;
+    device->GetImmediateContext(context.put());
+    D3D11_MAPPED_SUBRESOURCE map{};
+    winrt::check_hresult(context->Map(texture.get(), 0, D3D11_MAP_READ, 0, &map));
+    auto rowBytes = width * 4;
+    for (UINT y = 0; y < height; ++y)
+      std::memcpy(pixels.data() + y * rowBytes, static_cast<BYTE*>(map.pData) + y * map.RowPitch, rowBytes);
+    context->Unmap(texture.get(), 0);
+  }
+  using Buffer = winrt::Windows::Security::Cryptography::CryptographicBuffer;
+  json::JsonObject result;
+  result.SetNamedValue(L"width", json::JsonValue::CreateNumberValue(width));
+  result.SetNamedValue(L"height", json::JsonValue::CreateNumberValue(height));
+  Put(result, L"bgra", Buffer::EncodeToBase64String(Buffer::CreateFromByteArray(pixels)));
+  return result;
 }
 
 class View {
@@ -114,6 +172,7 @@ class View {
   }
 
   HWND Handle() const { return window; }
+  composition::Visual RootVisual() const { return island.RootVisual(); }
 
  private:
   static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -242,6 +301,10 @@ class Renderer {
       Transport::Get().CloseView(id);
       views.erase(std::wstring(id));
     } else if (auto view = views.find(std::wstring(id)); view != views.end() && view->second.surface) {
+      if (type == L"snapshot") {
+        CaptureSnapshot(packet, view->second.surface->RootVisual());
+        return;
+      }
       if (type == L"show")
         view->second.surface->Show(packet.GetNamedObject(L"data").GetNamedBoolean(L"visible"));
       else if (type == L"size") {
@@ -251,6 +314,58 @@ class Renderer {
         view->second.surface->RestoreFocus();
     }
     Reply(packet, result);
+  }
+
+  static winrt::fire_and_forget CaptureSnapshot(json::JsonObject packet, composition::Visual visual) {
+    try {
+      co_await winrt::resume_background();
+      namespace dx = winrt::Microsoft::Graphics::DirectX;
+      auto size = visual.Size();
+      if (size.x < 1 || size.y < 1 || size.x > 16384 || size.y > 16384)
+        throw std::runtime_error("Invalid RNW snapshot size.");
+      auto device = SnapshotDevice();
+      composition::ICompositionGraphicsDevice graphics{nullptr};
+      auto compositor = visual.Compositor();
+      winrt::check_hresult(compositor.as<composition::ICompositorInterop>()->CreateGraphicsDevice(
+          device.get(), &graphics));
+      // Scale a separate visual so the live island keeps its layout and only thumbnail pixels reach the CPU.
+      auto source = compositor.CreateVisualSurface();
+      source.SourceVisual(visual);
+      source.SourceSize(size);
+      auto brush = compositor.CreateSurfaceBrush(source);
+      brush.Stretch(composition::CompositionStretch::Fill);
+      auto preview = compositor.CreateSpriteVisual();
+      constexpr int maxEdge = 512;
+      auto scale = maxEdge / std::max({size.x, size.y, static_cast<float>(maxEdge)});
+      auto width = std::clamp(static_cast<int>(size.x * scale), 1, maxEdge);
+      auto height = std::clamp(static_cast<int>(size.y * scale), 1, maxEdge);
+      preview.Size({static_cast<float>(width), static_cast<float>(height)});
+      preview.Brush(brush);
+      auto surface = co_await graphics.as<composition::CompositionGraphicsDevice>().CaptureAsync(
+          preview, {width, height}, dx::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+          dx::DirectXAlphaMode::Premultiplied, 1.f);
+      auto result = ReadSnapshot(device.get(), surface, width, height);
+      try {
+        Reply(packet, result);
+      } catch (std::runtime_error const&) {
+        // A failed pipe write may have sent part of the frame. Never retry it.
+        Transport::Get().FailPending();
+      }
+    } catch (winrt::hresult_error const&) {
+      ReplySnapshotFailure(packet);
+    } catch (std::exception const&) {
+      ReplySnapshotFailure(packet);
+    }
+  }
+
+  static void ReplySnapshotFailure(json::JsonObject const& packet) noexcept {
+    try {
+      // Preserve the original capture or serialization error, including WinRT failures.
+      Reply(packet, nullptr, winrt::to_message());
+    } catch (...) {
+      // Even the small error reply could not be delivered to the Host.
+      Transport::Get().FailPending();
+    }
   }
 
   void Shutdown() {

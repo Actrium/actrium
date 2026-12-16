@@ -90,6 +90,17 @@ internal static partial class Program
         await (Task)form.GetType().GetMethod("OpenLibraryTabAsync", PrivateInstance)!.Invoke(form, [BookmarksAddress])!;
         var bookmarks = await WaitForLibraryAsync(form, BookmarksAddress);
         var bookmarksSession = Value(bookmarks, "LibraryContent")!;
+        await VerifyThumbnailAsync(history);
+        await VerifyThumbnailAsync(bookmarks);
+        var previous = (Image)Value(bookmarks, "Snapshot")!;
+        form.GetType().GetMethod("ShowTabOverview", PrivateInstance)!.Invoke(form, null);
+        await VerifyThumbnailAsync(bookmarks, previous);
+        form.GetType().GetMethod("HideTabOverview", PrivateInstance)!.Invoke(form, null);
+        previous = (Image)Value(bookmarks, "Snapshot")!;
+        var activate = form.GetType().GetMethod("ActivateTab", PrivateInstance)!;
+        activate.Invoke(form, [Value(history, "Id")]);
+        await VerifyThumbnailAsync(bookmarks, previous);
+        activate.Invoke(form, [Value(bookmarks, "Id")]);
         CheckLibrary(helper.Id == LibraryProcessId(bookmarksSession), "The two system pages should share one RNW process.");
         await LibraryRequestAsync(form, bookmarks, "library.remove", new { id = "https://bookmark.example/" });
         var bookmark = LibraryItems(bookmarksSession).Single();
@@ -110,10 +121,24 @@ internal static partial class Program
         await WaitForAsync(() => LibraryItems(historySession).Length == 0,
             "Clearing browser history should refresh the open RN page.");
 
-        await CloseLibraryProbeTabAsync(form, bookmarks);
+        await VerifyLateThumbnailAsync(form, bookmarks);
         CheckLibrary(!helper.HasExited, "The shared Helper should remain available to the history tab.");
         await CloseLibraryProbeTabAsync(form, history);
         await WaitForAsync(() => helper.HasExited, "The shared Helper should exit after both system tabs close.");
+    }
+
+    private static async Task VerifyLateThumbnailAsync(Form form, object tab)
+    {
+        // Control the readback completion independently of scheduled or deduplicated captures.
+        var readback = new TaskCompletionSource<Bitmap>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var apply = (Task)form.GetType().GetMethod("ApplyRendererSnapshotAsync", PrivateInstance)!
+            .Invoke(form, [tab, Value(tab, "RendererPresentation"), readback.Task])!;
+        CheckLibrary(!apply.IsCompleted, "The thumbnail must still be pending when the tab closes.");
+        await CloseLibraryProbeTabAsync(form, tab);
+        using var image = new Bitmap(8, 8);
+        readback.SetResult(image);
+        await apply;
+        CheckLibrary(Value(tab, "Snapshot") is null, "A late thumbnail must not repopulate a closed tab.");
     }
 
     private static async Task VerifyDiscoveryReplacesLibraryAsync(Form form, object tab)
@@ -136,6 +161,7 @@ internal static partial class Program
             return (string?)Value(tab, "Address") == discoveryAddress
                 && Value(tab, "ActrContent") is not null && Value(tab, "LibraryContent") is null;
         }, "ACTR Discovery should replace the RN bookmarks view in the same tab.");
+        await VerifyThumbnailAsync(tab);
 
         Open(BookmarksAddress);
         var restored = await WaitForLibraryAsync(form, BookmarksAddress);

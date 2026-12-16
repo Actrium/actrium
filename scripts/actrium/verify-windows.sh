@@ -413,11 +413,15 @@ else
   print_ok "Windows browser toolbar exposes address navigation"
 fi
 
-for event_name in BackRequested ForwardRequested ReloadRequested NewTabRequested OverviewToggleRequested CloseActiveTabRequested BookmarkRequested MenuRequested; do
+for event_name in BackRequested ForwardRequested ReloadRequested NewTabRequested OverviewToggleRequested CloseActiveTabRequested BookmarkRequested; do
   if ! rg -q "$event_name" windows/src/BrowserToolbar.cs; then
     print_failure "Windows browser toolbar is missing event: $event_name"
   fi
 done
+
+if ! rg -q '^\s*toolbar\.BindAppMenu\(\s*appMenu\s*\);' windows/src/MainForm.cs; then
+  print_failure "Windows shell does not bind the app menu to the toolbar"
+fi
 
 # Explicit decision (Chrome/Edge default): no toolbar Home button. Home
 # stays a menu command plus Alt+Home, routed through the command router.

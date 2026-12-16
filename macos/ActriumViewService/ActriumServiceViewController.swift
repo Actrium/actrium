@@ -141,10 +141,7 @@ final class ResizableContainerView: NSView {
         // 🔑 Fixed in (0,0)Jean. Host End-process coordinate conversion
         super.setFrameOrigin(.zero)
 
-        // 🔍 DEBUG: Use blue background to distinguish Service End container
-        // If you see blue, = container Da-dan. RN Small content (RN the problem of human immunodeficiency virus/acquired immunodeficiency syndrome (HIV/AIDS)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.blue.cgColor  // DEBUG: Blue Background
 
         ipcLog("🔧 Container at (0,0), no position calculation")
     }

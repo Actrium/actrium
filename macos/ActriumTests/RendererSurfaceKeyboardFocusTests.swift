@@ -3,7 +3,32 @@ import AppKit
 import Testing
 @testable import Actrium
 
+private final class InputTestWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+}
+
 struct RendererSurfaceKeyboardFocusTests {
+    @Test @MainActor func backgroundSurfaceReleasesAndCannotReclaimIMEFocus() throws {
+        let window = InputTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: .titled, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let surface = RendererSurfaceHostView(frame: window.contentLayoutRect)
+        window.contentView?.addSubview(surface)
+        surface.activateIMEComposition()
+        let ime = try #require(window.firstResponder as? IMECompositionView)
+        surface.allowsInput = false
+        #expect(window.firstResponder !== ime)
+        surface.activateIMEComposition()
+        #expect(window.firstResponder !== ime)
+
+        surface.allowsInput = true
+        surface.activateIMEComposition()
+        #expect(window.firstResponder === ime)
+    }
+
     @Test @MainActor func losingFocusBeforeTheSurfaceTaskRunsKeepsTheTabDormant() async throws {
         let window = BrowserViewModel(saveBrowserSession: { _, _ in })
         let first = window.addNewTab(focusAddressBar: false)

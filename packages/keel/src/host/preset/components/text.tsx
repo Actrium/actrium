@@ -6,10 +6,36 @@
  */
 
 import React from 'react';
-import { Text as RNText, type TextStyle } from 'react-native';
+import { Platform, Text as RNText, type TextStyle } from 'react-native';
+
+declare const __DEV__: boolean;
+type GuestTextStyle = TextStyle | GuestTextStyle[] | false | null | undefined;
+let warnedAboutCursor = false;
+
+// iOS exposes cursor through RCTViewManager, but RCTTextView has no setCursor:.
+function withoutCursor(style: GuestTextStyle): GuestTextStyle {
+  if (!style || typeof style !== 'object') return style;
+  if (Array.isArray(style)) {
+    let result = style;
+    style.forEach((entry, index) => {
+      const next = withoutCursor(entry);
+      if (next === entry) return;
+      if (result === style) result = style.slice();
+      result[index] = next;
+    });
+    return result;
+  }
+  if (!('cursor' in style)) return style;
+  if (typeof __DEV__ !== 'undefined' && __DEV__ && !warnedAboutCursor) {
+    warnedAboutCursor = true;
+    console.warn('[Keel] Ignoring unsupported cursor style on iOS Text.');
+  }
+  const { cursor: _cursor, ...rest } = style;
+  return rest;
+}
 
 export interface TextProps {
-  style?: TextStyle;
+  style?: GuestTextStyle;
   children?: React.ReactNode;
   numberOfLines?: number;
   ellipsizeMode?: 'head' | 'middle' | 'tail' | 'clip';
@@ -42,7 +68,7 @@ export const Text = React.forwardRef<React.ComponentRef<typeof RNText>, TextProp
     return (
       <RNText
         ref={ref}
-        style={style}
+        style={Platform.OS === 'ios' ? withoutCursor(style) : style}
         numberOfLines={numberOfLines}
         ellipsizeMode={ellipsizeMode}
         selectable={selectable}

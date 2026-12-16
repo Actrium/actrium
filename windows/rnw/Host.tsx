@@ -93,6 +93,8 @@ function GuestRuntimeApp({ view, tab }: Props) {
         request('file.pick', { source, accept, multiple, reference: true }),
       cachedAttachment: (_tab: string, _generation: number, action: string, fileId: string) =>
         request('file.cached', { action, fileId }),
+      setPreviewLayout: (_tab: string, _generation: number, fileId: string, placement: { session: number; top?: number }) =>
+        request('file.access', { operation: 'video', fileId, placement }),
       accessFile: (_tab: string, _generation: number, operation: string, fileId: string, offset: number) =>
         request('file.access', { operation, fileId, offset }),
     },

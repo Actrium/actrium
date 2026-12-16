@@ -18,6 +18,7 @@ import { appAccessStatus } from "../components/apps/AppTable";
 import { SignedAppRequest } from "../components/apps/SignedAppRequest";
 import { AppProfileEditor } from "../components/apps/AppProfileEditor";
 import { AppPackages } from "../components/apps/AppPackages";
+import { DestroyActrButton } from "../components/apps/DestroyActrButton";
 import { OwnerInviteModal } from "../components/apps/OwnerInviteModal";
 import { EditAppAdmission } from "../components/apps/AppAdmission";
 import { ConfirmModal } from "../components/ui/ConfirmModal";
@@ -94,6 +95,7 @@ function DetailsPage({ id }: { id: string }) {
   }, [refresh]);
   const inventoryController = useRef<AbortController | null>(null);
   const inventoryRevision = useRef(0);
+  const hadManagedServices = useRef(false);
   useEffect(() => {
     setManagedServices([]);
     setPendingDeployment(undefined);
@@ -111,13 +113,19 @@ function DetailsPage({ id }: { id: string }) {
     try {
       const inventory = await api.getAspInventory(activeSignal);
       if (!activeSignal?.aborted && inventoryRevision.current === revision) {
-        setManagedServices(inventory.services.filter((service) => service.app_id === id));
+        const services = inventory.services.filter((service) => service.app_id === id);
+        setManagedServices(services);
+        // ASP may retire the application asynchronously after its last actr is gone.
+        if (signal && hadManagedServices.current && !services.length) {
+          void refresh().catch((e) => setError(e.message));
+        }
+        hadManagedServices.current = services.length > 0;
         setPendingDeployment(inventory.pending_applications.find((application) => application.app_id === id));
       }
     } catch {
       // Retain previously loaded ASP inventory on transient polling errors.
     }
-  }, [id]);
+  }, [id, refresh]);
   useEffect(() => {
     const controller = new AbortController();
     const load = () => void refreshInventory(controller.signal);
@@ -284,35 +292,45 @@ function DetailsPage({ id }: { id: string }) {
             <section className={section} aria-labelledby="app-managed-service">
               <h2 id="app-managed-service" className="font-semibold">Managed actrs</h2>
               <p className="text-sm">App created</p>
-              <p className="text-sm">{canOpenManaged ? "actr ready" : managedServices.some((service) => service.state === "pending") ? "Deployment queued" : "Deployment status"}</p>
+              <p className="text-sm">{canOpenManaged ? "actr ready" : managedServices.some((service) => service.state === "pending" && !service.actr_id) ? "Deployment queued" : "Deployment status"}</p>
               <ul className="space-y-2 text-sm">
                 {managedServices.map((service) => (
                   <li key={service.id}>
                     <div>{service.name} · {aspServiceStatus(service)}</div>
                     {service.health_reason && <div className="text-gray-600">{service.health_reason}</div>}
                     {service.detail && service.state !== "running" && <div className="text-gray-600">{service.detail}</div>}
-                    {data.capabilities.realm_writes_enabled && service.application_managed && service.state === "failed" && (
-                      <button className={button} disabled={busy} onClick={() => void run(async () => {
-                        await api.updateAspServiceDeployment(service.id, "retry", operationId());
-                      })}>
-                        Retry actr
-                      </button>
-                    )}
-                    {data.capabilities.realm_writes_enabled && service.application_managed && service.pool_online
-                      && service.state === "running" && service.health === "not_ready" && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {data.capabilities.realm_writes_enabled && service.application_managed && service.state === "failed" && (
                         <button className={button} disabled={busy} onClick={() => void run(async () => {
-                          await api.updateAspServiceDeployment(service.id, "restart", operationId());
+                          await api.updateAspServiceDeployment(service.id, "retry", operationId());
                         })}>
-                          Restart actr
+                          Retry actr
                         </button>
-                    )}
-                    {data.capabilities.realm_writes_enabled && service.application_managed && !service.actr_id
-                      && ["pending", "blocked", "failed", "cancel_failed"].includes(service.state) && (
-                        <button className={button} disabled={busy} onClick={() => cancelService(service)}>
-                          Cancel actr deployment
-                        </button>
-                    )}
-                    <code>{service.actr_id ?? service.service_type}</code>
+                      )}
+                      {data.capabilities.realm_writes_enabled && service.application_managed && service.pool_online
+                        && service.state === "running" && service.health === "not_ready" && (
+                          <button className={button} disabled={busy} onClick={() => void run(async () => {
+                            await api.updateAspServiceDeployment(service.id, "restart", operationId());
+                          })}>
+                            Restart actr
+                          </button>
+                      )}
+                      {data.capabilities.realm_writes_enabled && (
+                        service.application_managed && !service.actr_id
+                          && ["pending", "blocked", "failed", "cancel_failed"].includes(service.state) ? (
+                          <button className={button} disabled={busy} onClick={() => cancelService(service)}>
+                            Cancel actr deployment
+                          </button>
+                        ) : (
+                          <DestroyActrButton service={service} disabled={busy} onConfirm={() => void run(async () => {
+                            await api.aspManagement(`/services/${encodeURIComponent(service.id)}/actions`, {
+                              action: "delete", request_id: operationId(),
+                            });
+                          })} />
+                        )
+                      )}
+                      <code>{service.actr_id ?? service.service_type}</code>
+                    </div>
                   </li>
                 ))}
               </ul>

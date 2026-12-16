@@ -23,8 +23,16 @@ struct PhoneTabListView: View {
     var onDone: () -> Void
 
     @State private var segment: Segment = .recentlyVisited
+    /// The tab group the grid is filtered to; nil is the default "Tabs"
+    /// entry, which shows every open tab.
+    @State private var selectedGroupId: UUID?
+    /// The new-group alert's draft name.
+    @State private var isNewGroupAlertPresented = false
+    @State private var groupNameDraft = ""
     @State private var isSearchActive = false
     @State private var searchText = ""
+    @State private var isScrubbingGroups = false
+    @State private var groupBarWidth: CGFloat = 1
     @FocusState private var isSearchFieldFocused: Bool
     @Namespace private var segmentNamespace
 
@@ -42,7 +50,13 @@ struct PhoneTabListView: View {
     }
 
     private var visibleTabs: [Tab] {
-        PhoneTabListFilter.tabs(viewModel.tabs, query: searchText, displayTitle: viewModel.displayTitle(for:))
+        let tabs = PhoneTabListFilter.tabs(
+            viewModel.tabs,
+            query: searchText,
+            displayTitle: viewModel.displayTitle(for:)
+        )
+        guard let selectedGroupId else { return tabs }
+        return tabs.filter { $0.groupId == selectedGroupId }
     }
 
     private var visibleBookmarks: [AppleBrowserBookmarkItem] {
@@ -56,20 +70,21 @@ struct PhoneTabListView: View {
             VStack(spacing: 0) {
                 topBar
 
-                Group {
-                    switch segment {
-                    case .recentlyVisited:
-                        activeGrid
-                    case .favorites:
-                        bookmarksList
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                activeGrid
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 bottomBar
             }
         }
         .background(ActriumTheme.workspaceBackground)
+        .alert("New Tab Group", isPresented: $isNewGroupAlertPresented) {
+            TextField("Group name", text: $groupNameDraft)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") {
+                let name = groupNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                _ = viewModel.createGroup(name: name)
+            }
+        }
     }
 
     // MARK: - Top bar
@@ -90,32 +105,31 @@ struct PhoneTabListView: View {
 
                 Menu {
                     Button {
-                        addTab()
+                        groupNameDraft = ""
+                        isNewGroupAlertPresented = true
                     } label: {
-                        Label("New Tab", systemImage: "plus.square")
+                        Label("New Tab Group", systemImage: "folder.badge.plus")
+                    }
+
+                    Divider()
+
+                    Button {
+                        copyAllTabURLs()
+                    } label: {
+                        Label("Copy All URLs", systemImage: "doc.on.doc")
                     }
                     Button {
-                        openSystemTab(.history)
+                        bookmarkAllTabs()
                     } label: {
-                        Label(SystemTabType.history.title, systemImage: SystemTabType.history.icon)
+                        Label("Bookmark All Tabs", systemImage: "star")
                     }
+
+                    Divider()
+
                     Button {
-                        openSystemTab(.bookmarks)
-                    } label: {
-                        Label(SystemTabType.bookmarks.title, systemImage: SystemTabType.bookmarks.icon)
-                    }
-                    Button {
-                        openSystemTab(.settings)
+                        openSystemSettings()
                     } label: {
                         Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
-                    }
-                    if !viewModel.tabs.isEmpty {
-                        Divider()
-                        Button(role: .destructive) {
-                            closeAllTabs()
-                        } label: {
-                            Label(TM.tabContextMenu.closeOtherTabs(), systemImage: "xmark")
-                        }
                     }
                 } label: {
                     circleControlLabel("ellipsis")
@@ -247,44 +261,124 @@ struct PhoneTabListView: View {
 
     // MARK: - Bottom bar
 
+    private var allGroupEntries: [(id: UUID?, title: String)] {
+        var entries: [(id: UUID?, title: String)] = [(nil, "No Tab Group")]
+        for group in viewModel.tabGroups {
+            entries.append((group.id, group.name.isEmpty ? "Tab Group" : group.name))
+        }
+        return entries
+    }
+
+    private var displayedGroupEntries: [(id: UUID?, title: String)] {
+        let all = allGroupEntries
+        if isScrubbingGroups || all.count <= 2 {
+            return all
+        }
+        let second = all.first(where: { $0.id == selectedGroupId && $0.id != nil }) ?? all[1]
+        return [all[0], second]
+    }
+
     private var bottomBar: some View {
         HStack(spacing: 8) {
-            circleControl("plus", accessibility: "New Tab", action: addTab)
+            if !isScrubbingGroups {
+                circleControl("plus", accessibility: "New Tab", action: addTab)
+                    .transition(.scale.combined(with: .opacity))
+            }
 
-            // The segment shares the middle so its longer English label fits
-            // between the two round buttons.
-            segmentedControl
+            groupSwitcher
                 .frame(maxWidth: .infinity)
 
-            Button(action: onDone) {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: controlSize, height: controlSize)
-                    .background(Circle().fill(Color.accentColor))
+            if !isScrubbingGroups {
+                Button(action: onDone) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: controlSize, height: controlSize)
+                        .background(Circle().fill(Color.accentColor))
+                }
+                .accessibilityLabel("Done")
+                .transition(.scale.combined(with: .opacity))
             }
-            .accessibilityLabel("Done")
         }
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isScrubbingGroups)
         .padding(.horizontal, 20)
         .padding(.top, 10)
         .padding(.bottom, 6)
     }
 
-    private var segmentedControl: some View {
-        HStack(spacing: 0) {
-            // English wording shared with the macOS start page sections.
-            segmentButton(.recentlyVisited, title: "Recently Visited")
-            segmentButton(.favorites, title: "Favorites")
+    /// Tab-group switcher:
+    /// - 1 group: "No Tab Group" fills the full switcher width.
+    /// - 2+ groups: shows 2 pills by default ("No Tab Group" always first).
+    /// - Long-press: hides side buttons, expands to full width showing all
+    ///   groups, and lets the user scrub horizontally to switch groups.
+    private var groupSwitcher: some View {
+        let entries = displayedGroupEntries
+        let scrubGesture = LongPressGesture(minimumDuration: 0.25)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("groupSwitcherBar")))
+            .onChanged { value in
+                switch value {
+                case .second(true, nil):
+                    if !isScrubbingGroups {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            isScrubbingGroups = true
+                        }
+                    }
+                case .second(true, let drag?):
+                    if !isScrubbingGroups {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            isScrubbingGroups = true
+                        }
+                    }
+                    let all = allGroupEntries
+                    guard !all.isEmpty, groupBarWidth > 0 else { return }
+                    let ratio = min(max(drag.location.x / groupBarWidth, 0), 0.9999)
+                    let idx = Int(ratio * CGFloat(all.count))
+                    let targetId = all[idx].id
+                    if selectedGroupId != targetId {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(.snappy(duration: 0.16)) {
+                            selectedGroupId = targetId
+                        }
+                    }
+                default:
+                    break
+                }
+            }
+            .onEnded { _ in
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    isScrubbingGroups = false
+                }
+            }
+
+        return HStack(spacing: 4) {
+            ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                groupOption(id: entry.id, title: entry.title)
+            }
         }
         .padding(3)
-        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        .frame(maxWidth: .infinity)
+        .background(
+            GeometryReader { geo in
+                Capsule()
+                    .fill(Color.primary.opacity(0.06))
+                    .onAppear { groupBarWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { _, newWidth in
+                        groupBarWidth = newWidth
+                    }
+            }
+        )
+        .coordinateSpace(name: "groupSwitcherBar")
+        .simultaneousGesture(scrubGesture)
     }
 
-    private func segmentButton(_ value: Segment, title: String) -> some View {
-        let isSelected = segment == value
+    private func groupOption(id: UUID?, title: String) -> some View {
+        let isSelected = selectedGroupId == id
         return Button {
+            guard !isScrubbingGroups else { return }
             withAnimation(.snappy(duration: 0.22)) {
-                segment = value
+                selectedGroupId = id
             }
         } label: {
             Text(title)
@@ -292,16 +386,12 @@ struct PhoneTabListView: View {
                 .foregroundStyle(isSelected ? ActriumTheme.label : ActriumTheme.secondaryLabel)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
-                .padding(.horizontal, 8)
-                // Fills the control so it stands as tall as the round buttons
-                // beside it (54pt minus the 3pt padding on each side).
+                .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity)
                 .frame(height: controlSize - 6)
                 .background {
                     if isSelected {
-                        Capsule()
-                            .fill(ActriumTheme.activeTabPlate)
-                            .matchedGeometryEffect(id: "segmentHighlight", in: segmentNamespace)
+                        Capsule().fill(ActriumTheme.activeTabPlate)
                     }
                 }
                 .contentShape(Capsule())
@@ -368,6 +458,9 @@ struct PhoneTabListView: View {
     private func addTab() {
         let newTab = viewModel.addNewTab()
         viewModel.switchToTab(id: newTab.id)
+        // A new phone tab starts on the Favorites (Bookmarks) page, with the
+        // Favorites / History switcher above it.
+        viewModel.submitAddress("about:bookmarks")
         onDone()
     }
 
@@ -386,10 +479,39 @@ struct PhoneTabListView: View {
         }
     }
 
-    private func openSystemTab(_ type: SystemTabType) {
-        let tab = viewModel.openSystemTab(type)
-        viewModel.switchToTab(id: tab.id)
+    /// Copies every Tab's address, one per line.
+    private func copyAllTabURLs() {
+        let urls = viewModel.tabs.compactMap { $0.url?.absoluteString }
+        guard !urls.isEmpty else { return }
+        UIPasteboard.general.string = urls.joined(separator: "\n")
+    }
+
+    /// Bookmarks every Tab that can be bookmarked. A tab whose canonical
+    /// address is already bookmarked is skipped, so the bulk action never
+    /// rewrites an existing bookmark's title or other metadata.
+    private func bookmarkAllTabs() {
+        var bookmarked = BrowserDataRepository.shared.bookmarkedCanonicalAddresses()
+        for tab in viewModel.tabs where tab.supportsBookmark {
+            guard let url = tab.url,
+                  let canonical = BrowserDataRepository.canonicalAddress(url),
+                  !bookmarked.contains(canonical) else { continue }
+            _ = BrowserDataRepository.shared.setBookmark(
+                title: tab.title,
+                address: url.absoluteString,
+                favicon: nil,
+                bookmarked: true
+            )
+            bookmarked.insert(canonical)
+        }
+        viewModel.refreshBookmarks()
+    }
+
+    /// Settings jumps straight to this app's page in the system Settings app
+    /// instead of opening the in-app Settings document.
+    private func openSystemSettings() {
         onDone()
+        guard let settingsURL = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(settingsURL)
     }
 
     private func closeAllTabs() {
@@ -434,6 +556,15 @@ struct PhoneTabCardView: View {
         viewModel.toggleBookmark(for: tab.id)
     }
 
+    private func openInNewTab() {
+        guard let url = tab.url else { return }
+        viewModel.openHistoryEntry(url, inNewTab: true)
+    }
+
+    private func duplicateTab() {
+        viewModel.duplicateTab(tab)
+    }
+
     private func closeOtherTabs() {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
             viewModel.closeOtherTabs(keepTabId: tab.id)
@@ -466,14 +597,40 @@ struct PhoneTabCardView: View {
             viewModel.loadSnapshotIfNeeded(for: tab.id)
         }
         .contextMenu {
-            if displayTitle != TM.active.blackTab(), tab.supportsBookmark {
+            if tab.supportsBookmark {
                 Button {
                     toggleBookmark()
                 } label: {
-                    Label(tab.isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark(),
-                          systemImage: tab.isBookmarked ? "star.slash" : "star")
+                    Label(
+                        tab.isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark(),
+                        systemImage: tab.isBookmarked ? "star.slash" : "star"
+                    )
                 }
+                Divider()
             }
+
+            Button {
+                if let url = tab.url {
+                    UIPasteboard.general.string = url.absoluteString
+                }
+            } label: {
+                Label("Copy URL", systemImage: "doc.on.doc")
+            }
+            .disabled(tab.url == nil)
+
+            Button {
+                openInNewTab()
+            } label: {
+                Label("Open in New Tab", systemImage: "plus.square.on.square")
+            }
+            .disabled(tab.url == nil)
+
+            Button {
+                duplicateTab()
+            } label: {
+                Label("Copy Tab", systemImage: "square.on.square")
+            }
+            .disabled(tab.url == nil)
 
             Button(role: .destructive) {
                 onClose()
@@ -481,12 +638,23 @@ struct PhoneTabCardView: View {
                 Label(TM.tabContextMenu.closeTab(), systemImage: "xmark")
             }
 
-            if viewModel.tabs.count > 1 {
-                Divider()
-                Button(role: .destructive) {
-                    closeOtherTabs()
+            Divider()
+
+            Button {
+                let group = viewModel.createGroup(name: "")
+                viewModel.addTabToGroup(tabId: tab.id, groupId: group.id)
+            } label: {
+                Label("Add to New Tab Group", systemImage: "folder.badge.plus")
+            }
+
+            ForEach(viewModel.tabGroups.filter { $0.id != tab.groupId }) { group in
+                Button {
+                    viewModel.addTabToGroup(tabId: tab.id, groupId: group.id)
                 } label: {
-                    Label(TM.tabContextMenu.closeOtherTabs(), systemImage: "xmark")
+                    Label(
+                        "Add to \(group.name.isEmpty ? "Tab Group" : group.name)",
+                        systemImage: "folder"
+                    )
                 }
             }
         }
@@ -624,6 +792,23 @@ struct PhoneBrowserView: View {
     let tab: Tab
     @ObservedObject var viewModel: BrowserViewModel
     var historyVM: HistoryViewModel
+    /// Set for the tab-backed Library pages. The page fills the screen behind
+    /// the host chrome, so the runtime clears the status bar, the overlaid
+    /// Favorites/History switcher and the floating toolbar with its insets.
+    var hostInsetsContent: Bool = false
+
+    private var pageSafeAreaInsets: RuntimeSafeAreaInsets {
+        let windowInsets = UIApplication.shared.keyWindowSafeAreaInsets
+        let toolbarInset = ActriumTheme.Metrics.iosControlHeight
+            + ActriumTheme.Metrics.iosControlBottomPadding
+        return RuntimeSafeAreaInsets(
+            top: windowInsets.top
+                + (hostInsetsContent ? PhoneLibrarySwitcher.overlayHeight : 0),
+            right: windowInsets.right,
+            bottom: windowInsets.bottom + toolbarInset,
+            left: windowInsets.left
+        )
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -631,7 +816,8 @@ struct PhoneBrowserView: View {
                 tab: tab,
                 viewModel: viewModel,
                 historyVM: historyVM,
-                containerSize: geometry.size
+                containerSize: geometry.size,
+                safeAreaInsets: pageSafeAreaInsets
             )
             .id(tab.id)
             .onAppear {
@@ -651,7 +837,11 @@ struct PhoneBrowserView: View {
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black)
+            // The Library page background fills the screen behind the chrome;
+            // matching the runtime's page colour keeps the inset strips around
+            // the switcher and toolbar seamless. Web and Guest pages keep the
+            // black letterbox.
+            .background(hostInsetsContent ? ActriumTheme.libraryPageBackground : Color.black)
             .background(
                 SheetWillDismissObserver(tabId: tab.id, viewModel: viewModel)
             )

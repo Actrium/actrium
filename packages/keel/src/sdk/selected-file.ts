@@ -5,6 +5,7 @@ export type SelectedFileMetadata = { fileId: string; name: string; size: number;
 export type SelectedFileAccess = {
   /** Fetch one bounded chunk starting at the given byte offset. */
   read(input: { fileId: string; offset: number }): Promise<string>;
+  openPreview?(input: { fileId: string; reference: true }): Promise<void>;
   release(input: { fileId: string; reference: true }): Promise<void>;
 };
 
@@ -81,6 +82,11 @@ export class File {
   /** Decode a complete UTF-8 buffer with the same size limit as arrayBuffer(). */
   async text(): Promise<string> {
     return createUtf8Decoder()(new Uint8Array(await this.arrayBuffer()));
+  }
+
+  async preview(): Promise<void> {
+    if (!this.#access.openPreview) throw new Error('File preview is unavailable.');
+    await this.#access.openPreview({ fileId: this.fileId, reference: true });
   }
 
   async release(): Promise<void> {

@@ -18,17 +18,25 @@ private enum TabEventContract {
 /// Tab Event Emitter - In RN Send tab Related Events
 @objc(TabEventEmitter)
 public class TabEventEmitter: RCTEventEmitter {
-    
-    static var shared: TabEventEmitter?
-    
+
     override init() {
         super.init()
-        TabEventEmitter.shared = self
         setupNotificationObservers()
     }
-    
+
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    /// The bridge calls this when its `RuntimeInstance` is torn down (the
+    /// runtime watchdog or pool eviction invalidates it). Stop observing here:
+    /// `callableJSModules` is weak, so once the bridge deallocates it becomes
+    /// nil while our notification observers are still registered, and the next
+    /// tab event would trip `RCTEventEmitter`'s "RCTCallableJSModules is not
+    /// set" assertion.
+    public override func invalidate() {
+        NotificationCenter.default.removeObserver(self)
+        super.invalidate()
     }
     
     // MARK: - RCTEventEmitter Required Methods

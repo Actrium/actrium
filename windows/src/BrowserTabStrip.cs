@@ -78,7 +78,7 @@ internal sealed class BrowserTabStrip : Panel
         }
 
         if (reveal && FindTab(activeTabId) is var active && active >= 0)
-            offset = BrowserToolbarLayoutPolicy.RevealOffset(offset, Width, ContentWidth, slots[active]);
+            offset = BrowserToolbarLayoutPolicy.CenterOffset(ContentWidth, Width, slots[active]);
         SetOffset(offset);
     }
 
@@ -100,6 +100,14 @@ internal sealed class BrowserTabStrip : Panel
         var bounds = slots[index];
         bounds.Offset(-offset, 0);
         return bounds;
+    }
+
+    private IReadOnlyList<Rectangle> VisibleSlots()
+    {
+        var visible = new Rectangle[slots.Length];
+        for (var index = 0; index < slots.Length; index++)
+            visible[index] = VisibleSlot(index);
+        return visible;
     }
 
     private int HitTest(Point point)
@@ -129,16 +137,94 @@ internal sealed class BrowserTabStrip : Panel
     {
         base.OnPaint(args);
         args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+        var visible = VisibleSlots();
+        var leading = BrowserToolbarLayoutPolicy.LeadingFold(visible, DeviceDpi);
+        var trailing = BrowserToolbarLayoutPolicy.TrailingFold(visible, Width, DeviceDpi);
+        var leadingIndex = leading?.Index ?? -1;
+        var trailingIndex = trailing?.Index ?? -1;
+
         var hover = HitTest(PointToClient(MousePosition));
         for (var index = 0; index < slots.Length; index++)
         {
-            var bounds = VisibleSlot(index);
+            if (index == leadingIndex || index == trailingIndex)
+                continue; // drawn pinned below
+            var bounds = visible[index];
             if (bounds.IntersectsWith(args.ClipRectangle))
                 DrawTab(args.Graphics, bounds, tabs[index], hover == index);
         }
+
+        if (leading is { } leadingFold)
+            DrawFoldedEdge(args.Graphics, visible, leadingFold);
+        if (trailing is { } trailingFold)
+            DrawFoldedEdge(args.Graphics, visible, trailingFold);
+
         if (dragging && FindTab(pressedTabId) is var source && source >= 0
             && dropIndex < slots.Length && source != dropIndex)
             DrawDropMarker(args.Graphics, source);
+    }
+
+    /// <summary>
+    /// Pins an overflowing tab at the strip edge and, unless it is the active
+    /// tab, draws one 1px-spaced "C" side contour per accumulated tab (macOS
+    /// #589 accordion). Only the strip the adjacent tab leaves exposed is
+    /// painted — the same region <see cref="HitFolded"/> claims — so a
+    /// neighbour slid over the pinned tab keeps its click target.
+    /// </summary>
+    private void DrawFoldedEdge(Graphics graphics, IReadOnlyList<Rectangle> visible, BrowserToolbarLayoutPolicy.FoldEdge fold)
+    {
+        var bounds = BrowserToolbarLayoutPolicy.FoldedTabBounds(visible, fold);
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+            return;
+
+        var pinned = BrowserToolbarLayoutPolicy.PinnedTabBounds(visible[fold.Index], fold);
+        var tab = tabs[fold.Index];
+        var state = graphics.Save();
+        graphics.SetClip(bounds);
+        DrawTab(graphics, pinned, tab, hovered: false);
+
+        if (tab.Id != activeTabId)
+        {
+            var offsets = BrowserToolbarLayoutPolicy.StackOffsets(fold.StackDepth, DeviceDpi);
+            if (offsets.Length > 0)
+            {
+                var cap = BrowserToolbarLayoutPolicy.StackCapWidth(DeviceDpi);
+                var capRegion = fold.Leading
+                    ? new Rectangle(pinned.Left, pinned.Top, cap, pinned.Height)
+                    : new Rectangle(pinned.Right - cap, pinned.Top, cap, pinned.Height);
+                var contourClip = Rectangle.Intersect(bounds, capRegion);
+                if (contourClip.Width > 0 && contourClip.Height > 0)
+                {
+                    graphics.SetClip(contourClip);
+                    using var pen = new Pen(theme.Border, 1);
+                    foreach (var offset in offsets)
+                    {
+                        var dx = (int)Math.Round(offset) * (fold.Leading ? 1 : -1);
+                        var contour = Rectangle.Inflate(pinned, -1, -1);
+                        contour.Offset(dx, 0);
+                        using var path = RoundedTab(contour);
+                        graphics.DrawPath(pen, path);
+                    }
+                }
+            }
+        }
+        graphics.Restore(state);
+    }
+
+    private BrowserToolbarLayoutPolicy.FoldEdge? HitFolded(Point location)
+    {
+        var visible = VisibleSlots();
+        if (BrowserToolbarLayoutPolicy.LeadingFold(visible, DeviceDpi) is { } leading
+            && BrowserToolbarLayoutPolicy.FoldedTabBounds(visible, leading).Contains(location))
+        {
+            return leading;
+        }
+        if (BrowserToolbarLayoutPolicy.TrailingFold(visible, Width, DeviceDpi) is { } trailing
+            && BrowserToolbarLayoutPolicy.FoldedTabBounds(visible, trailing).Contains(location))
+        {
+            return trailing;
+        }
+        return null;
     }
 
     private void DrawTab(Graphics graphics, Rectangle bounds, BrowserTabHeader tab, bool hovered)
@@ -201,6 +287,9 @@ internal sealed class BrowserTabStrip : Panel
     protected override void OnMouseDown(MouseEventArgs args)
     {
         base.OnMouseDown(args);
+        if (HitFolded(args.Location) is not null)
+            return; // folded edge peels open on release; not a drag target
+
         var index = HitTest(args.Location);
         if (index < 0)
             return;
@@ -241,6 +330,13 @@ internal sealed class BrowserTabStrip : Panel
     protected override void OnMouseUp(MouseEventArgs args)
     {
         base.OnMouseUp(args);
+        if (!dragging && HitFolded(args.Location) is { } folded)
+        {
+            // First click on a folded edge only reveals that tab (macOS #589).
+            SetOffset(BrowserToolbarLayoutPolicy.CenterOffset(ContentWidth, Width, slots[folded.Index]));
+            return;
+        }
+
         var index = HitTest(args.Location);
         if (args.Button == MouseButtons.Middle && index >= 0)
             TabCloseRequested?.Invoke(this, new BrowserTabRequestedEventArgs(tabs[index].Id));
@@ -311,6 +407,7 @@ internal sealed class BrowserTabStrip : Panel
         const int horizontalWheel = 0x020E;
         if (message.Msg == horizontalWheel)
         {
+            // Two-finger trackpad horizontal scroll previews the overflow.
             ScrollByWheel(-unchecked((short)(message.WParam.ToInt64() >> 16)));
             return;
         }

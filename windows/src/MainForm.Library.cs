@@ -62,6 +62,8 @@ internal sealed partial class MainForm
             presentation.SetActive(activeTab == tab);
             var profile = isPrivateWindow ? userDataFolder : WindowsAppPaths.GetLocalAppDataRoot();
             await session.StartAsync(tab.Id, ++tab.ActrGeneration, profile);
+            if (OwnsLibrary(tab, session))
+                ScheduleSnapshotCapture(tab, 500);
             if (OwnsLibrary(tab, session) && await session.WaitForFailureAsync() is { } failure
                 && OwnsLibrary(tab, session))
                 ShowLibraryError(tab, failure);

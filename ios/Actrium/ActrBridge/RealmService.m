@@ -17,6 +17,11 @@ RCT_EXTERN_METHOD(call:(NSString *)tabId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(upload:(NSString *)tabId
+                  request:(NSDictionary *)request
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(subscribeServiceEvents:(NSString *)tabId
                   events:(NSArray<NSString *> *)events
                   resolver:(RCTPromiseResolveBlock)resolve

@@ -35,7 +35,6 @@ internal sealed class BrowserToolbar : UserControl
     // so the toolbar keeps a single contract event for both.
     public event EventHandler? ReloadRequested;
     public event EventHandler? BookmarkRequested;
-    public event EventHandler? MenuRequested;
     public event EventHandler<BrowserAddressRequestedEventArgs>? AddressRequested;
 
     public BrowserTabStrip TabStrip { get; } = new();
@@ -86,7 +85,6 @@ internal sealed class BrowserToolbar : UserControl
         forwardButton.Click += (_, _) => ForwardRequested?.Invoke(this, EventArgs.Empty);
         reloadStopButton.Click += (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty);
         bookmarkButton.Click += (_, _) => BookmarkRequested?.Invoke(this, EventArgs.Empty);
-        menuButton.Click += (_, _) => MenuRequested?.Invoke(this, EventArgs.Empty);
         addressBox.KeyDown += OnAddressKeyDown;
 
         ApplyTheme(BrowserTheme.Light);
@@ -136,15 +134,15 @@ internal sealed class BrowserToolbar : UserControl
     }
 
     /// <summary>
-    /// Loading indication is the reload-to-stop button flip (glyph and
-    /// tooltip); the tab strip also reflects per-tab loading state.
+    /// The reload button keeps its refresh glyph in every state; only the
+    /// tooltip reflects whether the click will reload or stop the load. The
+    /// tab strip reflects per-tab loading separately.
     /// </summary>
     public void SetNavigationState(bool canGoBack, bool canGoForward, bool isLoading)
     {
         backButton.Enabled = canGoBack;
         forwardButton.Enabled = canGoForward;
-        var command = isLoading ? BrowserMenuCommand.Stop : BrowserMenuCommand.Reload;
-        reloadStopButton.Text = BrowserGlyphs.Get(command).ToString();
+        reloadStopButton.Text = BrowserGlyphs.Get(BrowserMenuCommand.Reload).ToString();
         toolTip.SetToolTip(
             reloadStopButton,
             BrowserStrings.Get(isLoading ? "toolbar.tooltip.stop" : "toolbar.tooltip.reload"));
@@ -174,6 +172,39 @@ internal sealed class BrowserToolbar : UserControl
         TabStrip.RevealActiveTab();
         addressBox.Focus();
         addressBox.SelectAll();
+    }
+
+    public void BindAppMenu(ContextMenuStrip menu)
+    {
+        // WinForms normally dismisses on mouse-down, before the button sees
+        // the press. A double-click can reach it with the menu still open.
+        var suppressClick = false;
+        menu.Closed += (_, args) =>
+        {
+            suppressClick = args.CloseReason == ToolStripDropDownCloseReason.AppClicked &&
+                MouseButtons.HasFlag(MouseButtons.Left) &&
+                menuButton.ClientRectangle.Contains(menuButton.PointToClient(MousePosition));
+        };
+        menuButton.MouseDown += (_, args) =>
+        {
+            if (!menu.Visible)
+                return;
+
+            menu.Close();
+            suppressClick = args.Button == MouseButtons.Left;
+        };
+        // Capture ends after Click, or when the press is abandoned.
+        menuButton.MouseCaptureChanged += (_, _) => suppressClick = false;
+        menuButton.Click += (_, args) =>
+        {
+            if (suppressClick && args is MouseEventArgs)
+                return;
+
+            if (menu.Visible)
+                menu.Close();
+            else
+                ShowAppMenu(menu);
+        };
     }
 
     /// <summary>

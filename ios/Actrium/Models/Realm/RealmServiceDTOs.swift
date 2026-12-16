@@ -3,21 +3,52 @@ import Foundation
 /// iOS-local Realm Service DTOs. The macOS originals live in the ActriumIPC
 /// package, which only supports macOS; the iOS shell talks to its bindings
 /// in-process, so only the fields the binding actually consumes are kept.
-/// The upload fields of the macOS call DTO are not ported (no renderer file
-/// upload on iOS yet).
 
 /// One admitted Service call from the guest's `service.call` / `service.callJSON`.
 struct RealmServiceCall: Equatable, Sendable {
     static let defaultTimeoutMs: Int64 = 30_000
 
+    /// One renderer upload transaction step. Mirrors the macOS ActriumIPC DTO
+    /// (`RealmServiceCall.Upload`) minus the cross-process open deadline.
+    struct Upload: Equatable, Sendable {
+        enum Action: String, Sendable {
+            case open, `continue`, send, close
+        }
+
+        let action: Action
+        let reloadKey: Int
+        let id: UUID?
+        let streamId: String?
+        let chunkSize: Int?
+        let fileId: UUID?
+
+        init(
+            action: Action, reloadKey: Int, id: UUID? = nil, streamId: String? = nil,
+            chunkSize: Int? = nil, fileId: UUID? = nil
+        ) {
+            self.action = action
+            self.reloadKey = reloadKey
+            self.id = id
+            self.streamId = streamId
+            self.chunkSize = chunkSize
+            self.fileId = fileId
+        }
+    }
+
+    let id: UUID
     let route: String
     let payload: Data
     let timeoutMs: Int64
+    let upload: Upload?
 
-    init(route: String, payload: Data, timeoutMs: Int64) {
+    init(
+        id: UUID = UUID(), route: String, payload: Data, timeoutMs: Int64, upload: Upload? = nil
+    ) {
+        self.id = id
         self.route = route
         self.payload = payload
         self.timeoutMs = timeoutMs
+        self.upload = upload
     }
 }
 

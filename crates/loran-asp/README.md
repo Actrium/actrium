@@ -253,10 +253,10 @@ the `asp-service` account.
 In **Publishers**, add a name and HTTPS origin.
 ASP verifies the origin's signed Publisher Profile and accepts its
 identity through the Loran Publisher Registry. On first registration, the
-HTTPS domain and verified profile establish the initial trust pins; later
-updates must follow the accepted rotation chain. Create and revoke access
-tokens in the Publisher page. ASP stores the token in its private state database
-and sends it as a Bearer credential for inventory and package downloads.
+HTTPS domain and verified profile establish the initial trust pins. Later
+updates must follow the accepted rotation chain. The origin serves the public
+inventory at `/actr/publisher/v1/packages` and signed archives at
+`/actr/publisher/v1/packages/{sha256}`.
 
 Choose the Publisher under **Prepare Service** and select a published digest.
 ASP checks the archive size, SHA-256, manifest identity, profile, and signature
@@ -264,6 +264,16 @@ before publishing the verified copy in its cache. The signing key is resolved
 from the Publisher Registry for the release's Publisher and key ID. The
 Publisher Profile is refreshed under the existing pins before preparing a
 release. Prepare does not require a Front or a Realm Profile.
+
+When `/admin/api/capabilities` advertises `managed_application_inline_publishers`,
+clients can pass the UUID from `/admin/api/asp-management/publishers` as
+`publisher_id` on each entry in `services` for inline application creation.
+Use the same UUID on the package-profile query and, for separate preparation,
+in the request to `/admin/api/services/asp/prepared`. Omit it for an AFP-local
+release. Each service can use a different source. ASP downloads from the
+registered origin, verifies the digest and identity, then reserves the entire
+group together. An unavailable source fails the request. Retries must keep
+the original source IDs.
 
 ## Deploy and verify
 
@@ -338,8 +348,14 @@ separate, package-scoped Realm client key. Send an Echo message through the
 Front in Actrium.
 
 Record the selected pool, Realm, Actr ID and echoed message. Stop and restart
-the instance to verify the same identity and retained state. Then delete it
-and check that reclamation and Realm retirement complete in its Operation.
+the instance to verify the same identity and retained state.
+
+To release the budget, open **Services → ASP → Managed actrs**, select
+**Destroy actr** on the deployment row and verify the application and actr
+before confirming. The ASP Agent removes the workload and its dedicated data.
+Cleanup waits for an offline Agent to reconnect. Dependent actrs may
+stop working. Destroying the last actr also retires its application. Check
+**Resource pools** for the returned budget after cleanup.
 
 The managed Issuer endpoint replays the same signed registration body with a
 fresh Realm proof to recover the same Actr ID. Use the Actrium CLI built with

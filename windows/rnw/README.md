@@ -4,12 +4,16 @@
 Run it from a Visual Studio x64 developer PowerShell with the Universal
 Windows Platform Build Tools, v143 C++ UWP tools, and v143 C++ ATL
 installed. Node.js, CMake, and the repository's JavaScript dependencies
-are also required.
+are also required. These are the VS 2022 prerequisites; on a Visual Studio
+2026 environment pass `-VisualStudio 2026` to build with the v145 toolset
+and the `Visual Studio 18 2026` CMake generator instead.
 The Helper builds RNW 0.81.4 from source with the TextInput DPI fix for
 IME candidate placement. The build workspace is reused on later runs.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File windows/rnw/Build.ps1
+# Visual Studio 2026:
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File windows/rnw/Build.ps1 -VisualStudio 2026
 ```
 
 For a portable layout, place the Helper's output directory under `rnw`
