@@ -641,14 +641,19 @@ internal sealed partial class MainForm : Form
         tabs.AddRange(reordered);
     }
 
+    private void SyncTabStripAfterGroupChange()
+    {
+        SyncTabStrip();
+        toolbar.TabStrip.EnsureActiveTabVisible();
+    }
+
     private void ToggleGroupCollapsed(Guid groupId)
     {
         var group = tabGroups.FirstOrDefault(g => g.Id == groupId);
         if (group is null)
             return;
         group.IsCollapsed = !group.IsCollapsed;
-        SyncTabStrip();
-        toolbar.TabStrip.EnsureActiveTabVisible();
+        SyncTabStripAfterGroupChange();
     }
 
     private void UpdateGroup(Guid groupId, string? name, BrowserTabGroupColor? color)
@@ -660,8 +665,7 @@ internal sealed partial class MainForm : Form
             group.Name = name.Trim();
         if (color is { } c)
             group.Color = c;
-        SyncTabStrip();
-        toolbar.TabStrip.EnsureActiveTabVisible();
+        SyncTabStripAfterGroupChange();
     }
 
     private async Task NewTabInGroupAsync(Guid groupId)
@@ -686,7 +690,7 @@ internal sealed partial class MainForm : Form
         foreach (var tab in tabs.Where(t => t.GroupId == groupId))
             tab.GroupId = null;
         tabGroups.RemoveAll(g => g.Id == groupId);
-        SyncTabStrip();
+        SyncTabStripAfterGroupChange();
     }
 
     private async Task CloseGroupAsync(Guid groupId)
@@ -695,7 +699,7 @@ internal sealed partial class MainForm : Form
         foreach (var memberId in memberIds)
             await CloseTabAsync(memberId);
         PruneEmptyGroups();
-        SyncTabStrip();
+        SyncTabStripAfterGroupChange();
     }
 
     private void PruneEmptyGroups()
