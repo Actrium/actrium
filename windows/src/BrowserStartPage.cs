@@ -230,8 +230,15 @@ internal sealed class BrowserStartPage : Panel
 
     private sealed class StartPageButton : Control
     {
+        private const int MaxFaviconBytes = 256 * 1024;
+        private const int MaxFaviconDimension = 64;
+        private const int MaxCacheEntries = 64;
+
         private static readonly HttpClient FaviconHttp = new() { Timeout = TimeSpan.FromSeconds(4) };
-        private static readonly ConcurrentDictionary<string, Bitmap?> FaviconCache = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly object CacheLock = new();
+        private static readonly Dictionary<string, LinkedListNode<(string Key, Bitmap Image)>> CacheMap =
+            new(StringComparer.OrdinalIgnoreCase);
+        private static readonly LinkedList<(string Key, Bitmap Image)> CacheLru = new();
 
         private readonly BrowserStartPageItem item;
         private readonly bool isFavorite;
@@ -246,6 +253,57 @@ internal sealed class BrowserStartPage : Panel
             LoadFaviconAsync();
         }
 
+        private static Bitmap? TryGetCachedClone(string origin)
+        {
+            lock (CacheLock)
+            {
+                if (!CacheMap.TryGetValue(origin, out var node))
+                    return null;
+                CacheLru.Remove(node);
+                CacheLru.AddFirst(node);
+                return new Bitmap(node.Value.Image);
+            }
+        }
+
+        private static Bitmap CacheAndClone(string origin, Bitmap decoded)
+        {
+            lock (CacheLock)
+            {
+                if (CacheMap.TryGetValue(origin, out var existing))
+                {
+                    CacheLru.Remove(existing);
+                    existing.Value.Image.Dispose();
+                    CacheMap.Remove(origin);
+                }
+
+                var node = CacheLru.AddFirst((origin, decoded));
+                CacheMap[origin] = node;
+
+                while (CacheLru.Count > MaxCacheEntries && CacheLru.Last is { } oldest)
+                {
+                    CacheLru.RemoveLast();
+                    CacheMap.Remove(oldest.Value.Key);
+                    oldest.Value.Image.Dispose();
+                }
+
+                return new Bitmap(decoded);
+            }
+        }
+
+        private static Bitmap ResizeBounded(Bitmap source)
+        {
+            if (source.Width <= MaxFaviconDimension && source.Height <= MaxFaviconDimension)
+                return new Bitmap(source);
+            var scale = Math.Min((double)MaxFaviconDimension / source.Width, (double)MaxFaviconDimension / source.Height);
+            var w = Math.Max(1, (int)Math.Round(source.Width * scale));
+            var h = Math.Max(1, (int)Math.Round(source.Height * scale));
+            var resized = new Bitmap(w, h);
+            using var g = Graphics.FromImage(resized);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(source, 0, 0, w, h);
+            return resized;
+        }
+
         private void LoadFaviconAsync()
         {
             if (!Uri.TryCreate(item.Address, UriKind.Absolute, out var uri)
@@ -253,43 +311,67 @@ internal sealed class BrowserStartPage : Panel
                 || string.IsNullOrEmpty(uri.Host))
                 return;
 
-            var host = uri.Host;
-            if (FaviconCache.TryGetValue(host, out var cached))
+            var origin = uri.GetLeftPart(UriPartial.Authority);
+            if (TryGetCachedClone(origin) is { } cached)
             {
                 favicon = cached;
                 return;
             }
 
-            var faviconUrl = $"{uri.Scheme}://{host}/favicon.ico";
+            var faviconUrl = $"{origin}/favicon.ico";
             _ = Task.Run(async () =>
             {
-                Bitmap? loaded = null;
+                Bitmap? decoded = null;
                 try
                 {
-                    var bytes = await FaviconHttp.GetByteArrayAsync(faviconUrl).ConfigureAwait(false);
-                    if (bytes.Length > 0)
+                    using var response = await FaviconHttp
+                        .GetAsync(faviconUrl, HttpCompletionOption.ResponseHeadersRead)
+                        .ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode)
+                        return;
+                    if (response.Content.Headers.ContentLength is { } len && len > MaxFaviconBytes)
+                        return;
+
+                    await using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                    using var ms = new MemoryStream();
+                    var buffer = new byte[8192];
+                    int read;
+                    while ((read = await stream.ReadAsync(buffer).ConfigureAwait(false)) > 0)
                     {
-                        using var ms = new MemoryStream(bytes);
-                        try
-                        {
-                            using var img = Image.FromStream(ms);
-                            loaded = new Bitmap(img);
-                        }
-                        catch
-                        {
-                            ms.Position = 0;
-                            using var ico = new Icon(ms);
-                            loaded = ico.ToBitmap();
-                        }
+                        if (ms.Length + read > MaxFaviconBytes)
+                            return;
+                        ms.Write(buffer, 0, read);
+                    }
+
+                    if (ms.Length == 0)
+                        return;
+
+                    ms.Position = 0;
+                    try
+                    {
+                        using var img = Image.FromStream(ms);
+                        using var raw = new Bitmap(img);
+                        decoded = ResizeBounded(raw);
+                    }
+                    catch
+                    {
+                        ms.Position = 0;
+                        using var ico = new Icon(ms);
+                        using var raw = ico.ToBitmap();
+                        decoded = ResizeBounded(raw);
                     }
                 }
                 catch
                 {
-                    // Fall back to first-letter glyph when favicon cannot be fetched.
+                    // Do not cache transient failures so future loads can retry.
+                    return;
                 }
 
-                FaviconCache[host] = loaded;
-                if (loaded is not null && !IsDisposed && IsHandleCreated)
+                if (decoded is null)
+                    return;
+
+                var clone = CacheAndClone(origin, decoded);
+                if (!IsDisposed && IsHandleCreated)
                 {
                     try
                     {
@@ -297,16 +379,36 @@ internal sealed class BrowserStartPage : Panel
                         {
                             if (!IsDisposed)
                             {
-                                favicon = loaded;
+                                favicon?.Dispose();
+                                favicon = clone;
                                 Invalidate();
+                            }
+                            else
+                            {
+                                clone.Dispose();
                             }
                         });
                     }
                     catch
                     {
+                        clone.Dispose();
                     }
                 }
+                else
+                {
+                    clone.Dispose();
+                }
             });
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                favicon?.Dispose();
+                favicon = null;
+            }
+            base.Dispose(disposing);
         }
 
         public void ApplyTheme(BrowserTheme value)

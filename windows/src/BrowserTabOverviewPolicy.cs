@@ -3,12 +3,11 @@ using System.Drawing;
 namespace Actrium.Windows;
 
 /// <summary>
-/// Pure grid geometry for the macOS-style tab overview canvas: each card
-/// keeps the browsing viewport's aspect ratio, a floating title bar lives in
-/// the gap above the card, and four cells or fewer collapse to a fixed 2x2
-/// grid. Spacing scales with the viewport width the way the macOS overview
-/// computes it. All inputs and outputs are device pixels at the caller's DPI;
-/// base sizes resolve through <see cref="BrowserTheme.Metrics.Scale"/>.
+/// Pure grid geometry for the tab overview canvas: each card keeps a clamped
+/// browsing-viewport aspect ratio, a floating title bar lives in the gap above
+/// the card, and the column count adapts automatically to viewport width. All
+/// inputs and outputs are device pixels at the caller's DPI; base sizes resolve
+/// through <see cref="BrowserTheme.Metrics.Scale"/>.
 /// Harness-linked: this file must stay WinForms-free.
 /// </summary>
 internal static class BrowserTabOverviewPolicy
@@ -21,10 +20,6 @@ internal static class BrowserTabOverviewPolicy
 
     /// <summary>Floor for card width so degenerate viewports stay drawable at 96 DPI.</summary>
     public const int MinCardWidthBase = 120;
-
-    // Four cells or fewer use a fixed 2x2 grid so a lone tab keeps a
-    // thumbnail-sized card instead of filling the whole canvas.
-    private const int InitialCapacity = 4;
 
     private const double FallbackAspect = 16.0 / 9.0;
 

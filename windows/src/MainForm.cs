@@ -166,10 +166,10 @@ internal sealed partial class MainForm : Form
         };
         startPage = new BrowserStartPage();
         startPage.Navigate += OpenStartPageAddress;
-        startPage.OpenInNewTab += OpenStartPageAddressInNewTab;
+        startPage.OpenInNewTab += address => _ = OpenStartPageAddressInNewTabAsync(address);
         startPage.OpenInNewWindow += address => RequestNewWindow(address);
-        startPage.OpenInNewTabGroup += OpenStartPageAddressInNewTabGroup;
-        startPage.OpenInTabGroup += OpenStartPageAddressInTabGroup;
+        startPage.OpenInNewTabGroup += address => _ = OpenStartPageAddressInNewTabGroupAsync(address);
+        startPage.OpenInTabGroup += (address, groupId) => _ = OpenStartPageAddressInTabGroupAsync(address, groupId);
         startPage.DeleteItem += DeleteStartPageItem;
         startPage.GetTabGroups = () => tabGroups
             .Select(g => new BrowserTabGroupHeader(g.Id, g.Name, g.Color, g.IsCollapsed))
@@ -504,7 +504,7 @@ internal sealed partial class MainForm : Form
         toolbar.TabStrip.TabRemoveFromGroupRequested += (_, args) => RemoveTabFromGroup(args.TabId);
         toolbar.TabStrip.GroupToggleCollapseRequested += (_, args) => ToggleGroupCollapsed(args.GroupId);
         toolbar.TabStrip.GroupUpdateRequested += (_, args) => UpdateGroup(args.GroupId, args.Name, args.Color);
-        toolbar.TabStrip.GroupNewTabRequested += (_, args) => NewTabInGroup(args.GroupId);
+        toolbar.TabStrip.GroupNewTabRequested += (_, args) => _ = NewTabInGroupAsync(args.GroupId);
         toolbar.TabStrip.GroupUngroupRequested += (_, args) => UngroupTabs(args.GroupId);
         toolbar.TabStrip.GroupCloseRequested += async (_, args) => await CloseGroupAsync(args.GroupId);
     }
@@ -543,6 +543,7 @@ internal sealed partial class MainForm : Form
         tabs.RemoveAt(source);
         tabs.Insert(index, tab);
         tab.GroupId = targetGroupId;
+        NormalizeGroupContiguity(tab.Id);
         PruneEmptyGroups();
         SyncTabStrip();
         if (tab == activeTab)
@@ -588,9 +589,13 @@ internal sealed partial class MainForm : Form
         var tab = tabs.FirstOrDefault(t => t.Id == tabId);
         if (tab is null)
             return;
+        var previousGroupId = tab.GroupId;
         var group = new BrowserTabGroup(name: "", color: BrowserTabGroupColor.Blue);
         tabGroups.Add(group);
         tab.GroupId = group.Id;
+        if (previousGroupId is { } oldGid)
+            MoveTabOutOfGroup(tab, oldGid);
+        NormalizeGroupContiguity(tab.Id);
         PruneEmptyGroups();
         SyncTabStrip();
     }
@@ -617,11 +622,47 @@ internal sealed partial class MainForm : Form
     private void RemoveTabFromGroup(Guid tabId)
     {
         var tab = tabs.FirstOrDefault(t => t.Id == tabId);
-        if (tab is null || tab.GroupId is null)
+        if (tab is null || tab.GroupId is not { } oldGroupId)
             return;
         tab.GroupId = null;
+        MoveTabOutOfGroup(tab, oldGroupId);
         PruneEmptyGroups();
         SyncTabStrip();
+    }
+
+    private void MoveTabOutOfGroup(BrowserTab tab, Guid oldGroupId)
+    {
+        var index = tabs.IndexOf(tab);
+        var lastRemaining = tabs.FindLastIndex(t => t.GroupId == oldGroupId && t.Id != tab.Id);
+        if (index >= 0 && lastRemaining > index)
+        {
+            tabs.RemoveAt(index);
+            tabs.Insert(lastRemaining, tab);
+        }
+    }
+
+    private void NormalizeGroupContiguity(Guid anchorTabId)
+    {
+        // Ensure every group's members form a single contiguous run.
+        var seenGroups = new HashSet<Guid>();
+        var reordered = new List<BrowserTab>(tabs.Count);
+        foreach (var tab in tabs)
+        {
+            if (tab.GroupId is not { } gid)
+            {
+                reordered.Add(tab);
+            }
+            else if (seenGroups.Add(gid))
+            {
+                foreach (var member in tabs)
+                {
+                    if (member.GroupId == gid)
+                        reordered.Add(member);
+                }
+            }
+        }
+        tabs.Clear();
+        tabs.AddRange(reordered);
     }
 
     private void ToggleGroupCollapsed(Guid groupId)
@@ -645,24 +686,17 @@ internal sealed partial class MainForm : Form
         SyncTabStrip();
     }
 
-    private void NewTabInGroup(Guid groupId)
+    private async Task NewTabInGroupAsync(Guid groupId)
     {
         var group = tabGroups.FirstOrDefault(g => g.Id == groupId);
         if (group is null)
             return;
         group.IsCollapsed = false;
-        RequestNewTab();
+        await CreateAndActivateTabAsync(null);
         if (activeTab is { } created)
         {
             created.GroupId = groupId;
-            var createdIdx = tabs.IndexOf(created);
-            var lastMember = tabs.FindLastIndex(t => t.GroupId == groupId && t.Id != created.Id);
-            if (createdIdx >= 0 && lastMember >= 0)
-            {
-                tabs.RemoveAt(createdIdx);
-                var insertAt = tabs.FindLastIndex(t => t.GroupId == groupId) + 1;
-                tabs.Insert(insertAt, created);
-            }
+            NormalizeGroupContiguity(created.Id);
             SyncTabStrip();
         }
     }
@@ -2114,36 +2148,39 @@ internal sealed partial class MainForm : Form
             ShowTransientStatus(error ?? BrowserStrings.Get("status.addressInvalid"));
     }
 
-    private void OpenStartPageAddressInNewTab(string address)
+    private async Task OpenStartPageAddressInNewTabAsync(string address)
     {
-        RequestNewTab();
-        if (activeTab is { } tab)
+        await CreateAndActivateTabAsync(address);
+        FocusActiveContent();
+    }
+
+    private async Task OpenStartPageAddressInNewTabGroupAsync(string address)
+    {
+        await CreateAndActivateTabAsync(address);
+        if (activeTab is { } created)
         {
-            if (TryNavigateTabAddress(tab, address, out var error))
-                FocusActiveContent();
-            else
-                ShowTransientStatus(error ?? BrowserStrings.Get("status.addressInvalid"));
+            var group = new BrowserTabGroup(name: "", color: BrowserTabGroupColor.Blue);
+            tabGroups.Add(group);
+            created.GroupId = group.Id;
+            NormalizeGroupContiguity(created.Id);
+            SyncTabStrip();
+            FocusActiveContent();
         }
     }
 
-    private void OpenStartPageAddressInNewTabGroup(string address)
+    private async Task OpenStartPageAddressInTabGroupAsync(string address, Guid groupId)
     {
-        var group = new BrowserTabGroup(name: "", color: BrowserTabGroupColor.Blue);
-        tabGroups.Add(group);
-        OpenStartPageAddressInTabGroup(address, group.Id);
-    }
-
-    private void OpenStartPageAddressInTabGroup(string address, Guid groupId)
-    {
-        if (tabGroups.All(g => g.Id != groupId))
+        var group = tabGroups.FirstOrDefault(g => g.Id == groupId);
+        if (group is null)
             return;
-        NewTabInGroup(groupId);
-        if (activeTab is { } tab)
+        group.IsCollapsed = false;
+        await CreateAndActivateTabAsync(address);
+        if (activeTab is { } created)
         {
-            if (TryNavigateTabAddress(tab, address, out var error))
-                FocusActiveContent();
-            else
-                ShowTransientStatus(error ?? BrowserStrings.Get("status.addressInvalid"));
+            created.GroupId = groupId;
+            NormalizeGroupContiguity(created.Id);
+            SyncTabStrip();
+            FocusActiveContent();
         }
     }
 

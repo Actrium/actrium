@@ -4687,16 +4687,19 @@ var tests = new (string Name, Func<Task> Run)[]
     }),
     ("computes overview card grid columns and rectangles", () =>
     {
-        // Four cells or fewer collapse to a fixed 2x2 grid.
+        // Column count adapts to viewport width: 1280px fits 4 columns, 600px fits 2, 400px fits 1.
         AssertEqual(4, BrowserTabOverviewPolicy.Columns(1280, 800, 4, 96));
-        var four = BrowserTabOverviewPolicy.CardRects(1280, 800, 4, 96);
-        AssertEqual(4, four.Count);
-        AssertEqual(four[0].Y, four[1].Y);          // first row shares a top edge
-        AssertTrue(four[0].X < four[1].X);          // second card sits to the right
-        AssertEqual(four[0].X, four[2].X);          // second row stays in the left column
-        AssertTrue(four[2].Y > four[0].Y);          // second row sits lower
+        var five = BrowserTabOverviewPolicy.CardRects(1280, 800, 5, 96);
+        AssertEqual(5, five.Count);
+        AssertEqual(five[0].Y, five[1].Y);          // first row shares a top edge
+        AssertTrue(five[0].X < five[1].X);          // second card sits to the right
+        AssertEqual(five[0].X, five[4].X);          // fifth card wraps to the left column of row 2
+        AssertTrue(five[4].Y > five[0].Y);          // second row sits lower
         AssertEqual(4, BrowserTabOverviewPolicy.Columns(1280, 800, 2, 96));
         AssertEqual(2, BrowserTabOverviewPolicy.Columns(600, 800, 4, 96));
+        var twoCol = BrowserTabOverviewPolicy.CardRects(600, 800, 4, 96);
+        AssertEqual(twoCol[0].X, twoCol[2].X);      // third card wraps to left column in 2-col layout
+        AssertTrue(twoCol[2].Y > twoCol[0].Y);
         AssertEqual(1, BrowserTabOverviewPolicy.Columns(400, 800, 4, 96));
 
         // Over four cells the grid opens up columns; every cell is placed.
