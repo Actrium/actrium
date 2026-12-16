@@ -720,10 +720,9 @@ struct PhoneBrowserView: View {
     let tab: Tab
     @ObservedObject var viewModel: BrowserViewModel
     var historyVM: HistoryViewModel
-    /// Set for the tab-backed Library pages, where the host already positions
-    /// the page below the Favorites/History switcher, so the runtime must not
-    /// add its own top safe-area padding. The bottom inset stays so page
-    /// content clears the floating toolbar it now extends behind.
+    /// Set for the tab-backed Library pages. The host already positions the
+    /// page below the Favorites/History switcher and above the floating
+    /// toolbar, so the runtime must not add its own safe-area padding.
     var hostInsetsContent: Bool = false
 
     private var pageSafeAreaInsets: RuntimeSafeAreaInsets {
@@ -731,9 +730,11 @@ struct PhoneBrowserView: View {
         return RuntimeSafeAreaInsets(
             top: hostInsetsContent ? 0 : windowInsets.top,
             right: windowInsets.right,
-            bottom: windowInsets.bottom
-                + ActriumTheme.Metrics.iosControlHeight
-                + ActriumTheme.Metrics.iosControlBottomPadding,
+            bottom: hostInsetsContent
+                ? 0
+                : windowInsets.bottom
+                    + ActriumTheme.Metrics.iosControlHeight
+                    + ActriumTheme.Metrics.iosControlBottomPadding,
             left: windowInsets.left
         )
     }

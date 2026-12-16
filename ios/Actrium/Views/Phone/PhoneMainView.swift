@@ -143,13 +143,13 @@ struct PhoneMainView: View {
         }
         .onAppear {
             // Launching with no tab at all — nothing restored to an address —
-            // lands on the start page rather than an empty shell: open a fresh
-            // tab, which renders the start page until an address is entered.
-            // Defer one runloop tick so a cold-launch universal link can claim
-            // the launch instead: it sets currentTabId during scene connection,
-            // and this re-check then finds a tab and creates nothing — no
-            // stray blank tab next to the linked one. addNewTab already focuses
-            // and saves; no switchToTab needed.
+            // lands on the Favorites (Bookmarks) Library page rather than an
+            // empty shell: open a fresh tab and navigate it there. Defer one
+            // runloop tick so a cold-launch universal link can claim the launch
+            // instead: it sets currentTabId during scene connection, and this
+            // re-check then finds a tab and creates nothing — no stray tab next
+            // to the linked one. addNewTab already focuses and saves; no
+            // switchToTab needed.
             DispatchQueue.main.async {
                 if viewModel.currentTab == nil {
                     viewModel.addNewTab()
@@ -233,18 +233,11 @@ struct PhoneMainView: View {
             appId: appId
         )
         // A cold launch can race the deferred welcome tab: onOpenURL may find
-        // the fresh start-page tab already appended. That tab is still blank,
-        // so take its slot instead of appending a second one — otherwise the
-        // strip keeps a stray blank tab next to the linked app.
-        if let index = viewModel.tabs.firstIndex(where: { $0.id == viewModel.currentTabId }),
-           viewModel.tabs[index].isPhoneStartPage {
-            viewModel.tabs[index] = newTab
-            viewModel.tabSlotPositions[newTab.id] = index
-        } else {
-            viewModel.tabs.append(newTab)
-            viewModel.tabSlotPositions[newTab.id] = viewModel.tabs.count - 1
-        }
-        viewModel.currentTabId = newTab.id
+        // the fresh start-page tab already converted to the Bookmarks Library
+        // page. Reuse that untouched placeholder instead of appending a second
+        // tab, otherwise the strip keeps a stray Bookmarks tab next to the
+        // linked app.
+        viewModel.adoptUniversalLinkTab(newTab)
         isTabSwitcherPresented = false
     }
 

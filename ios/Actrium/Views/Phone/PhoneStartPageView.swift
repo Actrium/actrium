@@ -195,6 +195,7 @@ struct PhoneLibrarySwitcher: View {
             ForEach(Section.allCases, id: \.self) { candidate in
                 let isSelected = candidate == selection
                 Button {
+                    guard candidate != selection else { return }
                     onSelect(candidate)
                 } label: {
                     Text(candidate.rawValue)
@@ -210,6 +211,7 @@ struct PhoneLibrarySwitcher: View {
                         }
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .padding(4)
@@ -236,7 +238,7 @@ private struct PhoneStartPageEmptyState: View {
                 .font(.system(size: 16))
                 .foregroundColor(ActriumTheme.secondaryLabel)
 
-            Text("Your favorites and recent history will appear here")
+            Text("Your favorites will appear here")
                 .font(.system(size: 13))
                 .foregroundColor(ActriumTheme.secondaryLabel.opacity(0.75))
                 .multilineTextAlignment(.center)
@@ -343,4 +345,3 @@ private struct PhoneStartPageTile: View {
         return transparentSamples > (side * side) / 20
     }
 }
-
