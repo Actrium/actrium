@@ -9,7 +9,13 @@ import type { DiscoverySnapshot } from './discovery-graph';
 type TestNode = {
   children: (string | TestNode)[];
   findAllByType(type: string): TestNode[];
-  props: { testID?: string; style?: { backgroundColor?: string }; onPress?: () => void | Promise<void> };
+  props: {
+    testID?: string;
+    accessibilityRole?: string;
+    style?: { backgroundColor?: string };
+    onPress?: () => void | Promise<void>;
+    onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void;
+  };
 };
 type TestScreen = { root: TestNode; unmount(): void };
 const { act, create } = require('react-test-renderer') as {
@@ -488,6 +494,7 @@ test('discovery progress and lookup failure never imply an RPC error', async () 
   expect(texts()).not.toContain('Authenticated connection');
   await act(async () => finish());
   expect(texts()).toContain('Lookup failed');
+  expect(line('precheck-b')).toBe('#94a3b8');
   expect(texts()).toContain('Authenticated connection');
   expect(texts()).toContain('Lookup timed out');
   expect(texts()).toContain('Overview');
@@ -505,4 +512,27 @@ test('a missing Verifier does not imply that a channel was authenticated', async
   expect(texts()).toContain('Verifier not configured');
   expect(texts().some(text => text.includes('connection is authenticated'))).toBe(false);
   expect(line('authenticated-link')).toBeUndefined();
+});
+
+test('two packages show a scroll hint only while the graph overflows', async () => {
+  await show(async scope => graphReview(scope, []));
+  await press('First app');
+  const graph = screen!.root.findAllByType('View').find(node => node.props.testID === 'discovery-topology');
+  const resize = (width: number) => act(() => graph!.props.onLayout!({ nativeEvent: { layout: { width } } }));
+  const hint = () => texts().some(label => label.includes('Scroll horizontally'));
+  expect(hint()).toBe(false);
+  await resize(589);
+  expect(hint()).toBe(true);
+  await resize(590);
+  expect(hint()).toBe(false);
+});
+
+test('precheck, packages and channel retain heading roles', async () => {
+  await show(async scope => graphReview(scope, []));
+  await press('First app');
+  const headings = screen!.root.findAllByType('Text')
+    .filter(node => node.props.accessibilityRole === 'header').map(node => node.children.join(''));
+  for (const title of ['Application precheck', 'a · Front Actr', 'b · Primary Service', 'Authenticated connection']) {
+    expect(headings).toContain(title);
+  }
 });

@@ -28,7 +28,7 @@ const gap = 154;
 function precheck(item: DiscoveredPackage, { healthFor, discovering }: Props) {
   const statuses = item.instances.map(instance => healthFor(instance.id)?.status);
   if (statuses.includes('PRECHECK_RED')) return { color: red, label: 'Failed' };
-  if (item.lookup?.errorMessage) return { color: red, label: 'Lookup failed' };
+  if (item.lookup?.errorMessage) return { color: muted, label: 'Lookup failed' };
   if (!item.lookup && discovering) return { color: yellow, label: 'Discovering…' };
   if (!item.lookup || item.lookup.limitReached || !statuses.length ||
     statuses.some(status => !status || status === 'UNVERIFIED')) {
@@ -62,7 +62,7 @@ function PackageHeader({ item, graph }: { item: DiscoveredPackage; graph: Props 
         <View style={[styles.down, { borderTopColor: color }]} />
       </View>
       <View style={styles.card}>
-        <Text style={styles.title}>{item.reference}{item.role ? ' · ' + item.role : ''}</Text>
+        <Text accessibilityRole="header" style={styles.title}>{item.reference}{item.role ? ' · ' + item.role : ''}</Text>
         <Text style={styles.body}>{item.actrType}</Text>
       </View>
     </Pressable>
@@ -84,7 +84,7 @@ function Dependency({ link, inspect }: { link: Extract<Inspection, { kind: 'Depe
 function Connection({ connection, inspect }: { connection: DiscoveryConnection; inspect: Inspect }) {
   return (
     <Pressable accessibilityRole="button" style={styles.link} onPress={() => inspect({ kind: 'Connection' })}>
-      <Text style={[styles.caption, { color: green }]}>Authenticated connection</Text>
+      <Text accessibilityRole="header" style={[styles.caption, { color: green }]}>Authenticated connection</Text>
       <View style={styles.row}>
         <View testID="authenticated-link" style={{ backgroundColor: green, flex: 1, height: 3, alignSelf: 'center' }} />
         <View style={[styles.arrow, { borderLeftColor: green }]} />
@@ -107,7 +107,7 @@ function Instances({ item, graph }: { item: DiscoveredPackage; graph: Props }) {
             : (graph.discovering ? 'Discovering instances…' : 'Instances unchecked')}
         </Text>
       )}
-      {lookup?.errorMessage && <Text selectable style={{ color: red }}>{lookup.errorMessage}</Text>}
+      {lookup?.errorMessage && <Text selectable style={styles.body}>{lookup.errorMessage}</Text>}
       {lookup?.limitReached && <Text style={styles.body}>Instance lookup limit reached</Text>}
     </View>
   );
@@ -123,10 +123,11 @@ export function DiscoveryTopology(graph: Props) {
   const { packages, connection, inspect } = graph;
   const [width, setWidth] = useState(0);
   const column = Math.max(218, Math.floor((width - gap) / 2));
+  const contentWidth = packages.length * column + (packages.length - 1) * gap;
   const links = dependencyLinks(packages);
   const extra = links.flatMap((group, i) => group.filter(link => link.target !== packages[i + 1]?.reference));
   return (
-    <View style={styles.graph} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
+    <View testID="discovery-topology" style={styles.graph} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
       <ScrollView horizontal accessibilityLabel="Package and instance relationships">
         <View>
           <View style={styles.row}>
@@ -157,7 +158,7 @@ export function DiscoveryTopology(graph: Props) {
         </View>
       </ScrollView>
       <Text style={styles.legend}>↓ Package precheck     ┄▶ Declared dependency     ━▶ Authenticated channel
-        {packages.length > 2 && '     ·     Scroll horizontally for more packages'}
+        {width > 0 && contentWidth > width && '     ·     Scroll horizontally to see the full graph'}
       </Text>
       {extra.map(link => (
         <View key={JSON.stringify(link)} style={styles.row}>

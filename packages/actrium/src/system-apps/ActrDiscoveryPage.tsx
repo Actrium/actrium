@@ -279,11 +279,6 @@ function useInspection({ assurance, scope, graphInvalidated, graph }: Graph) {
   useEffect(() => {
     if (!hasGraph) setInspection(undefined);
   }, [hasGraph]);
-  function inspect(value?: Inspection) {
-    setInspection(value ?? null);
-    closeDetail();
-    if (value) scroll.current?.scrollTo({ y: panelY.current, animated: true });
-  }
   const [selection, setSelection] = useState<DetailSelection>();
   const [detail, setDetail] = useState<DetailResult>({});
   const detailRequest = useRef(0);
@@ -301,6 +296,11 @@ function useInspection({ assurance, scope, graphInvalidated, graph }: Graph) {
     setSelection(undefined);
     setDetail({});
   };
+  function inspect(value?: Inspection) {
+    setInspection(value ?? null);
+    closeDetail();
+    if (value) scroll.current?.scrollTo({ y: panelY.current, animated: true });
+  }
   useEffect(() => {
     if (!visibleDetail) closeDetail();
   }, [visibleDetail?.actrId, visibleDetail?.stateDigestHex, discoveryId]);
@@ -360,7 +360,7 @@ function Precheck({ model, panel }: { model: Graph; panel: Panel }) {
   return (
     <View style={styles.applicationHealth}>
       <Pressable accessibilityRole="button" onPress={() => inspect({ kind: 'Overview' })}>
-        <Text style={styles.tabTitle}>Application precheck</Text>
+        <Text accessibilityRole="header" style={styles.tabTitle}>Application precheck</Text>
       </Pressable>
       {noVerifier && summary.health.status === 'UNVERIFIED' ? (
         <AssuranceBadge health={summary.health} label="Verifier not configured" />
