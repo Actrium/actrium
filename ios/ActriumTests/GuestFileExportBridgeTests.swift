@@ -55,6 +55,21 @@ final class GuestFileExportBridgeTests: XCTestCase {
                             resolver: resolver, rejecter: rejecter)
     }
 
+    func testReferenceRequiresBothGrantsInTheOwningWindow() {
+        let window = UUID()
+        let id = UUID()
+        let store = CapabilitySessionGrantStore.shared
+        defer { store.clearWindow(window) }
+        let tabs = [Tab(id: id, title: "Export", permissions: ["host:file-export", "host:file-import"], reloadNonce: 0)]
+        store.recordDecision(tabId: id, windowId: window, capability: GuestFileExportCall.capability, granted: true)
+        XCTAssertTrue(GuestFileExportModule.authorized(tabs, id, window, 0, false))
+        XCTAssertFalse(GuestFileExportModule.authorized(tabs, id, window, 0, true))
+        store.recordDecision(tabId: id, windowId: window, capability: "host:file-import.pick", granted: true)
+        XCTAssertTrue(GuestFileExportModule.authorized(tabs, id, window, 0, true))
+        XCTAssertFalse(GuestFileExportModule.authorized(tabs, id, UUID(), 0, true))
+        XCTAssertFalse(GuestFileExportModule.authorized(tabs, id, window, 1, true))
+    }
+
     // MARK: - Window targeting
 
     func testSaveInWindowTargetsRequestingWindowWhenTabIdsCollide() throws {
@@ -385,6 +400,9 @@ final class GuestFileExportBridgeTests: XCTestCase {
             reloadNonce: 0
         )
         viewModel.tabs = [tab]
+        XCTAssertTrue(viewModel.resolveCapabilityPermission(
+            tabId: tabId, capability: GuestFileExportCall.capability, granted: true, expectedReloadNonce: 0
+        ))
 
         // Register a cached root view without spinning up a Metro-backed
         // bridge; `owningSession` only needs a view attached to a window.

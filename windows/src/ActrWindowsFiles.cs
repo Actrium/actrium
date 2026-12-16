@@ -114,9 +114,21 @@ internal sealed class ActrWindowsFiles(Form owner, string profile) : IDisposable
         cached.Remove(id);
     }
 
+    private const long MaxStagedBytes = 256L * 1024 * 1024;
     private FileStream? spool;
     private long transfer;
     private bool exporting;
+
+    public object AbortExport(JsonElement input)
+    {
+        var id = input.GetProperty("transfer").GetInt64();
+        if (!exporting && id == transfer)
+        {
+            spool?.Dispose();
+            spool = null;
+        }
+        return new { saved = false };
+    }
 
     public async Task<object> SaveAsync(JsonElement input, Action requireAccess, CancellationToken cancellation)
     {
@@ -146,12 +158,17 @@ internal sealed class ActrWindowsFiles(Form owner, string profile) : IDisposable
         JsonElement input, string action, Action requireAccess, CancellationToken cancellation)
     {
         var id = input.GetProperty("transfer").GetInt64();
-        if (id <= 0 || (spool != null && transfer != id))
-            throw new InvalidDataException("Invalid export transfer.");
+        if (id <= 0) throw new InvalidDataException("Invalid export transfer.");
+        if (spool != null && transfer != id)
+        {
+            if (action is not ("write" or "finish") || input.GetProperty("offset").GetInt64() != 0)
+                throw new InvalidDataException("Invalid export transfer.");
+            spool.Dispose();
+            spool = null;
+        }
         var retain = false;
         try
         {
-            if (action == "abort") return new { saved = false };
             var offset = input.GetProperty("offset").GetInt64();
             if (offset != (spool?.Length ?? 0)) throw new InvalidDataException("Invalid export offset.");
             transfer = id;
@@ -163,6 +180,8 @@ internal sealed class ActrWindowsFiles(Form owner, string profile) : IDisposable
                 var data = Convert.FromBase64String(ReadString(input, "base64", encodedLimit));
                 if (data.Length is 0 or > ActrFileReferences.ReadChunkBytes)
                     throw new InvalidDataException("Invalid export chunk.");
+                if (offset > MaxStagedBytes - data.Length)
+                    throw new InvalidDataException("Generated file exceeds 256 MiB.");
                 await spool.WriteAsync(data, cancellation);
                 retain = true;
                 return new { saved = false };

@@ -91,6 +91,29 @@ final class GuestFileExportClientTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
+    func testFreshStartAfterRejectedWriteDoesNotMixTransfers() throws {
+        func write(_ id: Int, _ offset: Int) throws -> GuestFileExportCall {
+            let json = #"{"action":"write","transfer":\#(id),"offset":\#(offset),"base64":"YQ=="}"#
+            return try GuestFileExportCall(reloadKey: 2, request: json)
+        }
+        let first = try write(1, 0)
+        let stale = try GuestExportSpool(first)
+        try stale.append(first)
+        // A window guard rejected the next write and the abort before they reached the spool.
+        XCTAssertThrowsError(try GuestExportSpool.forRequest(write(2, 1), existing: stale))
+        let restart = try write(2, 0)
+        let next = try GuestExportSpool.forRequest(restart, existing: stale)
+        try next.append(restart)
+        XCTAssertEqual(try Data(contentsOf: next.url), Data("a".utf8))
+        XCTAssertFalse(next.matches(first))
+        let handle = try FileHandle(forWritingTo: next.url)
+        try handle.truncate(atOffset: 256 * 1024 * 1024)
+        try handle.close()
+        XCTAssertThrowsError(try next.append(write(2, 256 * 1024 * 1024))) { error in
+            XCTAssertTrue(error is GuestExportSpool.Failure)
+        }
+    }
+
     private func makeSocketPair() -> [Int32] {
         var sockets: [Int32] = [-1, -1]
         XCTAssertEqual(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets), 0)

@@ -224,6 +224,11 @@ class GuestFileImportController(
         return JSONObject().put("name", source.name).put("text", text).toString()
     }
 
+    internal fun checkExportDestination(request: KeelCapabilityRequest, fileId: String, uri: Uri) {
+        val source = requireCurrentReference(request, UUID.fromString(fileId))
+        require(!source.isOriginal(uri)) { "Choose a different destination from the original file" }
+    }
+
     internal fun exportName(request: KeelCapabilityRequest, fileId: String): String =
         requireCurrentReference(request, UUID.fromString(fileId)).name
 

@@ -238,7 +238,9 @@ class HomeActivity : AppCompatActivity() {
     private var isEditingAddress = false
     /** Whether the back circle was expanded into the back/forward pair. */
     private var navAreaExpanded = false
-    private val guestFileExporter = GuestFileExporter(this, guestFileImporter, ::isFrontRevisionLive)
+    private val guestFileExporter = GuestFileExporter(this, guestFileImporter, ::isFrontRevisionLive) { request, capability ->
+        permissionController.hasActiveGrant(request, capability)
+    }
 
     private val historyPageIndices = mutableMapOf<String, Int>()
 

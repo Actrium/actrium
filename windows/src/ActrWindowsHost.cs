@@ -59,6 +59,9 @@ internal sealed class ActrWindowsHost(
             setTitle(title);
             return null;
         }
+        // Cleanup is scoped to this renderer and must remain possible after focus or grant loss.
+        if (method == "file.save" && input.GetProperty("action").GetString() == "abort")
+            return files.AbortExport(input);
         RequireActive();
         switch (method)
         {

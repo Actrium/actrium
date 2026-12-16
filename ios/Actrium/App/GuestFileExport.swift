@@ -54,14 +54,20 @@ final class GuestFileExportModule: NSObject {
         }
 
         DispatchQueue.main.async {
-            guard Self.activeExporter == nil else {
-                reject("file_export_failed", "A file dialog is already open.", nil)
+            guard let session = Self.owningSession(
+                tabId: tabId, windowId: windowId, reloadKey: call.reloadKey, reference: call.action == "reference"
+            ) else {
+                reject("file_export_failed", GuestFileExportFailure.unavailable.localizedDescription, nil)
                 return
             }
-            guard let session = Self.owningSession(
-                      tabId: tabId, windowId: windowId, reloadKey: call.reloadKey
-                  ),
-                  let presenter = Self.presenter(in: session.window) else {
+            let key = Owner(window: session.windowId, tab: tabId)
+            if call.action == "abort" || Self.activeExporter != nil {
+                if Self.transfers[key]?.spool.matches(call) == true { Self.transfers[key] = nil }
+                if call.action == "abort" { resolve(["saved": false]) }
+                else { reject("file_export_failed", "A file dialog is already open.", nil) }
+                return
+            }
+            guard let presenter = Self.presenter(in: session.window) else {
                 reject("file_export_failed", GuestFileExportFailure.unavailable.localizedDescription, nil)
                 return
             }
@@ -73,7 +79,8 @@ final class GuestFileExportModule: NSObject {
                 }
                 staged = try Self.stage(source)
             } catch {
-                reject("file_export_failed", "Could not stage the file for export.", error as NSError)
+                let message = (error as? GuestExportSpool.Failure)?.localizedDescription ?? "Could not stage the file for export."
+                reject("file_export_failed", message, error as NSError)
                 return
             }
             let picker = GuestFileExportPicker(
@@ -116,8 +123,20 @@ final class GuestFileExportModule: NSObject {
     }
 
     @MainActor
+    static func authorized(_ tabs: [Tab], _ id: UUID, _ window: UUID, _ reload: Int, _ reference: Bool) -> Bool {
+        let grants = CapabilitySessionGrantStore.shared.snapshot(for: id, windowId: window).grants
+        let tab = tabs.first { $0.id == id }
+        let required = reference ? [GuestFileExportCall.capability, "host:file-import.pick"] : [GuestFileExportCall.capability]
+        return required.allSatisfy { capability in
+            grants[capability] == "granted" && BrowserViewModel.isCapabilityPermissionRequestValid(
+                tab: tab, expectedReloadNonce: reload, capability: capability
+            )
+        }
+    }
+
+    @MainActor
     private static func owningSession(
-        tabId: String, windowId: String?, reloadKey: Int
+        tabId: String, windowId: String?, reloadKey: Int, reference: Bool
     ) -> OwnedSession? {
         let parsedWindowId: UUID?
         if let windowId {
@@ -130,11 +149,7 @@ final class GuestFileExportModule: NSObject {
               let viewModel = BrowserViewModel.instance(
                   windowId: parsedWindowId, containingTabId: id, reloadNonce: reloadKey
               ),
-              BrowserViewModel.isCapabilityPermissionRequestValid(
-                  tab: viewModel.tabs.first(where: { $0.id == id }),
-                  expectedReloadNonce: reloadKey,
-                  capability: GuestFileExportCall.capability
-              ),
+              Self.authorized(viewModel.tabs, id, viewModel.windowId, reloadKey, reference),
               let window = ActriumReactNativeHost.shared.cachedViewForTab(
                   tabId: id, windowId: viewModel.windowId
               )?.window
@@ -149,11 +164,7 @@ final class GuestFileExportModule: NSObject {
             guard let current = BrowserViewModel.instance(
                 windowId: owningWindowId, containingTabId: id, reloadNonce: reloadKey
             ) else { return false }
-            return BrowserViewModel.isCapabilityPermissionRequestValid(
-                tab: current.tabs.first(where: { $0.id == id }),
-                expectedReloadNonce: reloadKey,
-                capability: GuestFileExportCall.capability
-            )
+            return Self.authorized(current.tabs, id, owningWindowId, reloadKey, reference)
         }
         // `BrowserViewModel.tabs` is the source of truth for a Guest session.
         // Closing, reloading (reloadNonce), or replacing the tab all publish a
@@ -161,11 +172,7 @@ final class GuestFileExportModule: NSObject {
         // instead of rejecting after UIKit has already copied the file.
         let tabInvalidation = viewModel.$tabs
             .filter { tabs in
-                !BrowserViewModel.isCapabilityPermissionRequestValid(
-                    tab: tabs.first(where: { $0.id == id }),
-                    expectedReloadNonce: reloadKey,
-                    capability: GuestFileExportCall.capability
-                )
+                !Self.authorized(tabs, id, owningWindowId, reloadKey, reference)
             }
             .map { _ in () }
         // The runtime watchdog invalidates a bridge while keeping the tab array
@@ -218,22 +225,18 @@ final class GuestFileExportModule: NSObject {
             return .reference(name, data)
         }
         let key = Owner(window: session.windowId, tab: tab)
-        if call.action == "abort" {
-            if transfers[key]?.spool.transfer == call.transfer { transfers[key] = nil }
-            return nil
-        }
-        let spool = try transfers[key]?.spool ?? GuestExportSpool(call)
+        let spool = try GuestExportSpool.forRequest(call, existing: transfers[key]?.spool)
         do {
             try spool.append(call)
         } catch {
-            if spool.transfer == call.transfer { transfers[key] = nil }
+            if transfers[key]?.spool.matches(call) == true { transfers[key] = nil }
             throw error
         }
         if call.action == "finish" {
             transfers[key] = nil
             return .generated(call.name, spool)
         }
-        if transfers[key] == nil {
+        if transfers[key]?.spool !== spool {
             let invalidation = session.invalidation.receive(on: DispatchQueue.main).sink { [weak spool] _ in
                 if transfers[key]?.spool === spool { transfers[key] = nil }
             }

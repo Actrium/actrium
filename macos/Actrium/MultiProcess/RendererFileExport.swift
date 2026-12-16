@@ -42,10 +42,16 @@ final class RendererFileExport {
         selectedFile: @escaping (UUID) throws -> RendererLocalFile,
         authorizedWindow: @escaping (Int) -> NSWindow?
     ) async -> GuestFileExportReply {
+        if call.action == "abort", call.hasValidArguments {
+            discard(call, tabId)
+            return GuestFileExportReply(id: call.id)
+        }
         guard call.hasValidArguments, let window = authorizedWindow(call.reloadKey), window.isKeyWindow else {
+            discard(call, tabId)
             return GuestFileExportReply(id: call.id, error: "File export is unavailable for this tab or file.")
         }
         guard window.attachedSheet == nil, pending[tabId] == nil else {
+            discard(call, tabId)
             return GuestFileExportReply(id: call.id, error: "A file dialog is already open.")
         }
         do {
@@ -56,11 +62,7 @@ final class RendererFileExport {
                     return authorizedWindow(key)
                 }
             }
-            if call.action == "abort" {
-                if spools[tabId]?.transfer == call.transfer { spools[tabId] = nil }
-                return GuestFileExportReply(id: call.id)
-            }
-            let spool = try spools[tabId] ?? GuestExportSpool(call)
+            let spool = try GuestExportSpool.forRequest(call, existing: spools[tabId])
             try spool.append(call)
             if call.action == "write" {
                 spools[tabId] = spool
@@ -69,9 +71,14 @@ final class RendererFileExport {
             spools[tabId] = nil
             return await present(call, tabId, window, .generated(spool), authorizedWindow)
         } catch {
-            if spools[tabId]?.transfer == call.transfer { spools[tabId] = nil }
-            return GuestFileExportReply(id: call.id, error: "Could not prepare the export.")
+            discard(call, tabId)
+            let message = (error as? GuestExportSpool.Failure)?.localizedDescription ?? "Could not prepare the export."
+            return GuestFileExportReply(id: call.id, error: message)
         }
+    }
+
+    private func discard(_ call: GuestFileExportCall, _ tab: UUID) {
+        if spools[tab]?.matches(call) == true { spools[tab] = nil }
     }
 
     private enum Source: Sendable {
