@@ -26,6 +26,14 @@ class KeelCapabilityBroker(
         fun open(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit)
         fun remove(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit)
         fun setPage(tabId: String, index: Int, completion: (KeelCapabilityResult) -> Unit)
+
+        /** ACTR Discovery graph and Verifier operations for one Discovery tab. */
+        fun discovery(
+            tabId: String,
+            method: String,
+            input: JSONObject,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
     }
 
     fun interface ViewStateReporter {
@@ -442,11 +450,24 @@ class KeelCapabilityBroker(
             "open" -> systemPageHandler.open(request.tabId, input.getString("id"), completion)
             "remove" -> systemPageHandler.remove(request.tabId, input.getString("id"), completion)
             "setPage" -> systemPageHandler.setPage(request.tabId, input.getInt("index"), completion)
+            "discoveryTabs", "discoveryGraph", "discoveryAssurance", "discoveryDetail" -> {
+                // Discovery exposes Realm internals, so only the dedicated
+                // about:actr-discovery tab may ask for it.
+                if (!isActrDiscoveryRequest(request)) {
+                    completion(KeelCapabilityResult.failure("The tab is not the ACTR Discovery page"))
+                    return
+                }
+                systemPageHandler.discovery(request.tabId, request.method, input, completion)
+            }
             else -> completion(
                 KeelCapabilityResult.failure("Unsupported system page method: ${request.method}"),
             )
         }
     }
+
+    private fun isActrDiscoveryRequest(request: KeelCapabilityRequest): Boolean = runCatching {
+        JSONObject(request.profileJson ?: "{}").optString("systemAppType") == SystemPage.ActrDiscovery.appType
+    }.getOrDefault(false)
 
     private fun decodeServiceRoute(moduleId: String): String {
         val encoded = moduleId.removePrefix(SERVICE_PREFIX)
