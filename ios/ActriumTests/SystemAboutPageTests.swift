@@ -241,6 +241,9 @@ final class SystemAboutPageTests: XCTestCase {
         historyVM.loadAll()
         XCTAssertTrue(historyVM.allItems.contains { $0.id == historyItem.id })
 
+        // Deletions come from the visible History page, so make it current
+        // before capturing the nonce the delete is expected to bump.
+        viewModel.switchToTab(id: historyTab.id)
         let nonce = viewModel.tabs.first(where: { $0.id == historyTab.id })?.reloadNonce ?? 0
         viewModel.deleteHistoryItemFromLibrary(tabId: bookmarksTab.id, itemId: historyItem.id.uuidString)
         XCTAssertTrue(historyVM.allItems.contains { $0.id == historyItem.id })
@@ -249,6 +252,32 @@ final class SystemAboutPageTests: XCTestCase {
         XCTAssertFalse(historyVM.allItems.contains { $0.id == historyItem.id })
         XCTAssertFalse(HistoryRepository().getAll().contains { $0.id == historyItem.id })
         XCTAssertEqual(viewModel.tabs.first(where: { $0.id == historyTab.id })?.reloadNonce, nonce &+ 1)
+    }
+
+    func testDeleteHistoryItemFromLibraryDoesNotReloadHiddenHistoryTab() {
+        let historyVM = HistoryViewModel()
+        let viewModel = BrowserViewModel(historyVM: historyVM)
+        let historyTab = viewModel.openSystemTab(.history)
+        let bookmarksTab = viewModel.openSystemTab(.bookmarks)
+
+        let historyItem = HistoryItem(
+            id: UUID(),
+            title: "Hidden delete",
+            appURL: URL(string: "https://history-hidden-\(UUID().uuidString.lowercased()).example"),
+            visitTime: Date()
+        )
+        HistoryRepository().addVisit(id: historyItem.id, title: historyItem.title, appURL: historyItem.appURL, appId: nil)
+        historyVM.loadAll()
+
+        // Another tab is current: a hidden History page cannot observe this
+        // mutation, so it is refreshed on entry instead of reloaded here.
+        viewModel.switchToTab(id: bookmarksTab.id)
+        let nonce = viewModel.tabs.first(where: { $0.id == historyTab.id })?.reloadNonce ?? 0
+        viewModel.deleteHistoryItemFromLibrary(tabId: historyTab.id, itemId: historyItem.id.uuidString)
+
+        XCTAssertFalse(historyVM.allItems.contains { $0.id == historyItem.id })
+        XCTAssertFalse(HistoryRepository().getAll().contains { $0.id == historyItem.id })
+        XCTAssertEqual(viewModel.tabs.first(where: { $0.id == historyTab.id })?.reloadNonce, nonce)
     }
 
     func testLoadPersistedTabsSkipsAboutTabs() {
