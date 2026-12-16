@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type AspInventory, type AspManagedService } from "../../lib/api";
 import { aspServiceStatus } from "../../lib/asp-services";
-import { ConfirmModal } from "../../components/ui/ConfirmModal";
+import { DestroyActrButton } from "../../components/apps/DestroyActrButton";
 import { ManagementDialog } from "../../components/ui/ManagementDialog";
 import {
   ManagementStatus,
@@ -63,9 +63,6 @@ export function AspManagedServices({
   const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [ownerInvite, setOwnerInvite] = useState("");
-  const [confirmDelete, setConfirmDelete] = useState<AspManagedService | null>(
-    null,
-  );
   const all = inventory?.services ?? [];
   const filtered = all.filter((service) =>
     `${service.name} ${service.service_type} ${service.app_id} ${aspServiceStatus(service)}`
@@ -85,25 +82,39 @@ export function AspManagedServices({
     dashboard?.operations.filter(
       (operation) => operation.service_id === selectedId,
     ) ?? [];
-  const actions = (["start", "stop", "restart", "delete"] as const).filter(
+  const actions = (["start", "stop", "restart"] as const).filter(
     (action) =>
       detail &&
       {
         start: ["stopped", "failed"],
         stop: ["running"],
         restart: ["running"],
-        delete: ["running", "stopped", "failed"],
-      }[action].includes(detail.state) &&
-      (action !== "delete" ||
-        detail.deployment ||
-        (detail.state === "failed" && !detail.application)),
+      }[action].includes(detail.state),
   );
+  function destroyButton(service: AspManagedService) {
+    return (
+      <DestroyActrButton
+        service={service}
+        disabled={busy || !writesEnabled}
+        onConfirm={() =>
+          void run(
+            () =>
+              request(`/services/${encodeURIComponent(service.id)}/actions`, {
+                action: "delete",
+              }),
+            `Destruction requested for ${service.name}. ASP will release the budget after cleanup.`,
+          )
+        }
+      />
+    );
+  }
   return (
     <div className="space-y-4">
       <div>
         <h2 className="font-semibold text-gray-900">Managed actrs</h2>
         <p className="mt-1 text-sm text-gray-500">
-          Monitor deployed Services and review their operations.
+          Review deployments and destroy actrs to release their resource
+          budgets.
         </p>
       </div>
       <label className="block max-w-sm text-sm text-gray-600">
@@ -122,7 +133,13 @@ export function AspManagedServices({
       <section className={managementCard + " overflow-hidden"}>
         <ManagementTable
           label="Managed actrs"
-          columns={["actr", "Status", "Application", "Resource pool", "Actions"]}
+          columns={[
+            "actr",
+            "Status",
+            "Application",
+            "Resource pool",
+            "Actions",
+          ]}
         >
           {filtered
             .slice(currentPage * pageSize, (currentPage + 1) * pageSize)
@@ -162,22 +179,27 @@ export function AspManagedServices({
                         {service.app_id}
                       </Link>
                     ) : (
-                      <span className="text-gray-500">Waiting for App Profile publication</span>
+                      <span className="text-gray-500">
+                        Waiting for App Profile publication
+                      </span>
                     )}
                   </td>
                   <td className={managementCell}>{pool?.name ?? "—"}</td>
                   <td className={managementCell}>
-                    <button
-                      type="button"
-                      className={managementButton.secondary}
-                      onClick={() => {
-                        clearFeedback();
-                        setOwnerInvite("");
-                        setSelectedId(service.id);
-                      }}
-                    >
-                      Details
-                    </button>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className={managementButton.secondary}
+                        onClick={() => {
+                          clearFeedback();
+                          setOwnerInvite("");
+                          setSelectedId(service.id);
+                        }}
+                      >
+                        Details
+                      </button>
+                      {destroyButton(service)}
+                    </div>
                   </td>
                 </tr>
               );
@@ -255,58 +277,47 @@ export function AspManagedServices({
                 </dd>
               </div>
             </dl>
-            {(actions.length > 0 ||
-              (detail?.state === "running" &&
-                detail.deployment?.open_join === false)) && (
-              <div className="flex flex-wrap gap-2 border-t border-gray-100 pt-4">
-                {actions.map((action) => (
+            <div className="flex flex-wrap gap-2 border-t border-gray-100 pt-4 empty:hidden">
+              {actions.map((action) => (
+                <button
+                  type="button"
+                  key={action}
+                  className={managementButton.secondary}
+                  disabled={busy || !writesEnabled}
+                  onClick={() => {
+                    void run(
+                      () =>
+                        request(`/services/${selected.id}/actions`, {
+                          action,
+                        }),
+                      `${action[0].toUpperCase() + action.slice(1)} requested.`,
+                    );
+                  }}
+                >
+                  {action[0].toUpperCase() + action.slice(1)}
+                </button>
+              ))}
+              {destroyButton(selected)}
+              {detail?.state === "running" &&
+                !selected.agent_redeems_invite &&
+                detail.deployment?.open_join === false && (
                   <button
                     type="button"
-                    key={action}
-                    className={
-                      action === "delete"
-                        ? managementButton.danger
-                        : managementButton.secondary
-                    }
+                    className={managementButton.secondary}
                     disabled={busy || !writesEnabled}
-                    onClick={() => {
-                      if (action === "delete") {
-                        setConfirmDelete(selected);
-                        return;
-                      }
-                      void run(
-                        () =>
-                          request(`/services/${selected.id}/actions`, {
-                            action,
-                          }),
-                        `${action[0].toUpperCase() + action.slice(1)} requested.`,
-                      );
-                    }}
+                    onClick={() =>
+                      void run(async () => {
+                        const result = await api.aspManagement<{
+                          invite: string;
+                        }>(`/services/${selected.id}/owner-invite`);
+                        setOwnerInvite(result.invite);
+                      }, "Owner invitation available.")
+                    }
                   >
-                    {action[0].toUpperCase() + action.slice(1)}
+                    Show owner invitation
                   </button>
-                ))}
-                {detail?.state === "running" &&
-                  !selected.agent_redeems_invite &&
-                  detail.deployment?.open_join === false && (
-                    <button
-                      type="button"
-                      className={managementButton.secondary}
-                      disabled={busy || !writesEnabled}
-                      onClick={() =>
-                        void run(async () => {
-                          const result = await api.aspManagement<{
-                            invite: string;
-                          }>(`/services/${selected.id}/owner-invite`);
-                          setOwnerInvite(result.invite);
-                        }, "Owner invitation available.")
-                      }
-                    >
-                      Show owner invitation
-                    </button>
-                  )}
-              </div>
-            )}
+                )}
+            </div>
             {ownerInvite && (
               <code className="block select-all break-all rounded bg-gray-50 p-3">
                 {ownerInvite}
@@ -349,31 +360,6 @@ export function AspManagedServices({
           </div>
         </ManagementDialog>
       )}
-      <ConfirmModal
-        isOpen={Boolean(confirmDelete)}
-        title="Delete managed actr"
-        message={
-          confirmDelete
-            ? `Delete ${confirmDelete.name} and its dedicated data?`
-            : ""
-        }
-        confirmLabel="Delete"
-        isDestructive
-        loading={busy}
-        onCancel={() => setConfirmDelete(null)}
-        onConfirm={() => {
-          if (!confirmDelete) return;
-          const target = confirmDelete;
-          setConfirmDelete(null);
-          void run(
-            () =>
-              request(`/services/${target.id}/actions`, {
-                action: "delete",
-              }),
-            "Delete requested.",
-          );
-        }}
-      />
     </div>
   );
 }

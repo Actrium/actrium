@@ -112,15 +112,6 @@ internal sealed class HostMessageBridge
               ),
               getTabs: () => request("actro.host.getTabs"),
               getActiveTab: () => request("actro.host.getActiveTab"),
-              removeBookmark: (params) => request(
-                "actro.host.removeBookmark",
-                typeof params === "string" ? { address: params } : params,
-              ),
-              removeHistoryEntry: (params) => request(
-                "actro.host.removeHistoryEntry",
-                typeof params === "string" ? { address: params } : params,
-              ),
-              setHistoryPage: (index) => request("actrium.host.setHistoryPage", { index }),
             }),
           });
         })();

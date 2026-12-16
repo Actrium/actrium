@@ -118,7 +118,7 @@ export function createHostModules(options: {
   localStorage?: LocalStorageCall;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
   saveFile?: HostModules['host:file-export']['save'];
-  openFilePreview?: (fileId: string, reference?: boolean) => Promise<void>;
+  openFilePreview?: (fileId: string, reference?: boolean, name?: string) => Promise<void>;
   releaseCachedFile?: (fileId: string, reference?: boolean) => Promise<void>;
   readFile?: (input: FileReadInput) => Promise<string>;
   fileThumbnail?: (fileId: string) => Promise<string | null>;
@@ -129,6 +129,7 @@ export function createHostModules(options: {
   tts?: GuestTTS;
   onVoiceUnavailable?: (message: string) => void;
 }): HostModules {
+  const previewNames = new Map<string, string>();
   let requestSequence = 0;
   const voiceUnavailable = (message: string): Error => {
     options.onVoiceUnavailable?.(message);
@@ -406,6 +407,9 @@ export function createHostModules(options: {
         if (selected.files.some((file) => ('fileId' in file) !== Boolean(input.cache || input.reference))) {
           throw new Error('The file picker returned a different attachment representation.');
         }
+        for (const file of selected.files) {
+          if ('fileId' in file) previewNames.set(file.fileId.toLowerCase(), file.name);
+        }
         return selected;
       },
       read: async (input) => {
@@ -421,14 +425,14 @@ export function createHostModules(options: {
       openPreview: async ({ fileId, reference }) => {
         await options.authorizeCapability('host:file-import.openPreview');
         if (!options.openFilePreview) throw new Error('The attachment preview is unavailable.');
-        if (reference === undefined) await options.openFilePreview(fileId);
-        else await options.openFilePreview(fileId, reference);
+        await options.openFilePreview(fileId, reference, previewNames.get(fileId.toLowerCase()));
       },
       release: async ({ fileId, reference }) => {
         await options.authorizeCapability('host:file-import.release');
         if (!options.releaseCachedFile) throw new Error('The attachment cache is unavailable.');
         if (reference === undefined) await options.releaseCachedFile(fileId);
         else await options.releaseCachedFile(fileId, reference);
+        previewNames.delete(fileId.toLowerCase());
       },
     },
     'host:file-export': {

@@ -1147,7 +1147,15 @@ external fun uniffi_actr_checksum_method_actrrefwrapper_call_peer(
 ): Short
 external fun uniffi_actr_checksum_method_actrrefwrapper_discover(
 ): Short
+external fun uniffi_actr_checksum_method_actrrefwrapper_discover_profile_candidates(
+): Short
 external fun uniffi_actr_checksum_method_actrrefwrapper_discover_service(
+): Short
+external fun uniffi_actr_checksum_method_actrrefwrapper_discover_service_candidates(
+): Short
+external fun uniffi_actr_checksum_method_actrrefwrapper_get_actr_assurance_detail(
+): Short
+external fun uniffi_actr_checksum_method_actrrefwrapper_get_application_assurance(
 ): Short
 external fun uniffi_actr_checksum_method_actrrefwrapper_get_rtc_peer_status(
 ): Short
@@ -1456,7 +1464,15 @@ external fun uniffi_actr_fn_method_actrrefwrapper_call_peer(`ptr`: Long,`target`
 ): Long
 external fun uniffi_actr_fn_method_actrrefwrapper_discover(`ptr`: Long,`targetType`: RustBuffer.ByValue,`count`: Int,
 ): Long
+external fun uniffi_actr_fn_method_actrrefwrapper_discover_profile_candidates(`ptr`: Long,`targetType`: RustBuffer.ByValue,`count`: Int,
+): Long
 external fun uniffi_actr_fn_method_actrrefwrapper_discover_service(`ptr`: Long,`serviceType`: RustBuffer.ByValue,
+): Long
+external fun uniffi_actr_fn_method_actrrefwrapper_discover_service_candidates(`ptr`: Long,`serviceType`: RustBuffer.ByValue,`count`: Int,
+): Long
+external fun uniffi_actr_fn_method_actrrefwrapper_get_actr_assurance_detail(`ptr`: Long,`frontId`: RustBuffer.ByValue,`actrId`: RustBuffer.ByValue,`expectedStateDigest`: RustBuffer.ByValue,
+): Long
+external fun uniffi_actr_fn_method_actrrefwrapper_get_application_assurance(`ptr`: Long,`frontId`: RustBuffer.ByValue,`serviceId`: RustBuffer.ByValue,`dependencyIds`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_actr_fn_method_actrrefwrapper_get_rtc_peer_status(`ptr`: Long,`peer`: RustBuffer.ByValue,
 ): Long
@@ -1912,7 +1928,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actr_checksum_method_actrrefwrapper_discover() != 20387.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_actr_checksum_method_actrrefwrapper_discover_profile_candidates() != 53648.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_actr_checksum_method_actrrefwrapper_discover_service() != 45087.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actr_checksum_method_actrrefwrapper_discover_service_candidates() != 40101.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actr_checksum_method_actrrefwrapper_get_actr_assurance_detail() != 9107.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actr_checksum_method_actrrefwrapper_get_application_assurance() != 26783.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_actrrefwrapper_get_rtc_peer_status() != 25495.toShort()) {
@@ -4364,10 +4392,30 @@ public interface ActrRefWrapperInterface {
     suspend fun `discover`(`targetType`: ActrType, `count`: kotlin.UInt): List<ActrId>
     
     /**
+     * Read ACL-filtered candidates for an App Profile type from the host view.
+     */
+    suspend fun `discoverProfileCandidates`(`targetType`: ActrType, `count`: kotlin.UInt): List<ActrId>
+    
+    /**
      * Discover the unique Service of the specified type in this Realm.
      * Unlike `discover`, this rejects both zero and ambiguous candidates.
      */
     suspend fun `discoverService`(`serviceType`: ActrType): ActrId
+    
+    /**
+     * Discover Service instances with one signaling request, including an empty result.
+     */
+    suspend fun `discoverServiceCandidates`(`serviceType`: ActrType, `count`: kotlin.UInt): List<ActrId>
+    
+    /**
+     * Query the signed current state that matches a previously verified digest.
+     */
+    suspend fun `getActrAssuranceDetail`(`frontId`: kotlin.String, `actrId`: kotlin.String, `expectedStateDigest`: kotlin.String): VerifierResponse
+    
+    /**
+     * Query and verify Application Assurance for the system discovery view.
+     */
+    suspend fun `getApplicationAssurance`(`frontId`: kotlin.String, `serviceId`: kotlin.String?, `dependencyIds`: List<kotlin.String>): VerifierResponse
     
     /**
      * Query one peer's current WebRTC state. Returns `None`
@@ -4669,6 +4717,30 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
 
     
     /**
+     * Read ACL-filtered candidates for an App Profile type from the host view.
+     */
+    @Throws(ActrException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `discoverProfileCandidates`(`targetType`: ActrType, `count`: kotlin.UInt) : List<ActrId> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_actr_fn_method_actrrefwrapper_discover_profile_candidates(
+                uniffiHandle,
+                FfiConverterTypeActrType.lower(`targetType`),FfiConverterUInt.lower(`count`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_actr_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_actr_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeActrId.lift(it) },
+        // Error FFI converter
+        ActrException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Discover the unique Service of the specified type in this Realm.
      * Unlike `discover`, this rejects both zero and ambiguous candidates.
      */
@@ -4689,6 +4761,76 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         { FfiConverterTypeActrId.lift(it) },
         // Error FFI converter
         ActrException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Discover Service instances with one signaling request, including an empty result.
+     */
+    @Throws(ActrException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `discoverServiceCandidates`(`serviceType`: ActrType, `count`: kotlin.UInt) : List<ActrId> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_actr_fn_method_actrrefwrapper_discover_service_candidates(
+                uniffiHandle,
+                FfiConverterTypeActrType.lower(`serviceType`),FfiConverterUInt.lower(`count`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_actr_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_actr_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeActrId.lift(it) },
+        // Error FFI converter
+        ActrException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Query the signed current state that matches a previously verified digest.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `getActrAssuranceDetail`(`frontId`: kotlin.String, `actrId`: kotlin.String, `expectedStateDigest`: kotlin.String) : VerifierResponse {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_actr_fn_method_actrrefwrapper_get_actr_assurance_detail(
+                uniffiHandle,
+                FfiConverterString.lower(`frontId`),FfiConverterString.lower(`actrId`),FfiConverterString.lower(`expectedStateDigest`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_actr_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_actr_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeVerifierResponse.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Query and verify Application Assurance for the system discovery view.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `getApplicationAssurance`(`frontId`: kotlin.String, `serviceId`: kotlin.String?, `dependencyIds`: List<kotlin.String>) : VerifierResponse {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_actr_fn_method_actrrefwrapper_get_application_assurance(
+                uniffiHandle,
+                FfiConverterString.lower(`frontId`),FfiConverterOptionalString.lower(`serviceId`),FfiConverterSequenceString.lower(`dependencyIds`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_actr_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_actr_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeVerifierResponse.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
     )
     }
 
@@ -9541,6 +9683,47 @@ public object FfiConverterTypeServiceInstance: FfiConverterRustBuffer<ServiceIns
             FfiConverterULong.write(value.`createdAtEpochSecs`, buf)
             FfiConverterOptionalULong.write(value.`lastOpenedAtEpochSecs`, buf)
             FfiConverterULong.write(value.`updatedAtEpochSecs`, buf)
+    }
+}
+
+
+
+/**
+ * Verified data or a stable status code from a trusted Verifier request.
+ */
+data class VerifierResponse (
+    var `valueJson`: kotlin.String?
+    , 
+    var `unavailableCode`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeVerifierResponse: FfiConverterRustBuffer<VerifierResponse> {
+    override fun read(buf: ByteBuffer): VerifierResponse {
+        return VerifierResponse(
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: VerifierResponse) = (
+            FfiConverterOptionalString.allocationSize(value.`valueJson`) +
+            FfiConverterOptionalString.allocationSize(value.`unavailableCode`)
+    )
+
+    override fun write(value: VerifierResponse, buf: ByteBuffer) {
+            FfiConverterOptionalString.write(value.`valueJson`, buf)
+            FfiConverterOptionalString.write(value.`unavailableCode`, buf)
     }
 }
 

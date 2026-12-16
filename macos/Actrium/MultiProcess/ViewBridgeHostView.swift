@@ -2152,26 +2152,16 @@ struct NineGridDebugOverlay: View {
 
 /// Unified ViewBridge Content Layer - Always remixing, never destroying.
 ///
-// MARK: - Conditional Position Modifier
+// MARK: - Renderer Surface Layout
 
-/// Conditional application `.position()` Modifier
-/// - Focus Mode: Do Not Apply position, natural fill of the parent container in view (avoiding coordinate calculation problems)
-/// - Overview Mode: Apply position Position to card
-private struct ConditionalPositionModifier: ViewModifier {
-    let usePosition: Bool
-    let x: CGFloat
-    let y: CGFloat
+/// Keep the representable in one SwiftUI branch when a tab gains or loses focus.
+struct RendererSurfaceLayout: ViewModifier {
+    let origin: CGPoint
 
     func body(content: Content) -> some View {
-        if usePosition {
-            // Overview/Transition mode: use position I'm sure we can get a hold of the card.
-            content.position(x: x, y: y)
-        } else {
-            // Focus Mode: Fill parent container, align to upper left corner
-            // 🔑 Must use frame(maxWidth/maxHeight) Jean. NSViewRepresentable Getting the right bounds
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
+        content
+            .offset(x: origin.x, y: origin.y)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
@@ -2337,14 +2327,7 @@ struct UnifiedReactNativeLayer: View {
         // 🔑 Overview Mode to add round and shadows, and TabPanel/NewTabPanel Harmonization
         .cornerRadius(isFocused ? 0 : CardStyle.cornerRadius)
         .shadow(color: isFocused ? .clear : Color.black.opacity(0.3), radius: 5, x: 0, y: 2)
-        // 🔑 Positioning policy:
-        // - Focus Mode: Do Not Use position, pass frame(maxWidth/maxHeight) Naturally fill parent packagings
-        // - Overview/Transition mode: Use position Position to card position (%1)position Use center point coordinates)
-        .modifier(ConditionalPositionModifier(
-            usePosition: !isFocused || isTransitioning,
-            x: currentPosition.x + currentSize.width / 2,
-            y: currentPosition.y + currentSize.height / 2
-        ))
+        .modifier(RendererSurfaceLayout(origin: currentPosition))
         // 🔑 Disable Live All hidden animations on the layers (by Animation ♪ The sun is on the ground ♪
         .animation(nil, value: currentSize)
         .animation(nil, value: currentPosition)

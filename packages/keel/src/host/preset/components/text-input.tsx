@@ -6,7 +6,7 @@
  */
 
 import React from 'react';
-import { TextInput as RNTextInput, type TextStyle, type ViewStyle } from 'react-native';
+import { Platform, TextInput as RNTextInput, type TextStyle, type ViewStyle } from 'react-native';
 import {
   getTextInputSync,
   type TextInputEdit,
@@ -97,6 +97,8 @@ export const TextInput = React.forwardRef<
     );
     const editCount = React.useRef(0);
     const handleChange = (event: { nativeEvent: { text: string; eventCount?: number } }) => {
+      // iOS can echo a programmatic value change while the input is read-only.
+      if (sync && editable === false && Platform.OS === 'ios') return;
       const edit = { text: event.nativeEvent.text, eventCount: ++editCount.current };
       if (sync) {
         recordEdit(edit);

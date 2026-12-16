@@ -10,6 +10,10 @@ description = "Actr Service Provider control plane embedded in Loran"
 [dependencies]
 asp-protocol.workspace = true
 actr-pack.workspace = true
+aes-gcm = "0.10"
+hmac.workspace = true
+hkdf.workspace = true
+toml.workspace = true
 actr-hyper.workspace = true
 actr-protocol.workspace = true
 anyhow.workspace = true

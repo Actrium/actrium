@@ -173,6 +173,34 @@ final class HistoryVisitAlignmentTests: XCTestCase {
         XCTAssertTrue(viewModel.openedRealmRoutes.isEmpty)
     }
 
+    func testRecordingVisitRefreshesOpenHistoryPage() throws {
+        let historyVM = HistoryViewModel()
+        let viewModel = BrowserViewModel(historyVM: historyVM)
+        let historyTab = Tab(
+            title: SystemTabType.history.title,
+            url: SystemTabType.history.aboutURL,
+            systemTabType: .history
+        )
+        viewModel.tabs = [historyTab]
+        viewModel.currentTabId = historyTab.id
+
+        let url = URL(string: "https://history-refresh-\(UUID().uuidString.lowercased()).example/page")!
+        defer {
+            if let item = historyVM.allItems.first(where: { $0.appURL?.host == url.host }) {
+                historyVM.deleteItem(item)
+            }
+        }
+        let reloadNonceBefore = try XCTUnwrap(viewModel.tabs.first).reloadNonce
+
+        historyVM.recordVisit(tab: Tab(title: "Refresh", url: url))
+
+        // The visit lands in the merged list the History page renders…
+        XCTAssertEqual(historyVM.allItems.filter { $0.appURL?.host == url.host }.count, 1)
+        // …and the open page is told to re-read its props instead of showing
+        // the snapshot captured before the (asynchronous Realm) visit.
+        XCTAssertGreaterThan(try XCTUnwrap(viewModel.tabs.first).reloadNonce, reloadNonceBefore)
+    }
+
     func testReopeningHistoryItemUsesCurrentSharedVisitTime() throws {
         let url = URL(string: "https://history-\(UUID().uuidString.lowercased()).example/reopen")!
         let staleDate = Date(timeIntervalSince1970: 1_000_000)

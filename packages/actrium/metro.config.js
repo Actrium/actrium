@@ -115,7 +115,7 @@ const customConfig = {
       ) {
         return {
           type: 'sourceFile',
-          filePath: path.resolve(projectNodeModules, 'react-native/index.js'),
+          filePath: require.resolve(moduleName, { paths: [projectRoot] }),
         };
       }
 

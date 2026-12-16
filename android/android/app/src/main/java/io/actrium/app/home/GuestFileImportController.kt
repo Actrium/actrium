@@ -1,5 +1,7 @@
 package io.actrium.app.home
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -25,6 +27,7 @@ import java.util.UUID
 /** System file/photo picker and tab-owned attachment cache for Keel file-import. */
 class GuestFileImportController(
     private val activity: AppCompatActivity,
+    private val videoAnchor: () -> android.view.View,
 ) : KeelCapabilityBroker.FileImporter {
     private data class Pending(
         val request: KeelCapabilityRequest,
@@ -43,6 +46,8 @@ class GuestFileImportController(
         val canPreview: Boolean,
     )
 
+    private val videos = mutableMapOf<String, GuestVideoPreview>()
+    private val pdfPreviews = mutableMapOf<String, GuestPdfPreview>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val cacheRoot by lazy(LazyThreadSafetyMode.NONE) {
         File(activity.cacheDir, "keel-guest-import").apply {
@@ -170,6 +175,9 @@ class GuestFileImportController(
         request: KeelCapabilityRequest,
         fileId: String,
         reference: Boolean,
+        external: Boolean,
+        page: String?,
+        placement: JSONObject?,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
         scope.launch {
@@ -177,14 +185,123 @@ class GuestFileImportController(
                 if (!reference) {
                     require(ownedCachedFile(request, fileId).canPreview) { "The attachment cannot be previewed" }
                 }
-                val dataUri = withContext(Dispatchers.IO) {
-                    openSource(request, UUID.fromString(fileId)).use { source -> buildPreviewDataUri(source) }
-                } ?: error("The attachment preview is unavailable")
-                completion(KeelCapabilityResult.success(JSONObject.quote(dataUri)))
+                val id = UUID.fromString(fileId)
+                if (placement != null) {
+                    require(reference && !external && page == null)
+                    placeVideo(request, id, VideoPlacement.parse(placement))
+                    completion(KeelCapabilityResult.success())
+                    return@launch
+                }
+                if (page != null) {
+                    require(reference && !external)
+                    completion(KeelCapabilityResult.success(pdfPage(request, id, page)))
+                    return@launch
+                }
+                val payload = withContext(Dispatchers.IO) {
+                    openSource(request, id).use { source -> previewPayload(source, reference && !external) }
+                }
+                if (payload == null) {
+                    require(reference) { "The attachment preview is unavailable" }
+                    openDocument(request, id)
+                    completion(KeelCapabilityResult.success())
+                } else {
+                    if (reference) requireCurrentReference(request, id)
+                    completion(KeelCapabilityResult.success(payload))
+                }
+            } catch (e: ActivityNotFoundException) {
+                completion(KeelCapabilityResult.failure("No application can open this document"))
             } catch (e: Exception) {
                 completion(KeelCapabilityResult.failure(e.message ?: "Could not preview the attachment"))
             }
         }
+    }
+
+    private fun previewPayload(source: KeelCapabilityBroker.FileImporter.UploadSource, allowText: Boolean): String? {
+        if (!allowText || !isTextPreview(source.name)) return buildPreviewDataUri(source)?.let { JSONObject.quote(it) }
+        val text = if (source.size <= 64 * 1024) {
+            String(source.read(0, source.size.toInt()), Charsets.UTF_8)
+        } else JSONObject.NULL
+        return JSONObject().put("name", source.name).put("text", text).toString()
+    }
+
+    private fun requireCurrentReference(request: KeelCapabilityRequest, id: UUID): GuestSelectedFile =
+        synchronized(registryLock) {
+            check(!closed) { "The browser closed" }
+            references[request.tabId]?.get(id) ?: error("The attachment is unavailable")
+        }
+
+    private suspend fun placeVideo(request: KeelCapabilityRequest, id: UUID, placement: VideoPlacement) {
+        val tab = request.tabId
+        val current = videos[tab]
+        if (placement.top == null) {
+            if (current != null && placement.closes(id, current.fileId, current.session)) {
+                videos.remove(tab)?.close()
+            }
+            return
+        }
+        val file = requireCurrentReference(request, id)
+        require(isVideoPreview(file.name) && GuestTabStore.activeTabId == tab) { "Invalid video preview" }
+        videos.remove(tab)?.close()
+        val viewer = GuestVideoPreview(activity, videoAnchor(), id, placement.session, placement.top)
+        videos[tab] = viewer
+        var descriptor: ParcelFileDescriptor? = null
+        try {
+            withContext(Dispatchers.IO) { descriptor = file.openBorrowed() }
+            check(videos[tab] === viewer && requireCurrentReference(request, id) === file && GuestTabStore.activeTabId == tab)
+            viewer.start(checkNotNull(descriptor), file.size)
+            descriptor = null
+        } catch (error: Exception) {
+            if (videos[tab] === viewer) videos.remove(tab)?.close()
+            throw error
+        } finally {
+            descriptor?.close()
+        }
+    }
+
+    fun showVideosFor(tab: String?) {
+        videos.forEach { (id, video) -> video.setVisible(id == tab) }
+    }
+
+    private suspend fun pdfPage(request: KeelCapabilityRequest, id: UUID, page: String): String {
+        val tab = request.tabId
+        val current = pdfPreviews[tab]
+        if (page == "close") {
+            if (current?.fileId == id) pdfPreviews.remove(tab)?.close()
+            return "null"
+        }
+        val file = requireCurrentReference(request, id)
+        require(file.name.endsWith(".pdf", ignoreCase = true) && GuestTabStore.activeTabId == tab) {
+            "PDF preview requires an active tab and a PDF attachment"
+        }
+        val reader = if (current != null && current.fileId == id) current else {
+            current?.close()
+            GuestPdfPreview(activity, file).also { pdfPreviews[tab] = it }
+        }
+        try {
+            val result = reader.page(page.toInt())
+            check(pdfPreviews[tab] === reader && requireCurrentReference(request, id) === file)
+            return result
+        } catch (error: Exception) {
+            if (pdfPreviews[tab] === reader) pdfPreviews.remove(tab)?.close()
+            throw error
+        }
+    }
+
+    private fun openDocument(request: KeelCapabilityRequest, id: UUID) {
+        val file = requireCurrentReference(request, id)
+        // The embedded Guest surface owns input focus, so the host Activity
+        // reports hasWindowFocus() == false even while its tab is on screen
+        // (and after the file picker overlay closes). Require only that the
+        // requesting tab is the active one before launching an external viewer.
+        check(GuestTabStore.activeTabId == request.tabId) {
+            "The preview requires an active tab"
+        }
+        val type = previewMime(file.name, file.type)
+            ?: error("This file type is not supported for preview")
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(file.previewUri(activity), type)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        activity.startActivity(intent)
     }
 
     override fun release(
@@ -203,6 +320,8 @@ class GuestFileImportController(
                             if (references[request.tabId]?.isEmpty() == true) references.remove(request.tabId)
                         }
                     }
+                    if (videos[request.tabId]?.fileId == id) videos.remove(request.tabId)?.close()
+                    if (pdfPreviews[request.tabId]?.fileId == id) pdfPreviews.remove(request.tabId)?.close()
                     owned?.close()
                     return@runOnUiThread completion(KeelCapabilityResult.success())
                 }
@@ -255,6 +374,8 @@ class GuestFileImportController(
 
     fun closeTab(tabId: String) {
         activity.runOnUiThread {
+            videos.remove(tabId)?.close()
+            pdfPreviews.remove(tabId)?.close()
             pending?.takeIf { it.request.tabId == tabId }?.let {
                 pending = null
                 it.completion(KeelCapabilityResult.failure("The guest tab closed"))
@@ -273,6 +394,10 @@ class GuestFileImportController(
     }
 
     fun close() {
+        videos.values.forEach { it.close() }
+        videos.clear()
+        pdfPreviews.values.forEach { it.close() }
+        pdfPreviews.clear()
         val currentPending: Pending?
         val retiredCached: List<File>
         val retiredRefs: List<GuestSelectedFile>
@@ -615,4 +740,69 @@ class GuestFileImportController(
 
 private fun JSONObject.putThumbnail(thumbnail: ByteArray?): JSONObject = apply {
     if (thumbnail != null) put("thumbnailBase64", Base64.encodeToString(thumbnail, Base64.NO_WRAP))
+}
+
+// Derive the outgoing Intent type from the allowed extension, never from provider metadata.
+private val previewTypes = mapOf(
+    "doc" to "application/msword",
+    "xls" to "application/vnd.ms-excel",
+    "ppt" to "application/vnd.ms-powerpoint",
+    "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "pdf" to "application/pdf",
+    "txt" to "text/plain",
+    "md" to "text/markdown",
+    "markdown" to "text/markdown",
+    "json" to "application/json",
+    "csv" to "text/csv",
+    "tsv" to "text/tab-separated-values",
+    "rtf" to "application/rtf",
+    "odt" to "application/vnd.oasis.opendocument.text",
+    "ods" to "application/vnd.oasis.opendocument.spreadsheet",
+    "odp" to "application/vnd.oasis.opendocument.presentation",
+    "pages" to "application/vnd.apple.pages",
+    "numbers" to "application/vnd.apple.numbers",
+    "key" to "application/vnd.apple.keynote",
+    "epub" to "application/epub+zip",
+    "mp4" to "video/mp4",
+    "mov" to "video/quicktime",
+    "m4v" to "video/x-m4v",
+    "webm" to "video/webm",
+    "mkv" to "video/x-matroska",
+    "avi" to "video/x-msvideo",
+    "mpeg" to "video/mpeg",
+    "mpg" to "video/mpeg",
+    "3gp" to "video/3gpp",
+    "mp3" to "audio/mpeg",
+    "m4a" to "audio/mp4",
+    "aac" to "audio/aac",
+    "wav" to "audio/wav",
+    "flac" to "audio/flac",
+    "ogg" to "audio/ogg",
+    "opus" to "audio/opus",
+    "aif" to "audio/aiff",
+    "aiff" to "audio/aiff",
+    "zip" to "application/zip",
+    "7z" to "application/x-7z-compressed",
+    "rar" to "application/vnd.rar",
+    "tar" to "application/x-tar",
+    "gz" to "application/gzip",
+    "tgz" to "application/gzip",
+    "bz2" to "application/x-bzip2",
+    "xz" to "application/x-xz",
+)
+
+internal fun isVideoPreview(name: String): Boolean =
+    previewTypes[name.substringAfterLast('.', "").lowercase()]?.startsWith("video/") == true
+
+internal fun isTextPreview(name: String): Boolean =
+    when (name.substringAfterLast('.', "").lowercase()) {
+        "txt", "md", "markdown", "json" -> true
+        else -> false
+    }
+
+internal fun previewMime(name: String, reported: String): String? {
+    if (reported.equals("application/vnd.android.package-archive", ignoreCase = true)) return null
+    return previewTypes[name.substringAfterLast('.', "").lowercase()]
 }

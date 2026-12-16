@@ -154,7 +154,9 @@ impl Default for RelayLimits {
             max_connections: 8192,
             max_channels_per_endpoint: 256,
             max_frame_bytes: 8 * 1024 * 1024 + 64,
-            queue_messages: 256,
+            // Allow 16 KiB reliable stream bursts (e.g. >4 MiB uploads = >256 frames)
+            // without tripping the slot cap before `queue_bytes` (16 MiB).
+            queue_messages: 4096,
             queue_bytes: 16 * 1024 * 1024,
             authentication_timeout_secs: 10,
             connect_timeout_secs: 10,
@@ -221,5 +223,19 @@ mod tests {
         assert!(!valid_endpoint(""));
         assert!(!valid_endpoint("line\nbreak"));
         assert!(valid_endpoint("opaque/endpoint:1"));
+    }
+
+    #[test]
+    fn default_limits_accommodate_sixteen_kib_stream_bursts() {
+        let limits = RelayLimits::default();
+        assert!(limits.validate().is_ok());
+        let sixteen_kib_frames_in_byte_budget = (limits.queue_bytes as usize) / (16 * 1024);
+        assert!(
+            limits.queue_messages >= sixteen_kib_frames_in_byte_budget,
+            "default queue_messages ({}) must at least hold a full queue_bytes ({}) burst of 16 KiB chunks ({})",
+            limits.queue_messages,
+            limits.queue_bytes,
+            sixteen_kib_frames_in_byte_budget
+        );
     }
 }

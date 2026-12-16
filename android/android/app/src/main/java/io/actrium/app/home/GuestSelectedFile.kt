@@ -1,6 +1,7 @@
 package io.actrium.app.home
 
 import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
@@ -9,6 +10,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import java.io.Closeable
 import java.io.File
 import java.io.FileDescriptor
@@ -39,6 +41,7 @@ class GuestSelectedFile private constructor(
     val initialStat: StructStat,
     private val openSource: () -> ParcelFileDescriptor,
     private val temporaryCopy: File?,
+    private val documentUri: Uri? = null,
 ) : Closeable {
 
     /** Open a fresh descriptor validated against the selection-time stat. */
@@ -52,6 +55,14 @@ class GuestSelectedFile private constructor(
             runCatching { fresh.close() }
             throw e
         }
+    }
+
+    fun previewUri(context: Context): Uri {
+        val uri = documentUri ?: FileProvider.getUriForFile(
+            context, "${context.packageName}.fileprovider", checkNotNull(temporaryCopy), name,
+        )
+        require(uri.scheme == ContentResolver.SCHEME_CONTENT) { "Invalid selected document URI" }
+        return uri
     }
 
     override fun close() {
@@ -95,6 +106,7 @@ class GuestSelectedFile private constructor(
                     initialStat = stat,
                     openSource = opener,
                     temporaryCopy = null,
+                    documentUri = uri,
                 )
             } catch (e: Exception) {
                 runCatching { pinned.close() }

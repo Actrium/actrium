@@ -61,6 +61,10 @@ pub struct ActrDescriptor {
 pub struct WorkloadDescriptor {
     pub profile: String,
     pub entry: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config: BTreeMap<String, crate::deployment::ConfigField>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub http: BTreeMap<String, crate::deployment::HttpBinding>,
     #[serde(
         default,
         rename = "rpc-contract",
@@ -354,7 +358,7 @@ impl ActrPackageManifest {
         self.read_privacy_contract_with(|path| self.read_declared_file(bytes, path, max_bytes))
     }
 
-    pub(crate) fn read_privacy_contract_with(
+    pub fn read_privacy_contract_with(
         &self,
         read: impl Fn(&str) -> Result<Vec<u8>, PackError>,
     ) -> Result<Option<PackagePrivacyContract>, PackError> {
@@ -390,6 +394,7 @@ impl ActrPackageManifest {
             ));
         }
         validate_package_path(&self.workload.entry)?;
+        crate::deployment::validate_fields(&self.workload)?;
         if let Some(wasm) = &self.workload.wasm {
             if self.workload.profile != COMPONENT_PROFILE_V1 {
                 return Err(PackError::InvalidPackage(
@@ -922,6 +927,8 @@ mod tests {
                 version: "0.1.0".to_string(),
             },
             workload: WorkloadDescriptor {
+                config: Default::default(),
+                http: Default::default(),
                 profile: KEEL_GUEST_PROFILE_V1.to_string(),
                 entry: "workload/guest.js".to_string(),
                 rpc_contract: None,

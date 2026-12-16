@@ -149,16 +149,28 @@ struct Tab: Identifiable {
     var groupId: UUID?
 
     /// Guest application script (deprecated; use the panel scripts instead).
-    var guestScript: String?
+    var guestScript: String? {
+        didSet {
+            if unifiedScript == nil && leftPanelScript == nil { refreshScriptFingerprint() }
+        }
+    }
 
     /// Left panel script (menu.js) for the legacy dual-engine architecture.
-    var leftPanelScript: String?
+    var leftPanelScript: String? {
+        didSet {
+            if unifiedScript == nil { refreshScriptFingerprint() }
+        }
+    }
 
     /// Right extension panel script (ext.js) for the legacy dual-engine architecture.
     var rightPanelScript: String?
 
     /// v2.0 unified script (unified-app.js) for the single-engine architecture.
-    var unifiedScript: String?
+    var unifiedScript: String? {
+        didSet { refreshScriptFingerprint() }
+    }
+
+    private var scriptFingerprint: String?
 
     /// Verified-bytes source for the renderer (15-B B4, 05 §8.2): digest-addressed
     /// extraction directory of the package this tab renders. The renderer prefers
@@ -273,6 +285,7 @@ struct Tab: Identifiable {
         self.backgroundColor = backgroundColor ?? "#ffffff"
         self.appIcon = appIcon
         self.verifiedAppName = verifiedAppName
+        refreshScriptFingerprint()
     }
 
     // MARK: - Content Type Detection
@@ -310,17 +323,20 @@ struct Tab: Identifiable {
         return result
     }
 
+    // SwiftUI reads contentType repeatedly for every tab during layout.
+    private mutating func refreshScriptFingerprint() {
+        if let script = unifiedScript {
+            scriptFingerprint = "script.\(script.stableHash)"
+        } else if let script = leftPanelScript ?? guestScript {
+            scriptFingerprint = "legacy.\(script.stableHash)"
+        } else {
+            scriptFingerprint = nil
+        }
+    }
+
     /// Bundle fingerprint identifying a React Native application for XPC reuse.
     var bundleFingerprint: String? {
-        // Prefer the unifiedScript hash as the fingerprint.
-        if let script = unifiedScript {
-            return "script.\(script.stableHash)"
-        }
-
-        // Legacy fallback: use leftPanelScript or guestScript.
-        if let script = leftPanelScript ?? guestScript {
-            return "legacy.\(script.stableHash)"
-        }
+        if let scriptFingerprint { return scriptFingerprint }
 
         // contractName identifies Host/Guest compatibility, not the application.
         // Using it as a process fingerprint can co-locate unrelated applications

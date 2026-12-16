@@ -11,6 +11,7 @@ internal interface IActrTabPresentation : IDisposable
     Task AttachAsync(ActrRendererView view, CancellationToken cancellation);
     void SetActive(bool active);
     void RequestFocus();
+    Task<Bitmap> CaptureSnapshotAsync();
 }
 
 internal sealed class ActrChildWindowPresentation : IActrTabPresentation
@@ -93,6 +94,35 @@ internal sealed class ActrChildWindowPresentation : IActrTabPresentation
     {
         if (view is { } renderer)
             _ = DispatchAsync(renderer.SendAsync<object>("focus", null));
+    }
+
+    public Task<Bitmap> CaptureSnapshotAsync()
+    {
+        var renderer = view ?? throw new InvalidOperationException("RNW view is detached.");
+        return Task.Run(() => ReadSnapshotAsync(renderer));
+    }
+
+    private static async Task<Bitmap> ReadSnapshotAsync(ActrRendererView renderer)
+    {
+        var reply = await renderer.SendAsync<object>("snapshot", null).ConfigureAwait(false);
+        if (reply.ValueKind != JsonValueKind.Object ||
+            !reply.TryGetProperty("width", out var w) || !w.TryGetInt32(out var width) || width is < 1 or > 512 ||
+            !reply.TryGetProperty("height", out var h) || !h.TryGetInt32(out var height) || height is < 1 or > 512 ||
+            !reply.TryGetProperty("bgra", out var data) || !data.TryGetBytesFromBase64(out var pixels) ||
+            pixels.Length != width * height * 4)
+            throw new InvalidDataException("Invalid RNW thumbnail.");
+
+        var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+        try
+        {
+            using var source = new Bitmap(width, height, width * 4,
+                System.Drawing.Imaging.PixelFormat.Format32bppPArgb, pin.AddrOfPinnedObject());
+            return new Bitmap(source);
+        }
+        finally
+        {
+            pin.Free();
+        }
     }
 
     private async void SizeChanged(object? sender, EventArgs args)

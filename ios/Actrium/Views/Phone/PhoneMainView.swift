@@ -25,6 +25,28 @@ struct PhoneMainView: View {
         viewModel.currentTab
     }
 
+    /// The Library page the current tab shows, when it is one of the two
+    /// tab-backed pages the switcher toggles between.
+    private func librarySection(for type: SystemTabType?) -> PhoneLibrarySwitcher.Section? {
+        switch type {
+        case .bookmarks: return .favorites
+        case .history: return .history
+        default: return nil
+        }
+    }
+
+    private func librarySwitcher(selection: PhoneLibrarySwitcher.Section) -> some View {
+        PhoneLibrarySwitcher(selection: selection) { section in
+            switch section {
+            case .favorites:
+                // Navigate in place; the switcher stays above the page.
+                viewModel.submitAddress("about:bookmarks")
+            case .history:
+                viewModel.submitAddress("about:history")
+            }
+        }
+    }
+
     var body: some View {
         ZStack {
             ActriumTheme.workspaceBackground
@@ -32,28 +54,60 @@ struct PhoneMainView: View {
 
             if let tab = currentTab {
                 // A fresh tab with no address yet renders the phone start page
-                // (Favorites / History switcher over a four-column tile grid)
-                // instead of the blank RN shell, mirroring the macOS shell.
+                // (the Favorites grid below the shared Favorites / History
+                // switcher) instead of the blank RN shell, mirroring the macOS
+                // shell.
                 if tab.isPhoneStartPage {
-                    PhoneStartPageView(
-                        bookmarks: startPageBookmarks,
-                        historyItems: historyVM.recentItems,
-                        onOpen: { url in
-                            viewModel.openHistoryEntry(url)
+                    VStack(spacing: 0) {
+                        librarySwitcher(selection: .favorites)
+                        PhoneStartPageView(
+                            bookmarks: startPageBookmarks,
+                            onOpen: { url in
+                                viewModel.openHistoryEntry(url)
+                            },
+                            onOpenInNewTab: { url in
+                                viewModel.openHistoryEntry(url, inNewTab: true)
+                            },
+                            onDeleteBookmark: { address in
+                                _ = BrowserDataRepository.shared.deleteBookmark(address: address)
+                                viewModel.refreshBookmarks()
+                                startPageBookmarks = BrowserDataRepository.shared.loadBookmarks(limit: 24)
+                            }
+                        )
+                        .id(tab.id)
+                        .onAppear {
+                            startPageBookmarks = BrowserDataRepository.shared.loadBookmarks(limit: 24)
                         }
-                    )
-                    .id(tab.id)
-                    .onAppear {
-                        startPageBookmarks = BrowserDataRepository.shared.loadBookmarks(limit: 24)
-                        historyVM.loadRecent(limit: 24)
+                    }
+                } else if let librarySection = librarySection(for: tab.systemTabType) {
+                    // Tab-backed Library pages fill the screen like a web page:
+                    // the runtime paints edge to edge behind the status bar,
+                    // the floating switcher and the floating toolbar. The
+                    // switcher is overlaid on top so Favorites and History
+                    // toggle in this tab instead of opening another one, and
+                    // the runtime clears it with a top inset so the list
+                    // starts below it.
+                    ZStack(alignment: .top) {
+                        PhoneBrowserView(
+                            tab: tab,
+                            viewModel: viewModel,
+                            historyVM: historyVM,
+                            hostInsetsContent: true
+                        )
+                        .id(tab.id)
+                        .ignoresSafeArea(.container, edges: .all)
+
+                        librarySwitcher(selection: librarySection)
                     }
                 } else {
-                    // Stay inside the safe area (which already includes
-                    // PhoneSafariToolbar via .safeAreaInset below) so guests
-                    // get the visible viewport instead of rendering under the
-                    // status bar and the floating bottom toolbar.
+                    // Both web pages and Guest pages fill the screen like
+                    // Safari: content runs under the status bar and the
+                    // floating bottom controls. Only the container safe area
+                    // is ignored so keyboard avoidance still works while
+                    // editing the address.
                     PhoneBrowserView(tab: tab, viewModel: viewModel, historyVM: historyVM)
                         .id(tab.id)
+                        .ignoresSafeArea(.container, edges: .all)
                 }
             }
         }
@@ -63,6 +117,11 @@ struct PhoneMainView: View {
                 viewModel: viewModel,
                 onTabs: presentTabSwitcher
             )
+            // Only the start page stops above this inset, so paint it with the
+            // workspace colour instead of leaving the window's black behind the
+            // floating toolbar. Web, Guest and Library pages run behind the
+            // toolbar themselves, so they stay transparent.
+            .background(currentTab?.isPhoneStartPage == true ? ActriumTheme.workspaceBackground : Color.clear)
         }
         .fullScreenCover(isPresented: $isTabSwitcherPresented) {
             // The switcher draws its own search/overflow and new-tab/segment/done
@@ -82,21 +141,35 @@ struct PhoneMainView: View {
         }
         .onAppear {
             // Launching with no tab at all — nothing restored to an address —
-            // lands on the start page rather than an empty shell: open a fresh
-            // tab, which renders the start page until an address is entered.
-            // Defer one runloop tick so a cold-launch universal link can claim
-            // the launch instead: it sets currentTabId during scene connection,
-            // and this re-check then finds a tab and creates nothing — no
-            // stray blank tab next to the linked one. addNewTab already focuses
-            // and saves; no switchToTab needed.
+            // lands on the Favorites (Bookmarks) Library page rather than an
+            // empty shell: open a fresh tab and navigate it there. Defer one
+            // runloop tick so a cold-launch universal link can claim the launch
+            // instead: it sets currentTabId during scene connection, and this
+            // re-check then finds a tab and creates nothing — no stray tab next
+            // to the linked one. addNewTab already focuses and saves; no
+            // switchToTab needed.
             DispatchQueue.main.async {
                 if viewModel.currentTab == nil {
                     viewModel.addNewTab()
+                    // A fresh phone tab starts on the Favorites (Bookmarks)
+                    // page, matching the switcher's "new tab" behavior.
+                    viewModel.submitAddress("about:bookmarks")
                 }
             }
         }
         .onChange(of: viewModel.currentTabId) { _, newValue in
             viewModel.fullscreenTabId = newValue
+        }
+        // A cached Guest root survives the switcher, so forward the visible
+        // tab's foreground state explicitly instead of relying on SwiftUI's
+        // disappear lifecycle, which differs between sheets and covers.
+        .onChange(of: isTabSwitcherPresented) { _, presented in
+            guard let tab = currentTab, !tab.isWebPage else { return }
+            ActriumReactNativeHost.shared.updateTabForeground(
+                tabId: tab.id,
+                windowId: viewModel.windowId,
+                isForeground: !presented
+            )
         }
         .onReceive(NotificationCenter.default.publisher(for: .exitFullscreenFromRN)) { _ in
             // RN requests to leave the page: on iOS that surface is the tab switcher.
@@ -158,18 +231,11 @@ struct PhoneMainView: View {
             appId: appId
         )
         // A cold launch can race the deferred welcome tab: onOpenURL may find
-        // the fresh start-page tab already appended. That tab is still blank,
-        // so take its slot instead of appending a second one — otherwise the
-        // strip keeps a stray blank tab next to the linked app.
-        if let index = viewModel.tabs.firstIndex(where: { $0.id == viewModel.currentTabId }),
-           viewModel.tabs[index].isPhoneStartPage {
-            viewModel.tabs[index] = newTab
-            viewModel.tabSlotPositions[newTab.id] = index
-        } else {
-            viewModel.tabs.append(newTab)
-            viewModel.tabSlotPositions[newTab.id] = viewModel.tabs.count - 1
-        }
-        viewModel.currentTabId = newTab.id
+        // the fresh start-page tab already converted to the Bookmarks Library
+        // page. Reuse that untouched placeholder instead of appending a second
+        // tab, otherwise the strip keeps a stray Bookmarks tab next to the
+        // linked app.
+        viewModel.adoptUniversalLinkTab(newTab)
         isTabSwitcherPresented = false
     }
 

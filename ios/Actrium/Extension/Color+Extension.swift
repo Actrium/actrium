@@ -47,12 +47,13 @@ extension Color {
 		let themeManager = ThemeManager.shared
 
 		if themeManager.isSystemTheme {
-			// Follow System Settings
-			let dynamicUIColor = UIColor { traitCollection in
+			// Follow System Settings. Keep the colour dynamic: resolving it to a
+			// CGColor here would freeze the style in effect when the view body
+			// ran, so the chrome would not follow a live light/dark switch.
+			return Color(uiColor: UIColor { traitCollection in
 				let hex = (traitCollection.userInterfaceStyle == .dark) ? dark : light
 				return UIColor(Color(hex: hex, opacity: opacity))
-			}
-			return Color(dynamicUIColor.cgColor)
+			})
 		} else {
 			// Use application settings
 			return themeManager.isDarkMode

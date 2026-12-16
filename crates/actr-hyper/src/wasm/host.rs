@@ -6,7 +6,7 @@
 //!
 //! # Contract
 //!
-//! The guest component must implement the `actr:workload@0.8.0`
+//! The guest component must implement the `actr:workload@0.9.0`
 //! `actr-workload-guest-v2` world defined in
 //! `crates/actr-framework/wit-v2/actr-workload.wit`. That contract carries one
 //! `dispatch(envelope, ctx)` export for inbound RPC plus seventeen observation
@@ -50,10 +50,11 @@ use wasmtime_wasi::p2::bindings::filesystem::preopens::Host as WasiPreopens;
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use crate::config::{WasiDataGrant, WasmRuntimeLimits};
+use crate::https_stream::StreamActivations;
 use crate::request_scope::RequestScope;
 use crate::workload::{HostAbiFn, InvocationContext};
 
-use super::host_v2::WasmWorkloadV2;
+use super::host_v2::{GuestBindings, WasmWorkloadV2};
 use super::runtime_limits::{
     EpochTicker, StoreResourceLimiter, acquire_compile, record_compile_failure,
     record_resource_denial,
@@ -117,7 +118,7 @@ fn build_engine(limits: &WasmRuntimeLimits) -> WasmResult<Engine> {
 ///   that transitively imports WASI interfaces);
 /// - a per-invocation table keyed by `ctx-token`, holding the
 ///   [`InvocationContext`] + [`HostAbiFn`] for every in-flight dispatch on
-///   the 0.6.0 async world — installed before `call_dispatch` and retired
+///   the 0.9.0 async world — installed before `call_dispatch` and retired
 ///   after, so the Accessor-based host imports recover the right per-call
 ///   state without a shared single slot that would cross-talk;
 /// - stream callback token tracking, so a callback registered during one
@@ -125,11 +126,13 @@ fn build_engine(limits: &WasmRuntimeLimits) -> WasmResult<Engine> {
 /// - issue #346 per-store resource limits (memory/table/instance caps).
 pub(crate) struct HostState {
     wasi: WasiCtx,
+    pub(super) workload_config: Arc<[u8]>,
     pub(super) egress: Option<Arc<crate::egress::EgressBroker>>,
+    pub(super) https_streams: Arc<crate::https_stream::HttpsStreams>,
     egress_token: Option<u64>,
     isolate_wasi_runtime: bool,
     table: ResourceTable,
-    /// Per-invocation table keyed by `ctx-token`, used by the V2 (0.6.0
+    /// Per-invocation table keyed by `ctx-token`, used by the V2 (0.9.0
     /// async world) Accessor-based host imports. Each in-flight invocation
     /// keys its own `HostAbiFn` / `InvocationContext` by its token, so the
     /// static Accessor import methods recover the correct one without a
@@ -196,6 +199,7 @@ pub(crate) struct InvocationEntry {
     pub(super) active_egress: ActiveEgress,
     pub(super) uncertain_egress: EgressIds,
     pub(super) cancelled_egress: EgressIds,
+    pub(super) stream_activations: Arc<StreamActivations>,
     pub(super) pending_reply: Option<ReplyOutcome>,
     pub(crate) host_abi: HostAbiFn,
     pub(crate) reply_deliver: Option<Arc<dyn Deliver>>,
@@ -363,7 +367,11 @@ impl HostState {
     pub(crate) fn new(limits: &WasmRuntimeLimits) -> Self {
         Self {
             wasi: WasiCtxBuilder::new().inherit_stdio().build(),
+            workload_config: Arc::from(b"{}".as_slice()),
             egress: None,
+            https_streams: Arc::new(crate::https_stream::HttpsStreams::new(
+                tokio_util::sync::CancellationToken::new(),
+            )),
             egress_token: None,
             isolate_wasi_runtime: false,
             table: ResourceTable::new(),
@@ -375,15 +383,23 @@ impl HostState {
         }
     }
 
-    pub(super) fn install_egress(&mut self, egress: Option<Arc<crate::egress::EgressBroker>>) {
-        if egress.is_some() {
-            self.wasi = WasiCtxBuilder::new()
+    pub(super) fn with_guest(
+        limits: &WasmRuntimeLimits,
+        guest: GuestBindings,
+        https_streams: Arc<crate::https_stream::HttpsStreams>,
+    ) -> Self {
+        let mut state = Self::new(limits);
+        if guest.egress.is_some() {
+            state.wasi = WasiCtxBuilder::new()
                 .allow_tcp(false)
                 .allow_udp(false)
                 .allow_ip_name_lookup(false)
                 .build();
         }
-        self.egress = egress;
+        state.workload_config = guest.workload_config;
+        state.egress = guest.egress;
+        state.https_streams = https_streams;
+        state
     }
 
     pub(super) fn set_egress_token(&mut self, token: Option<u64>) {
@@ -608,6 +624,9 @@ impl HostState {
                 .as_ref()
                 .map(|_| Arc::new(AtomicBool::new(false)))
         });
+        let stream_activations = request_scope
+            .as_deref()
+            .map_or_else(Arc::default, RequestScope::https_stream_activations);
         self.invocations.insert(
             token,
             InvocationEntry {
@@ -617,6 +636,7 @@ impl HostState {
                 active_egress: Arc::default(),
                 uncertain_egress: Arc::default(),
                 cancelled_egress: Arc::default(),
+                stream_activations,
                 pending_reply: None,
                 host_abi,
                 reply_deliver,
@@ -904,6 +924,15 @@ impl HostState {
             .map(|entry| entry.cancelled_egress.clone())
     }
 
+    pub(super) fn invocation_stream_activations(
+        &self,
+        token: u64,
+    ) -> Option<Arc<StreamActivations>> {
+        self.invocations
+            .get(&token)
+            .map(|entry| entry.stream_activations.clone())
+    }
+
     pub(super) fn flush_pending_reply(&mut self, token: u64) {
         if let Some(entry) = self.invocations.get_mut(&token)
             && let Some(outcome) = entry.pending_reply.take()
@@ -998,7 +1027,7 @@ pub struct WasmHost {
     component: Component,
     limits: WasmRuntimeLimits,
     epoch_ticker: Arc<EpochTicker>,
-    /// Whether this component imports the v0.6 host interface used by the
+    /// Whether this component imports the host functions used by the
     /// explicit reply boundary. Components that do not import it (notably the
     /// C and Go V2 examples) retain the dispatch-return reply contract.
     uses_explicit_reply_boundary: bool,
@@ -1046,7 +1075,7 @@ impl WasmHost {
                     "this .actr package was built by an old SDK (wit-bindgen \
                      <= 0.57 async-lift ABI), which wasmtime rejects per \
                      the Component Model spec. Rebuild it with the current SDK, \
-                     which emits the supported actr:workload@0.8.0 async-world \
+                     which emits the supported actr:workload@0.9.0 async-world \
                      ABI. wasmtime reported: {raw}"
                 ));
             }
@@ -1067,7 +1096,7 @@ impl WasmHost {
                 .component_type()
                 .imports(&engine)
                 .any(|(name, import)| {
-                    name == "actr:workload/host@0.8.0"
+                    name == "actr:workload/host@0.9.0"
                         && matches!(
                             &import.ty,
                             ComponentItem::ComponentInstance(interface)
@@ -1088,14 +1117,13 @@ impl WasmHost {
     /// Instantiate the component into a runnable internal workload.
     ///
     /// Probes the component's exported world and rejects anything that is not
-    /// the sole supported `actr:workload@0.8.0` async world, then instantiates
+    /// the sole supported `actr:workload@0.9.0` async world, then instantiates
     /// it on the `run_concurrent` async path via [`WasmWorkloadV2::instantiate`].
-    /// Retired `@0.1.0` through `@0.5.0` packages (or an unrecognised world)
-    /// are rejected with an actionable rebuild hint rather than loaded.
+    /// Retired worlds are rejected with a rebuild hint.
     ///
     /// Builds a fresh [`Linker`] per instance (cheap) inside the V2
     /// instantiation helper, registers WASI p2 as well as the generated
-    /// `actr:workload/host@0.6.0` linker, and runs `Component::instantiate_async`.
+    /// `actr:workload/host@0.9.0` linker, and runs `Component::instantiate_async`.
     #[cfg(any(test, feature = "test-utils"))]
     pub(crate) async fn instantiate(
         &self,
@@ -1104,10 +1132,21 @@ impl WasmHost {
         self.instantiate_scoped(wasi_data, None).await
     }
 
+    #[cfg(any(test, feature = "test-utils"))]
     pub(crate) async fn instantiate_scoped(
         &self,
         wasi_data: Option<WasiDataGrant<'_>>,
         egress: Option<Arc<crate::egress::EgressBroker>>,
+    ) -> WasmResult<WasmWorkloadV2> {
+        self.instantiate_configured(wasi_data, egress, Arc::from(b"{}".as_slice()))
+            .await
+    }
+
+    pub(crate) async fn instantiate_configured(
+        &self,
+        wasi_data: Option<WasiDataGrant<'_>>,
+        egress: Option<Arc<crate::egress::EgressBroker>>,
+        workload_config: Arc<[u8]>,
     ) -> WasmResult<WasmWorkloadV2> {
         probe_world(&self.component, &self.engine)?;
         WasmWorkloadV2::instantiate(
@@ -1117,7 +1156,10 @@ impl WasmHost {
             Arc::clone(&self.epoch_ticker),
             self.uses_explicit_reply_boundary,
             wasi_data,
-            egress,
+            GuestBindings {
+                egress,
+                workload_config,
+            },
         )
         .await
     }
@@ -1127,122 +1169,42 @@ impl WasmHost {
 // World probing
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Reject a compiled [`Component`] unless it implements the sole supported
-/// `actr:workload@0.8.0` async world. The decision is grounded purely in the
-/// component's exported instance types — never reads the `.actr` manifest —
-/// so it reflects what the binary actually exports.
-///
-/// A component exporting a retired world (`@0.1.0` synchronous, the
-/// `@0.2.0`/`@0.3.0` async worlds, the pre-state-hook `@0.4.0`, or the
-/// pre-EXPLICIT-reply `@0.5.0`) — or no recognised world at all — is rejected
-/// with an actionable rebuild hint. Older packages must be rebuilt with the
-/// current SDK, which emits only the 0.8.0 async-world ABI.
+/// Check the binary's exported workload interface independently of the manifest.
 fn probe_world(component: &Component, engine: &Engine) -> WasmResult<()> {
-    let mut saw_v08 = false;
-    let mut saw_v07 = false;
-    let mut saw_v06 = false;
-    let mut saw_v5 = false;
-    let mut saw_v4 = false;
-    let mut saw_v3 = false;
-    let mut saw_v2 = false;
-    let mut saw_v1 = false;
-    for (name, _item) in component.component_type().exports(engine) {
-        if name == "actr:workload/workload@0.8.0" {
-            saw_v08 = true;
-        } else if name.starts_with("actr:workload/workload@0.7.0") {
-            saw_v07 = true;
-        } else if name.starts_with("actr:workload/workload@0.6.0") {
-            saw_v06 = true;
-        } else if name.starts_with("actr:workload/workload@0.5.0") {
-            saw_v5 = true;
-        } else if name.starts_with("actr:workload/workload@0.4.0") {
-            saw_v4 = true;
-        } else if name.starts_with("actr:workload/workload@0.3.0") {
-            saw_v3 = true;
-        } else if name.starts_with("actr:workload/workload@0.2.0") {
-            saw_v2 = true;
-        } else if name.starts_with("actr:workload/workload@0.1.0") {
-            saw_v1 = true;
+    let ty = component.component_type();
+    let mut worlds = ty
+        .exports(engine)
+        .filter_map(|(name, _)| name.strip_prefix("actr:workload/workload@"));
+    let version = worlds.next().unwrap_or_default();
+    if worlds.next().is_some() {
+        return Err(WasmError::LoadFailed(
+            "component exports multiple actr:workload/workload ABI versions. \
+             Rebuild with the current SDK to export only actr:workload@0.9.0"
+                .to_string(),
+        ));
+    }
+    let reason = match version {
+        "0.9.0" => return Ok(()),
+        "0.8.0" => "the HTTPS host imports have changed",
+        "0.7.0" => "the Actr identity record has changed",
+        "0.6.0" => "the async world has changed",
+        "0.5.0" => "the world predates the EXPLICIT reply boundary",
+        "0.4.0" => "the world lacks the on-webrtc-state-changed export",
+        "0.3.0" => "the host calls lack a payload-type lane",
+        "0.2.0" => "the host calls lack a caller-selected timeout",
+        "0.1.0" => "the world uses synchronous calls",
+        _ => {
+            return Err(WasmError::LoadFailed(
+                "component exports no recognised actr:workload/workload world \
+                 (expected @0.9.0). Rebuild the package with the current SDK"
+                    .to_string(),
+            ));
         }
-    }
-    let recognized_worlds = u8::from(saw_v1)
-        + u8::from(saw_v2)
-        + u8::from(saw_v3)
-        + u8::from(saw_v4)
-        + u8::from(saw_v5)
-        + u8::from(saw_v06)
-        + u8::from(saw_v07)
-        + u8::from(saw_v08);
-    if saw_v08 && recognized_worlds == 1 {
-        return Ok(());
-    }
-    if recognized_worlds > 1 {
-        return Err(WasmError::LoadFailed(
-            "component exports multiple actr:workload/workload ABI versions; \
-             a package must implement exactly one world (rebuild with the current \
-             SDK, which emits only @0.8.0)"
-                .to_string(),
-        ));
-    }
-    if saw_v07 {
-        return Err(WasmError::LoadFailed(
-            "component exports the retired actr:workload@0.7.0 world with the old Actr identity record; rebuild the package with the current SDK, which emits actr:workload@0.8.0".to_string(),
-        ));
-    }
-    if saw_v5 {
-        return Err(WasmError::LoadFailed(
-            "component exports the retired actr:workload@0.5.0 async world, whose \
-             invocation context and host imports predate the EXPLICIT reply \
-             boundary; rebuild the package with the current SDK, which emits \
-             actr:workload@0.8.0"
-                .to_string(),
-        ));
-    }
-    if saw_v06 {
-        return Err(WasmError::LoadFailed(
-            "component exports the retired actr:workload@0.6.0 async world; rebuild the \
-             package with the current SDK, which emits actr:workload@0.8.0"
-                .to_string(),
-        ));
-    }
-    if saw_v4 {
-        return Err(WasmError::LoadFailed(
-            "component exports the retired actr:workload@0.4.0 async world, which \
-             predates the required on-webrtc-state-changed guest export; rebuild \
-             the package with the current SDK, which emits actr:workload@0.8.0"
-                .to_string(),
-        ));
-    }
-    if saw_v3 {
-        return Err(WasmError::LoadFailed(
-            "component exports the retired actr:workload@0.3.0 async world, whose \
-             host call imports do not carry the declared payload-type lane; \
-             rebuild the package with the current SDK, which emits \
-             actr:workload@0.8.0"
-                .to_string(),
-        ));
-    }
-    if saw_v2 {
-        return Err(WasmError::LoadFailed(
-            "component exports the retired actr:workload@0.2.0 async world, whose \
-             host call imports do not carry a caller-selected timeout; rebuild the \
-             package with the current SDK, which emits actr:workload@0.8.0"
-                .to_string(),
-        ));
-    }
-    if saw_v1 {
-        return Err(WasmError::LoadFailed(
-            "component exports the retired actr:workload@0.1.0 synchronous world; \
-             rebuild the package with the current SDK, which emits only the \
-             actr:workload@0.8.0 async-world ABI"
-                .to_string(),
-        ));
-    }
-    Err(WasmError::LoadFailed(
-        "component exports no recognised actr:workload/workload world \
-         (expected @0.8.0); rebuild the package with a current SDK"
-            .to_string(),
-    ))
+    };
+    Err(WasmError::LoadFailed(format!(
+        "component exports the retired actr:workload@{version} world ({reason}). \
+         Please rebuild the package with the current SDK, which emits actr:workload@0.9.0"
+    )))
 }
 
 /// Convert the invocation timeout into an epoch deadline (tick count).

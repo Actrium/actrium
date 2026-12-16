@@ -53,12 +53,10 @@
     <Compile Include="..\src\BrowserExternalProtocolPolicy.cs" Link="BrowserExternalProtocolPolicy.cs" />
     <Compile Include="..\src\BrowserFindPolicy.cs" Link="BrowserFindPolicy.cs" />
     <Compile Include="..\src\BrowserGlyphs.cs" Link="BrowserGlyphs.cs" />
-    <Compile Include="..\src\BrowserBookmarksDocumentPolicy.cs" Link="BrowserBookmarksDocumentPolicy.cs" />
     <Compile Include="..\src\BrowserBookmarkStore.cs" Link="BrowserBookmarkStore.cs" />
-    <Compile Include="..\src\BrowserHistoryDocumentPolicy.cs" Link="BrowserHistoryDocumentPolicy.cs" />
     <Compile Include="..\src\BrowserHistoryStore.cs" Link="BrowserHistoryStore.cs" />
+    <Compile Include="..\src\BrowserLibrarySnapshot.cs" Link="BrowserLibrarySnapshot.cs" />
     <Compile Include="..\src\BrowserStartPagePolicy.cs" Link="BrowserStartPagePolicy.cs" />
-    <Compile Include="..\src\BrowserLocalListDocumentPolicy.cs" Link="BrowserLocalListDocumentPolicy.cs" />
     <Compile Include="..\src\BrowserMenuCommand.cs" Link="BrowserMenuCommand.cs" />
     <Compile Include="..\src\BrowserMenuModel.cs" Link="BrowserMenuModel.cs" />
     <Compile Include="..\src\BrowserNavigationErrorPolicy.cs" Link="BrowserNavigationErrorPolicy.cs" />

@@ -489,6 +489,8 @@ export const Supramark = declareHostComponent<{
   theme?: 'light' | 'dark';
   paddingHorizontal?: number;
   variant?: 'error';
+  /** Receives untrusted HTML as text when the user taps a :::html card. */
+  onOpenHtmlPage?: (page: { title: string; html: string }) => void;
 }>('Supramark');
 export const ImageBackground = asComponent<ImageBackgroundProps>(_components.ImageBackground);
 // Scrolling

@@ -4,7 +4,7 @@ using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-internal static class Program
+internal static partial class Program
 {
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
@@ -12,6 +12,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         var privateClose = args is ["--private-close"];
+        var libraryPages = args is ["--library-pages", _, _];
         if (!privateClose && args.Length != 3)
             throw new ArgumentException("Expected a trusted profile, a signed Guest and the portable Helper path.");
         var assembly = Assembly.Load("Actrium");
@@ -19,6 +20,8 @@ internal static class Program
         var profileVariable = (string)pathsType.GetField("UserDataRootEnvironmentVariable")!.GetRawConstantValue()!;
         if (privateClose)
             return PrivateWindowStorageProbe.Run(assembly, profileVariable);
+        if (libraryPages)
+            return RunLibraryPagesProbe(assembly, profileVariable, args[1], args[2]);
 
         Environment.SetEnvironmentVariable(profileVariable, args[0]);
         Environment.SetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER", args[2]);
@@ -80,6 +83,7 @@ internal static class Program
         if (Value(tab, "ActrOpenError") is string guestError)
             throw new InvalidOperationException($"The signed Guest failed to open: {guestError}.");
 
+        await VerifyThumbnailAsync(tab);
         await VerifyBlockedPopupAsync(form, browser, nextPage);
 
         var intercepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -103,7 +107,10 @@ internal static class Program
             throw new InvalidOperationException("The Guest tab lost its address.");
         VerifySavedGuestAddress(form, guest);
 
+        var guestSnapshot = Value(tab, "Snapshot");
         Navigate(nextPage);
+        if (ReferenceEquals(guestSnapshot, Value(tab, "Snapshot")))
+            throw new InvalidOperationException("The web page inherited the previous Guest thumbnail.");
         await WaitForAsync(() => Value(tab, "ActrContent") is null && browser.Source == nextPage,
             "Explicit navigation did not switch the same tab back to web content.");
     }
@@ -151,6 +158,21 @@ internal static class Program
         var path = Path.Combine(profile, fileName);
         File.WriteAllText(path, $"<!doctype html><title>{fileName}</title>");
         return new Uri(path).AbsoluteUri;
+    }
+
+    private static async Task VerifyThumbnailAsync(object tab, Image? previous = null)
+    {
+        await WaitForAsync(() => Value(tab, "Snapshot") is Bitmap image
+            && !ReferenceEquals(image, previous), "RNW did not refresh the tab thumbnail.");
+        var bitmap = (Bitmap)Value(tab, "Snapshot")!;
+        if (Math.Max(bitmap.Width, bitmap.Height) > 512)
+            throw new InvalidOperationException("The cached thumbnail exceeded 512 pixels.");
+        var background = bitmap.GetPixel(0, 0);
+        for (var y = 0; y < bitmap.Height; y += 2)
+            for (var x = 0; x < bitmap.Width; x += 2)
+                if (bitmap.GetPixel(x, y) != background)
+                    return;
+        throw new InvalidOperationException("RNW returned a blank thumbnail.");
     }
 
     private static async Task WaitForAsync(Func<bool> ready, string error)

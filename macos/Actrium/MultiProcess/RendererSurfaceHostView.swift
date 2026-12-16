@@ -56,19 +56,27 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     )
     private let rendererPool: RendererProcessPool
     weak var coordinator: ViewBridgeCoordinator?
+    weak var nativePreview: GuestNativePreview?
     var tabId: UUID? {
-        didSet { if tabId != oldValue { documentInteraction.reset() } }
+        didSet {
+            guard tabId != oldValue else { return }
+            documentInteraction.reset()
+            nativePreview?.detach()
+        }
     }
     private lazy var documentInteraction = RendererDocumentInteraction(surface: self)
     var fingerprint = ""
     var allowsInput = true {
         didSet {
             guard allowsInput != oldValue else { return }
+            nativePreview?.updateFrame(in: self)
             documentInteraction.updateOutsidePressMonitor()
             if allowsInput {
                 scheduleKeyboardFocusRestore()
-            } else if let window, window.firstResponder === self {
+            } else if let window, let responder = window.firstResponder,
+                      responder === self || responder === imeCompositionView {
                 window.makeFirstResponder(nil)
+                if responder === imeCompositionView { syncKeyboardFocus() }
             }
         }
     }
@@ -79,6 +87,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     /// instead of one per mounted tab per frame.
     var isFocusedTab = false {
         didSet {
+            nativePreview?.updateFrame(in: self)
             if !isFocusedTab { hideLoadingIndicator() }
             guard isFocusedTab, !oldValue else { return }
             if let tabId, rendererPool.isTabUnloaded(tabId) {
@@ -104,7 +113,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     /// Change-detection identity of `lastConfig` with the size keys removed.
     /// Size flows through `apply(size:)` → `updateViewport`; a pure resize
     /// must not restart the prepareTab/loadContent sequence.
-    private var lastConfigIdentityData: Data?
+    private var lastConfigIdentity: RendererConfigIdentity?
     private var lastConfiguredFingerprint: String?
     private var lastSentSize: CGSize?
     private var recoveryAttempts = RendererRecoveryAttempts()
@@ -271,7 +280,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
             guard let self, let tabId = self.tabId,
                   notification.userInfo?["tabId"] as? UUID == tabId else { return }
             self.configureTask?.cancel()
-            self.lastConfigIdentityData = nil
+            self.lastConfigIdentity = nil
             self.lastConfiguredFingerprint = nil
             self.coordinator?.allocatedServiceId = nil
             self.coordinator?.hasConnection = false
@@ -317,19 +326,10 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
         // Viewport updates already carry live geometry. A size-only change must
         // neither reload the Guest nor override a newer viewport during a resize.
-        var identity = config
-        identity["containerWidth"] = nil
-        identity["containerHeight"] = nil
-        guard JSONSerialization.isValidJSONObject(identity),
-              let identityData = try? JSONSerialization.data(
-                  withJSONObject: identity,
-                  options: [.sortedKeys]
-              ) else {
-            return
-        }
+        guard let identity = RendererConfigIdentity(config) else { return }
 
         let requestedFingerprint = fingerprint
-        let identityUnchanged = identityData == lastConfigIdentityData
+        let identityUnchanged = identity == lastConfigIdentity
             && requestedFingerprint == lastConfiguredFingerprint
 
         let isNewLoad = requestedFingerprint != lastConfiguredFingerprint
@@ -346,7 +346,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         }
         if contextId == 0 && isFocusedTab { showLoadingIndicator() }
         guard !identityUnchanged else { return }
-        lastConfigIdentityData = identityData
+        lastConfigIdentity = identity
         lastConfiguredFingerprint = requestedFingerprint
 
         configureTask?.cancel()
@@ -387,7 +387,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                 // captures the tab from the first SwiftUI render, so it would
                 // resend stale unifiedScript/reloadKey over the new config.
             } catch RendererProcessPoolError.tabUnloaded {
-                self.lastConfigIdentityData = nil
+                self.lastConfigIdentity = nil
                 self.hideLoadingIndicator()
             } catch is CancellationError {
                 return
@@ -413,6 +413,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     func apply(size: CGSize, isOverviewMode: Bool) {
         guard size.width > 0, size.height > 0 else { return }
         setFrameSize(size)
+        nativePreview?.updateFrame(in: self)
         hostLayer?.frame = bounds
         guard size != lastSentSize, tabId != nil else { return }
         lastSentSize = size
@@ -490,6 +491,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     }
 
     override func prepareForReuse() {
+        nativePreview?.detach()
         hideLoadingIndicator()
         documentInteraction.reset()
         allowsInput = false
@@ -578,6 +580,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         ]
         layer?.addSublayer(newLayer)
         hostLayer = newLayer
+        if let tabId { rendererPool.nativePreview(for: tabId)?.attach(to: self) }
         contextId = newContextId
         hideLoadingIndicator()
         recoveryAttempts.recordReady()
@@ -607,6 +610,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     }
 
     private func showPlaceholder() {
+        nativePreview?.detach()
         hideLoadingIndicator()
         documentInteraction.reset()
         viewportThrottleTimer?.invalidate()
@@ -670,7 +674,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                     fingerprint: self.fingerprint
                 )
                 self.coordinator?.allocatedServiceId = rendererId
-                self.lastConfigIdentityData = nil
+                self.lastConfigIdentity = nil
                 self.apply(config: config)
                 NSLog(
                     "Renderer recovery scheduled: tab=%@ attempt=%d renderer=%@",
@@ -693,6 +697,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     override func layout() {
         super.layout()
         hostLayer?.frame = bounds
+        nativePreview?.updateFrame(in: self)
     }
 
     override func updateTrackingAreas() {
@@ -810,6 +815,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     override func accessibilityChildren() -> [Any]? {
         if let failureLabel, !failureLabel.isHidden { return [failureLabel] }
         if let loadingIndicator, !loadingIndicator.isHidden { return [loadingIndicator] }
+        if let nativePreview, !nativePreview.isHidden { return (accessibilityElements as [Any]) + [nativePreview] }
         return accessibilityElements
     }
 
@@ -817,6 +823,9 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         guard let window else { return self }
         let inWindow = window.convertFromScreen(NSRect(origin: point, size: .zero)).origin
         let local = convert(inWindow, from: nil)
+        if let nativePreview, !nativePreview.isHidden, nativePreview.frame.contains(local) {
+            return nativePreview.accessibilityHitTest(point)
+        }
         if let nodeId = RemoteAccessibilitySnapshot.hitTest(accessibilityTree, point: local),
            let element = accessibilityById[nodeId] {
             return element
@@ -870,7 +879,8 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard allowsInput, super.hitTest(point) != nil else { return nil }
+        guard allowsInput, let hit = super.hitTest(point) else { return nil }
+        if let nativePreview, hit === nativePreview || hit.isDescendant(of: nativePreview) { return hit }
         return self
     }
 
@@ -1057,7 +1067,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     /// Makes the IME client first responder so real key events compose here.
     func activateIMEComposition() {
-        guard window?.isKeyWindow == true else { return }
+        guard allowsInput, window?.isKeyWindow == true else { return }
         let view = imeCompositionView ?? makeIMECompositionView()
         if view.superview == nil {
             window?.contentView?.addSubview(view)
@@ -1175,7 +1185,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     /// the remote input, the pending focus=false report hands first
     /// responder back here through the focus observer.
     func imeCompositionDidHandoffToSurface() {
-        guard hasUserInteraction, lastRendererTextFocus else { return }
+        guard allowsInput, hasUserInteraction, lastRendererTextFocus else { return }
         window?.makeFirstResponder(imeCompositionView)
     }
 

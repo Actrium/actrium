@@ -23,6 +23,7 @@ import { Engine } from 'keel';
 import Clipboard from '@react-native-clipboard/clipboard';
 import { DefaultComponents, EngineView } from 'keel/host/preset';
 import { LibraryPage } from './actrium-runtime/src/runtime-host/LibraryPage';
+import { ActrDiscoveryPage } from './actrium-runtime/src/system-apps/ActrDiscoveryPage';
 import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
 import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-host/service-events';
@@ -34,7 +35,9 @@ import { Supramark } from './actrium-runtime/src/runtime-host/guest-markdown-ren
 import { GuestTextInput } from './actrium-runtime/src/runtime-host/GuestTextInput';
 import { GuestFlatList } from './actrium-runtime/src/runtime-host/GuestFlatList';
 import { DocumentSelectionSurface } from './actrium-runtime/src/runtime-host/DocumentSelectionSurface';
-import { CachedImagePreview } from './actrium-runtime/src/runtime-host/CachedImagePreview';
+import { nativePreview } from './actrium-runtime/src/runtime-host/native-preview';
+import { AttachmentPreview } from './actrium-runtime/src/runtime-host/AttachmentPreview';
+import { textPreview } from './actrium-runtime/src/runtime-host/text-preview';
 import { createFilePreviewRequests } from './actrium-runtime/src/runtime-host/image-asset';
 import { RecoverableScrollView, ScrollRecoveryProvider } from './actrium-runtime/src/runtime-host/scroll-recovery';
 
@@ -63,7 +66,7 @@ const revocationListeners = new Map();
 let speechSessionSequence = 0;
 
 rendererEvents?.addListener('guestSpeechEvent', (raw) => {
-  const event = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const event = parseEventPayload(raw);
   const session = speechSessions.get(event.sessionId);
   if (!session || session.tabId !== event.tabId) return;
   if (event.type === 'interim') session.onInterim?.({ text: event.text ?? '' });
@@ -71,12 +74,22 @@ rendererEvents?.addListener('guestSpeechEvent', (raw) => {
 });
 
 rendererEvents?.addListener('capabilityRevoked', (raw) => {
-  const event = typeof raw === 'string' ? JSON.parse(raw) : raw;
-  for (const listener of revocationListeners.get(event.capability) ?? []) listener();
+  const event = parseEventPayload(raw);
+  for (const registration of revocationListeners.get(event.capability) ?? []) {
+    // Legacy unscoped events reach every root. Scoped events belong only to
+    // the displayed revision; a concurrently mounted candidate must not react.
+    if (!eventMatchesRevision(raw, registration.frontRevision)) continue;
+    registration.listener();
+  }
 });
 
 const MAX_PULL_ATTEMPTS = 20;
 const PULL_INTERVAL_MS = 300;
+// After the host recreated its surface (the file picker returning), the
+// embedded child needs a re-configuration or every Guest frame is dropped.
+// Ask for it once the Guest UI settles; the renderer also keeps a bounded
+// fallback so recovery never waits on a quiet or busy Guest.
+const SETTLE_RECONFIGURE_MS = 150;
 
 /** Sends a sandbox capability invocation through the verified tab's renderer
  *  channel. The host resolves the origin from tabId; JS cannot choose it. */
@@ -92,20 +105,37 @@ async function invokeHostCapability(tabId, frontRevision, moduleId, exportName, 
   return JSON.parse(resultJson);
 }
 
-function onCapabilityRevoked(capability, listener) {
+function onCapabilityRevoked(frontRevision, capability, listener) {
   const listeners = revocationListeners.get(capability) ?? new Set();
-  listeners.add(listener);
+  const registration = { frontRevision, listener };
+  listeners.add(registration);
   revocationListeners.set(capability, listeners);
   return () => {
-    listeners.delete(listener);
+    listeners.delete(registration);
     if (!listeners.size) revocationListeners.delete(capability);
   };
 }
 
-function nativeServiceEmitter() {
+/** Host->renderer broadcasts arrive scoped as { frontRevision, payload }: a
+ *  committed candidate and the still-displayed guest can be running at the
+ *  same time, and only the revision currently on screen may react. An empty
+ *  frontRevision predates any commit and reaches every root. */
+function parseEventPayload(raw) {
+  const body = raw && typeof raw === 'object' && 'payload' in raw ? raw.payload : raw;
+  return typeof body === 'string' ? JSON.parse(body) : body;
+}
+
+/** Drops events scoped to another revision; see [parseEventPayload]. */
+function eventMatchesRevision(raw, frontRevision) {
+  return !raw || typeof raw !== 'object' || !raw.frontRevision ||
+    raw.frontRevision === frontRevision;
+}
+
+function nativeServiceEmitter(frontRevision) {
   return {
     addListener: (_eventName, listener) => rendererEvents.addListener('realmServiceEvent', (raw) => {
-      listener(typeof raw === 'string' ? JSON.parse(raw) : raw);
+      if (!eventMatchesRevision(raw, frontRevision)) return;
+      listener(parseEventPayload(raw));
     }),
   };
 }
@@ -117,6 +147,8 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
   const invoke = (moduleId, method, input) =>
     invokeHostCapability(tabId, frontRevision, moduleId, method, input);
   const authorizeCapability = (capability) => invoke('host:authorization', 'authorize', { capability });
+  const onRevoked = (capability, listener) =>
+    onCapabilityRevoked(frontRevision, capability, listener);
   const streamSubscriptions = new Map();
   const serviceBridge = {
     subscribeServiceEvents: async (ownerTabId, events) => {
@@ -141,13 +173,13 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
   };
   const events = JSON.parse(profile.capabilities).hostModules?.service?.events ?? [];
   const serviceEventSource = events.length
-    ? createNativeServiceEventSource(serviceBridge, tabId, events, nativeServiceEmitter)
+    ? createNativeServiceEventSource(serviceBridge, tabId, events, () => nativeServiceEmitter(frontRevision))
     : undefined;
   const serviceStreams = new NativeServiceStreams(
     tabId,
     serviceBridge,
     (listener) => {
-      const subscription = nativeServiceEmitter().addListener('realmServiceEvent', listener);
+      const subscription = nativeServiceEmitter(frontRevision).addListener('realmServiceEvent', listener);
       return () => subscription.remove();
     },
   );
@@ -158,7 +190,7 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       stop: (sessionId) => invoke('host:tts', 'stop', { sessionId }),
     },
     authorize: authorizeCapability,
-    onRevoked: onCapabilityRevoked,
+    onRevoked,
     onCleanupError: (error) => console.warn('[ActriumGuestHost] TTS cleanup failed', error),
   });
 
@@ -172,7 +204,7 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       sendServiceUpload: (input) => invoke('host:service-stream', 'send', input),
       closeServiceUpload: (input) => invoke('host:service-stream', 'closeUpload', input),
       authorizeCapability,
-      onCapabilityRevoked,
+      onCapabilityRevoked: onRevoked,
       writeClipboardText: async (text) => invoke('host:clipboard', 'writeText', { text }),
       setTabTitle: (title) => {
         void invoke('host:tab', 'setTitle', { title }).catch((error) => {
@@ -184,8 +216,10 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       readFile: (input) => invoke('host:file-import', 'read', input),
       fileThumbnail: (fileId) => invoke('host:file-import', 'thumbnail', { fileId }),
       saveFile: (input) => invoke('host:file-export', 'save', input),
-      openFilePreview: async (fileId, reference) =>
-        invoke('host:file-import', 'openPreview', reference === undefined ? { fileId } : { fileId, reference }),
+      openFilePreview: async (fileId, reference, external = false) =>
+        invoke('host:file-import', 'openPreview', { fileId, reference, external }),
+      video: (fileId, placement) => invoke('host:file-import', 'openPreview', { fileId, reference: true, placement }),
+      pdf: (fileId, page) => invoke('host:file-import', 'openPreview', { fileId, reference: true, page: String(page) }),
       releaseCachedFile: async (fileId, reference) =>
         invoke('host:file-import', 'release', reference === undefined ? { fileId } : { fileId, reference }),
       recognizeSpeech: (input, onInterim, onState) => {
@@ -288,28 +322,37 @@ function SystemPageView({ tabId, frontRevision, profile }) {
     (method, payload) => invokeHostCapability(tabId, frontRevision, 'host:system-page', method, payload),
     [tabId, frontRevision],
   );
+  const discoveryBridge = useMemo(
+    () => (appType === 'actrDiscovery' ? createDiscoveryBridge(tabId, frontRevision) : null),
+    [appType, tabId, frontRevision],
+  );
+
+  if (appType === 'actrDiscovery' && discoveryBridge) {
+    return <ActrDiscoveryPage tabId={tabId} bridge={discoveryBridge} />;
+  }
 
   if (appType === 'history' || appType === 'bookmarks') {
     return (
       <LibraryPage
         kind={appType}
-        tabId={tabId}
         items={appType === 'history' ? (profile.historyItems ?? []) : (profile.bookmarks ?? [])}
         page={profile.historyPage}
-        onOpenItem={(id) => {
-          void invoke('open', { id }).catch((e) => console.warn('[SystemPageView] open failed', e));
+        actions={{
+          open: (id) => {
+            void invoke('open', { id }).catch((e) => console.warn('[SystemPageView] open failed', e));
+          },
+          remove: (id) => {
+            void invoke('remove', { id }).catch((e) => console.warn('[SystemPageView] remove failed', e));
+          },
+          setPage: appType === 'history' ? (index) => {
+            void invoke('setPage', { index }).catch((e) => console.warn('[SystemPageView] setPage failed', e));
+          } : undefined,
         }}
-        onRemoveItem={(id) => {
-          void invoke('remove', { id }).catch((e) => console.warn('[SystemPageView] remove failed', e));
-        }}
-        onSetPage={appType === 'history' ? (index) => {
-          void invoke('setPage', { index }).catch((e) => console.warn('[SystemPageView] setPage failed', e));
-        } : undefined}
       />
     );
   }
 
-  const title = appType === 'debug' ? 'Debug' : 'ACTR Discovery';
+  const title = appType === 'debug' ? 'Debug' : appType;
   return (
     <View style={[styles.systemPlaceholder, { backgroundColor: dark ? '#202124' : '#f6f8fa' }]}>
       <Text style={[styles.systemPlaceholderTitle, { color: dark ? '#f1f1f4' : '#222329' }]}>{title}</Text>
@@ -318,6 +361,64 @@ function SystemPageView({ tabId, frontRevision, profile }) {
       </Text>
     </View>
   );
+}
+
+/** Renderer half of about:actr-discovery. The host owns the verified Realm
+ *  Front, the live Service connection and every Verifier call; this bridge
+ *  only shapes JSON and keeps progress scoped to this tab's Front revision. */
+function createDiscoveryBridge(tabId, frontRevision) {
+  // The renderer process has no Activity driving vsync, so a Fabric commit that
+  // only re-renders an already-mounted system page can stay off screen. Force
+  // the pending frame after each host update, like the Guest settle path.
+  let surfaceTimer = null;
+  const forceFrame = () => {
+    if (surfaceTimer !== null) clearTimeout(surfaceTimer);
+    surfaceTimer = setTimeout(() => {
+      surfaceTimer = null;
+      try {
+        RendererGuestModule?.requestSurfaceReconfigure?.(tabId);
+      } catch {}
+    }, 150);
+  };
+  const request = async (method, payload) => {
+    try {
+      const result = await invokeHostCapability(tabId, frontRevision, 'host:system-page', method, payload);
+      forceFrame();
+      return result;
+    } catch (error) {
+      forceFrame();
+      // Host failures carry a stable Verifier code so the page can tell an
+      // expired scope from a transport failure.
+      const text = typeof error?.message === 'string' ? error.message : '';
+      let parsed = null;
+      if (text.startsWith('{')) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = null;
+        }
+      }
+      if (parsed && typeof parsed.message === 'string') {
+        throw Object.assign(new Error(parsed.message), { code: parsed.code });
+      }
+      throw error;
+    }
+  };
+  return {
+    listDiscoveryTabs: (discoveryTabId) => request('discoveryTabs', { tabId: discoveryTabId }),
+    discover: (discoveryTabId, sourceTabId, sourceBindingId, requestId) =>
+      request('discoveryGraph', { tabId: discoveryTabId, sourceTabId, sourceBindingId, requestId }),
+    getApplicationAssurance: (scope) => request('discoveryAssurance', scope),
+    queryActrAssuranceDetail: (input) => request('discoveryDetail', input),
+    subscribeToProgress: (listener) => {
+      const subscription = rendererEvents?.addListener('realmDiscoveryProgress', (raw) => {
+        if (!eventMatchesRevision(raw, frontRevision)) return;
+        listener(parseEventPayload(raw));
+        forceFrame();
+      });
+      return { remove: () => subscription?.remove?.() };
+    },
+  };
 }
 
 function ActriumGuestHost({ tabId, frontRevision }) {
@@ -341,17 +442,39 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     const subscriptions = new Set();
     const hostModules = createHostModules({
       ...native.adapters,
-      openFilePreview: async (fileId, reference) => {
+      openFilePreview: async (fileId, reference, name) => {
         await previewRequests.open(
           fileId,
           async () => {
+            const openExternal = () => native.adapters.openFilePreview(fileId, true, true);
+            if (reference && name) {
+              const video = nativePreview(fileId, name, false,
+                placement => native.adapters.video(fileId, placement), openExternal);
+              if (video) return video;
+            }
+            if (reference && name && /\.pdf$/i.test(name)) {
+              return {
+                fileId, name, kind: 'pdf', openExternal,
+                page: index => native.adapters.pdf(fileId, index),
+                dispose: () => native.adapters.pdf(fileId, 'close').catch(() => {
+                  console.warn('[ActriumGuestHost] Could not release the PDF preview.');
+                }),
+              };
+            }
             const uri = await native.adapters.openFilePreview(fileId, reference);
+            if (reference && uri === null) return null;
+            if (reference && typeof uri === 'object') {
+              return {
+                fileId, ...textPreview(uri),
+                openExternal,
+              };
+            }
             if (typeof uri !== 'string' || !uri.startsWith('data:image/')) {
               throw new Error('The attachment preview is unavailable.');
             }
-            return uri;
+            return { fileId, name: name || 'Image', uri };
           },
-          (uri) => setPreview({ fileId, uri }),
+          setPreview,
         );
       },
       releaseCachedFile: async (fileId, reference) => {
@@ -377,9 +500,18 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       textNodeRenderer: DefaultComponents.Text,
     });
     engine.register(registeredComponents(verification.manifest, tabId));
+    let settleTimer = null;
+    engine.on('update', () => {
+      if (settleTimer !== null) clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        RendererGuestModule?.requestSurfaceReconfigure?.(tabId);
+      }, SETTLE_RECONFIGURE_MS);
+    });
     return {
       engine,
       cleanup: () => {
+        if (settleTimer !== null) clearTimeout(settleTimer);
         previewRequests.invalidate();
         setPreview(null);
         for (const cleanup of subscriptions) cleanup();
@@ -414,11 +546,12 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     let attempts = 0;
     const pull = () => {
       if (!mounted || !RendererGuestModule) return;
-      // One process hosts multiple tabs of the same fingerprint, so the pull
-      // is keyed by tabId — each root gets its own package and profile.
+      // One process hosts multiple tabs and concurrent revisions of the same
+      // tab, so the pull is keyed by (tabId, frontRevision) — each root gets
+      // its own package and profile and cannot read a newer commit's code.
       Promise.all([
-        RendererGuestModule.getGuestCode(tabId),
-        RendererGuestModule.getGuestProfile(tabId),
+        RendererGuestModule.getGuestCode(tabId, frontRevision),
+        RendererGuestModule.getGuestProfile(tabId, frontRevision),
       ])
         .then(([code, profileJson]) => {
           if (!mounted) return;
@@ -479,9 +612,9 @@ function ActriumGuestHost({ tabId, frontRevision }) {
               </View>
             )}
           />
-          {preview ? <CachedImagePreview key={preview.fileId} uri={preview.uri} close={() => {
-            previewRequests.invalidate();
-            setPreview(null);
+          {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={writeSelectedText} close={() => {
+            previewRequests.invalidate(preview.fileId);
+            setPreview(current => current === preview ? null : current);
           }} /> : null}
         </View>
       </DocumentSelectionSurface>

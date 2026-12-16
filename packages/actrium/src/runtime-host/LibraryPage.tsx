@@ -1,18 +1,15 @@
 import React, { useMemo } from 'react';
-import { Image, NativeModules, Pressable, SectionList, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import { Image, Platform, Pressable, SectionList, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { historySections, historySiteLabel } from './history-sections';
 import type { BookmarkData, HistoryItemData, HistoryPageData } from './types';
 
+// The phone shell hosts this page below its own Favorites / History switcher,
+// so the row layout is tuned for the narrow iPhone width. iPad and the desktop
+// shells (macOS/Windows) keep the original wide, single-line title + address.
+const isPhone = Platform.OS === 'ios' && (Platform as { isPad?: boolean }).isPad !== true;
+
 type LibraryItem = HistoryItemData | BookmarkData;
-type LibraryActionOverrides = {
-  onOpenItem?: (id: string) => void;
-  onRemoveItem?: (id: string) => void;
-  onSetPage?: (index: number) => void;
-};
-type LibraryPageProps = {
-  tabId: string;
-  windowId?: string;
-} & LibraryActionOverrides & (
+type LibraryPageProps = { actions: LibraryPageActions } & (
   | { kind: 'history'; items: readonly HistoryItemData[]; page?: HistoryPageData }
   | { kind: 'bookmarks'; items: readonly BookmarkData[] }
 );
@@ -26,43 +23,14 @@ const dark: typeof light = {
   border: '#383941', pressed: '#34353c', remove: '#ff9ea8',
 };
 
-type ItemActions = {
+export type LibraryPageActions = {
   open?: (id: string) => void;
   remove?: (id: string) => void;
   setPage?: (index: number) => void;
 };
 
-function itemActions(
-  kind: LibraryPageProps['kind'],
-  tabId: string,
-  windowId?: string,
-  overrides: LibraryActionOverrides = {},
-): ItemActions {
-  if (kind === 'history') {
-    const native = NativeModules.HistoryModule;
-    return {
-      open: overrides.onOpenItem ?? (native
-        ? (id: string) => (windowId && typeof native.openHistoryItemInWindow === 'function'
-          ? native.openHistoryItemInWindow(tabId, windowId, id)
-          : native.openHistoryItem(tabId, id))
-        : undefined),
-      remove: overrides.onRemoveItem ?? (native
-        ? (id: string) => native.deleteHistoryItem(tabId, id)
-        : undefined),
-      setPage: overrides.onSetPage ?? (native && typeof native.setHistoryPage === 'function'
-        ? (index: number) => native.setHistoryPage(tabId, index)
-        : undefined),
-    };
-  }
-  const native = NativeModules.BookmarksModule;
-  return {
-    open: overrides.onOpenItem ?? (native ? (id: string) => native.openBookmark(tabId, id) : undefined),
-    remove: overrides.onRemoveItem ?? (native ? (id: string) => native.deleteBookmark(tabId, id) : undefined),
-  };
-}
-
 export function LibraryPage(props: LibraryPageProps) {
-  const { kind, items, tabId, windowId, onOpenItem, onRemoveItem, onSetPage } = props;
+  const { kind, items, actions } = props;
   const colors = useColorScheme() === 'dark' ? dark : light;
   const isHistory = kind === 'history';
   const title = isHistory ? 'History' : 'Bookmarks';
@@ -73,20 +41,19 @@ export function LibraryPage(props: LibraryPageProps) {
     if (kind === 'history') return historySections(items);
     return items.length ? [{ key: 'bookmarks', data: items }] : [];
   }, [kind, items]);
-  const actions = itemActions(kind, tabId, windowId, { onOpenItem, onRemoveItem, onSetPage });
 
   return (
     <SectionList<LibraryItem, { title?: string }>
       key={page?.index}
       style={[styles.page, { backgroundColor: colors.pageBackground }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, isPhone && styles.contentPhone]}
       sections={sections}
       keyExtractor={item => item.id}
       stickySectionHeadersEnabled={false}
       ListHeaderComponent={
-        <View style={styles.pageHeader}>
+        <View style={[styles.pageHeader, isPhone && styles.pageHeaderPhone]}>
           <View accessible accessibilityRole="header" accessibilityLabel={title}>
-            <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
+            <Text style={[styles.title, isPhone && styles.titlePhone, { color: colors.text }]}>{title}</Text>
           </View>
           {page && page.count > 1 && actions.setPage ? (
             <HistoryPageControls page={page} setPage={actions.setPage} colors={colors} />
@@ -99,9 +66,10 @@ export function LibraryPage(props: LibraryPageProps) {
         </View>
       }
       renderSectionHeader={({ section }) => (
-        <View style={[styles.cardSides, styles.cardHeader, card]}>
+        <View style={[styles.cardSides, styles.cardHeader, isPhone && styles.cardHeaderPhone, card]}>
           {section.title ? (
-            <View accessible accessibilityRole="header" accessibilityLabel={section.title} style={styles.heading}>
+            <View accessible accessibilityRole="header" accessibilityLabel={section.title}
+              style={[styles.heading, isPhone && styles.headingPhone]}>
               <Text style={[styles.section, { color: colors.text }]}>{section.title}</Text>
             </View>
           ) : null}
@@ -146,21 +114,22 @@ type RowProps = { colors: typeof light; open?: (id: string) => void; remove?: (i
 function LibraryRow({
   item, colors, open, remove, showDivider,
 }: RowProps & { item: LibraryItem; showDivider: boolean }) {
-  const visitTime = 'visitTime' in item ? item.visitTime : undefined;
-  const isVisit = visitTime !== undefined;
+  const isVisit = 'visitTime' in item;
   const address = item.appURL;
+  const initial = (historySiteLabel(address) ?? item.title).slice(0, 1);
   return (
     <View
       style={[
         styles.cardSides,
         styles.row,
+        isPhone && styles.rowPhone,
         { backgroundColor: colors.background, borderColor: colors.border },
         showDivider && styles.rowDivider,
       ]}
     >
       {isVisit ? (
-        <Text style={[styles.time, { color: colors.secondary }]}>
-          {new Date(visitTime).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+        <Text style={[styles.time, isPhone && styles.timePhone, { color: colors.secondary }]}>
+          {item.visitTimeLabel ?? new Date(item.visitTime).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
         </Text>
       ) : null}
       <Pressable
@@ -174,16 +143,18 @@ function LibraryRow({
         {isVisit ? (
           <View style={[styles.siteIcon, { backgroundColor: colors.pressed }]}>
             <Text style={[styles.initial, { color: colors.secondary }]}>
-              {(historySiteLabel(address) ?? item.title).slice(0, 1).toLocaleUpperCase() || '·'}
+              {(item.visitDay ? initial.toUpperCase() : initial.toLocaleUpperCase()) || '·'}
             </Text>
           </View>
         ) : null}
-        <View style={styles.itemDetails}>
-          <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.itemTitle, { color: colors.text }]}>
+        <View style={[styles.itemDetails, isPhone && styles.itemDetailsPhone]}>
+          <Text numberOfLines={1} ellipsizeMode="tail"
+            style={[styles.itemTitle, isPhone && styles.itemTitlePhone, { color: colors.text }]}>
             {item.title}
           </Text>
           {address ? (
-            <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.url, { color: colors.secondary }]}>
+            <Text numberOfLines={1} ellipsizeMode="middle"
+              style={[styles.url, isPhone && styles.urlPhone, { color: colors.secondary }]}>
               {address}
             </Text>
           ) : null}
@@ -216,7 +187,10 @@ function RemoveButton({
       accessibilityRole="button"
       disabled={!onPress}
       onPress={onPress}
-      style={({ pressed }) => [styles.remove, !onPress && styles.disabled, pressed && { backgroundColor: colors.pressed }]}
+      style={({ pressed }) => [
+        styles.remove, isPhone && styles.removePhone, !onPress && styles.disabled,
+        pressed && { backgroundColor: colors.pressed },
+      ]}
     >
       <TrashIcon />
     </Pressable>
@@ -260,4 +234,20 @@ const styles = StyleSheet.create({
   initial: { fontSize: 11, fontWeight: '600' },
   remove: { marginLeft: 8, paddingHorizontal: 8, paddingVertical: 8, borderRadius: 5 },
   trashIcon: { width: 14, height: 14 },
+
+  // iPhone-only overrides. The phone hosts the list under its own switcher, so
+  // the page uses tighter side gutters and stacks the title above the address.
+  // The address no longer competes with a non-shrinking title for one line,
+  // which is what pushed the earlier rows past the right edge.
+  contentPhone: { paddingHorizontal: 16, paddingVertical: 16 },
+  pageHeaderPhone: { marginBottom: 12 },
+  titlePhone: { fontSize: 22 },
+  cardHeaderPhone: { paddingTop: 6 },
+  headingPhone: { paddingHorizontal: 16, paddingTop: 11, paddingBottom: 10 },
+  rowPhone: { minHeight: 54, paddingHorizontal: 14 },
+  timePhone: { width: 54 },
+  itemDetailsPhone: { flexDirection: 'column', alignItems: 'flex-start', gap: 2 },
+  itemTitlePhone: { flexShrink: 1, minWidth: 0 },
+  urlPhone: { flexGrow: 0, flexShrink: 1, minWidth: 0 },
+  removePhone: { marginLeft: 4 },
 });

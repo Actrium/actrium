@@ -591,6 +591,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Actrium;
 				INFOPLIST_KEY_CFBundleName = Actrium;
 				INFOPLIST_KEY_NSCameraUsageDescription = "We need camera for QR scan";
+				"INFOPLIST_KEY_NSLocalNetworkUsageDescription[sdk=iphone*]" = "Actrium connects to Metro on your Mac to load and reload the app during development.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "We need your position to support the attachment to the location.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "We need microphone access to record your voice messages.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "We need to access your album to select the photo.";

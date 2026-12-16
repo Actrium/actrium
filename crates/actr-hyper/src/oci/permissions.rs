@@ -22,7 +22,7 @@ use crate::request_scope::RequestScope;
 use crate::transport::RpcDeadline;
 use crate::workload::InvocationContext;
 
-mod https_stream;
+pub(crate) mod https_stream;
 use https_stream::STREAM_LIFETIME;
 pub(super) use https_stream::{HttpsStreams, StreamAccess};
 
@@ -44,6 +44,11 @@ pub(super) fn read_https_stream(
     request: &HostRequest,
 ) -> ActrResult<(Vec<u8>, Arc<StreamAccess>)> {
     let (batch, access) = https_streams.read(invocation, &request.stream_id, request.cursor)?;
+    let batch = actr_protocol::oci::HttpsStreamBatch {
+        data: batch.data,
+        next_cursor: batch.next_cursor,
+        finished: batch.finished,
+    };
     Ok((batch.encode_to_vec(), access))
 }
 
@@ -133,6 +138,14 @@ impl Permissions {
         }
     }
 
+    pub(super) fn with_http(
+        mut self,
+        bindings: std::collections::BTreeMap<String, actr_pack::deployment::ResolvedHttp>,
+    ) -> Self {
+        self.https = self.https.with_http(bindings);
+        self
+    }
+
     pub async fn handle(
         &self,
         request: HostRequest,
@@ -153,6 +166,18 @@ impl Permissions {
                 return self
                     .https
                     .https_request(
+                        &invocation,
+                        &request.alias,
+                        request.payload,
+                        Some(&scope),
+                        Arc::new(OnceLock::new()),
+                    )
+                    .await;
+            }
+            HostOperation::Http => {
+                return self
+                    .https
+                    .http_request(
                         &invocation,
                         &request.alias,
                         request.payload,
@@ -358,6 +383,17 @@ impl EgressPolicy for FilePolicy {
                     },
                 )
             }
+            EgressOperation::BoundHttp { url, method, .. } => {
+                matching_https_grant(
+                    &self.0,
+                    request.alias,
+                    url,
+                    method,
+                    request.data_classes,
+                    false,
+                )?;
+                (None, EGRESS_TIMEOUT)
+            }
             EgressOperation::Actr { .. } => (
                 Some(matching_actr_grant(&self.0, request, None)?.1),
                 EGRESS_TIMEOUT,
@@ -394,7 +430,7 @@ fn stream_headers(
         &rule.data_classes,
         true,
     )?;
-    https_stream::headers(rule, grant)
+    https_stream::headers(rule, grant.bearer_token_env.as_deref())
 }
 
 fn matching_https_grant<'a>(
@@ -493,6 +529,8 @@ package-sha256 = "source-digest"
     fn required_sse_terminal_uses_the_same_deployment_grant_as_open() {
         let mut settings = settings();
         let rule = HttpsPermission {
+            destination: None,
+            scheme: None,
             url: "https://example.org/events".into(),
             method: "POST".into(),
             required: true,

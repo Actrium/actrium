@@ -18,6 +18,7 @@ import {
   View,
 } from 'keel/host/preset';
 
+import { guestLoadingColors } from './guest-loading';
 import { GuestTextInput } from './GuestTextInput';
 import { GuestFlatList } from './GuestFlatList';
 import { ActrErrorPage } from './ActrErrorPage';
@@ -53,7 +54,9 @@ import {
 import { Supramark } from './guest-markdown-renderer';
 import { Svg } from './guest-svg-renderer';
 import { DocumentSelectionSurface } from './DocumentSelectionSurface';
-import { CachedImagePreview } from './CachedImagePreview';
+import { nativePreview, type PreviewPlacement } from './native-preview';
+import { AttachmentPreview } from './AttachmentPreview';
+import { textPreview, type AttachmentPreview as Preview } from './text-preview';
 import { verifyRuntimeCapabilityManifestJSON } from './runtime-capability-verify';
 import { callHttpService, callNativeService, closeNativeServiceUpload, sendNativeServiceUpload } from './service-call';
 import { NativeServiceStreams } from './service-streams';
@@ -65,8 +68,10 @@ import {
   type ServiceEventSource,
 } from './service-events';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './v1-guest';
-import type { TabConfig } from './types';
+import type { SafeAreaInsets, TabConfig } from './types';
+import { normalizeSafeAreaInsets, safeAreaPaddingStyle, type ResolvedSafeAreaInsets } from './safe-area';
 import { isGuestSpeechAvailable, useGuestSpeech } from './use-guest-speech';
+import { isGuestSpeechTabActive } from './guest-speech-platform';
 
 type GuestButtonProps = {
   title: string;
@@ -158,7 +163,37 @@ type Props = {
   isOverviewMode?: boolean;
   containerWidth?: number;
   containerHeight?: number;
+  safeAreaInsets?: SafeAreaInsets;
 };
+
+/**
+ * Position full-surface overlays (attachment preview, voice notice) inside the
+ * host safe area so their controls stay clear of the status bar and toolbar.
+ */
+export const GuestOverlayLayer: React.FC<{
+  insets: ResolvedSafeAreaInsets;
+  children?: React.ReactNode;
+}> = ({ insets, children }) => (
+  <NativeView
+    testID="guest-overlay-layer"
+    pointerEvents="box-none"
+    style={{
+      position: 'absolute',
+      top: insets.top,
+      right: insets.right,
+      bottom: insets.bottom,
+      left: insets.left,
+    }}
+  >
+    {children}
+  </NativeView>
+);
+
+// Older Hosts already pad the Guest and never advertise contentInsets.
+const guestInsetsConfig = (safeAreaInsets: ResolvedSafeAreaInsets) => ({
+  safeAreaInsets,
+  contentInsets: { top: safeAreaInsets.top, bottom: safeAreaInsets.bottom },
+});
 
 const logToNative = (message: string) => {
   console.log(message);
@@ -228,14 +263,18 @@ type FileImportBridge = {
   pickCachedInWindow?: WindowedNativePick;
   pickReferenced?: NativePick;
   pickReferencedInWindow?: WindowedNativePick;
+  setPreviewLayout?(tabId: string, reloadKey: number, fileId: string, placement: PreviewPlacement): Promise<void>;
+  setPreviewLayoutInWindow?(
+    tabId: string, reloadKey: number, windowId: string, fileId: string, placement: PreviewPlacement
+  ): Promise<void>;
   accessFile?(
-    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail',
+    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external',
     fileId: string, offset: number
-  ): Promise<string | null>;
+  ): Promise<unknown>;
   accessFileInWindow?(
     tabId: string, reloadKey: number, windowId: string,
-    operation: 'read' | 'release' | 'image' | 'thumbnail', fileId: string, offset: number
-  ): Promise<string | null>;
+    operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external', fileId: string, offset: number
+  ): Promise<unknown>;
   cachedAttachment?<Action extends keyof CachedFileResult>(
     tabId: string, reloadKey: number, action: Action, fileId: string
   ): Promise<CachedFileResult[Action]>;
@@ -270,13 +309,18 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   isOverviewMode,
   containerWidth,
   containerHeight,
+  safeAreaInsets,
   onLoadState,
   nativeModules,
   nativeServiceCallReplyGraceMs,
 }) => {
+  const safeArea = React.useMemo(
+    () => normalizeSafeAreaInsets(safeAreaInsets),
+    [safeAreaInsets?.top, safeAreaInsets?.right, safeAreaInsets?.bottom, safeAreaInsets?.left],
+  );
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
   const [error, setError] = React.useState<{ code: string; detail?: string } | null>(null);
-  const [preview, setPreview] = React.useState<{ fileId: string; uri: string } | null>(null);
+  const [preview, setPreview] = React.useState<Preview | null>(null);
   const [previewRequests] = React.useState(createFilePreviewRequests);
   const [voiceNotice, setVoiceNotice] = React.useState<{ message: string } | null>(null);
   React.useEffect(() => {
@@ -315,8 +359,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     [tab.capabilitySnapshotJSON]
   );
   const capabilitySnapshotAvailable = capabilitySnapshot !== null;
-  const { active: speechActive, request: recognizeSpeech, stop: stopSpeech, cancel: cancelSpeech } = useGuestSpeech(
-    isOverviewMode === false && capabilitySnapshot !== null &&
+  const { request: recognizeSpeech, stop: stopSpeech, cancel: cancelSpeech } = useGuestSpeech(
+    isGuestSpeechTabActive(isOverviewMode) && capabilitySnapshot !== null &&
       evaluateCapabilityAccess('host:speech.recognize', capabilitySnapshot).allowed
   );
   const authorizerRef = React.useRef<CapabilityAuthorizer | null>(null);
@@ -340,6 +384,15 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     },
     [tab.id]
   );
+
+  const safeAreaRef = React.useRef(safeArea);
+  const engineRef = React.useRef<Engine | null>(null);
+  React.useEffect(() => {
+    // Insets are layout inputs, not bundle inputs: push them into the live
+    // Engine so a rotation/split-view change never destroys Guest state.
+    safeAreaRef.current = safeArea;
+    engineRef.current?.updateConfig(guestInsetsConfig(safeArea));
+  }, [safeArea]);
 
   React.useEffect(() => {
     // A reload must start from a clean state, otherwise a previous load
@@ -479,6 +532,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const nativePickReferenced = tab.windowId && fileImport?.pickReferencedInWindow
       ? fileImport.pickReferencedInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
       : fileImport?.pickReferenced?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const setPreviewLayout = tab.windowId && fileImport?.setPreviewLayoutInWindow
+      ? fileImport.setPreviewLayoutInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileImport?.setPreviewLayout?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const accessReferencedFile = tab.windowId && fileImport?.accessFileInWindow
       ? fileImport.accessFileInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
       : fileImport?.accessFile?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
@@ -534,7 +590,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       if (disposed) return;
     const resolveFileImage = async (fileId: string, variant: 'image' | 'thumbnail') => {
       if (disposed || !accessReferencedFile) throw new Error('The selected image is unavailable.');
-      return (await accessReferencedFile(variant, fileId, 0)) ?? null;
+      const value = await accessReferencedFile(variant, fileId, 0);
+      if (value != null && typeof value !== 'string') throw new Error('Invalid native image preview.');
+      return value ?? null;
     };
     const hostModules = createHostModules({
       hasServiceCapability,
@@ -568,19 +626,38 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         return data;
       },
       fileThumbnail: (fileId) => resolveFileImage(fileId, 'thumbnail'),
-      openFilePreview: async (fileId, reference) => {
+      openFilePreview: async (fileId, reference, name) => {
         if (disposed) throw new Error('The attachment preview is unavailable.');
-        await previewRequests.open(fileId, async () => {
+        const access = async (operation: 'pdfPage' | 'external', index = 0) => {
+          await authorizer.authorize('host:file-import.openPreview');
+          if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
+          return accessReferencedFile(operation, fileId, index);
+        };
+        const openExternal = async () => { await access('external'); };
+        await previewRequests.open<Preview>(fileId, async () => {
+          if (reference && name && setPreviewLayout) {
+            const native = nativePreview(fileId, name, Platform.OS === 'macos',
+              placement => setPreviewLayout(fileId, placement), openExternal);
+            if (native) return native;
+          }
+          if (reference && name && /\.pdf$/i.test(name)) {
+            return { fileId, name, kind: 'pdf', page: index => access('pdfPage', index), openExternal };
+          }
           if (reference) {
             const base64 = await resolveFileImage(fileId, 'image');
-            if (!base64) throw new Error('The selected file cannot be displayed as an image.');
-            return selectedFileImageURI(base64);
+            if (!base64) return null;
+            return { fileId, name: name || 'Image', uri: selectedFileImageURI(base64) };
           }
           if (!cachedAttachment) throw new Error('The attachment preview is unavailable.');
           const uri = await cachedAttachment('preview', fileId);
           if (typeof uri !== 'string' || !uri.startsWith('file:///')) throw new Error('Invalid native attachment preview.');
-          return uri;
-        }, (uri) => setPreview({ fileId, uri }));
+          return { fileId, name: name || 'Image', uri };
+        }, setPreview, async () => {
+          if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
+          const result = await accessReferencedFile('preview', fileId, 0);
+          if (result == null) return;
+          return { fileId, ...textPreview(result), openExternal };
+        });
       },
       releaseCachedFile: async (fileId, reference) => {
         if (reference) {
@@ -621,6 +698,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
           textNodeRenderer: Text,
         })
       : new Engine({ debug: false, reportRootRenderErrors: true, contract, hostModules });
+    engineRef.current = engine;
     const resolveAsset = nativeModules?.GuestImage?.resolve as ResolveImageAsset | undefined;
     const FileImage = guestImage(resolveFileImage);
     const image = resolveAsset
@@ -723,9 +801,16 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         unsubscribeEvents();
         unsubscribeUpdate();
         unsubscribeRootError();
+        if (engineRef.current === engine) engineRef.current = null;
         engine.destroy();
       };
-      await engine.loadBundle(guestScript, { containerHeight, containerWidth, platformOS: Platform.OS });
+      await engine.loadBundle(guestScript, {
+        containerHeight,
+        containerWidth,
+        platformOS: Platform.OS,
+        ...guestInsetsConfig(safeAreaRef.current),
+      });
+      engine.updateConfig(guestInsetsConfig(safeAreaRef.current));
       update();
       setTimeout(update, 0);
     };
@@ -766,6 +851,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     return <ActrErrorPage code={error.code} detail={error.detail} />;
   }
 
+  const guestHandlesVertical = React.isValidElement<{ handlesVerticalSafeArea?: boolean }>(content)
+    && content.props.handlesVerticalSafeArea === true;
+  const hostInsets = guestHandlesVertical ? { ...safeArea, top: 0, bottom: 0 } : safeArea;
   const body = (
     <ScrollRecoveryProvider
       tabId={tab.id}
@@ -776,40 +864,38 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       reportViewState={reportTabViewState}
     >
       <>
-        {speechActive && (
-          <NativeView style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 8 }}>
-            <NativeText accessibilityLiveRegion='polite'>Speech recognition in progress</NativeText>
-            <GuestButton title='Cancel' onPress={cancelSpeech} />
-          </NativeView>
-        )}
-        {content ?? (
-          <NativeView
-            style={{
-              flex: 1,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: '#101827',
-            }}
-          >
-            <NativeActivityIndicator color='#60a5fa' />
-          </NativeView>
-        )}
-        {preview ? <CachedImagePreview key={preview.uri} uri={preview.uri} close={() => {
-          previewRequests.invalidate();
-          setPreview(null);
-        }} /> : null}
-        {voiceNotice && (
-          <NativeView pointerEvents="none" style={{
-            position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
-          }}>
-            <NativeText accessibilityLiveRegion="polite" style={{
-              color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
-              paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+        <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(hostInsets) }}>
+          {content ?? (
+            <NativeView
+              style={{
+                flex: 1,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: guestLoadingColors(Platform.OS).guest,
+              }}
+            >
+              <NativeActivityIndicator color='#60a5fa' />
+            </NativeView>
+          )}
+        </NativeView>
+        <GuestOverlayLayer insets={safeArea}>
+          {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
+            previewRequests.invalidate(preview.fileId);
+            setPreview(current => current === preview ? null : current);
+          }} /> : null}
+          {voiceNotice && (
+            <NativeView pointerEvents="none" style={{
+              position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
             }}>
-              {voiceNotice.message}
-            </NativeText>
-          </NativeView>
-        )}
+              <NativeText accessibilityLiveRegion="polite" style={{
+                color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
+                paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+              }}>
+                {voiceNotice.message}
+              </NativeText>
+            </NativeView>
+          )}
+        </GuestOverlayLayer>
       </>
     </ScrollRecoveryProvider>
   );

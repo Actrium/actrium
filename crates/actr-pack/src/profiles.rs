@@ -131,7 +131,7 @@ fn require(condition: bool, message: impl Into<String>) -> Result<(), PackError>
 
 fn validate_component(bytes: &[u8]) -> Result<(), PackError> {
     const WORLD: &str = "actr-workload-guest-v2";
-    const WORKLOAD: &str = "actr:workload/workload@0.8.0";
+    const WORKLOAD: &str = "actr:workload/workload@0.9.0";
 
     let mut resolve = wit_parser::Resolve::default();
     let package = resolve

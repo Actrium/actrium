@@ -55,15 +55,28 @@ test('the injected Guest runtime includes the file picker and supports streamed 
   runInContext(GUEST_BUNDLE_CODE, context);
   const result = runInContext(`
     (async function () {
+      let preview;
       const pick = KeelGuest.createFilePicker(async function () {
         return { files: [{ fileId: 'file', name: 'case.txt', size: 2, type: 'text/plain' }] };
       }, {
         read: async function (input) { return input.offset === 0 ? 'QQ==' : 'Qg=='; },
         release: async function () {},
+        openPreview: async function (input) { preview = input; },
       });
       const { files } = await pick();
-      return files[0].text();
+      await files[0].preview();
+      return [await files[0].text(), preview];
     })()
   `, context);
-  expect(await result).toBe('AB');
+  expect(await result).toEqual(['AB', { fileId: 'file', reference: true }]);
+});
+
+test('preview delegates only the selected reference and requires a preview adapter', async () => {
+  const metadata = { fileId: 'id', name: 'report.docx', size: 5, type: '' };
+  const access = { read: async () => { throw Error('unexpected read'); }, release: async () => {} };
+  const calls: unknown[] = [];
+  const file = new File(metadata, { ...access, openPreview: async input => { calls.push(input); } });
+  await file.preview();
+  expect(calls).toEqual([{ fileId: 'id', reference: true }]);
+  await expect(new File(metadata, access).preview()).rejects.toThrow('unavailable');
 });

@@ -62,6 +62,18 @@ internal sealed partial class MainForm : Form
     private bool contentBlockingEnabled;
     private string lastFindQuery = string.Empty;
     private string? lastCompletedDownloadPath;
+    private readonly Dictionary<Guid, CancellationTokenSource> snapshotCaptureSchedules = [];
+    private readonly HashSet<IActrTabPresentation> pendingSnapshots = [];
+    private readonly SemaphoreSlim snapshotReader = new(1, 1);
+    private CancellationTokenSource? startPageSnapshotSchedule;
+    private CancellationTokenSource? resizeSnapshotSchedule;
+    /// <summary>
+    /// The single window-owned Start Page image every start-page card
+    /// borrows, mirroring macOS's one shared native snapshot. Replaced as a
+    /// whole on each capture and disposed with the window; never handed to a
+    /// <see cref="BrowserTab.Snapshot"/> slot, whose ownership is per tab.
+    /// </summary>
+    private Bitmap? startPageSnapshot;
 
     public MainForm(WindowsStartupOptions startupOptions)
         : this(
@@ -337,6 +349,10 @@ internal sealed partial class MainForm : Form
             tab.Dispose();
 
         browserSyncScheduler.Dispose();
+        // The overview panel only borrows the shared start-page image; this
+        // window owns it, so it is released here with the other resources.
+        startPageSnapshot?.Dispose();
+        startPageSnapshot = null;
     }
 
     private void OnPrivateBrowserExited(object? sender, CoreWebView2BrowserProcessExitedEventArgs args) =>
@@ -440,13 +456,8 @@ internal sealed partial class MainForm : Form
         toolbar.ForwardRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.Forward);
         toolbar.ReloadRequested += (_, _) => ReloadOrStopActiveTab();
         toolbar.BookmarkRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.BookmarkPage);
-        toolbar.MenuRequested += (_, _) => ShowAppMenu();
+        toolbar.BindAppMenu(appMenu);
         toolbar.AddressRequested += (_, args) => NavigateAddress(args.Address);
-    }
-
-    private void ShowAppMenu()
-    {
-        toolbar.ShowAppMenu(appMenu);
     }
 
     /// <summary>
@@ -457,7 +468,7 @@ internal sealed partial class MainForm : Form
     /// </summary>
     private void ExecuteCommand(BrowserMenuCommand command, string? argument = null)
     {
-        if (activeTab?.ActrContent is not null)
+        if (activeTab?.RendererPresentation is not null)
         {
             if (command is BrowserMenuCommand.Back or BrowserMenuCommand.Forward or BrowserMenuCommand.Find
                 or BrowserMenuCommand.FindNext or BrowserMenuCommand.FindPrevious or BrowserMenuCommand.Print
@@ -638,7 +649,7 @@ internal sealed partial class MainForm : Form
             case Keys.Alt | Keys.E:
             case Keys.Alt | Keys.F:
             case Keys.F10:
-                ShowAppMenu();
+                toolbar.ShowAppMenu(appMenu);
                 return true;
             case Keys.Control | Keys.L:
                 ExecuteCommand(BrowserMenuCommand.FocusAddress);
@@ -788,7 +799,7 @@ internal sealed partial class MainForm : Form
 
         coreWebView.NavigationCompleted += (_, args) =>
         {
-            if (tab.IsShowingStartPage || tab.ActrContent is not null || tab.PendingRealmAddress is not null
+            if (tab.IsShowingStartPage || tab.RendererPresentation is not null || tab.PendingRealmAddress is not null
                 || args.NavigationId != tab.WebNavigationId)
                 return;
             tab.IsLoading = false;
@@ -813,6 +824,9 @@ internal sealed partial class MainForm : Form
             SyncTabStrip();
             if (!tab.IsShowingErrorPage)
                 RecordHistoryVisit(tab);
+            // macOS refreshes the tab's single latest snapshot on navigation
+            // completion after a short render delay.
+            ScheduleSnapshotCapture(tab, 500);
         };
 
         coreWebView.HistoryChanged += (_, _) =>
@@ -828,7 +842,7 @@ internal sealed partial class MainForm : Form
         {
             var navigationId = tab.WebNavigationId;
             scriptDialogManager.Handle(args, () => !Disposing && !IsDisposed
-                && activeTab == tab && tab.ActrContent is null && tab.WebNavigationId == navigationId);
+                && activeTab == tab && tab.RendererPresentation is null && tab.WebNavigationId == navigationId);
         };
 
         coreWebView.ContainsFullScreenElementChanged += (_, _) =>
@@ -837,15 +851,15 @@ internal sealed partial class MainForm : Form
         coreWebView.NewWindowRequested += (_, args) =>
         {
             args.Handled = true;
-            if (tab.IsShowingStartPage || tab.ActrContent is not null)
+            if (tab.IsShowingStartPage || tab.RendererPresentation is not null)
                 return;
 
             _ = OpenNewWindowRequestAsync(args.Uri);
         };
 
-        coreWebView.SourceChanged += (_, _) =>
+        coreWebView.SourceChanged += (_, args) =>
         {
-            if (tab.IsShowingStartPage || tab.ActrContent is not null || tab.PendingRealmAddress is not null)
+            if (tab.IsShowingStartPage || tab.RendererPresentation is not null || tab.PendingRealmAddress is not null)
                 return;
             if (!string.IsNullOrWhiteSpace(coreWebView.Source)
                 && !NavigationPolicy.IsGeneratedDocumentUri(coreWebView.Source))
@@ -854,6 +868,16 @@ internal sealed partial class MainForm : Form
             }
 
             SyncActiveTabUi();
+            // SourceChanged also fires for full navigations, before
+            // ContentLoading, while the outgoing document still shows. Only a
+            // same-document (SPA) change is final here and gets the short
+            // debounce; a full navigation is captured by its
+            // NavigationCompleted instead, so the preview can never capture
+            // the previous page.
+            if (!args.IsNewDocument)
+            {
+                ScheduleSnapshotCapture(tab, 300);
+            }
         };
 
         coreWebView.StatusBarTextChanged += (_, _) =>
@@ -864,7 +888,7 @@ internal sealed partial class MainForm : Form
 
         coreWebView.DocumentTitleChanged += (_, _) =>
         {
-            if (tab.IsShowingStartPage || tab.ActrContent is not null || tab.PendingRealmAddress is not null)
+            if (tab.IsShowingStartPage || tab.RendererPresentation is not null || tab.PendingRealmAddress is not null)
                 return;
             tab.Title = string.IsNullOrWhiteSpace(coreWebView.DocumentTitle)
                 ? BrowserStrings.Get("tab.defaultTitle")
@@ -885,7 +909,7 @@ internal sealed partial class MainForm : Form
     /// </summary>
     private async Task UpdateTabFaviconAsync(BrowserTab tab)
     {
-        if (tab.IsShowingStartPage || tab.WebView.CoreWebView2 is not CoreWebView2 coreWebView)
+        if (tab.IsShowingStartPage || tab.LibraryContent is not null || tab.WebView.CoreWebView2 is not CoreWebView2 coreWebView)
         {
             return;
         }
@@ -893,7 +917,7 @@ internal sealed partial class MainForm : Form
         try
         {
             using var faviconStream = await coreWebView.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);
-            if (tab.IsShowingStartPage)
+            if (tab.IsShowingStartPage || tab.LibraryContent is not null)
                 return;
             if (faviconStream is null || faviconStream.Length == 0)
             {
@@ -935,7 +959,7 @@ internal sealed partial class MainForm : Form
     }
 
     /// <summary>
-    /// Refreshes the overview snapshot for a tab from WebView2. Skipped
+    /// Refreshes the overview snapshot from the current renderer. WebView2 is skipped
     /// while CoreWebView2 is uninitialized (nothing to capture yet); on a
     /// failed capture or undecodable data the prior bitmap is kept, so a
     /// card degrades to stale-but-real content instead of a placeholder.
@@ -944,6 +968,11 @@ internal sealed partial class MainForm : Form
     /// </summary>
     private async Task CaptureTabSnapshotAsync(BrowserTab tab)
     {
+        if (tab.RendererPresentation is { } presentation)
+        {
+            await CaptureRendererSnapshotAsync(tab, presentation);
+            return;
+        }
         if (tab.WebView.CoreWebView2 is not CoreWebView2 coreWebView)
         {
             return;
@@ -955,7 +984,7 @@ internal sealed partial class MainForm : Form
             await coreWebView.CapturePreviewAsync(
                 CoreWebView2CapturePreviewImageFormat.Png,
                 previewStream);
-            if (previewStream.Length == 0)
+            if (!tabs.Contains(tab) || tab.RendererPresentation is not null || tab.IsShowingStartPage || previewStream.Length == 0)
             {
                 return;
             }
@@ -993,6 +1022,205 @@ internal sealed partial class MainForm : Form
         }
     }
 
+    private async Task CaptureRendererSnapshotAsync(BrowserTab tab, IActrTabPresentation presentation)
+    {
+        // Limit concurrent GPU readbacks, even when a session restores many tabs.
+        if (tab.LibraryContent is { IsReady: false } || !pendingSnapshots.Add(presentation))
+            return;
+        await snapshotReader.WaitAsync();
+        try
+        {
+            if (tab.RendererPresentation != presentation || !tabs.Contains(tab))
+                return;
+            await ApplyRendererSnapshotAsync(tab, presentation, presentation.CaptureSnapshotAsync());
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException
+            or OperationCanceledException or ArgumentException or ExternalException)
+        {
+            Trace.TraceWarning("Could not refresh RNW thumbnail for tab {0}: {1}", tab.Id, error.Message);
+        }
+        finally
+        {
+            pendingSnapshots.Remove(presentation);
+            snapshotReader.Release();
+        }
+    }
+
+    private async Task ApplyRendererSnapshotAsync(BrowserTab tab, IActrTabPresentation presentation, Task<Bitmap> readback)
+    {
+        var image = await readback;
+        if (tab.RendererPresentation != presentation || !tabs.Contains(tab))
+        {
+            image.Dispose();
+            return;
+        }
+        tab.Snapshot = image;
+        if (overviewPanel.Visible)
+            SyncOverview();
+    }
+
+    /// <summary>
+    /// Schedules a debounced overview snapshot refresh for a tab, matching the
+    /// macOS capture cadence: navigation completion and same-document URL
+    /// changes each coalesce into one delayed capture per tab.
+    /// </summary>
+    private void ScheduleSnapshotCapture(BrowserTab tab, int delayMilliseconds)
+    {
+        if (snapshotCaptureSchedules.Remove(tab.Id, out var previous))
+        {
+            previous.Cancel();
+            previous.Dispose();
+        }
+
+        var cts = new CancellationTokenSource();
+        snapshotCaptureSchedules[tab.Id] = cts;
+        _ = CaptureSnapshotAfterDelayAsync(tab, delayMilliseconds, cts.Token);
+    }
+
+    private async Task CaptureSnapshotAfterDelayAsync(BrowserTab tab, int delayMilliseconds, CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(delayMilliseconds, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (token.IsCancellationRequested || !tabs.Contains(tab))
+        {
+            return;
+        }
+
+        if (tab.IsShowingStartPage)
+        {
+            CaptureStartPageSnapshot();
+            return;
+        }
+
+        await CaptureTabSnapshotAsync(tab);
+    }
+
+    private void CancelSnapshotCapture(BrowserTab tab)
+    {
+        if (snapshotCaptureSchedules.Remove(tab.Id, out var cts))
+        {
+            cts.Cancel();
+            cts.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Captures the Start Page once into the window-owned bitmap every
+    /// start-page card borrows, so its cards match macOS's single shared
+    /// native snapshot instead of a full viewport copy per start-page tab.
+    /// </summary>
+    private void CaptureStartPageSnapshot()
+    {
+        if (!startPage.IsHandleCreated || startPage.Width <= 0 || startPage.Height <= 0)
+        {
+            return;
+        }
+
+        Bitmap? captured = null;
+        try
+        {
+            captured = new Bitmap(startPage.Width, startPage.Height);
+            startPage.DrawToBitmap(captured, new Rectangle(0, 0, captured.Width, captured.Height));
+        }
+        catch (ArgumentException)
+        {
+            captured?.Dispose();
+            return;
+        }
+        catch (InvalidOperationException)
+        {
+            captured?.Dispose();
+            return;
+        }
+        catch (ExternalException)
+        {
+            captured?.Dispose();
+            return;
+        }
+
+        var previous = startPageSnapshot;
+        startPageSnapshot = captured;
+        if (overviewPanel.Visible)
+        {
+            SyncOverview();
+        }
+        previous?.Dispose();
+    }
+
+    private void ScheduleStartPageSnapshot()
+    {
+        startPageSnapshotSchedule?.Cancel();
+        startPageSnapshotSchedule?.Dispose();
+        var cts = new CancellationTokenSource();
+        startPageSnapshotSchedule = cts;
+        _ = CaptureStartPageAfterDelayAsync(cts.Token);
+    }
+
+    private async Task CaptureStartPageAfterDelayAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(500, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (!token.IsCancellationRequested)
+        {
+            CaptureStartPageSnapshot();
+        }
+    }
+
+    private void ScheduleResizeSnapshotCapture()
+    {
+        resizeSnapshotSchedule?.Cancel();
+        resizeSnapshotSchedule?.Dispose();
+        var cts = new CancellationTokenSource();
+        resizeSnapshotSchedule = cts;
+        _ = CaptureAfterResizeAsync(cts.Token);
+    }
+
+    private async Task CaptureAfterResizeAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(350, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (token.IsCancellationRequested || activeTab is not BrowserTab tab)
+        {
+            return;
+        }
+
+        if (tab.IsShowingStartPage)
+        {
+            CaptureStartPageSnapshot();
+        }
+        else
+        {
+            await CaptureTabSnapshotAsync(tab);
+        }
+    }
+
+    protected override void OnResize(EventArgs args)
+    {
+        base.OnResize(args);
+        ScheduleResizeSnapshotCapture();
+    }
+
     private void HandleWebResourceRequested(CoreWebView2 coreWebView, CoreWebView2WebResourceRequestedEventArgs args)
     {
         if (!contentBlockingEnabled
@@ -1010,7 +1238,7 @@ internal sealed partial class MainForm : Form
 
     private void HandleProcessFailed(BrowserTab tab, string processFailedKind)
     {
-        if (tab.IsShowingStartPage)
+        if (tab.IsShowingStartPage || tab.LibraryContent is not null)
             return;
 
         tab.IsLoading = false;
@@ -1062,7 +1290,7 @@ internal sealed partial class MainForm : Form
 
     private void HandleNavigationStarting(BrowserTab tab, CoreWebView2NavigationStartingEventArgs args)
     {
-        if (tab.IsShowingStartPage || tab.ActrContent is not null)
+        if (tab.IsShowingStartPage || tab.RendererPresentation is not null)
         {
             args.Cancel = true;
             return;
@@ -1087,7 +1315,7 @@ internal sealed partial class MainForm : Form
             args.Cancel = true;
             BeginInvoke(() =>
             {
-                if (tabs.Contains(tab) && tab.ActrContent is null)
+                if (tabs.Contains(tab) && tab.RendererPresentation is null)
                     NavigateSystemDocument(tab, systemAddress);
             });
             return;
@@ -1154,7 +1382,7 @@ internal sealed partial class MainForm : Form
 
     private void SyncStatusBarText(BrowserTab tab)
     {
-        if (activeTab != tab || tab.IsNavigating)
+        if (activeTab != tab || tab.IsNavigating || tab.LibraryContent is not null)
         {
             return;
         }
@@ -1482,6 +1710,7 @@ internal sealed partial class MainForm : Form
         }
 
         tabs.RemoveAt(tabIndex);
+        CancelSnapshotCapture(tab);
 
         if (wasActive)
         {
@@ -1528,43 +1757,48 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        // Faithful macOS snapshot-on-blur: the outgoing tab's preview
-        // capture starts here, while its webview is still parented under
-        // the host, so the browser still holds the rendered frame. The
-        // capture is skipped when CoreWebView2 is uninitialized and a
-        // failure keeps the prior bitmap — background overview cards show
-        // real last-seen content, not placeholders.
+        // RNW can capture hidden visuals. Let the switch finish before requesting a frame.
         if (activeTab is BrowserTab outgoingTab)
         {
+            if (outgoingTab.RendererPresentation is not null)
+                ScheduleSnapshotCapture(outgoingTab, 250);
             if (outgoingTab.ActrContent is { } actr)
                 actr.SetActive(false);
+            else if (outgoingTab.LibraryContent is { } outgoingLibrary)
+                outgoingLibrary.Presentation.SetActive(false);
             else if (!outgoingTab.IsShowingStartPage)
-            {
-                _ = CaptureTabSnapshotAsync(outgoingTab);
                 outgoingTab.WebView.Hide();
-            }
         }
 
         startPage.Hide();
         if (tab.IsShowingStartPage)
         {
             ShowStartPage();
+            // macOS captures the Start Page once when a native tab first gains
+            // focus, then shares that image across every start-page tab.
+            if (startPageSnapshot is null)
+            {
+                ScheduleStartPageSnapshot();
+            }
         }
         else if (tab.ActrContent is { } incomingActr)
         {
             incomingActr.Presentation.Content.BringToFront();
             incomingActr.SetActive(true);
         }
+        else if (tab.LibraryContent is { } incomingLibrary)
+        {
+            findBar.Hide();
+            incomingLibrary.Presentation.Content.BringToFront();
+            incomingLibrary.Presentation.SetActive(true);
+        }
         else
         {
             ShowTabWebView(tab);
         }
         activeTab = tab;
-        if (tab.WebView.CoreWebView2 is not null && !tab.IsNavigating
-            && NavigationPolicy.TryGetLibraryAddress(tab.Address, out var libraryAddress))
-        {
-            NavigateLibraryDocument(tab, libraryAddress);
-        }
+        if (tab.LibraryContent is { IsReady: true } library)
+            _ = RefreshLibraryAsync(tab, library);
         SyncActiveTabUi(replaceAddressInput: true);
         SyncFullScreenState(tab);
         SyncTabStrip();
@@ -1626,6 +1860,7 @@ internal sealed partial class MainForm : Form
         var wasLoading = tab.IsLoading;
         tab.IsShowingStartPage = true;
         tab.CancelRealmNavigation();
+        tab.CloseLibrary();
         CloseActrContent(tab);
         tab.WebNavigationId = null;
         tab.HasPendingGeneratedDocument = false;
@@ -1684,51 +1919,7 @@ internal sealed partial class MainForm : Form
         if (address == NavigationPolicy.ActrDiscoveryAddress)
             _ = OpenActrDiscoveryAsync(tab);
         else
-            NavigateLibraryDocument(tab, address);
-    }
-
-    private void NavigateLibraryDocument(BrowserTab tab, string address)
-    {
-        if (address == NavigationPolicy.HistoryAddress)
-            NavigateHistoryDocument(tab);
-        else
-            NavigateBookmarksDocument(tab);
-    }
-
-    private void NavigateHistoryDocument(BrowserTab tab)
-    {
-        tab.Address = NavigationPolicy.HistoryAddress;
-        tab.Title = BrowserHistoryDocumentPolicy.Title;
-        tab.IsShowingErrorPage = false;
-        tab.ActrOpenError = null;
-        tab.Favicon = null;
-        tab.Snapshot = null;
-        try
-        {
-            NavigateGeneratedDocument(tab, BrowserHistoryDocumentPolicy.BuildDocument(historyStore.LoadVisits(), tab.HistoryPageIndex));
-        }
-        catch (Exception error) when (error is SqliteException or IOException or UnauthorizedAccessException)
-        {
-            Trace.TraceWarning("Could not load history ({0}).", error.GetType().Name);
-            ShowNavigationError(tab, "Could not load history.");
-            return;
-        }
-        SyncActiveTabUi();
-        SyncTabStrip();
-    }
-
-    private void NavigateBookmarksDocument(BrowserTab tab)
-    {
-        bookmarkSnapshot = bookmarkStore.Load();
-        tab.Address = NavigationPolicy.BookmarksAddress;
-        tab.Title = BrowserBookmarksDocumentPolicy.Title;
-        tab.IsShowingErrorPage = false;
-        tab.ActrOpenError = null;
-        tab.Favicon = null;
-        tab.Snapshot = null;
-        NavigateGeneratedDocument(tab, BrowserBookmarksDocumentPolicy.BuildDocument(bookmarkSnapshot.Items));
-        SyncActiveTabUi();
-        SyncTabStrip();
+            NavigateLibraryTab(tab, address);
     }
 
     private void NavigateBack()
@@ -1784,15 +1975,9 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        if (NavigationPolicy.IsHistoryAddress(activeTab.Address))
+        if (NavigationPolicy.TryGetLibraryAddress(activeTab.Address, out var libraryAddress))
         {
-            NavigateHistoryDocument(activeTab);
-            return;
-        }
-
-        if (NavigationPolicy.IsBookmarksAddress(activeTab.Address))
-        {
-            NavigateBookmarksDocument(activeTab);
+            NavigateLibraryTab(activeTab, libraryAddress);
             return;
         }
 
@@ -2534,7 +2719,7 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        if (tab.WebView.CoreWebView2?.ContainsFullScreenElement == true)
+        if (tab.LibraryContent is null && tab.WebView.CoreWebView2?.ContainsFullScreenElement == true)
         {
             isPageFullScreen = true;
         }
@@ -3009,7 +3194,7 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        var webTab = activeTab.ActrContent is null && !activeTab.IsShowingStartPage;
+        var webTab = activeTab.RendererPresentation is null && !activeTab.IsShowingStartPage;
         var canGoBack = webTab && activeTab.WebView.CoreWebView2?.CanGoBack == true;
         var canGoForward = webTab && activeTab.WebView.CoreWebView2?.CanGoForward == true;
         var zoomFactor = GetActiveTabZoomFactor();
@@ -3038,7 +3223,8 @@ internal sealed partial class MainForm : Form
             canZoomIn: webTab && BrowserZoomPolicy.CanZoomIn(zoomFactor),
             canZoomOut: webTab && BrowserZoomPolicy.CanZoomOut(zoomFactor),
             canResetZoom: webTab && BrowserZoomPolicy.CanReset(zoomFactor),
-            canResetGuestPermissions: activeTab.ActrContent?.GuestPermissions?.CanPersist == true);
+            canResetGuestPermissions: activeTab.ActrContent?.GuestPermissions?.CanPersist == true,
+            canUseDocumentCommands: activeTab.LibraryContent is null);
         UpdateWindowTitle(activeTab.DisplayTitle);
     }
 
@@ -3095,6 +3281,8 @@ internal sealed partial class MainForm : Form
             historyStore.Clear();
             if (activeTab?.IsShowingStartPage == true)
                 ShowStartPage();
+            else if (activeTab is { LibraryContent: { IsReady: true, Address: NavigationPolicy.HistoryAddress } history } tab)
+                _ = RefreshLibraryAsync(tab, history);
             ScheduleBrowserDataSyncAfterLocalChange();
         }
         catch (IOException)
@@ -3120,8 +3308,9 @@ internal sealed partial class MainForm : Form
 
     /// <summary>
     /// Pushes the current tab set into the overview grid: titles, cached
-    /// snapshots and the active flag. Snapshot bitmaps stay owned (and
-    /// disposed) by their BrowserTab; the panel only borrows them.
+    /// snapshots and the active flag. Web tab snapshots stay owned (and
+    /// disposed) by their BrowserTab, and start-page cards borrow the single
+    /// window-owned bitmap; the panel only borrows either.
     /// </summary>
     private void SyncOverview()
     {
@@ -3129,7 +3318,7 @@ internal sealed partial class MainForm : Form
             tabs.Select(tab => new BrowserTabOverviewCard(
                 tab.Id,
                 tab.DisplayTitle,
-                tab.Snapshot,
+                tab.IsShowingStartPage ? startPageSnapshot : tab.Snapshot,
                 tab == activeTab)).ToList());
     }
 
@@ -3147,12 +3336,19 @@ internal sealed partial class MainForm : Form
 
     private void ShowTabOverview()
     {
-        // Background cards render the snapshots captured when their tabs
-        // lost focus; the active tab gets a fresh capture at open so its
-        // card is current (the async refresh re-syncs the visible grid).
+        // Display cached cards immediately while the focused tab refreshes.
         if (activeTab is BrowserTab tab)
         {
-            _ = CaptureTabSnapshotAsync(tab);
+            if (tab.IsShowingStartPage)
+            {
+                CaptureStartPageSnapshot();
+            }
+            else
+            {
+                if (tab.RendererPresentation is not null)
+                    CancelSnapshotCapture(tab);
+                _ = CaptureTabSnapshotAsync(tab);
+            }
         }
 
         SyncOverview();
@@ -3185,19 +3381,7 @@ internal sealed partial class MainForm : Form
             SelectTabFromHostAsync,
             NavigateFromHostAsync,
             GetTabsForHost,
-            GetActiveTabForHost,
-            RemoveBookmarkFromHostAsync,
-            RemoveHistoryEntryFromHostAsync,
-            SetHistoryPageFromHost);
-    }
-
-    private bool SetHistoryPageFromHost(Guid tabId, int index)
-    {
-        if (index < 0 || activeTab is not { } tab || tab.Id != tabId || tab.Address != NavigationPolicy.HistoryAddress)
-            return false;
-
-        tab.HistoryPageIndex = index;
-        return true;
+            GetActiveTabForHost);
     }
 
     private async Task<HostOpenTabPayload> OpenTabFromHostAsync(Guid sourceTabId, HostOpenTabRequest request)
@@ -3288,75 +3472,6 @@ internal sealed partial class MainForm : Form
     private HostTabPayload? GetActiveTabForHost()
     {
         return activeTab is null ? null : BuildHostTabPayload(activeTab);
-    }
-
-    private Task<bool> RemoveBookmarkFromHostAsync(HostRemoveBookmarkRequest request)
-    {
-        var address = FirstNonBlank(request.Url, request.Address);
-        if (string.IsNullOrWhiteSpace(address))
-        {
-            throw new HostBridgeException("invalid_url", "Remove bookmark requires a URL or address.");
-        }
-
-        try
-        {
-            var removed = bookmarkStore.RemoveAddress(address);
-            bookmarkSnapshot = bookmarkStore.Load();
-            SyncActiveTabUi();
-            if (removed)
-            {
-                ShowTransientStatus(BrowserStrings.Get("status.bookmarkRemoved"));
-                if (!ActrAddressInput.TryGetLocalRecordAddress(address, out _))
-                    ScheduleBrowserDataSyncAfterLocalChange();
-            }
-
-            return Task.FromResult(removed);
-        }
-        catch (IOException)
-        {
-            throw new HostBridgeException("bookmark_update_failed", "Bookmark update failed.");
-        }
-        catch (UnauthorizedAccessException)
-        {
-            throw new HostBridgeException("bookmark_update_failed", "Bookmark update failed.");
-        }
-    }
-
-    private Task<bool> RemoveHistoryEntryFromHostAsync(HostRemoveHistoryEntryRequest request)
-    {
-        var address = FirstNonBlank(request.Url, request.Address);
-        if (string.IsNullOrWhiteSpace(address))
-        {
-            throw new HostBridgeException("invalid_url", "Remove history entry requires a URL or address.");
-        }
-
-        if (isPrivateWindow)
-        {
-            return Task.FromResult(false);
-        }
-
-        try
-        {
-            var removed = request.VisitId is { } visitId
-                ? historyStore.RemoveVisit(address, visitId)
-                : historyStore.RemoveAddress(address);
-            if (removed)
-            {
-                ShowTransientStatus(BrowserStrings.Get("status.historyEntryRemoved"));
-                if (!ActrAddressInput.TryGetRestoreAddress(address, out _))
-                    ScheduleBrowserDataSyncAfterLocalChange();
-            }
-
-            return Task.FromResult(removed);
-        }
-        catch (IOException)
-        {
-            throw new HostBridgeException("history_update_failed", "History update failed.");
-        }
-        catch (UnauthorizedAccessException)
-        {
-            throw new HostBridgeException("history_update_failed", "History update failed.");
-        }
     }
 
     private HostTabPayload BuildHostTabPayload(BrowserTab tab)

@@ -199,7 +199,8 @@ internal sealed class BrowserAppMenu : ContextMenuStrip
         bool canZoomIn,
         bool canZoomOut,
         bool canResetZoom,
-        bool canResetGuestPermissions = false)
+        bool canResetGuestPermissions = false,
+        bool canUseDocumentCommands = true)
     {
         SetEnabled(BrowserMenuCommand.CloseTab, hasActiveTab);
         SetEnabled(BrowserMenuCommand.ReopenClosedTab, canReopenClosedTab);
@@ -207,8 +208,8 @@ internal sealed class BrowserAppMenu : ContextMenuStrip
         SetEnabled(BrowserMenuCommand.OpenFile, hasActiveTab);
         SetEnabled(BrowserMenuCommand.CopyAddress, canCopyPageAddress);
         SetEnabled(BrowserMenuCommand.OpenInDefaultBrowser, canOpenInDefaultBrowser);
-        SetEnabled(BrowserMenuCommand.SavePdf, hasActiveTab);
-        SetEnabled(BrowserMenuCommand.Print, hasActiveTab);
+        SetEnabled(BrowserMenuCommand.SavePdf, hasActiveTab && canUseDocumentCommands);
+        SetEnabled(BrowserMenuCommand.Print, hasActiveTab && canUseDocumentCommands);
         SetEnabled(BrowserMenuCommand.Back, canGoBack);
         SetEnabled(BrowserMenuCommand.Forward, canGoForward);
         SetEnabled(BrowserMenuCommand.Home, hasActiveTab);
@@ -222,11 +223,11 @@ internal sealed class BrowserAppMenu : ContextMenuStrip
         SetEnabled(BrowserMenuCommand.ZoomOut, hasActiveTab && canZoomOut);
         SetEnabled(BrowserMenuCommand.ZoomReset, hasActiveTab && canResetZoom);
         SetEnabled(BrowserMenuCommand.FullScreen, hasActiveTab);
-        SetEnabled(BrowserMenuCommand.Find, hasActiveTab);
-        SetEnabled(BrowserMenuCommand.FindNext, hasActiveTab);
-        SetEnabled(BrowserMenuCommand.FindPrevious, hasActiveTab);
+        SetEnabled(BrowserMenuCommand.Find, hasActiveTab && canUseDocumentCommands);
+        SetEnabled(BrowserMenuCommand.FindNext, hasActiveTab && canUseDocumentCommands);
+        SetEnabled(BrowserMenuCommand.FindPrevious, hasActiveTab && canUseDocumentCommands);
         SetEnabled(BrowserMenuCommand.FocusAddress, hasActiveTab);
-        SetEnabled(BrowserMenuCommand.DevTools, hasActiveTab);
+        SetEnabled(BrowserMenuCommand.DevTools, hasActiveTab && canUseDocumentCommands);
         SetEnabled(BrowserMenuCommand.OpenLastDownload, canOpenLastDownload);
         SetEnabled(BrowserMenuCommand.RevealLastDownload, canOpenLastDownload);
         SetEnabled(BrowserMenuCommand.ClearBrowsingData, hasActiveTab);

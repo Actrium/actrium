@@ -1,7 +1,7 @@
-//! Component Model bindings for the `actr:workload@0.8.0` async WIT world.
+//! Component Model bindings for the `actr:workload@0.9.0` async WIT world.
 //!
 //! These are the sole runtime bindings after retirement of the 0.1.0
-//! synchronous world. The 0.6.0 world declares transport host imports and
+//! synchronous world. The 0.9.0 world declares transport host imports and
 //! workload exports as real WIT `async func`s. The two synchronous
 //! `reply-sync` imports are the deliberate Rust `Reply<T>` bridge; they only
 //! enqueue reply outcomes. For the async portion, wasmtime 46 emits the

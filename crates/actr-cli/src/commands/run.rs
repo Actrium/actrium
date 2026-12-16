@@ -56,8 +56,8 @@ pub struct RunCommand {
     #[arg(long, requires = "managed_ready_file")]
     pub wasm_fuel_per_invocation: Option<NonZeroU64>,
 
-    /// Load operator-provided egress bindings for the managed Service.
-    #[arg(long, requires = "managed_ready_file")]
+    /// Load operator-provided egress bindings for a foreground Service.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["web", "detach"])]
     pub managed_egress_file: Option<PathBuf>,
 
     /// Internal flag used when the detached child re-executes this command.

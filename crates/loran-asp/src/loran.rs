@@ -354,6 +354,8 @@ impl Loran {
                 service_href: package.href.clone(),
                 dependencies,
                 public_https,
+                http_terminals: Default::default(),
+                workload_config: Default::default(),
                 generate_peer_acl: service
                     .application
                     .as_ref()

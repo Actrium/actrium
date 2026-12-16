@@ -29,10 +29,12 @@ try {
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { AppRegistry, LogBox, View, Text, NativeModules, Platform, StyleSheet, DeviceEventEmitter, LayoutChangeEvent } from 'react-native';
+import { guestLoadingColors } from './src/runtime-host/guest-loading';
 import { StandaloneGuestApp } from './src/runtime-host/StandaloneGuestApp';
+import { normalizeSafeAreaInsets, safeAreaPaddingStyle } from './src/runtime-host/safe-area';
 import { ActrErrorPage } from './src/runtime-host/ActrErrorPage';
-import { LibraryPage } from './src/runtime-host/LibraryPage';
-import type { BookmarkData, HistoryGroupData, HistoryItemData, HistoryPageData, SystemAppType } from './src/runtime-host/types';
+import { LibraryPage, type LibraryPageActions } from './src/runtime-host/LibraryPage';
+import type { BookmarkData, HistoryGroupData, HistoryItemData, HistoryPageData, SafeAreaInsets, SystemAppType } from './src/runtime-host/types';
 
 // System apps share one Renderer runtime and are already present in this
 // bundle. Resolve them synchronously on first use: React.lazy's Promise state
@@ -60,7 +62,7 @@ if (Platform.OS === 'macos') {
 }
 
 // Loading fallback
-const LoadingFallback = () => <View style={styles.loading} />;
+const LoadingFallback = () => <View style={styles.guestWaiting} />;
 
 // Error boundary
 class ErrorBoundary extends React.Component<
@@ -128,6 +130,7 @@ interface SystemAppProps {
   };
   containerWidth?: number;
   containerHeight?: number;
+  safeAreaInsets?: SafeAreaInsets;
   isOverviewMode?: boolean;
   isLeftPanelVisible?: boolean;
   isRightPanelVisible?: boolean;
@@ -139,6 +142,28 @@ const SystemPlaceholder: React.FC<{ appType: string }> = ({ appType }) => (
     <Text style={styles.loadingSubtitle}>System page placeholder</Text>
   </View>
 );
+
+function nativeLibraryActions(kind: 'history' | 'bookmarks', tabId: string, windowId?: string): LibraryPageActions {
+  if (kind === 'history') {
+    const native = NativeModules.HistoryModule;
+    if (!native) return {};
+    return {
+      open: (id: string) => windowId && typeof native.openHistoryItemInWindow === 'function'
+        ? native.openHistoryItemInWindow(tabId, windowId, id)
+        : native.openHistoryItem(tabId, id),
+      remove: (id: string) => native.deleteHistoryItem(tabId, id),
+      setPage: typeof native.setHistoryPage === 'function'
+        ? (index: number) => native.setHistoryPage(tabId, index)
+        : undefined,
+    };
+  }
+  const native = NativeModules.BookmarksModule;
+  if (!native) return {};
+  return {
+    open: (id: string) => native.openBookmark(tabId, id),
+    remove: (id: string) => native.deleteBookmark(tabId, id),
+  };
+}
 
 const SystemAppContent: React.FC<{ tab: NonNullable<SystemAppProps['tab']> }> = ({ tab }) => {
   const appType: string | undefined = tab.systemAppType;
@@ -155,9 +180,11 @@ const SystemAppContent: React.FC<{ tab: NonNullable<SystemAppProps['tab']> }> = 
         </View>
       );
     case 'history':
-      return <LibraryPage kind="history" tabId={tab.id} windowId={tab.windowId} items={tab.historyItems ?? []} page={tab.historyPage} />;
+      return <LibraryPage kind="history" items={tab.historyItems ?? []} page={tab.historyPage}
+        actions={nativeLibraryActions('history', tab.id, tab.windowId)} />;
     case 'bookmarks':
-      return <LibraryPage kind="bookmarks" tabId={tab.id} items={tab.bookmarks ?? []} />;
+      return <LibraryPage kind="bookmarks" items={tab.bookmarks ?? []}
+        actions={nativeLibraryActions('bookmarks', tab.id)} />;
     case 'bookmarkTags':
     case 'settings':
     case 'globalSearch':
@@ -263,6 +290,7 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
               isOverviewMode={isOverviewMode}
               containerWidth={containerWidth}
               containerHeight={containerHeight}
+              safeAreaInsets={props.safeAreaInsets}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -273,14 +301,20 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
   // No systemAppType and no script - waiting for config
   if (!tab?.systemAppType) {
     return (
-      <View style={styles.loading} onLayout={handleLayout}>
+      <View style={styles.guestWaiting} onLayout={handleLayout}>
         <Text style={styles.loadingText}>Waiting for tab config...</Text>
       </View>
     );
   }
 
   return (
-    <View style={styles.container} onLayout={handleLayout}>
+    <View
+      style={[
+        styles.container,
+        safeAreaPaddingStyle(normalizeSafeAreaInsets(props.safeAreaInsets)),
+      ]}
+      onLayout={handleLayout}
+    >
       <ErrorBoundary>
         <SystemAppContent tab={tab} />
       </ErrorBoundary>
@@ -291,6 +325,12 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+  },
+  guestWaiting: {
+    flex: 1,
+    backgroundColor: guestLoadingColors(Platform.OS).waiting,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   loading: {
     flex: 1,
