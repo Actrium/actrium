@@ -59,8 +59,37 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 _SENSITIVE_KEY_RE = re.compile(
-    r"(?i)(private_key|secret|password|renewal_token|owner_invite|invite|client_proof|turn_secret|ticket|signature|claims|ice_pwd|remotepwd)"
+    r"(?i)(?:authorization|private_key|secret_key|signing_key|shared_key|api_key|client_key|"
+    r"secret|password|passwd|ice_pwd|remote_pwd|token|invite|client_proof|ticket|"
+    r"signature|claims|actr_credential|relay_credential)"
 )
+
+_SENSITIVE_LEAF_KEYS = frozenset(
+    {
+        "key",
+        "authorization",
+        "proxy_authorization",
+        "cookie",
+        "set_cookie",
+        "credential",
+        "credentials",
+    }
+)
+
+
+def _is_sensitive_key(key: str) -> bool:
+    """Return True if a structured attribute/header key holds credentials or secrets.
+
+    Normalizes camelCase, kebab-case, and OTel dotted/colon prefixes so structured
+    redaction covers every credential and authorization field recognized by text
+    redaction without redacting non-secret metadata such as `route_key`, `key_id`,
+    or `public_key`.
+    """
+    norm = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower().replace("-", "_")
+    leaf = re.split(r"[.:]", norm)[-1]
+    if leaf in _SENSITIVE_LEAF_KEYS:
+        return True
+    return bool(_SENSITIVE_KEY_RE.search(norm))
 
 
 def redact_text(text: str) -> Tuple[str, int]:
@@ -91,7 +120,7 @@ def redact_obj(obj: Any) -> Tuple[Any, int]:
         total = 0
         out_dict = {}
         for k, v in obj.items():
-            if isinstance(k, str) and _SENSITIVE_KEY_RE.search(k):
+            if isinstance(k, str) and _is_sensitive_key(k):
                 if v not in (None, "", []):
                     out_dict[k] = "[REDACTED:FIELD]"
                     total += 1

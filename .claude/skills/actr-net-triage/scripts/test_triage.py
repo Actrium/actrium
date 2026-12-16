@@ -161,8 +161,20 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                         "name": "signaling.connect",
                         "duration_ms": 12.3,
                         "attrs": {
+                            "route_key": "echo.EchoService.Echo",
+                            "key_id": 2,
+                            "public_key": "PUBLIC_ED25519_OK",
                             "private_key": "SPAN_PRIVKEY_SECRET",
+                            "signing_key": "SPAN_SIGNING_KEY_SECRET",
+                            "loran_shared_key": "SPAN_LORAN_SHARED_KEY_SECRET",
                             "remotePwd": "SPAN_REMOTEPWD_SECRET",
+                            "ice-pwd": "SPAN_ICE_HYPHEN_PWD_SECRET",
+                            "token": "SPAN_OPAQUE_TOKEN_SECRET",
+                            "authorization": "Bearer SPAN_OPAQUE_BEARER_SECRET",
+                            "http.request.header.authorization": ["Basic SPAN_BASIC_AUTH_SECRET"],
+                            "http.request.header.x-actr-client-proof": "SPAN_CLIENT_PROOF_SECRET",
+                            "password_hash": "SPAN_PWD_HASH_SECRET",
+                            "key": "SPAN_RAW_KEY_SECRET",
                             "url": "wss://localhost:8443/signaling/ws?claims=SPAN_CLAIM_SECRET&token=SPAN_TOKEN_SECRET",
                             "sdp": "a=ice-pwd:SPAN_ICEPWD_SECRET",
                             "auth": "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.SPAN_JWT_SIG",
@@ -199,7 +211,16 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                 "CFG_TURN_SECRET",
                 "CFG_INVITE_SECRET",
                 "SPAN_PRIVKEY_SECRET",
+                "SPAN_SIGNING_KEY_SECRET",
+                "SPAN_LORAN_SHARED_KEY_SECRET",
                 "SPAN_REMOTEPWD_SECRET",
+                "SPAN_ICE_HYPHEN_PWD_SECRET",
+                "SPAN_OPAQUE_TOKEN_SECRET",
+                "SPAN_OPAQUE_BEARER_SECRET",
+                "SPAN_BASIC_AUTH_SECRET",
+                "SPAN_CLIENT_PROOF_SECRET",
+                "SPAN_PWD_HASH_SECRET",
+                "SPAN_RAW_KEY_SECRET",
                 "SPAN_CLAIM_SECRET",
                 "SPAN_TOKEN_SECRET",
                 "SPAN_ICEPWD_SECRET",
@@ -223,13 +244,31 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                     if line.strip()
                 ]
                 self.assertEqual(len(spans_lines), 1)
+                attrs = spans_lines[0]["attrs"]
                 self.assertEqual(spans_lines[0]["trace_id"], "abc123")
-                self.assertEqual(spans_lines[0]["attrs"]["private_key"], "[REDACTED:FIELD]")
-                self.assertEqual(spans_lines[0]["attrs"]["remotePwd"], "[REDACTED:FIELD]")
+                # Non-secret metadata must remain intact
+                self.assertEqual(attrs["route_key"], "echo.EchoService.Echo")
+                self.assertEqual(attrs["key_id"], 2)
+                self.assertEqual(attrs["public_key"], "PUBLIC_ED25519_OK")
+                # Structured credential & authorization fields must be redacted
+                for redacted_key in (
+                    "private_key",
+                    "signing_key",
+                    "loran_shared_key",
+                    "remotePwd",
+                    "ice-pwd",
+                    "token",
+                    "authorization",
+                    "http.request.header.authorization",
+                    "http.request.header.x-actr-client-proof",
+                    "password_hash",
+                    "key",
+                ):
+                    self.assertEqual(attrs[redacted_key], "[REDACTED:FIELD]", msg=redacted_key)
 
                 meta = json.loads(zf.read("bundle/meta.json").decode("utf-8"))
                 self.assertEqual(meta["counts"]["spans"], 1)
-                self.assertGreaterEqual(meta["spans_stats"]["redaction_count"], 5)
+                self.assertGreaterEqual(meta["spans_stats"]["redaction_count"], 14)
 
     def test_collect_local_fails_safely_on_unparseable_spans(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
