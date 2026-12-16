@@ -57,10 +57,10 @@ final class HistoryViewModel: ObservableObject {
 
         loadRecent()
         // A Realm activation settles asynchronously, so an already-open
-        // History page may be showing data from before this visit. Push the
-        // new row into every open History tab instead of waiting for the user
-        // to leave and re-enter the page.
-        BrowserViewModel.reloadHistorySystemTabsInAllWindows()
+        // History page may be showing data from before this visit. If it is on
+        // screen, push the new row in instead of waiting for the user to leave
+        // and re-enter; a hidden page refreshes itself when it is next entered.
+        BrowserViewModel.reloadVisibleHistorySystemTabs()
     }
 
     /// Record a visit from history item (when reopening)
@@ -74,7 +74,7 @@ final class HistoryViewModel: ObservableObject {
         browserDataRepository.recordVisit(item: item)
 
         loadRecent()
-        BrowserViewModel.reloadHistorySystemTabsInAllWindows()
+        BrowserViewModel.reloadVisibleHistorySystemTabs()
     }
 
     /// Load recent history items

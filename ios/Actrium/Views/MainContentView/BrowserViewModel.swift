@@ -56,14 +56,25 @@ class BrowserViewModel: ObservableObject {
         }
     }
 
-    /// Reload every open History system tab across all live windows after a
-    /// history mutation so background windows do not keep stale RN props.
-    /// Windows without an open History tab are skipped: their page loads the
-    /// database when it is next opened, so there is nothing stale to push.
-    static func reloadHistorySystemTabsInAllWindows() {
-        for viewModel in liveInstances.allObjects {
-            guard viewModel.tabs.contains(where: { $0.systemTabType == .history }) else { continue }
-            viewModel.historyVM?.loadAll()
+    /// Reload the History page after a history mutation, but only in windows
+    /// where it is actually on screen. A hidden History tab is refreshed when
+    /// the user next enters it (`switchToTab` / `openSystemTab` /
+    /// `navigateCurrentTabToSystemPage` call `refreshSystemTabData`), so
+    /// running an unbounded `loadAll()` for it on every visit only costs the
+    /// main thread.
+    ///
+    /// Every window shares one `HistoryViewModel`, so read the table once and
+    /// then nudge each window that is showing the page.
+    static func reloadVisibleHistorySystemTabs() {
+        let visible = liveInstances.allObjects.filter { viewModel in
+            guard let historyTab = viewModel.tabs.first(where: { $0.systemTabType == .history }) else {
+                return false
+            }
+            return viewModel.currentTabId == historyTab.id
+        }
+        guard !visible.isEmpty else { return }
+        visible.lazy.compactMap(\.historyVM).first?.loadAll()
+        for viewModel in visible {
             viewModel.reloadSystemTabs(of: .history)
         }
     }
@@ -2850,7 +2861,7 @@ extension BrowserViewModel {
         historyVM?.loadAll()
         guard let item = historyVM?.allItems.first(where: { $0.id == uuid }) else { return }
         historyVM?.deleteItem(item)
-        BrowserViewModel.reloadHistorySystemTabsInAllWindows()
+        BrowserViewModel.reloadVisibleHistorySystemTabs()
     }
 }
 

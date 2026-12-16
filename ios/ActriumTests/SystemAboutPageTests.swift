@@ -401,7 +401,7 @@ final class SystemAboutPageTests: XCTestCase {
             visitTime: Date()
         )
         HistoryRepository().addVisit(id: historyItem.id, title: historyItem.title, appURL: historyItem.appURL, appId: nil)
-        BrowserViewModel.reloadHistorySystemTabsInAllWindows()
+        BrowserViewModel.reloadVisibleHistorySystemTabs()
 
         let firstBookmarksNonce = firstWindow.tabs.first(where: { $0.id == firstBookmarks.id })?.reloadNonce ?? 0
         let secondBookmarksNonce = secondWindow.tabs.first(where: { $0.id == secondBookmarks.id })?.reloadNonce ?? 0
