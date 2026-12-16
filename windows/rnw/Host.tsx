@@ -99,8 +99,8 @@ function GuestRuntimeApp({ view, tab }: Props) {
         request('file.access', { operation, fileId, offset }),
     },
     GuestFileExport: {
-      save: (_tab: string, _generation: number, name: string, base64: string) =>
-        request('file.save', { name, base64 }),
+      save: (_tab: string, _generation: number, input: string) =>
+        request('file.save', JSON.parse(input)),
     },
     RealmService: {
       call: (_tab: string, route: string, payloadBase64: string, timeoutMs: number) =>

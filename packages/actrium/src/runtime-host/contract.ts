@@ -152,7 +152,32 @@ export type FileImportPickInput = {
 };
 export type FileImportPickOutput = { files: (FileImportFile | CachedFileImport)[] };
 
-export type FileExportSaveInput = { name: string; base64: string };
+export type FileExportSaveInput =
+  | { action: 'reference'; fileId: string }
+  | { action: 'write'; transfer: number; offset: number; base64: string }
+  | { action: 'finish'; transfer: number; offset: number; name: string }
+  | { action: 'abort'; transfer: number };
+
+function parseExport(value: unknown): FileExportSaveInput {
+  const input = asObject(value, 'file-export.save input');
+  const { action } = input;
+  if (action === 'reference') return { action, fileId: parseCachedFileId(input.fileId) };
+  const bounds = { integer: true, max: Number.MAX_SAFE_INTEGER };
+  const transfer = requireNumber(input.transfer, 'transfer', { ...bounds, min: 1 });
+  if (action === 'abort') return { action, transfer };
+  const offset = requireNumber(input.offset, 'offset', { ...bounds, min: 0 });
+  if (action === 'finish') {
+    return { action, transfer, offset, name: requireString(input.name, 'export name') };
+  }
+  if (action !== 'write') throw new Error('Invalid export action.');
+  if (typeof input.base64 !== 'string' || input.base64.length > Math.ceil(FILE_READ_CHUNK_BYTES / 3) * 4) {
+    throw new Error('Invalid export chunk.');
+  }
+  const base64 = requireBase64(input.base64, 'export chunk');
+  if (!base64 || base64DecodedLength(base64) > FILE_READ_CHUNK_BYTES) throw new Error('Invalid export chunk.');
+  return { action, transfer, offset, base64 };
+}
+
 export type FileExportSaveOutput = { saved: boolean };
 
 export type ShareInput = { text?: string; url?: string };
@@ -882,16 +907,7 @@ export const contract = defineKeelContract({
     'host:file-export': {
       save: rpc<FileExportSaveInput, FileExportSaveOutput>({
         schema: {
-          parseInput: (value) => {
-            const input = asObject(value, 'file-export.save input');
-            return {
-              name: requireString(input.name, 'file-export.save input.name'),
-              base64: requireBase64(
-                input.base64,
-                'file-export.save input.base64'
-              ),
-            };
-          },
+          parseInput: parseExport,
           parseOutput: (value) => {
             const output = asObject(value, 'file-export.save output');
             if (typeof output.saved !== 'boolean') {

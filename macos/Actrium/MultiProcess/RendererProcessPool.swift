@@ -1032,8 +1032,10 @@ final class RendererProcessPool: ObservableObject {
         do {
             guard worker === self.worker(for: tabId) else { return }
             let call = try JSONDecoder().decode(GuestFileExportCall.self, from: Data(json.utf8))
-            let reply = await fileExport.reply(to: call, tabId: tabId) { reloadKey in
-                guard self.worker(for: tabId) === worker else { return nil }
+            let reply = await fileExport.reply(to: call, tabId: tabId, selectedFile: { id in
+                try self.fileImport.file(id, tabId: tabId, reloadKey: call.reloadKey)
+            }) { reloadKey in
+                guard self.worker(for: tabId) === worker, call.action != "reference" || self.fileImportWindow?(tabId, reloadKey) != nil else { return nil }
                 return self.fileExportWindow?(tabId, reloadKey)
             }
             guard self.worker(for: tabId) === worker else { return }

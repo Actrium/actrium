@@ -30,7 +30,6 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
 import androidx.activity.viewModels
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -53,7 +52,6 @@ import io.actrium.app.databinding.ActivityHomeBinding
 import io.actrium.app.renderer.RendererAttachResult
 import io.actrium.app.renderer.RendererProcessPool
 import io.actrium.app.renderer.RendererTabAttachment
-import io.actrium.app.renderer.KeelCapabilityRequest
 import io.actrium.app.renderer.KeelCapabilityResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -116,7 +114,7 @@ class HomeActivity : AppCompatActivity() {
         KeelCapabilityBroker(
             authorizer = permissionController,
             onTabTitle = viewModel::setGuestTitle,
-            fileExporter = KeelCapabilityBroker.FileExporter(::saveGuestFile),
+            fileExporter = guestFileExporter,
             serviceInvoker = realmServiceInvoker,
             clipboardWriter = KeelCapabilityBroker.ClipboardWriter { _, text, completion ->
                 runOnUiThread {
@@ -244,16 +242,9 @@ class HomeActivity : AppCompatActivity() {
     private var addressRootHeight = 0
     /** Whether the back circle was expanded into the back/forward pair. */
     private var navAreaExpanded = false
-    private var pendingExport: PendingExport? = null
-    private val exportDocumentLauncher = registerForActivityResult(
-        ActivityResultContracts.CreateDocument("*/*"),
-        ::onExportDestination,
-    )
-
-    private data class PendingExport(
-        val bytes: ByteArray,
-        val completion: (KeelCapabilityResult) -> Unit,
-    )
+    private val guestFileExporter = GuestFileExporter(this, guestFileImporter, ::isFrontRevisionLive) { request, capability ->
+        permissionController.hasActiveGrant(request, capability)
+    }
 
     private val historyPageIndices = mutableMapOf<String, Int>()
 
@@ -1146,51 +1137,6 @@ class HomeActivity : AppCompatActivity() {
         webView.visibility = View.GONE
     }
 
-    private fun saveGuestFile(
-        request: KeelCapabilityRequest,
-        name: String,
-        bytes: ByteArray,
-        completion: (KeelCapabilityResult) -> Unit,
-    ) {
-        if (pendingExport != null) {
-            completion(KeelCapabilityResult.failure("Another file export is already in progress"))
-            return
-        }
-        AppLog.i(TAG) { "guest ${request.tabId} requested a file export: $name (${bytes.size} bytes)" }
-        pendingExport = PendingExport(bytes, completion)
-        try {
-            exportDocumentLauncher.launch(name)
-        } catch (e: Exception) {
-            pendingExport = null
-            completion(KeelCapabilityResult.failure(e.message ?: "Could not open the file picker"))
-        }
-    }
-
-    private fun onExportDestination(uri: Uri?) {
-        val pending = pendingExport ?: return
-        pendingExport = null
-        if (uri == null) {
-            pending.completion(KeelCapabilityResult.success(JSONObject().put("saved", false).toString()))
-            return
-        }
-        lifecycleScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    contentResolver.openOutputStream(uri, "wt")?.use { output ->
-                        output.write(pending.bytes)
-                    } ?: error("Could not open the export destination")
-                }
-                val result = JSONObject().put("saved", true).toString()
-                pending.completion(KeelCapabilityResult.success(result))
-            } catch (e: Exception) {
-                AppLog.e(TAG, e) { "failed to write the guest export" }
-                pending.completion(
-                    KeelCapabilityResult.failure(e.message ?: "Could not write the exported file"),
-                )
-            }
-        }
-    }
-
     override fun onResume() {
         super.onResume()
         webView.onResume()
@@ -1351,8 +1297,7 @@ class HomeActivity : AppCompatActivity() {
         latestGuestAttachRevision = null
         binding.flGuestContent.removeView(webView)
         webView.destroy()
-        pendingExport?.completion?.invoke(KeelCapabilityResult.failure("The browser closed"))
-        pendingExport = null
+        guestFileExporter.close()
         permissionController.dispose()
         realmServiceInvoker.close()
         frontRevisionRegistry.clear()
@@ -1438,6 +1383,7 @@ class HomeActivity : AppCompatActivity() {
         realmDiscovery.closeTabs(tabIds)
         frontRevisionRegistry.closeTabs(tabIds)
         tabIds.forEach { tabId ->
+            guestFileExporter.closeTab(tabId)
             guestFileImporter.closeTab(tabId)
             guestSpeech.closeTab(tabId)
             guestTts.closeTab(tabId)
