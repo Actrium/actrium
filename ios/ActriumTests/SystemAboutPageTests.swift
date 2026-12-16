@@ -440,6 +440,42 @@ final class SystemAboutPageTests: XCTestCase {
         XCTAssertEqual(viewModel.tabs[0].reloadNonce, realmTab.reloadNonce + 1)
     }
 
+    func testSubmitRealmAddressRemembersItForReload() throws {
+        // A blank start-page tab (no URL) submits an actr:// address. Discovery
+        // must record the address on the tab so a later reload retries the
+        // funnel instead of returning at the no-URL guard.
+        let viewModel = BrowserViewModel()
+        let shellTab = Tab(title: "Start", htmlContent: "<!DOCTYPE html>", unifiedScript: "/* shell */")
+        viewModel.tabs = [shellTab]
+        viewModel.currentTabId = shellTab.id
+
+        viewModel.submitAddress("actr://realm.example/echo")
+        defer { viewModel.cancelRealmNavigationsForTesting(shellTab.id) }
+
+        XCTAssertEqual(viewModel.tabs[0].url?.absoluteString, "actr://realm.example/echo")
+        XCTAssertNotNil(viewModel.realmNavigationsForTesting[shellTab.id])
+    }
+
+    func testReloadRetriesUnimportedRealmDiscovery() throws {
+        // A Realm tab whose Front is not imported yet (no appId/guestExtractedPath)
+        // retries discovery on reload instead of bumping the nonce at the no-URL
+        // guard.
+        let realmAddress = try XCTUnwrap(URL(string: "actr://realm.example/echo"))
+        let shellTab = Tab(
+            title: "Start", url: realmAddress,
+            htmlContent: "<!DOCTYPE html>", unifiedScript: "/* shell */"
+        )
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [shellTab]
+        viewModel.currentTabId = shellTab.id
+
+        viewModel.reloadCurrentTab()
+        defer { viewModel.cancelRealmNavigationsForTesting(shellTab.id) }
+
+        XCTAssertNotNil(viewModel.realmNavigationsForTesting[shellTab.id])
+        XCTAssertEqual(viewModel.tabs[0].reloadNonce, shellTab.reloadNonce)
+    }
+
     func testExplicitRealmNavigationClearsDeferredRestore() throws {
         // A restored Realm tab keeps its address in `deferredRealmAddresses` so
         // selecting it retries discovery. An explicit navigation must supersede

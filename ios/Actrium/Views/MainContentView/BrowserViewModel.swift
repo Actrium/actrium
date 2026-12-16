@@ -141,6 +141,16 @@ class BrowserViewModel: ObservableObject {
         get { deferredRealmAddresses }
         set { deferredRealmAddresses = newValue }
     }
+
+    /// In-flight Realm navigations keyed by tab, so reload tests can assert that
+    /// discovery restarted without letting the network task outlive the test.
+    var realmNavigationsForTesting: [UUID: UUID] {
+        realmNavigations.mapValues { $0.id }
+    }
+
+    func cancelRealmNavigationsForTesting(_ tabId: UUID) {
+        realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+    }
     #endif
 
     /// The last URL WebKit *committed* for each web tab. `tab.url` may hold a
@@ -1694,16 +1704,22 @@ class BrowserViewModel: ObservableObject {
             return
         }
 
-        // Web content reloads in place; WKWebView keeps its history.
-        let scheme = sourceURL.scheme?.lowercased()
-        if scheme == "http" || scheme == "https" {
+        // Web content reloads in place; WKWebView keeps its history. Route on
+        // the renderer's own condition: a tab carrying an http(s) URL *and* a
+        // guest runtime renders in the RN pool, so it has no WKWebView to reload.
+        if tabs[index].isWebPage {
             logger.notice("🔄 [reloadCurrentTab] Web content, reload WKWebView")
+            // A user-requested reload supersedes any in-flight Realm discovery,
+            // mirroring the macOS `webTabDidActivateLink`.
+            realmNavigations.removeValue(forKey: id)?.task.cancel()
             if let holder = webViewHolderManager.existingHolder(for: id) {
                 holder.reload()
                 holder.publishNavigationState()
             }
             return
         }
+
+        let scheme = sourceURL.scheme?.lowercased()
 
         // A remote Realm tab keeps its actr:// address instead of a file path.
         // Once the verified Front is imported, a reload restarts the Guest via
@@ -1722,6 +1738,15 @@ class BrowserViewModel: ObservableObject {
                     recordsHistory: false
                 )
             }
+            return
+        }
+
+        // An http(s) address that is not a web page belongs to the RN pool (a
+        // guest runtime), so remount instead of treating it as a local file path.
+        if scheme == "http" || scheme == "https" {
+            logger.notice("🔄 [reloadCurrentTab] Guest page with an http(s) address, remount")
+            tabs[index].reloadNonce &+= 1
+            objectWillChange.send()
             return
         }
 
@@ -3159,6 +3184,14 @@ extension BrowserViewModel {
     ) {
         let navigationId = UUID()
         realmNavigations.removeValue(forKey: replacingTabId)?.task.cancel()
+        // Remember the attempted address immediately so the tab keeps showing it
+        // — and a later reload retries discovery — even when the funnel fails
+        // before a Front is imported. A successful import overwrites it with the
+        // same actr:// address through `appendRuntimeTab`.
+        if let index = tabs.firstIndex(where: { $0.id == replacingTabId }) {
+            tabs[index].url = address
+            reconcileBookmarkFlag(forTabAt: index)
+        }
         let realmName = "\(realmId)@\(domain)"
         let reservations = PendingRealmInvites.shared
         if let invite { reservations.register(navigationId, code: invite.code, for: realmName) }
