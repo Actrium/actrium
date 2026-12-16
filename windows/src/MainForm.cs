@@ -568,6 +568,8 @@ internal sealed partial class MainForm : Form
         NormalizeGroupContiguity();
         PruneEmptyGroups();
         SyncTabStrip();
+        if (tab == activeTab)
+            toolbar.TabStrip.RevealActiveTab();
     }
 
     private void AddTabToGroup(Guid tabId, Guid groupId)
@@ -587,6 +589,8 @@ internal sealed partial class MainForm : Form
             tabs.Insert(Math.Min(sourceIndex, tabs.Count), tab);
         PruneEmptyGroups();
         SyncTabStrip();
+        if (tab == activeTab)
+            toolbar.TabStrip.RevealActiveTab();
     }
 
     private void RemoveTabFromGroup(Guid tabId)
@@ -598,6 +602,8 @@ internal sealed partial class MainForm : Form
         MoveTabOutOfGroup(tab, oldGroupId);
         PruneEmptyGroups();
         SyncTabStrip();
+        if (tab == activeTab)
+            toolbar.TabStrip.RevealActiveTab();
     }
 
     private void MoveTabOutOfGroup(BrowserTab tab, Guid oldGroupId)
@@ -668,6 +674,8 @@ internal sealed partial class MainForm : Form
             created.GroupId = groupId;
             NormalizeGroupContiguity();
             SyncTabStrip();
+            if (activeTab == created)
+                toolbar.TabStrip.RevealActiveTab();
         }
     }
 
@@ -2136,7 +2144,10 @@ internal sealed partial class MainForm : Form
         NormalizeGroupContiguity();
         SyncTabStrip();
         if (activeTab == created)
+        {
+            toolbar.TabStrip.RevealActiveTab();
             FocusActiveContent();
+        }
     }
 
     private async Task OpenStartPageAddressInTabGroupAsync(string address, Guid groupId)
@@ -2152,7 +2163,10 @@ internal sealed partial class MainForm : Form
         NormalizeGroupContiguity();
         SyncTabStrip();
         if (activeTab == created)
+        {
+            toolbar.TabStrip.RevealActiveTab();
             FocusActiveContent();
+        }
     }
 
     private void DeleteStartPageItem(string address, bool isFavorite)
