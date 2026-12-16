@@ -185,12 +185,12 @@ struct Tab: Identifiable {
     /// Tab bookmark status (managed by RN side)
     var isBookmarked: Bool
 
-    /// Bookmarks are URL-keyed http(s) entries. Tabs with another scheme
-    /// (`actr://`, `about:blank`, no address) have nothing to bookmark, so the
-    /// star affordance is hidden and writes are rejected.
+    /// Any addressed content tab can be bookmarked: `http(s)` entries go to the
+    /// shared browser-storage store, while `actr://` and other schemes are kept
+    /// in the app-local bookmark table (matching the macOS shell). System pages
+    /// (`about:`) and tabs without an address have nothing to bookmark.
     var supportsBookmark: Bool {
-        guard let scheme = url?.scheme?.lowercased() else { return false }
-        return scheme == "http" || scheme == "https"
+        systemTabType == nil && url != nil
     }
 
     /// Tab status: alive or dead

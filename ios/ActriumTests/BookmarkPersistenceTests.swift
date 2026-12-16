@@ -498,18 +498,34 @@ final class BookmarkPersistenceTests: XCTestCase {
         XCTAssertEqual(plan.first?.createdAtUnixSeconds, 1)
     }
 
-    func testUnsupportedSchemeIsNotBookmarkable() {
-        let realmURL = URL(string: "actr://realm-\(UUID().uuidString.lowercased()).example")!
+    func testRealmPageIsBookmarkableInTheLocalStore() {
+        let realmAddress = "actr://realm-\(UUID().uuidString.lowercased()).example/k7m2q9xh"
+        let realmURL = URL(string: realmAddress)!
+        defer { removeLocalBookmark(realmURL) }
+
         let tab = Tab(title: "Realm", url: realmURL)
         let viewModel = BrowserViewModel()
         viewModel.tabs = [tab]
         viewModel.currentTabId = tab.id
         viewModel.tabSlotPositions[tab.id] = 0
 
-        XCTAssertFalse(tab.supportsBookmark)
-        XCTAssertFalse(viewModel.setBookmark(true, for: tab.id))
-        XCTAssertFalse(viewModel.toggleBookmark(for: tab.id))
+        XCTAssertTrue(tab.supportsBookmark)
+        XCTAssertTrue(viewModel.setBookmark(true, for: tab.id))
+        XCTAssertTrue(viewModel.tabs.first?.isBookmarked ?? false)
+        XCTAssertTrue(
+            viewModel.bookmarks.contains { $0.address == realmAddress },
+            "Realm bookmarks are served from the app-local table"
+        )
+        XCTAssertNotNil(BookmarkRepository().getBookmark(for: realmURL))
+
+        XCTAssertTrue(viewModel.toggleBookmark(for: tab.id))
         XCTAssertFalse(viewModel.tabs.first?.isBookmarked ?? true)
+        XCTAssertNil(BookmarkRepository().getBookmark(for: realmURL))
+    }
+
+    func testAboutPageIsNotBookmarkable() {
+        let tab = Tab(title: "History", url: URL(string: "about:history")!, systemTabType: .history)
+        XCTAssertFalse(tab.supportsBookmark)
     }
 
     // MARK: - Helpers
@@ -546,6 +562,13 @@ final class BookmarkPersistenceTests: XCTestCase {
 
     private func sameAddress(_ lhs: String, _ rhs: String) -> Bool {
         BrowserDataRepository.canonicalAddress(lhs) == BrowserDataRepository.canonicalAddress(rhs)
+    }
+
+    private func removeLocalBookmark(_ url: URL) {
+        let repository = BookmarkRepository()
+        if let bookmark = repository.getBookmark(for: url) {
+            repository.delete(id: bookmark.id)
+        }
     }
 
     @discardableResult

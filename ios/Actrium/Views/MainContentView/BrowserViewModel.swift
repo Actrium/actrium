@@ -121,6 +121,9 @@ class BrowserViewModel: ObservableObject {
     private let tabsKey = "persistedTabs"
     private let tabGroupsKey = "persistedTabGroups"
     private let browserDataRepository = BrowserDataRepository.shared
+    /// App-local bookmark table for targets the shared browser-storage store
+    /// rejects (`actr://` and other non-browser addresses).
+    private let localBookmarkRepository = BookmarkRepository()
     private var cancellables = Set<AnyCancellable>()
 
     /// Session-only capability decisions shared with native permission prompts.
@@ -328,38 +331,61 @@ class BrowserViewModel: ObservableObject {
 
     // MARK: - Bookmarks
 
-    /// Reload the URL-keyed bookmark list and reconcile each open tab's star.
+    /// Reload the bookmark list and reconcile each open tab's star.
+    ///
+    /// `http(s)` entries come from the shared browser-storage store; Realm
+    /// (`actr://`) and other non-browser entries come from the app-local
+    /// bookmark table, mirroring the macOS shell.
     func refreshBookmarks() {
         // One-time migration of legacy tab flags; a no-op once the meta flag is
         // set. Kept here so every entry path (restored session, fresh launch)
         // migrates before the first reconcile.
         browserDataRepository.backfillBookmarksIfNeeded(tabs)
 
-        // The list stays capped for rendering, but star membership must see
-        // every bookmark, including rows outside the newest page.
-        bookmarks = browserDataRepository.loadBookmarks()
-        let addresses = browserDataRepository.bookmarkedCanonicalAddresses()
+        // The shared list stays capped for rendering, but star membership must
+        // see every bookmark, including rows outside the newest page.
+        bookmarks = (browserDataRepository.loadBookmarks() + localBookmarkItems())
+            .sorted { $0.createdAtUnixSeconds > $1.createdAtUnixSeconds }
+        reconcileAllBookmarkFlags()
+    }
+
+    /// Reconcile every tab's star against both bookmark stores.
+    private func reconcileAllBookmarkFlags() {
+        let sharedAddresses = browserDataRepository.bookmarkedCanonicalAddresses()
+        let localAddresses = Set(
+            localBookmarkRepository.getAll().compactMap { $0.appURL?.absoluteString }
+        )
         let tabAddresses = tabs.compactMap { $0.url?.absoluteString }
         let identities = BrowserDataRepository.canonicalAddresses(tabAddresses)
         for index in tabs.indices {
-            let marked = tabs[index].url
-                .flatMap { identities[$0.absoluteString] }
-                .map { addresses.contains($0) } ?? false
+            guard let url = tabs[index].url else {
+                tabs[index].isBookmarked = false
+                continue
+            }
+            let marked: Bool
+            if let key = identities[url.absoluteString] {
+                marked = sharedAddresses.contains(key)
+            } else {
+                marked = localAddresses.contains(url.absoluteString)
+            }
             if tabs[index].isBookmarked != marked {
                 tabs[index].isBookmarked = marked
             }
         }
     }
 
-    /// Reconcile one tab's star with the URL-keyed bookmark list after its
-    /// address changes, so a tab that navigates onto (or away from) a
-    /// bookmarked page shows the correct state without a full reload.
+    /// Reconcile one tab's star with both bookmark stores after its address
+    /// changes, so a tab that navigates onto (or away from) a bookmarked page
+    /// shows the correct state without a full reload.
     func reconcileBookmarkFlag(forTabAt index: Int) {
         guard tabs.indices.contains(index) else { return }
         let marked: Bool
-        if let url = tabs[index].url,
-           let key = BrowserDataRepository.canonicalAddress(url) {
-            marked = browserDataRepository.bookmarkedCanonicalAddresses().contains(key)
+        if let url = tabs[index].url {
+            if let key = BrowserDataRepository.canonicalAddress(url) {
+                marked = browserDataRepository.bookmarkedCanonicalAddresses().contains(key)
+            } else {
+                marked = localBookmarkRepository.isBookmarked(appURL: url)
+            }
         } else {
             marked = false
         }
@@ -368,8 +394,30 @@ class BrowserViewModel: ObservableObject {
         }
     }
 
-    /// Set a tab's bookmark state, persisting it as a URL-keyed bookmark so it
-    /// survives the tab closing.
+    /// Non-browser bookmarks converted into the shared list's row shape so the
+    /// Favorites grid, the tab switcher search and the RN Library page can
+    /// render one merged list.
+    private func localBookmarkItems() -> [AppleBrowserBookmarkItem] {
+        localBookmarkRepository.getAll().compactMap { bookmark in
+            guard let url = bookmark.appURL,
+                  !BrowserDataRepository.isBrowserPageURL(url) else { return nil }
+            return AppleBrowserBookmarkItem(
+                id: bookmark.id.uuidString,
+                title: bookmark.title,
+                address: url.absoluteString,
+                createdAtUnixSeconds: Int64(bookmark.createdAt.timeIntervalSince1970),
+                updatedAtUnixSeconds: Int64(
+                    (bookmark.lastUsedAt ?? bookmark.createdAt).timeIntervalSince1970
+                ),
+                sortOrder: 0,
+                favicon: bookmark.favicon,
+                ownerKind: "user",
+                ownerId: ""
+            )
+        }
+    }
+
+    /// Set a tab's bookmark state, persisting it so it survives the tab closing.
     @discardableResult
     func setBookmark(_ bookmarked: Bool, for tabId: UUID) -> Bool {
         guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return false }
@@ -383,19 +431,26 @@ class BrowserViewModel: ObservableObject {
         return setBookmark(!tab.isBookmarked, for: tabId)
     }
 
+    /// Add or remove a bookmark from the add-bookmark sheet.
+    @discardableResult
+    func setBookmark(
+        title: String, address: String, favicon: String?, bookmarked: Bool
+    ) -> Bool {
+        guard let url = URL(string: address),
+              writeBookmark(title: title, url: url, favicon: favicon, bookmarked: bookmarked)
+        else { return false }
+        BrowserViewModel.refreshBookmarksInAllWindows()
+        return true
+    }
+
     @discardableResult
     private func setBookmark(_ bookmarked: Bool, forTabAt index: Int) -> Bool {
         let tab = tabs[index]
-        // Only http(s) pages are bookmarkable; actr:// and other schemes have
-        // no URL-keyed entry, so leave the star untouched on a rejected write.
-        guard tab.supportsBookmark, let url = tab.url else { return false }
-        let succeeded = browserDataRepository.setBookmark(
-            title: tab.title,
-            address: url.absoluteString,
-            favicon: tab.icon,
-            bookmarked: bookmarked
-        )
-        guard succeeded else { return false }
+        guard tab.supportsBookmark, let url = tab.url,
+              writeBookmark(
+                  title: tab.title, url: url, favicon: tab.icon, bookmarked: bookmarked
+              )
+        else { return false }
         tabs[index].isBookmarked = bookmarked
         NotificationCenter.default.post(
             name: .tabBookmarkChangedFromNative,
@@ -411,14 +466,74 @@ class BrowserViewModel: ObservableObject {
         return true
     }
 
-    /// Open a URL-keyed bookmark, reusing a tab with the same sync-canonical
-    /// identity, otherwise creating a fresh web tab. Path casing stays distinct.
+    /// Add a bookmark without reloading the lists. Bulk callers write every tab
+    /// this way and refresh once afterwards.
+    @discardableResult
+    func addBookmarkQuietly(for tab: Tab) -> Bool {
+        guard tab.supportsBookmark, let url = tab.url else { return false }
+        return writeBookmark(title: tab.title, url: url, favicon: tab.icon, bookmarked: true)
+    }
+
+    /// Route the write to the store that accepts the address: `http(s)` to the
+    /// shared browser-storage table, everything else to the app-local table.
+    private func writeBookmark(
+        title: String, url: URL, favicon: String?, bookmarked: Bool
+    ) -> Bool {
+        if BrowserDataRepository.isBrowserPageURL(url) {
+            return browserDataRepository.setBookmark(
+                title: title,
+                address: url.absoluteString,
+                favicon: favicon,
+                bookmarked: bookmarked
+            )
+        }
+        if bookmarked {
+            guard !localBookmarkRepository.isBookmarked(appURL: url) else { return true }
+            localBookmarkRepository.add(
+                Bookmark(
+                    title: title.isEmpty ? (url.host ?? url.absoluteString) : title,
+                    appURL: url,
+                    favicon: favicon
+                )
+            )
+            return localBookmarkRepository.isBookmarked(appURL: url)
+        }
+        guard let existing = localBookmarkRepository.getBookmark(for: url) else { return false }
+        localBookmarkRepository.delete(id: existing.id)
+        return !localBookmarkRepository.isBookmarked(appURL: url)
+    }
+
+    /// Delete a bookmark by address from whichever store holds it.
+    @discardableResult
+    func deleteBookmark(address: String) -> Bool {
+        guard let url = URL(string: address) else { return false }
+        let succeeded: Bool
+        if BrowserDataRepository.isBrowserPageURL(url) {
+            succeeded = browserDataRepository.deleteBookmark(address: address)
+        } else if let existing = localBookmarkRepository.getBookmark(for: url) {
+            localBookmarkRepository.delete(id: existing.id)
+            succeeded = !localBookmarkRepository.isBookmarked(appURL: url)
+        } else {
+            succeeded = false
+        }
+        if succeeded {
+            BrowserViewModel.refreshBookmarksInAllWindows()
+        }
+        return succeeded
+    }
+
+    /// Open a bookmark, reusing a tab with the same address, otherwise creating
+    /// a fresh tab. Browser entries compare by sync-canonical identity (path
+    /// casing stays distinct); non-browser entries (`actr://`) compare exactly.
     @discardableResult
     func openBookmark(_ bookmark: AppleBrowserBookmarkItem) -> Tab? {
-        guard let url = URL(string: bookmark.address),
-              let key = BrowserDataRepository.canonicalAddress(url) else { return nil }
-        if let existing = tabs.first(where: {
-            $0.url.flatMap(BrowserDataRepository.canonicalAddress) == key
+        guard let url = URL(string: bookmark.address) else { return nil }
+        let key = BrowserDataRepository.canonicalAddress(url)
+        if let existing = tabs.first(where: { tab in
+            if let key {
+                return tab.url.flatMap(BrowserDataRepository.canonicalAddress) == key
+            }
+            return tab.url?.absoluteString == url.absoluteString
         }) {
             switchToTab(id: existing.id)
             if let index = tabs.firstIndex(where: { $0.id == existing.id }) {
@@ -2941,17 +3056,18 @@ extension BrowserViewModel {
     // MARK: - Library system page actions (from RN)
 
     func openBookmarkFromLibrary(tabId: UUID, bookmarkId: String) {
+        // The RN Library page renders the merged list, so resolve through it
+        // instead of the shared-only store (Realm bookmarks live locally).
         guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .bookmarks }),
-              let bookmark = BrowserDataRepository.shared.loadBookmarks().first(where: { $0.id == bookmarkId }),
+              let bookmark = bookmarks.first(where: { $0.id == bookmarkId }),
               let url = URL(string: bookmark.address) else { return }
         openHistoryEntry(url, inNewTab: true)
     }
 
     func deleteBookmarkFromLibrary(tabId: UUID, bookmarkId: String) {
         guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .bookmarks }),
-              let bookmark = BrowserDataRepository.shared.loadBookmarks().first(where: { $0.id == bookmarkId }) else { return }
-        guard BrowserDataRepository.shared.deleteBookmark(address: bookmark.address) else { return }
-        BrowserViewModel.refreshBookmarksInAllWindows()
+              let bookmark = bookmarks.first(where: { $0.id == bookmarkId }) else { return }
+        _ = deleteBookmark(address: bookmark.address)
     }
 
     func setHistoryPage(tabId: UUID, page: Int) {

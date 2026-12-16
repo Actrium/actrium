@@ -87,18 +87,12 @@ struct PhoneSafariToolbar: View {
                 initialTitle: tab?.title ?? "",
                 initialAddress: tab?.url?.absoluteString ?? ""
             ) { title, address in
-                let saved = BrowserDataRepository.shared.setBookmark(
+                viewModel.setBookmark(
                     title: title,
                     address: address,
                     favicon: nil,
                     bookmarked: true
                 )
-                if saved {
-                    // Reload any open Bookmarks page so the new row appears
-                    // without leaving and re-entering it.
-                    BrowserViewModel.refreshBookmarksInAllWindows()
-                }
-                return saved
             }
         }
     }
@@ -576,10 +570,12 @@ private struct PhoneAddBookmarkSheet: View {
     private func saveBookmark() {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Web pages and Realm addresses are both bookmarkable; Realm entries
+        // go to the app-local store because the shared one rejects actr://.
         guard let url = URL(string: trimmedAddress),
               let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = url.host, !host.isEmpty else {
+              ["http", "https", "actr", "file"].contains(scheme),
+              scheme == "file" || url.host?.isEmpty == false else {
             errorMessage = "Enter a complete address, like https://example.com."
             return
         }
