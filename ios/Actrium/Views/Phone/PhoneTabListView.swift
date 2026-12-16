@@ -722,21 +722,20 @@ struct PhoneBrowserView: View {
     let tab: Tab
     @ObservedObject var viewModel: BrowserViewModel
     var historyVM: HistoryViewModel
-    /// Set for the tab-backed Library pages. The host already positions the
-    /// page below the Favorites/History switcher and above the floating
-    /// toolbar, so the runtime must not add its own safe-area padding.
+    /// Set for the tab-backed Library pages. The page fills the screen behind
+    /// the host chrome, so the runtime clears the status bar, the overlaid
+    /// Favorites/History switcher and the floating toolbar with its insets.
     var hostInsetsContent: Bool = false
 
     private var pageSafeAreaInsets: RuntimeSafeAreaInsets {
         let windowInsets = UIApplication.shared.keyWindowSafeAreaInsets
+        let toolbarInset = ActriumTheme.Metrics.iosControlHeight
+            + ActriumTheme.Metrics.iosControlBottomPadding
         return RuntimeSafeAreaInsets(
-            top: hostInsetsContent ? 0 : windowInsets.top,
+            top: windowInsets.top
+                + (hostInsetsContent ? PhoneLibrarySwitcher.overlayHeight : 0),
             right: windowInsets.right,
-            bottom: hostInsetsContent
-                ? 0
-                : windowInsets.bottom
-                    + ActriumTheme.Metrics.iosControlHeight
-                    + ActriumTheme.Metrics.iosControlBottomPadding,
+            bottom: windowInsets.bottom + toolbarInset,
             left: windowInsets.left
         )
     }
@@ -768,11 +767,11 @@ struct PhoneBrowserView: View {
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // The Library pages are host-inset and their runtime content can
-            // leave a strip below the list; paint it with the workspace colour
-            // instead of the window's black. Web and Guest pages keep the
+            // The Library page background fills the screen behind the chrome;
+            // matching the runtime's page colour keeps the inset strips around
+            // the switcher and toolbar seamless. Web and Guest pages keep the
             // black letterbox.
-            .background(hostInsetsContent ? ActriumTheme.workspaceBackground : Color.black)
+            .background(hostInsetsContent ? ActriumTheme.libraryPageBackground : Color.black)
             .background(
                 SheetWillDismissObserver(tabId: tab.id, viewModel: viewModel)
             )

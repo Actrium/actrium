@@ -187,6 +187,11 @@ struct PhoneLibrarySwitcher: View {
         case history = "History"
     }
 
+    /// Total height of the switcher, including its top padding and capsule.
+    /// The label uses a fixed 13pt font, so this stays constant; the Library
+    /// page uses it to clear the switcher overlaid on the page.
+    static let overlayHeight: CGFloat = 50
+
     let selection: Section
     let onSelect: (Section) -> Void
 
