@@ -1194,6 +1194,10 @@ def test_android_release_and_verify_are_wired() -> None:
         assert assertion in manual
         assert assertion in android
 
+    # Reusable workflow jobs may only request permissions their caller grants.
+    assert "packages: read" in manual
+    assert "packages: read" in android
+
     reusable = (workflows / "_actrium-android-release.yml").read_text(encoding="utf-8")
     assert "if: inputs.publish && inputs.tag == ''" in reusable
     assert "if: inputs.publish && inputs.tag != ''" in reusable

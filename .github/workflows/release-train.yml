@@ -904,6 +904,9 @@ jobs:
     name: Publish Actrium Android APK
     needs: [context, create-release]
     if: needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false'
+    permissions:
+      contents: write
+      packages: read
     uses: ./.github/workflows/_actrium-android-release.yml
     with:
       tag: v${{ needs.context.outputs.version }}
