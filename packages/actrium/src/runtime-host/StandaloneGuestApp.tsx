@@ -189,6 +189,12 @@ export const GuestOverlayLayer: React.FC<{
   </NativeView>
 );
 
+// Older Hosts already pad the Guest and never advertise contentInsets.
+const guestInsetsConfig = (safeAreaInsets: ResolvedSafeAreaInsets) => ({
+  safeAreaInsets,
+  contentInsets: { top: safeAreaInsets.top, bottom: safeAreaInsets.bottom },
+});
+
 const logToNative = (message: string) => {
   console.log(message);
   try {
@@ -385,7 +391,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     // Insets are layout inputs, not bundle inputs: push them into the live
     // Engine so a rotation/split-view change never destroys Guest state.
     safeAreaRef.current = safeArea;
-    engineRef.current?.updateConfig({ safeAreaInsets: safeArea });
+    engineRef.current?.updateConfig(guestInsetsConfig(safeArea));
   }, [safeArea]);
 
   React.useEffect(() => {
@@ -802,9 +808,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         containerHeight,
         containerWidth,
         platformOS: Platform.OS,
-        safeAreaInsets: safeAreaRef.current,
+        ...guestInsetsConfig(safeAreaRef.current),
       });
-      engine.updateConfig({ safeAreaInsets: safeAreaRef.current });
+      engine.updateConfig(guestInsetsConfig(safeAreaRef.current));
       update();
       setTimeout(update, 0);
     };
@@ -845,6 +851,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     return <ActrErrorPage code={error.code} detail={error.detail} />;
   }
 
+  const guestHandlesVertical = React.isValidElement<{ handlesVerticalSafeArea?: boolean }>(content)
+    && content.props.handlesVerticalSafeArea === true;
+  const hostInsets = guestHandlesVertical ? { ...safeArea, top: 0, bottom: 0 } : safeArea;
   const body = (
     <ScrollRecoveryProvider
       tabId={tab.id}
@@ -855,7 +864,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       reportViewState={reportTabViewState}
     >
       <>
-        <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(safeArea) }}>
+        <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(hostInsets) }}>
           {content ?? (
             <NativeView
               style={{

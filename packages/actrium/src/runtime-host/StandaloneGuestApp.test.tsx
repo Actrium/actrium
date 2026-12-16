@@ -307,6 +307,7 @@ test('inset-only updates change padding without destroying the Guest or its stat
   expect(engine.destroyed).toBe(false);
   expect(engine.updateCalls).toContainEqual({
     safeAreaInsets: { top: 59, right: 0, bottom: 94, left: 0 },
+    contentInsets: { top: 59, bottom: 94 },
   });
 });
 
@@ -391,4 +392,15 @@ test('StandaloneGuestApp mounts overlay controls inside the safe area', async ()
     bottom: 94,
     left: 0,
   });
+});
+
+test('a Guest handling vertical insets keeps only horizontal Host padding', async () => {
+  const guestRoot = React.createElement('view', {
+    testID: 'guest-root',
+    handlesVerticalSafeArea: true,
+  });
+  const guest = await renderGuest({ top: 59, bottom: 94, left: 12, right: 8 }, guestRoot);
+  const root = guest.root.findByProps({ testID: 'guest-root' });
+  expect(resolvedPadding(root.parent?.props.style)).toEqual({ top: 0, bottom: 0, left: 12, right: 8 });
+  expect(engines[0]!.loadCalls[0]).toMatchObject({ contentInsets: { top: 59, bottom: 94 } });
 });
