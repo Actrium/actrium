@@ -338,6 +338,29 @@ final class SystemAboutPageTests: XCTestCase {
         XCTAssertEqual(viewModel.tabs.first?.url?.absoluteString, "https://persisted.example")
     }
 
+    func testLoadPersistedTabsRestoresPlaceholderAsPhoneStartPage() {
+        // A phone "new tab" persists no address and no content. Restoring that
+        // row must still render the start page instead of an RN shell stuck on
+        // "Waiting for tab config...".
+        let placeholderId = UUID()
+        let persisted = [
+            PersistedTab(
+                id: placeholderId,
+                title: "New Tab",
+                icon: nil,
+                appUrl: nil
+            )
+        ]
+        let data = try? JSONEncoder().encode(persisted)
+        UserDefaults.standard.set(data, forKey: "persistedTabs")
+
+        let viewModel = BrowserViewModel()
+
+        XCTAssertEqual(viewModel.tabs.count, 1)
+        XCTAssertEqual(viewModel.tabs.first?.id, placeholderId)
+        XCTAssertEqual(viewModel.tabs.first?.isPhoneStartPage, true)
+    }
+
     func testLoadPersistedTabsRestoresRedeemedRealmTabs() throws {
         // A Realm this installation was admitted to can re-acquire its Front
         // after a restart, so its tab shell is restored for the switcher. The

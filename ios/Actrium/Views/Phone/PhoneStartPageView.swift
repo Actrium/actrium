@@ -73,10 +73,13 @@ final class PhoneFaviconCache: @unchecked Sendable {
 // MARK: - Phone start page
 
 extension Tab {
-    /// The blank shell tab a phone "new tab" creates: it carries the welcome
-    /// placeholder HTML and carries no address, app or system page yet.
+    /// A tab with no address, app or system page that renders the start page.
+    /// A new phone tab carries the welcome placeholder HTML; a relaunch restores
+    /// the persisted row with no content at all, so both must count. A real
+    /// Guest tab keeps its runtime markers and is never a start page.
     var isPhoneStartPage: Bool {
-        url == nil && appId == nil && systemTabType == nil && htmlContent != nil
+        url == nil && appId == nil && systemTabType == nil
+            && (htmlContent != nil || !hasGuestRuntime)
     }
 }
 
@@ -112,9 +115,9 @@ struct PhoneStartPageView: View {
     var body: some View {
         VStack(spacing: 16) {
             sectionSwitcher
-            if bookmarks.isEmpty && historyItems.isEmpty {
-                // Both sections empty (fresh install): mirror the macOS start
-                // page's StartPageEmptyState instead of an empty grid.
+            if isSectionEmpty {
+                // The selected section has nothing to show: mirror the macOS
+                // start page's StartPageEmptyState instead of a blank pane.
                 PhoneStartPageEmptyState()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -184,6 +187,14 @@ struct PhoneStartPageView: View {
         .background(ActriumTheme.workspaceBackground)
     }
 
+    /// Whether the selected section has no rows to render.
+    private var isSectionEmpty: Bool {
+        switch section {
+        case .favorites: return bookmarks.isEmpty
+        case .history: return historyItems.isEmpty
+        }
+    }
+
     // MARK: Section switcher
 
     /// Transparent segment style shared with the phone tab switcher: a
@@ -210,6 +221,7 @@ struct PhoneStartPageView: View {
                         }
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .padding(4)
