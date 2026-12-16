@@ -4382,7 +4382,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertTrue(css.Contains(":root {", StringComparison.Ordinal));
         AssertTrue(css.Contains("@media (prefers-color-scheme: dark)", StringComparison.Ordinal));
         AssertTrue(css.Contains("#165dff", StringComparison.Ordinal));
-        AssertEqual("#f6f7f9", BrowserDocumentStylePolicy.FormatColor(BrowserTheme.Light.WindowBackground));
+        AssertEqual("#eceef2", BrowserDocumentStylePolicy.FormatColor(BrowserTheme.Light.WindowBackground));
         AssertTrue(css.Contains(
             BrowserDocumentStylePolicy.FormatColor(BrowserTheme.Light.WindowBackground),
             StringComparison.Ordinal));
