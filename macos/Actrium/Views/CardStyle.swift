@@ -32,9 +32,9 @@ enum CardStyle {
 
     static let closeButtonSize: CGFloat = 20
     static let borderWidth: CGFloat = 1
-    static let shadowOpacity: Float = 0.3
-    static let shadowRadius: CGFloat = 5
-    static let shadowOffset = CGSize(width: 0, height: 2)
+    static let shadowOpacity: Float = 0.12
+    static let shadowRadius: CGFloat = 3
+    static let shadowOffset = CGSize(width: 0, height: 1)
 
     // MARK: Close Icon Style
 

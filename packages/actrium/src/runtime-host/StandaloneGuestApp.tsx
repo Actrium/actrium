@@ -283,10 +283,8 @@ type FileImportBridge = {
   ): Promise<CachedFileResult[Action]>;
 };
 type FileExportBridge = {
-  save?(tabId: string, reloadKey: number, name: string, base64: string): Promise<FileExportSaveOutput>;
-  saveInWindow?(
-    tabId: string, reloadKey: number, windowId: string, name: string, base64: string
-  ): Promise<FileExportSaveOutput>;
+  save?(tabId: string, reloadKey: number, request: string): Promise<FileExportSaveOutput>;
+  saveInWindow?(tabId: string, reloadKey: number, windowId: string, request: string): Promise<FileExportSaveOutput>;
 };
 
 const requestNativeCapabilityGrant = (
@@ -612,7 +610,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       localStorage,
       saveFile: nativeSave && ((input: FileExportSaveInput) => {
         if (disposed) throw new Error('The file export session has ended.');
-        return nativeSave(input.name, input.base64);
+        return nativeSave(JSON.stringify(input));
       }),
       pickFiles: nativePick && ((input) => {
         const pick = input.reference ? nativePickReferenced : input.cache ? nativePickCached : nativePick;
@@ -652,7 +650,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
           const uri = await cachedAttachment('preview', fileId);
           if (typeof uri !== 'string' || !uri.startsWith('file:///')) throw new Error('Invalid native attachment preview.');
           return { fileId, name: name || 'Image', uri };
-        }, setPreview, async () => {
+        }, value => setPreview(reference && nativeSave && requiresModule('host:file-export') ? {
+          ...value, exportFile: async () => hostModules['host:file-export'].save({ action: 'reference', fileId }),
+        } : value), async () => {
           if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
           const result = await accessReferencedFile('preview', fileId, 0);
           if (result == null) return;

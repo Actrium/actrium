@@ -42,12 +42,7 @@ class GuestPermissionController(
                 completion(KeelCapabilityResult.failure(INACTIVE_FRONT_ERROR))
                 return@post
             }
-            val profile = request.profileJson?.let { runCatching { JSONObject(it) }.getOrNull() }
-            val permissions = profile?.optJSONArray("permissions")
-            val declared = permissions != null && (0 until permissions.length()).any { index ->
-                declares(permissions.optString(index), capability)
-            }
-            if (!declared || capability !in SUPPORTED_CAPABILITIES) {
+            if (!declaredBy(request, capability) || capability !in SUPPORTED_CAPABILITIES) {
                 completion(KeelCapabilityResult.failure("Capability is not declared: $capability"))
                 return@post
             }
@@ -101,6 +96,16 @@ class GuestPermissionController(
             queue.removeFirst().completion(KeelCapabilityResult.failure("The browser closed"))
         }
     }
+
+    private fun declaredBy(request: KeelCapabilityRequest, capability: String): Boolean {
+        val profile = request.profileJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val permissions = profile?.optJSONArray("permissions") ?: return false
+        return (0 until permissions.length()).any { declares(permissions.optString(it), capability) }
+    }
+
+    fun hasActiveGrant(request: KeelCapabilityRequest, capability: String): Boolean =
+        !disposed && isFrontRevisionCurrent(request.tabId, request.frontRevision) &&
+            declaredBy(request, capability) && hasGrant(request, capability)
 
     private fun hasGrant(request: KeelCapabilityRequest, capability: String): Boolean {
         if (sessionKey(request, capability) in sessionGrants) return true

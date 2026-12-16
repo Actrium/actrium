@@ -474,7 +474,9 @@ function ActriumGuestHost({ tabId, frontRevision }) {
             }
             return { fileId, name: name || 'Image', uri };
           },
-          setPreview,
+          value => setPreview(reference && verification.linkage.links.some(([id]) => id === 'host:file-export') ? {
+            ...value, exportFile: () => hostModules['host:file-export'].save({ action: 'reference', fileId }),
+          } : value),
         );
       },
       releaseCachedFile: async (fileId, reference) => {

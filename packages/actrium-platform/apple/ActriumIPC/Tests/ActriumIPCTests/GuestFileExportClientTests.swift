@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class GuestFileExportClientTests: XCTestCase {
-    func testSendsMaximumFileWithoutBlockingAndWaitsForHostResult() async throws {
+    func testSendsMaximumChunkWithoutBlockingAndWaitsForHostResult() async throws {
         let sockets = makeSocketPair()
         let tabId = UUID().uuidString
         let host = IPCConnection(tabId: tabId, connectedSocket: sockets[0])
@@ -19,7 +19,8 @@ final class GuestFileExportClientTests: XCTestCase {
         let received = expectation(description: "Host received the export")
         let completed = expectation(description: "Guest received the save result")
         let bytes = Data(repeating: 0xFF, count: GuestFileExportCall.maxBytes)
-        let call = GuestFileExportCall(reloadKey: 1, name: "export.zip", data: bytes)
+        let request = #"{"action":"write","transfer":1,"offset":0,"base64":"\#(bytes.base64EncodedString())"}"#
+        let call = try GuestFileExportCall(reloadKey: 1, request: request)
         host.onHostEvent = { name, json, receivedTabId in
             XCTAssertEqual(name, GuestFileExportCall.requestEvent)
             XCTAssertEqual(receivedTabId, tabId)
@@ -43,7 +44,7 @@ final class GuestFileExportClientTests: XCTestCase {
         try host.start()
         await fulfillment(of: [received], timeout: 10)
 
-        client.send(GuestFileExportCall(reloadKey: 1, name: "retry.zip", data: Data()), tabId: tabId) { reply in
+        client.send(call, tabId: tabId) { reply in
             XCTAssertEqual(reply.error, "A file export is already in progress.")
         }
         let result = try JSONEncoder().encode(GuestFileExportReply(id: call.id, saved: true))
@@ -53,12 +54,13 @@ final class GuestFileExportClientTests: XCTestCase {
         await fulfillment(of: [completed], timeout: 5)
     }
 
-    func testSendFailureCompletesTheRequestAndReleasesTheTab() async {
+    func testSendFailureCompletesTheRequestAndReleasesTheTab() async throws {
         let renderer = IPCHelperConnection(tabId: "tab", connectedSocket: -1)
         let client = GuestFileExportClient(connection: renderer)
         for name in ["first.zip", "retry.zip"] {
             let completed = expectation(description: "Failed to send \(name)")
-            let call = GuestFileExportCall(reloadKey: 1, name: name, data: Data())
+            let request = #"{"action":"finish","transfer":1,"offset":0,"name":"\#(name)"}"#
+            let call = try GuestFileExportCall(reloadKey: 1, request: request)
             client.send(call, tabId: "tab") { reply in
                 XCTAssertEqual(reply.id, call.id)
                 XCTAssertFalse(reply.saved)
@@ -66,6 +68,49 @@ final class GuestFileExportClientTests: XCTestCase {
                 completed.fulfill()
             }
             await fulfillment(of: [completed], timeout: 2)
+        }
+    }
+
+    func testSpoolingBeyondSevenMiBRejectsReplaysAndCleansUp() throws {
+        let bytes = Data(repeating: 0x7a, count: GuestFileExportCall.maxBytes)
+        func part(_ offset: Int, reload: Int = 1) throws -> GuestFileExportCall {
+            let json = #"{"action":"write","transfer":1,"offset":\#(offset),"base64":"\#(bytes.base64EncodedString())"}"#
+            return try GuestFileExportCall(reloadKey: reload, request: json)
+        }
+        let url: URL
+        do {
+            let spool = try GuestExportSpool(part(0))
+            url = spool.url
+            for index in 0..<32 { try spool.append(part(index * bytes.count)) }
+            XCTAssertThrowsError(try spool.append(part(0)))
+            XCTAssertThrowsError(try spool.append(part(32 * bytes.count, reload: 2)))
+            let finish = #"{"action":"finish","transfer":1,"offset":8388608,"name":"test.bin"}"#
+            try spool.append(GuestFileExportCall(reloadKey: 1, request: finish))
+            XCTAssertEqual(try Data(contentsOf: url), Data(repeating: 0x7a, count: 8388608))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testFreshStartAfterRejectedWriteDoesNotMixTransfers() throws {
+        func write(_ id: Int, _ offset: Int) throws -> GuestFileExportCall {
+            let json = #"{"action":"write","transfer":\#(id),"offset":\#(offset),"base64":"YQ=="}"#
+            return try GuestFileExportCall(reloadKey: 2, request: json)
+        }
+        let first = try write(1, 0)
+        let stale = try GuestExportSpool(first)
+        try stale.append(first)
+        // A window guard rejected the next write and the abort before they reached the spool.
+        XCTAssertThrowsError(try GuestExportSpool.forRequest(write(2, 1), existing: stale))
+        let restart = try write(2, 0)
+        let next = try GuestExportSpool.forRequest(restart, existing: stale)
+        try next.append(restart)
+        XCTAssertEqual(try Data(contentsOf: next.url), Data("a".utf8))
+        XCTAssertFalse(next.matches(first))
+        let handle = try FileHandle(forWritingTo: next.url)
+        try handle.truncate(atOffset: 256 * 1024 * 1024)
+        try handle.close()
+        XCTAssertThrowsError(try next.append(write(2, 256 * 1024 * 1024))) { error in
+            XCTAssertTrue(error is GuestExportSpool.Failure)
         }
     }
 

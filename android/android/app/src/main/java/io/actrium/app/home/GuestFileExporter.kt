@@ -1,0 +1,228 @@
+package io.actrium.app.home
+
+import android.net.Uri
+import android.util.Base64
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.lifecycleScope
+import io.actrium.app.renderer.KeelCapabilityRequest
+import io.actrium.app.renderer.KeelCapabilityResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.io.OutputStream
+import java.io.RandomAccessFile
+
+internal class GuestFileExporter(
+    private val activity: ComponentActivity,
+    private val importer: GuestFileImportController,
+    private val current: (String, String) -> Boolean,
+    private val hasGrant: (KeelCapabilityRequest, String) -> Boolean,
+) : KeelCapabilityBroker.FileExporter {
+    private class Transfer(val revision: String, val id: Long, val file: RandomAccessFile)
+    private class Pending(
+        val request: KeelCapabilityRequest,
+        val source: RandomAccessFile?,
+        val fileId: String?,
+        val complete: (KeelCapabilityResult) -> Unit,
+    )
+
+    private val transfers = mutableMapOf<String, Transfer>()
+    private val writing = mutableSetOf<String>()
+    @Volatile private var pending: Pending? = null
+    private var picking = false
+    private val launcher = activity.registerForActivityResult(ActivityResultContracts.CreateDocument("*/*"), ::destination)
+
+    private fun requireAccess(request: KeelCapabilityRequest, reference: Boolean) {
+        check(hasGrant(request, "host:file-export.save")) { "File export permission is unavailable" }
+        if (reference) check(hasGrant(request, "host:file-import.pick")) { "File access was revoked" }
+    }
+
+    override fun save(request: KeelCapabilityRequest, input: JSONObject, completion: (KeelCapabilityResult) -> Unit) {
+        activity.lifecycleScope.launch {
+            if (!writing.add(request.tabId)) {
+                completion(KeelCapabilityResult.failure("An export request is in progress"))
+                return@launch
+            }
+            try {
+                check(current(request.tabId, request.frontRevision)) { "The document closed" }
+                val action = input.getString("action")
+                if (action != "abort") requireAccess(request, action == "reference")
+                if (action == "reference") {
+                    val id = input.getString("fileId")
+                    val name = importer.exportName(request, id)
+                    present(name, Pending(request, null, id, completion))
+                } else {
+                    generated(request, input, action, completion)
+                }
+            } catch (error: Exception) {
+                completion(KeelCapabilityResult.failure(error.message ?: "Could not export file"))
+            } finally {
+                writing.remove(request.tabId)
+            }
+        }
+    }
+
+    private fun copyReference(item: Pending, id: String, output: RandomAccessFile) {
+        importer.openUpload(item.request, id).use { file ->
+            var offset = 0L
+            while (offset < file.size) {
+                check(pending === item) { "The document closed" }
+                val bytes = file.read(offset, CHUNK)
+                check(bytes.isNotEmpty()) { "Unexpected end of file" }
+                output.write(bytes)
+                offset += bytes.size
+            }
+        }
+    }
+
+    private suspend fun generated(
+        request: KeelCapabilityRequest,
+        input: JSONObject,
+        action: String,
+        completion: (KeelCapabilityResult) -> Unit,
+    ) {
+        val tab = request.tabId
+        val id = input.getLong("transfer")
+        if (transfers[tab]?.revision != request.frontRevision) transfers.remove(tab)?.file?.close()
+        require(id > 0)
+        val previous = transfers[tab]
+        if (action == "abort") {
+            if (previous?.id == id) transfers.remove(tab)?.file?.close()
+            completion(result(false))
+            return
+        }
+        require(action == "write" || action == "finish")
+        if (previous != null && previous.id != id) {
+            require(input.getLong("offset") == 0L) { "Invalid export transfer" }
+            transfers.remove(tab)?.file?.close()
+        }
+        val transfer = transfers.remove(tab) ?: Transfer(request.frontRevision, id, createSpool())
+        val file = transfer.file
+        try {
+            require(file.length() == input.getLong("offset")) { "Invalid export offset" }
+            if (action == "write") {
+                withContext(Dispatchers.IO) {
+                    val bytes = Base64.decode(input.getString("base64"), Base64.NO_WRAP)
+                    require(bytes.size in 1..CHUNK)
+                    require(file.length() <= MAX_STAGED_BYTES - bytes.size) { "Generated file exceeds 256 MiB" }
+                    file.write(bytes)
+                }
+                check(current(tab, request.frontRevision)) { "The document closed" }
+                transfers[tab] = transfer
+                completion(result(false))
+                return
+            }
+            present(input.getString("name"), Pending(request, file, null, completion))
+        } catch (error: Exception) {
+            file.close()
+            throw error
+        }
+    }
+
+    private fun createSpool(): RandomAccessFile {
+        val path = File.createTempFile("export", ".tmp", activity.cacheDir)
+        val file = RandomAccessFile(path, "rw")
+        if (!path.delete()) {
+            file.close()
+            error("Could not unlink export file")
+        }
+        return file
+    }
+
+    private fun present(name: String, item: Pending) {
+        try {
+            check(!picking && pending == null) { "Another file export is in progress" }
+            require(name.toByteArray().size in 1..255 && name != "." && name != ".." &&
+                name.none { it == '/' || it == '\\' || it.isISOControl() })
+            pending = item
+            picking = true
+            try {
+                launcher.launch(name)
+            } catch (error: Exception) {
+                pending = null
+                picking = false
+                throw error
+            }
+        } catch (error: Exception) {
+            item.source?.close()
+            throw error
+        }
+    }
+
+    private fun destination(uri: Uri?) {
+        picking = false
+        val item = pending ?: return
+        activity.lifecycleScope.launch {
+            try {
+                if (uri != null) {
+                    requireAccess(item.request, item.fileId != null)
+                    withContext(Dispatchers.IO) { writeDestination(item, uri) }
+                }
+                if (pending === item) item.complete(result(uri != null))
+            } catch (error: Exception) {
+                if (pending === item) item.complete(KeelCapabilityResult.failure(error.message ?: "Could not write file"))
+            } finally {
+                if (pending === item) pending = null
+                item.source?.close()
+            }
+        }
+    }
+
+    private fun writeDestination(item: Pending, uri: Uri) {
+        val open = {
+            check(pending === item) { "The document closed" }
+            activity.contentResolver.openOutputStream(uri, "wt") ?: error("Could not open the export destination")
+        }
+        val id = item.fileId
+        if (id == null) {
+            copySpool(checkNotNull(item.source), open)
+            return
+        }
+        importer.checkExportDestination(item.request, id, uri)
+        createSpool().use { spool ->
+            stageReference(spool, { copyReference(item, id, spool) }, open)
+        }
+    }
+
+    fun closeTab(tab: String) {
+        transfers.remove(tab)?.file?.close()
+        val item = pending?.takeIf { it.request.tabId == tab } ?: return
+        pending = null
+        item.source?.close()
+        item.complete(KeelCapabilityResult.failure("The document closed"))
+    }
+
+    fun close() {
+        pending?.let { closeTab(it.request.tabId) }
+        transfers.keys.toList().forEach(::closeTab)
+    }
+
+    private fun result(saved: Boolean) = KeelCapabilityResult.success(JSONObject().put("saved", saved).toString())
+
+    private companion object {
+        const val MAX_STAGED_BYTES = 256L * 1024 * 1024
+    }
+}
+
+private const val CHUNK = 256 * 1024
+
+// Different provider URIs can alias the same file. Finish reading before opening a truncating stream.
+internal fun stageReference(spool: RandomAccessFile, read: () -> Unit, open: () -> OutputStream) {
+    read()
+    copySpool(spool, open)
+}
+
+private fun copySpool(spool: RandomAccessFile, open: () -> OutputStream) {
+    spool.seek(0)
+    open().use { output ->
+        val buffer = ByteArray(CHUNK)
+        while (true) {
+            val count = spool.read(buffer)
+            if (count < 0) break
+            output.write(buffer, 0, count)
+        }
+    }
+}

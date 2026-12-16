@@ -35,6 +35,41 @@ final class GuestFileExportBridgeTests: XCTestCase {
         XCTAssertNotNil(bridge.module(forName: "GuestFileImport"))
     }
 
+    private func startExport(
+        _ tab: String, reloadKey: NSNumber, windowId: String, name: String, text: String,
+        resolver: @escaping RCTPromiseResolveBlock, rejecter: @escaping RCTPromiseRejectBlock
+    ) throws {
+        let data = Data(text.utf8)
+        let request = #"{"action":"write","transfer":1,"offset":0,"base64":"\#(data.base64EncodedString())"}"#
+        let module = GuestFileExportModule()
+        let written = expectation(description: "export chunk accepted")
+        module.saveInWindow(tab, reloadKey: reloadKey, windowId: windowId, request: request, resolver: { _ in
+            written.fulfill()
+        }, rejecter: { _, message, _ in
+            XCTFail(message ?? "Chunk rejected")
+            written.fulfill()
+        })
+        wait(for: [written], timeout: 3)
+        let finish = #"{"action":"finish","transfer":1,"offset":\#(data.count),"name":"\#(name)"}"#
+        module.saveInWindow(tab, reloadKey: reloadKey, windowId: windowId, request: finish,
+                            resolver: resolver, rejecter: rejecter)
+    }
+
+    func testReferenceRequiresBothGrantsInTheOwningWindow() {
+        let window = UUID()
+        let id = UUID()
+        let store = CapabilitySessionGrantStore.shared
+        defer { store.clearWindow(window) }
+        let tabs = [Tab(id: id, title: "Export", permissions: ["host:file-export", "host:file-import"], reloadNonce: 0)]
+        store.recordDecision(tabId: id, windowId: window, capability: GuestFileExportCall.capability, granted: true)
+        XCTAssertTrue(GuestFileExportModule.authorized(tabs, id, window, 0, false))
+        XCTAssertFalse(GuestFileExportModule.authorized(tabs, id, window, 0, true))
+        store.recordDecision(tabId: id, windowId: window, capability: "host:file-import.pick", granted: true)
+        XCTAssertTrue(GuestFileExportModule.authorized(tabs, id, window, 0, true))
+        XCTAssertFalse(GuestFileExportModule.authorized(tabs, id, UUID(), 0, true))
+        XCTAssertFalse(GuestFileExportModule.authorized(tabs, id, window, 1, true))
+    }
+
     // MARK: - Window targeting
 
     func testSaveInWindowTargetsRequestingWindowWhenTabIdsCollide() throws {
@@ -52,12 +87,11 @@ final class GuestFileExportBridgeTests: XCTestCase {
         var rejection: (code: String?, message: String?)?
         let settled = expectation(description: "promise settled")
 
-        GuestFileExportModule().saveInWindow(
+        try startExport(
             tabId.uuidString,
             reloadKey: 0,
             windowId: second.viewModel.windowId.uuidString,
-            name: "report.txt",
-            base64: Data("window scoped".utf8).base64EncodedString(),
+            name: "report.txt", text: "window scoped",
             resolver: { resolution = $0 as? [String: Any]; settled.fulfill() },
             rejecter: { code, message, _ in rejection = (code, message); settled.fulfill() }
         )
@@ -86,12 +120,11 @@ final class GuestFileExportBridgeTests: XCTestCase {
         var rejection: (code: String?, message: String?)?
         let settled = expectation(description: "promise rejected")
 
-        GuestFileExportModule().saveInWindow(
+        try startExport(
             session.tabId.uuidString,
             reloadKey: 0,
             windowId: session.viewModel.windowId.uuidString,
-            name: "report.txt",
-            base64: Data("invalidate".utf8).base64EncodedString(),
+            name: "report.txt", text: "invalidate",
             resolver: { _ in XCTFail("An invalidated session must not resolve") },
             rejecter: { code, message, _ in rejection = (code, message); settled.fulfill() }
         )
@@ -119,12 +152,11 @@ final class GuestFileExportBridgeTests: XCTestCase {
         var rejection: (code: String?, message: String?)?
         let settled = expectation(description: "promise rejected")
 
-        GuestFileExportModule().saveInWindow(
+        try startExport(
             session.tabId.uuidString,
             reloadKey: 0,
             windowId: session.viewModel.windowId.uuidString,
-            name: "report.txt",
-            base64: Data("released window".utf8).base64EncodedString(),
+            name: "report.txt", text: "released window",
             resolver: { _ in XCTFail("A released window must not resolve") },
             rejecter: { code, message, _ in rejection = (code, message); settled.fulfill() }
         )
@@ -159,12 +191,11 @@ final class GuestFileExportBridgeTests: XCTestCase {
         var rejection: (code: String?, message: String?)?
         let settled = expectation(description: "promise rejected")
 
-        GuestFileExportModule().saveInWindow(
+        try startExport(
             session.tabId.uuidString,
             reloadKey: 0,
             windowId: session.viewModel.windowId.uuidString,
-            name: "report.txt",
-            base64: Data("invalidated bridge".utf8).base64EncodedString(),
+            name: "report.txt", text: "invalidated bridge",
             resolver: { _ in XCTFail("An invalidated bridge must not resolve") },
             rejecter: { code, message, _ in rejection = (code, message); settled.fulfill() }
         )
@@ -202,12 +233,11 @@ final class GuestFileExportBridgeTests: XCTestCase {
         var rejection: (code: String?, message: String?)?
         let settled = expectation(description: "promise rejected")
 
-        GuestFileExportModule().saveInWindow(
+        try startExport(
             session.tabId.uuidString,
             reloadKey: 0,
             windowId: windowId.uuidString,
-            name: "report.txt",
-            base64: Data("rebuild".utf8).base64EncodedString(),
+            name: "report.txt", text: "rebuild",
             resolver: { _ in XCTFail("A rebuilt Guest must not resolve the old export") },
             rejecter: { code, message, _ in rejection = (code, message); settled.fulfill() }
         )
@@ -253,12 +283,11 @@ final class GuestFileExportBridgeTests: XCTestCase {
         var resolution: [String: Any]?
         let settled = expectation(description: "promise settled")
 
-        GuestFileExportModule().saveInWindow(
+        try startExport(
             session.tabId.uuidString,
             reloadKey: 0,
             windowId: session.viewModel.windowId.uuidString,
-            name: "report.txt",
-            base64: Data("hello export".utf8).base64EncodedString(),
+            name: "report.txt", text: "hello export",
             resolver: { resolution = $0 as? [String: Any]; settled.fulfill() },
             rejecter: { _, message, _ in XCTFail("Cancel must not reject: \(message ?? "")") }
         )
@@ -282,12 +311,11 @@ final class GuestFileExportBridgeTests: XCTestCase {
         var resolution: [String: Any]?
         let settled = expectation(description: "promise settled")
 
-        GuestFileExportModule().saveInWindow(
+        try startExport(
             session.tabId.uuidString,
             reloadKey: 0,
             windowId: session.viewModel.windowId.uuidString,
-            name: "report.txt",
-            base64: Data("hello export".utf8).base64EncodedString(),
+            name: "report.txt", text: "hello export",
             resolver: { resolution = $0 as? [String: Any]; settled.fulfill() },
             rejecter: { _, message, _ in XCTFail("Pick must not reject: \(message ?? "")") }
         )
@@ -304,11 +332,11 @@ final class GuestFileExportBridgeTests: XCTestCase {
     // MARK: - Environment
 
     private var saveSelector: Selector {
-        NSSelectorFromString("save:reloadKey:name:base64:resolver:rejecter:")
+        NSSelectorFromString("save:reloadKey:request:resolver:rejecter:")
     }
 
     private var saveInWindowSelector: Selector {
-        NSSelectorFromString("saveInWindow:reloadKey:windowId:name:base64:resolver:rejecter:")
+        NSSelectorFromString("saveInWindow:reloadKey:windowId:request:resolver:rejecter:")
     }
 
     @MainActor
@@ -372,6 +400,9 @@ final class GuestFileExportBridgeTests: XCTestCase {
             reloadNonce: 0
         )
         viewModel.tabs = [tab]
+        XCTAssertTrue(viewModel.resolveCapabilityPermission(
+            tabId: tabId, capability: GuestFileExportCall.capability, granted: true, expectedReloadNonce: 0
+        ))
 
         // Register a cached root view without spinning up a Metro-backed
         // bridge; `owningSession` only needs a view attached to a window.
@@ -403,12 +434,11 @@ final class GuestFileExportBridgeTests: XCTestCase {
     private func startExportAndCancel(_ session: Session, name: String) throws {
         var resolution: [String: Any]?
         let settled = expectation(description: "follow-up export settled")
-        GuestFileExportModule().saveInWindow(
+        try startExport(
             session.tabId.uuidString,
             reloadKey: 0,
             windowId: session.viewModel.windowId.uuidString,
-            name: name,
-            base64: Data("follow up".utf8).base64EncodedString(),
+            name: name, text: "follow up",
             resolver: { resolution = $0 as? [String: Any]; settled.fulfill() },
             rejecter: { _, message, _ in
                 XCTFail("Follow-up export must start: \(message ?? "")")

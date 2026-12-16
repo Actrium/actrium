@@ -216,9 +216,20 @@ test('file export authorizes the save and preserves cancellation', async () => {
     authorizeCapability: async (name) => { calls.push(name); },
     saveFile: async (input) => { calls.push(input); return { saved: false }; },
   });
-  const file = { name: 'history.zip', base64: 'AAEC' };
+  const file = { action: 'finish' as const, name: 'history.zip', transfer: 1, offset: 3 };
   await expect(modules['host:file-export'].save(file)).resolves.toEqual({ saved: false });
   expect(calls).toEqual(['host:file-export.save', file]);
+});
+
+test('reference export checks picker and export grants before saving', async () => {
+  const calls: string[] = [];
+  const modules = createTestHostModules({
+    authorizeCapability: async name => { calls.push(name); },
+    saveFile: async input => { calls.push(input.action); return { saved: true }; },
+  });
+  const file = { action: 'reference' as const, fileId: '7b59786d-f4f5-4656-b79f-cc92bb1f44ec' };
+  await expect(modules['host:file-export'].save(file)).resolves.toEqual({ saved: true });
+  expect(calls).toEqual(['host:file-import.pick', 'host:file-export.save', 'reference']);
 });
 
 describe('host:service implementation', () => {
