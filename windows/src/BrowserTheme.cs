@@ -88,7 +88,7 @@ internal sealed class BrowserTheme
         border: Color.FromArgb(200, 208, 220),
         accent: Color.FromArgb(22, 93, 255),
         sidebarBackground: Color.FromArgb(244, 245, 248),
-        tabActiveBackground: Color.FromArgb(250, 250, 252),
+        tabActiveBackground: Color.FromArgb(255, 255, 255),
         tabActiveForeground: Color.FromArgb(18, 20, 23),
         inputBackground: Color.FromArgb(255, 255, 255),
         inputForeground: Color.FromArgb(18, 20, 23),
