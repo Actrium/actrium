@@ -1166,6 +1166,51 @@ def test_windows_release_matches_macos_triggers() -> None:
     assert "refs/heads/main" in reusable
 
 
+def test_android_release_and_verify_are_wired() -> None:
+    train = RELEASE_TRAIN_WORKFLOW.read_text(encoding="utf-8")
+    macos = _job(train, "publish-actrium-macos", "publish-actrium-windows")
+    android = _job(train, "publish-actrium-android", "publish-loran")
+    for key in ("needs", "if", "tag", "source_sha", "publish"):
+        pattern = rf"^ +{key}: (.+)$"
+        assert re.search(pattern, android, re.M)[1] == re.search(pattern, macos, re.M)[1], key
+
+    report_job = train[train.index("  collect-report:\n"):]
+    assert "- publish-actrium-android" in report_job
+    assert "ANDROID_RELEASE_JOB_RESULT:" in report_job
+
+    workflows = RELEASE_TRAIN_WORKFLOW.parent
+    manual = (workflows / "release-actrium-android.yml").read_text(encoding="utf-8")
+    manual_events = manual.split("on:\n", 1)[1].split("permissions:", 1)[0]
+    assert re.findall(r"^  (\w+):", manual_events, re.M) == ["workflow_dispatch"]
+    assert "publish: ${{ inputs.publish }}" in manual
+    assert "source_sha: ${{ github.sha }}" in manual
+    for secret in (
+        "ANDROID_KEYSTORE_BASE64",
+        "ANDROID_KEYSTORE_PASSWORD",
+        "ANDROID_KEY_ALIAS",
+        "ANDROID_KEY_PASSWORD",
+    ):
+        assertion = f"{secret}: ${{{{ secrets.{secret} }}}}"
+        assert assertion in manual
+        assert assertion in android
+
+    reusable = (workflows / "_actrium-android-release.yml").read_text(encoding="utf-8")
+    assert "if: inputs.publish && inputs.tag == ''" in reusable
+    assert "if: inputs.publish && inputs.tag != ''" in reusable
+    assert 'if: "!inputs.publish"' in reusable
+    assert "refs/heads/main" in reusable
+    assert "Actrium Android APK\\tpublish-actrium-android\\tandroid_apk" in reusable
+    assert "android_apk" in RELEASE_TRAIN_SCRIPT.read_text(encoding="utf-8")
+
+    verify = (workflows / "android-verify.yml").read_text(encoding="utf-8")
+    assert "name: Android Verify" in verify
+    assert "  push:\n" in verify and "  pull_request:\n" in verify
+    assert "runs-on: ubuntu-24.04" in verify
+    assert "npm run verify:android" in verify
+    assert "package-android.sh --unsigned" in verify
+    assert "verify_android_apk.sh" in verify
+
+
 def test_windows_release_validates_formal_tag_with_windows_python() -> None:
     workflow = RELEASE_TRAIN_WORKFLOW.parent / "_actrium-windows-release.yml"
     step = workflow.read_text(encoding="utf-8").split(
@@ -1241,6 +1286,7 @@ if __name__ == "__main__":
     test_release_train_reuses_actrsharp_workflow()
     test_macos_delivery_requires_stable_signing()
     test_windows_release_matches_macos_triggers()
+    test_android_release_and_verify_are_wired()
     test_windows_release_validates_formal_tag_with_windows_python()
     test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix()
     test_release_train_forwards_release_context()

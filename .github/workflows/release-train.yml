@@ -900,6 +900,21 @@ jobs:
       source_sha: ${{ needs.context.outputs.release_sha }}
       publish: ${{ !fromJSON(needs.context.outputs.dry_run) }}
 
+  publish-actrium-android:
+    name: Publish Actrium Android APK
+    needs: [context, create-release]
+    if: needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false'
+    uses: ./.github/workflows/_actrium-android-release.yml
+    with:
+      tag: v${{ needs.context.outputs.version }}
+      source_sha: ${{ needs.context.outputs.release_sha }}
+      publish: ${{ !fromJSON(needs.context.outputs.dry_run) }}
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
   # ── Publish Loran server binaries ───────────────────────────────────────
   publish-loran:
     name: Publish Loran server binaries
@@ -1000,6 +1015,7 @@ jobs:
       - publish-cli
       - publish-actrium-macos
       - publish-actrium-windows
+      - publish-actrium-android
       - publish-loran
       - build-asp-agent
       - publish-asp-agent
@@ -1029,6 +1045,7 @@ jobs:
         env:
           MACOS_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-macos.result || '' }}
           WINDOWS_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-windows.result || '' }}
+          ANDROID_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-android.result || '' }}
           ASP_AGENT_BUILD_RESULT: ${{ needs.build-asp-agent.result }}
           ASP_AGENT_PUBLISH_RESULT: ${{ needs.publish-asp-agent.result }}
           REGISTRY_PUBLISH_JOB_RESULTS: |

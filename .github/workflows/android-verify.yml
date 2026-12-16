@@ -1,0 +1,159 @@
+# Android client verification.
+#
+# Scope: the React Native host (android), the in-tree Android Kotlin/JNI
+# modules, and the Rust crates whose native libraries are packaged into the
+# APK. This is the sibling of actrium-windows.yml and follows the
+# <platform>-verify.yml naming noted there.
+#
+# One job on ubuntu-24.04:
+#   verify - check generated contracts, build the Rust/UniFFI JNI libraries,
+#            build the debug app plus instrumentation APK via verify:android,
+#            then package an unsigned release APK and verify its contents and
+#            signature before uploading all APKs as run artifacts.
+#
+# No signing secrets are used: the release APK here is a validation build.
+# The signed artifact is produced by release-actrium-android.yml.
+
+name: Android Verify
+
+on:
+  push:
+    branches: [main, master, develop]
+    paths:
+      - "android/**"
+      - "packages/actrium/**"
+      - "packages/actrium-app-sdk/**"
+      - "packages/actr-kotlin/**"
+      - "packages/actrium-platform/android/**"
+      - "packages/keel/**"
+      - "crates/actr-ffi/**"
+      - "crates/actrium-core/**"
+      - "crates/actrium-vault/**"
+      - "scripts/actrium/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/scripts/verify_android_apk.sh"
+      - ".github/workflows/android-verify.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "packages/actrium/**"
+      - "packages/actrium-app-sdk/**"
+      - "packages/actr-kotlin/**"
+      - "packages/actrium-platform/android/**"
+      - "packages/keel/**"
+      - "crates/actr-ffi/**"
+      - "crates/actrium-core/**"
+      - "crates/actrium-vault/**"
+      - "scripts/actrium/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/scripts/verify_android_apk.sh"
+      - ".github/workflows/android-verify.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: android-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  verify:
+    name: Android app and unsigned release build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+          cache: "gradle"
+
+      - name: Setup Android SDK and NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0 ndk;27.1.12297006 cmake;3.22.1"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "yarn"
+          cache-dependency-path: android/yarn.lock
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: "29.3"
+          repo-token: ${{ github.token }}
+
+      - name: Install workspace JavaScript dependencies
+        run: pnpm --filter @actrium/runtime install --frozen-lockfile --ignore-scripts
+
+      - name: Install the Android React Native dependencies
+        working-directory: android
+        run: |
+          npm install --global yarn@1.22.22
+          yarn install --frozen-lockfile
+          yarn actrium-runtime
+
+      - name: Check generated contracts
+        run: npm run check:generated
+
+      - name: Install cargo-ndk
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --version 4.1.2 --locked
+          fi
+
+      - name: Configure Gradle for the Android SDK
+        run: |
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$sdk_root"
+          printf 'sdk.dir=%s\nreactNative.nodeExecutableAndArgs=%s\n' \
+            "$sdk_root" "$(command -v node)" > android/android/local.properties
+
+      - name: Build Android Rust bindings and JNI libraries
+        run: |
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$sdk_root"
+          export ANDROID_NDK_ROOT="${sdk_root}/ndk/27.1.12297006"
+          export ANDROID_NDK_HOME="${ANDROID_NDK_ROOT}"
+          bash scripts/actrium/build-actrium-rust-bindings.sh android arm64-v8a
+
+      - name: Build the debug app and instrumentation APK
+        run: npm run verify:android
+
+      - name: Package the unsigned release APK
+        run: bash scripts/actrium/package-android.sh --unsigned
+
+      - name: Verify the release APK
+        run: |
+          app_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"].split("-")[0].split("+")[0])')
+          IFS=. read -r major minor patch <<< "$app_version"
+          version_code=$((10#$major * 10000 + 10#$minor * 100 + 10#$patch))
+          bash .github/scripts/verify_android_apk.sh \
+            "dist/android/$ANDROID_APK_ASSET" \
+            --version-name "$app_version" --version-code "$version_code" --unsigned
+
+      - name: Upload Android APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-verify-${{ github.sha }}
+          path: |
+            android/android/app/build/outputs/apk/debug/app-debug.apk
+            android/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            dist/android/*.apk
+            dist/android/*.sha256
+          if-no-files-found: error
