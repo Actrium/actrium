@@ -123,6 +123,7 @@ enum ActrPackageDownloadService {
     /// transfer is also rejected when a redirect lands on a different host or
     /// downgrades the scheme, so the host confirmed in the sheet stays the
     /// trust root (04 §3 "confirm before connect").
+    @concurrent
     nonisolated static func download(
         from url: URL,
         in directory: URL = FileManager.default.temporaryDirectory
