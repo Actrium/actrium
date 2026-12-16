@@ -97,8 +97,13 @@ pathlib.Path(sys.argv[3]).write_text(clean, encoding="utf-8")
 fi
 
 HAS_SPANS=0
-if [[ -n "$SPANS_FILE" && -f "$SPANS_FILE" ]]; then
-  cp "$SPANS_FILE" "$OUT_DIR/spans.ndjson"
+SPANS_STATS='{"record_count":0,"redaction_count":0}'
+if [[ -n "$SPANS_FILE" ]]; then
+  if [[ ! -f "$SPANS_FILE" ]]; then
+    echo "Error: spans file not found: $SPANS_FILE" >&2
+    exit 1
+  fi
+  SPANS_STATS="$(python3 "$SCRIPT_DIR/redact.py" --redact-ndjson "$SPANS_FILE" --output "$OUT_DIR/spans.ndjson")"
   HAS_SPANS=1
 fi
 
@@ -107,22 +112,24 @@ import json, sys, datetime as dt, pathlib
 out_dir = pathlib.Path(sys.argv[1])
 stats = json.loads(sys.argv[2])
 has_spans = bool(int(sys.argv[3]))
+spans_stats = json.loads(sys.argv[4])
 meta = {
     "schema_version": "actr-net-triage/v1",
     "source": "local",
     "collected_at": dt.datetime.now(dt.timezone.utc).isoformat(),
     "endpoints": {"victoria_traces": "", "victoria_logs": ""},
     "counts": {
-        "spans": sum(1 for _ in (out_dir / "spans.ndjson").open()) if has_spans else 0,
+        "spans": spans_stats["record_count"] if has_spans else 0,
         "logs": stats["total_lines"],
     },
     "parse_stats": stats,
+    "spans_stats": spans_stats,
     "parse_coverage": stats["parse_coverage"],
-    "redaction_count": stats["redaction_count"],
+    "redaction_count": stats["redaction_count"] + spans_stats["redaction_count"],
 }
 (out_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 print(json.dumps(meta, ensure_ascii=False, indent=2))
-' "$OUT_DIR" "$PARSE_STATS" "$HAS_SPANS"
+' "$OUT_DIR" "$PARSE_STATS" "$HAS_SPANS" "$SPANS_STATS"
 
 if [[ "$MAKE_ZIP" -eq 1 ]]; then
   (cd "$(dirname "$OUT_DIR")" && zip -qr "$(basename "$OUT_DIR").zip" "$(basename "$OUT_DIR")")

@@ -8,7 +8,11 @@ spans, logs, or config summaries into a diagnostic bundle.
 
 from __future__ import annotations
 
+import argparse
+import json
 import re
+import sys
+from pathlib import Path
 from typing import Any, Tuple
 
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -99,3 +103,64 @@ def redact_obj(obj: Any) -> Tuple[Any, int]:
                 total += cnt
         return out_dict, total
     return obj, 0
+
+
+def redact_ndjson_file(src: Path, dst: Path) -> dict[str, int]:
+    """Parse, validate, and structurally redact an NDJSON file (e.g. local spans).
+
+    Raises ValueError on any unparseable JSON line or non-object JSON record so
+    callers fail safely without writing unredacted or partial output.
+    """
+    records: list[dict[str, Any]] = []
+    redaction_total = 0
+
+    with src.open("r", encoding="utf-8") as fh:
+        for line_no, raw in enumerate(fh, start=1):
+            stripped = raw.strip()
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"Unparseable JSON record in '{src}' at line {line_no}: {exc.msg}"
+                ) from exc
+            if not isinstance(parsed, dict):
+                raise ValueError(
+                    f"Expected JSON object in '{src}' at line {line_no}, got {type(parsed).__name__}"
+                )
+            clean, cnt = redact_obj(parsed)
+            redaction_total += cnt
+            records.append(clean)
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as out:
+            for rec in records:
+                out.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        tmp.replace(dst)
+    except Exception:
+        if tmp.exists():
+            tmp.unlink()
+        raise
+
+    return {"record_count": len(records), "redaction_count": redaction_total}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Structurally redact an NDJSON file")
+    parser.add_argument("--redact-ndjson", required=True, help="Input NDJSON file")
+    parser.add_argument("--output", required=True, help="Output redacted NDJSON path")
+    args = parser.parse_args()
+    try:
+        stats = redact_ndjson_file(Path(args.redact_ndjson), Path(args.output))
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(stats, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

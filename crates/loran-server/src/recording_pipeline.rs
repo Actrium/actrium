@@ -675,7 +675,7 @@ fn build_tracing_provider(
     );
     let exporter = match otlp.transport {
         OtlpTransport::Grpc => {
-            let tls = build_tls_config(config)?;
+            let tls = build_tls_config(config, &endpoint)?;
             let builder = opentelemetry_otlp::SpanExporter::builder()
                 .with_tonic()
                 .with_endpoint(&endpoint);
@@ -730,17 +730,21 @@ fn build_otel_resource(config: &LoranConfig, channel: Option<RecordingChannel>) 
         .build()
 }
 
-/// Build a tonic `ClientTlsConfig` from the configured CA cert, if any.
+/// Build a tonic `ClientTlsConfig` from the configured CA cert, or default root
+/// certificates when targeting an `https://` endpoint without a custom CA.
 ///
-/// Returns `Ok(None)` when no `ca_cert_path` is configured (plaintext endpoint).
+/// Returns `Ok(None)` when no `ca_cert_path` is configured and the endpoint is plaintext.
 #[cfg(feature = "opentelemetry")]
-fn build_tls_config(config: &LoranConfig) -> Result<Option<ClientTlsConfig>> {
+fn build_tls_config(config: &LoranConfig, endpoint: &str) -> Result<Option<ClientTlsConfig>> {
     match &config.recording_config().ca_cert_path {
         Some(path) => {
             let pem = std::fs::read(path)
                 .map_err(|e| Error::custom(format!("Failed to read OTLP CA cert '{path}': {e}")))?;
             let ca = Certificate::from_pem(pem);
             Ok(Some(ClientTlsConfig::new().ca_certificate(ca)))
+        }
+        None if endpoint.starts_with("https://") => {
+            Ok(Some(ClientTlsConfig::new().with_enabled_roots()))
         }
         None => Ok(None),
     }
@@ -855,7 +859,7 @@ fn build_logs_provider(config: &LoranConfig, otlp: &OtlpEndpoint) -> Result<SdkL
     );
     let exporter = match otlp.transport {
         OtlpTransport::Grpc => {
-            let tls = build_tls_config(config)?;
+            let tls = build_tls_config(config, &endpoint)?;
             let builder = opentelemetry_otlp::LogExporter::builder()
                 .with_tonic()
                 .with_endpoint(&endpoint);
@@ -924,4 +928,24 @@ fn otlp_operations_filter(metadata: &tracing::Metadata<'_>) -> bool {
             recording_channel_from_target(metadata.target()),
             Some(RecordingChannel::Operations)
         )
+}
+
+#[cfg(all(test, feature = "opentelemetry"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_tls_config_uses_default_roots_for_https_without_custom_ca() {
+        let config = LoranConfig::default();
+        assert!(
+            build_tls_config(&config, "http://127.0.0.1:4317")
+                .expect("plaintext config should succeed")
+                .is_none()
+        );
+        assert!(
+            build_tls_config(&config, "https://obs-otlp.example.com:4317")
+                .expect("https config should enable default roots")
+                .is_some()
+        );
+    }
 }

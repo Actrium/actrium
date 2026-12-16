@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from parse_text_log import parse_files
@@ -126,6 +128,141 @@ class TriagePipelineTests(unittest.TestCase):
             self.assertTrue(f["verdict"]["degraded"])
             self.assertEqual(f["verdict"]["confidence"], "low")
             self.assertEqual(f["verdict"]["category"], "signaling_auth_rejected")
+
+
+class LocalArchiveRedactionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.script_dir = Path(__file__).resolve().parent
+        self.collect_sh = self.script_dir / "collect_local.sh"
+
+    def test_collect_local_redacts_spans_in_zip_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_file = root / "service.log"
+            log_file.write_text(
+                "2026-12-15T08:59:26.108Z INFO actr_hyper::context: "
+                "wss://localhost:8443/signaling/ws?actr_id=1&claims=LOG_CLAIM_SECRET&signature=LOG_SIG_SECRET\n",
+                encoding="utf-8",
+            )
+            config_file = root / "actr.toml"
+            config_file.write_text(
+                'turn_secret = "CFG_TURN_SECRET"\nowner_invite = "CFG_INVITE_SECRET"\n',
+                encoding="utf-8",
+            )
+            spans_file = root / "local-spans.ndjson"
+            _write_ndjson(
+                spans_file,
+                [
+                    {
+                        "_time": "2026-12-15T08:59:26Z",
+                        "trace_id": "abc123",
+                        "span_id": "def456",
+                        "service": "actr-local-test",
+                        "name": "signaling.connect",
+                        "duration_ms": 12.3,
+                        "attrs": {
+                            "private_key": "SPAN_PRIVKEY_SECRET",
+                            "remotePwd": "SPAN_REMOTEPWD_SECRET",
+                            "url": "wss://localhost:8443/signaling/ws?claims=SPAN_CLAIM_SECRET&token=SPAN_TOKEN_SECRET",
+                            "sdp": "a=ice-pwd:SPAN_ICEPWD_SECRET",
+                            "auth": "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.SPAN_JWT_SIG",
+                        },
+                    }
+                ],
+            )
+            bundle_dir = root / "bundle"
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(self.collect_sh),
+                    "--out",
+                    str(bundle_dir),
+                    "--log",
+                    f"service={log_file}",
+                    "--config",
+                    str(config_file),
+                    "--spans",
+                    str(spans_file),
+                    "--zip",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            zip_path = root / "bundle.zip"
+            self.assertTrue(zip_path.exists())
+
+            leaked_secrets = (
+                "LOG_CLAIM_SECRET",
+                "LOG_SIG_SECRET",
+                "CFG_TURN_SECRET",
+                "CFG_INVITE_SECRET",
+                "SPAN_PRIVKEY_SECRET",
+                "SPAN_REMOTEPWD_SECRET",
+                "SPAN_CLAIM_SECRET",
+                "SPAN_TOKEN_SECRET",
+                "SPAN_ICEPWD_SECRET",
+                "SPAN_JWT_SIG",
+            )
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("bundle/spans.ndjson", names)
+                self.assertIn("bundle/logs.ndjson", names)
+                self.assertIn("bundle/meta.json", names)
+                for member in names:
+                    if member.endswith("/"):
+                        continue
+                    content = zf.read(member).decode("utf-8", errors="replace")
+                    for secret in leaked_secrets:
+                        self.assertNotIn(secret, content, msg=f"Secret {secret} leaked in {member}")
+
+                spans_lines = [
+                    json.loads(line)
+                    for line in zf.read("bundle/spans.ndjson").decode("utf-8").splitlines()
+                    if line.strip()
+                ]
+                self.assertEqual(len(spans_lines), 1)
+                self.assertEqual(spans_lines[0]["trace_id"], "abc123")
+                self.assertEqual(spans_lines[0]["attrs"]["private_key"], "[REDACTED:FIELD]")
+                self.assertEqual(spans_lines[0]["attrs"]["remotePwd"], "[REDACTED:FIELD]")
+
+                meta = json.loads(zf.read("bundle/meta.json").decode("utf-8"))
+                self.assertEqual(meta["counts"]["spans"], 1)
+                self.assertGreaterEqual(meta["spans_stats"]["redaction_count"], 5)
+
+    def test_collect_local_fails_safely_on_unparseable_spans(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_file = root / "service.log"
+            log_file.write_text("2026-12-15T08:59:26Z INFO actr_hyper: ok\n", encoding="utf-8")
+            bad_spans = root / "bad-spans.ndjson"
+            bad_spans.write_text(
+                '{"trace_id":"t1","attrs":{"private_key":"SHOULD_NOT_WRITE"}}\n'
+                'not-valid-json-line\n',
+                encoding="utf-8",
+            )
+            bundle_dir = root / "bundle"
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(self.collect_sh),
+                    "--out",
+                    str(bundle_dir),
+                    "--log",
+                    f"service={log_file}",
+                    "--spans",
+                    str(bad_spans),
+                    "--zip",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("Unparseable JSON record", proc.stderr)
+            self.assertFalse((bundle_dir / "spans.ndjson").exists())
+            self.assertFalse((root / "bundle.zip").exists())
 
 
 if __name__ == "__main__":
