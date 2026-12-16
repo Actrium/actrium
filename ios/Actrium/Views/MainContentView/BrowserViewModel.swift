@@ -99,7 +99,18 @@ class BrowserViewModel: ObservableObject {
             scheduleSaveTabs()
         }
     }
-    @Published var currentTabId: UUID?
+    @Published var currentTabId: UUID? {
+        didSet {
+            guard currentTabId != oldValue else { return }
+            // Leaving a restored Realm tab before its front finished loading
+            // cancels the discovery; the deferred address stays registered so
+            // selecting the tab again retries.
+            if let oldValue, deferredRealmAddresses[oldValue] != nil {
+                realmNavigations.removeValue(forKey: oldValue)?.task.cancel()
+            }
+            openSelectedDeferredRealm()
+        }
+    }
     /// URL-keyed bookmarks. Kept separate from `tabs` so closing a tab does not
     /// drop its bookmark; the Favorites list reads this, not the open tabs.
     @Published private(set) var bookmarks: [AppleBrowserBookmarkItem] = []
@@ -197,6 +208,11 @@ class BrowserViewModel: ObservableObject {
     /// In-flight actr:// discovery navigations, keyed by the tab being replaced.
     /// Starting a new navigation (or closing the tab) cancels the previous one.
     private var realmNavigations: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
+    /// Restored `actr://` tabs whose front has not been re-acquired yet. The
+    /// shell is restored immediately so the tab switcher keeps it across a
+    /// restart; discovery runs when the tab becomes current and the entry is
+    /// dropped once its front imports.
+    private var deferredRealmAddresses: [UUID: URL] = [:]
     /// Serializes invite redemption across tabs that share this installation's
     /// Realm client keys.
     private var inviteRedemptionTail: Task<RealmJoinService.VerifiedProfile, Error>?
@@ -541,14 +557,35 @@ class BrowserViewModel: ObservableObject {
                 return false
             }
 
-            // Convert PersistedTab to full Tab objects
-            // actr:// and about: tabs are not restored: their runtime binding
-            // or in-memory systemTabType is gone after a restart, so restoring
-            // the shell would show a dead tab.
+            // Convert PersistedTab to full Tab objects.
+            // about: tabs are session-only: their `systemTabType` is not
+            // persisted, so restoring the shell would show a dead tab.
+            // actr:// tabs restore their shell (keeping the switcher card) and
+            // defer the front acquisition to `openSelectedDeferredRealm`, but
+            // only for realms this installation can re-join: local instances
+            // are not supported on iOS and an unnamed remote realm has no
+            // admission to fall back on.
             let knownGroupIds = Set(tabGroups.map(\.id))
+            var deferredAddresses: [UUID: URL] = [:]
             let restoredTabs = persistedTabs.compactMap { persistedTab -> Tab? in
                 let scheme = persistedTab.appUrl?.scheme?.lowercased()
-                if scheme == "actr" || scheme == "about" { return nil }
+                if scheme == "about" { return nil }
+                if scheme == "actr" {
+                    guard let appUrl = persistedTab.appUrl,
+                          let sanitized = ActrLinkInvite.strippingInviteArgs(
+                              from: appUrl.absoluteString
+                          ),
+                          let address = URL(string: sanitized),
+                          let link = try? ActriumCore.parseActrUri(
+                              uri: sanitized,
+                              installationId: InstallationIdProvider.getOrCreate()
+                          ),
+                          let realmId = link.realmId,
+                          !link.isLocal,
+                          redeemedRealms.contains("\(realmId)@\(link.domain)")
+                    else { return nil }
+                    deferredAddresses[persistedTab.id] = address
+                }
                 let groupId = persistedTab.groupId.flatMap { knownGroupIds.contains($0) ? $0 : nil }
                 return Tab(
                     id: persistedTab.id,
@@ -563,10 +600,11 @@ class BrowserViewModel: ObservableObject {
                     scrollOffsets: persistedTab.scrollOffsets ?? [:]
                 )
             }
+            deferredRealmAddresses = deferredAddresses
             seedCommittedWebURLs(from: restoredTabs)
             self.tabs = restoredTabs
             guard !tabs.isEmpty else {
-                logger.debug("📭 [BrowserViewModel] Only actr:// tabs were persisted; starting fresh")
+                logger.debug("📭 [BrowserViewModel] No restorable tabs were persisted; starting fresh")
                 return false
             }
 
@@ -950,6 +988,7 @@ class BrowserViewModel: ObservableObject {
         // Cancel any in-flight actr:// navigation for this tab and tear down
         // its Realm Service binding (stops the ActrNode).
         realmNavigations.removeValue(forKey: id)?.task.cancel()
+        deferredRealmAddresses.removeValue(forKey: id)
         RealmServiceBindings.shared.remove(id, windowId: windowId)
         capabilitySessionGrants.clear(tabId: id, windowId: windowId)
         GuestLocalStorageManager.shared.remove(id)
@@ -2664,7 +2703,9 @@ extension BrowserViewModel {
         let wasWebPage = tabs[index].isWebPage
 
         // Stop any in-flight Realm navigation and detach its service binding.
+        // An explicit navigation supersedes any pending restore of this tab.
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+        deferredRealmAddresses.removeValue(forKey: tabId)
         RealmServiceBindings.shared.remove(tabId, windowId: windowId)
         capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
         ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId, windowId: windowId)
@@ -2769,6 +2810,9 @@ extension BrowserViewModel {
                 recordsHistory: false,
                 historyIndex: index
             )
+            // Replaying history is an explicit navigation: the tab's restore
+            // no longer needs its deferred address.
+            deferredRealmAddresses.removeValue(forKey: tabId)
             return
         }
         // A regular history navigation supersedes any Realm replay in flight.
@@ -2811,6 +2855,7 @@ extension BrowserViewModel {
         let url = type.aboutURL
 
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+        deferredRealmAddresses.removeValue(forKey: tabId)
         RealmServiceBindings.shared.remove(tabId, windowId: windowId)
         capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
         ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId, windowId: windowId)
@@ -3006,6 +3051,22 @@ extension BrowserViewModel {
             logger.warning("⚠️ [openRealmAddress] actr:// input rejected: \(error)")
             presentRealmLinkError(error)
         }
+    }
+
+    /// Re-acquires the front behind a restored Realm tab once it is selected.
+    /// The deferred address stays registered until the front imports, so a
+    /// failed or cancelled discovery is retried the next time the tab becomes
+    /// current.
+    private func openSelectedDeferredRealm() {
+        guard let id = currentTabId,
+              let address = deferredRealmAddresses[id],
+              realmNavigations[id] == nil,
+              tabs.contains(where: { $0.id == id }) else { return }
+        openRealmAddress(
+            address.absoluteString,
+            replacingTabId: id,
+            recordsHistory: false
+        )
     }
 
     /// Realm discovery (verification-funnel layer 1) followed by Realm
@@ -3275,6 +3336,9 @@ extension BrowserViewModel {
                     preparedLocalStorage: preparedStorage
                 )
                 try checkCurrent()
+                // The front is live; a restored tab no longer needs its
+                // deferred address.
+                deferredRealmAddresses.removeValue(forKey: replacingTabId)
                 if let binding = candidateBinding {
                     RealmServiceBindings.shared.attach(binding, to: replacingTabId, windowId: windowId)
                     candidateBinding = nil
