@@ -1,14 +1,26 @@
-use std::{fs, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use std::{
+    fs,
+    net::SocketAddr,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
-use axum::{Router, body::Body, extract::Request};
+use axum::{
+    Router,
+    body::Body,
+    extract::Request,
+    http::{Method, StatusCode, Version},
+    response::IntoResponse,
+};
 use rcgen::{
     CertificateParams, CertificateSigningRequestParams, ExtendedKeyUsagePurpose, Issuer, KeyPair,
     KeyUsagePurpose,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use sha2::{Digest, Sha256};
-use tokio::{net::TcpListener, task::JoinSet};
+use tokio::{net::TcpListener, task::JoinSet, time::Instant};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -71,6 +83,37 @@ pub fn new_client_certificate(
     Ok((certificate.pem(), digest(certificate.der().as_ref())))
 }
 
+// Only bytes pulled from a successful package body count as progress. HTTP/2
+// pings, request traffic and other responses must not refresh this deadline.
+#[derive(Clone)]
+pub(crate) struct PackageProgress(Arc<Mutex<Instant>>);
+
+impl PackageProgress {
+    pub(crate) fn body(
+        reader: impl tokio::io::AsyncRead + Send + 'static,
+        progress: Option<Self>,
+    ) -> Body {
+        let reader = tokio_util::io::InspectReader::new(reader, move |bytes| {
+            if !bytes.is_empty()
+                && let Some(progress) = &progress
+            {
+                *progress.0.lock().unwrap() = Instant::now();
+            }
+        });
+        Body::from_stream(tokio_util::io::ReaderStream::new(reader))
+    }
+
+    async fn expired(&self, idle: Duration, limit: Instant) {
+        loop {
+            let deadline = (*self.0.lock().unwrap() + idle).min(limit);
+            if deadline <= Instant::now() {
+                return;
+            }
+            tokio::time::sleep_until(deadline).await;
+        }
+    }
+}
+
 pub struct Listener {
     socket: TcpListener,
     acceptor: tokio_rustls::TlsAcceptor,
@@ -120,6 +163,7 @@ impl Listener {
         const H2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
         const H2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(10);
         const UNAUTHENTICATED_LIFETIME: Duration = Duration::from_secs(1200);
+        const PACKAGE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 
         let total_permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
         let handshake_permits = Arc::new(tokio::sync::Semaphore::new(MAX_HANDSHAKES));
@@ -172,13 +216,36 @@ impl Listener {
                     None
                 };
                 let unauthenticated = fingerprint.is_none();
+                let started = Instant::now();
+                let deadline = started + UNAUTHENTICATED_LIFETIME;
+                let progress =
+                    unauthenticated.then(|| PackageProgress(Arc::new(Mutex::new(started))));
+                let request_progress = progress.clone();
                 let service = hyper_util::service::TowerToHyperService::new(tower::service_fn(
                     move |mut request: Request<hyper::body::Incoming>| {
                         let app = app.clone();
                         request
                             .extensions_mut()
                             .insert(PeerCertificate(fingerprint.clone()));
-                        async move { app.oneshot(request.map(Body::new)).await }
+                        if request.method() == Method::GET
+                            && let Some(progress) = &request_progress
+                        {
+                            request.extensions_mut().insert(progress.clone());
+                        }
+                        let multiplexed = unauthenticated && request.version() == Version::HTTP_2;
+                        async move {
+                            let response = app.oneshot(request.map(Body::new));
+                            // An active download must not extend another HTTP/2 handler.
+                            if multiplexed {
+                                tokio::time::timeout_at(deadline, response)
+                                    .await
+                                    .unwrap_or_else(|_| {
+                                        Ok(StatusCode::REQUEST_TIMEOUT.into_response())
+                                    })
+                            } else {
+                                response.await
+                            }
+                        }
                     },
                 ));
                 let io = hyper_util::rt::TokioIo::new(stream);
@@ -199,14 +266,133 @@ impl Listener {
                     .keep_alive_interval(H2_KEEP_ALIVE_INTERVAL)
                     .keep_alive_timeout(H2_KEEP_ALIVE_TIMEOUT);
                 let connection = builder.serve_connection(io, service);
-                if unauthenticated {
-                    let _ = tokio::time::timeout(UNAUTHENTICATED_LIFETIME, connection).await;
+                if let Some(progress) = progress {
+                    tokio::pin!(connection);
+                    if tokio::time::timeout_at(deadline, &mut connection)
+                        .await
+                        .is_err()
+                    {
+                        // Drain existing package bodies only. Do not accept more HTTP/2 streams.
+                        connection.as_mut().graceful_shutdown();
+                        let limit = started + PACKAGE_DOWNLOAD_TIMEOUT;
+                        tokio::select! {
+                            biased;
+                            () = progress.expired(UNAUTHENTICATED_LIFETIME, limit) => {}
+                            _ = connection => {}
+                        }
+                    }
                 } else {
                     let _ = connection.await;
                 }
             });
         }
         connections.shutdown().await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Extension, routing::get};
+    use tokio::io::{AsyncWriteExt, DuplexStream};
+
+    // Advance server deadlines without making loopback I/O race Tokio's
+    // automatic clock advancement while the test is waiting for a packet.
+    async fn advance_minutes(minutes: u64) {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(minutes * 60)).await;
+        tokio::time::resume();
+    }
+
+    async fn transfer(writer: &mut DuplexStream, response: &mut reqwest::Response) -> Result<()> {
+        writer.write_all(b"abc").await?;
+        assert_eq!(response.chunk().await?.unwrap().as_ref(), b"abc");
+        Ok(())
+    }
+
+    async fn assert_disconnected(response: &mut reqwest::Response) -> Result<()> {
+        let result = tokio::time::timeout(Duration::from_secs(2), response.chunk()).await?;
+        assert!(
+            result.is_err(),
+            "expected a truncated HTTP body, got {result:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_active_package_downloads_outlive_the_connection_deadline() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
+        let pem = dir.path().join("cert.pem");
+        let key = dir.path().join("key.pem");
+        fs::write(&pem, cert.cert.pem())?;
+        fs::write(&key, cert.signing_key.serialize_pem())?;
+        let listener = Listener::bind("127.0.0.1:0".parse()?, &pem, &key, &pem).await?;
+        let url = format!("https://{}", listener.local_addr()?);
+        let client = reqwest::Client::builder()
+            .use_rustls_tls()
+            .no_proxy()
+            .add_root_certificate(reqwest::Certificate::from_der(cert.cert.der())?)
+            .build()?;
+
+        let (send, mut writers) = tokio::sync::mpsc::channel(3);
+        let route = get(
+            move |Extension(progress): Extension<PackageProgress>, uri: axum::http::Uri| async move {
+                let (writer, reader) = tokio::io::duplex(64);
+                send.send(writer).await.unwrap();
+                if uri.path().starts_with("/packages/") {
+                    PackageProgress::body(reader, Some(progress))
+                } else {
+                    Body::from_stream(tokio_util::io::ReaderStream::new(reader))
+                }
+            },
+        );
+        let app = Router::new()
+            .route("/packages/{name}", route.clone())
+            .route("/other", route);
+        let cancel = CancellationToken::new();
+        let server = tokio::spawn(listener.serve(app, cancel.clone()));
+        let mut open = async |path: &str| -> Result<_> {
+            let response = client
+                .get(format!("{url}/{path}"))
+                .send()
+                .await?
+                .error_for_status()?;
+            let writer = tokio::time::timeout(Duration::from_secs(2), writers.recv())
+                .await?
+                .unwrap();
+            Ok((response, writer))
+        };
+        let (mut other, mut ordinary) = open("other").await?;
+        let (mut stalled, mut idle) = open("packages/idle.actr").await?;
+        let (mut active, mut download) = open("packages/large.actr").await?;
+
+        for minute in (10..360).step_by(10) {
+            advance_minutes(10).await;
+            transfer(&mut download, &mut active).await?;
+            match minute {
+                10 => {
+                    transfer(&mut ordinary, &mut other).await?;
+                    transfer(&mut idle, &mut stalled).await?;
+                }
+                20 => assert_disconnected(&mut other).await?,
+                30 => {
+                    assert_disconnected(&mut stalled).await?;
+                    // The extended transfer must still occupy one of the 64 anonymous slots.
+                    let mut held = Vec::new();
+                    for _ in 0..63 {
+                        held.push(open("other").await?);
+                    }
+                    assert!(client.get(format!("{url}/other")).send().await.is_err());
+                }
+                _ => {}
+            }
+        }
+        advance_minutes(10).await;
+        assert_disconnected(&mut active).await?;
+        cancel.cancel();
+        server.await??;
         Ok(())
     }
 }

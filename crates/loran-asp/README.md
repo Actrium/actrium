@@ -125,6 +125,13 @@ configuration is unavailable to the running process. Redeem the invitation withi
 10 minutes. Preserve the existing Agent state so it can resume reporting and
 processing operations for the same pool.
 
+The signed package ceiling is 128 GiB. Allow up to six hours for a package
+transfer and an hour for OCI readiness. A smaller Host quota or Service
+storage allocation still limits actual downloads. Size the cache and temporary
+storage for concurrent snapshots, the layout and unpacked files. Kubernetes
+OCI staging uses tmpfs and cannot exceed the Pod memory, storage or Host
+unpack budget. The default resource allocation cannot stage a 100 GB image.
+
 The capacity in Agent settings is the administrator's placement budget for
 that pool. The default CPU and memory budget for each newly prepared Service
 is 2 vCPU and 4 GiB. The default storage budget is 2 GiB for Actor Container

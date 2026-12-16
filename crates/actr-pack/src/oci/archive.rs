@@ -34,11 +34,20 @@ pub struct OciLimits {
     pub unpacked_layer_bytes: u64,
 }
 
+impl OciLimits {
+    fn capped(self) -> Self {
+        Self {
+            archive_bytes: self.archive_bytes.min(crate::MAX_ARCHIVE_BYTES),
+            unpacked_layer_bytes: self.unpacked_layer_bytes.min(crate::MAX_UNPACKED_BYTES),
+        }
+    }
+}
+
 impl Default for OciLimits {
     fn default() -> Self {
         Self {
-            archive_bytes: 8 * 1024 * 1024 * 1024,
-            unpacked_layer_bytes: 16 * 1024 * 1024 * 1024,
+            archive_bytes: crate::MAX_ARCHIVE_BYTES,
+            unpacked_layer_bytes: crate::MAX_UNPACKED_BYTES,
         }
     }
 }
@@ -69,6 +78,7 @@ impl OciArchive {
         limits: OciLimits,
         mut file: File,
     ) -> Result<Self, PackError> {
+        let limits = limits.capped();
         let (digest, _) = hash_and_copy(source, &mut file, limits.archive_bytes)?;
         file.rewind()?;
         let mut archive = open_zip(file)?;
@@ -229,6 +239,7 @@ pub fn pack_oci_package<W: Write + Seek>(
     manifest.signature.key_id = crate::compute_key_id(&signing_key.verifying_key().to_bytes());
     manifest.validate()?;
 
+    let limits = limits.capped();
     let root = payload_root.canonicalize()?;
     let staging = tempfile::tempdir()?;
     let mut remaining = limits.archive_bytes;
@@ -329,6 +340,10 @@ fn verify_entries(
 }
 
 pub(crate) fn open_zip<R: Read + Seek>(mut file: R) -> Result<ZipArchive<R>, PackError> {
+    require(
+        file.seek(SeekFrom::End(0))? <= crate::MAX_ARCHIVE_BYTES,
+        "archive exceeds 128 GiB",
+    )?;
     let (start, count) = preflight_directory(&mut file)?;
     let archive = ZipArchive::with_config(
         Config {
@@ -553,6 +568,25 @@ sha256 = "{zero_hash}"
         header.set_size(bytes.len() as u64);
         header.set_mode(0o644);
         tar.append_data(&mut header, name, bytes).unwrap();
+    }
+
+    #[test]
+    fn deployment_may_reduce_but_not_expand_archive_limits() {
+        for n in [
+            1,
+            100_000_000_000,
+            crate::MAX_ARCHIVE_BYTES,
+            crate::MAX_UNPACKED_BYTES,
+            u64::MAX,
+        ] {
+            let result = OciLimits {
+                archive_bytes: n,
+                unpacked_layer_bytes: n,
+            }
+            .capped();
+            assert_eq!(result.archive_bytes, n.min(128 << 30));
+            assert_eq!(result.unpacked_layer_bytes, n.min(256 << 30));
+        }
     }
 
     #[test]

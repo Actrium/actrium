@@ -91,6 +91,10 @@ fn stage(
     let path = base.join(input.path);
     let metadata = actr_pack::oci::read_file_manifest(&path)?;
     let mut file = fs::File::open(&path)?;
+    ensure!(
+        file.metadata()?.len() <= actr_pack::MAX_ARCHIVE_BYTES,
+        "package exceeds archive size limit"
+    );
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {

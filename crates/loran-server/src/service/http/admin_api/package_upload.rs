@@ -143,7 +143,7 @@ impl PackageUploads {
         let mut file =
             tokio::fs::File::from_std(temp.as_file().try_clone().map_err(storage_error)?);
         let mut body = body.into_data_stream();
-        let mut received = 0;
+        let mut received = 0_u64;
         let start = Instant::now();
         let mut idle_until = start + PACKAGE_TRANSFER_IDLE_TIMEOUT;
         let total_until = start + PACKAGE_TRANSFER_TIMEOUT;
@@ -162,7 +162,12 @@ impl PackageUploads {
                 continue;
             }
             idle_until = Instant::now() + PACKAGE_TRANSFER_IDLE_TIMEOUT;
-            received += chunk.len() as u64;
+            received = received.checked_add(chunk.len() as u64).ok_or_else(|| {
+                error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Package upload exceeds its byte limit.",
+                )
+            })?;
             if received > limit {
                 return Err(error(
                     StatusCode::PAYLOAD_TOO_LARGE,
@@ -474,7 +479,7 @@ async fn upload_blob(
     if length > MAX_ARCHIVE_BYTES {
         return Err(error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "Package segment exceeds 1 GiB.",
+            "Package segment exceeds 128 GiB.",
         ));
     }
     let uploads = uploads(&state)?;
@@ -557,13 +562,9 @@ fn verify(
             ));
         }
     } else {
-        let limit = MAX_ARCHIVE_BYTES as usize;
+        let limit = actr_pack::archive::addressable_limit();
         let verified = verify_actr_package_file(file, key, limit)?;
-        verified.manifest.validate_workload_payload_with(|path| {
-            verified
-                .manifest
-                .read_declared_file_from(&*file, path, limit)
-        })?;
+        actr_pack::archive::validate_workload(file, &verified.manifest)?;
     }
     Ok(())
 }

@@ -19,8 +19,7 @@ use crate::{
 
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DESCRIPTOR_BYTES: usize = 1024 * 1024;
-const OCI_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-const DEFAULT_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+const PACKAGE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// The embedding host owns Publisher identity pins and key rotation policy.
 #[async_trait::async_trait]
@@ -131,18 +130,10 @@ impl Release {
             "invalid package signing key ID"
         );
         ensure!(
-            self.size > 0 && self.size <= self.limit(),
+            self.size > 0 && self.size <= actr_pack::MAX_ARCHIVE_BYTES,
             "released archive size exceeds the Workload Profile limit"
         );
         Ok(())
-    }
-
-    fn limit(&self) -> u64 {
-        if self.profile == "actr.container/1" {
-            actr_pack::oci::OciLimits::default().archive_bytes
-        } else {
-            actr_pack::DEFAULT_MAX_VERIFIED_ENTRY_BYTES as u64
-        }
     }
 }
 
@@ -326,11 +317,7 @@ impl ConsolePublishers {
             .summary
             .url
             .join(&format!("actr/publisher/v1/packages/{}", release.sha256))?;
-        let timeout = if release.profile == "actr.container/1" {
-            OCI_DOWNLOAD_TIMEOUT
-        } else {
-            DEFAULT_DOWNLOAD_TIMEOUT
-        };
+        let timeout = PACKAGE_DOWNLOAD_TIMEOUT;
         let client = self.pinned_client(&href, timeout).await?;
         let request = client.get(href);
         catalog

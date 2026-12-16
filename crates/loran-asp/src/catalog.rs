@@ -112,11 +112,7 @@ impl Catalog {
             size,
         } = release;
         validate_digest(&artifact.sha256)?;
-        let limit = if profile == "actr.container/1" {
-            actr_pack::oci::OciLimits::default().archive_bytes
-        } else {
-            actr_pack::DEFAULT_MAX_VERIFIED_ENTRY_BYTES as u64
-        };
+        let limit = actr_pack::MAX_ARCHIVE_BYTES;
         ensure!(
             size > 0 && size <= limit,
             "released archive size exceeds the Workload Profile limit"
@@ -173,14 +169,19 @@ pub(crate) fn service_manifest_digest_from_path(path: &Path, profile: &str) -> R
             actr_pack::oci::OciArchive::snapshot(fs::File::open(path)?, Default::default())?;
         archive.metadata().manifest_raw.clone()
     } else {
-        actr_pack::inspect_actr_package(&fs::read(path)?)?.manifest_raw
+        actr_pack::archive::inspect(fs::File::open(path)?)?.manifest_raw
     };
     Ok(Sha256::digest(&manifest).into())
 }
 
 pub(crate) fn verify_front_selection(path: &Path, service: &Artifact) -> Result<()> {
-    let archive = fs::read(path)?;
-    let manifest = actr_pack::inspect_actr_package(&archive)?.manifest;
+    let archive = actr_pack::archive::Snapshot::open(path)?;
+    let manifest = actr_pack::inspect_actr_package_bounded(
+        &archive,
+        actr_pack::archive::addressable_limit(),
+        actr_pack::archive::addressable_limit(),
+    )?
+    .manifest;
     let service_type = actr_protocol::ActrType::from_string_repr(&service.actor_type)?;
     actr_hyper::actrium::front_session_metadata(
         &archive,

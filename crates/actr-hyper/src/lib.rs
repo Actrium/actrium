@@ -644,10 +644,9 @@ impl WorkloadPackage {
 
     /// Load a `.actr` package from the filesystem in one call.
     pub fn from_path(path: impl AsRef<std::path::Path>) -> std::io::Result<Self> {
-        let bytes = std::fs::read(path)?;
-        Ok(Self {
-            bytes: bytes.into(),
-        })
+        Ok(Self::new(bytes::Bytes::from_owner(
+            actr_pack::archive::Snapshot::open(path)?,
+        )))
     }
 
     /// Raw `.actr` bytes.
@@ -2230,7 +2229,7 @@ async fn verify_package_for_hyper(
     inner: &HyperInner,
     bytes: &[u8],
 ) -> HyperResult<VerifiedRuntimePackage> {
-    let max_entry_bytes = inner.config.resolved_wasm_limits().max_component_bytes;
+    let max_entry_bytes = actr_pack::archive::addressable_limit();
     let verified = inner
         .config
         .trust_provider
@@ -2355,16 +2354,19 @@ pub(crate) async fn load_workload_package_inner(
         };
         let packaged_lock = package_runtime::read_v2_lock(bytes, manifest, max_bytes)?;
         let service_spec = service_spec::calculate_v2_service_spec(bytes, manifest, max_bytes)?;
-        let binary = manifest
-            .read_declared_file(bytes, &manifest.workload.entry, max_bytes)
-            .map_err(|e| HyperError::InvalidManifest(e.to_string()))?;
         let actr_type = manifest.actr_type();
         let (binary_kind, workload) = if native {
+            let binary = actr_pack::archive::stored_workload(bytes, manifest)
+                .map_err(|e| HyperError::InvalidManifest(e.to_string()))?;
             (
                 BinaryKind::DynClib,
-                load_v2_dynclib(inner, &binary, actr_type, configured.guest)?,
+                load_v2_dynclib(inner, binary, actr_type, configured.guest)?,
             )
         } else {
+            // Keep the configured engine quota separate from the archive budget.
+            let binary = manifest
+                .read_declared_file(bytes, &manifest.workload.entry, max_bytes)
+                .map_err(|e| HyperError::InvalidManifest(e.to_string()))?;
             #[cfg(feature = "wasm-engine")]
             let egress = privacy_contract
                 .filter(|contract| inbound || !contract.egress.is_empty())

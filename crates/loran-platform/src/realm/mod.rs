@@ -32,4 +32,5 @@ pub use validation::RealmValidationError;
 pub use verifier_policy::VerifierPolicyBinding;
 
 /// Deadline for the package verifier subprocess to download, verify, and probe a selection.
-pub const PACKAGE_VERIFICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+pub const PACKAGE_VERIFICATION_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(6 * 60 * 60);

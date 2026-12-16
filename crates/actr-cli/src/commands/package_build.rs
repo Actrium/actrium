@@ -4,6 +4,7 @@ use std::{
 };
 
 use actr_config::{ConfigParser, LockFile, ManifestConfig};
+use actr_pack::archive::Snapshot;
 use actr_pack::{
     ACTR_PACKAGE_FORMAT_V2, ActrDependency, ActrDescriptor, ActrPackOptions, ActrPackageManifest,
     ActriumExtension, BROWSER_PROFILE_V1, COMPONENT_PROFILE_V1, HostRequirements,
@@ -276,7 +277,7 @@ pub(super) fn project_privacy_contract_path(manifest: &Path) -> PathBuf {
         .join(actr_pack::egress::PRIVACY_CONTRACT_PATH)
 }
 
-pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptions> {
+pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptions<Snapshot>> {
     let (signing_key, keychain_publisher) = load_signing_key_with_publisher(&input.key_path)?;
     let config = ConfigParser::from_manifest_file(&input.config_path).with_context(|| {
         format!(
@@ -303,7 +304,7 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
             .context("Invalid [workload.http]")?;
     let mut files = Vec::new();
     let mut payloads = BTreeMap::new();
-    let mut add_file = |path: &str, role: &str, media_type: &str, bytes: Vec<u8>| -> Result<()> {
+    let mut add_file = |path: &str, role: &str, media_type: &str, bytes: Snapshot| -> Result<()> {
         anyhow::ensure!(
             !payloads.contains_key(path),
             "duplicate package payload {path}"
@@ -318,7 +319,7 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
         payloads.insert(path.to_owned(), bytes);
         Ok(())
     };
-    let binary = std::fs::read(&input.binary_path)
+    let binary = Snapshot::open(&input.binary_path)
         .with_context(|| format!("Failed to read binary: {}", input.binary_path.display()))?;
     add_file(entry, "workload", media_type, binary)?;
     for (path, local) in &input.resources {
@@ -326,7 +327,7 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
             path,
             "resource",
             "application/javascript",
-            std::fs::read(local)
+            Snapshot::open(local)
                 .with_context(|| format!("Failed to read resource: {}", local.display()))?,
         )?;
     }
@@ -338,7 +339,7 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
             &format!("contracts/{name}"),
             "contract",
             "text/plain",
-            proto.content.as_bytes().to_vec(),
+            Snapshot::Memory(proto.content.as_bytes().to_vec()),
         )?;
     }
 
@@ -358,7 +359,7 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
             actr_pack::egress::PRIVACY_CONTRACT_PATH,
             "contract",
             "application/toml",
-            contents,
+            Snapshot::Memory(contents),
         )?;
         capabilities
     };
@@ -378,7 +379,12 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
                 },
             );
         }
-        add_file("manifest.lock.toml", "lock", "application/toml", lock.bytes)?;
+        add_file(
+            "manifest.lock.toml",
+            "lock",
+            "application/toml",
+            Snapshot::Memory(lock.bytes),
+        )?;
     }
 
     let mut rpc_contract = None;
@@ -455,12 +461,18 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
     })
 }
 
-pub(crate) fn pack_verified_package(options: &ActrPackOptions) -> Result<Vec<u8>> {
-    let package = actr_pack::pack_actr_package(options)?;
-    actr_pack::verify_actr_package(&package, &options.signing_key.verifying_key())?
-        .manifest
-        .validate_workload_payload(&package)?;
-    Ok(package)
+pub(crate) fn pack_verified_package(
+    options: &ActrPackOptions<Snapshot>,
+    file: &mut std::fs::File,
+) -> Result<actr_pack::InspectedActrPackage> {
+    actr_pack::actr_package::pack_to(options, &mut *file)?;
+    let verified = actr_pack::verify_actr_package_file(
+        file,
+        &options.signing_key.verifying_key(),
+        actr_pack::archive::addressable_limit(),
+    )?;
+    actr_pack::archive::validate_workload(file, &verified.manifest)?;
+    Ok(verified)
 }
 
 pub fn build_package(input: PackageBuildInput) -> Result<PackageBuildSummary> {
@@ -469,14 +481,16 @@ pub fn build_package(input: PackageBuildInput) -> Result<PackageBuildSummary> {
     let actr_type = package.manifest.actr_type();
     let public_key = base64::engine::general_purpose::STANDARD
         .encode(package.signing_key.verifying_key().as_bytes());
-    let package_bytes = pack_verified_package(&package)?;
-
-    if let Some(parent) = input.output_path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create output directory: {}", parent.display()))?;
-    }
-    std::fs::write(&input.output_path, &package_bytes)
-        .with_context(|| format!("Failed to write package: {}", input.output_path.display()))?;
+    let parent = input
+        .output_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let mut staged = super::pkg::stage_package(&input.output_path)?;
+    pack_verified_package(&package, staged.as_file_mut())?;
+    let package_size = usize::try_from(staged.as_file().metadata()?.len())?;
+    staged.persist(&input.output_path)?;
 
     Ok(PackageBuildSummary {
         actr_type,
@@ -484,7 +498,7 @@ pub fn build_package(input: PackageBuildInput) -> Result<PackageBuildSummary> {
         binary_path: input.binary_path,
         output_path: input.output_path,
         binary_hash,
-        package_size: package_bytes.len(),
+        package_size,
         public_key,
     })
 }
@@ -665,7 +679,9 @@ mod tests {
             resources: vec![],
         };
         let options = prepare_package(&input).unwrap();
-        let package = actr_pack::pack_actr_package(&options).unwrap();
+        let package = actr_pack::actr_package::pack_to(&options, std::io::Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
         let verified =
             actr_pack::verify_actr_package(&package, &signing_key.verifying_key()).unwrap();
         assert_eq!(
@@ -780,7 +796,9 @@ data_classes = ["search_query"]
             resources: vec![],
         })
         .unwrap();
-        let package = actr_pack::pack_actr_package(&options).unwrap();
+        let package = actr_pack::actr_package::pack_to(&options, std::io::Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
         let verified =
             actr_pack::verify_actr_package(&package, &signing_key.verifying_key()).unwrap();
         assert_eq!(verified.manifest.workload.config.len(), 4);

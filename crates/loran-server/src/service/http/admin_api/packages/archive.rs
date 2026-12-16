@@ -12,12 +12,9 @@ use tempfile::{NamedTempFile, TempDir};
 use tokio::task::spawn_blocking;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use super::{
-    ApiError, internal,
-    upload::{Candidate, MAX_REQUEST_BYTES},
-};
+use super::{ApiError, internal, upload::Candidate};
 
-const MAX_ARCHIVE_BYTES: u64 = MAX_REQUEST_BYTES as u64;
+use actr_pack::MAX_ARCHIVE_BYTES;
 fn stored() -> SimpleFileOptions {
     SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
