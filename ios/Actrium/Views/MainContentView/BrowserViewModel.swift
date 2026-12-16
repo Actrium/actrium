@@ -1665,6 +1665,16 @@ class BrowserViewModel: ObservableObject {
             return
         }
 
+        // Tab-backed `about:` pages have no source file to re-read. Refresh
+        // their backing store; the new data flows into the existing surface
+        // through the tab props.
+        if let systemType = tabs[index].systemTabType {
+            refreshSystemTabData(systemType)
+            tabs[index].reloadNonce &+= 1
+            objectWillChange.send()
+            return
+        }
+
         // A restored Realm tab holds an actr:// address, not a package path.
         // Retry its deferred restore instead of treating the address as a local
         // file and returning; this is the only retry short of switching away
