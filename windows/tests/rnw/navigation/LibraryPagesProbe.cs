@@ -121,14 +121,24 @@ internal static partial class Program
         await WaitForAsync(() => LibraryItems(historySession).Length == 0,
             "Clearing browser history should refresh the open RN page.");
 
-        var capture = (Task)form.GetType().GetMethod("CaptureTabSnapshotAsync", PrivateInstance)!
-            .Invoke(form, [bookmarks])!;
-        await CloseLibraryProbeTabAsync(form, bookmarks);
-        await capture;
-        CheckLibrary(Value(bookmarks, "Snapshot") is null, "A late thumbnail must not repopulate a closed tab.");
+        await VerifyLateThumbnailAsync(form, bookmarks);
         CheckLibrary(!helper.HasExited, "The shared Helper should remain available to the history tab.");
         await CloseLibraryProbeTabAsync(form, history);
         await WaitForAsync(() => helper.HasExited, "The shared Helper should exit after both system tabs close.");
+    }
+
+    private static async Task VerifyLateThumbnailAsync(Form form, object tab)
+    {
+        // Control the readback completion independently of scheduled or deduplicated captures.
+        var readback = new TaskCompletionSource<Bitmap>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var apply = (Task)form.GetType().GetMethod("ApplyRendererSnapshotAsync", PrivateInstance)!
+            .Invoke(form, [tab, Value(tab, "RendererPresentation"), readback.Task])!;
+        CheckLibrary(!apply.IsCompleted, "The thumbnail must still be pending when the tab closes.");
+        await CloseLibraryProbeTabAsync(form, tab);
+        using var image = new Bitmap(8, 8);
+        readback.SetResult(image);
+        await apply;
+        CheckLibrary(Value(tab, "Snapshot") is null, "A late thumbnail must not repopulate a closed tab.");
     }
 
     private static async Task VerifyDiscoveryReplacesLibraryAsync(Form form, object tab)

@@ -317,10 +317,8 @@ class Renderer {
   }
 
   static winrt::fire_and_forget CaptureSnapshot(json::JsonObject packet, composition::Visual visual) {
-    co_await winrt::resume_background();
-    json::IJsonValue result = json::JsonValue::CreateNullValue();
-    winrt::hstring failure;
     try {
+      co_await winrt::resume_background();
       namespace dx = winrt::Microsoft::Graphics::DirectX;
       auto size = visual.Size();
       if (size.x < 1 || size.y < 1 || size.x > 16384 || size.y > 16384)
@@ -346,16 +344,26 @@ class Renderer {
       auto surface = co_await graphics.as<composition::CompositionGraphicsDevice>().CaptureAsync(
           preview, {width, height}, dx::DirectXPixelFormat::B8G8R8A8UIntNormalized,
           dx::DirectXAlphaMode::Premultiplied, 1.f);
-      result = ReadSnapshot(device.get(), surface, width, height);
-    } catch (winrt::hresult_error const& error) {
-      failure = error.message();
-    } catch (std::exception const& error) {
-      failure = winrt::to_hstring(error.what());
+      auto result = ReadSnapshot(device.get(), surface, width, height);
+      try {
+        Reply(packet, result);
+      } catch (std::runtime_error const&) {
+        // A failed pipe write may have sent part of the frame. Never retry it.
+        Transport::Get().FailPending();
+      }
+    } catch (winrt::hresult_error const&) {
+      ReplySnapshotFailure(packet);
+    } catch (std::exception const&) {
+      ReplySnapshotFailure(packet);
     }
+  }
+
+  static void ReplySnapshotFailure(json::JsonObject const& packet) noexcept {
     try {
-      Reply(packet, result, failure);
-    } catch (std::runtime_error const&) {
-      // A late capture can outlive the Host's pipe during shutdown.
+      // Preserve the original capture or serialization error, including WinRT failures.
+      Reply(packet, nullptr, winrt::to_message());
+    } catch (...) {
+      // Even the small error reply could not be delivered to the Host.
       Transport::Get().FailPending();
     }
   }

@@ -1024,7 +1024,7 @@ internal sealed partial class MainForm : Form
 
     private async Task CaptureRendererSnapshotAsync(BrowserTab tab, IActrTabPresentation presentation)
     {
-        // Limit full-size GPU readbacks, even when a session restores many tabs.
+        // Limit concurrent GPU readbacks, even when a session restores many tabs.
         if (tab.LibraryContent is { IsReady: false } || !pendingSnapshots.Add(presentation))
             return;
         await snapshotReader.WaitAsync();
@@ -1032,15 +1032,7 @@ internal sealed partial class MainForm : Form
         {
             if (tab.RendererPresentation != presentation || !tabs.Contains(tab))
                 return;
-            var image = await presentation.CaptureSnapshotAsync();
-            if (tab.RendererPresentation != presentation || !tabs.Contains(tab))
-            {
-                image.Dispose();
-                return;
-            }
-            tab.Snapshot = image;
-            if (overviewPanel.Visible)
-                SyncOverview();
+            await ApplyRendererSnapshotAsync(tab, presentation, presentation.CaptureSnapshotAsync());
         }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException
             or OperationCanceledException or ArgumentException or ExternalException)
@@ -1052,6 +1044,19 @@ internal sealed partial class MainForm : Form
             pendingSnapshots.Remove(presentation);
             snapshotReader.Release();
         }
+    }
+
+    private async Task ApplyRendererSnapshotAsync(BrowserTab tab, IActrTabPresentation presentation, Task<Bitmap> readback)
+    {
+        var image = await readback;
+        if (tab.RendererPresentation != presentation || !tabs.Contains(tab))
+        {
+            image.Dispose();
+            return;
+        }
+        tab.Snapshot = image;
+        if (overviewPanel.Visible)
+            SyncOverview();
     }
 
     /// <summary>
