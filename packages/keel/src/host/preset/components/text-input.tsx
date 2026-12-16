@@ -103,7 +103,11 @@ export const TextInput = React.forwardRef<
     );
     const lastRequest = React.useRef(0);
     React.useLayoutEffect(() => {
-      if (blurRequest === undefined || !Number.isSafeInteger(blurRequest) || blurRequest <= lastRequest.current) {
+      if (
+        blurRequest === undefined ||
+        !Number.isSafeInteger(blurRequest) ||
+        blurRequest <= lastRequest.current
+      ) {
         return;
       }
       lastRequest.current = blurRequest;
