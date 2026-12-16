@@ -4,54 +4,49 @@
 
 ```mermaid
 flowchart LR
-    P["Program Release<br/>publisher/program@version"] -->|Provides| G["Keel Guest"]
+    P["Actr Package / ActrType\npublisher/name@version"] -->|Provides| G["Keel Guest"]
     P -->|Provides| W["Service Workload"]
     T["Tab"] -->|Owns 1| F["Front Actr"]
     F -->|Loads| G
-    F -->|Binds exactly 1| S["Service"]
+    F -->|Binds exactly 1| S["Service Actr"]
     S -->|Runs| W
     S -->|Binds 0..1| WS["Workspace"]
     S -->|May orchestrate| A["Other Actrs in the Realm"]
-    S -->|Belongs to| R["Realm"]
+    S -->|Belongs to| R["Realm / Application"]
     F -->|Belongs to| R
-    R -->|Named under| NS["Domain<br/>domain / installation-id.actr.alt"]
+    R -->|Named under| NS["Domain\ndomain / installation-id.actr.alt"]
     F -.Privacy aggregation.-> PRIV["Application Privacy Closure"]
     PRIV -.Covers.-> S
     PRIV -.Covers.-> A
     PRIV -.Covers.-> WS
 ```
 
-## 2. Seven core objects
+## 2. Core objects
 
-### 2.1 Program
+(For the high-level glossary covering `Application Template`, `Application Publisher`, and `Actr Service Provider`, see [Actrium Terminology](../../finalized/actrium-terminology.zh.md).)
 
-The stable name of a program; it does not include install state or a running instance.
+### 2.1 Actr Type (`ActrType`) and Actr Package
+
+An `ActrType` consists of three required fields — `publisher`, `name`, and `version` — formatted canonically as:
 
 ```text
-ProgramId = publisher/program
+publisher/name@version
 ```
 
 Example:
 
 ```text
-notes.example/team-notes
+notes.example/team-notes@1.4.2
 ```
 
-`publisher` is a normalized DNS domain; `program` is a name unique under that Publisher.
+`publisher` is a normalized DNS domain identifying the Actr Publisher; `name` is unique under that Actr Publisher; `version` identifies an immutable release. Each Actr Package (`.actr`) version pins one archive digest and declares its Workload, contracts, and Host requirements. The Service manifest declares static Workspace requirements in `[workspace]`. Actrium applies provisioning, actual grants, quotas, and other instance policies through deployment and authorization.
 
-### 2.2 Program Release
+### 2.2 Application Template and Application
 
-An immutable version of a program:
+- **Application Template**: Composed of one or more Actr Packages and service selection metadata describing the package and service combination an application needs. Created and maintained by an Application Publisher; a direct selection made when creating an Application can also be saved as a template.
+- **Application**: The upper-layer application object composed of one or more Actrs (Front, Service, and optional auxiliary Actrs). Each Application has its own Realm, Service Actr, and business data (mapped 1:1 to a Realm in v1).
 
-```text
-ProgramReleaseId = publisher/program@version
-```
-
-Each Actr package version pins one archive digest. The packages carry their respective Workloads, contracts and Host requirements. The Service manifest declares
-static Workspace requirements in `[workspace]`. Actrium applies provisioning, actual grants,
-quotas, and other instance policies through deployment and authorization.
-
-### 2.3 Service
+### 2.3 Service (Service Actr)
 
 The instance's Service: exactly one per Realm, created together with the Realm:
 
@@ -81,7 +76,7 @@ The short-lived interactive Actr for one resident app Tab:
 The user-interaction container in Actrium Shell. A Tab holds local browsing state, such as:
 
 - a local `tab_id`;
-- the current normalized Realm link (`actr://` URI);
+- the current normalized App link (`actr://` URI);
 - the in-page route;
 - the back/forward stack;
 - the display title and icon;
@@ -89,7 +84,7 @@ The user-interaction container in Actrium Shell. A Tab holds local browsing stat
 
 A Tab does not hold Workspace keys and owns no business data.
 
-A Tab record can outlive memory reclamation. It is then a dormant Tab with no live Front Actr; reactivating it rebuilds a new Front Actr from the same Realm link.
+A Tab record can outlive memory reclamation. It is then a dormant Tab with no live Front Actr; reactivating it rebuilds a new Front Actr from the same App link.
 
 ### 2.6 Workspace
 
@@ -110,20 +105,20 @@ WorkspaceBinding
 
 ### 2.7 Realm
 
-The trust and governance domain of one application instance. Creating an instance creates a new Realm under the chosen Realm domain; the instance's Service, the other Actrs it orchestrates, and the Fronts that Attach to it all belong to this Realm. A Realm does not follow the Program, and it is not an organization-level membership domain.
+Actrium's internal identity and trust governance boundary within the Actr network. Upper-layer workflows represent applications as **Applications**, with a 1:1 mapping between an Application and a Realm in v1. Creating an Application creates a corresponding Realm under the chosen App domain; the Application's Service Actr, the other Actrs it orchestrates, and the Front Actrs that Attach to it all belong to this Realm. A Realm does not follow an individual Actr Package or Application Template, and it is not an organization-level membership domain.
 
 ```text
 Realm name = <realm_id>@<domain>                      # networked, e.g. k7m2q9xh@acme.com
            | <realm_id>@<installation-id>.actr.alt    # local
 ```
 
-- The Realm domain belongs to its owner and serves only as a naturally unique, ownership-verifiable name; it carries no infrastructure. A local Realm uses the pseudo-domain `<installation-id>.actr.alt` (generated at random at install time, never resolved via DNS), belonging to that Actrium installation;
-- the domain's Realm signing key is the long-term trust root for its App Profiles and signs each instance's package selection.
+- The App domain belongs to its owner and serves only as a naturally unique, ownership-verifiable name; it carries no infrastructure. A local Realm uses the pseudo-domain `<installation-id>.actr.alt` (generated at random at install time, never resolved via DNS), belonging to that Actrium installation;
+- the domain's App signing key is the long-term trust root for its App Profiles and signs each Application's package selection.
 - the RealmId is unique within the domain, immutable after creation, and never reused after retirement;
-- one Actr Facility Provider (Signaling, TURN, Issuer) hosts a large number of Realms; a Realm is bound to one Actr Facility Provider at creation and can never switch afterward;
-- the Actr Facility Provider records the members of a networked Realm: exactly one owner (the creator, transferable), the rest editors or viewers; members join with a one-time Realm invitation, and each client registers one Realm client key. A local Realm has no members.
+- one Actr Facility Provider (Application creation and management, Signaling, STUN/TURN/Relay, Issuer) hosts a large number of Realms; a Realm is bound to one Actr Facility Provider at creation and can never switch afterward;
+- the Actr Facility Provider records the members (`Realm Member`) of a networked Realm: a single Owner (transferable), plus Editors or Viewers; members join with a one-time App invitation, and each client registers one Realm client key. A local Realm has no members.
 
-A Publisher domain names a program (who publishes it); a Realm domain names a deployment (who operates it). The same Program Release can run at `notes@acme.com` and also at `notes@foo.org`.
+An Actr Publisher domain names packages and Actr types (who publishes them); an App domain names an Application / Realm deployment (who operates it). The same Actr Packages or Application Template can run at `notes@acme.com` and also at `notes@foo.org`.
 
 The Realm selects its Service and Front using `primary_package` and `front_package` in `packages`. Authorized deployment configuration determines which Actrs run. See [App Profile §4](../../../actr/protocols/app-profile.md#4-profile-format).
 
@@ -169,7 +164,7 @@ So the simplest model is not "the two lifecycles locked together", but:
 
 Actrium's v1 session policy uses `exclusive`.
 
-- when the same Service is already open locally, opening the same Realm link focuses the existing Tab;
+- when the same Service is already open locally, opening the same App link focuses the existing Tab;
 - when another device requests a connection, the Service may refuse, wait for the lease to expire, or trigger a user-confirmed takeover;
 - after a network interruption there is a bounded lease grace period, to keep a transient disconnect from being mistaken for release.
 
@@ -177,25 +172,25 @@ Actrium's v1 session policy uses `exclusive`.
 
 ## 4. Identity, type, and instance
 
-### 4.1 Program Release and Actr type
+### 4.1 Actr Package and Actr type (`ActrType`)
 
-A Program Release corresponds one-to-one with a Service's Actr type (`ActrType` in code):
+Each Actr Package release is identified by its exact Actr type (`ActrType` in code):
 
 ```text
-publisher/program@version
+publisher/name@version
             ↓
 ActrType {
   publisher    = publisher
-  name         = program
+  name         = name
   version      = version
 }
 ```
 
-Actr currently shares a shorter `Name` constraint between publisher and name. The target design must change Publisher validation to full DNS/IDNA rules and support A-label domains up to 253 bytes.
+Actr currently shares a shorter `Name` constraint between publisher and name. The target design must change Actr Publisher validation to full DNS/IDNA rules and support A-label domains up to 253 bytes.
 
 ### 4.2 ActrId
 
-A Service's ActrId must satisfy:
+A Service Actr's ActrId must satisfy:
 
 - `serial + Realm name` is globally distinguishable as a whole;
 - it carries a verifiable, resolvable Realm name on its own;
@@ -204,7 +199,7 @@ A Service's ActrId must satisfy:
 - it stays unchanged across normal credential renewal, hard re-auth, signaling switchover, process restart, and migration of where it runs;
 - it is bound to the Actr's long-term key;
 - it can resolve to a current online address, or explicitly report offline;
-- the Actr type is not part of the ID: it is carried by registration and the Actr credential, and must match the Program Release.
+- the Actr type is not part of the ID: it is carried by registration and the Actr credential, and must match the Actr Package type selected in the App Profile.
 
 An ActrId contains only the Actr serial and the Realm name, so the Realm can be resolved from the ActrId itself:
 
@@ -219,7 +214,7 @@ At the same time, its lifecycle semantics must be upgraded from "this registrati
 
 ### 4.3 ActrId is not a secret
 
-Neither the ActrId nor the Realm link is a secret; neither alone grants access. A connection must also verify:
+Neither the ActrId nor the App link is a secret; neither alone grants access. A connection must also verify:
 
 - the Actr credential issued by the Realm;
 - the application permissions of the Service's owner/members;
@@ -243,13 +238,13 @@ Actrium's local database may have a `record_id` for pure storage purposes, but i
 |---|---|---|
 | Tab arrangement, back/forward | Actrium Shell | Can be synced; loss must not break business state |
 | Guest UI transient state | Front Actr / Keel Guest | Can be snapshotted on suspend; may be rebuilt after a crash |
-| Current instance (Realm name) | Tab Session | Derived from the normalized Realm link |
+| Current instance (Realm name) | Tab Session | Derived from the normalized App link |
 | Business state | Service | Never held in the Front |
 | Workspace content | Workspace Provider | Accessed via the Service's capability |
 | Workspace binding | Service | Cannot be rebound by the Front |
-| Program Release metadata | Program Catalog | Verified Actr type and digest for each archive |
+| Actr Package metadata | Program Catalog | Verified Actr type (`ActrType`) and digest for each archive |
 | Actr long-term private key | Secure storage | Never enters ordinary SQLite |
-| Realm domain trust (Realm signing key pin) | Actrium Realm Manager | Fixed after first confirmation; updated only via the signed rotation chain |
+| App domain trust (App signing key pin) | Actrium Realm Manager | Fixed after first confirmation; updated only via the signed rotation chain |
 | Realm client key | Secure storage | Independent per Realm (i.e. per instance); registering it with the Actr Facility Provider constitutes Realm membership; revocable |
 | Members and roles | Actr Facility Provider | Exactly one owner per Realm; the role is written into the Actr credential and enforced by the Service |
 | Permission grants | Actrium Permission Store | Scoped to publisher/program/major/digest/Workspace |
@@ -265,12 +260,12 @@ Three actions must be kept separate:
 Creating an instance is a local Actrium operation; it is never triggered by a link:
 
 1. Choose Service and Front packages from the catalog or local files. Actrium verifies both.
-2. choose a Realm domain (a local Realm is created by default), generate a random RealmId (the user may explicitly change it to a readable name), and choose a Workspace;
+2. choose an App domain (a local Realm is created by default), generate a random RealmId (the user may explicitly change it to a readable name), and choose a Workspace;
 3. Create the Realm under the chosen domain. A local Realm stores the selection on the device. For a networked Realm, the signing key holder authorizes creation and signs the Profile with both package references.
 4. create the Service inside that Realm and obtain its durable ActrId;
-5. use it to create the Front session; the address bar shows the instance's Realm link.
+5. use it to create the Front session; the address bar shows the instance's App link.
 
-Steps 3–4 form one transaction keyed by `idempotency_key`, executed strictly in order: obtain the holder's authorization → the Actr Facility Provider creates a pending Realm → sign the App Profile and submit it with `publish_profile` → the Realm becomes active → redeem the owner invite and become the owner → create the Service and obtain its ActrId. In v1 a Realm under an Actr Facility Provider's own domain is created by its operator, and Actrium starts from redeeming the owner invite. If any step fails, no Service is created; the Actr Facility Provider automatically cleans up expired pending Realms; the random RealmId is generated only once and reused on retries with the same `idempotency_key`; the Actr Facility Provider's idempotency key is `(realm, requester)`, which continues the same pending Realm instead of creating another; a different requester using the same name, or a hit on an existing active Realm or an Actr Facility Provider tombstone, returns a conflict. For a local Realm there are only two steps: the local record and the Service.
+Steps 3–4 form one transaction keyed by `idempotency_key`, executed strictly in order: obtain the holder's authorization → the Actr Facility Provider creates a pending App → sign the App Profile and submit it with `publish_profile` → the Realm becomes active → redeem the owner invite and become the owner → create the Service and obtain its ActrId. In v1 a Realm under an Actr Facility Provider's own domain is created by its operator, and Actrium starts from redeeming the owner invite. If any step fails, no Service is created; the Actr Facility Provider automatically cleans up expired pending Apps; the random RealmId is generated only once and reused on retries with the same `idempotency_key`; the Actr Facility Provider's idempotency key is `(realm, requester)`, which continues the same pending App instead of creating another; a different requester using the same name, or a hit on an existing active App or an Actr Facility Provider tombstone, returns a conflict. For a local Realm there are only two steps: the local record and the Service.
 
 A new instance always means a new Realm. An upgrade creates a new Service in the same Realm with
 the existing membership and application permissions. Its ActrId changes according to the migration
@@ -279,15 +274,15 @@ higher-sequence Profile. The primary entry identifies the upgraded Service archi
 
 ### 6.2 Open instance
 
-To open a Realm link, verify its Profile and fetch and verify the selected Front archive. Find the Service in the Realm by the Actr type in the signed Service reference and Attach from the Front.
+To open an App link, verify its Profile and fetch and verify the selected Front archive. Find the Service in the Realm by the Actr type in the signed Service reference and Attach from the Front.
 
 - no load balancing, no switching to another Realm;
 - never creates a new instance because of offline;
 - there must be exactly one Actr of the Service package's type in that Realm; zero or more than one is an error, and it never picks among them;
 - an Actr link connects directly to the Actr it names, and is rejected if its type does not match the Service package;
-- if the Realm domain is not yet trusted, ask the user to confirm it; if the user has not yet joined that Realm, go through the Realm invitation/join flow.
+- if the App domain is not yet trusted, ask the user to confirm it; if the user has not yet joined that Realm, go through the App invitation/join flow.
 
-Discovery by Actr type is scoped to this Realm; v1 does no cross-Realm discovery.
+Discovery by Actr type is scoped to this Realm; v1 does no cross-App discovery.
 
 ## 7. Service facade
 
@@ -303,7 +298,7 @@ A Service publishes an event to a Front over the existing reliable actr lane as
 a one-way Tell. The Tell route is the declared `eventName`; its payload is the
 original business payload without a JSON wrapper. The Front workload accepts
 the event only when its authenticated caller is the Service ActrId selected by
-Realm discovery and the route is present in the Front's signed capability
+App discovery and the route is present in the Front's signed capability
 manifest. The Host then delivers `{ event, payloadBase64 }` to the Guest.
 `service.on` does not expose a general Guest-to-Service Tell capability:
 `service.tell` remains a separate, unimplemented capability.

@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart TB
-    NS["Domain<br/>Realm signing key"]
+    NS["Domain<br/>App signing key"]
     R["Realm<br/>Trust and governance domain of one application instance"]
     ISS["Issuer"]
     SG1["Signaling endpoint A"]
@@ -31,22 +31,22 @@ flowchart TB
 
 Conclusions:
 
-- A Realm corresponds to one application instance: creating an application instance creates a Realm;
-- A Realm is named by "RealmId + Realm domain"; one domain can hold many Realms;
+- A Realm is Actrium's internal identity and trust governance boundary; upper-layer workflows use **Application**, with a 1:1 mapping between an Application and a Realm in v1;
+- A Realm is named by "RealmId + App domain"; one domain can hold many Realms;
 - A Realm is usually tightly bound to signaling, but the binding is "trust and configuration delegation," not "one Realm equals one signaling server";
 - One Realm can delegate to multiple signaling clusters;
-- One Actr Facility Provider (AFP) provides shared signaling, STUN/TURN and Issuer services for many Realms.
+- One Actr Facility Provider (AFP) provides Application creation and management along with shared signaling, STUN/TURN/Relay, and Issuer services for many Realms.
 - A Realm is bound to one Actr Facility Provider at creation and can never switch; the machines and endpoints inside that Actr Facility Provider can be replaced without changing the Realm identity or ActrIds.
 
 In v1, multiple signaling endpoints must belong to the same logical control plane, using shared/replicated presence, or having every Actr use the same active primary under a deterministic rule. They are replicas and failover entry points, not independent Actr Facility Providers freely federating with each other; federation across Actr Facility Providers is a later protocol.
 
 ## 2. Definition of a Realm
 
-### 2.1 A Realm is an instance concept
+### 2.1 Realm is an internal trust and governance boundary
 
-A Realm is the logical trust and governance domain of one application instance. In Actrium, creating a new instance means creating a new Realm under the chosen domain. The instance's Service, the other Actrs it orchestrates, and the Fronts that Attach to it all belong to this Realm. The signed App Profile selects the Service and Front packages.
+A Realm is Actrium's internal identity and trust governance boundary within the Actr network; upper-layer workflows use **Application** to represent an application, and in v1 creating an Application creates a corresponding Realm under the chosen domain. The Application's Service Actr, the other Actrs it orchestrates, and the Front Actrs that Attach to it all belong to this Realm. The signed App Profile selects the Service and Front Actr Packages.
 
-A Realm does not follow the program: the same `notes.example/team-notes` created once by organization A and once by organization B yields two Realms. Nor is a Realm an organization-level membership domain: an organization runs as many Realms as it runs application instances.
+A Realm does not follow an individual Actr Package or Application Template: the same `notes.example/team-notes` package created as an Application by organization A and by organization B yields two Realms. Nor is a Realm an organization-level membership domain: an organization runs as many Realms as it runs Applications.
 
 A Realm is responsible for:
 
@@ -73,20 +73,20 @@ Local      = k7m2q9xh@<installation-id>.actr.alt
 - For a local Realm, `domain` is `<installation-id>.actr.alt`: the `installation-id` is a 128-bit identifier generated at random at installation (26 lowercase base32 characters); per RFC 9476, `.alt` is never resolved through DNS, so Actrium only consults local records for `.actr.alt` and never sends or resolves it externally; a local Realm uses no App Profile (see 5.1);
 - RealmId (`realm_id`) follows DNS label character rules `[a-z0-9-]`, 1..63 characters, not starting or ending with `-`; it is unique within the domain and immutable after creation;
 - When Actrium creates an instance, it generates a fully random RealmId by default (e.g. `k7m2q9xh`, lowercase base32, containing no program name), and the human-readable name goes into the App Profile's `display_name`; the user may explicitly choose a readable `realm_id` (e.g. `notes`) on the confirmation screen. The `notes@acme.com` used throughout this document is an example of such an explicitly chosen readable name;
-- The RealmId of a retired Realm is never reused: the domain owner must not reuse it, and Actr Facility Providers enforce this with Actr Facility Provider tombstones;
-- A domain's Realm signing key is the long-term trust root of every Realm under it.
+- The RealmId of a retired App is never reused: the domain owner must not reuse it, and Actr Facility Providers enforce this with Actr Facility Provider tombstones;
+- A domain's App signing key is the long-term trust root of every Realm under it.
 
-### 2.3 Realm, Publisher and Actr Facility Provider
+### 2.3 Realm, Actr Publisher and Actr Facility Provider
 
-| | Publisher | Realm | Actr Facility Provider |
+| | Actr Publisher | Realm (backs an Application) | Actr Facility Provider (AFP) |
 |---|---|---|---|
-| What it is | Publisher of a program | Trust domain of one application instance | Shared infrastructure |
-| Identifier | Normalized DNS domain | Realm name `<realm_id>@<domain>` | Actr Facility Provider ID (the Actr Facility Provider's domain) |
-| Long-term trust root | Publisher key | Realm signing key | None; it is the trust root when it holds a Realm signing key (Realms under its own domain, or delegated custody) |
+| What it is | Publisher of an Actr Package | Internal identity & trust boundary of one Application | Platform provider (Application creation & management + shared infrastructure) |
+| Identifier | Normalized DNS domain | Realm name / App ID `<realm_id>@<domain>` | Actr Facility Provider ID (the AFP's domain) |
+| Long-term trust root | Actr Publisher key | App signing key | None; it is the trust root when it holds an App signing key (Realms under its own domain, or delegated custody) |
 
-Each Realm is bound to one Actr Facility Provider when it is created and can never switch. To change operators, create a new instance on the new Actr Facility Provider, migrate data at the application level, and retire the old instance.
+Each Realm is bound to one Actr Facility Provider when it is created and can never switch. To change operators, create a new Application (and its Realm) on the new Actr Facility Provider, migrate data at the application level, and retire the old Realm.
 
-A Publisher domain names the program (who published it); a Realm domain names the deployment (who operates it). The same package can run on `notes@acme.com` and also on `notes@foo.org`. One Actr Facility Provider (such as a Loran deployment) hosts a large number of Realms from many domains.
+An Actr Publisher domain names packages and Actr types (who published them); an App domain names an Application / Realm deployment (who operates it). The same Actr Package can run on `notes@acme.com` and also on `notes@foo.org`. One Actr Facility Provider (such as a Loran deployment) hosts a large number of Realms from many domains.
 
 A Realm is not:
 
@@ -98,11 +98,11 @@ A Realm is not:
 - A Workspace;
 - An organization or user directory.
 
-## 3. Realm signing keys and App Profile
+## 3. App signing keys and App Profile
 
-Discovery and trust have two levels: each domain publishes its Realm signing key once, in its authority descriptor, and each Realm has one App Profile signed by a Realm signing key. The domain in a Realm name is exactly the domain without a port: the signing key for `notes@acme.com` comes from `https://acme.com/.well-known/actr`, and one domain can hold many Realms (see [Actr URI](../../../actr/protocols/uri.md)).
+Discovery and trust have two levels: each domain publishes its App signing key once, in its authority descriptor, and each Realm has one App Profile signed by an App signing key. The domain in a Realm name is exactly the domain without a port: the signing key for `notes@acme.com` comes from `https://acme.com/.well-known/actr`, and one domain can hold many Realms (see [Actr URI](../../../actr/protocols/uri.md)).
 
-### 3.1 Realm signing key
+### 3.1 App signing key
 
 ```text
 GET https://<domain>/.well-known/actr
@@ -110,7 +110,7 @@ GET https://<domain>/.well-known/actr
 
 It is not a separate file; it is two items in the authority descriptor, already defined in [Actr Authority Discovery](../../../actr/protocols/authority-discovery.md) §4.3–4.4:
 
-- Optional member `app_signing_keys`: the current and historical Realm signing keys and key ids, the rotation signature chain, a monotonic `sequence`, and an overall `signature`;
+- Optional member `app_signing_keys`: the current and historical App signing keys and key ids, the rotation signature chain, a monotonic `sequence`, and an overall `signature`;
 - Core relation `apps`, protocol `actr-app-profile/1`: its `href` points to the App Profile service.
 
 `app_signing_keys.signature` is made by an `active` key over the RFC 8785 JCS canonical form of the member with `signature` removed; it covers `sequence` and provides rollback protection once the key is pinned. The rest of the authority descriptor remains an unsigned public document.
@@ -120,7 +120,7 @@ Rules:
 - Fetching, HTTPS, authority binding checks, redirects and size limits follow Authority Discovery; no sub-path under `/.well-known/actr` may be used;
 - Published once per domain; creating further Realms under the domain afterward requires no change to the domain;
 - First trust comes from Web PKI or an enterprise-provisioned key pin; a signature inside the descriptor cannot vouch for the first root;
-- On Realm signing key rotation, the old key signs `{from, to, public_key, sequence}` to form a rotation chain; a key change without a valid rotation chain is treated as an identity change and requires trust to be reconfirmed;
+- On App signing key rotation, the old key signs `{from, to, public_key, sequence}` to form a rotation chain; a key change without a valid rotation chain is treated as an identity change and requires trust to be reconfirmed;
 - Removing a key from `keys` revokes everything it signed: clients and Actr Facility Providers refresh `app_signing_keys` on the same cadence as they refresh App Profiles, and when the signing key of an accepted App Profile has been removed, they discard that App Profile and its `sequence` baseline and fall back to the last App Profile signed by a key still listed (or fetch again if there is none);
 - The `signaling`, `identity`, `ice-config` and similar services in the descriptor serve that authority itself and have nothing to do with the Realms under the domain; a Realm is reached only through the Actr Facility Provider named in its App Profile. When the App Profile cannot be fetched, fails verification, or is retired, the client must not use any other Actr Facility Provider to communicate with that Realm;
 - The descriptor does not list Realms, so instances cannot be enumerated.
@@ -133,7 +133,7 @@ To get the App Profile, append the part of the full App ID before `@` to the `ap
 GET <href>/<app_id>
 ```
 
-The `apps` `href` may point to the domain's own static hosting (e.g. `https://acme.com/actr/apps`) or to an Actr Facility Provider (e.g. `https://apps.provider.example/acme.com`, explicit port allowed); an App Profile may also be embedded in an invitation. An App Profile's validity depends only on the Realm signing key's signature, not on where it was fetched from; an Actr Facility Provider can therefore host App Profiles without becoming a trust root.
+The `apps` `href` may point to the domain's own static hosting (e.g. `https://acme.com/actr/apps`) or to an Actr Facility Provider (e.g. `https://apps.provider.example/acme.com`, explicit port allowed); an App Profile may also be embedded in an invitation. An App Profile's validity depends only on the App signing key's signature, not on where it was fetched from; an Actr Facility Provider can therefore host App Profiles without becoming a trust root.
 
 An App Profile contains at least:
 
@@ -146,28 +146,28 @@ An App Profile contains at least:
 - the Actr Facility Provider ID, signaling endpoints, STUN/TURN endpoints;
 - the credential audience;
 - the join policy (`policy`);
-- the Realm signing key signature.
+- the App signing key signature.
 
-An App Profile uses an RFC 8785 JCS canonical payload with a detached Ed25519 signature; the signing key must be an `active` Realm signing key, and an existing App Profile signed by a key that is later retired stays valid until a higher `sequence` supersedes it. An App Profile does not expire; rollback protection relies only on each Realm's monotonic `sequence` (App Profiles with the same `sequence` must be identical). Clients refresh from the `apps` location when establishing a session, or at least every 24 hours. `provider.id` is immutable for the Realm's lifetime; a client rejects a new App Profile whose `provider.id` differs from the one already accepted. It contains only non-secret information.
+An App Profile uses an RFC 8785 JCS canonical payload with a detached Ed25519 signature; the signing key must be an `active` App signing key, and an existing App Profile signed by a key that is later retired stays valid until a higher `sequence` supersedes it. An App Profile does not expire; rollback protection relies only on each Realm's monotonic `sequence` (App Profiles with the same `sequence` must be identical). Clients refresh from the `apps` location when establishing a session, or at least every 24 hours. `provider.id` is immutable for the Realm's lifetime; a client rejects a new App Profile whose `provider.id` differs from the one already accepted. It contains only non-secret information.
 
 Lifecycle:
 
-- Creation and activation: a Realm management request is `POST`ed to the `realm-management` link of the Actr Facility Provider's own authority descriptor (`https://<provider_id>/.well-known/actr`). `create_realm` requests that the Actr Facility Provider create a pending Realm, and the response returns an App Profile payload to sign; the Realm signing key holder signs it and submits it with `publish_profile`, whose response is the activation response and returns an owner invite once (see 7.4; a Realm under the Actr Facility Provider's own domain is created by that Actr Facility Provider's operator, who self-signs and activates it internally and receives the owner invite at creation). The Actr Facility Provider's idempotency key is `(realm, requester)`: a retry by the same requester on its own pending or active Realm returns its state (without an owner invite); a different requester hitting a Realm of the same name, or any request hitting an Actr Facility Provider tombstone, is always a conflict; a repeated `publish_profile` returns a conflict, and a lost or expired owner invite is reissued with `reissue_owner_invite`;
+- Creation and activation: an App management request is `POST`ed to the `realm-management` link of the Actr Facility Provider's own authority descriptor (`https://<provider_id>/.well-known/actr`). `create_realm` requests that the Actr Facility Provider create a pending App, and the response returns an App Profile payload to sign; the App signing key holder signs it and submits it with `publish_profile`, whose response is the activation response and returns an owner invite once (see 7.4; a Realm under the Actr Facility Provider's own domain is created by that Actr Facility Provider's operator, who self-signs and activates it internally and receives the owner invite at creation). The Actr Facility Provider's idempotency key is `(realm, requester)`: a retry by the same requester on its own pending or active App returns its state (without an owner invite); a different requester hitting a Realm of the same name, or any request hitting an Actr Facility Provider tombstone, is always a conflict; a repeated `publish_profile` returns a conflict, and a lost or expired owner invite is reissued with `reissue_owner_invite`;
 - Update: under the same Actr Facility Provider, changing package selection (Service, Front or auxiliaries), rotating the Realm issuer key, changing endpoints, or changing `display_name` or the join policy all publish a new App Profile with a higher App Profile sequence;
-- Retirement: retirement has only one path — the Realm signing key holder publishes a retired App Profile with `status = retired` (same `provider.id`, higher sequence), which stays valid forever; the Actr Facility Provider learns of it through periodic refresh and writes an Actr Facility Provider tombstone; if the Actr Facility Provider has shut down, the domain owner points the `apps` href at a storage location it controls and publishes the retired App Profile there; when the domain itself belongs to an Actr Facility Provider that has shut down, the Realms under it cannot be retired and can only be rebuilt elsewhere;
-- If every Realm signing key is lost and no usable rotation chain exists, no existing Realm under that Realm domain can get a further App Profile. The domain owner can only publish a new Realm signing key (clients treat this as an identity change and must reconfirm trust) and rebuild the instances under new RealmIds.
+- Retirement: retirement has only one path — the App signing key holder publishes a retired App Profile with `status = retired` (same `provider.id`, higher sequence), which stays valid forever; the Actr Facility Provider learns of it through periodic refresh and writes an Actr Facility Provider tombstone; if the Actr Facility Provider has shut down, the domain owner points the `apps` href at a storage location it controls and publishes the retired App Profile there; when the domain itself belongs to an Actr Facility Provider that has shut down, the Realms under it cannot be retired and can only be rebuilt elsewhere;
+- If every App signing key is lost and no usable rotation chain exists, no existing Realm under that App domain can get a further App Profile. The domain owner can only publish a new App signing key (clients treat this as an identity change and must reconfirm trust) and rebuild the instances under new RealmIds.
 
-Creation authorization: no domain, no Realm (except the local Realm). The owner of each Realm domain is the Realm signing key holder and may delegate custody of the key to an Actr Facility Provider; creating, activating and reissuing an owner invite all require the holder's authorization.
+Creation authorization: no domain, no Realm (except the local Realm). The owner of each App domain is the App signing key holder and may delegate custody of the key to an Actr Facility Provider; creating, activating and reissuing an owner invite all require the holder's authorization.
 
-Actrium tells the two paths apart by a single decidable condition: comparing normalized A-labels, the Realm domain equals the Actr Facility Provider ID, or ends with `"." + Actr Facility Provider ID` (on a label boundary) — that is "a Realm under an Actr Facility Provider's domain."
+Actrium tells the two paths apart by a single decidable condition: comparing normalized A-labels, the App domain equals the Actr Facility Provider ID, or ends with `"." + Actr Facility Provider ID` (on a label boundary) — that is "an App under an Actr Facility Provider's domain."
 
-- Local Realm: Actrium creates it directly on the local machine, with no Realm management request and no App Profile;
-- A Realm under an Actr Facility Provider's domain: in v1 only that Actr Facility Provider's operator creates it (without Realm management requests); the operator hands the owner invite to the user out of band, and after redeeming it in Actrium the user becomes the owner and creates the Service in that Realm. The trust root is shown as that Actr Facility Provider. Self-service creation by users with Actr Facility Provider accounts (OAuth 2.0 + PKCE), with quotas per account, is a later capability;
-- Any other Realm domain: the Realm signing key holder's signing service issues an Actr management envelope (bound to `provider_id`, valid for at most 5 minutes, with a nonce against replay); how the holder authenticates its own members is up to the holder. The confirmation page shows the Realm domain as the trust root.
+- Local Realm: Actrium creates it directly on the local machine, with no App management request and no App Profile;
+- An App under an Actr Facility Provider's domain: in v1 only that Actr Facility Provider's operator creates it (without App management requests); the operator hands the owner invite to the user out of band, and after redeeming it in Actrium the user becomes the owner and creates the Service in that Realm. The trust root is shown as that Actr Facility Provider. Self-service creation by users with Actr Facility Provider accounts (OAuth 2.0 + PKCE), with quotas per account, is a later capability;
+- Any other App domain: the App signing key holder's signing service issues an Actr management envelope (bound to `provider_id`, valid for at most 5 minutes, with a nonce against replay); how the holder authenticates its own members is up to the holder. The confirmation page shows the App domain as the trust root.
 
-When a domain owner delegates custody of its Realm signing key to an Actr Facility Provider, nothing in the public documents states this, and Actrium still shows the Realm domain as the trust root; the delegated Actr Facility Provider provides the signing service as the holder. Such custody is invisible to users; this is an accepted limitation.
+When a domain owner delegates custody of its App signing key to an Actr Facility Provider, nothing in the public documents states this, and Actrium still shows the App domain as the trust root; the delegated Actr Facility Provider provides the signing service as the holder. Such custody is invisible to users; this is an accepted limitation.
 
-A restricted "creation delegation key" issued by a Realm signing key (limited by RealmId prefix, quota and validity) is a later capability.
+A restricted "creation delegation key" issued by an App signing key (limited by RealmId prefix, quota and validity) is a later capability.
 
 ### 3.3 How an ActrId carries a Realm
 
@@ -236,7 +236,7 @@ It is not responsible for storing Service business state.
 Actrium has built in:
 
 - An Actr signaling client;
-- A Realm signing key and App Profile resolver;
+- An App signing key and App Profile resolver;
 - An Issuer/credential client;
 - STUN/TURN configuration and failover;
 - Loopback/embedded signaling for the local Realm;
@@ -252,7 +252,7 @@ Actrium does not hard-code:
 
 ### 5.1 Local Realm
 
-A local instance's Realm name uses the local pseudo-domain `<installation-id>.actr.alt`, one local Realm per local instance. A local Realm has no Actr Facility Provider and uses no App Profile or Realm management request; Actrium keeps only a local record. For a local Front and a local Service:
+A local instance's Realm name uses the local pseudo-domain `<installation-id>.actr.alt`, one local Realm per local instance. A local Realm has no Actr Facility Provider and uses no App Profile or App management request; Actrium keeps only a local record. For a local Front and a local Service:
 
 - Prefer in-process/loopback transport;
 - Embedded signaling handles only the local Realm;
@@ -266,9 +266,9 @@ A local instance's Realm name uses the local pseudo-domain `<installation-id>.ac
 
 A networked instance's Realm lives under a domain:
 
-- The user or an administrator first trusts the Realm domain (confirms it once and pins its Realm signing key);
+- The user or an administrator first trusts the App domain (confirms it once and pins its App signing key);
 - When the instance is created, Actrium creates a new Realm under that domain; the instance's creator is the Realm's only owner;
-- Other users join this instance's Realm through a Realm invitation and obtain Realm membership;
+- Other users join this instance's Realm through an App invitation and obtain Realm membership;
 - The Actr runtime uses the Actr Facility Provider named in the App Profile, which stays the same for the Realm's lifetime;
 - Updates to the App Profile and to `app_signing_keys` must both verify signatures, the rotation chain, and `sequence`.
 
@@ -326,7 +326,7 @@ The following operations must preserve the ActrId:
 The following operations produce a new ActrId:
 
 - Creating a new Service;
-- Upgrading a Service to a new Program Release (the new Service is still created in the same Realm; membership and application permissions carry over);
+- Upgrading a Service Actr to a new Actr Type version (the new Service Actr is still created in the same Realm; membership and application permissions carry over);
 - Migrating to another Realm (including from the local Realm to a Realm under a domain);
 - The long-term key being revoked and unrecoverable;
 - An explicit clone/fork (always creates a new Realm).
@@ -364,14 +364,14 @@ A remote verifier decides according to its own policy whether to trust that Actr
 Trusting a domain (once per domain):
 
 1. Fetch `https://<domain>/.well-known/actr` per Authority Discovery and read `app_signing_keys`;
-2. The user or an administrator confirms the Realm domain;
-3. Actrium pins its Realm signing key and creates a domain record.
+2. The user or an administrator confirms the App domain;
+3. Actrium pins its App signing key and creates a domain record.
 
 Joining an instance's Realm (once per instance):
 
-1. Obtain the Realm name from a Realm invitation or a Realm link; a Realm invitation may embed the App Profile;
-2. Fetch the App Profile and verify the Realm signing key signature, `sequence` and `status`;
-3. The client generates a Realm client key specific to this Realm and signs the redemption of the Realm invitation with it (the signature is the proof of possession);
+1. Obtain the Realm name from an App invitation or an App link; an App invitation may embed the App Profile;
+2. Fetch the App Profile and verify the App signing key signature, `sequence` and `status`;
+3. The client generates a Realm client key specific to this Realm and signs the redemption of the App invitation with it (the signature is the proof of possession);
 4. In one transaction the Actr Facility Provider consumes the invitation, creates the member (or adds a client to an existing member) as the invitation says, and registers that Realm client key, which completes client registration and grants Realm membership; no separate membership credential is issued;
 5. OS secure storage keeps the Realm client key;
 6. Actrium creates the Realm record.
@@ -410,8 +410,8 @@ Each networked Realm has exactly one owner: the instance's creator, who holds bo
 - Changing a role: owner only; it changes only application permissions and revokes no key; it takes effect in the member's next Actr credential.
 - Transferring ownership: atomic; the previous owner becomes an editor by default. The owner must transfer before leaving and cannot revoke its own last client.
 - Leaving a Realm: a member removes itself, with the same effect as removal.
-- Updates and retirement: for an instance under the Actr Facility Provider's domain the owner sends `update_realm` and the Actr Facility Provider signs the new or retired App Profile; other Realms go through the Realm signing key holder.
-- Owner recovery: when the owner has lost all its clients, the Realm signing key holder (`reissue_owner_invite`) or the Actr Facility Provider's operator issues a new owner invite; redeeming it adds a new client to the owner and revokes all of the owner's previous Realm client keys.
+- Updates and retirement: for an instance under the Actr Facility Provider's domain the owner sends `update_realm` and the Actr Facility Provider signs the new or retired App Profile; other Realms go through the App signing key holder.
+- Owner recovery: when the owner has lost all its clients, the App signing key holder (`reissue_owner_invite`) or the Actr Facility Provider's operator issues a new owner invite; redeeming it adds a new client to the owner and revokes all of the owner's previous Realm client keys.
 
 Once a Realm client key is revoked, the Actr Facility Provider immediately refuses its new requests and new Actr credentials, revokes the unused invites it issued, disables every Actr bound to it and closes those Actrs' signaling connections and TURN allocations; the same member can reissue with another of its unrevoked keys and the Actr private key to move an Actr over (FR-NET-006), while a removed member cannot; Actr credentials already issued stop working outside the Actr Facility Provider (for example where a Service checks a Front) when they expire (at most 1 hour by default on Loran). A Service treats the Front credential's expiry as the limit of an Attach session and reads the role again when the Front presents a renewed credential.
 
@@ -492,7 +492,7 @@ An App Profile can declare multiple endpoints:
 Rules:
 
 - Endpoint domains may differ from the domain in the Realm name;
-- An App Profile signed by the Realm signing key constitutes the delegation authorization;
+- An App Profile signed by the App signing key constitutes the delegation authorization;
 - Where the App Profile is stored does not affect its validity;
 - Non-default ports are allowed;
 - Switching endpoints never changes the Realm or the ActrId;
@@ -503,10 +503,10 @@ Rules:
 
 | Scenario | Port policy |
 |---|---|
-| `actr://` URI (Realm link) | No port allowed |
+| `actr://` URI (App link) | No port allowed |
 | Publisher Profile bootstrap | Fixed at the Publisher domain's HTTPS 443 |
 | `packages[ref].href`, Issuer in the App Profile | Explicit port allowed, must be HTTPS |
-| Realm signing key (authority descriptor `/.well-known/actr`) | Fixed at the Realm domain's HTTPS 443 |
+| App signing key (authority descriptor `/.well-known/actr`) | Fixed at the App domain's HTTPS 443 |
 | App Profile | The HTTPS location declared by the `apps` relation, explicit port allowed |
 | Signaling WSS | Explicit port allowed |
 | STUN/TURN | Explicit port per protocol |
@@ -519,9 +519,9 @@ This preserves deployment freedom without making the network port part of the pr
 | Chain of trust | Root | What it verifies | On failure |
 |---|---|---|---|
 | Publisher/Package | DNS/TLS + Publisher key | Package bytes/digest | Do not load the program |
-| Realm/Actr | DNS/TLS + Realm signing key in the authority descriptor → App Profile → Realm issuer key; Actr key | Peer identity/admission | Do not connect the Actr |
+| Realm/Actr | DNS/TLS + App signing key in the authority descriptor → App Profile → Realm issuer key; Actr key | Peer identity/admission | Do not connect the Actr |
 | Front Session | Service policy + challenge | The current Front/user/lease | Do not open business RPC |
-| Signaling/TURN | Delegation via an App Profile signed with a Realm signing key | Control plane and relay resources | Switch or go offline |
+| Signaling/TURN | Delegation via an App Profile signed with an App signing key | Control plane and relay resources | Switch or go offline |
 | Marketplace | Marketplace signature/policy | Review and revocation information | Lower trust/block installation |
 
 No single chain can substitute for another.

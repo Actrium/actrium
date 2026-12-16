@@ -107,7 +107,7 @@ stateDiagram-v2
 
 对用户而言创建是一个幂等操作；内部必须用 durable saga 依次提交：
 
-- Program Release reference；
+- Actr Type（`ActrType`）引用；
 - Actr long-term key；
 - persistent ActrId；
 - Actr credential state；
@@ -306,7 +306,7 @@ realm
 
 实例以 Realm 名为业务主键（升级时 Realm 名不变），当前 Service 的 ActrId 作为字段记录；`actr_id_hash` 只用于索引和目录。
 
-`realm_domain` 记录每个已信任的 Realm 域名及其 Realm 签名 key（来自 `https://<domain>/.well-known/actr` 的 `app_signing_keys` 成员，已在 Actr Authority Discovery §4.4 定义；`signing_keys` 为该域名曾接受过的每一把 key 及其最后状态——`id`、公钥与 `active`、`retired` 或已移除；已移除的 key 也保留，使同一 `id` 不能换公钥、已移除的 key 不能再被接受；`signing_keys_sequence` 为已接受的 `sequence`，`signing_keys_digest` 为已接受 member 的摘要，用于判断同一 `sequence` 的内容是否相同；身份变化经用户重新确认后清空这些记录，以新 member 为基线），随 App Profile 一同刷新，以便被移除的 key 使其签过的 App Profile 失效；`realm` 记录每个实例 Realm，`profile_sequence` 与 `provider_id` 用于拒绝回滚或 `provider.id` 改变的 App Profile（本机 Realm 无 App Profile，两者为空），`client_key_ref` 指向该 Realm 独立的 Realm 客户端 key（不跨 Realm 复用）。两者都以完整 Realm 名为键。
+`realm_domain` 记录每个已信任的 App 域名及其 App 签名 key（来自 `https://<domain>/.well-known/actr` 的 `app_signing_keys` 成员，已在 Actr Authority Discovery §4.4 定义；`signing_keys` 为该域名曾接受过的每一把 key 及其最后状态——`id`、公钥与 `active`、`retired` 或已移除；已移除的 key 也保留，使同一 `id` 不能换公钥、已移除的 key 不能再被接受；`signing_keys_sequence` 为已接受的 `sequence`，`signing_keys_digest` 为已接受 member 的摘要，用于判断同一 `sequence` 的内容是否相同；身份变化经用户重新确认后清空这些记录，以新 member 为基线），随 App Profile 一同刷新，以便被移除的 key 使其签过的 App Profile 失效；`realm` 记录每个实例 Realm，`profile_sequence` 与 `provider_id` 用于拒绝回滚或 `provider.id` 改变的 App Profile（本机 Realm 无 App Profile，两者为空），`client_key_ref` 指向该 Realm 独立的 Realm 客户端 key（不跨 Realm 复用）。两者都以完整 Realm 名为键。
 
 `ApplicationAssurance` 是当前切面的派生结论，不是 Service 的永久属性。缓存过期、Tab 重建、状态或图变化后必须重算；展示还须 `Ready`。原始 attestation token 和完整远端拓扑优先保存在短期加密缓存或内存中，不能因便于 UI 展示而长期明文落库。
 
@@ -314,7 +314,7 @@ realm
 
 ### Program Catalog 可同步
 
-- Program Release；
+- Actr Type（`ActrType`）；
 - digest；
 - 收藏；
 - Marketplace metadata；
@@ -328,7 +328,7 @@ realm
 
 - ActrId；
 - Realm；
-- Program Release；
+- Actr Type（`ActrType`）；
 - 显示名；
 - 远端宿主提示。
 
@@ -387,7 +387,7 @@ Snapshot 分两层：
 
 Manifest 应声明 snapshot schema version。恢复必须验证：
 
-- Program Release 与固定的 Service 包摘要。
+- Actr Type（`ActrType`）与固定的 Service 包摘要。
 - snapshot schema；
 - Workspace fingerprint；
 - ActrId；
@@ -403,7 +403,7 @@ Manifest 应声明 snapshot schema version。恢复必须验证：
 
 ## 11. Service 升级
 
-v1 不原地修改 Service 的 Program Release（其 Actr 类型版本）。
+v1 不原地修改 Service Actr 的 Actr Type（`ActrType` 版本）。
 
 升级是迁移：
 
@@ -426,14 +426,14 @@ Old Service ActrId + v1 Workspace
 - 新旧 contract 可以并存；
 - 旧 ActrId 不会被说成已变成新类型。
 
-升级会更换 Service 的 ActrId，并延续原有 Realm 链接、成员和应用权限。其他设备打开该链接时，验证更新后的 Profile 和选定的 Front，再 Attach 到新 Service。
+升级会更换 Service 的 ActrId，并延续原有 App 链接、成员和应用权限。其他设备打开该链接时，验证更新后的 Profile 和选定的 Front，再 Attach 到新 Service。
 
 更换 Service、Front 或辅助包时，须提交两个引用与完整包表，递增 `sequence` 并重新签名。
 身份与 Workspace 迁移、停止进程和删除状态均由部署流程单独执行。
 
 ## 12. Service 迁移设备
 
-同 Realm、同 Program Release 的主机迁移可以保留 ActrId。Realm 与 Actr Facility Provider 永久绑定；换运营方即在新 Actr Facility Provider 上新建实例，按本节规则迁移。迁移到另一个 Realm（包括从本机 Realm 迁到域名下的 Realm）必须产生新 ActrId。
+同 Realm、同 Actr Type 的主机迁移可以保留 ActrId。Realm 与 Actr Facility Provider 永久绑定；换运营方即在新 Actr Facility Provider 上新建 Application（及对应 Realm），按本节规则迁移。迁移到另一个 Realm（包括从本机 Realm 迁到域名下的 Realm）必须产生新 ActrId。
 
 1. 获取 migration lease；
 2. 停止旧宿主新请求；
@@ -442,7 +442,7 @@ Old Service ActrId + v1 Workspace
 5. Realm 更新 presence；
 6. 新宿主启动；
 7. 旧宿主销毁密钥副本；
-8. Front 用原 Realm 链接重连。
+8. Front 用原 App 链接重连。
 
 Workspace 如果本来是旧设备本地目录，必须单独迁移或保持远程可访问。ActrId 可迁移不意味着 Workspace 自动可迁移。
 

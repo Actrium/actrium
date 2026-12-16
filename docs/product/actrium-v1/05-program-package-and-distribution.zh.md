@@ -1,4 +1,4 @@
-# 05. Program Package 与 HTTPS 分发
+# 05. Actr Package 与 HTTPS 分发
 
 ## 1. 三层身份
 
@@ -6,9 +6,9 @@
 
 | 层 | 标识 | 证明什么 |
 |---|---|---|
-| Publisher | 规范化域名 | 当前谁控制发布入口 |
-| Program Release | `publisher/program@version` 与固定的归档摘要 | 发布了哪个 Actr 包版本 |
-| Service | ActrId + Actr credential | 当前在与哪个运行实例通信 |
+| Actr Publisher | 规范化域名 | 当前谁控制 Actr Package 的发布入口 |
+| Actr Type / Actr Package | `publisher/name@version` 与固定的归档摘要 | 发布了哪个精确 Actr 包版本 |
+| Service Actr | ActrId + Actr credential | 当前在与哪个运行中的 Actr 通信 |
 
 HTTPS 不能证明程序无恶意；Marketplace 审核不能证明网络中的 Actr 身份；Actr credential 也不能证明本地加载的 Guest 是正确版本。
 
@@ -75,7 +75,7 @@ offline root 是强烈推荐的 Publisher 运维方式，但是否要求硬件/�
 
 ## 3. 包从哪来
 
-Publisher 分别签署并分发各包。创建 App 时，从 Program Catalog、Marketplace、Publisher 或本地文件选择 Service 和 Front。联网 App 将精确类型、下载地址和摘要写入 `packages`，并使用域名的签名 key 签署 App Profile。本机 Realm 在设备上保存选择。打开联网实例时使用其[签名 App Profile](../../../actr/protocols/app-profile.zh.md#6-使用-realm)。
+Actr Publisher 分别签署并分发各 Actr Package。Application Publisher 将所需的 Actr Package 组合成 Application Template，并在创建 Application 时基于模板或直接选择 Service 和 Front 组合（直接选择的组合可保存为模板）。联网 Application 将精确类型、下载地址和摘要写入 `packages`，并使用域名的签名 key 签署 App Profile。本机 Realm 在设备上保存选择。打开联网 Application 时使用其[签名 App Profile](../../../actr/protocols/app-profile.zh.md#6-使用-realm)。
 
 ## 4. Service 包与 Front 包
 
@@ -172,7 +172,7 @@ v1 Marketplace 仍只开放 WASM Service。Native Capsule 是桌面优先的后�
 
 v1 不引入「没有 Service 的页面应用」特例。工具链为 UI-only 程序生成一个平台定义的最小 WASM Service Component：
 
-- 它仍有与 Program Release 相同的 ActrType 和独立 ActrId；
+- 它仍有与选定 Actr Package（`ActrType`）相同的 ActrType 和独立 ActrId；
 - 默认没有 Workspace 和外部网络能力；
 - 只实现 session、health 和可选的最小 key-value contract；
 - 同样经过包签名、资源限制和 Service 生命周期；
@@ -351,7 +351,7 @@ Marketplace 不可以：
 
 撤销记录必须包含：
 
-- Program Release 及受影响的包摘要或签名 key。
+- Actr Type（`ActrType`）及受影响的包摘要或签名 key。
 - 原因；
 - 发布时间；
 - 发布者或市场签名；
@@ -366,7 +366,7 @@ Program Catalog 可以提示新版本，但 Service 不自动原地升级。
 
 v1 升级：
 
-1. 安装新 Program Release；
+1. 安装新版本的 Actr Package（新 `ActrType`）；
 2. 在同一 Realm 内创建新 Service，获得新 ActrId；
 3. 旧 Service 生成迁移快照；
 4. 显式交接 Workspace lease；
