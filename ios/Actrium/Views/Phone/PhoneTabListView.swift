@@ -127,7 +127,7 @@ struct PhoneTabListView: View {
                     Divider()
 
                     Button {
-                        openSystemTab(.settings)
+                        openSystemSettings()
                     } label: {
                         Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
                     }
@@ -458,6 +458,9 @@ struct PhoneTabListView: View {
     private func addTab() {
         let newTab = viewModel.addNewTab()
         viewModel.switchToTab(id: newTab.id)
+        // A new phone tab starts on the Favorites (Bookmarks) page, with the
+        // Favorites / History switcher above it.
+        viewModel.submitAddress("about:bookmarks")
         onDone()
     }
 
@@ -474,12 +477,6 @@ struct PhoneTabListView: View {
             searchText = ""
             isSearchActive = false
         }
-    }
-
-    private func openSystemTab(_ type: SystemTabType) {
-        let tab = viewModel.openSystemTab(type)
-        viewModel.switchToTab(id: tab.id)
-        onDone()
     }
 
     /// Copies every Tab's address, one per line.
@@ -507,6 +504,14 @@ struct PhoneTabListView: View {
             bookmarked.insert(canonical)
         }
         viewModel.refreshBookmarks()
+    }
+
+    /// Settings jumps straight to this app's page in the system Settings app
+    /// instead of opening the in-app Settings document.
+    private func openSystemSettings() {
+        onDone()
+        guard let settingsURL = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(settingsURL)
     }
 
     private func closeAllTabs() {
@@ -787,15 +792,21 @@ struct PhoneBrowserView: View {
     let tab: Tab
     @ObservedObject var viewModel: BrowserViewModel
     var historyVM: HistoryViewModel
+    /// Set for the tab-backed Library pages. The host already positions the
+    /// page below the Favorites/History switcher and above the floating
+    /// toolbar, so the runtime must not add its own safe-area padding.
+    var hostInsetsContent: Bool = false
 
     private var pageSafeAreaInsets: RuntimeSafeAreaInsets {
         let windowInsets = UIApplication.shared.keyWindowSafeAreaInsets
         return RuntimeSafeAreaInsets(
-            top: windowInsets.top,
+            top: hostInsetsContent ? 0 : windowInsets.top,
             right: windowInsets.right,
-            bottom: windowInsets.bottom
-                + ActriumTheme.Metrics.iosControlHeight
-                + ActriumTheme.Metrics.iosControlBottomPadding,
+            bottom: hostInsetsContent
+                ? 0
+                : windowInsets.bottom
+                    + ActriumTheme.Metrics.iosControlHeight
+                    + ActriumTheme.Metrics.iosControlBottomPadding,
             left: windowInsets.left
         )
     }
@@ -827,7 +838,11 @@ struct PhoneBrowserView: View {
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black)
+            // The Library pages are host-inset and their runtime content can
+            // leave a strip below the list; paint it with the workspace colour
+            // instead of the window's black. Web and Guest pages keep the
+            // black letterbox.
+            .background(hostInsetsContent ? ActriumTheme.workspaceBackground : Color.black)
             .background(
                 SheetWillDismissObserver(tabId: tab.id, viewModel: viewModel)
             )
