@@ -1030,8 +1030,10 @@ mod tests {
 
     #[test]
     fn audit_only_otlp_config_creates_no_metrics_endpoint() {
-        let mut recording = RecordingConfig::default();
-        recording.sink = None;
+        let mut recording = RecordingConfig {
+            sink: None,
+            ..Default::default()
+        };
         recording.observability.sink = Some("file:///tmp/loran-obs.log".to_string());
         recording.audit.sink = Some("otlp+https://audit-collector.example.com".to_string());
         assert!(
