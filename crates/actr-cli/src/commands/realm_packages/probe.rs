@@ -59,7 +59,7 @@ impl ServiceProbe {
             payload.len() <= 1024 * 1024,
             "readiness probe request exceeds 1 MiB"
         );
-        let archive = std::fs::read(
+        let archive = WorkloadPackage::from_path(
             verified["front"]
                 .as_str()
                 .context("missing verified Front")?,
@@ -76,7 +76,7 @@ impl ServiceProbe {
         );
         let probe = tokio::time::timeout(Duration::from_secs(30), async {
             let registered = node
-                .attach_front(&WorkloadPackage::new(archive), &service_type)
+                .attach_front(&archive, &service_type)
                 .await?
                 .register(&profile.issuer.url)
                 .await?;

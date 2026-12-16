@@ -414,7 +414,7 @@ async fn admin_http_upload_serves_only_verified_packages_and_reuses_segments() {
         .write(true)
         .open(&pending)
         .unwrap()
-        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3660))
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60 + 60))
         .unwrap();
     assert_eq!(
         commit(&public_key).await.unwrap().status(),

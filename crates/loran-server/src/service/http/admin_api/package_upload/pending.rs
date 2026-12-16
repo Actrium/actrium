@@ -20,7 +20,7 @@ use tempfile::NamedTempFile;
 mod journal;
 use journal::{Publication, remove_if_present};
 
-const RETENTION: Duration = Duration::from_secs(60 * 60);
+const RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 pub(super) struct PendingSegments {
@@ -372,6 +372,8 @@ mod tests {
     fn expiry_reclaims_abandoned_segments_and_preserves_published_content() {
         let dir = tempfile::tempdir().unwrap();
         let pending = PendingSegments::new(dir.path());
+        assert_eq!(RETENTION, Duration::from_secs(24 * 60 * 60));
+        let recent = stage(&pending, b"recent", 23 * 60 * 60);
         let segment = stage(&pending, b"abandoned", 1);
         let path = pending.store.blob_path(&segment.sha256).unwrap();
         OpenOptions::new()
@@ -390,6 +392,7 @@ mod tests {
         assert!(!path.exists());
         assert!(!orphan.exists());
         assert!(published.open_blob(&segment).is_ok());
+        assert!(pending.store.open_blob(&recent).is_ok());
     }
 
     #[test]

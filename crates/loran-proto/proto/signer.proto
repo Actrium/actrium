@@ -14,6 +14,9 @@ service Signer {
   // Retrieve the verifying key for the given key_id
   rpc GetVerifyingKey(GetVerifyingKeyRequest) returns (GetVerifyingKeyResponse);
 
+  // Read active public keys without generating or reviving any named key.
+  rpc LookupNamedKeys(LookupNamedKeysRequest) returns (LookupNamedKeysResponse);
+
   // Return the key with the given name, generating it if missing
   rpc EnsureNamedKey(EnsureNamedKeyRequest) returns (EnsureNamedKeyResponse);
 
@@ -70,6 +73,16 @@ message GetVerifyingKeyResponse {
 // ============================================================================
 // Named key messages
 // ============================================================================
+
+message LookupNamedKeysRequest {
+  repeated string names = 1;
+  required admin.v1.NonceCredential credential = 2;
+}
+
+message LookupNamedKeysResponse {
+  // Missing and retired names are omitted. Values are Base64 Ed25519 public keys.
+  map<string, string> verifying_keys = 1;
+}
 
 message EnsureNamedKeyRequest {
   // Key name, e.g. "realm-signing:provider.example"
