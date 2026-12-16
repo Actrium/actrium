@@ -244,6 +244,13 @@ class BrowserViewModel: ObservableObject {
     /// retries discovery from here until the Front imports or a navigation
     /// supersedes it.
     private var pendingRealmAddresses: [UUID: URL] = [:]
+
+    /// A committed web navigation (link activation, Back/Forward, redirect, or a
+    /// same-address resubmission) supersedes any pending Realm open for the tab,
+    /// so a later reload does not silently retry an old Realm.
+    func clearPendingRealmAddress(_ tabId: UUID) {
+        pendingRealmAddresses.removeValue(forKey: tabId)
+    }
     /// Serializes invite redemption across tabs that share this installation's
     /// Realm client keys.
     private var inviteRedemptionTail: Task<RealmJoinService.VerifiedProfile, Error>?
@@ -441,6 +448,9 @@ class BrowserViewModel: ObservableObject {
         if let existing = tabs.first(where: {
             $0.url.flatMap(BrowserDataRepository.canonicalAddress) == key
         }) {
+            // Opening a bookmark for the page already shown supersedes any
+            // pending Realm open for that tab.
+            clearPendingRealmAddress(existing.id)
             switchToTab(id: existing.id)
             if let index = tabs.firstIndex(where: { $0.id == existing.id }) {
                 reconcileBookmarkFlag(forTabAt: index)
@@ -2806,6 +2816,8 @@ extension BrowserViewModel {
         // Keep WebKit's back/forward history and publish the unchanged state so
         // the toolbar's Back button is not disabled.
         if tabs[index].isWebPage, tabs[index].url == url {
+            // Re-submitting the current address supersedes any pending Realm open.
+            clearPendingRealmAddress(tabId)
             if let holder = webViewHolderManager.existingHolder(for: tabId) {
                 holder.reload()
                 holder.publishNavigationState()

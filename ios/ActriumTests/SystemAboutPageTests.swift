@@ -496,6 +496,27 @@ final class SystemAboutPageTests: XCTestCase {
         XCTAssertEqual(viewModel.tabs[0].url, webURL)
     }
 
+    func testWebNavigationClearsPendingRealmAddress() throws {
+        // A committed web navigation (link, Back/Forward) supersedes the pending
+        // Realm open, so reload reloads the page instead of starting discovery.
+        let realmAddress = try XCTUnwrap(URL(string: "actr://realm.example/echo"))
+        let startURL = try XCTUnwrap(URL(string: "https://example.com/a"))
+        let nextURL = try XCTUnwrap(URL(string: "https://example.com/b"))
+        let webTab = Tab(title: "A", url: startURL)
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [webTab]
+        viewModel.currentTabId = webTab.id
+        viewModel.pendingRealmAddressesForTesting = [webTab.id: realmAddress]
+
+        viewModel.handleWebNavigationFinished(tabId: webTab.id, url: nextURL, title: "B")
+
+        XCTAssertNil(viewModel.pendingRealmAddressesForTesting[webTab.id])
+        viewModel.reloadCurrentTab()
+        XCTAssertNil(viewModel.realmNavigationsForTesting[webTab.id])
+        XCTAssertTrue(viewModel.tabs[0].isWebPage)
+        XCTAssertEqual(viewModel.tabs[0].url, nextURL)
+    }
+
     func testExplicitRealmNavigationClearsDeferredRestore() throws {
         // A restored Realm tab keeps its address in `deferredRealmAddresses` so
         // selecting it retries discovery. An explicit navigation must supersede
