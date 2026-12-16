@@ -12,6 +12,7 @@ usage() {
 Usage: scripts/actrium/run-ios.sh [--init] [--simulator] [--udid ID]
 
 Build, install and launch Actrium Debug on a connected iPhone or iPad.
+Before first use, restore ActriumCore.xcframework or run crates/actrium-core/build-xcframework.sh.
 --simulator       Prefer a booted iOS simulator, otherwise boot an available one.
 --udid ID         Select a specific device or simulator in the chosen mode.
 --init            Install runtime dependencies and iOS pods before building.
@@ -94,7 +95,7 @@ host=${host:-localhost}
 [[ $host =~ ^[a-zA-Z0-9._-]+$ ]] || die "Use a hostname or IPv4 address for ACTR_METRO_HOST."
 
 [[ -f crates/actrium-core/ActriumCore.xcframework/$slice/libactrium_core.a ]] ||
-  die "Missing ActriumCore.xcframework slice: $slice. Restore the Apple artifacts first."
+  die "Missing ActriumCore.xcframework slice: $slice. Restore the Apple artifacts or run crates/actrium-core/build-xcframework.sh from the repository root."
 if ((init)); then
   ios/Scripts/ensure-actrium-runtime.sh
   corepack pnpm@9.15.9 --filter @actrium/runtime install --frozen-lockfile
