@@ -252,6 +252,7 @@ struct WorkspaceMainView: View {
                                 nativeType: nativeType,
                                 isFocused: viewModel.actriumMode == .focus(tabId: tab.id),
                                 viewportSize: safeViewportSize,
+                                viewModel: viewModel,
                                 bookmarkVM: bookmarkVM,
                                 historyVM: historyVM,
                                 onNavigate: { url in
@@ -1739,6 +1740,7 @@ private struct PersistentNativeTabLayer: View {
     let nativeType: NativeContentType
     let isFocused: Bool
     let viewportSize: CGSize
+    @ObservedObject var viewModel: BrowserViewModel
     @ObservedObject var bookmarkVM: BookmarkViewModel
     @ObservedObject var historyVM: HistoryViewModel
     let onNavigate: (URL) -> Void
@@ -1752,7 +1754,36 @@ private struct PersistentNativeTabLayer: View {
                     recentHistory: historyVM.recentItems,
                     containerSize: viewportSize,
                     isCompactMode: false,
-                    onNavigate: onNavigate
+                    tabGroups: viewModel.tabGroups,
+                    onNavigate: onNavigate,
+                    onOpenInNewTab: { url in
+                        _ = viewModel.addNewTab()
+                        onNavigate(url)
+                    },
+                    onOpenInNewWindow: { url in
+                        (NSApp.delegate as? AppDelegate)?.createNewWindow()
+                        if let windowVM = (NSApp.keyWindow?.windowController as? MainWindowController)?.viewModel {
+                            windowVM.navigateCurrentTab(to: url.absoluteString)
+                        }
+                    },
+                    onOpenInNewTabGroup: { url in
+                        let group = viewModel.createGroup(name: "", color: .blue)
+                        let newTab = viewModel.addNewTab()
+                        viewModel.addTabToGroup(tabId: newTab.id, groupId: group.id)
+                        onNavigate(url)
+                    },
+                    onOpenInTabGroup: { url, groupId in
+                        let newTab = viewModel.addNewTab()
+                        viewModel.addTabToGroup(tabId: newTab.id, groupId: groupId)
+                        viewModel.updateGroup(groupId: groupId, isCollapsed: false)
+                        onNavigate(url)
+                    },
+                    onDeleteFavorite: { bookmark in
+                        bookmarkVM.removeBookmark(id: bookmark.id)
+                    },
+                    onDeleteHistory: { item in
+                        historyVM.deleteItem(item)
+                    }
                 )
             }
         }

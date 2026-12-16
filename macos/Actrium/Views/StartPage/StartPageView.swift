@@ -7,7 +7,14 @@ struct StartPageView: View {
     let recentHistory: [HistoryItem]
     let containerSize: CGSize
     let isCompactMode: Bool
+    var tabGroups: [TabGroup] = []
     let onNavigate: (URL) -> Void
+    var onOpenInNewTab: ((URL) -> Void)? = nil
+    var onOpenInNewWindow: ((URL) -> Void)? = nil
+    var onOpenInNewTabGroup: ((URL) -> Void)? = nil
+    var onOpenInTabGroup: ((URL, UUID) -> Void)? = nil
+    var onDeleteFavorite: ((Bookmark) -> Void)? = nil
+    var onDeleteHistory: ((HistoryItem) -> Void)? = nil
 
     var body: some View {
         // 🔑 Only use isCompactMode flag, not containerSize
@@ -19,7 +26,14 @@ struct StartPageView: View {
             FullStartPageView(
                 bookmarks: bookmarks,
                 recentHistory: recentHistory,
-                onNavigate: onNavigate
+                tabGroups: tabGroups,
+                onNavigate: onNavigate,
+                onOpenInNewTab: onOpenInNewTab,
+                onOpenInNewWindow: onOpenInNewWindow,
+                onOpenInNewTabGroup: onOpenInNewTabGroup,
+                onOpenInTabGroup: onOpenInTabGroup,
+                onDeleteFavorite: onDeleteFavorite,
+                onDeleteHistory: onDeleteHistory
             )
         }
     }
@@ -59,7 +73,14 @@ private struct CompactStartPageView: View {
 private struct FullStartPageView: View {
     let bookmarks: [Bookmark]
     let recentHistory: [HistoryItem]
+    let tabGroups: [TabGroup]
     let onNavigate: (URL) -> Void
+    let onOpenInNewTab: ((URL) -> Void)?
+    let onOpenInNewWindow: ((URL) -> Void)?
+    let onOpenInNewTabGroup: ((URL) -> Void)?
+    let onOpenInTabGroup: ((URL, UUID) -> Void)?
+    let onDeleteFavorite: ((Bookmark) -> Void)?
+    let onDeleteHistory: ((HistoryItem) -> Void)?
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -71,11 +92,20 @@ private struct FullStartPageView: View {
                     if !bookmarks.isEmpty {
                         VStack(alignment: .leading, spacing: 16) {
                             StartPageSectionHeader(title: "Favorites")
-                            FavoritesGrid(bookmarks: bookmarks) { bookmark in
-                                if let url = bookmark.appURL {
-                                    onNavigate(url)
-                                }
-                            }
+                            FavoritesGrid(
+                                bookmarks: bookmarks,
+                                tabGroups: tabGroups,
+                                onSelect: { bookmark in
+                                    if let url = bookmark.appURL {
+                                        onNavigate(url)
+                                    }
+                                },
+                                onOpenInNewTab: onOpenInNewTab,
+                                onOpenInNewWindow: onOpenInNewWindow,
+                                onOpenInNewTabGroup: onOpenInNewTabGroup,
+                                onOpenInTabGroup: onOpenInTabGroup,
+                                onDelete: onDeleteFavorite
+                            )
                         }
                     }
 
@@ -83,11 +113,20 @@ private struct FullStartPageView: View {
                     if !recentHistory.isEmpty {
                         VStack(alignment: .leading, spacing: 16) {
                             StartPageSectionHeader(title: "Recently Visited")
-                            HistoryGrid(items: recentHistory) { item in
-                                if let url = item.appURL {
-                                    onNavigate(url)
-                                }
-                            }
+                            HistoryGrid(
+                                items: recentHistory,
+                                tabGroups: tabGroups,
+                                onSelect: { item in
+                                    if let url = item.appURL {
+                                        onNavigate(url)
+                                    }
+                                },
+                                onOpenInNewTab: onOpenInNewTab,
+                                onOpenInNewWindow: onOpenInNewWindow,
+                                onOpenInNewTabGroup: onOpenInNewTabGroup,
+                                onOpenInTabGroup: onOpenInTabGroup,
+                                onDelete: onDeleteHistory
+                            )
                         }
                     }
 
