@@ -472,8 +472,33 @@ internal sealed class BrowserThemedButton : Button
         set
         {
             circularHover = value;
+            UpdateCircularRegion();
             Invalidate();
         }
+    }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        UpdateCircularRegion();
+    }
+
+    private void UpdateCircularRegion()
+    {
+        if (!circularHover || ClientSize.Width <= 0 || ClientSize.Height <= 0)
+        {
+            Region = null;
+            return;
+        }
+        var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height));
+        var rect = new Rectangle(
+            (ClientSize.Width - diameter) / 2,
+            (ClientSize.Height - diameter) / 2,
+            diameter,
+            diameter);
+        using var path = new GraphicsPath();
+        path.AddEllipse(rect);
+        Region = new Region(path);
     }
 
     /// <summary>
