@@ -55,6 +55,50 @@ final class RealmDiscoveryTests: XCTestCase {
         XCTAssertTrue(tabs.isEmpty)
     }
 
+    /// A retarget can switch Services under the same Front; only the runtime
+    /// connection ID changes, so the old snapshot must be rejected for assurance.
+    func testStaleSnapshotRejectedWhenServiceRetargetsUnderSameFront() {
+        let snapshotConnection = UUID()
+        XCTAssertNoThrow(try RealmServiceBinding.validateDiscoveryConnection(
+            publishedID: snapshotConnection, connectionID: snapshotConnection
+        ))
+
+        let retargetedConnection = UUID()
+        XCTAssertThrowsError(try RealmServiceBinding.validateDiscoveryConnection(
+            publishedID: retargetedConnection, connectionID: snapshotConnection
+        )) { error in
+            XCTAssertTrue(error is RealmDiscoveryConnectionChanged)
+        }
+
+        // A stopped binding clears the published ID and rejects every snapshot.
+        XCTAssertThrowsError(try RealmServiceBinding.validateDiscoveryConnection(
+            publishedID: nil, connectionID: snapshotConnection
+        ))
+    }
+
+    func testSourceInvalidationThrowsConnectionChanged() {
+        let registry = RealmServiceBindings()
+        let discoveryTabId = UUID()
+        let sourceTabId = UUID()
+        registry.openTabs = {
+            [
+                Tab(id: discoveryTabId, title: "Discovery", systemTabType: .actrDiscovery),
+                Tab(id: sourceTabId, title: "Source"),
+            ]
+        }
+        XCTAssertNoThrow(try registry.validateDiscoverySourceTabs(
+            sourceTabId: sourceTabId, discoveryTabId: discoveryTabId
+        ))
+
+        // The source tab closes after the first connection update.
+        registry.openTabs = { [Tab(id: discoveryTabId, title: "Discovery", systemTabType: .actrDiscovery)] }
+        XCTAssertThrowsError(try registry.validateDiscoverySourceTabs(
+            sourceTabId: sourceTabId, discoveryTabId: discoveryTabId
+        )) { error in
+            XCTAssertTrue(error is RealmDiscoveryConnectionChanged)
+        }
+    }
+
     // MARK: - DTO contract
 
     private let encoder: JSONEncoder = {

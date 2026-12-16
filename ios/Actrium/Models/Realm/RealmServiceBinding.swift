@@ -2,6 +2,7 @@ import Actr
 import ActrBindings
 import ActriumCore
 import Foundation
+import os
 
 /// iOS port of the macOS Realm Service binding. Kept: the per-tab binding
 /// actor, event subscription routing with generation arbitration, Service
@@ -371,14 +372,25 @@ final class RealmServiceBindings {
         )
     }
 
+    /// The discovery tab and its source tab must both still be open for a
+    /// snapshot or assurance result to stay valid. Throws
+    /// `RealmDiscoveryConnectionChanged` (code `discovery_service_changed`) so
+    /// the React Native page clears partial graph data instead of keeping a
+    /// stale connection after the source closes or is replaced.
+    func validateDiscoverySourceTabs(sourceTabId: UUID, discoveryTabId: UUID) throws {
+        let tabs = openTabs()
+        guard tabs.contains(where: { $0.id == discoveryTabId && $0.systemTabType == .actrDiscovery }),
+              tabs.contains(where: { $0.id == sourceTabId }) else {
+            throw RealmDiscoveryConnectionChanged()
+        }
+    }
+
     private func validateDiscoverySource(
         _ binding: RealmServiceBinding, sourceTabId: UUID, discoveryTabId: UUID
     ) throws {
-        let tabs = openTabs()
-        guard tabs.contains(where: { $0.id == discoveryTabId && $0.systemTabType == .actrDiscovery }),
-              tabs.contains(where: { $0.id == sourceTabId }),
-              self.binding(for: sourceTabId) === binding else {
-            throw RealmServiceError(message: "The selected Realm tab or Discovery page is no longer available.")
+        try validateDiscoverySourceTabs(sourceTabId: sourceTabId, discoveryTabId: discoveryTabId)
+        guard self.binding(for: sourceTabId) === binding else {
+            throw RealmDiscoveryConnectionChanged()
         }
     }
 
@@ -830,6 +842,11 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
     private let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("actrium-front-" + UUID().uuidString, isDirectory: true)
     nonisolated let connection: Connection
+    /// The runtime connection currently published for this tab. Discovery
+    /// snapshots are validated against it so a retarget to a different Service
+    /// under the same Front (which only changes `RuntimeConnection.id`) cannot
+    /// keep handing out the old snapshot's assurance results.
+    private nonisolated let publishedRuntimeID = OSAllocatedUnfairLock<UUID?>(initialState: nil)
     private let profile: AppProfileInfo
     private let front: Data
     private let metadata: ActriumSessionMetadata
@@ -1442,6 +1459,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
 
     private func publishStartup(_ connection: RuntimeConnection, id: UUID) {
         startup = (id, Task { connection })
+        publishedRuntimeID.withLock { $0 = connection.id }
     }
 
     /// Internal for shared-recovery tests. The recovery closure must enter the
@@ -1597,6 +1615,11 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
                     try? await connection.session?.detach()
                     throw error
                 }
+                // Only publish if this startup is still the current one; a
+                // stopped or superseded binding must not resurrect its ID.
+                if self.startup?.id == id && !self.stopped {
+                    self.publishedRuntimeID.withLock { $0 = connection.id }
+                }
                 return connection
             } catch {
                 reference.shutdown()
@@ -1709,6 +1732,15 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         let validate: RealmDiscoveryValidation
     }
 
+    /// A discovery snapshot stays valid only while the runtime connection that
+    /// produced it is still the one published for the tab. A business call can
+    /// retarget to a different Service under the same Front, which changes only
+    /// `RuntimeConnection.id`; comparing connection IDs rejects that stale
+    /// snapshot with `RealmDiscoveryConnectionChanged`.
+    static func validateDiscoveryConnection(publishedID: UUID?, connectionID: UUID) throws {
+        guard publishedID == connectionID else { throw RealmDiscoveryConnectionChanged() }
+    }
+
     func discover(publish: @escaping DiscoveryPublisher) async throws -> DiscoveryResult {
         guard !stopped else { throw CancellationError() }
         let snapshot = try await Self.discoverySnapshot(in: profile, publish: publish) {
@@ -1729,12 +1761,17 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
                         targetType: type, count: Self.discoveryCandidateLimit
                     )
                 },
-                validate: {
-                    // iOS has no renderer-local-front handoff, so the Front's
-                    // identity is the only connection identity to re-check.
+                validate: { [publishedRuntimeID] in
+                    // A retarget can switch Services under the same Front, so
+                    // the Front identity alone is not enough: the snapshot is
+                    // only valid while its original runtime connection is still
+                    // the one published for this tab.
                     guard reference.actrId() == front else {
                         throw RealmDiscoveryConnectionChanged()
                     }
+                    try Self.validateDiscoveryConnection(
+                        publishedID: publishedRuntimeID.withLock { $0 }, connectionID: connection.id
+                    )
                 }
             )
         }
@@ -1846,6 +1883,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
 
     func stop() async {
         stopped = true
+        publishedRuntimeID.withLock { $0 = nil }
         uploads.removeAll()
         uploadScope.invalidate()
         replyPeerMonitor?.cancel()
