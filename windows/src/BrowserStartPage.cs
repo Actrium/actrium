@@ -158,10 +158,11 @@ internal sealed class BrowserStartPage : Panel
         {
             var card = new StartPageButton(item, isFavorite);
             card.ApplyTheme(theme);
-            card.Click += (_, _) => Navigate?.Invoke(item.Address);
             card.MouseUp += (_, args) =>
             {
-                if (args.Button == MouseButtons.Right)
+                if (args.Button == MouseButtons.Left && card.ClientRectangle.Contains(args.Location))
+                    Navigate?.Invoke(item.Address);
+                else if (args.Button == MouseButtons.Right)
                     ShowItemContextMenu(card, args.Location, item, isFavorite);
             };
             toolTip.SetToolTip(card, item.Title);
@@ -232,6 +233,7 @@ internal sealed class BrowserStartPage : Panel
     {
         private const int MaxFaviconBytes = 256 * 1024;
         private const int MaxFaviconDimension = 64;
+        private const int MaxSourcePixelCount = 2048 * 2048;
         private const int MaxCacheEntries = 64;
 
         private static readonly HttpClient FaviconHttp = new() { Timeout = TimeSpan.FromSeconds(4) };
@@ -290,11 +292,12 @@ internal sealed class BrowserStartPage : Panel
             }
         }
 
-        private static Bitmap ResizeBounded(Bitmap source)
+        private static Bitmap? ResizeBounded(Image source)
         {
-            if (source.Width <= MaxFaviconDimension && source.Height <= MaxFaviconDimension)
-                return new Bitmap(source);
-            var scale = Math.Min((double)MaxFaviconDimension / source.Width, (double)MaxFaviconDimension / source.Height);
+            if (source.Width <= 0 || source.Height <= 0
+                || (long)source.Width * source.Height > MaxSourcePixelCount)
+                return null;
+            var scale = Math.Min(1.0, Math.Min((double)MaxFaviconDimension / source.Width, (double)MaxFaviconDimension / source.Height));
             var w = Math.Max(1, (int)Math.Round(source.Width * scale));
             var h = Math.Max(1, (int)Math.Round(source.Height * scale));
             var resized = new Bitmap(w, h);
@@ -324,19 +327,20 @@ internal sealed class BrowserStartPage : Panel
                 Bitmap? decoded = null;
                 try
                 {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
                     using var response = await FaviconHttp
-                        .GetAsync(faviconUrl, HttpCompletionOption.ResponseHeadersRead)
+                        .GetAsync(faviconUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token)
                         .ConfigureAwait(false);
                     if (!response.IsSuccessStatusCode)
                         return;
                     if (response.Content.Headers.ContentLength is { } len && len > MaxFaviconBytes)
                         return;
 
-                    await using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                    await using var stream = await response.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
                     using var ms = new MemoryStream();
                     var buffer = new byte[8192];
                     int read;
-                    while ((read = await stream.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+                    while ((read = await stream.ReadAsync(buffer, cts.Token).ConfigureAwait(false)) > 0)
                     {
                         if (ms.Length + read > MaxFaviconBytes)
                             return;
@@ -349,14 +353,13 @@ internal sealed class BrowserStartPage : Panel
                     ms.Position = 0;
                     try
                     {
-                        using var img = Image.FromStream(ms);
-                        using var raw = new Bitmap(img);
-                        decoded = ResizeBounded(raw);
+                        using var img = Image.FromStream(ms, useEmbeddedColorManagement: false, validateImageData: false);
+                        decoded = ResizeBounded(img);
                     }
                     catch
                     {
                         ms.Position = 0;
-                        using var ico = new Icon(ms);
+                        using var ico = new Icon(ms, MaxFaviconDimension, MaxFaviconDimension);
                         using var raw = ico.ToBitmap();
                         decoded = ResizeBounded(raw);
                     }

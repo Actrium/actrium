@@ -193,10 +193,15 @@ internal sealed partial class MainForm : Form
         webViewHost.Resize += (_, _) => ApplyPageRegions();
         webViewHost.ControlAdded += (_, args) =>
         {
-            args.Control.Resize += OnPageContentResize;
+            if (args.Control is { } added)
+                added.Resize += OnPageContentResize;
             ApplyPageRegions();
         };
-        webViewHost.ControlRemoved += (_, args) => args.Control.Resize -= OnPageContentResize;
+        webViewHost.ControlRemoved += (_, args) =>
+        {
+            if (args.Control is { } removed)
+                removed.Resize -= OnPageContentResize;
+        };
         foreach (Control child in webViewHost.Controls)
         {
             child.Resize += OnPageContentResize;
@@ -498,7 +503,6 @@ internal sealed partial class MainForm : Form
         toolbar.TabStrip.TabCloseRequested += async (_, args) => await CloseTabAsync(args.TabId);
         toolbar.TabStrip.OtherTabsCloseRequested += async (_, args) => await CloseOtherTabsAsync(args.TabId);
         toolbar.TabStrip.TabMoveRequested += (_, args) => MoveTab(args.TabId, args.Index, args.TargetGroupId);
-        toolbar.TabStrip.TabGroupWithTabRequested += (_, args) => GroupTabWithTab(args.SourceTabId, args.TargetTabId);
         toolbar.TabStrip.GroupCreateFromTabRequested += (_, args) => CreateGroupFromTab(args.TabId);
         toolbar.TabStrip.TabAddToGroupRequested += (_, args) => AddTabToGroup(args.TabId, args.GroupId);
         toolbar.TabStrip.TabRemoveFromGroupRequested += (_, args) => RemoveTabFromGroup(args.TabId);
@@ -543,44 +547,10 @@ internal sealed partial class MainForm : Form
         tabs.RemoveAt(source);
         tabs.Insert(index, tab);
         tab.GroupId = targetGroupId;
-        NormalizeGroupContiguity(tab.Id);
+        NormalizeGroupContiguity();
         PruneEmptyGroups();
         SyncTabStrip();
         if (tab == activeTab)
-            toolbar.TabStrip.RevealActiveTab();
-    }
-
-    private void GroupTabWithTab(Guid sourceTabId, Guid targetTabId)
-    {
-        if (sourceTabId == targetTabId)
-            return;
-        var sourceIndex = tabs.FindIndex(t => t.Id == sourceTabId);
-        var targetIndex = tabs.FindIndex(t => t.Id == targetTabId);
-        if (sourceIndex < 0 || targetIndex < 0)
-            return;
-
-        var sourceTab = tabs[sourceIndex];
-        var targetTab = tabs[targetIndex];
-        Guid groupId;
-        if (targetTab.GroupId is { } existingGroupId && tabGroups.Any(g => g.Id == existingGroupId))
-        {
-            groupId = existingGroupId;
-        }
-        else
-        {
-            var group = new BrowserTabGroup(name: "", color: BrowserTabGroupColor.Blue);
-            tabGroups.Add(group);
-            targetTab.GroupId = group.Id;
-            groupId = group.Id;
-        }
-
-        sourceTab.GroupId = groupId;
-        tabs.RemoveAt(sourceIndex);
-        var newTargetIndex = tabs.FindIndex(t => t.Id == targetTabId);
-        tabs.Insert(newTargetIndex + 1, sourceTab);
-        PruneEmptyGroups();
-        SyncTabStrip();
-        if (sourceTab == activeTab)
             toolbar.TabStrip.RevealActiveTab();
     }
 
@@ -595,7 +565,7 @@ internal sealed partial class MainForm : Form
         tab.GroupId = group.Id;
         if (previousGroupId is { } oldGid)
             MoveTabOutOfGroup(tab, oldGid);
-        NormalizeGroupContiguity(tab.Id);
+        NormalizeGroupContiguity();
         PruneEmptyGroups();
         SyncTabStrip();
     }
@@ -641,7 +611,7 @@ internal sealed partial class MainForm : Form
         }
     }
 
-    private void NormalizeGroupContiguity(Guid anchorTabId)
+    private void NormalizeGroupContiguity()
     {
         // Ensure every group's members form a single contiguous run.
         var seenGroups = new HashSet<Guid>();
@@ -692,11 +662,11 @@ internal sealed partial class MainForm : Form
         if (group is null)
             return;
         group.IsCollapsed = false;
-        await CreateAndActivateTabAsync(null);
-        if (activeTab is { } created)
+        var created = await CreateAndActivateTabAsync(null);
+        if (tabs.Contains(created) && tabGroups.Any(g => g.Id == groupId))
         {
             created.GroupId = groupId;
-            NormalizeGroupContiguity(created.Id);
+            NormalizeGroupContiguity();
             SyncTabStrip();
         }
     }
@@ -2150,22 +2120,23 @@ internal sealed partial class MainForm : Form
 
     private async Task OpenStartPageAddressInNewTabAsync(string address)
     {
-        await CreateAndActivateTabAsync(address);
-        FocusActiveContent();
+        var created = await CreateAndActivateTabAsync(address);
+        if (activeTab == created)
+            FocusActiveContent();
     }
 
     private async Task OpenStartPageAddressInNewTabGroupAsync(string address)
     {
-        await CreateAndActivateTabAsync(address);
-        if (activeTab is { } created)
-        {
-            var group = new BrowserTabGroup(name: "", color: BrowserTabGroupColor.Blue);
-            tabGroups.Add(group);
-            created.GroupId = group.Id;
-            NormalizeGroupContiguity(created.Id);
-            SyncTabStrip();
+        var created = await CreateAndActivateTabAsync(address);
+        if (!tabs.Contains(created))
+            return;
+        var group = new BrowserTabGroup(name: "", color: BrowserTabGroupColor.Blue);
+        tabGroups.Add(group);
+        created.GroupId = group.Id;
+        NormalizeGroupContiguity();
+        SyncTabStrip();
+        if (activeTab == created)
             FocusActiveContent();
-        }
     }
 
     private async Task OpenStartPageAddressInTabGroupAsync(string address, Guid groupId)
@@ -2174,14 +2145,14 @@ internal sealed partial class MainForm : Form
         if (group is null)
             return;
         group.IsCollapsed = false;
-        await CreateAndActivateTabAsync(address);
-        if (activeTab is { } created)
-        {
-            created.GroupId = groupId;
-            NormalizeGroupContiguity(created.Id);
-            SyncTabStrip();
+        var created = await CreateAndActivateTabAsync(address);
+        if (!tabs.Contains(created) || tabGroups.All(g => g.Id != groupId))
+            return;
+        created.GroupId = groupId;
+        NormalizeGroupContiguity();
+        SyncTabStrip();
+        if (activeTab == created)
             FocusActiveContent();
-        }
     }
 
     private void DeleteStartPageItem(string address, bool isFavorite)

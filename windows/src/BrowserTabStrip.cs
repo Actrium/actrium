@@ -41,7 +41,6 @@ internal sealed class BrowserTabStrip : Panel
     public event EventHandler<BrowserTabRequestedEventArgs>? TabCloseRequested;
     public event EventHandler<BrowserTabRequestedEventArgs>? OtherTabsCloseRequested;
     public event EventHandler<BrowserTabMoveEventArgs>? TabMoveRequested;
-    public event EventHandler<BrowserTabGroupWithTabEventArgs>? TabGroupWithTabRequested;
     public event EventHandler<BrowserTabRequestedEventArgs>? GroupCreateFromTabRequested;
     public event EventHandler<BrowserTabGroupAssignEventArgs>? TabAddToGroupRequested;
     public event EventHandler<BrowserTabRequestedEventArgs>? TabRemoveFromGroupRequested;
@@ -162,7 +161,7 @@ internal sealed class BrowserTabStrip : Panel
                 }
             }
 
-            if (gid is { } activeGid && groupMap[activeGid].IsCollapsed)
+            if (gid is { } activeGid && groupMap[activeGid].IsCollapsed && tab.Id != activeTabId)
             {
                 slotVisible[index] = false;
                 slots[index] = new Rectangle(groupHeaderRects[activeGid].Left, top, 0, height);
@@ -781,12 +780,6 @@ internal sealed class BrowserTabMoveEventArgs(Guid tabId, int index, Guid? targe
     public Guid TabId { get; } = tabId;
     public int Index { get; } = index;
     public Guid? TargetGroupId { get; } = targetGroupId;
-}
-
-internal sealed class BrowserTabGroupWithTabEventArgs(Guid sourceTabId, Guid targetTabId) : EventArgs
-{
-    public Guid SourceTabId { get; } = sourceTabId;
-    public Guid TargetTabId { get; } = targetTabId;
 }
 
 internal sealed class BrowserTabGroupAssignEventArgs(Guid tabId, Guid groupId) : EventArgs
