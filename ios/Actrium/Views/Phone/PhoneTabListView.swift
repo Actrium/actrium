@@ -125,7 +125,7 @@ struct PhoneTabListView: View {
                     Divider()
 
                     Button {
-                        openSystemTab(.settings)
+                        openSystemSettings()
                     } label: {
                         Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
                     }
@@ -437,6 +437,14 @@ struct PhoneTabListView: View {
             bookmarked.insert(canonical)
         }
         viewModel.refreshBookmarks()
+    }
+
+    /// Settings jumps straight to this app's page in the system Settings app
+    /// instead of opening the in-app Settings document.
+    private func openSystemSettings() {
+        onDone()
+        guard let settingsURL = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(settingsURL)
     }
 
     private func closeAllTabs() {
