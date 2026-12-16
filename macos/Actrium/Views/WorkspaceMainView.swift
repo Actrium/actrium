@@ -1757,8 +1757,7 @@ private struct PersistentNativeTabLayer: View {
                     tabGroups: viewModel.tabGroups,
                     onNavigate: onNavigate,
                     onOpenInNewTab: { url in
-                        _ = viewModel.addNewTab()
-                        onNavigate(url)
+                        viewModel.openURLInNewTab(url)
                     },
                     onOpenInNewWindow: { url in
                         (NSApp.delegate as? AppDelegate)?.createNewWindow()
@@ -1770,13 +1769,13 @@ private struct PersistentNativeTabLayer: View {
                         let group = viewModel.createGroup(name: "", color: .blue)
                         let newTab = viewModel.addNewTab()
                         viewModel.addTabToGroup(tabId: newTab.id, groupId: group.id)
-                        onNavigate(url)
+                        viewModel.navigateCurrentTab(to: url.absoluteString)
                     },
                     onOpenInTabGroup: { url, groupId in
                         let newTab = viewModel.addNewTab()
                         viewModel.addTabToGroup(tabId: newTab.id, groupId: groupId)
                         viewModel.updateGroup(groupId: groupId, isCollapsed: false)
-                        onNavigate(url)
+                        viewModel.navigateCurrentTab(to: url.absoluteString)
                     },
                     onDeleteFavorite: { bookmark in
                         bookmarkVM.removeBookmark(id: bookmark.id)
