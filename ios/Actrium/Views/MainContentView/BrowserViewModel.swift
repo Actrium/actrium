@@ -3221,7 +3221,8 @@ extension BrowserViewModel {
                         metadata: sessionMetadata,
                         trustedFrontKey: verified.trustedKey,
                         capabilitiesJSON: capabilities,
-                        permissions: manifest.permissions
+                        permissions: manifest.permissions,
+                        tabId: replacingTabId.uuidString
                     )
                 }
                 guard try profileIsCurrent() else { return }
