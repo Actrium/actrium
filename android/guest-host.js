@@ -23,6 +23,7 @@ import { Engine } from 'keel';
 import Clipboard from '@react-native-clipboard/clipboard';
 import { DefaultComponents, EngineView } from 'keel/host/preset';
 import { LibraryPage } from './actrium-runtime/src/runtime-host/LibraryPage';
+import { ActrDiscoveryPage } from './actrium-runtime/src/system-apps/ActrDiscoveryPage';
 import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
 import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-host/service-events';
@@ -321,6 +322,14 @@ function SystemPageView({ tabId, frontRevision, profile }) {
     (method, payload) => invokeHostCapability(tabId, frontRevision, 'host:system-page', method, payload),
     [tabId, frontRevision],
   );
+  const discoveryBridge = useMemo(
+    () => (appType === 'actrDiscovery' ? createDiscoveryBridge(tabId, frontRevision) : null),
+    [appType, tabId, frontRevision],
+  );
+
+  if (appType === 'actrDiscovery' && discoveryBridge) {
+    return <ActrDiscoveryPage tabId={tabId} bridge={discoveryBridge} />;
+  }
 
   if (appType === 'history' || appType === 'bookmarks') {
     return (
@@ -343,7 +352,7 @@ function SystemPageView({ tabId, frontRevision, profile }) {
     );
   }
 
-  const title = appType === 'debug' ? 'Debug' : 'ACTR Discovery';
+  const title = appType === 'debug' ? 'Debug' : appType;
   return (
     <View style={[styles.systemPlaceholder, { backgroundColor: dark ? '#202124' : '#f6f8fa' }]}>
       <Text style={[styles.systemPlaceholderTitle, { color: dark ? '#f1f1f4' : '#222329' }]}>{title}</Text>
@@ -352,6 +361,64 @@ function SystemPageView({ tabId, frontRevision, profile }) {
       </Text>
     </View>
   );
+}
+
+/** Renderer half of about:actr-discovery. The host owns the verified Realm
+ *  Front, the live Service connection and every Verifier call; this bridge
+ *  only shapes JSON and keeps progress scoped to this tab's Front revision. */
+function createDiscoveryBridge(tabId, frontRevision) {
+  // The renderer process has no Activity driving vsync, so a Fabric commit that
+  // only re-renders an already-mounted system page can stay off screen. Force
+  // the pending frame after each host update, like the Guest settle path.
+  let surfaceTimer = null;
+  const forceFrame = () => {
+    if (surfaceTimer !== null) clearTimeout(surfaceTimer);
+    surfaceTimer = setTimeout(() => {
+      surfaceTimer = null;
+      try {
+        RendererGuestModule?.requestSurfaceReconfigure?.(tabId);
+      } catch {}
+    }, 150);
+  };
+  const request = async (method, payload) => {
+    try {
+      const result = await invokeHostCapability(tabId, frontRevision, 'host:system-page', method, payload);
+      forceFrame();
+      return result;
+    } catch (error) {
+      forceFrame();
+      // Host failures carry a stable Verifier code so the page can tell an
+      // expired scope from a transport failure.
+      const text = typeof error?.message === 'string' ? error.message : '';
+      let parsed = null;
+      if (text.startsWith('{')) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = null;
+        }
+      }
+      if (parsed && typeof parsed.message === 'string') {
+        throw Object.assign(new Error(parsed.message), { code: parsed.code });
+      }
+      throw error;
+    }
+  };
+  return {
+    listDiscoveryTabs: (discoveryTabId) => request('discoveryTabs', { tabId: discoveryTabId }),
+    discover: (discoveryTabId, sourceTabId, sourceBindingId, requestId) =>
+      request('discoveryGraph', { tabId: discoveryTabId, sourceTabId, sourceBindingId, requestId }),
+    getApplicationAssurance: (scope) => request('discoveryAssurance', scope),
+    queryActrAssuranceDetail: (input) => request('discoveryDetail', input),
+    subscribeToProgress: (listener) => {
+      const subscription = rendererEvents?.addListener('realmDiscoveryProgress', (raw) => {
+        if (!eventMatchesRevision(raw, frontRevision)) return;
+        listener(parseEventPayload(raw));
+        forceFrame();
+      });
+      return { remove: () => subscription?.remove?.() };
+    },
+  };
 }
 
 function ActriumGuestHost({ tabId, frontRevision }) {
