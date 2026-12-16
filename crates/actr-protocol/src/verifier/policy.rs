@@ -306,7 +306,7 @@ impl LoadedPolicy {
         };
         let build = hex::encode(build);
         let catalog = hex::encode(catalog);
-        let Some((_, policy)) = self.hosts.iter().find(|(_, policy)| {
+        let Some((manifest, policy)) = self.hosts.iter().find(|(_, policy)| {
             host_key(policy) == (workload.profile.as_str(), build.as_str(), catalog.as_str())
         }) else {
             return unknown("UNKNOWN_HOST_CAPABILITY_CATALOG");
@@ -325,6 +325,15 @@ impl LoadedPolicy {
             };
             result = weaker_result(result, outcome);
             findings.push(finding(code, outcome, Some(name.clone())));
+        }
+        if workload.profile == KEEL_PROFILE
+            && capabilities
+                .components
+                .iter()
+                .any(|name| manifest.catalog.components.binary_search(name).is_err())
+        {
+            result = weaker_result(result, Unknown);
+            findings.push(finding("UNKNOWN_HOST_COMPONENT", Unknown, None));
         }
         if !package_verified {
             result = weaker_result(result, Unknown);
