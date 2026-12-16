@@ -129,8 +129,8 @@ def _build_queries(args: argparse.Namespace) -> tuple[str, str]:
     vt_parts = [f"_time:{args.since}"]
     vl_parts = [f"_time:{args.since}"]
     if args.service:
-        vt_parts.append(f'resource_attr:service.name:~"{args.service}"')
-        vl_parts.append(f'service.name:~"{args.service}"')
+        vt_parts.append(f'"resource_attr:service.name":~"{args.service}"')
+        vl_parts.append(f'"service.name":~"{args.service}"')
     if args.realm:
         # Match across any attribute or message for tri-party correlation
         vt_parts.append(f'"{args.realm}"')
