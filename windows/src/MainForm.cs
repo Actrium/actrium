@@ -63,6 +63,8 @@ internal sealed partial class MainForm : Form
     private string lastFindQuery = string.Empty;
     private string? lastCompletedDownloadPath;
     private readonly Dictionary<Guid, CancellationTokenSource> snapshotCaptureSchedules = [];
+    private readonly HashSet<IActrTabPresentation> pendingSnapshots = [];
+    private readonly SemaphoreSlim snapshotReader = new(1, 1);
     private CancellationTokenSource? startPageSnapshotSchedule;
     private CancellationTokenSource? resizeSnapshotSchedule;
     /// <summary>
@@ -957,7 +959,7 @@ internal sealed partial class MainForm : Form
     }
 
     /// <summary>
-    /// Refreshes the overview snapshot for a tab from WebView2. Skipped
+    /// Refreshes the overview snapshot from the current renderer. WebView2 is skipped
     /// while CoreWebView2 is uninitialized (nothing to capture yet); on a
     /// failed capture or undecodable data the prior bitmap is kept, so a
     /// card degrades to stale-but-real content instead of a placeholder.
@@ -966,7 +968,12 @@ internal sealed partial class MainForm : Form
     /// </summary>
     private async Task CaptureTabSnapshotAsync(BrowserTab tab)
     {
-        if (tab.LibraryContent is not null || tab.WebView.CoreWebView2 is not CoreWebView2 coreWebView)
+        if (tab.RendererPresentation is { } presentation)
+        {
+            await CaptureRendererSnapshotAsync(tab, presentation);
+            return;
+        }
+        if (tab.WebView.CoreWebView2 is not CoreWebView2 coreWebView)
         {
             return;
         }
@@ -977,7 +984,7 @@ internal sealed partial class MainForm : Form
             await coreWebView.CapturePreviewAsync(
                 CoreWebView2CapturePreviewImageFormat.Png,
                 previewStream);
-            if (tab.LibraryContent is not null || previewStream.Length == 0)
+            if (!tabs.Contains(tab) || tab.RendererPresentation is not null || tab.IsShowingStartPage || previewStream.Length == 0)
             {
                 return;
             }
@@ -1015,6 +1022,38 @@ internal sealed partial class MainForm : Form
         }
     }
 
+    private async Task CaptureRendererSnapshotAsync(BrowserTab tab, IActrTabPresentation presentation)
+    {
+        // Limit full-size GPU readbacks, even when a session restores many tabs.
+        if (tab.LibraryContent is { IsReady: false } || !pendingSnapshots.Add(presentation))
+            return;
+        await snapshotReader.WaitAsync();
+        try
+        {
+            if (tab.RendererPresentation != presentation || !tabs.Contains(tab))
+                return;
+            var image = await presentation.CaptureSnapshotAsync();
+            if (tab.RendererPresentation != presentation || !tabs.Contains(tab))
+            {
+                image.Dispose();
+                return;
+            }
+            tab.Snapshot = image;
+            if (overviewPanel.Visible)
+                SyncOverview();
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException
+            or OperationCanceledException or ArgumentException or ExternalException)
+        {
+            Trace.TraceWarning("Could not refresh RNW thumbnail for tab {0}: {1}", tab.Id, error.Message);
+        }
+        finally
+        {
+            pendingSnapshots.Remove(presentation);
+            snapshotReader.Release();
+        }
+    }
+
     /// <summary>
     /// Schedules a debounced overview snapshot refresh for a tab, matching the
     /// macOS capture cadence: navigation completion and same-document URL
@@ -1044,7 +1083,7 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        if (token.IsCancellationRequested || !tabs.Contains(tab) || tab.ActrContent is not null)
+        if (token.IsCancellationRequested || !tabs.Contains(tab))
         {
             return;
         }
@@ -1165,7 +1204,7 @@ internal sealed partial class MainForm : Form
         {
             CaptureStartPageSnapshot();
         }
-        else if (tab.ActrContent is null)
+        else
         {
             await CaptureTabSnapshotAsync(tab);
         }
@@ -1713,11 +1752,11 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        // Tab switches do not recapture (macOS refreshes snapshots on
-        // navigation, resize and overview-entry instead); the outgoing web
-        // view is simply hidden.
+        // RNW can capture hidden visuals. Let the switch finish before requesting a frame.
         if (activeTab is BrowserTab outgoingTab)
         {
+            if (outgoingTab.RendererPresentation is not null)
+                ScheduleSnapshotCapture(outgoingTab, 250);
             if (outgoingTab.ActrContent is { } actr)
                 actr.SetActive(false);
             else if (outgoingTab.LibraryContent is { } outgoingLibrary)
@@ -3292,17 +3331,17 @@ internal sealed partial class MainForm : Form
 
     private void ShowTabOverview()
     {
-        // macOS captures the focused tab as it transitions into the overview;
-        // background cards keep their last load/resize capture. Start-page
-        // tabs share one native capture.
+        // Display cached cards immediately while the focused tab refreshes.
         if (activeTab is BrowserTab tab)
         {
             if (tab.IsShowingStartPage)
             {
                 CaptureStartPageSnapshot();
             }
-            else if (tab.ActrContent is null)
+            else
             {
+                if (tab.RendererPresentation is not null)
+                    CancelSnapshotCapture(tab);
                 _ = CaptureTabSnapshotAsync(tab);
             }
         }

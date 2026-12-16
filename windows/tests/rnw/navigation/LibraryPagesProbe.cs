@@ -90,6 +90,17 @@ internal static partial class Program
         await (Task)form.GetType().GetMethod("OpenLibraryTabAsync", PrivateInstance)!.Invoke(form, [BookmarksAddress])!;
         var bookmarks = await WaitForLibraryAsync(form, BookmarksAddress);
         var bookmarksSession = Value(bookmarks, "LibraryContent")!;
+        await VerifyThumbnailAsync(history);
+        await VerifyThumbnailAsync(bookmarks);
+        var previous = (Image)Value(bookmarks, "Snapshot")!;
+        form.GetType().GetMethod("ShowTabOverview", PrivateInstance)!.Invoke(form, null);
+        await VerifyThumbnailAsync(bookmarks, previous);
+        form.GetType().GetMethod("HideTabOverview", PrivateInstance)!.Invoke(form, null);
+        previous = (Image)Value(bookmarks, "Snapshot")!;
+        var activate = form.GetType().GetMethod("ActivateTab", PrivateInstance)!;
+        activate.Invoke(form, [Value(history, "Id")]);
+        await VerifyThumbnailAsync(bookmarks, previous);
+        activate.Invoke(form, [Value(bookmarks, "Id")]);
         CheckLibrary(helper.Id == LibraryProcessId(bookmarksSession), "The two system pages should share one RNW process.");
         await LibraryRequestAsync(form, bookmarks, "library.remove", new { id = "https://bookmark.example/" });
         var bookmark = LibraryItems(bookmarksSession).Single();
@@ -110,7 +121,11 @@ internal static partial class Program
         await WaitForAsync(() => LibraryItems(historySession).Length == 0,
             "Clearing browser history should refresh the open RN page.");
 
+        var capture = (Task)form.GetType().GetMethod("CaptureTabSnapshotAsync", PrivateInstance)!
+            .Invoke(form, [bookmarks])!;
         await CloseLibraryProbeTabAsync(form, bookmarks);
+        await capture;
+        CheckLibrary(Value(bookmarks, "Snapshot") is null, "A late thumbnail must not repopulate a closed tab.");
         CheckLibrary(!helper.HasExited, "The shared Helper should remain available to the history tab.");
         await CloseLibraryProbeTabAsync(form, history);
         await WaitForAsync(() => helper.HasExited, "The shared Helper should exit after both system tabs close.");
@@ -136,6 +151,7 @@ internal static partial class Program
             return (string?)Value(tab, "Address") == discoveryAddress
                 && Value(tab, "ActrContent") is not null && Value(tab, "LibraryContent") is null;
         }, "ACTR Discovery should replace the RN bookmarks view in the same tab.");
+        await VerifyThumbnailAsync(tab);
 
         Open(BookmarksAddress);
         var restored = await WaitForLibraryAsync(form, BookmarksAddress);

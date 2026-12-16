@@ -165,6 +165,7 @@ internal sealed partial class MainForm
         }
         if (recordVisit)
             RecordHistoryVisit(tab);
+        ScheduleSnapshotCapture(tab, 500);
         SyncActiveTabUi();
         SyncTabStrip();
         if (session.RendererStopped is { } stopped)
