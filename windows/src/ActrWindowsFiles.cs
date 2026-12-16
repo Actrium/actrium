@@ -114,28 +114,91 @@ internal sealed class ActrWindowsFiles(Form owner, string profile) : IDisposable
         cached.Remove(id);
     }
 
-    public object Save(JsonElement input, Action requireAccess)
+    private FileStream? spool;
+    private long transfer;
+    private bool exporting;
+
+    public async Task<object> SaveAsync(JsonElement input, Action requireAccess, CancellationToken cancellation)
     {
-        var name = ReadString(input, "name", 255);
+        if (exporting) throw new InvalidOperationException("An export is already in progress.");
+        exporting = true;
+        try
+        {
+            var action = ReadString(input, "action", 9);
+            if (action == "reference")
+            {
+                var id = ActrFileReferences.ReadId(input);
+                using var file = References.Acquire(id);
+                using var source = file.OpenReadStream(cancellation);
+                return await PresentAsync(file.Name, source, () =>
+                {
+                    requireAccess();
+                    References.RequireCurrent(id);
+                    file.CheckUnchanged();
+                }, cancellation);
+            }
+            return await SaveGeneratedAsync(input, action, requireAccess, cancellation);
+        }
+        finally { exporting = false; }
+    }
+
+    private async Task<object> SaveGeneratedAsync(
+        JsonElement input, string action, Action requireAccess, CancellationToken cancellation)
+    {
+        var id = input.GetProperty("transfer").GetInt64();
+        if (id <= 0 || (spool != null && transfer != id))
+            throw new InvalidDataException("Invalid export transfer.");
+        var retain = false;
+        try
+        {
+            if (action == "abort") return new { saved = false };
+            var offset = input.GetProperty("offset").GetInt64();
+            if (offset != (spool?.Length ?? 0)) throw new InvalidDataException("Invalid export offset.");
+            transfer = id;
+            spool ??= new FileStream(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
+                FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.DeleteOnClose | FileOptions.Asynchronous);
+            if (action == "write")
+            {
+                const int encodedLimit = 4 * ((ActrFileReferences.ReadChunkBytes + 2) / 3);
+                var data = Convert.FromBase64String(ReadString(input, "base64", encodedLimit));
+                if (data.Length is 0 or > ActrFileReferences.ReadChunkBytes)
+                    throw new InvalidDataException("Invalid export chunk.");
+                await spool.WriteAsync(data, cancellation);
+                retain = true;
+                return new { saved = false };
+            }
+            if (action != "finish") throw new InvalidDataException("Unknown export action.");
+            spool.Position = 0;
+            return await PresentAsync(ReadString(input, "name", 255), spool, requireAccess, cancellation);
+        }
+        finally
+        {
+            if (!retain) { spool?.Dispose(); spool = null; }
+        }
+    }
+
+    private async Task<object> PresentAsync(
+        string name, Stream source, Action validate, CancellationToken cancellation)
+    {
         if (name is "." or ".." || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             throw new InvalidDataException("The ACTR export requires a file name.");
-        var data = Convert.FromBase64String(ReadString(input, "base64", 4 * ((MaximumBytes + 2) / 3), allowEmpty: true));
-        if (data.Length > MaximumBytes) throw new IOException("The ACTR export exceeds 7 MiB.");
+        validate();
         using var dialog = new SaveFileDialog { FileName = name, AddExtension = false, RestoreDirectory = true };
-        var saved = dialog.ShowDialog(owner) == DialogResult.OK;
-        if (saved)
+        if (dialog.ShowDialog(owner) != DialogResult.OK) return new { saved = false };
+        validate();
+        var temporary = Path.Combine(Path.GetDirectoryName(dialog.FileName)!, "." + Guid.NewGuid().ToString("N") + ".tmp");
+        var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true);
+        try
         {
-            requireAccess();
-            var temporary = Path.Combine(Path.GetDirectoryName(dialog.FileName)!, "." + Guid.NewGuid().ToString("N") + ".tmp");
-            var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            try
-            {
-                using (stream) stream.Write(data);
-                File.Move(temporary, dialog.FileName, overwrite: true);
-            }
-            finally { File.Delete(temporary); }
+            using (output)
+                await Task.Run(() => source.CopyToAsync(output, 65536, cancellation), cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            if (source.Position != source.Length) throw new EndOfStreamException("Incomplete export.");
+            validate();
+            File.Move(temporary, dialog.FileName, overwrite: true);
+            return new { saved = true };
         }
-        return new { saved };
+        finally { File.Delete(temporary); }
     }
 
     private static string FileFilter(string source, JsonElement accepts)
@@ -168,6 +231,7 @@ internal sealed class ActrWindowsFiles(Form owner, string profile) : IDisposable
 
     public void Dispose()
     {
+        spool?.Dispose();
         References.Dispose();
         if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         cached.Clear();

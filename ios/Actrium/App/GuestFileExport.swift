@@ -19,39 +19,37 @@ private enum GuestFileExportFailure: LocalizedError {
 final class GuestFileExportModule: NSObject {
     private static var activeExporter: GuestFileExportPicker?
 
-    @objc(save:reloadKey:name:base64:resolver:rejecter:)
+    @objc(save:reloadKey:request:resolver:rejecter:)
     func save(
-        _ tabId: String, reloadKey: NSNumber, name: String, base64: String,
+        _ tabId: String, reloadKey: NSNumber, request: String,
         resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         performSave(
-            tabId: tabId, windowId: nil, reloadKey: reloadKey, name: name, base64: base64,
+            tabId: tabId, windowId: nil, reloadKey: reloadKey, request: request,
             resolve: resolve, reject: reject
         )
     }
 
-    @objc(saveInWindow:reloadKey:windowId:name:base64:resolver:rejecter:)
+    @objc(saveInWindow:reloadKey:windowId:request:resolver:rejecter:)
     func saveInWindow(
-        _ tabId: String, reloadKey: NSNumber, windowId: String, name: String, base64: String,
+        _ tabId: String, reloadKey: NSNumber, windowId: String, request: String,
         resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         performSave(
-            tabId: tabId, windowId: windowId, reloadKey: reloadKey, name: name, base64: base64,
+            tabId: tabId, windowId: windowId, reloadKey: reloadKey, request: request,
             resolve: resolve, reject: reject
         )
     }
 
     private func performSave(
-        tabId: String, windowId: String?, reloadKey: NSNumber, name: String, base64: String,
+        tabId: String, windowId: String?, reloadKey: NSNumber, request: String,
         resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
     ) {
-        guard base64.utf8.count <= GuestFileExportCall.maxBase64Bytes, let data = Data(base64Encoded: base64) else {
-            reject("invalid_file_export", "The file data is invalid or exceeds 7 MiB.", nil)
-            return
-        }
-        let call = GuestFileExportCall(reloadKey: reloadKey.intValue, name: name, data: data)
-        guard call.hasValidArguments else {
-            reject("invalid_file_export", "The file name is invalid or the file exceeds 7 MiB.", nil)
+        let call: GuestFileExportCall
+        do {
+            call = try GuestFileExportCall(reloadKey: reloadKey.intValue, request: request)
+        } catch {
+            reject("invalid_file_export", "Invalid export request.", error)
             return
         }
 
@@ -69,7 +67,11 @@ final class GuestFileExportModule: NSObject {
             }
             let staged: (directory: URL, fileURL: URL)
             do {
-                staged = try Self.stage(call)
+                guard let source = try Self.prepare(call, session, tabId, windowId) else {
+                    resolve(["saved": false])
+                    return
+                }
+                staged = try Self.stage(source)
             } catch {
                 reject("file_export_failed", "Could not stage the file for export.", error as NSError)
                 return
@@ -101,6 +103,7 @@ final class GuestFileExportModule: NSObject {
     /// later export can start immediately instead of waiting for the timeout.
     @MainActor
     static func discardPending(forWindow windowId: UUID) {
+        transfers = transfers.filter { $0.key.window != windowId }
         guard let exporter = activeExporter, exporter.windowId == windowId else { return }
         exporter.cancel()
     }
@@ -187,7 +190,64 @@ final class GuestFileExportModule: NSObject {
         )
     }
 
-    private static func stage(_ call: GuestFileExportCall) throws -> (directory: URL, fileURL: URL) {
+    private struct Owner: Hashable {
+        let window: UUID
+        let tab: String
+    }
+
+    private struct Transfer {
+        let spool: GuestExportSpool
+        let invalidation: AnyCancellable
+    }
+
+    private enum Source {
+        case reference(String, Data)
+        case generated(String, GuestExportSpool)
+    }
+
+    @MainActor private static var transfers: [Owner: Transfer] = [:]
+
+    @MainActor
+    private static func prepare(
+        _ call: GuestFileExportCall, _ session: OwnedSession, _ tab: String, _ window: String?
+    ) throws -> Source? {
+        if let id = call.fileId, call.action == "reference" {
+            let (name, data) = try GuestFileImportModule.exportSource(
+                id, tabId: tab, reloadKey: call.reloadKey, windowId: window
+            )
+            return .reference(name, data)
+        }
+        let key = Owner(window: session.windowId, tab: tab)
+        if call.action == "abort" {
+            if transfers[key]?.spool.transfer == call.transfer { transfers[key] = nil }
+            return nil
+        }
+        let spool = try transfers[key]?.spool ?? GuestExportSpool(call)
+        do {
+            try spool.append(call)
+        } catch {
+            if spool.transfer == call.transfer { transfers[key] = nil }
+            throw error
+        }
+        if call.action == "finish" {
+            transfers[key] = nil
+            return .generated(call.name, spool)
+        }
+        if transfers[key] == nil {
+            let invalidation = session.invalidation.receive(on: DispatchQueue.main).sink { [weak spool] _ in
+                if transfers[key]?.spool === spool { transfers[key] = nil }
+            }
+            transfers[key] = Transfer(spool: spool, invalidation: invalidation)
+        }
+        return nil
+    }
+
+    private static func stage(_ source: Source) throws -> (directory: URL, fileURL: URL) {
+        let name: String
+        switch source {
+        case .reference(let filename, _), .generated(let filename, _): name = filename
+        }
+        guard GuestFileExportCall.validName(name) else { throw GuestFileExportFailure.unavailable }
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ActriumGuestFileExport", isDirectory: true)
         try FileManager.default.createDirectory(
@@ -197,11 +257,15 @@ final class GuestFileExportModule: NSObject {
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
         )
-        let fileURL = directory.appendingPathComponent(call.name, isDirectory: false)
+        let fileURL = directory.appendingPathComponent(name, isDirectory: false)
         do {
-            try call.data.write(to: fileURL, options: .atomic)
+            switch source {
+            case .reference(_, let data): try data.write(to: fileURL, options: .atomic)
+            case .generated(_, let spool): try FileManager.default.linkItem(at: spool.url, to: fileURL)
+            }
         } catch {
-            try? FileManager.default.removeItem(at: directory)
+            do { try FileManager.default.removeItem(at: directory) }
+            catch { NSLog("Could not remove export staging directory: %@", error.localizedDescription) }
             throw error
         }
         return (directory, fileURL)

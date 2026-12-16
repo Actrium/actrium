@@ -224,6 +224,9 @@ class GuestFileImportController(
         return JSONObject().put("name", source.name).put("text", text).toString()
     }
 
+    internal fun exportName(request: KeelCapabilityRequest, fileId: String): String =
+        requireCurrentReference(request, UUID.fromString(fileId)).name
+
     private fun requireCurrentReference(request: KeelCapabilityRequest, id: UUID): GuestSelectedFile =
         synchronized(registryLock) {
             check(!closed) { "The browser closed" }

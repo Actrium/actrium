@@ -649,6 +649,14 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
+    static func exportSource(
+        _ id: UUID, tabId: String, reloadKey: Int, windowId: String?
+    ) throws -> (String, Data) {
+        let file = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
+        return (file.name, file.data)
+    }
+
+    @MainActor
     private static func cachedFile(
         _ id: UUID, tabId: String, reloadKey: Int, windowId: String?
     ) throws -> CachedFile {

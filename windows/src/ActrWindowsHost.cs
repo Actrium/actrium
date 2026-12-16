@@ -77,7 +77,12 @@ internal sealed class ActrWindowsHost(
                 return CachedFile(input);
             case "file.save":
                 RequireGrant("host:file-export.save", cancellation);
-                return files.Save(input, () => RequireActiveGrant("host:file-export.save"));
+                return await files.SaveAsync(input, () =>
+                {
+                    RequireActiveGrant("host:file-export.save");
+                    if (input.GetProperty("action").GetString() == "reference")
+                        RequireActiveGrant("host:file-import.pick");
+                }, cancellation);
             default: throw new InvalidDataException("Unknown Windows Host operation.");
         }
     }
