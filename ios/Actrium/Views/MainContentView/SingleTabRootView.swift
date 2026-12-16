@@ -10,6 +10,11 @@ struct SingleTabRootIdentity: Hashable {
     let windowId: UUID
     let runtimeFingerprint: String
     let rebuildGeneration: Int
+    /// Distinguishes the content the native root shows. A tab that turns into a
+    /// different tab-backed `about:` page (`about:history` → `about:bookmarks`)
+    /// keeps its id, so without this SwiftUI would keep the old surface and
+    /// only update props.
+    let contentVariant: String
 }
 
 /// Single Tab RootView - Every one. Tab Independent React Native RootView
@@ -38,7 +43,8 @@ struct SingleTabRootView: View {
                     tabId: tab.id,
                     windowId: viewModel.windowId,
                     runtimeFingerprint: "web.\(tab.id.uuidString)",
-                    rebuildGeneration: 0
+                    rebuildGeneration: 0,
+                    contentVariant: "web"
                 ))
             } else {
                 let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
@@ -53,7 +59,8 @@ struct SingleTabRootView: View {
                     tabId: tab.id,
                     windowId: viewModel.windowId,
                     runtimeFingerprint: fingerprint,
-                    rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
+                    rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint),
+                    contentVariant: tab.systemTabType?.rawValue ?? "guest"
                 ))
             }
         }
