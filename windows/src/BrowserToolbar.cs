@@ -48,12 +48,17 @@ internal sealed class BrowserToolbar : UserControl
 
         toolTip = new ToolTip();
         newTabButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.NewTab), "toolbar.tooltip.newTab");
+        newTabButton.CircularHover = true;
         overviewButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.ToggleTabOverview), "toolbar.tooltip.tabOverview");
+        overviewButton.CircularHover = true;
         backButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Back), "toolbar.tooltip.back");
         forwardButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Forward), "toolbar.tooltip.forward");
         reloadStopButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Reload), "toolbar.tooltip.reload");
+        reloadStopButton.CircularHover = true;
         bookmarkButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.BookmarkPage), "toolbar.tooltip.bookmark");
+        bookmarkButton.CircularHover = true;
         closeTabButton = CreateGlyphButton(BrowserGlyphs.Stop, "toolbar.tooltip.closeTab");
+        closeTabButton.CircularHover = true;
         menuButton = CreateGlyphButton(BrowserGlyphs.AppMenu, "toolbar.tooltip.menu");
         menuButton.Visible = false;
 
@@ -434,12 +439,28 @@ internal sealed class BrowserThemedButton : Button
     private bool isPressed;
     private Color? restingBackground;
     private Color? enabledForeground;
+    private bool circularHover;
 
     public BrowserThemedButton()
     {
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs pevent)
+    {
+        // All background painting is handled in OnPaint to prevent gray/black WinForms artifacts.
+    }
+
+    public bool CircularHover
+    {
+        get => circularHover;
+        set
+        {
+            circularHover = value;
+            Invalidate();
+        }
     }
 
     /// <summary>
@@ -514,6 +535,39 @@ internal sealed class BrowserThemedButton : Button
     protected override void OnPaint(PaintEventArgs args)
     {
         var restingColor = restingBackground ?? theme.BarBackground;
+        var textColor = Enabled
+            ? enabledForeground ?? theme.BarForeground
+            : theme.DisabledForeground;
+
+        if (circularHover)
+        {
+            args.Graphics.Clear(restingColor);
+            var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
+            var circle = new Rectangle(
+                (ClientSize.Width - diameter) / 2,
+                (ClientSize.Height - diameter) / 2,
+                diameter,
+                diameter);
+            if (Enabled && (isPressed || isHovered))
+            {
+                args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using var brush = new SolidBrush(isPressed ? theme.ControlPressed : theme.ControlHover);
+                args.Graphics.FillEllipse(brush, circle);
+            }
+
+            TextRenderer.DrawText(
+                args.Graphics,
+                Text,
+                Font,
+                circle,
+                textColor,
+                TextFormatFlags.HorizontalCenter
+                | TextFormatFlags.VerticalCenter
+                | TextFormatFlags.NoPadding
+                | TextFormatFlags.NoPrefix);
+            return;
+        }
+
         var background = !Enabled
             ? restingColor
             : isPressed
@@ -523,9 +577,6 @@ internal sealed class BrowserThemedButton : Button
                     : restingColor;
         args.Graphics.Clear(background);
 
-        var textColor = Enabled
-            ? enabledForeground ?? theme.BarForeground
-            : theme.DisabledForeground;
         TextRenderer.DrawText(
             args.Graphics,
             Text,
