@@ -790,12 +790,14 @@ struct PhoneBrowserView: View {
     @ObservedObject var viewModel: BrowserViewModel
     var historyVM: HistoryViewModel
 
-    /// The runtime-hosted Library pages paint their own page colour. Matching it
-    /// behind the safe-area strips keeps those strips reading as one full-screen
-    /// surface instead of the black letterbox used by web and Guest pages.
+    /// The runtime-hosted Library and Discovery pages paint their own page
+    /// colour. Matching it behind the safe-area strips keeps those strips
+    /// reading as one full-screen surface instead of the black letterbox used
+    /// by web and Guest pages.
     private var pageBackground: Color {
         switch tab.systemTabType {
         case .bookmarks, .history: return ActriumTheme.libraryPageBackground
+        case .actrDiscovery: return ActriumTheme.discoveryPageBackground
         default: return Color.black
         }
     }
