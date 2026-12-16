@@ -2780,7 +2780,12 @@ private struct NewTabPanel: View {
             RoundedRectangle(cornerRadius: CardStyle.cornerRadius)
                 .stroke(AppColors.separatorColor, lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.3), radius: 5, x: 0, y: 2)
+        .shadow(
+            color: Color.black.opacity(Double(CardStyle.shadowOpacity)),
+            radius: CardStyle.shadowRadius,
+            x: CardStyle.shadowOffset.width,
+            y: CardStyle.shadowOffset.height
+        )
         .contentShape(Rectangle())
         .onTapGesture {
             onTap?()
