@@ -68,5 +68,10 @@
     "source": "commit accf4d8b6b3072f65f2f941b75561a676ddfe228",
     "line_sha256": "45758e60c2532a2f9c49b7b5fb22a8aac90ef31cc4a1171c9f0d08c2d736c936",
     "reason": "Commit message retained in this branch's history; the word is ordinary English prose, not a package protocol identifier."
+  },
+  {
+    "source": "commit f76881b5aa559ba0e0759279c437c73bc6bc9828",
+    "line_sha256": "e0294edc89b603df783c85d2b85dc8ae4a42cd6ddf57c039e6421abc7e99a313",
+    "reason": "The Android tab group description uses an English verb for prompting the user to name a group."
   }
 ]
