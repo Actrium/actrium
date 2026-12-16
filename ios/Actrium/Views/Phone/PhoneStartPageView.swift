@@ -80,27 +80,16 @@ extension Tab {
     }
 }
 
-/// The phone adaptation of the macOS start page: a Favorites / History
-/// section switcher on top and a four-column grid of tiles, each tile showing
-/// the site's own icon (first-letter fallback) above the site name.
+/// The phone adaptation of the macOS start page: a four-column grid of tiles,
+/// each showing the site's own icon (first-letter fallback) above the site
+/// name. The Favorites / History switcher above it is `PhoneLibrarySwitcher`,
+/// rendered by the host so it also spans the tab-backed Library pages.
 struct PhoneStartPageView: View {
     let bookmarks: [AppleBrowserBookmarkItem]
-    let historyItems: [HistoryItem]
     let onOpen: (URL) -> Void
     /// Optional page actions the host wires to its own navigation and storage.
     var onOpenInNewTab: ((URL) -> Void)? = nil
     var onDeleteBookmark: ((String) -> Void)? = nil
-    var onDeleteHistory: ((HistoryItem) -> Void)? = nil
-
-    private enum Section: String, CaseIterable {
-        case favorites = "Favorites"
-        case history = "History"
-    }
-
-    @State private var section: Section = .favorites
-    /// Days the user has folded shut in the history list. Absent days are
-    /// expanded, so a fresh history opens fully.
-    @State private var collapsedDays: Set<Date> = []
 
     private let columns = [
         GridItem(.flexible(), spacing: 12),
@@ -110,73 +99,39 @@ struct PhoneStartPageView: View {
     ]
 
     var body: some View {
-        VStack(spacing: 16) {
-            sectionSwitcher
-            if bookmarks.isEmpty && historyItems.isEmpty {
-                // Both sections empty (fresh install): mirror the macOS start
+        Group {
+            if bookmarks.isEmpty {
+                // No favorites yet (fresh install): mirror the macOS start
                 // page's StartPageEmptyState instead of an empty grid.
                 PhoneStartPageEmptyState()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    switch section {
-                    case .favorites:
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
-                            ForEach(bookmarks.prefix(24), id: \.id) { bookmark in
-                                PhoneStartPageTile(
-                                    pageURL: URL(string: bookmark.address),
-                                    name: bookmark.title
-                                ) { url in
-                                    onOpen(url)
-                                }
-                                .contextMenu {
-                                    pageMenu(
-                                        address: bookmark.address,
-                                        openInNewTab: onOpenInNewTab == nil ? nil : {
-                                            if let url = URL(string: bookmark.address) {
-                                                onOpenInNewTab?(url)
-                                            }
-                                        },
-                                        delete: onDeleteBookmark == nil
-                                            ? nil
-                                            : { onDeleteBookmark?(bookmark.address) }
-                                    )
-                                }
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                        ForEach(bookmarks.prefix(24), id: \.id) { bookmark in
+                            PhoneStartPageTile(
+                                pageURL: URL(string: bookmark.address),
+                                name: bookmark.title
+                            ) { url in
+                                onOpen(url)
                             }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 24)
-                    case .history:
-                        // One fold per day, newest first, each holding a row per
-                        // visit: the site's icon on a light plate, then its
-                        // address.
-                        LazyVStack(spacing: 6) {
-                            ForEach(historyGroups) { group in
-                                DisclosureGroup(
-                                    isExpanded: dayExpansionBinding(group.day)
-                                ) {
-                                    VStack(spacing: 2) {
-                                        ForEach(group.items) { item in
-                                            PhoneHistoryRow(
-                                                item: item,
-                                                onOpen: onOpen,
-                                                onOpenInNewTab: onOpenInNewTab,
-                                                onDelete: onDeleteHistory
-                                            )
+                            .contextMenu {
+                                pageMenu(
+                                    address: bookmark.address,
+                                    openInNewTab: onOpenInNewTab == nil ? nil : {
+                                        if let url = URL(string: bookmark.address) {
+                                            onOpenInNewTab?(url)
                                         }
-                                    }
-                                } label: {
-                                    Text(Self.dayTitle(group.day))
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(ActriumTheme.secondaryLabel)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .tint(ActriumTheme.secondaryLabel)
-                                .padding(.horizontal, 16)
+                                    },
+                                    delete: onDeleteBookmark == nil
+                                        ? nil
+                                        : { onDeleteBookmark?(bookmark.address) }
+                                )
                             }
                         }
-                        .padding(.bottom, 24)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 24)
                 }
             }
         }
@@ -184,84 +139,9 @@ struct PhoneStartPageView: View {
         .background(ActriumTheme.workspaceBackground)
     }
 
-    // MARK: Section switcher
+    // MARK: Long-press menu
 
-    /// Transparent segment style shared with the phone tab switcher: a
-    /// faint primary-tinted track, selected pill on the active-tab plate.
-    private var sectionSwitcher: some View {
-        HStack(spacing: 4) {
-            ForEach(Section.allCases, id: \.self) { candidate in
-                let isSelected = candidate == section
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        section = candidate
-                    }
-                } label: {
-                    Text(candidate.rawValue)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? ActriumTheme.label : ActriumTheme.secondaryLabel)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .background {
-                            if isSelected {
-                                Capsule()
-                                    .fill(ActriumTheme.activeTabPlate)
-                            }
-                        }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(4)
-        .background(
-            Capsule().fill(Color.primary.opacity(0.06))
-        )
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-    }
-
-    // MARK: History grouping
-
-    /// Visits folded by calendar day, newest day first, each day's rows newest
-    /// first.
-    private var historyGroups: [HistoryDayGroup] {
-        let calendar = Calendar.current
-        let byDay = Dictionary(grouping: historyItems) { item in
-            calendar.startOfDay(for: item.visitTime)
-        }
-        return byDay.keys.sorted(by: >).map { day in
-            HistoryDayGroup(
-                day: day,
-                items: byDay[day, default: []].sorted { $0.visitTime > $1.visitTime }
-            )
-        }
-    }
-
-    private func dayExpansionBinding(_ day: Date) -> Binding<Bool> {
-        Binding(
-            get: { !collapsedDays.contains(day) },
-            set: { expanded in
-                if expanded {
-                    collapsedDays.remove(day)
-                } else {
-                    collapsedDays.insert(day)
-                }
-            }
-        )
-    }
-
-    /// "Today" / "Yesterday" / the day's own date.
-    private static func dayTitle(_ day: Date) -> String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(day) { return "Today" }
-        if calendar.isDateInYesterday(day) { return "Yesterday" }
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter.string(from: day)
-    }
-
-    /// The long-press menu shared by a favorite card and a history row.
+    /// The long-press menu shared by a favorite card.
     @ViewBuilder
     private func pageMenu(
         address: String,
@@ -295,6 +175,54 @@ struct PhoneStartPageView: View {
     }
 }
 
+// MARK: - Library switcher
+
+/// Favorites / History segment control shared by the phone start page and the
+/// tab-backed Library pages (`about:bookmarks` / `about:history`). Rendering it
+/// above the page content lets the user switch between the two Library pages
+/// without leaving the current tab.
+struct PhoneLibrarySwitcher: View {
+    enum Section: String, CaseIterable {
+        case favorites = "Favorites"
+        case history = "History"
+    }
+
+    let selection: Section
+    let onSelect: (Section) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(Section.allCases, id: \.self) { candidate in
+                let isSelected = candidate == selection
+                Button {
+                    guard candidate != selection else { return }
+                    onSelect(candidate)
+                } label: {
+                    Text(candidate.rawValue)
+                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? ActriumTheme.label : ActriumTheme.secondaryLabel)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(ActriumTheme.activeTabPlate)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(
+            Capsule().fill(Color.primary.opacity(0.06))
+        )
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+    }
+}
+
 // MARK: - Empty state
 
 /// The phone twin of the macOS StartPageEmptyState: shown when favorites and
@@ -310,7 +238,7 @@ private struct PhoneStartPageEmptyState: View {
                 .font(.system(size: 16))
                 .foregroundColor(ActriumTheme.secondaryLabel)
 
-            Text("Your favorites and recent history will appear here")
+            Text("Your favorites will appear here")
                 .font(.system(size: 13))
                 .foregroundColor(ActriumTheme.secondaryLabel.opacity(0.75))
                 .multilineTextAlignment(.center)
@@ -410,135 +338,6 @@ private struct PhoneStartPageTile: View {
         ) else { return true }
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
 
-        var transparentSamples = 0
-        for index in stride(from: 3, to: pixels.count, by: 4) where pixels[index] < 250 {
-            transparentSamples += 1
-        }
-        return transparentSamples > (side * side) / 20
-    }
-}
-
-// MARK: - History day group
-
-/// One calendar day's visits, the unit the history list folds.
-private struct HistoryDayGroup: Identifiable {
-    let day: Date
-    let items: [HistoryItem]
-
-    var id: Date { day }
-}
-
-// MARK: - History row
-
-/// One visit: the site's icon on a light plate, then its address in a single
-/// line, with the shared long-press menu.
-private struct PhoneHistoryRow: View {
-    let item: HistoryItem
-    let onOpen: (URL) -> Void
-    let onOpenInNewTab: ((URL) -> Void)?
-    let onDelete: ((HistoryItem) -> Void)?
-
-    @State private var icon: UIImage?
-    @State private var iconIsTransparent = true
-
-    private var pageURL: URL? { item.appURL }
-    private var address: String {
-        if let url = item.appURL, !url.absoluteString.isEmpty {
-            return url.absoluteString
-        }
-        return item.title
-    }
-
-    var body: some View {
-        HStack(spacing: 10) {
-            ZStack {
-                // Same rule as the tiles: transparent artwork sits on a light
-                // plate; an icon with its own background keeps it.
-                if icon == nil || iconIsTransparent {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color(uiColor: .systemGray5))
-                }
-                if let icon {
-                    Image(uiImage: icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 26, height: 26)
-                } else {
-                    Text(String((pageURL?.host ?? item.title).prefix(1)).uppercased())
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(ActriumTheme.label)
-                }
-            }
-            .frame(width: 40, height: 40)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-
-            Text(address)
-                .font(.system(size: 14))
-                .foregroundStyle(ActriumTheme.label)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        // A taller row and a larger icon give the finger an easier target,
-        // which matters most on the history list.
-        .frame(minHeight: 56)
-        .padding(.vertical, 4)
-        .padding(.horizontal, 12)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if let pageURL { onOpen(pageURL) }
-        }
-        .contextMenu {
-            Button {
-                UIPasteboard.general.string = address
-            } label: {
-                Label("Copy URL", systemImage: "doc.on.doc")
-            }
-            if let onOpenInNewTab, let pageURL {
-                Button {
-                    onOpenInNewTab(pageURL)
-                } label: {
-                    Label("Open in New Tab", systemImage: "plus.square.on.square")
-                }
-            }
-            if let onDelete {
-                Divider()
-                Button(role: .destructive) {
-                    onDelete(item)
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-            }
-        }
-        .task(id: pageURL?.host) {
-            guard let pageURL else {
-                icon = nil
-                iconIsTransparent = true
-                return
-            }
-            icon = await PhoneFaviconCache.shared.image(for: pageURL)
-            if let icon {
-                iconIsTransparent = Self.hasTransparentBackground(icon)
-            }
-        }
-    }
-
-    /// Same alpha sampling the tile uses.
-    private static func hasTransparentBackground(_ image: UIImage) -> Bool {
-        guard let cgImage = image.cgImage else { return true }
-        let side = 16
-        var pixels = [UInt8](repeating: 0, count: side * side * 4)
-        guard let context = CGContext(
-            data: &pixels,
-            width: side,
-            height: side,
-            bitsPerComponent: 8,
-            bytesPerRow: side * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return true }
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
         var transparentSamples = 0
         for index in stride(from: 3, to: pixels.count, by: 4) where pixels[index] < 250 {
             transparentSamples += 1

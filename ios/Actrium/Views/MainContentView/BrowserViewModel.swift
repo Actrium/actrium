@@ -643,6 +643,31 @@ class BrowserViewModel: ObservableObject {
         return newTab
     }
 
+    /// Adopts a universal-link tab, reusing the phone shell's fresh welcome tab
+    /// when it is still the launch placeholder. A cold launch can convert that
+    /// tab to `about:bookmarks` before `onOpenURL` runs, so a single Library
+    /// navigation still counts as the placeholder rather than a page the user
+    /// chose.
+    @discardableResult
+    func adoptUniversalLinkTab(_ tab: Tab) -> Tab {
+        if let index = tabs.firstIndex(where: { $0.id == currentTabId }),
+           isReusablePhoneWelcomeTab(tabs[index]) {
+            tabs[index] = tab
+            tabSlotPositions[tab.id] = index
+        } else {
+            tabs.append(tab)
+            tabSlotPositions[tab.id] = tabs.count - 1
+        }
+        currentTabId = tab.id
+        return tab
+    }
+
+    private func isReusablePhoneWelcomeTab(_ tab: Tab) -> Bool {
+        if tab.isPhoneStartPage { return true }
+        guard tab.systemTabType == .bookmarks else { return false }
+        return navigationURLs(for: tab.id).count <= 1
+    }
+
     /// Will pending Add a new tab to the list
     func commitPendingNewTab() {
         guard let pending = pendingNewTab else { return }
@@ -3196,7 +3221,8 @@ extension BrowserViewModel {
                         metadata: sessionMetadata,
                         trustedFrontKey: verified.trustedKey,
                         capabilitiesJSON: capabilities,
-                        permissions: manifest.permissions
+                        permissions: manifest.permissions,
+                        tabId: replacingTabId.uuidString
                     )
                 }
                 guard try profileIsCurrent() else { return }

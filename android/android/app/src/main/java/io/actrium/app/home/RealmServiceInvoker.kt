@@ -11,6 +11,7 @@ import io.actrium.actr.PayloadType
 import io.actrium.actr.ServiceEventBridge
 import io.actrium.actr.ServiceEventListener
 import io.actrium.actr.ServiceReplyStreamCallback
+import io.actrium.actr.VerifierResponse
 import io.actrium.actr.dsl.RealmIdentityStore
 import io.actrium.app.core.log.AppLog
 import io.actrium.app.renderer.KeelCapabilityRequest
@@ -493,7 +494,14 @@ class RealmServiceInvoker(
                 runtimes.remove(request.tabId, existing)
                 existing.shutdown()
             }
-            val opened = openRuntime(request, requestGeneration)
+            val opened = openRuntime(
+                tabId = request.tabId,
+                profileJson = request.profileJson
+                    ?: error("The verified Realm metadata is unavailable"),
+                packageBytes = request.packageBytes
+                    ?: error("The verified Front archive is unavailable"),
+                generation = requestGeneration,
+            )
             if (closed.get() || !isRequestCurrent(request, requestGeneration)) {
                 opened.shutdown()
                 error("The Front changed while the Service runtime was opening")
@@ -502,6 +510,87 @@ class RealmServiceInvoker(
             opened
         }
     }
+
+    /**
+     * The live Front/Service endpoints `about:actr-discovery` inspects, plus the
+     * Verifier entry points. Reuses the tab's Service runtime when the Guest
+     * already opened one for this Front revision, otherwise opens it from the
+     * verified package the tab holds (macOS `readyConnection`).
+     */
+    suspend fun discoveryEndpoint(
+        tabId: String,
+        frontRevision: String,
+        profileJson: String,
+        packageBytes: ByteArray,
+    ): DiscoveryEndpoint {
+        if (closed.get()) error("The browser closed")
+        check(frontRevisions.isCurrent(tabId, frontRevision)) { "The Front is no longer active" }
+        val generation = runtimeGenerations[tabId] ?: 0L
+        val runtime = runtimes[tabId]?.takeIf { it.generation == generation }
+            ?: openDiscoveryRuntime(tabId, frontRevision, profileJson, packageBytes, generation)
+        check(frontRevisions.isCurrent(tabId, frontRevision)) {
+            "The Front changed while the Service runtime was opening"
+        }
+        return DiscoveryEndpoint(
+            frontId = renderActrId(runtime.reference.actrId()),
+            serviceId = renderActrId(runtime.target),
+            kind = "rpc",
+            discoverProfileCandidates = { type ->
+                runtime.reference.discoverProfileCandidates(actrType(type), DISCOVERY_CANDIDATE_LIMIT)
+            },
+            applicationAssurance = { frontId, serviceId, dependencyIds ->
+                runtime.reference.getApplicationAssurance(frontId, serviceId, dependencyIds)
+            },
+            actrAssuranceDetail = { frontId, actrId, digest ->
+                runtime.reference.getActrAssuranceDetail(frontId, actrId, digest)
+            },
+        )
+    }
+
+    private suspend fun openDiscoveryRuntime(
+        tabId: String,
+        frontRevision: String,
+        profileJson: String,
+        packageBytes: ByteArray,
+        generation: Long,
+    ): Runtime {
+        val lock = runtimeLocks.getOrPut(tabId) { Mutex() }
+        return lock.withLock {
+            if (closed.get()) error("The browser closed")
+            runtimes[tabId]?.let { existing ->
+                if (existing.generation == generation) return@withLock existing
+                runtimes.remove(tabId, existing)
+                existing.shutdown()
+            }
+            val opened = openRuntime(tabId, profileJson, packageBytes, generation)
+            if (closed.get() || (runtimeGenerations[tabId] ?: 0L) != generation ||
+                !frontRevisions.isCurrent(tabId, frontRevision)
+            ) {
+                opened.shutdown()
+                error("The Front changed while the Service runtime was opening")
+            }
+            runtimes[tabId] = opened
+            opened
+        }
+    }
+
+    /** The verified endpoints and Verifier calls for one running Front. */
+    class DiscoveryEndpoint(
+        val frontId: String,
+        val serviceId: String,
+        val kind: String,
+        val discoverProfileCandidates: suspend (actrType: String) -> List<ActrId>,
+        val applicationAssurance: suspend (
+            frontId: String,
+            serviceId: String?,
+            dependencyIds: List<String>,
+        ) -> VerifierResponse,
+        val actrAssuranceDetail: suspend (
+            frontId: String,
+            actrId: String,
+            expectedStateDigestHex: String,
+        ) -> VerifierResponse,
+    )
 
     private fun checkRequestCurrent(request: KeelCapabilityRequest, requestGeneration: Long) {
         check(isRequestCurrent(request, requestGeneration)) {
@@ -538,9 +627,14 @@ class RealmServiceInvoker(
     private fun isRequestGenerationCurrent(tabId: String, requestGeneration: Long): Boolean =
         (runtimeGenerations[tabId] ?: 0L) == requestGeneration
 
-    private suspend fun openRuntime(request: KeelCapabilityRequest, generation: Long): Runtime {
-        val profile = JSONObject(request.profileJson ?: error("The verified Realm metadata is unavailable"))
-        val archive = request.packageBytes ?: error("The verified Front archive is unavailable")
+    private suspend fun openRuntime(
+        tabId: String,
+        profileJson: String,
+        packageBytes: ByteArray,
+        generation: Long,
+    ): Runtime {
+        val profile = JSONObject(profileJson)
+        val archive = packageBytes
         val connection = Connection(profile)
         val serviceType = actrType(profile.getString("serviceType"))
         val capabilities = JSONObject(profile.getString("capabilities"))
@@ -560,7 +654,7 @@ class RealmServiceInvoker(
         val runtimeId = UUID.randomUUID().toString()
         val listener = object : ServiceEventListener {
             override fun onEvent(event: ServiceEventBridge) {
-                deliverEvent(runtimeId, request.tabId, event)
+                deliverEvent(runtimeId, tabId, event)
             }
         }
         var node: ActrNode? = null
@@ -681,6 +775,9 @@ class RealmServiceInvoker(
         return ActrType(publisher, name, version)
     }
 
+    /** `<serial hex>.<realm>`, matching the macOS renderActrId. */
+    private fun renderActrId(id: ActrId): String = "${id.serialNumber.toString(16)}.${id.realm}"
+
     private class Connection(profile: JSONObject) {
         val realm = profile.getString("realmName")
         val providerId = profile.getString("providerId")
@@ -760,6 +857,8 @@ class RealmServiceInvoker(
         private const val MAX_STREAMS_PER_TAB = 8
         private const val DISCOVERY_TIMEOUT_MS = 30_000L
         private const val DISCOVERY_RETRY_MS = 500L
+        // Signaling caps route candidates at this size on every platform.
+        private const val DISCOVERY_CANDIDATE_LIMIT = 64u
         // The Host publishes within its commit (20s) and adoption-final
         // (25s) bounds; this backstop only fires on a wedged Host main thread.
         private const val ACTIVATION_WAIT_TIMEOUT_MS = 35_000L

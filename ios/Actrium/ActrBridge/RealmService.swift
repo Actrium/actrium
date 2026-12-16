@@ -7,8 +7,7 @@ import React
 /// identical, but the bindings run in this process, so calls hop straight to
 /// `RealmServiceBindings` instead of crossing XPC.
 ///
-/// Not ported from the macOS module: renderer file upload (`upload:request:`)
-/// and ACTR Discovery (`discover`) — neither surface exists on iOS yet.
+/// Not ported from the macOS module: ACTR Discovery (`discover`).
 @objc(RealmService)
 final class RealmService: RCTEventEmitter {
     private struct WeakModuleReference {
@@ -184,6 +183,58 @@ final class RealmService: RCTEventEmitter {
                 resolve(["payloadBase64": data.base64EncodedString()])
             } catch let failure as RealmServiceFailure {
                 reject(failure.code, failure.message, nil)
+            } catch {
+                reject("realm_service_call_failed", error.localizedDescription, error)
+            }
+        }
+    }
+
+    /// Renderer file upload for one cached attachment. Field-for-field identical
+    /// to the macOS ViewService module (`XPCNativeModules.swift`), except the
+    /// binding runs in this process. `open` returns the request ID as the
+    /// `uploadId`, matching the macOS RendererProcessPool reply.
+    @objc(upload:request:resolver:rejecter:)
+    func upload(
+        _ tabId: String,
+        request: NSDictionary,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        let base64 = request["payloadBase64"] as? String ?? ""
+        let fileId = (request["fileId"] as? String).flatMap(UUID.init(uuidString:))
+        // A 7 MiB inline payload encodes to this many base64 characters.
+        let maxBase64Bytes = 4 * ((7 * 1024 * 1024 + 2) / 3)
+        guard let rawAction = request["action"] as? String,
+              let action = RealmServiceCall.Upload.Action(rawValue: rawAction),
+              let reloadKey = (request["reloadKey"] as? NSNumber)?.intValue, reloadKey >= 0,
+              let timeoutMs = (request["timeoutMs"] as? NSNumber)?.intValue,
+              (1...300_000).contains(timeoutMs), base64.utf8.count <= maxBase64Bytes,
+              request["fileId"] == nil || (fileId != nil && action == .send && request["payloadBase64"] == nil),
+              let payload = Data(base64Encoded: base64),
+              let tabUUID = UUID(uuidString: tabId) else {
+            reject("invalid_service_upload", "Invalid Service upload arguments.", nil)
+            return
+        }
+        let upload = RealmServiceCall.Upload(
+            action: action, reloadKey: reloadKey,
+            id: (request["uploadId"] as? String).flatMap(UUID.init(uuidString:)),
+            streamId: request["streamId"] as? String,
+            chunkSize: (request["chunkSize"] as? NSNumber)?.intValue,
+            fileId: fileId
+        )
+        let call = RealmServiceCall(
+            id: UUID(), route: request["route"] as? String ?? "", payload: payload,
+            timeoutMs: Int64(timeoutMs), upload: upload
+        )
+        Self.register(self, forTab: tabId)
+        Task { @MainActor in
+            do {
+                let data = try await RealmServiceBindings.shared.upload(call, tabId: tabUUID)
+                var result: [String: Any] = ["payloadBase64": data.base64EncodedString()]
+                if action == .open { result["uploadId"] = call.id.uuidString }
+                resolve(result)
+            } catch let failure as RealmServiceFailure {
+                reject("realm_service_call_failed", failure.message, failure)
             } catch {
                 reject("realm_service_call_failed", error.localizedDescription, error)
             }

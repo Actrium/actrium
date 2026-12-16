@@ -70,8 +70,8 @@
     "reason": "Commit message retained in this branch's history; the word is ordinary English prose, not a package protocol identifier."
   },
   {
-    "source": "commit f76881b5aa559ba0e0759279c437c73bc6bc9828",
+    "source": "commit f76881b5a (feat(android): start page, rebuilt address bar, and tab overview groups)",
     "line_sha256": "e0294edc89b603df783c85d2b85dc8ae4a42cd6ddf57c039e6421abc7e99a313",
-    "reason": "The Android tab group description uses an English verb for prompting the user to name a group."
+    "reason": "Commit message retained in main's history; the word is ordinary English prose, not a package protocol identifier."
   }
 ]

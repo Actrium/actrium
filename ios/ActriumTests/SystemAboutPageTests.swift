@@ -147,6 +147,31 @@ final class SystemAboutPageTests: XCTestCase {
         XCTAssertEqual(viewModel.tabs[0].url, SystemTabType.bookmarks.aboutURL)
     }
 
+    func testUniversalLinkReusesFreshPhoneWelcomeTab() {
+        let viewModel = BrowserViewModel()
+        let initialCount = viewModel.tabs.count
+
+        let welcomeTab = viewModel.addNewTab()
+        viewModel.submitAddress("about:bookmarks")
+        XCTAssertEqual(viewModel.tabs.count, initialCount + 1)
+        XCTAssertEqual(viewModel.currentTabId, welcomeTab.id)
+
+        let linkedTab = Tab(title: "Linked", appId: "linked-app")
+        viewModel.adoptUniversalLinkTab(linkedTab)
+
+        XCTAssertEqual(viewModel.tabs.count, initialCount + 1)
+        XCTAssertEqual(viewModel.tabs.last?.id, linkedTab.id)
+        XCTAssertEqual(viewModel.currentTabId, linkedTab.id)
+        XCTAssertEqual(viewModel.tabSlotPositions[linkedTab.id], initialCount)
+
+        viewModel.submitAddress("about:history")
+        let secondLink = Tab(title: "Second Link", appId: "second-linked-app")
+        viewModel.adoptUniversalLinkTab(secondLink)
+
+        XCTAssertEqual(viewModel.tabs.count, initialCount + 2)
+        XCTAssertEqual(viewModel.currentTabId, secondLink.id)
+    }
+
     func testOpenSystemTabDeduplicatesAndKeepsOverlaysSeparate() {
         let viewModel = BrowserViewModel()
         let initialCount = viewModel.tabs.count
