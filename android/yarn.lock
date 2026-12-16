@@ -1102,6 +1102,14 @@
   resolved "https://registry.yarnpkg.com/@goaskaway/plantuml-little-web/-/plantuml-little-web-1.2026.2-0.rev.3.rc.6.tgz#1116488524feaed3049dd995293d617d4779d943"
   integrity sha512-WE3GoU0kfA6kIl/m0kvKHVGnowYz5h2+WNjItKAcR+q/414NuZABVQwk4f1qRn6B0a0Nt+bsLeTrjxEzYOHFXA==
 
+"@goaskaway/supramark-core@0.1.0-rc.6":
+  version "0.1.0-rc.6"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-core/-/supramark-core-0.1.0-rc.6.tgz#7a2065e5c2466e6431d72791fb4a454731ffd042"
+  integrity sha512-8R59uSk7rJYcX0gjHR/55GCcQgDfqLeTW8eNJCOluzxhwb5oN+PUzF4SCLX3l+sgnT+HIlYH/vtnmuj61Bis+g==
+  dependencies:
+    "@goaskaway/supramark-markdown-web" "0.1.0-rc.6"
+    katex "^0.16.9"
+
 "@goaskaway/supramark-d2-native-rn@0.1.0-rc.6":
   version "0.1.0-rc.6"
   resolved "https://registry.yarnpkg.com/@goaskaway/supramark-d2-native-rn/-/supramark-d2-native-rn-0.1.0-rc.6.tgz#57ef32905490b05e57920dd752302a98426f1eae"
@@ -1128,6 +1136,11 @@
   resolved "https://registry.yarnpkg.com/@goaskaway/supramark-markdown-native-rn/-/supramark-markdown-native-rn-0.1.0-rc.6.tgz#e18f020306d5f4af7342dfd7119aef938c99a246"
   integrity sha512-8rRHSTQ0VKmQiEWUtxgKGurygRTeDl/fn5aClXqzoE8Bq4hAlBOpQsHg9knivJVJk/TdAMm9zJIH7bNrxbHaDg==
 
+"@goaskaway/supramark-markdown-web@0.1.0-rc.6":
+  version "0.1.0-rc.6"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-markdown-web/-/supramark-markdown-web-0.1.0-rc.6.tgz#df1d40f1d5b8e9dd404f34dade1ee2d72f07e6cf"
+  integrity sha512-+GBP6sHxxvRloTrPfoaeQlzW22GQMCsHeINGE4PkE00Qgt9Z/PLn3OkmYAMdFWk4CptaMsJ7rCum+GavHTn5Gg==
+
 "@goaskaway/supramark-mermaid-native-rn@0.1.0-rc.6":
   version "0.1.0-rc.6"
   resolved "https://registry.yarnpkg.com/@goaskaway/supramark-mermaid-native-rn/-/supramark-mermaid-native-rn-0.1.0-rc.6.tgz#44ed5a76d63aa5118eaaa072f1728e9131db4767"
@@ -1137,6 +1150,22 @@
   version "0.1.0-rc.6"
   resolved "https://registry.yarnpkg.com/@goaskaway/supramark-plantuml-native-rn/-/supramark-plantuml-native-rn-0.1.0-rc.6.tgz#dede59ad2803e7e8410ef3cbbd3b97ec0b17121a"
   integrity sha512-/4xGbMYBjPoPGBNhEKp3t9o1MNZXG/Tc4NWC3AMrzsg8tRUkRn/Th0D8W/w0SD7b84vG/90BIZGXJ5dKc6TFpg==
+
+"@goaskaway/supramark-rn-selection@0.1.0-rc.6":
+  version "0.1.0-rc.6"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-rn-selection/-/supramark-rn-selection-0.1.0-rc.6.tgz#cc21b287b136ab3116b43e4fed98f8d0e2c6812e"
+  integrity sha512-Vx2KrIt04UqpAmIQXN0fPa4Oxh8o73m0w7cFYeWXIq2AVZlC31NMkLhecoidi1oNQ5OaCfN+4G+X8CE9kYw0JA==
+  dependencies:
+    "@goaskaway/supramark-core" "0.1.0-rc.6"
+
+"@goaskaway/supramark-rn@0.1.0-rc.6":
+  version "0.1.0-rc.6"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-rn/-/supramark-rn-0.1.0-rc.6.tgz#6ff0bb11448adf56f1710ee88bff6e1dfea982d5"
+  integrity sha512-EO9bRbjtNzpJUUDWbMNERns68WJSlTF53spK2PPGYVuRM5kNROI0iuXtD4BjSCl3lt4NrTKPZg6/VyHY+ESTyA==
+  dependencies:
+    "@goaskaway/supramark-core" "0.1.0-rc.6"
+    "@goaskaway/supramark-engines" "0.1.0-rc.6"
+    "@goaskaway/supramark-rn-selection" "0.1.0-rc.6"
 
 "@hapi/hoek@^9.0.0", "@hapi/hoek@^9.3.0":
   version "9.3.0"
@@ -2872,6 +2901,11 @@ commander@^12.0.0:
   version "12.1.0"
   resolved "https://registry.yarnpkg.com/commander/-/commander-12.1.0.tgz#01423b36f501259fdaac4d0e4d60c96c991585d3"
   integrity sha512-Vw8qHK3bZM9y/P10u3Vib8o/DdkvA2OtPtZvD871QKjy74Wj1WSKFILMPRPSdUSx5RFK1arlJzEtA4PkFgnbuA==
+
+commander@^8.3.0:
+  version "8.3.0"
+  resolved "https://registry.yarnpkg.com/commander/-/commander-8.3.0.tgz#4837ea1b2da67b9c616a67afbb0fafee567bca66"
+  integrity sha512-OkTL9umf+He2DZkUq8f8J9of7yL6RJKI24dVITBmNfZBmri9zYZQrKkuXiKhyfPSu8tUhnVBB1iKXevvnlR4Ww==
 
 commander@^9.4.1:
   version "9.5.0"
@@ -5179,6 +5213,13 @@ jsonify@^0.0.1:
     array.prototype.flat "^1.3.1"
     object.assign "^4.1.4"
     object.values "^1.1.6"
+
+katex@^0.16.9:
+  version "0.16.47"
+  resolved "https://registry.yarnpkg.com/katex/-/katex-0.16.47.tgz#0a13a42c2deb4f74e61f162d440b9165a548030f"
+  integrity sha512-Eeo8Ys1doU1z+x8AZsPpQu+p/QcZBI5PeOo7QGQdy2x2m0MU/hYagBbGOmXwr5KVbEfVuWv9LpnQWeehogurjg==
+  dependencies:
+    commander "^8.3.0"
 
 "keel@file:../packages/keel":
   version "0.1.0"
