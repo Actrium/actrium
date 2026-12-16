@@ -47,13 +47,6 @@ struct PhoneMainView: View {
         }
     }
 
-    /// True when the current tab renders one of the host-inset Library
-    /// surfaces rather than a web or Guest page that fills the screen.
-    private var isLibrarySurface: Bool {
-        guard let tab = currentTab else { return false }
-        return tab.isPhoneStartPage || librarySection(for: tab.systemTabType) != nil
-    }
-
     var body: some View {
         ZStack {
             ActriumTheme.workspaceBackground
@@ -87,12 +80,14 @@ struct PhoneMainView: View {
                         }
                     }
                 } else if let librarySection = librarySection(for: tab.systemTabType) {
-                    // Tab-backed Library pages keep the switcher on top so
-                    // Favorites and History toggle in this tab instead of
-                    // opening another one. The page extends behind the floating
-                    // toolbar (its content clears it via the bottom inset).
-                    VStack(spacing: 0) {
-                        librarySwitcher(selection: librarySection)
+                    // Tab-backed Library pages fill the screen like a web page:
+                    // the runtime paints edge to edge behind the status bar,
+                    // the floating switcher and the floating toolbar. The
+                    // switcher is overlaid on top so Favorites and History
+                    // toggle in this tab instead of opening another one, and
+                    // the runtime clears it with a top inset so the list
+                    // starts below it.
+                    ZStack(alignment: .top) {
                         PhoneBrowserView(
                             tab: tab,
                             viewModel: viewModel,
@@ -100,6 +95,9 @@ struct PhoneMainView: View {
                             hostInsetsContent: true
                         )
                         .id(tab.id)
+                        .ignoresSafeArea(.container, edges: .all)
+
+                        librarySwitcher(selection: librarySection)
                     }
                 } else {
                     // Both web pages and Guest pages fill the screen like
@@ -119,11 +117,11 @@ struct PhoneMainView: View {
                 viewModel: viewModel,
                 onTabs: presentTabSwitcher
             )
-            // The Library pages and the start page stop above this inset, so
-            // paint it with the workspace colour instead of leaving the
-            // window's black behind the floating toolbar. Web and Guest pages
-            // run behind the toolbar themselves, so they stay transparent.
-            .background(isLibrarySurface ? ActriumTheme.workspaceBackground : Color.clear)
+            // Only the start page stops above this inset, so paint it with the
+            // workspace colour instead of leaving the window's black behind the
+            // floating toolbar. Web, Guest and Library pages run behind the
+            // toolbar themselves, so they stay transparent.
+            .background(currentTab?.isPhoneStartPage == true ? ActriumTheme.workspaceBackground : Color.clear)
         }
         .fullScreenCover(isPresented: $isTabSwitcherPresented) {
             // The switcher draws its own search/overflow and new-tab/segment/done
