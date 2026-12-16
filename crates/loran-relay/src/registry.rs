@@ -29,17 +29,34 @@ impl Peer {
             _ => 125,
         };
         let Ok(permit) = self.budget.clone().try_acquire_many_owned(bytes as u32) else {
+            tracing::warn!(
+                namespace = %self.principal.namespace,
+                endpoint = %self.principal.endpoint,
+                session = self.session,
+                message_bytes = bytes,
+                budget_available = self.budget.available_permits(),
+                reason = "relay_peer_queue_bytes_exhausted",
+                "Cancelling relay peer session: outbound byte budget exhausted"
+            );
             self.cancel.cancel();
             return;
         };
-        if self
-            .tx
-            .try_send(Queued {
-                message,
-                _bytes: permit,
-            })
-            .is_err()
-        {
+        if let Err(err) = self.tx.try_send(Queued {
+            message,
+            _bytes: permit,
+        }) {
+            let reason = match err {
+                mpsc::error::TrySendError::Full(_) => "relay_peer_queue_messages_full",
+                mpsc::error::TrySendError::Closed(_) => "relay_peer_queue_closed",
+            };
+            tracing::warn!(
+                namespace = %self.principal.namespace,
+                endpoint = %self.principal.endpoint,
+                session = self.session,
+                message_bytes = bytes,
+                reason,
+                "Cancelling relay peer session: outbound message queue unavailable"
+            );
             self.cancel.cancel();
         }
     }
