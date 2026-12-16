@@ -648,6 +648,7 @@ internal sealed partial class MainForm : Form
             return;
         group.IsCollapsed = !group.IsCollapsed;
         SyncTabStrip();
+        toolbar.TabStrip.EnsureActiveTabVisible();
     }
 
     private void UpdateGroup(Guid groupId, string? name, BrowserTabGroupColor? color)
@@ -660,6 +661,7 @@ internal sealed partial class MainForm : Form
         if (color is { } c)
             group.Color = c;
         SyncTabStrip();
+        toolbar.TabStrip.EnsureActiveTabVisible();
     }
 
     private async Task NewTabInGroupAsync(Guid groupId)

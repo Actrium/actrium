@@ -103,6 +103,16 @@ internal sealed class BrowserTabStrip : Panel
 
     public void RevealActiveTab() => ArrangeTabs(reveal: true);
 
+    public void EnsureActiveTabVisible()
+    {
+        var active = FindTab(activeTabId);
+        if (active < 0 || active >= slots.Length || !slotVisible[active])
+            return;
+        var slot = slots[active];
+        if (slot.Left < offset || slot.Right > offset + Width)
+            SetOffset(BrowserToolbarLayoutPolicy.CenterOffset(ContentWidth, Width, slot));
+    }
+
     public void SetAddressEditing(bool editing)
     {
         if (isAddressEditing == editing)
