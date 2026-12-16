@@ -17,15 +17,14 @@ import tomllib
 from pathlib import Path
 from typing import Any, Tuple
 
+_PEM_BLOCK_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+    re.MULTILINE,
+)
+
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # PEM private key blocks
-    (
-        re.compile(
-            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-            re.MULTILINE,
-        ),
-        "[REDACTED:PEM_PRIVATE_KEY]",
-    ),
+    (_PEM_BLOCK_RE, "[REDACTED:PEM_PRIVATE_KEY]"),
     # Authorization Bearer / Basic headers (plain text and JSON-quoted keys)
     (
         re.compile(
@@ -125,6 +124,30 @@ def redact_log_line(line: str) -> Tuple[str, int]:
             clean, cnt = redact_obj(parsed)
             return json.dumps(clean, ensure_ascii=False), cnt
     return redact_text(line)
+
+
+def redact_pem_blocks(text: str) -> Tuple[str, int]:
+    """Redact multiline PEM private key blocks across full multi-line text."""
+    if not text:
+        return text, 0
+    return _PEM_BLOCK_RE.subn("[REDACTED:PEM_PRIVATE_KEY]", text)
+
+
+def redact_log_text(raw_text: str) -> Tuple[str, int]:
+    """Redact a full log file: strip multiline PEM blocks first, then apply
+    per-line structured JSON or plain-text redaction.
+    """
+    if not raw_text:
+        return raw_text, 0
+    without_pem, pem_cnt = redact_pem_blocks(raw_text)
+    total = pem_cnt
+    out_lines: list[str] = []
+    for line in without_pem.splitlines():
+        clean, cnt = redact_log_line(line)
+        total += cnt
+        out_lines.append(clean)
+    trailing = "\n" if raw_text.endswith(("\n", "\r")) or out_lines else ""
+    return "\n".join(out_lines) + trailing, total
 
 
 def redact_obj(obj: Any) -> Tuple[Any, int]:

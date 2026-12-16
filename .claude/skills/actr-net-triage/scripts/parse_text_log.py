@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from redact import redact_log_line
+from redact import redact_log_line, redact_pem_blocks
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -100,18 +100,20 @@ def parse_files(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8") as out:
         for path, service in inputs:
-            with path.open("r", encoding="utf-8", errors="replace") as fh:
-                for line_no, line in enumerate(fh, start=1):
-                    if not line.strip():
-                        continue
-                    total_non_empty += 1
-                    rec, ok, r_cnt = parse_line(line, service, path.name, line_no)
-                    redactions += r_cnt
-                    if ok:
-                        parsed += 1
-                    else:
-                        unparsed += 1
-                    out.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            raw_text = path.read_text(encoding="utf-8", errors="replace")
+            without_pem, pem_redactions = redact_pem_blocks(raw_text)
+            redactions += pem_redactions
+            for line_no, line in enumerate(without_pem.splitlines(), start=1):
+                if not line.strip():
+                    continue
+                total_non_empty += 1
+                rec, ok, r_cnt = parse_line(line, service, path.name, line_no)
+                redactions += r_cnt
+                if ok:
+                    parsed += 1
+                else:
+                    unparsed += 1
+                out.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     coverage = round(parsed / total_non_empty, 4) if total_non_empty else 0.0
     return {

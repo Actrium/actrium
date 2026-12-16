@@ -385,30 +385,59 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                     for marker in ("SYNTHETIC_AUTH_756", "SYNTHETIC_ICE_756", "SYNTHETIC_PLAIN_756"):
                         self.assertNotIn(marker, content, msg=f"Marker {marker} leaked in {member}")
 
-    def test_collect_local_excludes_stale_files_and_replaces_existing_zip(self) -> None:
+    def test_collect_local_preserves_occupied_dir_and_replaces_existing_zip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            bundle_dir = root / "out"
-            (bundle_dir / "raw").mkdir(parents=True)
-            (bundle_dir / "raw" / "config-redacted.toml").write_text(
+            occupied_dir = root / "occupied"
+            (occupied_dir / "raw").mkdir(parents=True)
+            notes_file = occupied_dir / "notes.txt"
+            notes_file.write_text("keep my notes\n", encoding="utf-8")
+            (occupied_dir / "raw" / "config-redacted.toml").write_text(
                 'token = "OLD_TOKEN_756"\n', encoding="utf-8"
             )
-            zip_path = root / "out.zip"
-            with zipfile.ZipFile(zip_path, "w") as old_zf:
-                old_zf.writestr("out/raw/stale.txt", "STALE_ZIP_TOKEN_756\n")
-                old_zf.writestr("out/raw/config-redacted.toml", 'token = "OLD_TOKEN_756"\n')
 
             log_file = root / "fresh.log"
             log_file.write_text("2026-12-15T08:59:26Z INFO actr_hyper: fresh run\n", encoding="utf-8")
             cfg_file = root / "fresh.toml"
             cfg_file.write_text('realm = "fresh@localhost"\ntoken = "FRESH_TOKEN_756"\n', encoding="utf-8")
 
+            # Must refuse occupied destination in both non-zip and --zip modes, preserving notes.txt
+            for extra in ([], ["--zip"]):
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        str(self.collect_sh),
+                        "--out",
+                        str(occupied_dir),
+                        "--log",
+                        str(log_file),
+                        "--config",
+                        str(cfg_file),
+                        *extra,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("already exists and is not empty", proc.stderr)
+                self.assertTrue(notes_file.exists())
+                self.assertEqual(notes_file.read_text(encoding="utf-8"), "keep my notes\n")
+                self.assertFalse((root / "occupied.zip").exists())
+
+            # Fresh destination reusing an existing ZIP path must replace the ZIP without stale entries
+            fresh_dir = root / "out"
+            zip_path = root / "out.zip"
+            with zipfile.ZipFile(zip_path, "w") as old_zf:
+                old_zf.writestr("out/raw/stale.txt", "STALE_ZIP_TOKEN_756\n")
+                old_zf.writestr("out/raw/config-redacted.toml", 'token = "OLD_TOKEN_756"\n')
+
             proc = subprocess.run(
                 [
                     "bash",
                     str(self.collect_sh),
                     "--out",
-                    str(bundle_dir),
+                    str(fresh_dir),
                     "--log",
                     str(log_file),
                     "--config",
@@ -420,7 +449,6 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-            self.assertFalse((bundle_dir / "raw" / "config-redacted.toml").exists())
             with zipfile.ZipFile(zip_path, "r") as zf:
                 names = set(zf.namelist())
                 self.assertNotIn("out/raw/config-redacted.toml", names)
@@ -432,6 +460,44 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                     content = zf.read(member).decode("utf-8", errors="replace")
                     for marker in ("OLD_TOKEN_756", "STALE_ZIP_TOKEN_756", "FRESH_TOKEN_756"):
                         self.assertNotIn(marker, content, msg=f"Marker {marker} leaked in {member}")
+
+    def test_collect_local_redacts_multiline_pem_blocks_in_zip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_file = root / "test.log"
+            log_file.write_text(
+                "2026-12-15T08:59:26Z INFO actr_hyper: key dump follows\n"
+                "-----BEGIN PRIVATE KEY-----\n"
+                "SYNTHETIC_PEM_756\n"
+                "-----END PRIVATE KEY-----\n",
+                encoding="utf-8",
+            )
+            bundle_dir = root / "out"
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(self.collect_sh),
+                    "--out",
+                    str(bundle_dir),
+                    "--log",
+                    str(log_file),
+                    "--zip",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            zip_path = root / "out.zip"
+            self.assertTrue(zip_path.exists())
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for member in zf.namelist():
+                    if member.endswith("/"):
+                        continue
+                    content = zf.read(member).decode("utf-8", errors="replace")
+                    self.assertNotIn("SYNTHETIC_PEM_756", content, msg=f"PEM leaked in {member}")
+                raw_log = zf.read("out/raw/test.log").decode("utf-8")
+                self.assertIn("[REDACTED:PEM_PRIVATE_KEY]", raw_log)
 
 
 if __name__ == "__main__":

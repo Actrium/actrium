@@ -46,6 +46,17 @@ if [[ -z "$OUT_DIR" ]]; then
 fi
 
 OUT_DIR="${OUT_DIR%/}"
+if [[ -e "$OUT_DIR" ]]; then
+  if [[ ! -d "$OUT_DIR" ]]; then
+    echo "Error: output path '$OUT_DIR' exists and is not a directory" >&2
+    exit 1
+  fi
+  if [[ -n "$(ls -A "$OUT_DIR")" ]]; then
+    echo "Error: output directory '$OUT_DIR' already exists and is not empty; choose a fresh --out directory to avoid overwriting existing files" >&2
+    exit 1
+  fi
+fi
+
 PARENT_DIR="$(dirname "$OUT_DIR")"
 BUNDLE_NAME="$(basename "$OUT_DIR")"
 mkdir -p "$PARENT_DIR"
@@ -85,10 +96,10 @@ for spec in "${LOG_SPECS[@]}"; do
   python3 -c '
 import sys, pathlib
 sys.path.insert(0, sys.argv[1])
-from redact import redact_log_line
-lines = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace").splitlines()
-out_lines = [redact_log_line(line)[0] for line in lines]
-pathlib.Path(sys.argv[3]).write_text("\n".join(out_lines) + ("\n" if out_lines else ""), encoding="utf-8")
+from redact import redact_log_text
+raw = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace")
+clean, _ = redact_log_text(raw)
+pathlib.Path(sys.argv[3]).write_text(clean, encoding="utf-8")
 ' "$SCRIPT_DIR" "$src" "$dest"
   PARSE_ARGS+=(--input "${svc}=${dest}")
 done
@@ -151,5 +162,7 @@ if [[ "$MAKE_ZIP" -eq 1 ]]; then
   echo "Archive created: ${OUT_DIR}.zip" >&2
 fi
 
-rm -rf "$OUT_DIR"
+if [[ -d "$OUT_DIR" ]]; then
+  rmdir "$OUT_DIR"
+fi
 mv "$STAGE_DIR" "$OUT_DIR"
