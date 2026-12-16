@@ -94,7 +94,9 @@ struct PhoneSafariToolbar: View {
                     bookmarked: true
                 )
                 if saved {
-                    viewModel.refreshBookmarks()
+                    // Reload any open Bookmarks page so the new row appears
+                    // without leaving and re-entering it.
+                    BrowserViewModel.refreshBookmarksInAllWindows()
                 }
                 return saved
             }

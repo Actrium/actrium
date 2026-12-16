@@ -388,6 +388,9 @@ struct PhoneTabListView: View {
     private func addTab() {
         let newTab = viewModel.addNewTab()
         viewModel.switchToTab(id: newTab.id)
+        // A new phone tab starts on the Favorites (Bookmarks) page, with the
+        // Favorites / History switcher above it.
+        viewModel.submitAddress("about:bookmarks")
         onDone()
     }
 
@@ -717,11 +720,16 @@ struct PhoneBrowserView: View {
     let tab: Tab
     @ObservedObject var viewModel: BrowserViewModel
     var historyVM: HistoryViewModel
+    /// Set for the tab-backed Library pages, where the host already positions
+    /// the page below the Favorites/History switcher, so the runtime must not
+    /// add its own top safe-area padding. The bottom inset stays so page
+    /// content clears the floating toolbar it now extends behind.
+    var hostInsetsContent: Bool = false
 
     private var pageSafeAreaInsets: RuntimeSafeAreaInsets {
         let windowInsets = UIApplication.shared.keyWindowSafeAreaInsets
         return RuntimeSafeAreaInsets(
-            top: windowInsets.top,
+            top: hostInsetsContent ? 0 : windowInsets.top,
             right: windowInsets.right,
             bottom: windowInsets.bottom
                 + ActriumTheme.Metrics.iosControlHeight
@@ -757,7 +765,11 @@ struct PhoneBrowserView: View {
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black)
+            // The Library pages are host-inset and their runtime content can
+            // leave a strip below the list; paint it with the workspace colour
+            // instead of the window's black. Web and Guest pages keep the
+            // black letterbox.
+            .background(hostInsetsContent ? ActriumTheme.workspaceBackground : Color.black)
             .background(
                 SheetWillDismissObserver(tabId: tab.id, viewModel: viewModel)
             )
