@@ -230,11 +230,17 @@ final class RealmServiceBindings {
     ) async throws -> RealmDiscoveryReply {
         let failure: RealmServiceFailure
         do {
-            let (payload, _) = try await discoveryPayload(
+            let (payload, validate) = try await discoveryPayload(
                 for: request.operation, requestID: request.id, from: tabId
-            ) { update, _ in
-                await publish(update)
+            ) { update, validate in
+                // Re-validate on the main actor before emitting: a concurrent
+                // RPC may have published a different connection after the
+                // actor-side check, so a stale update must not escape.
+                try await Self.publishDiscoveryUpdate(update, validate: validate, publish: publish)
             }
+            // The terminal reply must pass the same consumer-side check before
+            // it is reported as a success.
+            try validate()
             return RealmDiscoveryReply(id: request.id, payload: payload)
         } catch let error as AssuranceFailure {
             failure = RealmServiceFailure(code: error.code, message: "Verifier details are unavailable.")
@@ -246,6 +252,19 @@ final class RealmServiceBindings {
             failure = RealmServiceFailure(serviceError: error)
         }
         return RealmDiscoveryReply(id: request.id, payload: .failure(failure))
+    }
+
+    /// Re-runs the discovery connection validator on the consuming main actor,
+    /// then delivers the update. Extracted so the delivery ordering (validate
+    /// before publish) is regression-tested without a live Realm.
+    @MainActor
+    static func publishDiscoveryUpdate(
+        _ update: RealmDiscoveryProgress,
+        validate: @escaping RealmDiscoveryValidation,
+        publish: @escaping @MainActor (RealmDiscoveryProgress) async -> Void
+    ) async throws {
+        try validate()
+        await publish(update)
     }
 
     private func discoveryPayload(

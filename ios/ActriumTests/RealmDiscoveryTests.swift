@@ -99,6 +99,26 @@ final class RealmDiscoveryTests: XCTestCase {
         }
     }
 
+    /// The consumer must re-run the connection validator before delivering a
+    /// progress update, so a Service switch between producing and consuming the
+    /// update can never emit stale data to the page.
+    func testStaleProgressUpdateIsNeverEmitted() async {
+        var emitted: [RealmDiscoveryProgress] = []
+        let update = RealmDiscoveryProgress.instances(
+            RealmDiscoveryInstances(actrType: "type", actrIds: ["actr"])
+        )
+
+        do {
+            try await RealmServiceBindings.publishDiscoveryUpdate(
+                update, validate: { throw RealmDiscoveryConnectionChanged() }
+            ) { emitted.append($0) }
+            XCTFail("Expected the stale update to be rejected")
+        } catch {
+            XCTAssertTrue(error is RealmDiscoveryConnectionChanged)
+        }
+        XCTAssertTrue(emitted.isEmpty)
+    }
+
     // MARK: - DTO contract
 
     private let encoder: JSONEncoder = {
