@@ -121,7 +121,8 @@ function Update-TextSelection([string] $workspace) {
     # The caller can put the Helper workspace outside the repository.
     $arguments = @('-C', $repo, '-c', 'core.autocrlf=false', 'apply', '--unsafe-paths', '--ignore-space-change',
         "--directory=$($workspace.Replace('\','/'))")
-    foreach ($file in 'react-native-windows-selection.patch', 'react-native-windows-pointer-events.patch', 'react-native-windows-selection-drag.patch') {
+    foreach ($file in 'react-native-windows-selection.patch', 'react-native-windows-pointer-events.patch',
+        'react-native-windows-selection-drag.patch', 'react-native-windows-paragraph-insets.patch') {
         $patch = Join-Path $PSScriptRoot "patches/$file"
         & git @arguments --reverse --check $patch 2>$null
         if ($LASTEXITCODE -ne 0) { Invoke-Checked git ($arguments + @($patch)) }
