@@ -133,6 +133,14 @@ class BrowserViewModel: ObservableObject {
     /// Counts debounced save requests so tests can assert that a code path
     /// schedules persistence without waiting for the 2s debounce.
     private(set) var scheduledSaveCount = 0
+
+    /// Seeds and inspects the deferred Realm restore addresses so tests can
+    /// assert that an explicit navigation supersedes a restored tab's pending
+    /// restore without triggering discovery.
+    var deferredRealmAddressesForTesting: [UUID: URL] {
+        get { deferredRealmAddresses }
+        set { deferredRealmAddresses = newValue }
+    }
     #endif
 
     /// The last URL WebKit *committed* for each web tab. `tab.url` may hold a
@@ -1657,6 +1665,15 @@ class BrowserViewModel: ObservableObject {
             return
         }
 
+        // A restored Realm tab holds an actr:// address, not a package path.
+        // Retry its deferred restore instead of treating the address as a local
+        // file and returning; this is the only retry short of switching away
+        // and back.
+        if deferredRealmAddresses[id] != nil {
+            openSelectedDeferredRealm()
+            return
+        }
+
         logger.notice("🔄 [reloadCurrentTab] Start Refresh tab: \(self.tabs[index].title), reloadNonce: \(self.tabs[index].reloadNonce)")
 
         // If there is no source URL, only add reloadNonce Force RN Remount
@@ -2212,6 +2229,15 @@ class BrowserViewModel: ObservableObject {
     func openRealmRoute(_ route: RealmRoute) {
         if currentTabId == nil {
             addNewTab(focus: true)
+        }
+        // An explicit navigation supersedes any pending restore of the target
+        // tab. Without this, a failed discovery leaves the restored address
+        // registered, so switching away cancels the explicit load and switching
+        // back silently reopens the previous Realm. The deferred retry path
+        // (`openSelectedDeferredRealm`) calls `openRealmAddress` directly, so
+        // it is unaffected.
+        if let tabId = currentTabId {
+            deferredRealmAddresses.removeValue(forKey: tabId)
         }
         switch route {
         case .invite(let code):
@@ -3001,12 +3027,13 @@ extension BrowserViewModel {
 // MARK: - Realm navigation (actr:// links)
 
 /// iOS port of the macOS actr:// discovery funnel, linearized: no ACTR
-/// Discovery page, no local .actr.alt instances, no deferred links, no
-/// installed-Profile fast path, no local-Front approvals, no open-realm join
-/// sheet, and no CapabilityPermissionStore (a synthesized snapshot stands in;
-/// see RealmCapabilitySnapshot). The trust funnel itself — authority pins,
-/// Realm Profile verification, invite redemption, Front digest + manifest
-/// signature verification — is identical to macOS.
+/// Discovery page, no local .actr.alt instances, no installed-Profile fast
+/// path, no local-Front approvals, no open-realm join sheet, and no
+/// CapabilityPermissionStore (a synthesized snapshot stands in; see
+/// RealmCapabilitySnapshot). Restored Realm tabs are retried lazily through
+/// `deferredRealmAddresses` when they become current. The trust funnel itself
+/// — authority pins, Realm Profile verification, invite redemption, Front
+/// digest + manifest signature verification — is identical to macOS.
 extension BrowserViewModel {
     /// Strips the one-time invite out of the link before anything is stored,
     /// parses the address, and kicks off discovery. The invite never reaches
