@@ -26,9 +26,11 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
         ),
         "[REDACTED:PEM_PRIVATE_KEY]",
     ),
-    # Authorization Bearer / Basic headers
+    # Authorization Bearer / Basic headers (plain text and JSON-quoted keys)
     (
-        re.compile(r"(?i)(authorization\s*[:=]\s*(?:bearer|basic)\s+)[^\s\"',;]+"),
+        re.compile(
+            r'(?i)(["\']?authorization["\']?\s*[:=]\s*["\']?(?:bearer|basic)\s+)[^\s"\',;}\]]+'
+        ),
         r"\1[REDACTED:AUTH_TOKEN]",
     ),
     # URL query identity / credential params (claims, signature, token, invite, key)
@@ -38,9 +40,11 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
         ),
         r"\1[REDACTED:QUERY_CREDENTIAL]",
     ),
-    # ICE SDP password / remotePwd
+    # ICE SDP password / remotePwd (plain text and JSON-quoted keys)
     (
-        re.compile(r"(?i)((?:a=ice-pwd:|remotePwd\s*[:=]\s*\"?|ice[_-]?pwd\s*[:=]\s*\"?))[^\s\"',;\\]+"),
+        re.compile(
+            r'(?i)((?:a=ice-pwd:|["\']?(?:remotePwd|remote_pwd|ice[_-]?pwd)["\']?\s*[:=]\s*["\']?))[^\s"\',;\\}\]]+'
+        ),
         r"\1[REDACTED:ICE_PWD]",
     ),
     # JSON / TOML / key=value secrets
@@ -105,6 +109,22 @@ def redact_text(text: str) -> Tuple[str, int]:
         out, count = pattern.subn(replacement, out)
         total += count
     return out, total
+
+
+def redact_log_line(line: str) -> Tuple[str, int]:
+    """Redact one log line: apply structured redaction if the line is valid JSON,
+    otherwise fall back to plain-text pattern redaction.
+    """
+    stripped = line.strip()
+    if stripped and stripped[0] in ("{", "["):
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            clean, cnt = redact_obj(parsed)
+            return json.dumps(clean, ensure_ascii=False), cnt
+    return redact_text(line)
 
 
 def redact_obj(obj: Any) -> Tuple[Any, int]:

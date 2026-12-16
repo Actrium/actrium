@@ -258,6 +258,15 @@ fn effective_channel_otlp_endpoint(
     }
 }
 
+/// Resolve the OTLP endpoint for Loran metrics.
+///
+/// Only uses the effective observability channel OTLP endpoint so audit,
+/// security, or operations sinks never receive observability/HTTP metrics.
+#[cfg(feature = "opentelemetry")]
+fn resolve_metrics_otlp_endpoint(config: &RecordingConfig) -> Result<Option<OtlpEndpoint>> {
+    effective_channel_otlp_endpoint(config, RecordingChannel::Observability)
+}
+
 /// Guard for recording pipeline resources (tracer provider and log writer).
 #[derive(Default)]
 pub struct RecordingPipelineGuard {
@@ -643,15 +652,11 @@ fn init_subscriber(
             }
         }
 
-        // OTLP metrics provider: export Loran metrics to the same OTLP endpoint
-        // (`/v1/metrics` for HTTP, or gRPC).
-        if let Some(otlp) = observability_otlp
-            .as_ref()
-            .or(audit_otlp.as_ref())
-            .or(security_otlp.as_ref())
-            .or(operations_otlp.as_ref())
-        {
-            let provider = build_meter_provider(config, otlp)?;
+        // OTLP metrics provider: export Loran metrics strictly to the
+        // observability channel's OTLP endpoint (never falling back to audit,
+        // security, or operations sinks).
+        if let Some(otlp) = resolve_metrics_otlp_endpoint(recording_config)? {
+            let provider = build_meter_provider(config, &otlp)?;
             opentelemetry::global::set_meter_provider(provider.clone());
             let meter = opentelemetry::global::meter("loran-server");
             meter.u64_counter("loran_startup_total").build().add(
@@ -1021,5 +1026,24 @@ mod tests {
                 .expect("https config should enable default roots")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn audit_only_otlp_config_creates_no_metrics_endpoint() {
+        let mut recording = RecordingConfig::default();
+        recording.sink = None;
+        recording.observability.sink = Some("file:///tmp/loran-obs.log".to_string());
+        recording.audit.sink = Some("otlp+https://audit-collector.example.com".to_string());
+        assert!(
+            resolve_metrics_otlp_endpoint(&recording)
+                .expect("resolution should succeed")
+                .is_none()
+        );
+
+        recording.observability.sink = Some("otlp+https://obs-collector.example.com".to_string());
+        let otlp = resolve_metrics_otlp_endpoint(&recording)
+            .expect("resolution should succeed")
+            .expect("observability OTLP sink should enable metrics");
+        assert_eq!(otlp.endpoint, "https://obs-collector.example.com");
     }
 }

@@ -45,7 +45,17 @@ if [[ -z "$OUT_DIR" ]]; then
   exit 2
 fi
 
-mkdir -p "$OUT_DIR/raw"
+OUT_DIR="${OUT_DIR%/}"
+PARENT_DIR="$(dirname "$OUT_DIR")"
+BUNDLE_NAME="$(basename "$OUT_DIR")"
+mkdir -p "$PARENT_DIR"
+
+# Stage the current capture in a fresh temporary directory so stale files from
+# previous runs never leak into the bundle or ZIP archive.
+STAGE_ROOT="$(mktemp -d "${PARENT_DIR}/.actr-triage-stage.XXXXXX")"
+trap 'rm -rf "$STAGE_ROOT"' EXIT
+STAGE_DIR="$STAGE_ROOT/$BUNDLE_NAME"
+mkdir -p "$STAGE_DIR/raw"
 
 if [[ -n "$HYPER_DIR" && -d "$HYPER_DIR/logs" ]]; then
   while IFS= read -r -d '' f; do
@@ -71,19 +81,19 @@ for spec in "${LOG_SPECS[@]}"; do
     echo "Error: log file not found: $src" >&2
     exit 1
   fi
-  dest="$OUT_DIR/raw/$(basename "$src")"
+  dest="$STAGE_DIR/raw/$(basename "$src")"
   python3 -c '
 import sys, pathlib
 sys.path.insert(0, sys.argv[1])
-from redact import redact_text
-raw = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace")
-clean, _ = redact_text(raw)
-pathlib.Path(sys.argv[3]).write_text(clean, encoding="utf-8")
+from redact import redact_log_line
+lines = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace").splitlines()
+out_lines = [redact_log_line(line)[0] for line in lines]
+pathlib.Path(sys.argv[3]).write_text("\n".join(out_lines) + ("\n" if out_lines else ""), encoding="utf-8")
 ' "$SCRIPT_DIR" "$src" "$dest"
   PARSE_ARGS+=(--input "${svc}=${dest}")
 done
 
-PARSE_STATS="$(python3 "$SCRIPT_DIR/parse_text_log.py" "${PARSE_ARGS[@]}" --output "$OUT_DIR/logs.ndjson")"
+PARSE_STATS="$(python3 "$SCRIPT_DIR/parse_text_log.py" "${PARSE_ARGS[@]}" --output "$STAGE_DIR/logs.ndjson")"
 
 CONFIG_STATS='{"redaction_count":0}'
 if [[ -n "$CONFIG_FILE" ]]; then
@@ -91,7 +101,7 @@ if [[ -n "$CONFIG_FILE" ]]; then
     echo "Error: config file not found: $CONFIG_FILE" >&2
     exit 1
   fi
-  CONFIG_STATS="$(python3 "$SCRIPT_DIR/redact.py" --redact-toml "$CONFIG_FILE" --output "$OUT_DIR/raw/config-redacted.json")"
+  CONFIG_STATS="$(python3 "$SCRIPT_DIR/redact.py" --redact-toml "$CONFIG_FILE" --output "$STAGE_DIR/raw/config-redacted.json")"
 fi
 
 HAS_SPANS=0
@@ -101,7 +111,7 @@ if [[ -n "$SPANS_FILE" ]]; then
     echo "Error: spans file not found: $SPANS_FILE" >&2
     exit 1
   fi
-  SPANS_STATS="$(python3 "$SCRIPT_DIR/redact.py" --redact-ndjson "$SPANS_FILE" --output "$OUT_DIR/spans.ndjson")"
+  SPANS_STATS="$(python3 "$SCRIPT_DIR/redact.py" --redact-ndjson "$SPANS_FILE" --output "$STAGE_DIR/spans.ndjson")"
   HAS_SPANS=1
 fi
 
@@ -133,9 +143,13 @@ meta = {
 }
 (out_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 print(json.dumps(meta, ensure_ascii=False, indent=2))
-' "$OUT_DIR" "$PARSE_STATS" "$HAS_SPANS" "$SPANS_STATS" "$CONFIG_STATS"
+' "$STAGE_DIR" "$PARSE_STATS" "$HAS_SPANS" "$SPANS_STATS" "$CONFIG_STATS"
 
 if [[ "$MAKE_ZIP" -eq 1 ]]; then
-  (cd "$(dirname "$OUT_DIR")" && zip -qr "$(basename "$OUT_DIR").zip" "$(basename "$OUT_DIR")")
+  (cd "$STAGE_ROOT" && zip -qr "${BUNDLE_NAME}.zip" "$BUNDLE_NAME")
+  mv -f "$STAGE_ROOT/${BUNDLE_NAME}.zip" "${OUT_DIR}.zip"
   echo "Archive created: ${OUT_DIR}.zip" >&2
 fi
+
+rm -rf "$OUT_DIR"
+mv "$STAGE_DIR" "$OUT_DIR"

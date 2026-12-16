@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from redact import redact_text
+from redact import redact_log_line
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -45,7 +45,7 @@ def _extract_kv(text: str) -> dict[str, str]:
 
 def parse_line(raw_line: str, service: str, source_file: str, line_no: int) -> tuple[dict[str, Any], bool, int]:
     clean = strip_ansi(raw_line.rstrip("\r\n"))
-    redacted, redactions = redact_text(clean)
+    redacted, redactions = redact_log_line(clean)
     m = _FMT_LINE_RE.match(redacted)
     if not m:
         return (
