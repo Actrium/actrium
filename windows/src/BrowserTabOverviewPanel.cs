@@ -118,6 +118,10 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         }
     }
 
+    private Color CardBorderColor => theme.IsDark
+        ? Color.FromArgb(46, 48, 52)
+        : Color.FromArgb(232, 234, 238);
+
     private void DrawTabCard(Graphics graphics, BrowserTabOverviewCard card, Rectangle cellBounds)
     {
         var radius = BrowserTheme.Metrics.Scale(CardCornerRadiusBase, Dpi);
@@ -136,7 +140,7 @@ internal sealed class BrowserTabOverviewPanel : UserControl
             graphics.Restore(clipState);
 
             var strokeWidth = BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.BorderThickness, Dpi);
-            using var border = new Pen(theme.Border, strokeWidth);
+            using var border = new Pen(CardBorderColor, strokeWidth);
             graphics.DrawPath(border, bodyPath);
         }
 
@@ -206,7 +210,8 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         var closeBounds = GetCloseButtonBounds(bodyBounds);
         DrawCloseIcon(graphics, closeBounds);
 
-        var titleLeft = closeBounds.Right + BrowserTheme.Metrics.Scale(8, Dpi);
+        var iconDiameter = BrowserTheme.Metrics.Scale(14, Dpi);
+        var titleLeft = closeBounds.Left + iconDiameter + BrowserTheme.Metrics.Scale(4, Dpi);
         var titleRight = bodyBounds.Right - padding;
         var titleBounds = Rectangle.FromLTRB(
             titleLeft,
@@ -231,7 +236,7 @@ internal sealed class BrowserTabOverviewPanel : UserControl
     {
         var diameter = BrowserTheme.Metrics.Scale(14, Dpi);
         var circle = new Rectangle(
-            slotBounds.Left + ((slotBounds.Width - diameter) / 2),
+            slotBounds.Left,
             slotBounds.Top + ((slotBounds.Height - diameter) / 2),
             diameter,
             diameter);
@@ -261,15 +266,15 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         }
 
         var strokeWidth = BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.BorderThickness, Dpi);
-        using (var border = new Pen(theme.Border, strokeWidth))
+        using (var border = new Pen(CardBorderColor, strokeWidth))
         {
             graphics.DrawPath(border, bodyPath);
         }
 
         var centerX = cellBounds.Left + (cellBounds.Width / 2f);
         var centerY = cellBounds.Top + (cellBounds.Height / 2f);
-        var armLength = BrowserTheme.Metrics.Scale(14, Dpi);
-        var plusStroke = Math.Max(1f, BrowserTheme.Metrics.Scale(3, Dpi));
+        var armLength = BrowserTheme.Metrics.Scale(10, Dpi);
+        var plusStroke = Math.Max(1f, BrowserTheme.Metrics.Scale(2, Dpi));
         using var plusPen = new Pen(PlusInk, plusStroke)
         {
             StartCap = LineCap.Round,
@@ -310,10 +315,9 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         var buttonSize = BrowserTheme.Metrics.Scale(20, Dpi);
         var titleHeight = BrowserTabOverviewPolicy.TitleBarHeight(Dpi);
         var gap = BrowserTabOverviewPolicy.TitleBarGap(Dpi);
-        var padding = BrowserTheme.Metrics.Scale(8, Dpi);
         var barTop = bodyBounds.Top - titleHeight - gap;
         return new Rectangle(
-            bodyBounds.Left + padding,
+            bodyBounds.Left,
             barTop + ((titleHeight - buttonSize) / 2),
             buttonSize,
             buttonSize);

@@ -16,6 +16,7 @@ internal sealed class BrowserTheme
         string name,
         bool isDark,
         Color windowBackground,
+        Color pageBackground,
         Color barBackground,
         Color barForeground,
         Color barForegroundMuted,
@@ -35,6 +36,7 @@ internal sealed class BrowserTheme
         Name = name;
         IsDark = isDark;
         WindowBackground = windowBackground;
+        PageBackground = pageBackground;
         BarBackground = barBackground;
         BarForeground = barForeground;
         BarForegroundMuted = barForegroundMuted;
@@ -53,6 +55,7 @@ internal sealed class BrowserTheme
         Colors = new Dictionary<string, Color>(StringComparer.Ordinal)
         {
             [nameof(WindowBackground)] = WindowBackground,
+            [nameof(PageBackground)] = PageBackground,
             [nameof(BarBackground)] = BarBackground,
             [nameof(BarForeground)] = BarForeground,
             [nameof(BarForegroundMuted)] = BarForegroundMuted,
@@ -75,15 +78,16 @@ internal sealed class BrowserTheme
     public static BrowserTheme Light { get; } = new(
         name: "light",
         isDark: false,
-        windowBackground: Color.FromArgb(246, 247, 249),
-        barBackground: Color.FromArgb(246, 247, 249),
+        windowBackground: Color.FromArgb(236, 238, 242),
+        pageBackground: Color.FromArgb(255, 255, 255),
+        barBackground: Color.FromArgb(236, 238, 242),
         barForeground: Color.FromArgb(18, 20, 23),
         barForegroundMuted: Color.FromArgb(89, 97, 109),
         controlHover: Color.FromArgb(233, 237, 242),
         controlPressed: Color.FromArgb(221, 227, 234),
         border: Color.FromArgb(200, 208, 220),
         accent: Color.FromArgb(22, 93, 255),
-        sidebarBackground: Color.FromArgb(232, 235, 240),
+        sidebarBackground: Color.FromArgb(244, 245, 248),
         tabActiveBackground: Color.FromArgb(255, 255, 255),
         tabActiveForeground: Color.FromArgb(18, 20, 23),
         inputBackground: Color.FromArgb(255, 255, 255),
@@ -97,7 +101,8 @@ internal sealed class BrowserTheme
         name: "dark",
         isDark: true,
         windowBackground: Color.FromArgb(32, 33, 36),
-        barBackground: Color.FromArgb(41, 42, 45),
+        pageBackground: Color.FromArgb(30, 31, 34),
+        barBackground: Color.FromArgb(32, 33, 36),
         barForeground: Color.FromArgb(232, 234, 237),
         barForegroundMuted: Color.FromArgb(154, 160, 166),
         controlHover: Color.FromArgb(60, 64, 67),
@@ -120,6 +125,8 @@ internal sealed class BrowserTheme
     public bool IsDark { get; }
 
     public Color WindowBackground { get; }
+
+    public Color PageBackground { get; }
 
     public Color BarBackground { get; }
 
@@ -176,6 +183,10 @@ internal sealed class BrowserTheme
         public const int FindBarHeight = 40;
         public const int InputHeight = 28;
         public const int BorderThickness = 1;
+        public const int PageTopInset = 4;
+        public const int PageSideInset = 10;
+        public const int PageBottomInset = 10;
+        public const int PageCornerRadius = 8;
 
         /// <summary>Scales a 96-DPI base value to the given DPI, rounding half away from zero.</summary>
         public static int Scale(int baseValue, int dpi)

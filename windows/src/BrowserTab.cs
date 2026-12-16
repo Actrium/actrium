@@ -19,6 +19,8 @@ internal sealed class BrowserTab : IDisposable
 
     public Guid Id { get; }
 
+    public Guid? GroupId { get; set; }
+
     public WebView2 WebView { get; }
 
     public HostMessageBridge? HostMessageBridge { get; set; }

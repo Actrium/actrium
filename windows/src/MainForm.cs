@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Forms;
@@ -43,6 +44,7 @@ internal sealed partial class MainForm : Form
     private readonly BrowserTabOverviewPanel overviewPanel;
     private readonly BrowserStatusOverlay statusOverlay;
     private readonly List<BrowserTab> tabs = [];
+    private readonly List<BrowserTabGroup> tabGroups = [];
     private readonly BrowserClosedTabStack closedTabs = new();
     private CoreWebView2Environment? webViewEnvironment;
     private TaskCompletionSource? privateBrowserExited;
@@ -166,6 +168,14 @@ internal sealed partial class MainForm : Form
         };
         startPage = new BrowserStartPage();
         startPage.Navigate += OpenStartPageAddress;
+        startPage.OpenInNewTab += address => _ = OpenStartPageAddressInNewTabAsync(address);
+        startPage.OpenInNewWindow += address => RequestNewWindow(address);
+        startPage.OpenInNewTabGroup += address => _ = OpenStartPageAddressInNewTabGroupAsync(address);
+        startPage.OpenInTabGroup += (address, groupId) => _ = OpenStartPageAddressInTabGroupAsync(address, groupId);
+        startPage.DeleteItem += DeleteStartPageItem;
+        startPage.GetTabGroups = () => tabGroups
+            .Select(g => new BrowserTabGroupHeader(g.Id, g.Name, g.Color, g.IsCollapsed))
+            .ToList();
         webViewHost.Controls.Add(startPage);
         contentHost = new Panel { Dock = DockStyle.Fill };
         contentHost.Controls.Add(webViewHost);
@@ -181,6 +191,24 @@ internal sealed partial class MainForm : Form
         statusOverlay = new BrowserStatusOverlay();
         contentHost.Controls.Add(statusOverlay);
         statusOverlay.BringToFront();
+        contentHost.Resize += (_, _) => ApplyPageRegions();
+        webViewHost.Resize += (_, _) => ApplyPageRegions();
+        webViewHost.ControlAdded += (_, args) =>
+        {
+            if (args.Control is { } added)
+                added.Resize += OnPageContentResize;
+            ApplyPageRegions();
+        };
+        webViewHost.ControlRemoved += (_, args) =>
+        {
+            if (args.Control is { } removed)
+                removed.Resize -= OnPageContentResize;
+        };
+        foreach (Control child in webViewHost.Controls)
+        {
+            child.Resize += OnPageContentResize;
+        }
+        overviewPanel.Resize += (_, _) => ApplyRoundedRegion(overviewPanel);
 
         Controls.Add(contentHost);
         Controls.Add(findBar);
@@ -231,6 +259,9 @@ internal sealed partial class MainForm : Form
     private const int WM_SETTINGCHANGE = 0x001A;
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
+    private const int DWMWA_BORDER_COLOR = 34;
+    private const int DWMWA_CAPTION_COLOR = 35;
+    private const int DWMWA_TEXT_COLOR = 36;
 
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
@@ -256,7 +287,13 @@ internal sealed partial class MainForm : Form
     protected override void OnHandleCreated(EventArgs args)
     {
         base.OnHandleCreated(args);
-        ApplyImmersiveTitleBar(BrowserThemeManager.Instance.Current.IsDark);
+        ApplyImmersiveTitleBar(BrowserThemeManager.Instance.Current);
+    }
+
+    protected override void OnShown(EventArgs args)
+    {
+        base.OnShown(args);
+        ApplyImmersiveTitleBar(BrowserThemeManager.Instance.Current);
     }
 
     private void OnSystemThemeChanged(object? sender, EventArgs args)
@@ -278,38 +315,110 @@ internal sealed partial class MainForm : Form
     private void ApplyTheme(BrowserTheme theme)
     {
         BackColor = theme.WindowBackground;
-        webViewHost.BackColor = theme.WindowBackground;
+        webViewHost.BackColor = theme.PageBackground;
         // Global renderer so menu drop-downs (which do not inherit a parent
         // strip's renderer) follow the palette as well.
         ToolStripManager.Renderer = new BrowserToolStripRenderer(theme);
         appMenu.ApplyTheme(theme);
         contentHost.BackColor = theme.WindowBackground;
+        var dpi = DeviceDpi;
+        contentHost.Padding = new Padding(
+            BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.PageSideInset, dpi),
+            BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.PageTopInset, dpi),
+            BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.PageSideInset, dpi),
+            BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.PageBottomInset, dpi));
         toolbar.ApplyTheme(theme);
         findBar.ApplyTheme(theme);
         startPage.ApplyTheme(theme);
         overviewPanel.ApplyTheme(theme);
         statusOverlay.ApplyTheme(theme);
-        ApplyImmersiveTitleBar(theme.IsDark);
+        contentHost.PerformLayout();
+        ApplyPageRegions();
+        ApplyImmersiveTitleBar(theme);
         foreach (var tab in tabs)
         {
             ApplyWebViewColorScheme(tab, theme);
         }
     }
 
-    /// <summary>Dark caption bar: attribute 20, with the pre-20H1 fallback 19.</summary>
-    private void ApplyImmersiveTitleBar(bool isDark)
+    private void OnPageContentResize(object? sender, EventArgs args)
+    {
+        if (sender is Control control)
+        {
+            ApplyRoundedRegion(control);
+        }
+    }
+
+    /// <summary>
+    /// Clips the page viewport (and the overview drawn over it) to the rounded
+    /// card inside the light gray window background.
+    /// </summary>
+    private void ApplyPageRegions()
+    {
+        ApplyRoundedRegion(webViewHost);
+        ApplyRoundedRegion(overviewPanel);
+        foreach (Control child in webViewHost.Controls)
+        {
+            ApplyRoundedRegion(child);
+        }
+    }
+
+    private static void ApplyRoundedRegion(Control control)
+    {
+        var width = control.ClientSize.Width;
+        var height = control.ClientSize.Height;
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        var radius = BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.PageCornerRadius, control.DeviceDpi);
+        radius = Math.Min(radius, Math.Min(width, height) / 2);
+        var previous = control.Region;
+        if (radius <= 0)
+        {
+            control.Region = null;
+            previous?.Dispose();
+            return;
+        }
+
+        var diameter = radius * 2;
+        using var path = new GraphicsPath();
+        path.AddArc(0, 0, diameter, diameter, 180, 90);
+        path.AddArc(width - diameter, 0, diameter, diameter, 270, 90);
+        path.AddArc(width - diameter, height - diameter, diameter, diameter, 0, 90);
+        path.AddArc(0, height - diameter, diameter, diameter, 90, 90);
+        path.CloseFigure();
+        control.Region = new Region(path);
+        previous?.Dispose();
+    }
+
+    /// <summary>
+    /// Themes the native caption bar: immersive dark mode (attribute 20,
+    /// pre-20H1 fallback 19) plus Windows 11 caption/text colors matched to
+    /// the window background and bar foreground.
+    /// </summary>
+    private void ApplyImmersiveTitleBar(BrowserTheme theme)
     {
         if (!IsHandleCreated)
         {
             return;
         }
 
-        var value = isDark ? 1 : 0;
+        var value = theme.IsDark ? 1 : 0;
         if (DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref value, sizeof(int)) != 0)
         {
             _ = DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, ref value, sizeof(int));
         }
+
+        var captionColor = ToColorRef(theme.WindowBackground);
+        _ = DwmSetWindowAttribute(Handle, DWMWA_CAPTION_COLOR, ref captionColor, sizeof(int));
+        _ = DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref captionColor, sizeof(int));
+        var textColor = ToColorRef(theme.BarForeground);
+        _ = DwmSetWindowAttribute(Handle, DWMWA_TEXT_COLOR, ref textColor, sizeof(int));
     }
+
+    private static int ToColorRef(Color color) => color.R | (color.G << 8) | (color.B << 16);
 
     private static void ApplyWebViewColorScheme(BrowserTab tab, BrowserTheme theme)
     {
@@ -395,7 +504,15 @@ internal sealed partial class MainForm : Form
         toolbar.TabStrip.TabSelected += (_, args) => SelectTabFromStrip(args.TabId);
         toolbar.TabStrip.TabCloseRequested += async (_, args) => await CloseTabAsync(args.TabId);
         toolbar.TabStrip.OtherTabsCloseRequested += async (_, args) => await CloseOtherTabsAsync(args.TabId);
-        toolbar.TabStrip.TabMoveRequested += (_, args) => MoveTab(args.TabId, args.Index);
+        toolbar.TabStrip.TabMoveRequested += (_, args) => MoveTab(args.TabId, args.Index, args.TargetGroupId);
+        toolbar.TabStrip.GroupCreateFromTabRequested += (_, args) => CreateGroupFromTab(args.TabId);
+        toolbar.TabStrip.TabAddToGroupRequested += (_, args) => AddTabToGroup(args.TabId, args.GroupId);
+        toolbar.TabStrip.TabRemoveFromGroupRequested += (_, args) => RemoveTabFromGroup(args.TabId);
+        toolbar.TabStrip.GroupToggleCollapseRequested += (_, args) => ToggleGroupCollapsed(args.GroupId);
+        toolbar.TabStrip.GroupUpdateRequested += (_, args) => UpdateGroup(args.GroupId, args.Name, args.Color);
+        toolbar.TabStrip.GroupNewTabRequested += (_, args) => _ = NewTabInGroupAsync(args.GroupId);
+        toolbar.TabStrip.GroupUngroupRequested += (_, args) => UngroupTabs(args.GroupId);
+        toolbar.TabStrip.GroupCloseRequested += async (_, args) => await CloseGroupAsync(args.GroupId);
     }
 
     private void SelectTabFromStrip(Guid id)
@@ -420,17 +537,176 @@ internal sealed partial class MainForm : Form
         overviewPanel.NewTabRequested += (_, _) => RequestNewTab();
     }
 
-    private void MoveTab(Guid id, int index)
+    private void MoveTab(Guid id, int index, Guid? targetGroupId = null)
     {
         var source = tabs.FindIndex(tab => tab.Id == id);
-        if (source < 0 || source == index || index < 0 || index >= tabs.Count)
+        if (source < 0 || index < 0 || index >= tabs.Count)
             return;
         var tab = tabs[source];
+        var groupChanged = tab.GroupId != targetGroupId;
+        if (source == index && !groupChanged)
+            return;
         tabs.RemoveAt(source);
         tabs.Insert(index, tab);
+        tab.GroupId = targetGroupId;
+        NormalizeGroupContiguity();
+        PruneEmptyGroups();
         SyncTabStrip();
         if (tab == activeTab)
             toolbar.TabStrip.RevealActiveTab();
+    }
+
+    private void CreateGroupFromTab(Guid tabId)
+    {
+        var tab = tabs.FirstOrDefault(t => t.Id == tabId);
+        if (tab is null)
+            return;
+        var previousGroupId = tab.GroupId;
+        var group = new BrowserTabGroup(name: "", color: BrowserTabGroupColor.Blue);
+        tabGroups.Add(group);
+        tab.GroupId = group.Id;
+        if (previousGroupId is { } oldGid)
+            MoveTabOutOfGroup(tab, oldGid);
+        NormalizeGroupContiguity();
+        PruneEmptyGroups();
+        SyncTabStrip();
+        if (tab == activeTab)
+            toolbar.TabStrip.RevealActiveTab();
+    }
+
+    private void AddTabToGroup(Guid tabId, Guid groupId)
+    {
+        if (tabGroups.All(g => g.Id != groupId))
+            return;
+        var sourceIndex = tabs.FindIndex(t => t.Id == tabId);
+        if (sourceIndex < 0)
+            return;
+        var tab = tabs[sourceIndex];
+        tab.GroupId = groupId;
+        tabs.RemoveAt(sourceIndex);
+        var lastMember = tabs.FindLastIndex(t => t.GroupId == groupId);
+        if (lastMember >= 0)
+            tabs.Insert(lastMember + 1, tab);
+        else
+            tabs.Insert(Math.Min(sourceIndex, tabs.Count), tab);
+        PruneEmptyGroups();
+        SyncTabStrip();
+        if (tab == activeTab)
+            toolbar.TabStrip.RevealActiveTab();
+    }
+
+    private void RemoveTabFromGroup(Guid tabId)
+    {
+        var tab = tabs.FirstOrDefault(t => t.Id == tabId);
+        if (tab is null || tab.GroupId is not { } oldGroupId)
+            return;
+        tab.GroupId = null;
+        MoveTabOutOfGroup(tab, oldGroupId);
+        PruneEmptyGroups();
+        SyncTabStrip();
+        if (tab == activeTab)
+            toolbar.TabStrip.RevealActiveTab();
+    }
+
+    private void MoveTabOutOfGroup(BrowserTab tab, Guid oldGroupId)
+    {
+        var index = tabs.IndexOf(tab);
+        var lastRemaining = tabs.FindLastIndex(t => t.GroupId == oldGroupId && t.Id != tab.Id);
+        if (index >= 0 && lastRemaining > index)
+        {
+            tabs.RemoveAt(index);
+            tabs.Insert(lastRemaining, tab);
+        }
+    }
+
+    private void NormalizeGroupContiguity()
+    {
+        // Ensure every group's members form a single contiguous run.
+        var seenGroups = new HashSet<Guid>();
+        var reordered = new List<BrowserTab>(tabs.Count);
+        foreach (var tab in tabs)
+        {
+            if (tab.GroupId is not { } gid)
+            {
+                reordered.Add(tab);
+            }
+            else if (seenGroups.Add(gid))
+            {
+                foreach (var member in tabs)
+                {
+                    if (member.GroupId == gid)
+                        reordered.Add(member);
+                }
+            }
+        }
+        tabs.Clear();
+        tabs.AddRange(reordered);
+    }
+
+    private void SyncTabStripAfterGroupChange()
+    {
+        SyncTabStrip();
+        toolbar.TabStrip.EnsureActiveTabVisible();
+    }
+
+    private void ToggleGroupCollapsed(Guid groupId)
+    {
+        var group = tabGroups.FirstOrDefault(g => g.Id == groupId);
+        if (group is null)
+            return;
+        group.IsCollapsed = !group.IsCollapsed;
+        SyncTabStripAfterGroupChange();
+    }
+
+    private void UpdateGroup(Guid groupId, string? name, BrowserTabGroupColor? color)
+    {
+        var group = tabGroups.FirstOrDefault(g => g.Id == groupId);
+        if (group is null)
+            return;
+        if (name is not null)
+            group.Name = name.Trim();
+        if (color is { } c)
+            group.Color = c;
+        SyncTabStripAfterGroupChange();
+    }
+
+    private async Task NewTabInGroupAsync(Guid groupId)
+    {
+        var group = tabGroups.FirstOrDefault(g => g.Id == groupId);
+        if (group is null)
+            return;
+        group.IsCollapsed = false;
+        var created = await CreateAndActivateTabAsync(null);
+        if (tabs.Contains(created) && tabGroups.Any(g => g.Id == groupId))
+        {
+            created.GroupId = groupId;
+            NormalizeGroupContiguity();
+            SyncTabStrip();
+            if (activeTab == created)
+                toolbar.TabStrip.RevealActiveTab();
+        }
+    }
+
+    private void UngroupTabs(Guid groupId)
+    {
+        foreach (var tab in tabs.Where(t => t.GroupId == groupId))
+            tab.GroupId = null;
+        tabGroups.RemoveAll(g => g.Id == groupId);
+        SyncTabStripAfterGroupChange();
+    }
+
+    private async Task CloseGroupAsync(Guid groupId)
+    {
+        var memberIds = tabs.Where(t => t.GroupId == groupId).Select(t => t.Id).ToList();
+        foreach (var memberId in memberIds)
+            await CloseTabAsync(memberId);
+        PruneEmptyGroups();
+        SyncTabStripAfterGroupChange();
+    }
+
+    private void PruneEmptyGroups()
+    {
+        tabGroups.RemoveAll(g => tabs.All(t => t.GroupId != g.Id));
     }
 
     private async Task CloseOtherTabsAsync(Guid id)
@@ -1900,6 +2176,62 @@ internal sealed partial class MainForm : Form
             ShowTransientStatus(error ?? BrowserStrings.Get("status.addressInvalid"));
     }
 
+    private async Task OpenStartPageAddressInNewTabAsync(string address)
+    {
+        var created = await CreateAndActivateTabAsync(address);
+        if (activeTab == created)
+            FocusActiveContent();
+    }
+
+    private async Task OpenStartPageAddressInNewTabGroupAsync(string address)
+    {
+        var created = await CreateAndActivateTabAsync(address);
+        if (!tabs.Contains(created))
+            return;
+        var group = new BrowserTabGroup(name: "", color: BrowserTabGroupColor.Blue);
+        tabGroups.Add(group);
+        created.GroupId = group.Id;
+        NormalizeGroupContiguity();
+        SyncTabStrip();
+        if (activeTab == created)
+        {
+            toolbar.TabStrip.RevealActiveTab();
+            FocusActiveContent();
+        }
+    }
+
+    private async Task OpenStartPageAddressInTabGroupAsync(string address, Guid groupId)
+    {
+        var group = tabGroups.FirstOrDefault(g => g.Id == groupId);
+        if (group is null)
+            return;
+        group.IsCollapsed = false;
+        var created = await CreateAndActivateTabAsync(address);
+        if (!tabs.Contains(created) || tabGroups.All(g => g.Id != groupId))
+            return;
+        created.GroupId = groupId;
+        NormalizeGroupContiguity();
+        SyncTabStrip();
+        if (activeTab == created)
+        {
+            toolbar.TabStrip.RevealActiveTab();
+            FocusActiveContent();
+        }
+    }
+
+    private void DeleteStartPageItem(string address, bool isFavorite)
+    {
+        var changed = isFavorite
+            ? bookmarkStore.RemoveAddress(address)
+            : historyStore.RemoveAddress(address);
+        if (changed)
+        {
+            if (activeTab?.IsShowingStartPage == true)
+                ShowStartPage();
+            ScheduleBrowserDataSyncAfterLocalChange();
+        }
+    }
+
     private async Task OpenLibraryTabAsync(string address)
     {
         HideTabOverview();
@@ -3156,11 +3488,7 @@ internal sealed partial class MainForm : Form
 
     private void UpdateWindowTitle(string documentTitle)
     {
-        var productTitle = GetProductWindowTitle();
-        Text = string.IsNullOrWhiteSpace(documentTitle)
-            || documentTitle == BrowserStrings.Get("window.title.product")
-            ? productTitle
-            : BrowserStrings.Format("window.title.documentFormat", documentTitle, productTitle);
+        Text = GetProductWindowTitle();
     }
 
     private string GetProductWindowTitle()
@@ -3295,8 +3623,10 @@ internal sealed partial class MainForm : Form
 
     private void SyncTabStrip()
     {
+        PruneEmptyGroups();
         toolbar.TabStrip.UpdateTabs(
-            tabs.Select(tab => new BrowserTabHeader(tab.Id, tab.DisplayTitle, tab.IsNavigating, tab.Favicon)).ToList(),
+            tabs.Select(tab => new BrowserTabHeader(tab.Id, tab.DisplayTitle, tab.IsNavigating, tab.Favicon, tab.GroupId)).ToList(),
+            tabGroups.Select(g => new BrowserTabGroupHeader(g.Id, g.Name, g.Color, g.IsCollapsed)).ToList(),
             activeTab?.Id);
         if (overviewPanel.Visible)
         {
@@ -3824,7 +4154,9 @@ internal sealed class BrowserStatusOverlay : Label
     {
         if (Parent is Control parent)
         {
-            Location = new Point(0, Math.Max(0, parent.ClientSize.Height - Height));
+            Location = new Point(
+                parent.Padding.Left,
+                Math.Max(0, parent.ClientSize.Height - parent.Padding.Bottom - Height));
         }
     }
 }
