@@ -1780,12 +1780,73 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun refreshCurrentPage() {
-        if (currentWebTabId != null) {
-            webView.reload()
-            return
+        when (val refresh = GuestRefreshPolicy.resolve(currentWebTabId, GuestTabStore.activeTab())) {
+            GuestRefresh.Web -> webView.reload()
+            is GuestRefresh.LoadedGuest -> refreshLoadedGuest(refresh.tab)
+            is GuestRefresh.Navigate -> submitNavigation(refresh.address)
+            GuestRefresh.Ignored -> Unit
         }
-        val active = GuestTabStore.activeTab() ?: return
-        submitNavigation(active.address)
+    }
+
+    /**
+     * Rebuilds a loaded guest from its verified package as a new Front
+     * revision (macOS reloadCurrentTab's reload nonce). The Realm is not
+     * resolved again, so a retired Realm cannot fail a live tab.
+     */
+    private fun refreshLoadedGuest(tab: GuestTabStore.GuestTab) {
+        val previousRegistration = frontRevisionRegistry.registration(tab.tabId)
+        val frontRevision = UUID.randomUUID().toString()
+        val attachmentId = UUID.randomUUID().toString()
+        latestGuestAttachRevision = frontRevision
+        showGuestSurface(
+            tabId = tab.tabId,
+            fingerprint = tab.fingerprint!!,
+            packageBytes = tab.packageBytes!!,
+            profileJson = profileWithScrollOffsets(tab),
+            frontRevision = frontRevision,
+            attachmentId = attachmentId,
+            reuseLoaded = false,
+            shouldEmbed = { latestGuestAttachRevision == frontRevision },
+            beforeCommit = {
+                // The previous Front keeps serving the tab while the rebuild
+                // is staged; ownership moves in one step at commit.
+                closeGuestSessions(setOf(tab.tabId))
+                frontRevisionRegistry.activate(tab.tabId, frontRevision, attachmentId)
+            },
+        ) { result, errorMessage, embedded ->
+            val isCurrent = latestGuestAttachRevision == frontRevision
+            if (result == RendererAttachResult.ATTACHED) {
+                if (isCurrent) latestGuestAttachRevision = null
+                GuestTabStore.upsert(
+                    GuestTabStore.GuestTab(
+                        tabId = tab.tabId,
+                        title = tab.title,
+                        address = tab.address,
+                        fingerprint = tab.fingerprint,
+                        packageBytes = tab.packageBytes,
+                        profileJson = tab.profileJson,
+                        frontRevision = frontRevision,
+                        scrollOffsets = tab.scrollOffsets,
+                    ),
+                    activate = embedded,
+                )
+                updateNavButtons()
+                return@showGuestSurface
+            }
+            if (!isCurrent) {
+                // A newer attach owns the surface; only drop this attempt's
+                // registration if it is still the active one.
+                frontRevisionRegistry.closeAttachmentIfCurrent(tab.tabId, frontRevision, attachmentId)
+                return@showGuestSurface
+            }
+            latestGuestAttachRevision = null
+            closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
+            restorePreviousRegistration(previousRegistration)
+            presentError(
+                "Could Not Refresh Guest",
+                errorMessage ?: "The Guest could not be refreshed.",
+            )
+        }
     }
 
     private fun pageAddress(): String? =
