@@ -4,9 +4,9 @@ import { historySections, historySiteLabel } from './history-sections';
 import type { BookmarkData, HistoryItemData, HistoryPageData } from './types';
 
 // The phone shell hosts this page below its own Favorites / History switcher,
-// so the row layout is tuned for the narrow iPhone width. macOS (and the other
-// desktop shells) keep the original wide, single-line title + address row.
-const isPhone = Platform.OS === 'ios';
+// so the row layout is tuned for the narrow iPhone width. iPad and the desktop
+// shells (macOS/Windows) keep the original wide, single-line title + address.
+const isPhone = Platform.OS === 'ios' && (Platform as { isPad?: boolean }).isPad !== true;
 
 type LibraryItem = HistoryItemData | BookmarkData;
 type LibraryPageProps = { actions: LibraryPageActions } & (
