@@ -9,7 +9,7 @@ import type { DiscoverySnapshot } from './discovery-graph';
 type TestNode = {
   children: (string | TestNode)[];
   findAllByType(type: string): TestNode[];
-  props: { onPress?: () => void | Promise<void> };
+  props: { testID?: string; style?: { backgroundColor?: string }; onPress?: () => void | Promise<void> };
 };
 type TestScreen = { root: TestNode; unmount(): void };
 const { act, create } = require('react-test-renderer') as {
@@ -56,6 +56,12 @@ reactEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
 // The macOS renderer process never becomes the active application.
 mock.module('react-native', () => ({
   AppState: { currentState: 'unknown', addEventListener: () => ({ remove() {} }) },
+  Animated: {
+    Value: class {},
+    View: 'AnimatedView',
+    timing: () => ({}),
+    loop: () => ({ start() {}, stop() {} }),
+  },
   NativeModules: { RealmService: bridge },
   NativeEventEmitter: class {
     addListener() { return { remove() {} }; }
@@ -73,6 +79,9 @@ let screen: TestScreen | undefined;
 function texts(node = screen!.root) {
   return node.findAllByType('Text').map(text => text.children.join(''));
 }
+
+const line = (id: string) => screen!.root.findAllByType('View')
+  .find(node => node.props.testID === id)?.props.style?.backgroundColor;
 
 async function show(queryFn: AssuranceBridge['getApplicationAssurance']) {
   query = queryFn;
@@ -123,7 +132,14 @@ test('an independent macOS renderer can discover a Realm without a Verifier', as
   await press('First app');
   expect(texts()).toContain('a · Front Actr');
   expect(texts()).toContain('Echo');
-  expect(texts()).toContain('This Realm does not configure a Verifier');
+  expect(texts()).toContain('Verifier not configured');
+  expect(texts()).toContain('This Realm has no Verifier to check package permissions.');
+  expect(texts()).toContain('The connection is authenticated. Package permissions are a separate check.');
+  expect(texts().filter(text => text === 'Unverified')).toHaveLength(4);
+  expect(texts().some(text => text.includes('Pending'))).toBe(false);
+  expect(line('precheck-a')).toBe('#94a3b8');
+  expect(line('precheck-b')).toBe('#94a3b8');
+  expect(line('authenticated-link')).toBe('#4ade80');
   expect(queryCount).toBe(1);
 });
 
@@ -349,7 +365,7 @@ test('an undiscovered package stays in the graph and leaves the application pend
   expect(texts()).toContain('Worker');
   expect(texts()).toContain('No instances discovered');
   expect(texts()).toContain('2/3 packages covered · 2/2 instances with signed conclusions');
-  expect(texts()).toContain('Pending verification');
+  expect(texts()).toContain('Unverified');
   expect(texts().filter(text => text === 'Package precheck passed (Host unverified)')).toHaveLength(2);
 });
 
@@ -382,4 +398,111 @@ test('a red unpinned candidate, expired claim, or limited lookup cannot count as
   expect(summarizeDiscovery(discoveredPackages(snapshot), result.rows, now).health.status).toBe('UNVERIFIED');
   snapshot.instances[2].limitReached = false;
   expect(summarizeDiscovery(packages, result.rows, now + 5_000).health.status).toBe('UNVERIFIED');
+});
+
+test('precheck and connection have independent colors and inspectable targets', async () => {
+  downstream = ['worker-one'];
+  await show(async scope => graphReview(scope, [['worker-one', 'PRECHECK_RED']]));
+  await press('First app');
+  expect(line('precheck-a')).toBe('#4ade80');
+  expect(line('precheck-c')).toBe('#f87171');
+  expect(line('authenticated-link')).toBe('#4ade80');
+  await press('Authenticated connection');
+  expect(texts()).toContain('Source · front-app-tab-a');
+  expect(texts()).toContain('Target · service-app-tab-a');
+  await press('worker → c');
+  expect(texts()).toContain('b → c');
+  await press('worker-one');
+  expect(texts()).toContain('Instance · worker-one');
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes('"kind": "attach"'))).toBe(true);
+  await press('Realm Tabs');
+  await press('Second app');
+  expect(texts()).not.toContain('Source · front-app-tab-a');
+  expect(texts()).not.toContain('Instance · worker-one');
+});
+
+test('a profile without a connection keeps cycles and never authenticates candidates', async () => {
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      listDiscoveryTabs: bridge.listDiscoveryTabs,
+      discover: async (...args) => {
+        const snapshot = await bridge.discover(...args);
+        snapshot.packages[1].dependencies.push({ alias: 'back', targetPackage: 'a' });
+        snapshot.instances[1].actrIds.push('candidate');
+        return { ...snapshot, connection: undefined, discoveryId: undefined };
+      },
+    }} />);
+  });
+  await press('First app');
+  expect(texts()).not.toContain('Authenticated connection');
+  expect(texts()).toContain('Discovered by type');
+  await press('back → a');
+  expect(texts()).toContain('b → a');
+  await press('b · Primary Service');
+  expect(texts()).toContain('Package · b');
+  await press('Application precheck');
+  expect(texts()).toContain('Overview');
+});
+
+test('unconfirmed package membership stays unverified and refresh closes inspection', async () => {
+  downstream = ['worker'];
+  await show(async scope => {
+    const result = graphReview(scope, [['worker', 'PRECHECK_GREEN']]);
+    result.rows[2].findings.push({ code: 'UNVERIFIED_PACKAGE_ARTIFACT', result: 'UNKNOWN' });
+    return result;
+  });
+  await press('First app');
+  expect(line('precheck-c')).toBe('#94a3b8');
+  await press('Authenticated connection');
+  await press('Raw JSON');
+  await press('Refresh');
+  expect(texts()).not.toContain('Hide JSON');
+  expect(texts()).not.toContain('Source · front-app-tab-a');
+});
+
+test('discovery progress and lookup failure never imply an RPC error', async () => {
+  let progress: ((event: DiscoveryProgressEvent) => void) | undefined;
+  let finish!: () => void;
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      listDiscoveryTabs: bridge.listDiscoveryTabs,
+      subscribeToProgress: listener => {
+        progress = listener;
+        return { remove() { progress = undefined; } };
+      },
+      discover: async (...args) => {
+        const snapshot = await bridge.discover(...args);
+        progress?.({ requestId: args[3], update: {
+          kind: 'profile', snapshot: { ...snapshot, instances: [], connection: undefined, discoveryId: undefined },
+        } });
+        await new Promise<void>(resolve => { finish = resolve; });
+        snapshot.instances[1].errorMessage = 'Lookup timed out';
+        return { ...snapshot, discoveryId: undefined };
+      },
+    }} />);
+  });
+  await press('First app');
+  expect(texts()).toContain('Discovering…');
+  expect(line('precheck-a')).toBe('#facc15');
+  expect(texts()).not.toContain('Authenticated connection');
+  await act(async () => finish());
+  expect(texts()).toContain('Lookup failed');
+  expect(texts()).toContain('Authenticated connection');
+  expect(texts()).toContain('Lookup timed out');
+  expect(texts()).toContain('Overview');
+});
+
+test('a missing Verifier does not imply that a channel was authenticated', async () => {
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      discover: async (...args) => ({ ...await bridge.discover(...args), connection: undefined }),
+      getApplicationAssurance: async () => { throw Object.assign(new Error(), { code: 'VERIFIER_NOT_CONFIGURED' }); },
+    }} />);
+  });
+  await press('First app');
+  expect(texts()).toContain('Verifier not configured');
+  expect(texts().some(text => text.includes('connection is authenticated'))).toBe(false);
+  expect(line('authenticated-link')).toBeUndefined();
 });

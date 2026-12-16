@@ -60,7 +60,7 @@ export const assuranceReasons: Record<string, string> = {
   ASSURANCE_QUERY_LIMIT: 'The batch limit was reached before this instance could be checked',
   MEMBERS_UNCONFIRMED: 'Application members are unconfirmed',
   MEMBER_ASSURANCE_UNAVAILABLE: 'A member lacks a current signed conclusion',
-  VERIFIER_NOT_CONFIGURED: 'This Realm does not configure a Verifier',
+  VERIFIER_NOT_CONFIGURED: 'This Realm has no Verifier to check package permissions.',
   VERIFIER_UNAVAILABLE: 'The Verifier is unavailable',
   VERIFIER_TRUST_INVALID: 'The Verifier configuration or connection could not be verified',
   POLICY_UNSUPPORTED: 'The Realm precheck policy changed or is unavailable',

@@ -94,5 +94,5 @@ export function summarizeDiscovery(
     else if (results.includes('PRECHECK_GREEN')) status = 'PRECHECK_GREEN';
     else status = 'VERIFIED_GREEN';
   }
-  return { health: { status }, coveredPackages, currentConclusions, totalInstances: instances.size, red };
+  return { instanceHealth: instances, health: { status }, coveredPackages, currentConclusions, totalInstances: instances.size, red };
 }
