@@ -11,10 +11,10 @@ import {
 import { DiscoveryTopology, Indicator } from './DiscoveryTopology';
 import { DiscoveryDetails } from './DiscoveryDetails';
 
-type RealmTab = { tabId: string; bindingId: string; title: string; realm: string };
+type ApplicationTab = { tabId: string; bindingId: string; title: string; realm: string };
 
 export type RealmDiscoveryBridge = {
-  listDiscoveryTabs: (tabId: string) => Promise<RealmTab[]>;
+  listDiscoveryTabs: (tabId: string) => Promise<ApplicationTab[]>;
   discover: (tabId: string, sourceTabId: string, sourceBindingId: string, requestId: number) => Promise<DiscoverySnapshot>;
   subscribeToProgress?: (listener: (event: DiscoveryProgressEvent) => void) => { remove(): void };
 } & AssuranceBridge;
@@ -32,7 +32,7 @@ type GraphContent = {
   error?: string;
 };
 type Content =
-  | { kind: 'tabs'; tabs: RealmTab[] }
+  | { kind: 'tabs'; tabs: ApplicationTab[] }
   | GraphContent;
 
 type State =
@@ -88,7 +88,7 @@ function discoveryFailed(state: State, error: unknown): State {
 }
 
 function useDiscoveryContent(
-  tabId: string, source: RealmTab | null, service: Partial<RealmDiscoveryBridge> | undefined,
+  tabId: string, source: ApplicationTab | null, service: Partial<RealmDiscoveryBridge> | undefined,
 ) {
   const [state, setState] = useState<State>({ status: 'loading' });
   const [refresh, setRefresh] = useState(0);
@@ -132,18 +132,18 @@ function useDiscoveryContent(
   return { state, reload };
 }
 
-function RealmTabList({ tabs, onSelect }: { tabs: RealmTab[]; onSelect: (tab: RealmTab) => void }) {
+function ApplicationTabList({ tabs, onSelect }: { tabs: ApplicationTab[]; onSelect: (tab: ApplicationTab) => void }) {
   if (tabs.length === 0) {
-    return <Text style={styles.message}>Open a Realm Front tab to discover its ACTRs.</Text>;
+    return <Text style={styles.message}>Open an application in a tab to discover its ACTRs.</Text>;
   }
 
   return (
     <View style={styles.tabList}>
-      <Text style={styles.listTitle}>Choose a Realm tab</Text>
+      <Text style={styles.listTitle}>Choose an application tab</Text>
       {tabs.map(tab => (
         <Pressable key={tab.tabId} accessibilityRole="button" onPress={() => onSelect(tab)} style={styles.tabRow}>
           <Text style={styles.tabTitle}>{tab.title}</Text>
-          <Text style={styles.realm}>{tab.realm}</Text>
+          <Text style={styles.applicationId}>{tab.realm}</Text>
         </Pressable>
       ))}
     </View>
@@ -152,8 +152,8 @@ function RealmTabList({ tabs, onSelect }: { tabs: RealmTab[]; onSelect: (tab: Re
 
 type DiscoveryProps = {
   tabId: string;
-  source: RealmTab | null;
-  onSelect: (tab: RealmTab | null) => void;
+  source: ApplicationTab | null;
+  onSelect: (tab: ApplicationTab | null) => void;
   bridge?: Partial<RealmDiscoveryBridge>;
 };
 
@@ -174,7 +174,7 @@ function useGraph({ tabId, source, bridge }: DiscoveryProps) {
   const snapshot = graphInvalidated && graph
     ? { ...graph.snapshot, connection: undefined, instances: [] }
     : graph?.snapshot;
-  const packages = snapshot ? discoveredPackages(snapshot) : [];
+  const packages = useMemo(() => snapshot ? discoveredPackages(snapshot) : [], [snapshot]);
   const summary = summarizeDiscovery(packages, graphInvalidated ? [] : review?.rows ?? [], assurance.now);
   return { state, reload, loading, error, scope, assurance, application, applicationReason,
     graphInvalidated, snapshot, packages, summary };
@@ -188,7 +188,7 @@ function DiscoveryView(props: DiscoveryProps) {
   const [panel, setPanel] = useState<{ selection: Inspection; digest?: string }>();
   const title = snapshot?.app?.displayName || source?.title || snapshot?.realm || 'ACTR Discovery';
   const currentNode = (selection?: Inspection) => {
-    if (graphInvalidated || selection?.kind !== 'Node' || !selection.id) return;
+    if (graphInvalidated || (selection?.kind !== 'Node' && selection?.kind !== 'Candidate') || !selection.id) return;
     const row = assurance.review?.rows.find(entry => entry.actrId === selection.id);
     return row?.stateDigestHex && (row.validUntilMs ?? 0) > Math.max(assurance.now, Date.now()) ? row : undefined;
   };
@@ -214,7 +214,7 @@ function DiscoveryView(props: DiscoveryProps) {
           </Pressable>
         ) : <Text accessibilityRole="header" style={styles.title}>ACTR Discovery</Text>}
         {source && <Pressable accessibilityRole="button" onPress={() => onSelect(null)} style={styles.refresh}>
-          <Text style={styles.refreshText}>Realm Tabs</Text>
+          <Text style={styles.refreshText}>Application Tabs</Text>
         </Pressable>}
         <Pressable accessibilityRole="button" disabled={loading} onPress={() => { inspect(); reload(); }}
           style={[styles.refresh, loading && styles.disabled]}>
@@ -237,7 +237,7 @@ function DiscoveryView(props: DiscoveryProps) {
       )}
       {state.status === 'ready' && state.content.kind === 'tabs' && (
         <ScrollView contentContainerStyle={styles.content}>
-          <RealmTabList tabs={state.content.tabs} onSelect={onSelect} />
+          <ApplicationTabList tabs={state.content.tabs} onSelect={onSelect} />
         </ScrollView>
       )}
     </View>
@@ -247,7 +247,7 @@ function DiscoveryView(props: DiscoveryProps) {
 export function ActrDiscoveryPage({
   tabId, bridge = NativeModules.RealmService as Partial<RealmDiscoveryBridge> | undefined,
 }: { tabId: string; bridge?: Partial<RealmDiscoveryBridge> }) {
-  const [source, setSource] = useState<RealmTab | null>(null);
+  const [source, setSource] = useState<ApplicationTab | null>(null);
   return (
     <DiscoveryView key={source ? source.tabId + '/' + source.bindingId : 'list'}
       tabId={tabId} source={source} onSelect={setSource} bridge={bridge} />
@@ -264,7 +264,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1, borderBottomColor: '#2e394a' },
   heading: { flex: 1, minWidth: 100, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 },
   title: { flex: 1, color: '#f2f4f8', fontSize: 20, fontWeight: '600' },
-  realm: { color: '#b0b9ca', fontSize: 13, marginTop: 5 },
+  applicationId: { color: '#b0b9ca', fontSize: 13, marginTop: 5 },
   refresh: { borderWidth: 1, borderColor: '#455268', borderRadius: 7, paddingHorizontal: 11, paddingVertical: 8 },
   disabled: { opacity: 0.6 },
   refreshText: { color: '#dee7f5', fontSize: 13 },

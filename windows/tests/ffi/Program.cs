@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text.Json;
+using Actrium.Windows;
 using uniffi.actrium_core;
 using Core = uniffi.actrium_core.ActriumCoreMethods;
 
@@ -13,6 +15,7 @@ try
 {
     var probe = new CoreProbe(args[0]);
     var profile = probe.VerifyDiscovery();
+    CoreProbe.VerifyDiscoverySnapshot(profile);
     var (archive, key) = probe.VerifyDownloads(profile);
     await LocalPackageProbe.RunAsync(args[0]);
     await RealmProbe.RunAsync(args[0]);
@@ -70,6 +73,27 @@ internal sealed class CoreProbe(string fixtures)
         Throws<CoreException.AppProfileInvalid>(() => AcceptProfile("other@realm.example", null));
         Console.WriteLine("[ok] signed Authority and Realm Profile, pin reuse and Realm mismatch");
         return profile;
+    }
+
+    public static void VerifyDiscoverySnapshot(AppProfileInfo profile)
+    {
+        Equal<string?>(null, ActrDiscoveryGraph.FromProfile(profile).App?.VerifierUrl);
+        const string url = "https://provider.example/verifier/v1";
+        var snapshot = ActrDiscoveryGraph.FromProfile(profile with
+        {
+            sequence = 9_007_199_254_740_993UL,
+            verifier = new RealmVerifierInfo(url, new string('a', 64), new string('b', 64)),
+        });
+        var json = JsonSerializer.SerializeToElement(snapshot, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var app = json.GetProperty("app");
+        Equal("9007199254740993", app.GetProperty("profileSequence").GetString());
+        Equal("Echo", app.GetProperty("displayName").GetString());
+        Equal("provider.example", app.GetProperty("providerId").GetString());
+        Equal(url, app.GetProperty("verifierUrl").GetString());
+        Equal(RealmName, snapshot.Realm);
+        Equal("service", snapshot.Packages.Single(p => p.Reference == snapshot.FrontPackage)
+            .Dependencies.Single().TargetPackage);
+        Console.WriteLine("[ok] Discovery projects the verified Profile and preserves UInt64 sequences");
     }
 
     public (byte[] Archive, byte[] Key) VerifyDownloads(AppProfileInfo profile)

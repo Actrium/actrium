@@ -335,10 +335,10 @@ final class RealmServiceBindings {
             discoveryRequests[tabId] = requestID
             assuranceSources.removeValue(forKey: tabId)
             guard tabs.contains(where: { $0.id == sourceTabId }), let binding = binding(for: sourceTabId) else {
-                throw RealmServiceError(message: "The source Realm tab is no longer available.")
+                throw RealmServiceError(message: "The source application tab is no longer available.")
             }
             guard binding.id == sourceBindingId else {
-                throw RealmServiceError(message: "The selected Realm Front changed. Return to Realm Tabs and select it again.")
+                throw RealmServiceError(message: "The application changed. Return to Application Tabs and select it again.")
             }
             let result = try await binding.discover { @MainActor update, validate in
                 try self.validateDiscoverySource(binding, sourceTabId: sourceTabId, discoveryTabId: tabId)
@@ -436,7 +436,7 @@ final class RealmServiceBindings {
         guard tabs.contains(where: { $0.id == discoveryTabId && $0.systemTabType == .actrDiscovery }),
               tabs.contains(where: { $0.id == sourceTabId }),
               self.binding(for: sourceTabId) === binding else {
-            throw RealmServiceError(message: "The selected Realm tab or Discovery page is no longer available.")
+            throw RealmServiceError(message: "The selected application tab or Discovery page is no longer available.")
         }
     }
 

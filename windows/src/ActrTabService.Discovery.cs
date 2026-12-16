@@ -11,13 +11,7 @@ internal sealed partial class ActrTabService
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
         var token = deadline.Token;
-        var profile = realm.Profile;
-        var packages = profile.packages.Select(package => new ActrDiscoveryPackage(package.reference, package.actrType,
-            package.dependencies.Select(dependency => new ActrDiscoveryDependency(dependency.alias, dependency.targetPackage)).ToArray()))
-            .ToArray();
-        var app = new ActrDiscoveryApp(profile.displayName, profile.providerId,
-            profile.sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), profile.verifier?.url);
-        var snapshot = new ActrDiscoverySnapshot(RealmName, profile.frontPackage, profile.primaryPackage, packages, [], App: app);
+        var snapshot = ActrDiscoveryGraph.FromProfile(realm.Profile);
         await publish(new { kind = "profile", snapshot }).ConfigureAwait(false);
 
         try
@@ -26,7 +20,7 @@ internal sealed partial class ActrTabService
             var service = await ConnectAsync(token).ConfigureAwait(false);
             var connection = await service.ConfirmDiscoveryConnectionAsync(token).ConfigureAwait(false);
             await publish(new { kind = "connected", connection }).ConfigureAwait(false);
-            var results = await ActrDiscoveryGraph.DiscoverInstancesAsync(packages, service.DiscoverProfileInstancesAsync,
+            var results = await ActrDiscoveryGraph.DiscoverInstancesAsync(snapshot.Packages, service.DiscoverProfileInstancesAsync,
                 instances => publish(new { kind = "instances", instances }), token).ConfigureAwait(false);
             RequireCurrentTrust();
             await service.ConfirmDiscoveryConnectionAsync(token, connection).ConfigureAwait(false);
@@ -60,7 +54,7 @@ internal sealed partial class ActrTabService
     private void RequireCurrentTrust()
     {
         if (!new ActrRealmFrontLoader(root).IsCurrent(realm, front))
-            throw new ActrDiscoveryException("discovery_service_changed", "The Realm Profile or Publisher changed. Reopen the Realm Front.");
+            throw new ActrDiscoveryException("discovery_service_changed", "The Application Profile or Publisher changed. Reopen the application.");
     }
 }
 #endif

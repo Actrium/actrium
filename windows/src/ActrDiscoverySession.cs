@@ -15,6 +15,18 @@ internal sealed record ActrDiscoverySnapshot(
 
 internal static class ActrDiscoveryGraph
 {
+#if ACTRIUM_CORE_BINDINGS
+    public static ActrDiscoverySnapshot FromProfile(uniffi.actrium_core.AppProfileInfo profile)
+    {
+        var packages = profile.packages.Select(package => new ActrDiscoveryPackage(package.reference, package.actrType,
+            package.dependencies.Select(dependency => new ActrDiscoveryDependency(dependency.alias, dependency.targetPackage)).ToArray()))
+            .ToArray();
+        var app = new ActrDiscoveryApp(profile.displayName, profile.providerId,
+            profile.sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), profile.verifier?.url);
+        return new ActrDiscoverySnapshot(profile.realmName, profile.frontPackage, profile.primaryPackage, packages, [], App: app);
+    }
+#endif
+
     public static async Task<ActrDiscoveryInstances[]> DiscoverInstancesAsync(
         IEnumerable<ActrDiscoveryPackage> packages,
         Func<string, CancellationToken, Task<ActrDiscoveryInstances>> lookup,
@@ -223,5 +235,5 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
     }
 
     private static ActrDiscoveryException Changed() =>
-        new("discovery_service_changed", "The selected Realm Front or Discovery page changed. Refresh the graph.");
+        new("discovery_service_changed", "The selected application or Discovery page changed. Refresh the graph.");
 }

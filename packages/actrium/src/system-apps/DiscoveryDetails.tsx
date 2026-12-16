@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   assuranceError, assuranceReasons, type AssuranceBridge, type AssuranceEvidence, type AssuranceScope,
@@ -45,6 +45,15 @@ function Evidence({ row, scope, reviewId, bridge }: Pick<Props, 'row' | 'scope' 
   const [evidence, setEvidence] = useState<AssuranceEvidence>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
+  // Polls invalidate pending authorizations, not already accepted evidence.
+  // Scope, ActrId and state digest are part of the component key below.
+  const activeReview = useRef(reviewId);
+  useLayoutEffect(() => {
+    activeReview.current = reviewId;
+    setLoading(false);
+    setError(undefined);
+    return () => { activeReview.current = undefined; };
+  }, [reviewId]);
   useEffect(() => {
     if (!evidence) return;
     const timer = setTimeout(() => setEvidence(undefined), Math.max(0, evidence.expiresAtMs - Date.now()));
@@ -59,15 +68,16 @@ function Evidence({ row, scope, reviewId, bridge }: Pick<Props, 'row' | 'scope' 
       const result = await bridge.queryActrAssuranceDetail({
         ...scope, reviewId, actrId: row.actrId, expectedStateDigestHex: row.stateDigestHex,
       });
+      if (activeReview.current !== reviewId) return;
       const value = result.evidence;
       if (result.reviewId !== reviewId || value.actrId !== row.actrId
         || value.stateDigestHex !== row.stateDigestHex || value.expiresAtMs <= Date.now()) {
         setError('STATE_CHANGED');
       } else setEvidence(value);
     } catch (failure) {
-      setError(assuranceError(failure));
+      if (activeReview.current === reviewId) setError(assuranceError(failure));
     } finally {
-      setLoading(false);
+      if (activeReview.current === reviewId) setLoading(false);
     }
   };
   return evidence ? <>
@@ -91,7 +101,7 @@ function Contents(props: Props) {
   const { app, connection } = snapshot;
   if (selection.kind === 'Overview') return <>
     <Field label="Application" value={title} />
-    <Field label="App ID / Realm" value={snapshot.realm} />
+    <Field label="Application ID" value={snapshot.realm} />
     <Field label="Provider" value={app?.providerId} />
     <Field label="Profile sequence" value={app?.profileSequence} />
     <Field label="Verifier" value={app?.verifierUrl} />
@@ -108,6 +118,7 @@ function Contents(props: Props) {
     ))}
     {packages.map(item => {
       const issue = item.lookup?.errorMessage || (item.lookup?.limitReached ? 'Instance lookup limit reached'
+        : item.shared ? 'Shared candidates · membership unconfirmed'
         : !item.instances.length ? (item.lookup ? 'No instances discovered' : 'Instances unchecked') : undefined);
       return issue && <Pressable key={item.reference} accessibilityRole="button"
         onPress={() => inspect({ kind: 'Node', reference: item.reference })}>
@@ -118,30 +129,64 @@ function Contents(props: Props) {
     <Verdict health={application} code={reason} />
     <Field label="Discovery" value={props.error} />
   </>;
-  if (selection.kind === 'Link') return <>
-    <Field label="Packages" value={selection.source + ' → ' + selection.target} />
-    <Field label="Declared dependencies" value={selection.aliases.join(', ')} />
-    {selection.connected && connection ? <>
-      <Field label="Authenticated channel" value={connection.kind === 'rpc' ? 'RPC' : 'Attach'} />
-      <Field label="From" value={connection.frontId} />
-      <Field label="To" value={connection.serviceId} />
-    </> : <Text style={styles.text}>Declared by the App Profile. No live connection has been confirmed.</Text>}
+  if (selection.kind === 'Links') return <>
+    <Text style={styles.label}>Choose a connection</Text>
+    {selection.links.map(link => (
+      <Pressable key={JSON.stringify(link)} accessibilityRole="button" onPress={() => inspect(link)}>
+        <Text style={styles.action}>{link.source} → {link.target}</Text>
+      </Pressable>
+    ))}
   </>;
+  if (selection.kind === 'Link') {
+    const source = packages.find(item => item.reference === selection.source);
+    const aliases = source?.dependencies.filter(dep => dep.targetPackage === selection.target).map(dep => dep.alias);
+    const connected = selection.source === snapshot.frontPackage && selection.target === snapshot.primaryPackage;
+    return <>
+      <Field label="Packages" value={selection.source + ' → ' + selection.target} />
+      <Field label="Declared dependencies" value={aliases?.join(', ')} />
+      {connected && connection ? <>
+        <Field label="Authenticated channel" value={connection.kind === 'rpc' ? 'RPC' : 'Attach'} />
+        <Field label="From" value={connection.frontId} />
+        <Field label="To" value={connection.serviceId} />
+      </> : <Text style={styles.text}>Declared by the Application Profile. No live connection has been confirmed.</Text>}
+    </>;
+  }
+
+  const evidence = row && <Evidence key={JSON.stringify([props.scope, row.actrId, row.stateDigestHex])} {...props} />;
+  const findings = row?.findings.map(({ code, capabilityId }, i) => (
+    <Text selectable key={i} style={styles.text}>
+      {assuranceReasons[code] ?? code}{capabilityId ? ' · ' + capabilityId : ''}
+    </Text>
+  ));
+  if (selection.kind === 'Candidate') {
+    const shared = summary.shared.find(group => group.ids.includes(selection.id));
+    if (!shared) return null;
+    return <>
+      <Verdict health={summary.instanceHealth.get(selection.id)!} />
+      {findings}
+      <Field label="ActrId" value={selection.id} />
+      <Field label="Possible packages" value={shared.references.join(', ')} />
+      <Text style={styles.text}>The package reference for this candidate is unconfirmed.</Text>
+      {evidence}
+    </>;
+  }
 
   const item = packages.find(p => p.reference === selection.reference);
   if (!item) return null;
   const instance = item.instances.find(i => i.id === selection.id);
   const health = instance && summary.instanceHealth.get(instance.id);
-  const missing = props.discovering ? 'Discovering instances…' : item.lookup?.errorMessage
-    || (item.lookup ? 'No instances discovered' : 'Instances unchecked');
+  const missing = item.shared ? 'Shared candidates · membership unconfirmed'
+    : props.discovering ? 'Discovering instances…'
+    : item.lookup?.errorMessage || (item.lookup ? 'No instances discovered' : 'Instances unchecked');
   return <>
     {!instance && !item.instances.length && <Verdict health={{ status: 'UNVERIFIED' }} />}
     {health && <Verdict health={health} code={health.unavailableCode ??
       (health.status === 'UNVERIFIED' && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined)} />}
-    {row?.findings.map(({ code, capabilityId }, i) => (
-      <Text selectable key={i} style={styles.text}>
-        {assuranceReasons[code] ?? code}{capabilityId ? ' · ' + capabilityId : ''}
-      </Text>
+    {findings}
+    {item.shared?.ids.map(id => (
+      <Pressable key={id} accessibilityRole="button" onPress={() => inspect({ kind: 'Candidate', id })}>
+        <Text style={styles.action}>Shared candidate · {id}</Text>
+      </Pressable>
     ))}
     <Field label="Package" value={item.reference} />
     <Field label="Version" value={item.actrType.split('@')[1]} />
@@ -154,7 +199,7 @@ function Contents(props: Props) {
       item.instances.length ? item.lookup?.errorMessage : undefined} />
     <Field label="Declared dependencies" value={item.dependencies.map(dep => dep.alias + ' → ' + dep.targetPackage).join('\n')} />
     <Field label="Valid until" value={row?.validUntilMs ? new Date(row.validUntilMs).toLocaleString() : undefined} />
-    <Evidence key={props.reviewId} {...props} />
+    {evidence}
   </>;
 }
 
@@ -164,7 +209,7 @@ export function DiscoveryDetails(props: Props) {
     <View style={styles.drawer}>
       <View style={styles.header}>
         <Text accessibilityRole="header" style={styles.title}>
-          {props.selection.kind === 'Overview' ? 'Application details' : props.selection.kind === 'Node' ? 'Node details' : 'Connection details'}
+          {props.selection.kind === 'Overview' ? 'Application details' : (props.selection.kind === 'Node' || props.selection.kind === 'Candidate') ? 'Node details' : 'Connection details'}
         </Text>
         <Pressable accessibilityRole="button" onPress={() => props.inspect()}><Text style={styles.action}>Close</Text></Pressable>
       </View>

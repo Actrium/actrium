@@ -27,10 +27,12 @@ export type DiscoverySnapshot = {
 };
 
 type Instance = { id: string; connected: boolean };
+type SharedCandidates = { references: string[]; ids: string[] };
 export type DiscoveredPackage = ProfilePackage & {
   role?: 'Front Actr' | 'Primary Service';
   lookup?: InstanceLookup;
   instances: Instance[];
+  shared?: SharedCandidates;
 };
 
 export function discoveredPackages(snapshot: DiscoverySnapshot): DiscoveredPackage[] {
@@ -39,26 +41,34 @@ export function discoveredPackages(snapshot: DiscoverySnapshot): DiscoveredPacka
   // Order the selected packages first and keep the remaining signed references,
   // including shared dependencies, disconnected entries, and cycles.
   const ordered = new Set([snapshot.frontPackage, snapshot.primaryPackage, ...references.keys()]);
-  // A lookup is by type, not by package reference. Never draw or count the
-  // same Actr twice, or assign an authenticated endpoint to a candidate.
-  const claimed = new Set([snapshot.connection?.frontId, snapshot.connection?.serviceId]);
+  // Type lookup cannot distinguish two signed references of the same type.
+  // Authenticated endpoints have their own binding and are never candidates.
+  const endpoints = new Set([snapshot.connection?.frontId, snapshot.connection?.serviceId]);
+  const byType = new Map<string, string[]>();
+  for (const item of references.values()) {
+    const refs = byType.get(item.actrType) ?? [];
+    refs.push(item.reference);
+    byType.set(item.actrType, refs);
+  }
+  const candidates = new Map<string, SharedCandidates>();
+  for (const [type, refs] of byType) {
+    const ids = [...new Set(lookups.get(type)?.actrIds)].filter(id => !endpoints.has(id));
+    candidates.set(type, { references: refs.sort(), ids });
+  }
   return Array.from(ordered, reference => {
     const item = references.get(reference)!;
     const lookup = lookups.get(item.actrType);
     const front = reference === snapshot.frontPackage;
     const primary = reference === snapshot.primaryPackage;
     const connectedId = front ? snapshot.connection?.frontId : primary ? snapshot.connection?.serviceId : undefined;
+    const matches = candidates.get(item.actrType)!;
+    const shared = matches.references.length > 1 && matches.ids.length ? matches : undefined;
     const ids = connectedId ? [connectedId] : [];
-    for (const id of lookup?.actrIds ?? []) {
-      if (!claimed.has(id)) {
-        claimed.add(id);
-        ids.push(id);
-      }
-    }
+    if (!shared) ids.push(...matches.ids);
     return {
       ...item,
       role: front ? 'Front Actr' : primary ? 'Primary Service' : undefined,
-      lookup,
+      lookup, shared,
       instances: ids.map(id => ({ id, connected: id === connectedId })),
     };
   });
@@ -68,54 +78,70 @@ export function summarizeDiscovery(
   packages: DiscoveredPackage[], rows: readonly NodeHealth[], now: number,
 ) {
   const byId = new Map(rows.map(row => [row.actrId, row]));
-  const connectedIds = new Set(packages.flatMap(item => item.instances.filter(instance => instance.connected).map(instance => instance.id)));
   const instances = new Map<string, Health>();
   const red: { id: string; packageReference: string }[] = [];
   let currentConclusions = 0;
   let coveredPackages = 0;
+  const shared = new Set<SharedCandidates>();
+  function record(id: string, requirePackageProof: boolean) {
+    const known = instances.get(id);
+    if (known) return known;
+    const row = byId.get(id);
+    const current = row?.stateDigestHex && (row.validUntilMs ?? 0) > now;
+    if (current) currentConclusions += 1;
+    const unconfirmed = requirePackageProof && row?.findings.some(finding =>
+      finding.code === 'UNVERIFIED_PACKAGE_ARTIFACT' || finding.code === 'NATIVE_RUNTIME',
+    );
+    const result = effectiveHealth(row, now);
+    const health: Health = current && !unconfirmed ? result : {
+      status: 'UNVERIFIED', unavailableCode: result.unavailableCode
+        ?? (current && unconfirmed ? 'PACKAGE_UNCONFIRMED' : undefined),
+    };
+    instances.set(id, health);
+    return health;
+  }
   for (const item of packages) {
-    for (const { id } of item.instances) {
-      if (instances.has(id)) continue;
-      const row = byId.get(id);
-      const current = row?.stateDigestHex && (row.validUntilMs ?? 0) > now;
-      if (current) currentConclusions += 1;
-      // The authenticated connection identifies its endpoints. Other instances
-      // only count once a verified package precheck ties their evidence to the
-      // signed package selection. Discovery by type supplies no connection proof.
-      const packageUnconfirmed = row?.findings.some(finding =>
-        finding.code === 'UNVERIFIED_PACKAGE_ARTIFACT' || finding.code === 'NATIVE_RUNTIME',
-      );
-      const health = current && (!packageUnconfirmed || connectedIds.has(id))
-        ? effectiveHealth(row, now)
-        : { status: 'UNVERIFIED' as const, unavailableCode: effectiveHealth(row, now).unavailableCode
-            ?? (current && packageUnconfirmed ? 'PACKAGE_UNCONFIRMED' : undefined) };
-      instances.set(id, health);
-      if (health.status === 'PRECHECK_RED') red.push({ id, packageReference: item.reference });
+    if (item.shared) shared.add(item.shared);
+    for (const { id, connected } of item.instances) {
+      // Authenticated endpoints are bound by the channel. Type-only
+      // candidates need package proof to affect the application verdict.
+      if (record(id, !connected).status === 'PRECHECK_RED') red.push({ id, packageReference: item.reference });
     }
     if (item.lookup && !item.lookup.errorMessage && !item.lookup.limitReached && item.instances.length > 0
       && item.instances.every(({ id }) => instances.get(id)?.status !== 'UNVERIFIED')) {
       coveredPackages += 1;
     }
   }
+  // Preserve the per-node conclusion for inspection without crediting any
+  // particular reference or treating ambiguous candidates as proven members.
+  for (const group of shared) {
+    for (const id of group.ids) record(id, false);
+  }
   const results = Array.from(instances.values(), health => health.status);
   let status: AssuranceStatus = 'UNVERIFIED';
   if (red.length) status = 'PRECHECK_RED';
-  else if (packages.length > 0 && coveredPackages === packages.length) {
+  else if (!shared.size && packages.length > 0 && coveredPackages === packages.length) {
     if (results.includes('PRECHECK_YELLOW')) status = 'PRECHECK_YELLOW';
     else if (results.includes('PRECHECK_GREEN')) status = 'PRECHECK_GREEN';
     else status = 'VERIFIED_GREEN';
   }
-  return { instanceHealth: instances, health: { status }, coveredPackages, currentConclusions, totalInstances: instances.size, red };
+  return {
+    instanceHealth: instances, shared: [...shared], health: { status },
+    coveredPackages, currentConclusions, totalInstances: instances.size, red,
+  };
 }
 
 export type Summary = ReturnType<typeof summarizeDiscovery>;
 
+export type LinkId = { kind: 'Link'; source: string; target: string };
 export type Inspection =
   | { kind: 'Overview' }
   | { kind: 'Node'; reference: string; id?: string }
-  | { kind: 'Link'; source: string; target: string; aliases: string[]; connected: boolean };
+  | { kind: 'Candidate'; id: string }
+  | { kind: 'Links'; links: LinkId[] }
+  | LinkId;
 
-type Link = Extract<Inspection, { kind: 'Link' }>;
+type Link = LinkId & { connected: boolean };
 export type Point = { x: number; y: number };
 export const cardWidth = 186;
 export const cardHeight = 64;
@@ -131,21 +157,19 @@ export function topologyLayout(packages: DiscoveredPackage[], connection?: Disco
   for (const item of packages) {
     const targets = new Map<string, Link>();
     outgoing.set(item.reference, targets);
-    const add = (target: string, alias?: string) => {
+    const add = (target: string, connected = false) => {
       if (!byRef.has(target)) return;
       let link = targets.get(target);
       if (!link) {
-        link = { kind: 'Link', source: item.reference, target, aliases: [], connected: false };
+        link = { kind: 'Link', source: item.reference, target, connected };
         links.push(link);
         targets.set(target, link);
       }
-      if (alias === undefined) link.connected = true;
-      else link.aliases.push(alias);
     };
     if (connection && item.role === 'Front Actr' && packages[1]?.role === 'Primary Service') {
-      add(packages[1].reference);
+      add(packages[1].reference, true);
     }
-    for (const dep of item.dependencies) add(dep.targetPackage, dep.alias);
+    for (const dep of item.dependencies) add(dep.targetPackage);
   }
 
   const layers: DiscoveredPackage[][] = [];
@@ -192,4 +216,31 @@ export function topologyLayout(packages: DiscoveredPackage[], connection?: Disco
       { x: side, y: b.y - 22 }, { x: b.x, y: b.y - 22 }, b] };
   });
   return { groups, paths, width: side + 16, height: Math.max(1, layers.length) * level };
+}
+
+// One hit rectangle per non-empty segment. All coordinates here are in the
+// zoomed canvas, independent of scrolling and the surrounding inspector.
+export function edgeSegments(paths: ReturnType<typeof topologyLayout>['paths'], zoom: number) {
+  return paths.flatMap(({ link, points }) => points.slice(1).flatMap((to, index) => {
+    const from = points[index];
+    const vertical = from.x === to.x;
+    const length = Math.abs(vertical ? from.y - to.y : from.x - to.x) * zoom;
+    if (!length) return [];
+    const rect = {
+      left: Math.min(from.x, to.x) * zoom - (vertical ? 10 : 0),
+      top: Math.min(from.y, to.y) * zoom - (vertical ? 0 : 10),
+      width: vertical ? 20 : length, height: vertical ? length : 20,
+    };
+    return [{ link, rect, vertical, last: index === points.length - 2, index }];
+  }));
+}
+
+export function linksAt(segments: ReturnType<typeof edgeSegments>, { x, y }: Point): LinkId[] {
+  const hits = new Set<Link>();
+  for (const { link, rect } of segments) {
+    if (x >= rect.left && x <= rect.left + rect.width && y >= rect.top && y <= rect.top + rect.height) {
+      hits.add(link);
+    }
+  }
+  return Array.from(hits, ({ source, target }) => ({ kind: 'Link', source, target }));
 }
