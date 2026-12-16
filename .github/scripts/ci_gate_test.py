@@ -1214,6 +1214,9 @@ def test_android_release_and_verify_are_wired() -> None:
     assert "package-android.sh --unsigned" in verify
     assert "verify_android_apk.sh" in verify
 
+    metro = (ROOT / "android/metro.config.js").read_text(encoding="utf-8")
+    assert "keel-native-workers.stub.js" in metro
+
 
 def test_windows_release_validates_formal_tag_with_windows_python() -> None:
     workflow = RELEASE_TRAIN_WORKFLOW.parent / "_actrium-windows-release.yml"
