@@ -46,5 +46,8 @@ uuid.workspace = true
 url = { workspace = true, features = ["serde"] }
 x509-parser = "0.18"
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true
