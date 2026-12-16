@@ -1339,8 +1339,8 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     )
     .await;
 
-    // A hosted Realm whose verified packages declare net.https / UI_OUTPUT gets
-    // signed UNCONTROLLED conclusions, and omitting net.https or Text is rejected.
+    // Text alone permits a light-green Front, while net.https makes the Service red.
+    // Both declarations must still match their signed packages.
     let red_created = create_provider_realm_with(&client, &base, token, json!({
         "app_id": RED_REALM, "application_template_id": "precheck-red", "front_package": "front", "primary_package": "service", "packages": {
             "front": selected(UI_FRONT, &ui_front_archive),
@@ -1429,7 +1429,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         .await;
     assert_eq!(
         red_front_ok.claims.as_ref().unwrap().findings[0].code,
-        "UI_OUTPUT"
+        "UNVERIFIED_HOST_EVIDENCE"
     );
     assert!(
         red_service_ok
@@ -1460,7 +1460,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         verify_actr_assurance(&red_config, &red_batch_front, &red_front.id(), now_ms())
             .unwrap()
             .result,
-        AssuranceResult::Uncontrolled as i32
+        AssuranceResult::PrecheckControlled as i32
     );
     assert_eq!(
         verify_actr_assurance(&red_config, &red_batch_service, &red_service.id(), now_ms())
@@ -1758,8 +1758,8 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             "service.call",
             vec!["Text".into()],
             KEEL_PROFILE,
-            AssuranceResult::Uncontrolled,
-            "UI_OUTPUT",
+            AssuranceResult::Unknown,
+            "UNVERIFIED_PACKAGE_ARTIFACT",
         ),
         (
             5,

@@ -326,10 +326,6 @@ impl LoadedPolicy {
             result = weaker_result(result, outcome);
             findings.push(finding(code, outcome, Some(name.clone())));
         }
-        if workload.profile == KEEL_PROFILE && !capabilities.components.is_empty() {
-            result = Uncontrolled;
-            findings.push(finding("UI_OUTPUT", Uncontrolled, None));
-        }
         if !package_verified {
             result = weaker_result(result, Unknown);
             findings.push(finding("UNVERIFIED_PACKAGE_ARTIFACT", Unknown, None));
