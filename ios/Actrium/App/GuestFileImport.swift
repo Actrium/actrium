@@ -8,6 +8,7 @@ import React
 import UIKit
 import UniformTypeIdentifiers
 
+private let importLogger = AppLogger.reactNative
 private let guestFileImportMaxBytes = 7 * 1024 * 1024
 /// Reference picks keep bytes in the native cache and read them back in
 /// chunks, so they are not bound by the inline base64 transfer limit.
@@ -22,6 +23,22 @@ struct GuestImportedFile {
     let data: Data
     let thumbnail: Data?
     let canPreview: Bool
+}
+
+/// An immutable snapshot of one cached attachment for a Service upload. The
+/// binding takes this value type once per send; chunk reads stay off the main
+/// actor and a concurrent release cannot truncate an in-flight upload.
+struct GuestUploadSnapshot: Sendable {
+    let fileId: UUID
+    let size: Int
+    let data: Data
+
+    func read(offset: Int, count: Int) throws -> Data {
+        guard offset >= 0, count >= 0, offset <= size, count <= size - offset else {
+            throw GuestFileImportFailure.unavailable
+        }
+        return data.subdata(in: offset..<(offset + count))
+    }
 }
 
 private enum GuestFileImportFailure: LocalizedError {
@@ -151,10 +168,19 @@ final class GuestFileImportModule: NSObject {
         source: String, accept: [String], multiple: Bool, cache: Bool, reference: Bool = false,
         resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
     ) {
+        importLogger.notice(
+            "[GuestFileImport] pick start tab=\(tabId) reload=\(reloadKey.intValue) "
+                + "window=\(windowId ?? "nil") source=\(source) accept=\(accept) "
+                + "multiple=\(multiple) cache=\(cache) reference=\(reference)"
+        )
         guard !tabId.isEmpty, reloadKey.intValue >= 0,
               let pickerSource = GuestFileImportPicker.Source(rawValue: source),
               accept.count <= 32, accept.allSatisfy({ (1...128).contains($0.utf8.count) }),
               pickerSource == .files || accept.isEmpty else {
+            importLogger.error(
+                "[GuestFileImport] pick rejected: invalid arguments tab=\(tabId) "
+                    + "reload=\(reloadKey.intValue) source=\(source) accept=\(accept)"
+            )
             reject("invalid_file_import", GuestFileImportFailure.invalidArguments.localizedDescription, nil)
             return
         }
@@ -162,14 +188,30 @@ final class GuestFileImportModule: NSObject {
         do {
             contentTypes = try accept.map(Self.contentType)
         } catch {
+            importLogger.error(
+                "[GuestFileImport] pick rejected: unsupported filter accept=\(accept) "
+                    + "error=\(error.localizedDescription)"
+            )
             reject("invalid_file_import", error.localizedDescription, error as NSError)
             return
         }
 
         DispatchQueue.main.async {
-            guard let window = Self.owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey.intValue),
-                  Self.activePicker == nil,
-                  let presenter = Self.presenter(in: window) else {
+            guard let window = Self.owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey.intValue) else {
+                importLogger.error(
+                    "[GuestFileImport] pick rejected: no owning window tab=\(tabId) "
+                        + "window=\(windowId ?? "nil") reload=\(reloadKey.intValue)"
+                )
+                reject("file_import_failed", "A selection dialog is already open or the tab is unavailable.", nil)
+                return
+            }
+            guard Self.activePicker == nil else {
+                importLogger.error("[GuestFileImport] pick rejected: picker already active tab=\(tabId)")
+                reject("file_import_failed", "A selection dialog is already open or the tab is unavailable.", nil)
+                return
+            }
+            guard let presenter = Self.presenter(in: window) else {
+                importLogger.error("[GuestFileImport] pick rejected: no presenter tab=\(tabId)")
                 reject("file_import_failed", "A selection dialog is already open or the tab is unavailable.", nil)
                 return
             }
@@ -180,11 +222,22 @@ final class GuestFileImportModule: NSObject {
                 Self.activePicker = nil
                 switch result {
                 case .failure(let error):
+                    importLogger.error(
+                        "[GuestFileImport] picker failed tab=\(tabId) error=\(error.localizedDescription)"
+                    )
                     reject("file_import_failed", error.localizedDescription, error as NSError)
                 case .success(let files):
+                    importLogger.notice(
+                        "[GuestFileImport] picker succeeded tab=\(tabId) count=\(files.count) "
+                            + "names=\(files.map(\.name))"
+                    )
                     // The picker can finish after a tab was closed or replaced.
                     // Do not let that late result allocate cache for a dead Guest.
                     guard Self.owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey.intValue) != nil else {
+                        importLogger.error(
+                            "[GuestFileImport] picker finished but owning window is gone tab=\(tabId) "
+                                + "window=\(windowId ?? "nil") reload=\(reloadKey.intValue)"
+                        )
                         reject("file_import_failed", GuestFileImportFailure.unavailable.localizedDescription, nil)
                         return
                     }
@@ -197,11 +250,22 @@ final class GuestFileImportModule: NSObject {
                             let stored = try Self.cache(
                                 files, tabId: tabId, reloadKey: reloadKey.intValue, windowId: windowId
                             )
+                            importLogger.notice(
+                                "[GuestFileImport] cached attachments tab=\(tabId) stored=\(stored.count) "
+                                    + "reference=\(reference)"
+                            )
                             resolve(["files": reference ? stored.map(Self.referenceItem) : stored])
                         } catch {
+                            importLogger.error(
+                                "[GuestFileImport] cache failed tab=\(tabId) "
+                                    + "error=\(error.localizedDescription)"
+                            )
                             reject("file_import_failed", error.localizedDescription, error as NSError)
                         }
                     } else {
+                        importLogger.notice(
+                            "[GuestFileImport] resolving inline files tab=\(tabId) count=\(files.count)"
+                        )
                         resolve(["files": files.map { file in
                             Self.withThumbnail([
                                 "name": file.name,
@@ -471,22 +535,45 @@ final class GuestFileImportModule: NSObject {
     ) -> UIWindow? {
         let parsedWindowId: UUID?
         if let windowId {
-            guard let id = UUID(uuidString: windowId) else { return nil }
+            guard let id = UUID(uuidString: windowId) else {
+                importLogger.debug("[GuestFileImport] owningWindow: invalid windowId=\(windowId)")
+                return nil
+            }
             parsedWindowId = id
         } else {
             parsedWindowId = nil
         }
-        guard let id = UUID(uuidString: tabId),
-              let viewModel = BrowserViewModel.instance(
-                windowId: parsedWindowId,
-                containingTabId: id,
-                reloadNonce: reloadKey
-              ),
-              !requireActive || viewModel.currentTabId == id,
-              let window = ActriumReactNativeHost.shared.cachedViewForTab(
-                  tabId: id, windowId: viewModel.windowId
-              )?.window
-        else { return nil }
+        guard let id = UUID(uuidString: tabId) else {
+            importLogger.debug("[GuestFileImport] owningWindow: invalid tabId=\(tabId)")
+            return nil
+        }
+        guard let viewModel = BrowserViewModel.instance(
+            windowId: parsedWindowId,
+            containingTabId: id,
+            reloadNonce: reloadKey
+        ) else {
+            importLogger.debug(
+                "[GuestFileImport] owningWindow: no viewModel tab=\(tabId) "
+                    + "window=\(windowId ?? "nil") reload=\(reloadKey)"
+            )
+            return nil
+        }
+        guard !requireActive || viewModel.currentTabId == id else {
+            importLogger.debug(
+                "[GuestFileImport] owningWindow: tab is not active tab=\(tabId) "
+                    + "current=\(String(describing: viewModel.currentTabId))"
+            )
+            return nil
+        }
+        guard let window = ActriumReactNativeHost.shared.cachedViewForTab(
+            tabId: id, windowId: viewModel.windowId
+        )?.window else {
+            importLogger.debug(
+                "[GuestFileImport] owningWindow: tab view has no window tab=\(tabId) "
+                    + "window=\(viewModel.windowId)"
+            )
+            return nil
+        }
         return window
     }
 
@@ -540,6 +627,26 @@ final class GuestFileImportModule: NSObject {
                 "canPreview": file.canPreview,
             ], file.thumbnail)
         }
+    }
+
+    /// Service uploads have no window ID: the JS `upload(tabId, request)` bridge
+    /// only carries the tab. A `fileId` is a freshly minted UUID that never
+    /// crosses windows, so matching tab and reload key is sufficient and a
+    /// window-scoped lookup would wrongly reject uploads from restored tabs.
+    @MainActor
+    static func uploadSnapshot(fileId: UUID, tabId: String, reloadKey: Int) throws -> GuestUploadSnapshot {
+        guard let file = cachedFiles[fileId],
+              file.tabId == tabId,
+              file.reloadKey == reloadKey else {
+            importLogger.error(
+                "[GuestFileImport] upload snapshot unavailable fileId=\(fileId) tab=\(tabId) reloadKey=\(reloadKey)"
+            )
+            throw GuestFileImportFailure.unavailable
+        }
+        importLogger.notice(
+            "[GuestFileImport] upload snapshot fileId=\(fileId) tab=\(tabId) reloadKey=\(reloadKey) size=\(file.data.count)"
+        )
+        return GuestUploadSnapshot(fileId: fileId, size: file.data.count, data: file.data)
     }
 
     @MainActor
@@ -813,6 +920,9 @@ private final class GuestFileImportPicker: NSObject {
     }
 
     func present() {
+        importLogger.notice(
+            "[GuestFileImport] present source=\(self.source.rawValue) presenterNil=\(self.presenter == nil)"
+        )
         switch source {
         case .files:
             let picker = UIDocumentPickerViewController(
@@ -831,11 +941,25 @@ private final class GuestFileImportPicker: NSObject {
             picker.delegate = self
             presenter?.present(picker, animated: true)
         }
+        // If the presenter is nil or already presenting another controller,
+        // UIKit silently drops the presentation and never calls the delegate.
+        importLogger.notice(
+            "[GuestFileImport] present returned source=\(self.source.rawValue) "
+                + "presenterNil=\(self.presenter == nil)"
+        )
     }
 
     private func finish(_ result: Result<[GuestImportedFile], Error>) {
         let complete = completion
         completion = nil
+        switch result {
+        case .success(let files):
+            importLogger.notice(
+                "[GuestFileImport] finish success count=\(files.count) names=\(files.map(\.name))"
+            )
+        case .failure(let error):
+            importLogger.error("[GuestFileImport] finish failure error=\(error.localizedDescription)")
+        }
         DispatchQueue.main.async {
             complete?(result)
         }
@@ -843,9 +967,11 @@ private final class GuestFileImportPicker: NSObject {
 
     private func read(_ urls: [URL]) {
         guard urls.count <= guestFileImportMaxCount else {
+            importLogger.error("[GuestFileImport] read rejected: too many files count=\(urls.count)")
             finish(.failure(GuestFileImportFailure.tooManyFiles))
             return
         }
+        importLogger.notice("[GuestFileImport] reading files count=\(urls.count) maxBytes=\(self.maxBytes)")
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 var remaining = self.maxBytes
@@ -863,9 +989,11 @@ private final class GuestFileImportPicker: NSObject {
 
     private func readPhotos(_ results: [PHPickerResult]) {
         guard results.count <= guestFileImportMaxCount else {
+            importLogger.error("[GuestFileImport] readPhotos rejected: too many photos count=\(results.count)")
             finish(.failure(GuestFileImportFailure.tooManyFiles))
             return
         }
+        importLogger.notice("[GuestFileImport] reading photos count=\(results.count) maxBytes=\(self.maxBytes)")
         readPhoto(results, at: 0, remaining: maxBytes, files: [])
     }
 
@@ -880,6 +1008,10 @@ private final class GuestFileImportPicker: NSObject {
         guard let type = provider.registeredTypeIdentifiers.first(where: {
             UTType($0)?.conforms(to: .image) == true
         }) else {
+            importLogger.error(
+                "[GuestFileImport] readPhoto rejected: no image type index=\(index) "
+                    + "types=\(provider.registeredTypeIdentifiers)"
+            )
             finish(.failure(GuestFileImportFailure.unreadableItem))
             return
         }
@@ -892,6 +1024,9 @@ private final class GuestFileImportPicker: NSObject {
                     results, at: index + 1, remaining: remaining - file.data.count, files: files + [file]
                 )
             } catch {
+                importLogger.error(
+                    "[GuestFileImport] readPhoto failed index=\(index) error=\(error.localizedDescription)"
+                )
                 self.finish(.failure(error))
             }
         }
@@ -901,12 +1036,32 @@ private final class GuestFileImportPicker: NSObject {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        importLogger.debug(
+            "[GuestFileImport] readFile url=\(url.lastPathComponent) scoped=\(scoped) "
+                + "isRegular=\(String(describing: values.isRegularFile)) "
+                + "size=\(String(describing: values.fileSize)) limit=\(limit)"
+        )
         guard values.isRegularFile == true, let size = values.fileSize, size <= limit else {
+            importLogger.error(
+                "[GuestFileImport] readFile rejected url=\(url.lastPathComponent) "
+                    + "isRegular=\(String(describing: values.isRegularFile)) "
+                    + "size=\(String(describing: values.fileSize)) limit=\(limit)"
+            )
             throw GuestFileImportFailure.tooLarge(limit)
         }
         let data = try Data(contentsOf: url)
-        guard data.count <= limit else { throw GuestFileImportFailure.tooLarge(limit) }
+        guard data.count <= limit else {
+            importLogger.error(
+                "[GuestFileImport] readFile actual size exceeds limit url=\(url.lastPathComponent) "
+                    + "count=\(data.count) limit=\(limit)"
+            )
+            throw GuestFileImportFailure.tooLarge(limit)
+        }
         let image = Self.inspectImage(data: data, fileExtension: url.pathExtension)
+        importLogger.debug(
+            "[GuestFileImport] readFile ok url=\(url.lastPathComponent) bytes=\(data.count) "
+                + "canPreview=\(image.canPreview) hasThumbnail=\(image.thumbnail != nil)"
+        )
         return GuestImportedFile(
             name: url.lastPathComponent, data: data,
             thumbnail: image.thumbnail, canPreview: image.canPreview
@@ -939,16 +1094,22 @@ private final class GuestFileImportPicker: NSObject {
 
 extension GuestFileImportPicker: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        importLogger.notice(
+            "[GuestFileImport] documentPicker didPick count=\(urls.count) "
+                + "names=\(urls.map(\.lastPathComponent))"
+        )
         read(urls)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        importLogger.notice("[GuestFileImport] documentPicker cancelled")
         finish(.success([]))
     }
 }
 
 extension GuestFileImportPicker: PHPickerViewControllerDelegate {
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        importLogger.notice("[GuestFileImport] photo picker didFinish count=\(results.count)")
         picker.dismiss(animated: true)
         readPhotos(results)
     }
