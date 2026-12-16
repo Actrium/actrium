@@ -177,6 +177,17 @@ def main() -> int:
         parser.error("Provide at least one of --vt-url / --vl-url (or VICTORIA_TRACES_URL / VICTORIA_LOGS_URL)")
 
     out_dir = Path(args.out)
+    if out_dir.exists():
+        if not out_dir.is_dir():
+            print(f"Error: output path '{out_dir}' exists and is not a directory", file=sys.stderr)
+            return 1
+        if any(out_dir.iterdir()):
+            print(
+                f"Error: output directory '{out_dir}' already exists and is not empty; "
+                "choose a fresh --out directory to avoid mixing previous captures",
+                file=sys.stderr,
+            )
+            return 1
     out_dir.mkdir(parents=True, exist_ok=True)
     vt_q, vl_q = _build_queries(args)
 

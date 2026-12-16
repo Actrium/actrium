@@ -80,6 +80,7 @@ if [[ ${#LOG_SPECS[@]} -eq 0 ]]; then
 fi
 
 PARSE_ARGS=()
+LOG_INDEX=0
 for spec in "${LOG_SPECS[@]}"; do
   if [[ "$spec" == *=* && ! -f "$spec" ]]; then
     svc="${spec%%=*}"
@@ -92,7 +93,9 @@ for spec in "${LOG_SPECS[@]}"; do
     echo "Error: log file not found: $src" >&2
     exit 1
   fi
-  dest="$STAGE_DIR/raw/$(basename "$src")"
+  LOG_INDEX=$((LOG_INDEX + 1))
+  safe_svc="$(printf '%s' "$svc" | tr -cs 'A-Za-z0-9._-' '_')"
+  dest="$STAGE_DIR/raw/$(printf '%02d-%s-%s' "$LOG_INDEX" "$safe_svc" "$(basename "$src")")"
   python3 -c '
 import sys, pathlib
 sys.path.insert(0, sys.argv[1])

@@ -5,10 +5,14 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
+
+import fetch_victoria
 
 from parse_text_log import parse_files
 from redact import redact_obj, redact_text
@@ -496,8 +500,126 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                         continue
                     content = zf.read(member).decode("utf-8", errors="replace")
                     self.assertNotIn("SYNTHETIC_PEM_756", content, msg=f"PEM leaked in {member}")
-                raw_log = zf.read("out/raw/test.log").decode("utf-8")
+                raw_members = [m for m in zf.namelist() if m.startswith("out/raw/") and m.endswith("test.log")]
+                self.assertEqual(len(raw_members), 1)
+                raw_log = zf.read(raw_members[0]).decode("utf-8")
                 self.assertIn("[REDACTED:PEM_PRIVATE_KEY]", raw_log)
+
+    def test_collect_local_preserves_same_named_logs_across_services(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            caller_dir = root / "caller"
+            service_dir = root / "service"
+            caller_dir.mkdir()
+            service_dir.mkdir()
+            caller_log = caller_dir / "app.log"
+            service_log = service_dir / "app.log"
+            caller_log.write_text(
+                "2026-12-15T08:59:26Z ERROR actr_hyper::wire::webrtc::signaling: CALLER_FAILURE signaling handshake returned 401\n",
+                encoding="utf-8",
+            )
+            service_log.write_text(
+                "2026-12-15T08:59:26Z INFO actr_hyper::lifecycle::node: SERVICE_OK ActrNode started successfully\n",
+                encoding="utf-8",
+            )
+            bundle_dir = root / "out"
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(self.collect_sh),
+                    "--out",
+                    str(bundle_dir),
+                    "--log",
+                    f"caller={caller_log}",
+                    "--log",
+                    f"service={service_log}",
+                    "--zip",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            zip_path = root / "out.zip"
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                raw_logs = sorted(m for m in zf.namelist() if m.startswith("out/raw/") and m.endswith("app.log"))
+                self.assertEqual(len(raw_logs), 2)
+                parsed_logs = [
+                    json.loads(line)
+                    for line in zf.read("out/logs.ndjson").decode("utf-8").splitlines()
+                    if line.strip()
+                ]
+                by_service = {rec["service"]: rec["msg"] for rec in parsed_logs}
+                self.assertIn("CALLER_FAILURE", by_service.get("caller", ""))
+                self.assertIn("SERVICE_OK", by_service.get("service", ""))
+
+    def test_fetch_victoria_rejects_nonempty_out_dir_both_orders(self) -> None:
+        sample_span = [
+            {
+                "_time": "2026-12-15T08:59:26Z",
+                "start_time_unix_nano": "1797325166000000000",
+                "trace_id": "t-span-1",
+                "span_id": "s-1",
+                "resource_attr:service.name": "actr-caller",
+                "name": "signaling.connect",
+                "duration": "1000000",
+            }
+        ]
+        sample_log = [
+            {
+                "_time": "2026-12-15T08:59:26Z",
+                "service.name": "actr-caller",
+                "severity_text": "INFO",
+                "scope.name": "actr_hyper",
+                "_msg": "sample log line",
+            }
+        ]
+
+        def fake_query(base_url: str, *_args, **_kwargs):
+            return sample_span if "vt" in base_url else sample_log
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Order 1: traces-only, then logs-only into the same dir must fail
+            dir1 = root / "order1"
+            with mock.patch.object(fetch_victoria, "_query_logsql", side_effect=fake_query):
+                with mock.patch.object(
+                    sys, "argv", ["fetch_victoria.py", "--vt-url", "https://vt.test", "--out", str(dir1)]
+                ):
+                    self.assertEqual(fetch_victoria.main(), 0)
+                with mock.patch.object(
+                    sys, "argv", ["fetch_victoria.py", "--vl-url", "https://vl.test", "--out", str(dir1)]
+                ):
+                    self.assertNotEqual(fetch_victoria.main(), 0)
+                # Fresh directory for logs-only yields text_only_degraded with 0 spans
+                dir1_fresh = root / "order1-logs"
+                with mock.patch.object(
+                    sys, "argv", ["fetch_victoria.py", "--vl-url", "https://vl.test", "--out", str(dir1_fresh)]
+                ):
+                    self.assertEqual(fetch_victoria.main(), 0)
+                facts = build_facts(dir1_fresh)
+                self.assertEqual(facts["mode"], "text_only_degraded")
+                self.assertEqual(facts["counts"]["spans"], 0)
+
+            # Order 2: logs-only, then traces-only into the same dir must fail
+            dir2 = root / "order2"
+            with mock.patch.object(fetch_victoria, "_query_logsql", side_effect=fake_query):
+                with mock.patch.object(
+                    sys, "argv", ["fetch_victoria.py", "--vl-url", "https://vl.test", "--out", str(dir2)]
+                ):
+                    self.assertEqual(fetch_victoria.main(), 0)
+                with mock.patch.object(
+                    sys, "argv", ["fetch_victoria.py", "--vt-url", "https://vt.test", "--out", str(dir2)]
+                ):
+                    self.assertNotEqual(fetch_victoria.main(), 0)
+                dir2_fresh = root / "order2-traces"
+                with mock.patch.object(
+                    sys, "argv", ["fetch_victoria.py", "--vt-url", "https://vt.test", "--out", str(dir2_fresh)]
+                ):
+                    self.assertEqual(fetch_victoria.main(), 0)
+                facts2 = build_facts(dir2_fresh)
+                self.assertEqual(facts2["mode"], "spans+logs")
+                self.assertEqual(facts2["counts"]["logs"], 0)
 
 
 if __name__ == "__main__":
