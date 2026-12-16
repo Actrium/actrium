@@ -419,6 +419,27 @@ final class SystemAboutPageTests: XCTestCase {
         XCTAssertEqual(viewModel.tabs.map(\.id), [webId])
     }
 
+    func testReloadImportedRealmTabRestartsFrontWithoutFileLookup() throws {
+        // A loaded Realm tab keeps the actr:// address, not a package path, so
+        // reload must restart the imported Front through the reload nonce
+        // instead of looking for a file at the address.
+        let realmAddress = try XCTUnwrap(URL(string: "actr://acme.com/k7m2q9xh"))
+        let realmTab = Tab(
+            title: "Realm",
+            url: realmAddress,
+            appId: "realm.acme",
+            unifiedScript: "console.log('front')",
+            guestExtractedPath: "/tmp/actr-front"
+        )
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [realmTab]
+        viewModel.currentTabId = realmTab.id
+
+        viewModel.reloadCurrentTab()
+
+        XCTAssertEqual(viewModel.tabs[0].reloadNonce, realmTab.reloadNonce + 1)
+    }
+
     func testExplicitRealmNavigationClearsDeferredRestore() throws {
         // A restored Realm tab keeps its address in `deferredRealmAddresses` so
         // selecting it retries discovery. An explicit navigation must supersede

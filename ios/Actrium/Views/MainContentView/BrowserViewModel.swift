@@ -1694,7 +1694,38 @@ class BrowserViewModel: ObservableObject {
             return
         }
 
-        logger.debug("🔄 [reloadCurrentTab] It's a source. URLReread package")
+        // Web content reloads in place; WKWebView keeps its history.
+        let scheme = sourceURL.scheme?.lowercased()
+        if scheme == "http" || scheme == "https" {
+            logger.notice("🔄 [reloadCurrentTab] Web content, reload WKWebView")
+            if let holder = webViewHolderManager.existingHolder(for: id) {
+                holder.reload()
+                holder.publishNavigationState()
+            }
+            return
+        }
+
+        // A remote Realm tab keeps its actr:// address instead of a file path.
+        // Once the verified Front is imported, a reload restarts the Guest via
+        // the reload nonce (the RN subtree is keyed on it); before that, retry
+        // the discovery / verification funnel, mirroring the macOS shell.
+        if scheme == "actr" {
+            if tabs[index].appId != nil, tabs[index].guestExtractedPath != nil {
+                logger.notice("🔄 [reloadCurrentTab] Reload the active Realm Front")
+                tabs[index].reloadNonce &+= 1
+                objectWillChange.send()
+            } else {
+                logger.notice("🔄 [reloadCurrentTab] Retry Realm discovery")
+                openRealmAddress(
+                    sourceURL.absoluteString,
+                    replacingTabId: id,
+                    recordsHistory: false
+                )
+            }
+            return
+        }
+
+        logger.debug("🔄 [reloadCurrentTab] Local package, read again")
 
         // Re-read the .actr package
         let resolvedURL = sourceURL.standardizedFileURL
