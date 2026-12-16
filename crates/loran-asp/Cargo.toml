@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Actr Service Provider control plane embedded in Loran"
 
+[features]
+test-fixtures = []
+
 [dependencies]
 asp-protocol.workspace = true
 actr-pack.workspace = true
