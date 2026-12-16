@@ -158,7 +158,7 @@ pub(super) fn verify(
         config.rootfs.kind == "layers" && config.rootfs.diff_ids.len() == image.layers.len(),
         "OCI config must provide one DiffID per image layer",
     )?;
-    let mut remaining = unpacked_limit;
+    let mut remaining = unpacked_limit.min(crate::MAX_UNPACKED_BYTES);
     for (descriptor, diff_id) in image.layers.iter().zip(&config.rootfs.diff_ids) {
         let (layer_path, layer_hash) = blob(descriptor, &layout, &mut image_files)?;
         let (actual, size) = match descriptor.media_type.as_str() {

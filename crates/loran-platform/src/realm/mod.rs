@@ -30,4 +30,5 @@ pub use turn_secret::realm_turn_secret;
 pub use validation::RealmValidationError;
 
 /// Deadline for the package verifier subprocess to download, verify, and probe a selection.
-pub const PACKAGE_VERIFICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+pub const PACKAGE_VERIFICATION_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(6 * 60 * 60);

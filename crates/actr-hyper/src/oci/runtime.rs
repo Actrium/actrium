@@ -22,7 +22,7 @@ use tokio::sync::watch;
 use super::image::ImageLease;
 use super::supervisor::{Event, GuestExit, Launch, guest_peer};
 
-const START_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const START_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const EXIT_REPORT_GRACE: Duration = Duration::from_millis(300);
 const POLICY_MAX_BYTES: u64 = 64 * 1024;
 

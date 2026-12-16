@@ -17,7 +17,8 @@ use crate::{
 };
 
 const LAUNCHCTL: &str = "/bin/launchctl";
-const START_TIMEOUT: Duration = Duration::from_secs(180);
+const START_TIMEOUT: Duration =
+    Duration::from_secs(super::PACKAGE_DOWNLOAD_TIMEOUT.as_secs() + 180);
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_DISK_FAILURES: u32 = 3;

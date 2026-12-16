@@ -106,7 +106,7 @@ macro_rules! timer_inventory {
 timer_inventory! {
     OCI_IMAGE_UNPACK => {
         id: "oci.image.unpack", owner: "oci_image", category: FailureDeadline,
-        duration: "60s", arm: "start the isolated image extractor",
+        duration: "1h", arm: "start the isolated image extractor",
         success: "extractor exits", interrupt: "attach cancellation",
         expiry: "drop the extractor process", reset: "next operation only", external: false
     },
@@ -148,7 +148,7 @@ timer_inventory! {
     },
     OCI_IPC_WRITE => {
         id: "oci.ipc.write", owner: "oci_workload", category: FailureDeadline,
-        duration: "START_TIMEOUT", arm: "write an enqueued OCI IPC frame",
+        duration: "IPC_WRITE_TIMEOUT", arm: "write an enqueued OCI IPC frame",
         success: "frame is written", interrupt: "session failure or teardown",
         expiry: "fail the OCI IPC session", reset: "next frame only", external: false
     },

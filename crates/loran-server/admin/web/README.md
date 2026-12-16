@@ -69,9 +69,9 @@ against its Publisher pins before signing an updated Profile.
 
 | Stage | Limit |
 | --- | --- |
-| Local packaging | `actr pkg pack` limits the combined non-container payloads to 64 MiB. Container packaging uses the OCI package and image limits. |
-| Publication and Realm verification | Loran hosts and the Realm verifier downloads signed archives up to 1 GiB for every Workload Profile. Allow space for the download, the private verification snapshot, and any staged OCI payload. |
-| Runtime loading | Each runtime applies its own package and resource limits. For example, Hyper defaults to a 64 MiB signed payload budget for WebAssembly components. |
+| Local packaging | `actr pkg pack` allows a 128 GiB signed archive including ZIP metadata. The unpacked budget is 256 GiB. |
+| Publication and Realm verification | Loran hosts and the Realm verifier downloads signed archives up to 128 GiB for every Workload Profile. Allow space for the download, the private verification snapshot, and any staged OCI payload. |
+| Runtime loading | Each runtime applies its own package and resource limits. For example, Hyper defaults to a 64 MiB limit on the WebAssembly component itself. |
 
 To enable Service cutovers, also set `LORAN_ADMIN_READINESS_DIR` to a directory
 managed by the deployment operator. Create one subdirectory per full App ID

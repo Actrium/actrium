@@ -163,20 +163,10 @@ impl RunCommand {
             }
             (probe.map_err(anyhow::Error::from)?, None)
         } else {
-            use tokio::io::AsyncReadExt as _;
-            let package_file = tokio::fs::File::open(&package_path).await?;
-            let limit = actr_pack::DEFAULT_MAX_VERIFIED_ENTRY_BYTES + 8 * 1024 * 1024;
-            let mut bytes = Vec::new();
-            package_file
-                .take(limit as u64 + 1)
-                .read_to_end(&mut bytes)
-                .await?;
-            if bytes.len() > limit {
-                return Err(ActrCliError::command_error(
-                    "Non-OCI archive exceeds its size limit",
-                ));
-            }
-            let package = WorkloadPackage::new(bytes);
+            let path = package_path.clone();
+            let package = tokio::task::spawn_blocking(move || WorkloadPackage::from_path(path))
+                .await
+                .map_err(anyhow::Error::from)??;
             (
                 package.manifest().map_err(anyhow::Error::from)?,
                 Some(package),
@@ -564,15 +554,13 @@ impl RunCommand {
         service_package_digest: &[u8],
         trust: &Arc<dyn actr_hyper::TrustProvider>,
     ) -> Result<actr_hyper::actrium::FrontSessionMetadata> {
-        let front_bytes = tokio::fs::read(front_package).await.map_err(|e| {
-            ActrCliError::command_error(format!(
-                "Failed to read Actrium Front package {}: {}",
-                front_package.display(),
-                e
-            ))
-        })?;
+        let path = front_package.to_owned();
+        let front_bytes =
+            tokio::task::spawn_blocking(move || actr_pack::archive::Snapshot::open(path))
+                .await
+                .map_err(anyhow::Error::from)??;
         let verified = trust
-            .verify_package_bounded(&front_bytes, actr_pack::DEFAULT_MAX_VERIFIED_ENTRY_BYTES)
+            .verify_package_bounded(&front_bytes, actr_pack::archive::addressable_limit())
             .await
             .map_err(|e| {
                 ActrCliError::command_error(format!("Failed to verify Actrium Front package: {e}"))

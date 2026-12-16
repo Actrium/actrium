@@ -33,6 +33,10 @@ pub fn verify_artifact(
         "Publisher key ID mismatch"
     );
     let file = fs::File::open(path).with_context(|| format!("open package {}", path.display()))?;
+    ensure!(
+        file.metadata()?.len() <= actr_pack::MAX_ARCHIVE_BYTES,
+        "package exceeds archive size limit"
+    );
     if expected_profile == Some("actr.container/1") {
         let archive = actr_pack::oci::OciArchive::snapshot(file, Default::default())?;
         let verified = archive.verify(&key, None)?;
@@ -50,17 +54,17 @@ pub fn verify_artifact(
         );
         return Ok(());
     }
-    let limit = actr_pack::DEFAULT_MAX_VERIFIED_ENTRY_BYTES;
-    ensure!(
-        file.metadata()?.len() <= limit as u64,
-        "package exceeds archive size limit"
-    );
-    let bytes = fs::read(path)?;
+    let len = file.metadata()?.len();
+    let bytes = actr_pack::archive::Snapshot::capture(file, len)?;
     ensure!(
         hex::encode(Sha256::digest(&bytes)) == expected.sha256,
         "archive SHA-256 mismatch"
     );
-    let verified = actr_pack::verify_runtime_package_bounded(&bytes, &key, limit)?;
+    let verified = actr_pack::verify_runtime_package_bounded(
+        &bytes,
+        &key,
+        actr_pack::archive::addressable_limit(),
+    )?;
     ensure!(
         verified.manifest.actr_type().to_string_repr() == expected.actor_type,
         "Actor type mismatch"

@@ -12,7 +12,7 @@ use crate::{PackError, actr_package::read_actr_package_manifest, read_actr_packa
 
 pub const MAX_INDEX_BYTES: u64 = 1024 * 1024;
 pub const MAX_SEGMENTS: usize = 4096;
-pub const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
+pub use crate::MAX_ARCHIVE_BYTES;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -102,7 +102,10 @@ impl Index {
             }
             let segment = hash_segment(file, blob.offset, blob.length, &mut archive_hash)?;
             require(segment.sha256 == blob.sha256, "OCI blob digest mismatch")?;
-            offset = blob.offset + blob.length;
+            offset = blob
+                .offset
+                .checked_add(blob.length)
+                .ok_or_else(|| invalid("OCI blob range overflow"))?;
             segments.push(segment);
         }
         if offset < archive_size {
@@ -129,7 +132,7 @@ impl Index {
         let size = file.metadata()?.len();
         require(
             (1..=MAX_ARCHIVE_BYTES).contains(&size),
-            "package size must be between 1 byte and 1 GiB",
+            "package size must be between 1 byte and 128 GiB",
         )?;
         let manifest = read_actr_package_file_manifest(file)?;
         if manifest.workload.profile == CONTAINER_PROFILE {

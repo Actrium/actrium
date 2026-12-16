@@ -259,9 +259,8 @@ pub struct WasmRuntimeLimits {
     /// under `run_concurrent`. `None` (default) = trap on exhaustion; the
     /// instance is rebuilt on the next entry (`WasmWorkloadV2::ensure_instance`).
     pub fuel_async_yield_interval: Option<u64>,
-    /// Max `.actr` component byte size accepted by the loader. Package
-    /// verification also uses this as both the per-entry and cumulative
-    /// decompressed budget across the binary/resources/protos/lock file.
+    /// Maximum WASM executable size accepted by the loader. Signed resources
+    /// are verified separately under the archive budget.
     /// Default 64 MiB.
     pub max_component_bytes: usize,
     /// Max concurrent component compilations process-wide. Default 4.

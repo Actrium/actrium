@@ -47,9 +47,8 @@ pub trait TrustProvider: Send + Sync + std::fmt::Debug {
     }
 
     /// Verify while limiting decompression of signed package payloads. Hyper's
-    /// workload-loading path always calls this method with its configured
-    /// `max_component_bytes`; built-in providers use that value for both each
-    /// entry and the cumulative payload set.
+    /// workload-loading path supplies the archive budget. The WASM engine
+    /// enforces its component quota separately before loading the executable.
     ///
     /// The default preserves compatibility for custom providers. Providers
     /// that decompress package entries should override it and enforce the

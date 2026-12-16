@@ -6,8 +6,8 @@ use std::{
 };
 
 use actr_pack::{
-    ACTR_PACKAGE_FORMAT_V2, ActrPackageManifest, DEFAULT_MAX_VERIFIED_ENTRY_BYTES,
-    ValidatedActrIdentity, oci::CONTAINER_PROFILE, release::validate_signing_payloads,
+    ACTR_PACKAGE_FORMAT_V2, ActrPackageManifest, MAX_ARCHIVE_BYTES, MAX_UNPACKED_BYTES,
+    ValidatedActrIdentity, release::validate_signing_payloads,
 };
 use actr_protocol::ActrType;
 use axum::{
@@ -21,9 +21,10 @@ use tokio::{io::AsyncWriteExt, task::spawn_blocking, time::timeout};
 use super::{ApiError, bad_package, error, internal};
 
 pub(super) const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
-const MAX_PAYLOAD_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_UNPACKED_LAYER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub(super) const MAX_REQUEST_BYTES: usize = MAX_PAYLOAD_BYTES as usize + 4 * MAX_MANIFEST_BYTES;
+// Multipart framing is separate from the final ZIP budget.
+pub(super) fn max_request_bytes() -> usize {
+    usize::try_from(MAX_ARCHIVE_BYTES + 4 * MAX_MANIFEST_BYTES as u64).unwrap_or(usize::MAX)
+}
 
 pub(super) struct Candidate {
     pub(super) manifest: ActrPackageManifest,
@@ -156,16 +157,19 @@ pub(super) async fn read_upload(
             .await
             .map_err(|_| timed_out())??;
     spawn_blocking(move || {
-        validate_signing_payloads(
-            &candidate.manifest,
-            staging.path(),
-            MAX_UNPACKED_LAYER_BYTES,
-        )?;
+        validate_signing_payloads(&candidate.manifest, staging.path(), MAX_UNPACKED_BYTES)?;
         Ok((candidate, staging))
     })
     .await
     .map_err(internal)?
     .map_err(bad_package)
+}
+
+fn payload_total(current: u64, next: u64) -> Result<u64, ApiError> {
+    current
+        .checked_add(next)
+        .filter(|n| *n <= MAX_ARCHIVE_BYTES)
+        .ok_or_else(too_large)
 }
 
 async fn receive(
@@ -180,11 +184,6 @@ async fn receive(
     let manifest = &candidate.manifest;
     let mut declared = BTreeMap::new();
     let mut size = 0u64;
-    let limit = if manifest.workload.profile == CONTAINER_PROFILE {
-        MAX_PAYLOAD_BYTES
-    } else {
-        DEFAULT_MAX_VERIFIED_ENTRY_BYTES as u64
-    };
     for entry in &manifest.files {
         if !Path::new(&entry.path)
             .components()
@@ -192,10 +191,7 @@ async fn receive(
         {
             return Err(invalid(format!("Invalid payload path: {}.", entry.path)));
         }
-        size = size
-            .checked_add(entry.size)
-            .filter(|size| *size <= limit)
-            .ok_or_else(too_large)?;
+        size = payload_total(size, entry.size)?;
         declared.insert(entry.path.as_str(), entry);
     }
     let mut remaining: BTreeSet<_> = declared.keys().copied().collect();
@@ -234,7 +230,9 @@ async fn receive(
         let mut received = 0u64;
         let mut hash = Sha256::new();
         while let Some(bytes) = next_chunk(&mut field).await? {
-            received += bytes.len() as u64;
+            received = received
+                .checked_add(bytes.len() as u64)
+                .ok_or_else(too_large)?;
             if received > entry.size {
                 return Err(invalid(format!(
                     "Payload size does not match manifest.toml: {}.",
@@ -268,6 +266,28 @@ mod tests {
     use futures::StreamExt;
 
     use super::*;
+
+    #[test]
+    fn signing_budget_counts_all_parts_without_changing_the_metadata_limit() {
+        assert_eq!(MAX_MANIFEST_BYTES, 1 << 20);
+        assert_eq!(
+            PACKAGE_TRANSFER_TIMEOUT,
+            std::time::Duration::from_secs(6 * 3600)
+        );
+        assert_eq!(
+            PACKAGE_TRANSFER_IDLE_TIMEOUT,
+            std::time::Duration::from_secs(30)
+        );
+        let size = payload_total(0, 100_000_000_000).unwrap();
+        assert_eq!(
+            payload_total(size, MAX_ARCHIVE_BYTES - size).unwrap(),
+            128_u64 << 30
+        );
+        assert!(payload_total(MAX_ARCHIVE_BYTES, 1).is_err());
+        assert!(payload_total(1, u64::MAX).is_err());
+        #[cfg(target_pointer_width = "64")]
+        assert!(max_request_bytes() as u64 > MAX_ARCHIVE_BYTES);
+    }
 
     const MANIFEST: &str = r#"
 format = "actr-package/2"

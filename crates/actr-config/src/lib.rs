@@ -33,7 +33,10 @@ pub mod actr_raw;
 pub mod config;
 
 mod oci;
-pub use oci::{OciActrGrant, OciDataConfig, OciHttpsGrant, OciRuntimeConfig, OciStreamGrant};
+pub use oci::{
+    MAX_ARCHIVE_BYTES, MAX_UNPACKED_BYTES, OciActrGrant, OciDataConfig, OciHttpsGrant,
+    OciRuntimeConfig, OciStreamGrant,
+};
 pub mod error;
 pub mod lock;
 pub mod parser;

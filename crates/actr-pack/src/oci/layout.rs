@@ -132,3 +132,28 @@ fn is_layout_file(name: &str) -> bool {
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         })
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn gnu_binary_size_matches_large_python_layout_members() {
+        let mut file = tempfile::tempfile().unwrap();
+        let size = 100_000_000_000u64;
+        let digest = "b".repeat(64);
+        let mut header = tar::Header::new_gnu();
+        header.set_path(format!("blobs/sha256/{digest}")).unwrap();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(size);
+        header.set_cksum();
+        // tarfile.GNU_FORMAT emits a binary length in one regular header.
+        assert_eq!(header.as_bytes()[124], 0x80);
+        file.write_all(header.as_bytes()).unwrap();
+        let len = 512 + size.div_ceil(512) * 512 + 1024;
+        file.set_len(len).unwrap();
+        file.rewind().unwrap();
+        assert_eq!(blob_ranges(file, len).unwrap(), [(512, size, digest)]);
+    }
+}

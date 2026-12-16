@@ -565,13 +565,21 @@ fn validate_sha256(value: &str) -> Result<(), PackError> {
     Ok(())
 }
 
-pub struct ActrPackOptions {
+pub struct ActrPackOptions<B = Vec<u8>> {
     pub manifest: ActrPackageManifest,
-    pub payloads: BTreeMap<String, Vec<u8>>,
+    pub payloads: BTreeMap<String, B>,
     pub signing_key: SigningKey,
 }
 
 pub fn pack_actr_package(options: &ActrPackOptions) -> Result<Vec<u8>, PackError> {
+    Ok(pack_to(options, Cursor::new(Vec::new()))?.into_inner())
+}
+
+/// Stream ZIP STORE output, including ZIP64 sizes when required.
+pub fn pack_to<B: AsRef<[u8]>, W: Write + Seek>(
+    options: &ActrPackOptions<B>,
+    writer: W,
+) -> Result<W, PackError> {
     let mut manifest = options.manifest.clone();
     if manifest.workload.profile == CONTAINER_PROFILE {
         return Err(PackError::InvalidPackage(
@@ -589,11 +597,23 @@ pub fn pack_actr_package(options: &ActrPackOptions) -> Result<Vec<u8>, PackError
             "manifest files and supplied payload paths differ".to_string(),
         ));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let total = options.payloads.values().try_fold(0_u64, |sum, payload| {
+            sum.checked_add(payload.as_ref().len() as u64)
+        });
+        if total.is_none_or(|n| n > crate::MAX_ARCHIVE_BYTES) {
+            return Err(PackError::InvalidPackage(
+                "package payloads exceed 128 GiB".into(),
+            ));
+        }
+    }
     for file in &mut manifest.files {
         let bytes = options
             .payloads
             .get(&file.path)
             .ok_or_else(|| PackError::InvalidPackage(format!("missing payload `{}`", file.path)))?;
+        let bytes = bytes.as_ref();
         file.size = bytes.len() as u64;
         file.sha256 = sha256_hex(bytes);
     }
@@ -605,28 +625,37 @@ pub fn pack_actr_package(options: &ActrPackOptions) -> Result<Vec<u8>, PackError
         options
             .payloads
             .get(path)
-            .map(Vec::as_slice)
+            .map(AsRef::as_ref)
             .ok_or_else(|| {
                 PackError::InvalidPackage(format!("missing Privacy Contract input `{path}`"))
             })
     })?;
+    if manifest_toml.len() > MAX_MANIFEST_BYTES {
+        return Err(PackError::InvalidPackage("manifest exceeds 1 MiB".into()));
+    }
     let signature = options
         .signing_key
         .sign(manifest_toml.as_bytes())
         .to_bytes();
 
-    let cursor = Cursor::new(Vec::new());
-    let mut archive = zip::ZipWriter::new(cursor);
+    let mut archive = zip::ZipWriter::new(writer);
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     archive.start_file("manifest.toml", stored)?;
     archive.write_all(manifest_toml.as_bytes())?;
     archive.start_file("manifest.sig", stored)?;
     archive.write_all(&signature)?;
     for file in &manifest.files {
-        archive.start_file(&file.path, stored)?;
-        archive.write_all(&options.payloads[&file.path])?;
+        archive.start_file(&file.path, stored.large_file(file.size >= u32::MAX as u64))?;
+        for chunk in options.payloads[&file.path].as_ref().chunks(128 * 1024) {
+            archive.write_all(chunk)?;
+        }
     }
-    Ok(archive.finish()?.into_inner())
+    let mut writer = archive.finish()?;
+    let archive_size = writer.stream_position()?;
+    if archive_size > crate::MAX_ARCHIVE_BYTES {
+        return Err(PackError::InvalidPackage("archive exceeds 128 GiB".into()));
+    }
+    Ok(writer)
 }
 
 #[derive(Debug, Clone)]
@@ -649,6 +678,10 @@ pub fn inspect_actr_package_bounded(
     max_entry_bytes: usize,
     max_total_bytes: usize,
 ) -> Result<InspectedActrPackage, PackError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if bytes.len() as u64 > crate::MAX_ARCHIVE_BYTES {
+        return Err(PackError::InvalidPackage("archive exceeds 128 GiB".into()));
+    }
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
     check_central_directory(bytes, archive.central_directory_start(), archive.len())?;
     inspect_actr_package_archive(&mut archive, max_entry_bytes, max_total_bytes)
@@ -674,7 +707,7 @@ pub fn verify_actr_package_file(
     key: &VerifyingKey,
     limit: usize,
 ) -> Result<InspectedActrPackage, PackError> {
-    if file.metadata()?.len() > limit as u64 {
+    if file.metadata()?.len() > (limit as u64).min(crate::MAX_ARCHIVE_BYTES) {
         return Err(PackError::InvalidPackage(
             "archive exceeds its byte limit".into(),
         ));
@@ -839,9 +872,10 @@ pub(crate) fn verify_actr_package_bounded(
 ) -> Result<InspectedActrPackage, PackError> {
     let inspected = inspect_actr_package_bounded(bytes, max_payload_bytes, max_payload_bytes)?;
     inspected.verify_signature(public_key)?;
-    inspected
-        .manifest
-        .read_privacy_contract(bytes, max_payload_bytes)?;
+    inspected.manifest.read_privacy_contract(
+        bytes,
+        max_payload_bytes.min(DEFAULT_MAX_VERIFIED_ENTRY_BYTES),
+    )?;
     Ok(inspected)
 }
 

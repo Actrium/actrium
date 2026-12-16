@@ -33,7 +33,8 @@ use super::permissions::{HttpsStreams, Permissions, host_request_body_limit, rea
 use super::runtime::{self, Container, GuestFailure};
 use super::streams::{Outbound, StreamPermissions, Streams, Writer};
 
-const START_TIMEOUT: Duration = Duration::from_secs(15);
+const START_TIMEOUT: Duration = super::runtime::START_TIMEOUT;
+const IPC_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const DISPATCH_TIMEOUT: Duration = Duration::from_secs(30);
 const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 static INSTANCE_BUDGET: Semaphore = Semaphore::const_new(16);
@@ -899,7 +900,7 @@ pub(super) async fn write_frames(
             if !matches!(
                 crate::timer::timeout(
                     crate::timer::ids::OCI_IPC_WRITE,
-                    START_TIMEOUT,
+                    IPC_WRITE_TIMEOUT,
                     write_outbound_frame(&mut writer, &mut item),
                 )
                 .await,
