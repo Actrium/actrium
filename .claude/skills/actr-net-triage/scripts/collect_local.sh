@@ -85,15 +85,13 @@ done
 
 PARSE_STATS="$(python3 "$SCRIPT_DIR/parse_text_log.py" "${PARSE_ARGS[@]}" --output "$OUT_DIR/logs.ndjson")"
 
-if [[ -n "$CONFIG_FILE" && -f "$CONFIG_FILE" ]]; then
-  python3 -c '
-import sys, pathlib
-sys.path.insert(0, sys.argv[1])
-from redact import redact_text
-raw = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace")
-clean, _ = redact_text(raw)
-pathlib.Path(sys.argv[3]).write_text(clean, encoding="utf-8")
-' "$SCRIPT_DIR" "$CONFIG_FILE" "$OUT_DIR/raw/config-redacted.toml"
+CONFIG_STATS='{"redaction_count":0}'
+if [[ -n "$CONFIG_FILE" ]]; then
+  if [[ ! -f "$CONFIG_FILE" ]]; then
+    echo "Error: config file not found: $CONFIG_FILE" >&2
+    exit 1
+  fi
+  CONFIG_STATS="$(python3 "$SCRIPT_DIR/redact.py" --redact-toml "$CONFIG_FILE" --output "$OUT_DIR/raw/config-redacted.json")"
 fi
 
 HAS_SPANS=0
@@ -113,6 +111,7 @@ out_dir = pathlib.Path(sys.argv[1])
 stats = json.loads(sys.argv[2])
 has_spans = bool(int(sys.argv[3]))
 spans_stats = json.loads(sys.argv[4])
+config_stats = json.loads(sys.argv[5])
 meta = {
     "schema_version": "actr-net-triage/v1",
     "source": "local",
@@ -124,12 +123,17 @@ meta = {
     },
     "parse_stats": stats,
     "spans_stats": spans_stats,
+    "config_stats": config_stats,
     "parse_coverage": stats["parse_coverage"],
-    "redaction_count": stats["redaction_count"] + spans_stats["redaction_count"],
+    "redaction_count": (
+        stats["redaction_count"]
+        + spans_stats["redaction_count"]
+        + config_stats["redaction_count"]
+    ),
 }
 (out_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 print(json.dumps(meta, ensure_ascii=False, indent=2))
-' "$OUT_DIR" "$PARSE_STATS" "$HAS_SPANS" "$SPANS_STATS"
+' "$OUT_DIR" "$PARSE_STATS" "$HAS_SPANS" "$SPANS_STATS" "$CONFIG_STATS"
 
 if [[ "$MAKE_ZIP" -eq 1 ]]; then
   (cd "$(dirname "$OUT_DIR")" && zip -qr "$(basename "$OUT_DIR").zip" "$(basename "$OUT_DIR")")

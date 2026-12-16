@@ -146,7 +146,14 @@ class LocalArchiveRedactionTests(unittest.TestCase):
             )
             config_file = root / "actr.toml"
             config_file.write_text(
-                'turn_secret = "CFG_TURN_SECRET"\nowner_invite = "CFG_INVITE_SECRET"\n',
+                'realm = "demo@localhost"\n'
+                'turn_secret = "CFG_TURN_SECRET"\n'
+                'owner_invite = "CFG_INVITE_SECRET"\n'
+                "\n"
+                "[relay]\n"
+                'token = "SYNTHETIC_TOKEN_756"\n'
+                'authorization = "Bearer CFG_BEARER_SECRET"\n'
+                'filter_level = "info"\n',
                 encoding="utf-8",
             )
             spans_file = root / "local-spans.ndjson"
@@ -210,6 +217,8 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                 "LOG_SIG_SECRET",
                 "CFG_TURN_SECRET",
                 "CFG_INVITE_SECRET",
+                "SYNTHETIC_TOKEN_756",
+                "CFG_BEARER_SECRET",
                 "SPAN_PRIVKEY_SECRET",
                 "SPAN_SIGNING_KEY_SECRET",
                 "SPAN_LORAN_SHARED_KEY_SECRET",
@@ -231,12 +240,21 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                 self.assertIn("bundle/spans.ndjson", names)
                 self.assertIn("bundle/logs.ndjson", names)
                 self.assertIn("bundle/meta.json", names)
+                self.assertIn("bundle/raw/config-redacted.json", names)
                 for member in names:
                     if member.endswith("/"):
                         continue
                     content = zf.read(member).decode("utf-8", errors="replace")
                     for secret in leaked_secrets:
                         self.assertNotIn(secret, content, msg=f"Secret {secret} leaked in {member}")
+
+                redacted_cfg = json.loads(zf.read("bundle/raw/config-redacted.json").decode("utf-8"))
+                self.assertEqual(redacted_cfg["realm"], "demo@localhost")
+                self.assertEqual(redacted_cfg["turn_secret"], "[REDACTED:FIELD]")
+                self.assertEqual(redacted_cfg["owner_invite"], "[REDACTED:FIELD]")
+                self.assertEqual(redacted_cfg["relay"]["token"], "[REDACTED:FIELD]")
+                self.assertEqual(redacted_cfg["relay"]["authorization"], "[REDACTED:FIELD]")
+                self.assertEqual(redacted_cfg["relay"]["filter_level"], "info")
 
                 spans_lines = [
                     json.loads(line)
@@ -301,6 +319,35 @@ class LocalArchiveRedactionTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("Unparseable JSON record", proc.stderr)
             self.assertFalse((bundle_dir / "spans.ndjson").exists())
+            self.assertFalse((root / "bundle.zip").exists())
+
+    def test_collect_local_fails_closed_on_malformed_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_file = root / "service.log"
+            log_file.write_text("2026-12-15T08:59:26Z INFO actr_hyper: ok\n", encoding="utf-8")
+            bad_cfg = root / "bad.toml"
+            bad_cfg.write_text('token = "UNTERMINATED_SYNTHETIC_TOKEN\n', encoding="utf-8")
+            bundle_dir = root / "bundle"
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(self.collect_sh),
+                    "--out",
+                    str(bundle_dir),
+                    "--log",
+                    f"service={log_file}",
+                    "--config",
+                    str(bad_cfg),
+                    "--zip",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("Malformed TOML config", proc.stderr)
+            self.assertFalse((bundle_dir / "raw" / "config-redacted.json").exists())
             self.assertFalse((root / "bundle.zip").exists())
 
 

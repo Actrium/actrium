@@ -9,9 +9,11 @@ spans, logs, or config summaries into a diagnostic bundle.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any, Tuple
 
@@ -44,9 +46,10 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # JSON / TOML / key=value secrets
     (
         re.compile(
-            r'(?i)(["\']?(?:private_key|secret_key|signing_key|loran_shared_key|turn_secret|'
-            r'renewal_token_secret|renewal_token|owner_invite|invite_code|password_hash|'
-            r'password|shared_secret|client_proof|x-actr-client-proof|ticket)["\']?'
+            r'(?i)(["\']?(?:private_key|secret_key|signing_key|loran_shared_key|shared_key|'
+            r'api_key|turn_secret|renewal_token_secret|renewal_token|access_token|auth_token|'
+            r'bearer_token|token|owner_invite|invite_code|password_hash|password|passwd|'
+            r'shared_secret|client_proof|x-actr-client-proof|ticket|cookie|credential)["\']?'
             r'\s*[:=]\s*["\']?)([^"\'\s,}\]]+)'
         ),
         r"\1[REDACTED:SECRET]",
@@ -177,13 +180,54 @@ def redact_ndjson_file(src: Path, dst: Path) -> dict[str, int]:
     return {"record_count": len(records), "redaction_count": redaction_total}
 
 
+def _json_default(value: Any) -> str:
+    if isinstance(value, (dt.datetime, dt.date, dt.time)):
+        return value.isoformat()
+    return str(value)
+
+
+def redact_toml_file(src: Path, dst: Path) -> dict[str, int]:
+    """Parse, validate, and recursively redact a TOML config into redacted JSON.
+
+    Fails closed (raises ValueError) on malformed TOML without writing output.
+    """
+    raw = src.read_text(encoding="utf-8")
+    try:
+        parsed = tomllib.loads(raw)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"Malformed TOML config in '{src}': {exc}") from exc
+
+    clean, redaction_total = redact_obj(parsed)
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".tmp")
+    try:
+        tmp.write_text(
+            json.dumps(clean, ensure_ascii=False, indent=2, sort_keys=True, default=_json_default)
+            + "\n",
+            encoding="utf-8",
+        )
+        tmp.replace(dst)
+    except Exception:
+        if tmp.exists():
+            tmp.unlink()
+        raise
+
+    return {"redaction_count": redaction_total}
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Structurally redact an NDJSON file")
-    parser.add_argument("--redact-ndjson", required=True, help="Input NDJSON file")
-    parser.add_argument("--output", required=True, help="Output redacted NDJSON path")
+    parser = argparse.ArgumentParser(description="Structurally redact an NDJSON or TOML file")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--redact-ndjson", help="Input NDJSON file")
+    group.add_argument("--redact-toml", help="Input TOML config file")
+    parser.add_argument("--output", required=True, help="Output redacted file path")
     args = parser.parse_args()
     try:
-        stats = redact_ndjson_file(Path(args.redact_ndjson), Path(args.output))
+        if args.redact_ndjson:
+            stats = redact_ndjson_file(Path(args.redact_ndjson), Path(args.output))
+        else:
+            stats = redact_toml_file(Path(args.redact_toml), Path(args.output))
     except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
