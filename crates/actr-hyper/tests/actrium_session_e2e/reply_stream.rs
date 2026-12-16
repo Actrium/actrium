@@ -215,7 +215,8 @@ async fn start_ordinary_service(
 
 const UPLOAD_TOTAL_BYTES: usize = 7 * 1024 * 1024;
 const UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
-const UPLOAD_CHUNKS: usize = UPLOAD_TOTAL_BYTES / UPLOAD_CHUNK_BYTES;
+const SMALL_CHUNK_UPLOAD_TOTAL_BYTES: usize = 5 * 1024 * 1024;
+const SMALL_CHUNK_UPLOAD_BYTES: usize = 16 * 1024;
 const UPLOAD_STREAM_ID: &str = "attachment-upload-7mib";
 const BEGIN_UPLOAD_ROUTE: &str = "upload.BeginUpload";
 const FINISH_UPLOAD_ROUTE: &str = "upload.FinishUpload";
@@ -223,6 +224,7 @@ const UPLOAD_OK: &[u8] = b"upload-verified";
 
 struct UploadWorkload {
     expected: Arc<Vec<u8>>,
+    expected_chunks: usize,
     stalled: Arc<Notify>,
     release_stall: Arc<Notify>,
     received: Arc<std::sync::Mutex<Vec<u8>>>,
@@ -279,9 +281,10 @@ impl actr_framework::MessageDispatcher for UploadDispatcher {
                 Ok(Bytes::from_static(ACK))
             }
             FINISH_UPLOAD_ROUTE => {
+                let expected_chunks = workload.expected_chunks;
                 let mut progress = workload.chunks_done.subscribe();
                 tokio::time::timeout(Duration::from_secs(30), async {
-                    while *progress.borrow_and_update() < UPLOAD_CHUNKS {
+                    while *progress.borrow_and_update() < expected_chunks {
                         progress.changed().await.map_err(|_| {
                             actr_protocol::ActrError::Internal("upload aborted".into())
                         })?;
@@ -292,7 +295,7 @@ impl actr_framework::MessageDispatcher for UploadDispatcher {
                 .map_err(|_| {
                     actr_protocol::ActrError::Internal("timed out waiting for upload chunks".into())
                 })??;
-                let expected_seqs: Vec<u64> = (1..=UPLOAD_CHUNKS as u64).collect();
+                let expected_seqs: Vec<u64> = (1..=expected_chunks as u64).collect();
                 let actual_seqs = workload.sequences.lock().unwrap().clone();
                 if actual_seqs != expected_seqs {
                     return Err(actr_protocol::ActrError::Internal(format!(
@@ -322,13 +325,32 @@ impl actr_framework::MessageDispatcher for UploadDispatcher {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relay_seven_mib_upload_survives_stalled_service_receiver_and_preserves_second_peer() {
+    run_relay_upload_e2e(UPLOAD_TOTAL_BYTES, UPLOAD_CHUNK_BYTES, 32).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_sixteen_kib_upload_beyond_256_frames_survives_default_relay_limits() {
+    // 5 MiB in 16 KiB chunks = 320 frames (> legacy loran-relay 256-message queue limit).
+    // Wait until >256 chunks have been pushed while the Service receiver is stalled so the
+    // Relay server queue is genuinely exercised past 256 frames.
+    run_relay_upload_e2e(
+        SMALL_CHUNK_UPLOAD_TOTAL_BYTES,
+        SMALL_CHUNK_UPLOAD_BYTES,
+        280,
+    )
+    .await;
+}
+
+async fn run_relay_upload_e2e(total_bytes: usize, chunk_bytes: usize, stall_until_sent: usize) {
+    assert_eq!(total_bytes % chunk_bytes, 0);
+    let total_chunks = total_bytes / chunk_bytes;
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .try_init();
     let mut server = TestSignalingServer::start_with_relay().await.unwrap();
     server.pause_forwarding();
 
-    let payload: Vec<u8> = (0..UPLOAD_TOTAL_BYTES)
+    let payload: Vec<u8> = (0..total_bytes)
         .map(|i| ((i.wrapping_mul(31) ^ (i >> 8)) & 0xff) as u8)
         .collect();
     let expected = Arc::new(payload);
@@ -353,12 +375,11 @@ async fn relay_seven_mib_upload_survives_stalled_service_receiver_and_preserves_
     )
     .link(UploadWorkload {
         expected: expected.clone(),
+        expected_chunks: total_chunks,
         stalled: stalled.clone(),
         release_stall: release_stall.clone(),
-        received: Arc::new(std::sync::Mutex::new(Vec::with_capacity(
-            UPLOAD_TOTAL_BYTES,
-        ))),
-        sequences: Arc::new(std::sync::Mutex::new(Vec::with_capacity(UPLOAD_CHUNKS))),
+        received: Arc::new(std::sync::Mutex::new(Vec::with_capacity(total_bytes))),
+        sequences: Arc::new(std::sync::Mutex::new(Vec::with_capacity(total_chunks))),
         chunks_done: Arc::new(chunks_done),
     })
     .await
@@ -443,16 +464,15 @@ async fn relay_seven_mib_upload_survives_stalled_service_receiver_and_preserves_
         ACK
     );
 
-    // Stream all 7 MiB (112 x 64 KiB chunks > 16) over Relay while the Service
-    // receiver is stalled on chunk 1.
+    // Stream all chunks over Relay while the Service receiver is stalled on chunk 1.
     let (sent_tx, mut sent_rx) = tokio::sync::watch::channel(0usize);
     let send_ctx = uploader_ctx.clone();
     let send_target = target.clone();
     let send_payload = expected.clone();
     let sender = tokio::spawn(async move {
-        for index in 0..UPLOAD_CHUNKS {
-            let start = index * UPLOAD_CHUNK_BYTES;
-            let end = start + UPLOAD_CHUNK_BYTES;
+        for index in 0..total_chunks {
+            let start = index * chunk_bytes;
+            let end = start + chunk_bytes;
             send_ctx
                 .send_data_chunk(
                     &Dest::Peer(send_target.clone()),
@@ -474,20 +494,15 @@ async fn relay_seven_mib_upload_survives_stalled_service_receiver_and_preserves_
         .await
         .expect("Service receiver should stall on chunk 1");
 
-    // Wait until the uploader has pushed more than 16 chunks while the Service
-    // stream callback is still stalled. With default node capacities (64 stream
-    // worker slots + 100 lane slots), downstream queues can absorb these chunks;
-    // Relay-queue backlog past 16 slots is exercised deterministically by the
-    // 200-frame unit test in `wire/relay_tests.rs`, while this E2E test verifies
-    // 7 MiB Relay upload integrity, ordered delivery, `FinishUpload`, and
-    // concurrent second-peer RPC progress.
+    // Wait until the uploader has pushed `stall_until_sent` chunks while the Service
+    // stream callback is still stalled.
     tokio::time::timeout(Duration::from_secs(10), async {
-        while *sent_rx.borrow_and_update() < 32 {
+        while *sent_rx.borrow_and_update() < stall_until_sent {
             sent_rx.changed().await.unwrap();
         }
     })
     .await
-    .expect("uploader should push more than 16 chunks while receiver is stalled");
+    .expect("uploader should push past stall threshold while receiver is stalled");
 
     // Second peer continues making progress over the shared Relay while upload is stalled.
     assert_eq!(
