@@ -441,7 +441,13 @@ class RealmDiscoverySession(
         instances: List<Instances>,
         discoveryId: Long?,
     ): JSONObject {
+        val profile = JSONObject(source.profileJson)
+        val app = JSONObject()
+        for (field in listOf("displayName", "providerId", "profileSequence", "verifierUrl")) {
+            if (profile.has(field)) app.put(field, profile.getString(field))
+        }
         val snapshot = JSONObject()
+            .put("app", app)
             .put("realm", source.realm)
             .put("frontPackage", source.frontPackage)
             .put("primaryPackage", source.primaryPackage)

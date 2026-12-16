@@ -15,7 +15,9 @@ internal sealed partial class ActrTabService
         var packages = profile.packages.Select(package => new ActrDiscoveryPackage(package.reference, package.actrType,
             package.dependencies.Select(dependency => new ActrDiscoveryDependency(dependency.alias, dependency.targetPackage)).ToArray()))
             .ToArray();
-        var snapshot = new ActrDiscoverySnapshot(RealmName, profile.frontPackage, profile.primaryPackage, packages, []);
+        var app = new ActrDiscoveryApp(profile.displayName, profile.providerId,
+            profile.sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), profile.verifier?.url);
+        var snapshot = new ActrDiscoverySnapshot(RealmName, profile.frontPackage, profile.primaryPackage, packages, [], App: app);
         await publish(new { kind = "profile", snapshot }).ConfigureAwait(false);
 
         try

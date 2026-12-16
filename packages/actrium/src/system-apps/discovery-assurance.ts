@@ -58,6 +58,7 @@ export const assuranceReasons: Record<string, string> = {
   ASSURANCE_EXPIRED: 'The signed conclusion has expired',
   ASSURANCE_INVALID: 'The signed conclusion could not be verified',
   ASSURANCE_QUERY_LIMIT: 'The batch limit was reached before this instance could be checked',
+  PACKAGE_UNCONFIRMED: 'This candidate is not confirmed as an instance of the selected package',
   MEMBERS_UNCONFIRMED: 'Application members are unconfirmed',
   MEMBER_ASSURANCE_UNAVAILABLE: 'A member lacks a current signed conclusion',
   VERIFIER_NOT_CONFIGURED: 'This Realm has no Verifier to check package permissions.',

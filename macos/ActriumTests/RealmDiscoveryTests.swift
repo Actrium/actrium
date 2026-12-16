@@ -181,6 +181,10 @@ struct RealmDiscoveryTests {
         }
         let snapshot = result.snapshot
         let results = Dictionary(uniqueKeysWithValues: snapshot.instances.map { ($0.actrType, $0) })
+        #expect(snapshot.app?.displayName == profile.displayName)
+        #expect(snapshot.app?.providerId == profile.providerId)
+        #expect(snapshot.app?.profileSequence == String(profile.sequence))
+        #expect(snapshot.app?.verifierUrl == profile.verifier?.url)
         #expect(snapshot.packages.count == 6)
         #expect(snapshot.packages.first { $0.reference == "worker" }?.dependencies == [
             .init(alias: "nested", targetPackage: "nested"),

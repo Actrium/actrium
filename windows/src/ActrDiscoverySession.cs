@@ -7,9 +7,11 @@ internal sealed record ActrDiscoveryPackage(string Reference, string ActrType, A
 internal sealed record ActrDiscoveryConnection(string FrontId, string ServiceId, string Kind);
 internal sealed record ActrDiscoveryInstances(
     string ActrType, string[] ActrIds, bool LimitReached = false, string? ErrorMessage = null);
+internal sealed record ActrDiscoveryApp(string DisplayName, string ProviderId, string ProfileSequence, string? VerifierUrl);
 internal sealed record ActrDiscoverySnapshot(
     string Realm, string FrontPackage, string PrimaryPackage, ActrDiscoveryPackage[] Packages,
-    ActrDiscoveryInstances[] Instances, ActrDiscoveryConnection? Connection = null, Guid? DiscoveryId = null);
+    ActrDiscoveryInstances[] Instances, ActrDiscoveryConnection? Connection = null, Guid? DiscoveryId = null,
+    ActrDiscoveryApp? App = null);
 
 internal static class ActrDiscoveryGraph
 {

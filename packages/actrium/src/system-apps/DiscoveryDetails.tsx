@@ -1,67 +1,192 @@
-import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { Inspection } from './DiscoveryTopology';
-import type { DiscoverySnapshot, summarizeDiscovery } from './discovery-graph';
+import React, { useEffect, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  assuranceError, assuranceReasons, type AssuranceBridge, type AssuranceEvidence, type AssuranceScope,
+  type Health, type NodeHealth,
+} from './discovery-assurance';
+import type { DiscoveredPackage, DiscoverySnapshot, Inspection, Summary } from './discovery-graph';
+import { appearance, Indicator } from './DiscoveryTopology';
 
-type Summary = ReturnType<typeof summarizeDiscovery>;
+type Props = {
+  selection: Inspection;
+  snapshot: DiscoverySnapshot;
+  packages: DiscoveredPackage[];
+  summary: Summary;
+  title: string;
+  application: Health;
+  reason?: string;
+  error?: string;
+  discovering: boolean;
+  row?: NodeHealth;
+  scope?: AssuranceScope;
+  reviewId?: string;
+  bridge?: Partial<AssuranceBridge>;
+  inspect(value?: Inspection): void;
+};
 
-function describe(selection: Inspection, snapshot: DiscoverySnapshot, summary: Summary, error?: string) {
-  const { connection, packages } = snapshot;
-  const status = (id: string) => summary.instanceHealth.get(id)?.status ?? 'UNVERIFIED';
-  switch (selection.kind) {
-    case 'Overview':
-      return ['Overview', snapshot.realm, 'Precheck · ' + summary.health.status,
-        'Covered packages · ' + summary.coveredPackages + '/' + packages.length,
-        ...summary.red.map(row => 'Failed · ' + row.packageReference + ' · ' + row.id),
-        ...(error ? [error] : []),
-        ...snapshot.instances.flatMap(row => row.errorMessage ? [row.actrType + ' · ' + row.errorMessage] : []),
-        ...packages.map(item => item.reference + ' · ' + item.actrType)];
-    case 'Connection':
-      return connection && [connection.kind === 'rpc' ? 'Authenticated RPC' : 'Authenticated Attach',
-        'Source · ' + connection.frontId, 'Source precheck · ' + status(connection.frontId),
-        'Target · ' + connection.serviceId, 'Target precheck · ' + status(connection.serviceId)];
-    case 'Dependency':
-      return [selection.source + ' → ' + selection.target, 'Dependency alias · ' + selection.alias];
-    case 'Package': {
-      const item = packages.find(entry => entry.reference === selection.reference);
-      return item && ['Package · ' + item.reference, item.actrType,
-        ...item.dependencies.map(dep => 'Dependency · ' + dep.alias + ' → ' + dep.targetPackage)];
-    }
-    case 'Instance': {
-      const authenticated = connection && [connection.frontId, connection.serviceId].includes(selection.id);
-      const lookup = snapshot.instances.find(entry => entry.actrIds.includes(selection.id));
-      return (authenticated || lookup) && ['Instance · ' + selection.id,
-        authenticated ? 'Authenticated endpoint' : 'Discovered by type',
-        'Precheck · ' + status(selection.id)];
-    }
-  }
+function Field({ label, value }: { label: string; value?: string | null }) {
+  return value ? <View style={styles.field}>
+    <Text style={styles.label}>{label}</Text><Text selectable style={styles.text}>{value}</Text>
+  </View> : null;
 }
 
-export function DiscoveryDetails({ selection, snapshot, summary, error, inspect }: {
-  selection?: Inspection; snapshot: DiscoverySnapshot; summary: Summary; error?: string; inspect(value?: Inspection): void;
-}) {
-  const [raw, setRaw] = useState(false);
-  const lines = selection && describe(selection, snapshot, summary, error);
-  return (
-    <View style={styles.panel}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: !!lines }}
-        onPress={() => inspect(lines ? undefined : { kind: 'Overview' })}>
-        <Text style={styles.title}>{lines ? '▾' : '▸'} Developer details</Text>
+function Verdict({ health, code }: { health: Health; code?: string }) {
+  const reason = code ?? health.unavailableCode;
+  return <>
+    <View style={styles.row}>
+      <Indicator id="detail-status" health={health} />
+      <Text style={styles.text}>{(appearance[health.status] ?? appearance.UNVERIFIED).label}</Text>
+    </View>
+    {reason && <Text selectable style={styles.text}>{assuranceReasons[reason] ?? reason}</Text>}
+  </>;
+}
+
+function Evidence({ row, scope, reviewId, bridge }: Pick<Props, 'row' | 'scope' | 'reviewId' | 'bridge'>) {
+  const [evidence, setEvidence] = useState<AssuranceEvidence>();
+  const [error, setError] = useState<string>();
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    if (!evidence) return;
+    const timer = setTimeout(() => setEvidence(undefined), Math.max(0, evidence.expiresAtMs - Date.now()));
+    return () => clearTimeout(timer);
+  }, [evidence]);
+  if (!row?.stateDigestHex || !scope || !reviewId || !bridge?.queryActrAssuranceDetail) return null;
+  const query = async () => {
+    if (!row.stateDigestHex || !bridge.queryActrAssuranceDetail) return;
+    setLoading(true);
+    setError(undefined);
+    try {
+      const result = await bridge.queryActrAssuranceDetail({
+        ...scope, reviewId, actrId: row.actrId, expectedStateDigestHex: row.stateDigestHex,
+      });
+      const value = result.evidence;
+      if (result.reviewId !== reviewId || value.actrId !== row.actrId
+        || value.stateDigestHex !== row.stateDigestHex || value.expiresAtMs <= Date.now()) {
+        setError('STATE_CHANGED');
+      } else setEvidence(value);
+    } catch (failure) {
+      setError(assuranceError(failure));
+    } finally {
+      setLoading(false);
+    }
+  };
+  return evidence ? <>
+    <Field label="Runtime" value={[evidence.workloadProfile, evidence.workloadVersion].filter(Boolean).join(' · ')} />
+    <Field label="Requested permissions" value={evidence.requestedCapabilities.map(capability =>
+      capability.id + (capability.optional ? ' (optional)' : '')).join('\n')} />
+    <Field label="Components" value={evidence.components.join(', ')} />
+    <Field label="State digest" value={evidence.stateDigestHex} />
+    <Field label="Verifier" value={evidence.verifierUrl} />
+    <Field label="Evidence valid until" value={new Date(evidence.expiresAtMs).toLocaleString()} />
+  </> : <>
+    {error && <Text accessibilityRole="alert" style={styles.text}>{assuranceReasons[error] ?? error}</Text>}
+    <Pressable accessibilityRole="button" disabled={loading} onPress={query}>
+      <Text style={styles.action}>{loading ? 'Checking access…' : 'Show evidence'}</Text>
+    </Pressable>
+  </>;
+}
+
+function Contents(props: Props) {
+  const { snapshot, title, selection, summary, application, reason, packages, row, inspect } = props;
+  const { app, connection } = snapshot;
+  if (selection.kind === 'Overview') return <>
+    <Field label="Application" value={title} />
+    <Field label="App ID / Realm" value={snapshot.realm} />
+    <Field label="Provider" value={app?.providerId} />
+    <Field label="Profile sequence" value={app?.profileSequence} />
+    <Field label="Verifier" value={app?.verifierUrl} />
+    <Text style={styles.label}>Local summary of verified node results</Text>
+    <Verdict health={summary.health} />
+    <Text style={styles.text}>
+      {summary.coveredPackages}/{packages.length} packages covered · {summary.currentConclusions}/{summary.totalInstances} instances with signed conclusions
+    </Text>
+    {summary.red.map(({ id, packageReference }) => (
+      <Pressable key={id} accessibilityRole="button"
+        onPress={() => inspect({ kind: 'Node', reference: packageReference, id })}>
+        <Text style={styles.action}>View finding · {packageReference} · {id}</Text>
       </Pressable>
-      {lines && <>
-        {lines.map((line, i) => <Text key={i} selectable style={styles.line}>{line}</Text>)}
+    ))}
+    {packages.map(item => {
+      const issue = item.lookup?.errorMessage || (item.lookup?.limitReached ? 'Instance lookup limit reached'
+        : !item.instances.length ? (item.lookup ? 'No instances discovered' : 'Instances unchecked') : undefined);
+      return issue && <Pressable key={item.reference} accessibilityRole="button"
+        onPress={() => inspect({ kind: 'Node', reference: item.reference })}>
+        <Text style={styles.action}>{item.reference} · {issue}</Text>
+      </Pressable>;
+    })}
+    <Text style={styles.label}>Verifier application assurance</Text>
+    <Verdict health={application} code={reason} />
+    <Field label="Discovery" value={props.error} />
+  </>;
+  if (selection.kind === 'Link') return <>
+    <Field label="Packages" value={selection.source + ' → ' + selection.target} />
+    <Field label="Declared dependencies" value={selection.aliases.join(', ')} />
+    {selection.connected && connection ? <>
+      <Field label="Authenticated channel" value={connection.kind === 'rpc' ? 'RPC' : 'Attach'} />
+      <Field label="From" value={connection.frontId} />
+      <Field label="To" value={connection.serviceId} />
+    </> : <Text style={styles.text}>Declared by the App Profile. No live connection has been confirmed.</Text>}
+  </>;
+
+  const item = packages.find(p => p.reference === selection.reference);
+  if (!item) return null;
+  const instance = item.instances.find(i => i.id === selection.id);
+  const health = instance && summary.instanceHealth.get(instance.id);
+  const missing = props.discovering ? 'Discovering instances…' : item.lookup?.errorMessage
+    || (item.lookup ? 'No instances discovered' : 'Instances unchecked');
+  return <>
+    {!instance && !item.instances.length && <Verdict health={{ status: 'UNVERIFIED' }} />}
+    {health && <Verdict health={health} code={health.unavailableCode ??
+      (health.status === 'UNVERIFIED' && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined)} />}
+    {row?.findings.map(({ code, capabilityId }, i) => (
+      <Text selectable key={i} style={styles.text}>
+        {assuranceReasons[code] ?? code}{capabilityId ? ' · ' + capabilityId : ''}
+      </Text>
+    ))}
+    <Field label="Package" value={item.reference} />
+    <Field label="Version" value={item.actrType.split('@')[1]} />
+    <Field label="Role" value={item.role ?? 'Service'} />
+    <Field label="Actr type" value={item.actrType} />
+    <Field label="ActrId" value={instance?.id} />
+    <Field label="Discovery" value={instance ? (instance.connected ? 'Authenticated endpoint' : 'Discovered by type')
+      : item.instances.length ? undefined : missing} />
+    <Field label="Lookup" value={item.lookup?.limitReached ? 'Instance lookup limit reached' :
+      item.instances.length ? item.lookup?.errorMessage : undefined} />
+    <Field label="Declared dependencies" value={item.dependencies.map(dep => dep.alias + ' → ' + dep.targetPackage).join('\n')} />
+    <Field label="Valid until" value={row?.validUntilMs ? new Date(row.validUntilMs).toLocaleString() : undefined} />
+    <Evidence key={props.reviewId} {...props} />
+  </>;
+}
+
+export function DiscoveryDetails(props: Props) {
+  const [raw, setRaw] = useState(false);
+  return (
+    <View style={styles.drawer}>
+      <View style={styles.header}>
+        <Text accessibilityRole="header" style={styles.title}>
+          {props.selection.kind === 'Overview' ? 'Application details' : props.selection.kind === 'Node' ? 'Node details' : 'Connection details'}
+        </Text>
+        <Pressable accessibilityRole="button" onPress={() => props.inspect()}><Text style={styles.action}>Close</Text></Pressable>
+      </View>
+      <ScrollView contentContainerStyle={styles.content}>
+        <Contents {...props} />
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: raw }} onPress={() => setRaw(!raw)}>
           <Text style={styles.action}>{raw ? 'Hide JSON' : 'Raw JSON'}</Text>
         </Pressable>
-        {raw && <Text selectable style={styles.line}>{JSON.stringify(snapshot, null, 2)}</Text>}
-      </>}
+        {raw && <Text selectable style={styles.text}>{JSON.stringify(props.snapshot, null, 2)}</Text>}
+      </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  panel: { width: '100%', maxWidth: 960, backgroundColor: '#202735', borderRadius: 8, gap: 10, padding: 14 },
-  title: { color: '#f2f4f8', fontSize: 15, fontWeight: '600' },
-  line: { color: '#c7d1e0', fontSize: 13 },
-  action: { color: '#93c5fd', fontSize: 13, paddingVertical: 5 },
+  drawer: { width: 350, maxWidth: '100%', backgroundColor: '#1c2432', borderLeftWidth: 1, borderColor: '#344156' },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 18 },
+  title: { fontSize: 18, fontWeight: '600', color: '#f5f7fb' },
+  content: { padding: 18, paddingTop: 4, gap: 16 },
+  field: { gap: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  label: { fontSize: 12, color: '#a1b0c6', fontWeight: '600' },
+  text: { fontSize: 14, lineHeight: 21, color: '#e0e7ef', flexShrink: 1 },
+  action: { fontSize: 14, color: '#a8ccff', paddingVertical: 7 },
 });
