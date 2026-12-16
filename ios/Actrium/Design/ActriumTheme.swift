@@ -24,6 +24,14 @@ enum ActriumTheme {
         Color.themed(light: "#FFFFFF", dark: "#1E1E1E")
     }
 
+    /// Background of the runtime-hosted Library pages (History / Bookmarks).
+    /// Mirrors `pageBackground` in `packages/actrium/src/runtime-host/LibraryPage.tsx`;
+    /// the phone shell paints its chrome with the same colour so the page reads
+    /// as one full-screen surface. Keep both in sync.
+    static var libraryPageBackground: Color {
+        Color.themed(light: "#F6F8FA", dark: "#17181B")
+    }
+
     /// Overview card background. macOS: `AppColors.overviewCardBackground`.
     static var cardBackground: Color {
         Color.themed(light: "#FFFFFF", dark: "#1E1E1E")

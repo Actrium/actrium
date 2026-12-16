@@ -238,6 +238,10 @@ class HomeActivity : AppCompatActivity() {
     private lateinit var startPageView: StartPageView
     /** The address field owns focus: the bar is in its editing layout. */
     private var isEditingAddress = false
+    /** Tracks the keyboard so dismissing it ends address editing. */
+    private var addressKeyboardVisible = false
+    /** Tallest content height seen, the baseline for keyboard detection. */
+    private var addressRootHeight = 0
     /** Whether the back circle was expanded into the back/forward pair. */
     private var navAreaExpanded = false
     private var pendingExport: PendingExport? = null
@@ -696,6 +700,18 @@ class HomeActivity : AppCompatActivity() {
                 ime.bottom,
             )
             insets
+        }
+        // adjustResize shrinks the window instead of reporting IME insets,
+        // so the content height is the keyboard signal: any drop from the
+        // tallest seen height means the keyboard is covering the content.
+        binding.root.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            val height = view.height
+            if (addressRootHeight == 0 || height > addressRootHeight) addressRootHeight = height
+            val keyboardShowing = addressRootHeight - height > dp(120)
+            if (addressKeyboardVisible && !keyboardShowing && isEditingAddress) {
+                exitAddressEditing()
+            }
+            addressKeyboardVisible = keyboardShowing
         }
     }
 
@@ -1691,9 +1707,15 @@ class HomeActivity : AppCompatActivity() {
         if (editing) {
             binding.ivAddressLeading.visibility = View.GONE
             binding.ivAddressTrailing.visibility = View.GONE
+            // The clear button belongs to the focused field only; the white
+            // circle matches the address text, the glyph the pill behind it.
             binding.ivClear.visibility =
-                if (binding.etAddress.text.isNotEmpty()) View.VISIBLE else View.GONE
-            binding.ivClear.setColorFilter(Color.parseColor("#8E8E93"))
+                if (binding.etAddress.hasFocus() && binding.etAddress.text.isNotEmpty()) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
+            binding.ivClear.setColorFilter(Color.parseColor("#3A3A3C"))
             binding.ivBack.visibility = View.GONE
             binding.llNavButtons.visibility = View.GONE
             binding.ivTabs.setImageResource(R.drawable.ic_close)
@@ -1758,12 +1780,73 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun refreshCurrentPage() {
-        if (currentWebTabId != null) {
-            webView.reload()
-            return
+        when (val refresh = GuestRefreshPolicy.resolve(currentWebTabId, GuestTabStore.activeTab())) {
+            GuestRefresh.Web -> webView.reload()
+            is GuestRefresh.LoadedGuest -> refreshLoadedGuest(refresh.tab)
+            is GuestRefresh.Navigate -> submitNavigation(refresh.address)
+            GuestRefresh.Ignored -> Unit
         }
-        val active = GuestTabStore.activeTab() ?: return
-        submitNavigation(active.address)
+    }
+
+    /**
+     * Rebuilds a loaded guest from its verified package as a new Front
+     * revision (macOS reloadCurrentTab's reload nonce). The Realm is not
+     * resolved again, so a retired Realm cannot fail a live tab.
+     */
+    private fun refreshLoadedGuest(tab: GuestTabStore.GuestTab) {
+        val previousRegistration = frontRevisionRegistry.registration(tab.tabId)
+        val frontRevision = UUID.randomUUID().toString()
+        val attachmentId = UUID.randomUUID().toString()
+        latestGuestAttachRevision = frontRevision
+        showGuestSurface(
+            tabId = tab.tabId,
+            fingerprint = tab.fingerprint!!,
+            packageBytes = tab.packageBytes!!,
+            profileJson = profileWithScrollOffsets(tab),
+            frontRevision = frontRevision,
+            attachmentId = attachmentId,
+            reuseLoaded = false,
+            shouldEmbed = { latestGuestAttachRevision == frontRevision },
+            beforeCommit = {
+                // The previous Front keeps serving the tab while the rebuild
+                // is staged; ownership moves in one step at commit.
+                closeGuestSessions(setOf(tab.tabId))
+                frontRevisionRegistry.activate(tab.tabId, frontRevision, attachmentId)
+            },
+        ) { result, errorMessage, embedded ->
+            val isCurrent = latestGuestAttachRevision == frontRevision
+            if (result == RendererAttachResult.ATTACHED) {
+                if (isCurrent) latestGuestAttachRevision = null
+                GuestTabStore.upsert(
+                    GuestTabStore.GuestTab(
+                        tabId = tab.tabId,
+                        title = tab.title,
+                        address = tab.address,
+                        fingerprint = tab.fingerprint,
+                        packageBytes = tab.packageBytes,
+                        profileJson = tab.profileJson,
+                        frontRevision = frontRevision,
+                        scrollOffsets = tab.scrollOffsets,
+                    ),
+                    activate = embedded,
+                )
+                updateNavButtons()
+                return@showGuestSurface
+            }
+            if (!isCurrent) {
+                // A newer attach owns the surface; only drop this attempt's
+                // registration if it is still the active one.
+                frontRevisionRegistry.closeAttachmentIfCurrent(tab.tabId, frontRevision, attachmentId)
+                return@showGuestSurface
+            }
+            latestGuestAttachRevision = null
+            closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
+            restorePreviousRegistration(previousRegistration)
+            presentError(
+                "Could Not Refresh Guest",
+                errorMessage ?: "The Guest could not be refreshed.",
+            )
+        }
     }
 
     private fun pageAddress(): String? =
@@ -1995,10 +2078,10 @@ class HomeActivity : AppCompatActivity() {
         val web = currentWebTabId != null
         val backEnabled = (web && webView.canGoBack()) || history?.backStack?.isNotEmpty() == true
         val forwardEnabled = (web && webView.canGoForward()) || history?.forwardStack?.isNotEmpty() == true
+        // The glyphs keep the same black tint as the rest of the bar; the
+        // disabled state only stops the taps.
         binding.ivNavBack.isEnabled = backEnabled
-        binding.ivNavBack.imageAlpha = if (backEnabled) 255 else 77
         binding.ivNavForward.isEnabled = forwardEnabled
-        binding.ivNavForward.imageAlpha = if (forwardEnabled) 255 else 77
     }
 
     companion object {

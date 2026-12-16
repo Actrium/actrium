@@ -1,22 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#FFFFFF">
+    android:background="#FFFFFF"
+    android:orientation="vertical">
 
     <!-- Guest content area: the .actr guest (guest.bundle.js via KeelHost)
-         will render here in the next step. -->
+         renders here. The embedded renderer surface is z-ordered above this
+         window, so the content area ends above the bottom bar; otherwise the
+         guest surface covers the address bar and swallows its taps. -->
     <FrameLayout
         android:id="@+id/flGuestContent"
         android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_height="0dp"
+        android:layout_weight="1" />
 
     <!-- Bottom bar: back / address pill / tabs -->
     <LinearLayout
         android:id="@+id/llBottomBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
         android:background="#FFFFFF"
         android:gravity="center_vertical"
         android:orientation="horizontal"
@@ -26,7 +29,10 @@
 
         <FrameLayout
             android:layout_width="wrap_content"
-            android:layout_height="44dp">
+            android:layout_height="52dp"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:padding="4dp">
 
             <ImageView
                 android:id="@+id/ivBack"
@@ -43,7 +49,7 @@
                 android:id="@+id/llNavButtons"
                 android:layout_width="wrap_content"
                 android:layout_height="44dp"
-                android:background="@drawable/bg_home_address_pill"
+                android:background="@drawable/bg_home_nav_pill"
                 android:elevation="2dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
@@ -109,10 +115,12 @@
 
             <ImageView
                 android:id="@+id/ivClear"
-                android:layout_width="22dp"
-                android:layout_height="22dp"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
                 android:layout_marginStart="4dp"
+                android:background="@drawable/bg_home_circle_button"
                 android:contentDescription="Clear"
+                android:padding="5dp"
                 android:src="@drawable/ic_close"
                 android:visibility="gone" />
 
@@ -135,4 +143,4 @@
             android:padding="12dp"
             android:src="@drawable/ic_home_tabs" />
     </LinearLayout>
-</FrameLayout>
+</LinearLayout>
