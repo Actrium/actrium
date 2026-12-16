@@ -31,6 +31,8 @@ struct PhoneTabListView: View {
     @State private var groupNameDraft = ""
     @State private var isSearchActive = false
     @State private var searchText = ""
+    @State private var isScrubbingGroups = false
+    @State private var groupBarWidth: CGFloat = 1
     @FocusState private var isSearchFieldFocused: Bool
     @Namespace private var segmentNamespace
 
@@ -125,7 +127,7 @@ struct PhoneTabListView: View {
                     Divider()
 
                     Button {
-                        openSystemSettings()
+                        openSystemTab(.settings)
                     } label: {
                         Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
                     }
@@ -259,52 +261,122 @@ struct PhoneTabListView: View {
 
     // MARK: - Bottom bar
 
+    private var allGroupEntries: [(id: UUID?, title: String)] {
+        var entries: [(id: UUID?, title: String)] = [(nil, "No Tab Group")]
+        for group in viewModel.tabGroups {
+            entries.append((group.id, group.name.isEmpty ? "Tab Group" : group.name))
+        }
+        return entries
+    }
+
+    private var displayedGroupEntries: [(id: UUID?, title: String)] {
+        let all = allGroupEntries
+        if isScrubbingGroups || all.count <= 2 {
+            return all
+        }
+        let second = all.first(where: { $0.id == selectedGroupId && $0.id != nil }) ?? all[1]
+        return [all[0], second]
+    }
+
     private var bottomBar: some View {
         HStack(spacing: 8) {
-            circleControl("plus", accessibility: "New Tab", action: addTab)
+            if !isScrubbingGroups {
+                circleControl("plus", accessibility: "New Tab", action: addTab)
+                    .transition(.scale.combined(with: .opacity))
+            }
 
-            // The middle is the tab-group switcher: "Tabs" plus one entry per
-            // group. Entries cap at the old segment's width and scroll
-            // sideways once there are more than fit.
             groupSwitcher
                 .frame(maxWidth: .infinity)
 
-            Button(action: onDone) {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: controlSize, height: controlSize)
-                    .background(Circle().fill(Color.accentColor))
+            if !isScrubbingGroups {
+                Button(action: onDone) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: controlSize, height: controlSize)
+                        .background(Circle().fill(Color.accentColor))
+                }
+                .accessibilityLabel("Done")
+                .transition(.scale.combined(with: .opacity))
             }
-            .accessibilityLabel("Done")
         }
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isScrubbingGroups)
         .padding(.horizontal, 20)
         .padding(.top, 10)
         .padding(.bottom, 6)
     }
 
-    /// The tab-group switcher: the default "Tabs" entry plus every group.
-    /// Entries share the old segment's maximum width, and the row scrolls
-    /// horizontally once the groups no longer fit.
+    /// Tab-group switcher:
+    /// - 1 group: "No Tab Group" fills the full switcher width.
+    /// - 2+ groups: shows 2 pills by default ("No Tab Group" always first).
+    /// - Long-press: hides side buttons, expands to full width showing all
+    ///   groups, and lets the user scrub horizontally to switch groups.
     private var groupSwitcher: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                groupOption(id: nil, title: "Tab Preview")
-                ForEach(viewModel.tabGroups) { group in
-                    groupOption(
-                        id: group.id,
-                        title: group.name.isEmpty ? "Tab Group" : group.name
-                    )
+        let entries = displayedGroupEntries
+        let scrubGesture = LongPressGesture(minimumDuration: 0.25)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("groupSwitcherBar")))
+            .onChanged { value in
+                switch value {
+                case .second(true, nil):
+                    if !isScrubbingGroups {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            isScrubbingGroups = true
+                        }
+                    }
+                case .second(true, let drag?):
+                    if !isScrubbingGroups {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            isScrubbingGroups = true
+                        }
+                    }
+                    let all = allGroupEntries
+                    guard !all.isEmpty, groupBarWidth > 0 else { return }
+                    let ratio = min(max(drag.location.x / groupBarWidth, 0), 0.9999)
+                    let idx = Int(ratio * CGFloat(all.count))
+                    let targetId = all[idx].id
+                    if selectedGroupId != targetId {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(.snappy(duration: 0.16)) {
+                            selectedGroupId = targetId
+                        }
+                    }
+                default:
+                    break
                 }
             }
-            .padding(3)
+            .onEnded { _ in
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    isScrubbingGroups = false
+                }
+            }
+
+        return HStack(spacing: 4) {
+            ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                groupOption(id: entry.id, title: entry.title)
+            }
         }
-        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        .padding(3)
+        .frame(maxWidth: .infinity)
+        .background(
+            GeometryReader { geo in
+                Capsule()
+                    .fill(Color.primary.opacity(0.06))
+                    .onAppear { groupBarWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { _, newWidth in
+                        groupBarWidth = newWidth
+                    }
+            }
+        )
+        .coordinateSpace(name: "groupSwitcherBar")
+        .simultaneousGesture(scrubGesture)
     }
 
     private func groupOption(id: UUID?, title: String) -> some View {
         let isSelected = selectedGroupId == id
         return Button {
+            guard !isScrubbingGroups else { return }
             withAnimation(.snappy(duration: 0.22)) {
                 selectedGroupId = id
             }
@@ -314,10 +386,8 @@ struct PhoneTabListView: View {
                 .foregroundStyle(isSelected ? ActriumTheme.label : ActriumTheme.secondaryLabel)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
-                .padding(.horizontal, 14)
-                // Capped at the old segment's width: longer group names scale
-                // down instead of widening the switcher.
-                .frame(maxWidth: 130)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity)
                 .frame(height: controlSize - 6)
                 .background {
                     if isSelected {
@@ -388,9 +458,6 @@ struct PhoneTabListView: View {
     private func addTab() {
         let newTab = viewModel.addNewTab()
         viewModel.switchToTab(id: newTab.id)
-        // A new phone tab starts on the Favorites (Bookmarks) page, with the
-        // Favorites / History switcher above it.
-        viewModel.submitAddress("about:bookmarks")
         onDone()
     }
 
@@ -407,6 +474,12 @@ struct PhoneTabListView: View {
             searchText = ""
             isSearchActive = false
         }
+    }
+
+    private func openSystemTab(_ type: SystemTabType) {
+        let tab = viewModel.openSystemTab(type)
+        viewModel.switchToTab(id: tab.id)
+        onDone()
     }
 
     /// Copies every Tab's address, one per line.
@@ -434,14 +507,6 @@ struct PhoneTabListView: View {
             bookmarked.insert(canonical)
         }
         viewModel.refreshBookmarks()
-    }
-
-    /// Settings jumps straight to this app's page in the system Settings app
-    /// instead of opening the in-app Settings document.
-    private func openSystemSettings() {
-        onDone()
-        guard let settingsURL = URL(string: UIApplication.openSettingsURLString) else { return }
-        UIApplication.shared.open(settingsURL)
     }
 
     private func closeAllTabs() {
@@ -722,21 +787,15 @@ struct PhoneBrowserView: View {
     let tab: Tab
     @ObservedObject var viewModel: BrowserViewModel
     var historyVM: HistoryViewModel
-    /// Set for the tab-backed Library pages. The host already positions the
-    /// page below the Favorites/History switcher and above the floating
-    /// toolbar, so the runtime must not add its own safe-area padding.
-    var hostInsetsContent: Bool = false
 
     private var pageSafeAreaInsets: RuntimeSafeAreaInsets {
         let windowInsets = UIApplication.shared.keyWindowSafeAreaInsets
         return RuntimeSafeAreaInsets(
-            top: hostInsetsContent ? 0 : windowInsets.top,
+            top: windowInsets.top,
             right: windowInsets.right,
-            bottom: hostInsetsContent
-                ? 0
-                : windowInsets.bottom
-                    + ActriumTheme.Metrics.iosControlHeight
-                    + ActriumTheme.Metrics.iosControlBottomPadding,
+            bottom: windowInsets.bottom
+                + ActriumTheme.Metrics.iosControlHeight
+                + ActriumTheme.Metrics.iosControlBottomPadding,
             left: windowInsets.left
         )
     }
@@ -768,11 +827,7 @@ struct PhoneBrowserView: View {
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // The Library pages are host-inset and their runtime content can
-            // leave a strip below the list; paint it with the workspace colour
-            // instead of the window's black. Web and Guest pages keep the
-            // black letterbox.
-            .background(hostInsetsContent ? ActriumTheme.workspaceBackground : Color.black)
+            .background(Color.black)
             .background(
                 SheetWillDismissObserver(tabId: tab.id, viewModel: viewModel)
             )
