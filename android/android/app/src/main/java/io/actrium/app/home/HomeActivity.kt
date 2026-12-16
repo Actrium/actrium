@@ -38,6 +38,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import io.actrium.actr.ActrException
 import io.actrium.app.R
 import io.actrium.app.core.actr.ActrLinkInvite
 import io.actrium.app.core.actr.ActrPackageVerifier
@@ -96,6 +97,20 @@ class HomeActivity : AppCompatActivity() {
         RealmServiceInvoker(applicationContext, frontRevisionRegistry, ::isFrontRevisionLive) { tabId, eventName, payload ->
             rendererPool.emitGuestEvent(tabId, eventName, payload)
         }
+    }
+    /** about:actr-discovery state; every Verifier call stays in this process. */
+    private val realmDiscovery: RealmDiscoverySession by lazy {
+        RealmDiscoverySession(
+            scope = lifecycleScope,
+            openSources = ::discoverySources,
+            isDiscoveryTabOpen = { tabId ->
+                tabId == SystemPage.ActrDiscovery.tabId && GuestTabStore.tabs().any { it.tabId == tabId }
+            },
+            connect = ::connectDiscoverySource,
+            publish = { tabId, payload ->
+                rendererPool.emitGuestEvent(tabId, "realmDiscoveryProgress", payload)
+            },
+        )
     }
     private val capabilityBroker: KeelCapabilityBroker by lazy {
         KeelCapabilityBroker(
@@ -285,6 +300,15 @@ class HomeActivity : AppCompatActivity() {
                 refreshSystemPage(tabId)
                 completion(KeelCapabilityResult.success())
             }
+        }
+
+        override fun discovery(
+            tabId: String,
+            method: String,
+            input: JSONObject,
+            completion: (KeelCapabilityResult) -> Unit,
+        ) {
+            realmDiscovery.handle(tabId, method, input, completion)
         }
     }
 
@@ -491,6 +515,35 @@ class HomeActivity : AppCompatActivity() {
             )
             .put("capabilities", resolved.capabilitiesJson)
             .put("permissions", org.json.JSONArray(resolved.verified.manifest.permissions))
+            // Signed App Profile selection, so about:actr-discovery can draw the
+            // graph without re-fetching the Realm.
+            .put("frontPackage", resolved.profile.frontPackage)
+            .put("primaryPackage", resolved.profile.primaryPackage)
+            .put("verifierConfigured", resolved.profile.verifier != null)
+            .put(
+                "packages",
+                JSONArray().apply {
+                    resolved.profile.packages.forEach { packageInfo ->
+                        put(
+                            JSONObject()
+                                .put("reference", packageInfo.reference)
+                                .put("actrType", packageInfo.actrType)
+                                .put(
+                                    "dependencies",
+                                    JSONArray().apply {
+                                        packageInfo.dependencies.forEach { dependency ->
+                                            put(
+                                                JSONObject()
+                                                    .put("alias", dependency.alias)
+                                                    .put("targetPackage", dependency.targetPackage),
+                                            )
+                                        }
+                                    },
+                                ),
+                        )
+                    }
+                },
+            )
             .toString()
         val previousActive = GuestTabStore.activeTab()
         val previousRegistration = previousActive?.let { frontRevisionRegistry.registration(it.tabId) }
@@ -1366,6 +1419,7 @@ class HomeActivity : AppCompatActivity() {
 
     private fun closeGuestSessions(tabIds: Set<String>) {
         realmServiceInvoker.closeTabs(tabIds)
+        realmDiscovery.closeTabs(tabIds)
         frontRevisionRegistry.closeTabs(tabIds)
         tabIds.forEach { tabId ->
             guestFileImporter.closeTab(tabId)
@@ -1373,6 +1427,83 @@ class HomeActivity : AppCompatActivity() {
             guestTts.closeTab(tabId)
             permissionController.clearTab(tabId)
         }
+    }
+
+    /** Loaded Realm Front tabs about:actr-discovery may inspect, in tab order. */
+    private fun discoverySources(): List<RealmDiscoverySession.Source> =
+        GuestTabStore.tabs().mapNotNull { tab ->
+            val profileJson = tab.profileJson ?: return@mapNotNull null
+            val bindingId = tab.frontRevision ?: return@mapNotNull null
+            val packageBytes = tab.packageBytes ?: return@mapNotNull null
+            val profile = runCatching { JSONObject(profileJson) }.getOrNull() ?: return@mapNotNull null
+            val realm = profile.optString("realmName")
+            val packages = profile.optJSONArray("packages") ?: return@mapNotNull null
+            if (realm.isEmpty()) return@mapNotNull null
+            RealmDiscoverySession.Source(
+                tabId = tab.tabId,
+                bindingId = bindingId,
+                title = tab.title,
+                realm = realm,
+                frontPackage = profile.optString("frontPackage"),
+                primaryPackage = profile.optString("primaryPackage"),
+                packages = (0 until packages.length()).mapNotNull { index ->
+                    packages.optJSONObject(index)?.let { packageInfo ->
+                        val dependencies = packageInfo.optJSONArray("dependencies") ?: JSONArray()
+                        RealmDiscoverySession.Package(
+                            reference = packageInfo.optString("reference"),
+                            actrType = packageInfo.optString("actrType"),
+                            dependencies = (0 until dependencies.length()).mapNotNull { dependencyIndex ->
+                                dependencies.optJSONObject(dependencyIndex)?.let { dependency ->
+                                    RealmDiscoverySession.Dependency(
+                                        alias = dependency.optString("alias"),
+                                        targetPackage = dependency.optString("targetPackage"),
+                                    )
+                                }
+                            },
+                        )
+                    }
+                },
+                verifierConfigured = profile.optBoolean("verifierConfigured"),
+                profileJson = profileJson,
+                packageBytes = packageBytes,
+            )
+        }
+
+    /** Opens (or reuses) the source tab's live Front/Service connection. */
+    private suspend fun connectDiscoverySource(
+        source: RealmDiscoverySession.Source,
+    ): RealmDiscoverySession.Endpoint {
+        val endpoint = realmServiceInvoker.discoveryEndpoint(
+            tabId = source.tabId,
+            frontRevision = source.bindingId,
+            profileJson = source.profileJson,
+            packageBytes = source.packageBytes,
+        )
+        return RealmDiscoverySession.Endpoint(
+            frontId = endpoint.frontId,
+            serviceId = endpoint.serviceId,
+            kind = endpoint.kind,
+            discoverCandidates = { actrType ->
+                try {
+                    endpoint.discoverProfileCandidates(actrType).map {
+                        RealmDiscoverySession.Candidate(it.serialNumber, it.realm)
+                    }
+                } catch (e: ActrException.NotFound) {
+                    // No route for this type is an empty lookup, not a failure.
+                    emptyList()
+                }
+            },
+            applicationAssurance = { frontId, serviceId, dependencyIds ->
+                endpoint.applicationAssurance(frontId, serviceId, dependencyIds).let {
+                    RealmDiscoverySession.AssuranceResult(it.valueJson, it.unavailableCode)
+                }
+            },
+            assuranceDetail = { frontId, actrId, digest ->
+                endpoint.actrAssuranceDetail(frontId, actrId, digest).let {
+                    RealmDiscoverySession.AssuranceResult(it.valueJson, it.unavailableCode)
+                }
+            },
+        )
     }
 
     private fun performEffect(effect: HomeEffect) {

@@ -1,0 +1,309 @@
+package io.actrium.app.home
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Collections
+
+class RealmDiscoverySessionTest {
+
+    private sealed class Result {
+        class Success(val payload: String) : Result()
+        class Failure(val payload: String) : Result()
+    }
+
+    private class Harness(
+        val candidates: MutableMap<String, List<RealmDiscoverySession.Candidate>> = mutableMapOf(),
+        var assurance: RealmDiscoverySession.AssuranceResult = review(applicationStatus = "PRECHECK_GREEN"),
+        var detail: RealmDiscoverySession.AssuranceResult = RealmDiscoverySession.AssuranceResult(
+            JSONObject().put("actrId", "2a@realm").put("stateDigestHex", "abc").toString(),
+            null,
+        ),
+    ) {
+        val published: MutableList<JSONObject> = Collections.synchronizedList(mutableListOf())
+        val assuranceCalls: MutableList<List<String>> = Collections.synchronizedList(mutableListOf())
+        var discoveryTabOpen = true
+        var sources: List<RealmDiscoverySession.Source> = listOf(
+            source("tab-a", "binding-a"),
+            source("tab-b", "binding-b"),
+        )
+
+        private val session = RealmDiscoverySession(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            openSources = { sources },
+            isDiscoveryTabOpen = { discoveryTabOpen && it == SystemPage.ActrDiscovery.tabId },
+            connect = { source ->
+                RealmDiscoverySession.Endpoint(
+                    frontId = "1.${source.realm}",
+                    serviceId = "2.${source.realm}",
+                    kind = "rpc",
+                    discoverCandidates = { actrType -> candidates[actrType].orEmpty() },
+                    applicationAssurance = { _, _, dependencyIds ->
+                        assuranceCalls += dependencyIds
+                        assurance
+                    },
+                    assuranceDetail = { _, _, _ -> detail },
+                )
+            },
+            publish = { _, payload -> published += JSONObject(payload) },
+            now = { 1_000L },
+        )
+
+        fun handle(method: String, input: JSONObject, tabId: String = SystemPage.ActrDiscovery.tabId): Result =
+            runBlocking {
+                val completion = CompletableDeferred<Pair<Boolean, String>>()
+                session.handle(tabId, method, input) { completion.complete(it.success to it.payload) }
+                val (success, payload) = withTimeout(5_000) { completion.await() }
+                if (success) Result.Success(payload) else Result.Failure(payload)
+            }
+
+        fun closeTabs(vararg tabIds: String) {
+            session.closeTabs(tabIds.toSet())
+        }
+    }
+
+    @Test
+    fun `listTabs exposes loaded Realm tabs with their bindings`() {
+        val result = harness().handle("discoveryTabs", JSONObject()) as Result.Success
+        val tabs = JSONArray(result.payload)
+
+        assertEquals(2, tabs.length())
+        assertEquals("tab-a", tabs.getJSONObject(0).getString("tabId"))
+        assertEquals("binding-a", tabs.getJSONObject(0).getString("bindingId"))
+        assertEquals("Realm tab-a", tabs.getJSONObject(0).getString("title"))
+        assertEquals("realm@example.test", tabs.getJSONObject(0).getString("realm"))
+    }
+
+    @Test
+    fun `listTabs rejects another tab`() {
+        val harness = harness().apply { discoveryTabOpen = false }
+        val failure = failureJson(harness.handle("discoveryTabs", JSONObject()))
+        assertEquals(RealmDiscoverySession.CODE_CHANGED, failure.getString("code"))
+    }
+
+    @Test
+    fun `discover publishes progress and returns the graph`() {
+        val harness = harness(
+            candidates = mutableMapOf(
+                "publisher/front@1.0.0" to listOf(
+                    RealmDiscoverySession.Candidate(0x2au, REALM),
+                    RealmDiscoverySession.Candidate(0x3u, "other@realm"),
+                ),
+                "publisher/service@1.0.0" to listOf(
+                    RealmDiscoverySession.Candidate(0x10u, REALM),
+                ),
+            ),
+        )
+
+        val snapshot = json(harness.handle("discoveryGraph", graphInput("binding-a", 7)))
+
+        assertEquals(REALM, snapshot.getString("realm"))
+        assertEquals("7", snapshot.getString("discoveryId"))
+        val connection = snapshot.getJSONObject("connection")
+        assertEquals("1.$REALM", connection.getString("frontId"))
+        assertEquals("2.$REALM", connection.getString("serviceId"))
+        assertEquals("rpc", connection.getString("kind"))
+
+        val instances = snapshot.getJSONArray("instances")
+        assertEquals(2, instances.length())
+        assertEquals("publisher/front@1.0.0", instances.getJSONObject(0).getString("actrType"))
+        // Only same-Realm candidates survive, rendered as hex serial + realm.
+        val frontIds = instances.getJSONObject(0).getJSONArray("actrIds")
+        assertEquals(1, frontIds.length())
+        assertEquals("2a.$REALM", frontIds.getString(0))
+        assertEquals("10.$REALM", instances.getJSONObject(1).getJSONArray("actrIds").getString(0))
+
+        val progress = harness.published.map { it.getJSONObject("update").getString("kind") }
+        assertEquals(listOf("profile", "connected", "instances", "instances"), progress)
+        assertEquals(7L, harness.published.first().getLong("requestId"))
+        // The page reads update.snapshot for the profile event and update.connection
+        // only once the live Service connection is known.
+        val profileUpdate = harness.published.first().getJSONObject("update")
+        assertTrue(profileUpdate.has("snapshot"))
+        assertFalse(profileUpdate.has("connection"))
+    }
+
+    @Test
+    fun `discover rejects a replaced Front`() {
+        val harness = harness()
+        val failure = failureJson(harness.handle("discoveryGraph", graphInput("binding-old", 1)))
+        assertEquals(RealmDiscoverySession.CODE_CHANGED, failure.getString("code"))
+        assertTrue(harness.published.isEmpty())
+    }
+
+    @Test
+    fun `assurance echoes the scope and reports the Verifier`() {
+        val harness = harness(
+            candidates = mutableMapOf(
+                "publisher/service@1.0.0" to listOf(RealmDiscoverySession.Candidate(0x2au, REALM)),
+            ),
+        )
+        json(harness.handle("discoveryGraph", graphInput("binding-a", 7)))
+        val scope = scope("7")
+
+        val review = json(harness.handle("discoveryAssurance", scope))
+        assertEquals(SystemPage.ActrDiscovery.tabId, review.getJSONObject("source").getString("tabId"))
+        assertEquals("tab-a", review.getJSONObject("source").getString("sourceTabId"))
+        assertEquals("7", review.getJSONObject("source").getString("discoveryId"))
+        assertEquals("PRECHECK_GREEN", review.getJSONObject("application").getString("status"))
+        assertEquals(1, review.getJSONArray("rows").length())
+        assertEquals(listOf("2a.$REALM"), harness.assuranceCalls.single())
+
+        val unconfigured = harness(
+            assurance = RealmDiscoverySession.AssuranceResult(null, "VERIFIER_NOT_CONFIGURED"),
+        )
+        unconfigured.sources = listOf(source("tab-a", "binding-a", verifierConfigured = false))
+        json(unconfigured.handle("discoveryGraph", graphInput("binding-a", 7)))
+        // The Verifier is never consulted when the Realm does not configure one.
+        val reviewed = json(unconfigured.handle("discoveryAssurance", scope))
+        assertTrue(unconfigured.assuranceCalls.isEmpty())
+        assertEquals("UNVERIFIED", reviewed.getJSONObject("application").getString("status"))
+    }
+
+    @Test
+    fun `assurance rejects a scope from another discovery request`() {
+        val harness = harness()
+        json(harness.handle("discoveryGraph", graphInput("binding-a", 7)))
+
+        val failure = failureJson(harness.handle("discoveryAssurance", scope("6")))
+        assertEquals(RealmDiscoverySession.CODE_CHANGED, failure.getString("code"))
+    }
+
+    @Test
+    fun `detail requires a current signed row`() {
+        val harness = harness()
+        json(harness.handle("discoveryGraph", graphInput("binding-a", 7)))
+        val reviewId = json(harness.handle("discoveryAssurance", scope("7"))).getString("reviewId")
+
+        val detail = json(
+            harness.handle(
+                "discoveryDetail",
+                JSONObject(scope("7").toString())
+                    .put("reviewId", reviewId)
+                    .put("actrId", "2a@realm")
+                    .put("expectedStateDigestHex", "abc"),
+            ),
+        )
+        assertEquals(reviewId, detail.getString("reviewId"))
+        assertEquals("abc", detail.getJSONObject("evidence").getString("stateDigestHex"))
+
+        val stale = failureJson(
+            harness.handle(
+                "discoveryDetail",
+                JSONObject(scope("7").toString())
+                    .put("reviewId", reviewId)
+                    .put("actrId", "2a@realm")
+                    .put("expectedStateDigestHex", "def"),
+            ),
+        )
+        assertEquals(RealmDiscoverySession.CODE_STATE_CHANGED, stale.getString("code"))
+    }
+
+    @Test
+    fun `closing the source tab invalidates assurance`() {
+        val harness = harness()
+        json(harness.handle("discoveryGraph", graphInput("binding-a", 7)))
+        harness.sources = listOf(source("tab-b", "binding-b"))
+
+        val failure = failureJson(harness.handle("discoveryAssurance", scope("7")))
+        assertEquals(RealmDiscoverySession.CODE_CHANGED, failure.getString("code"))
+    }
+
+    @Test
+    fun `closing the Discovery tab rejects queued scopes`() {
+        val harness = harness()
+        json(harness.handle("discoveryGraph", graphInput("binding-a", 7)))
+        harness.closeTabs(SystemPage.ActrDiscovery.tabId)
+
+        val failure = failureJson(harness.handle("discoveryAssurance", scope("7")))
+        assertEquals(RealmDiscoverySession.CODE_CHANGED, failure.getString("code"))
+        assertNotNull(failure.getString("message"))
+    }
+
+    private fun harness(
+        candidates: MutableMap<String, List<RealmDiscoverySession.Candidate>> = mutableMapOf(),
+        assurance: RealmDiscoverySession.AssuranceResult = review(applicationStatus = "PRECHECK_GREEN"),
+    ) = Harness(candidates = candidates, assurance = assurance)
+
+    private fun graphInput(bindingId: String, requestId: Long) = JSONObject()
+        .put("sourceTabId", "tab-a")
+        .put("sourceBindingId", bindingId)
+        .put("requestId", requestId)
+
+    private fun scope(discoveryId: String) = JSONObject()
+        .put("tabId", SystemPage.ActrDiscovery.tabId)
+        .put("sourceTabId", "tab-a")
+        .put("sourceBindingId", "binding-a")
+        .put("discoveryId", discoveryId)
+
+    private fun json(result: Result): JSONObject =
+        JSONObject((result as? Result.Success)?.payload ?: throw AssertionError("expected success, got $result"))
+
+    private fun failureJson(result: Result): JSONObject {
+        val payload = (result as? Result.Failure)?.payload
+            ?: throw AssertionError("expected a failure, got ${(result as Result.Success).payload}")
+        return JSONObject(payload)
+    }
+
+    companion object {
+        private const val REALM = "realm@example.test"
+
+        private fun review(applicationStatus: String) = RealmDiscoverySession.AssuranceResult(
+            JSONObject()
+                .put(
+                    "application",
+                    JSONObject().put("status", applicationStatus).put("validUntilMs", 4_000_000_000_000L),
+                )
+                .put(
+                    "rows",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("actrId", "2a@realm")
+                            .put("status", "PRECHECK_GREEN")
+                            .put("stateDigestHex", "abc")
+                            .put("validUntilMs", 4_000_000_000_000L)
+                            .put("findings", JSONArray()),
+                    ),
+                )
+                .toString(),
+            null,
+        )
+
+        private fun source(
+            tabId: String,
+            bindingId: String,
+            verifierConfigured: Boolean = true,
+        ) = RealmDiscoverySession.Source(
+            tabId = tabId,
+            bindingId = bindingId,
+            title = "Realm $tabId",
+            realm = REALM,
+            frontPackage = "front",
+            primaryPackage = "service",
+            packages = listOf(
+                RealmDiscoverySession.Package(
+                    reference = "front",
+                    actrType = "publisher/front@1.0.0",
+                    dependencies = listOf(RealmDiscoverySession.Dependency("svc", "service")),
+                ),
+                RealmDiscoverySession.Package(
+                    reference = "service",
+                    actrType = "publisher/service@1.0.0",
+                    dependencies = emptyList(),
+                ),
+            ),
+            verifierConfigured = verifierConfigured,
+            profileJson = "{}",
+            packageBytes = ByteArray(0),
+        )
+    }
+}
