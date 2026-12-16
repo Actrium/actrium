@@ -2,10 +2,13 @@ package io.actrium.app.home
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
@@ -39,7 +42,7 @@ import io.actrium.app.databinding.ItemTabOverviewBinding
  *    group). Adding groups lets the user switch and scroll horizontally when
  *    there are many groups.
  *  - Top-right more menu provides group creation, bulk tab actions, and quick
- *    navigation to Favorites, History, and Settings.
+ *    navigation to Favorites, History, and the system app settings page.
  *  - Long-pressing a tab card opens a context menu for link/tab actions and
  *    moving the tab into a new or existing group.
  *
@@ -195,7 +198,7 @@ class TabOverviewActivity : AppCompatActivity() {
         })
         menu.addView(menuRow("Settings") {
             popup?.dismiss()
-            showSettingsDialog()
+            openSystemAppSettings()
         })
 
         popup = showPopupMenu(menu, anchor, alignEnd = true)
@@ -274,15 +277,20 @@ class TabOverviewActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showSettingsDialog() {
-        val version = runCatching {
-            packageManager.getPackageInfo(packageName, 0).versionName
-        }.getOrNull() ?: "1.0"
-        AlertDialog.Builder(this)
-            .setTitle("Settings")
-            .setMessage("Actrium v$version")
-            .setPositiveButton("OK", null)
-            .show()
+    /** Settings jumps straight to this app's page in the system Settings app
+     *  instead of showing an in-app version dialog. The overview closes first
+     *  so returning from Settings lands back on the browser, like iOS. */
+    private fun openSystemAppSettings() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null),
+        )
+        val opened = runCatching { startActivity(intent) }.isSuccess
+        if (opened) {
+            finish()
+        } else {
+            Toast.makeText(this, "Couldn't open app settings", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun createMenuContainer(): LinearLayout = LinearLayout(this).apply {
