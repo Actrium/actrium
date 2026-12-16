@@ -2,15 +2,14 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#000000">
+    android:background="#FFFFFF">
 
     <!-- Guest content area: the .actr guest (guest.bundle.js via KeelHost)
          will render here in the next step. -->
     <FrameLayout
         android:id="@+id/flGuestContent"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:layout_marginBottom="96dp" />
+        android:layout_height="match_parent" />
 
     <!-- Bottom bar: back / address pill / tabs -->
     <LinearLayout
@@ -18,9 +17,11 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
+        android:background="#FFFFFF"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="16dp"
+        android:paddingTop="8dp"
         android:paddingBottom="24dp">
 
         <FrameLayout
@@ -32,6 +33,7 @@
                 android:layout_width="44dp"
                 android:layout_height="44dp"
                 android:background="@drawable/bg_home_circle_button"
+                android:elevation="2dp"
                 android:contentDescription="@string/home_back"
                 android:padding="12dp"
                 android:src="@drawable/ic_home_arrow_back" />
@@ -42,6 +44,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="44dp"
                 android:background="@drawable/bg_home_address_pill"
+                android:elevation="2dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:visibility="gone">
@@ -76,15 +79,17 @@
             android:layout_marginHorizontal="12dp"
             android:layout_weight="1"
             android:background="@drawable/bg_home_address_pill"
+            android:elevation="2dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="16dp">
 
             <ImageView
-                android:layout_width="18dp"
-                android:layout_height="18dp"
-                android:contentDescription="@null"
-                android:src="@drawable/ic_home_globe" />
+                android:id="@+id/ivAddressLeading"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:contentDescription="@string/home_page_menu"
+                android:src="@drawable/ic_home_menu" />
 
             <EditText
                 android:id="@+id/etAddress"
@@ -103,11 +108,21 @@
                 android:textSize="15sp" />
 
             <ImageView
-                android:id="@+id/ivStar"
+                android:id="@+id/ivClear"
                 android:layout_width="22dp"
                 android:layout_height="22dp"
-                android:contentDescription="@string/home_favorite"
-                android:src="@drawable/ic_home_star" />
+                android:layout_marginStart="4dp"
+                android:contentDescription="Clear"
+                android:src="@drawable/ic_close"
+                android:visibility="gone" />
+
+            <ImageView
+                android:id="@+id/ivAddressTrailing"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:layout_marginStart="6dp"
+                android:contentDescription="Reload"
+                android:src="@drawable/ic_home_refresh" />
         </LinearLayout>
 
         <ImageView
@@ -115,6 +130,7 @@
             android:layout_width="44dp"
             android:layout_height="44dp"
             android:background="@drawable/bg_home_circle_button"
+            android:elevation="2dp"
             android:contentDescription="@string/home_tabs"
             android:padding="12dp"
             android:src="@drawable/ic_home_tabs" />
