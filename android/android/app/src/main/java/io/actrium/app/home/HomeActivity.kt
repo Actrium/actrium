@@ -238,6 +238,10 @@ class HomeActivity : AppCompatActivity() {
     private lateinit var startPageView: StartPageView
     /** The address field owns focus: the bar is in its editing layout. */
     private var isEditingAddress = false
+    /** Tracks the keyboard so dismissing it ends address editing. */
+    private var addressKeyboardVisible = false
+    /** Tallest content height seen, the baseline for keyboard detection. */
+    private var addressRootHeight = 0
     /** Whether the back circle was expanded into the back/forward pair. */
     private var navAreaExpanded = false
     private var pendingExport: PendingExport? = null
@@ -696,6 +700,18 @@ class HomeActivity : AppCompatActivity() {
                 ime.bottom,
             )
             insets
+        }
+        // adjustResize shrinks the window instead of reporting IME insets,
+        // so the content height is the keyboard signal: any drop from the
+        // tallest seen height means the keyboard is covering the content.
+        binding.root.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            val height = view.height
+            if (addressRootHeight == 0 || height > addressRootHeight) addressRootHeight = height
+            val keyboardShowing = addressRootHeight - height > dp(120)
+            if (addressKeyboardVisible && !keyboardShowing && isEditingAddress) {
+                exitAddressEditing()
+            }
+            addressKeyboardVisible = keyboardShowing
         }
     }
 
@@ -1691,9 +1707,15 @@ class HomeActivity : AppCompatActivity() {
         if (editing) {
             binding.ivAddressLeading.visibility = View.GONE
             binding.ivAddressTrailing.visibility = View.GONE
+            // The clear button belongs to the focused field only; the white
+            // circle matches the address text, the glyph the pill behind it.
             binding.ivClear.visibility =
-                if (binding.etAddress.text.isNotEmpty()) View.VISIBLE else View.GONE
-            binding.ivClear.setColorFilter(Color.parseColor("#8E8E93"))
+                if (binding.etAddress.hasFocus() && binding.etAddress.text.isNotEmpty()) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
+            binding.ivClear.setColorFilter(Color.parseColor("#3A3A3C"))
             binding.ivBack.visibility = View.GONE
             binding.llNavButtons.visibility = View.GONE
             binding.ivTabs.setImageResource(R.drawable.ic_close)
@@ -1995,10 +2017,10 @@ class HomeActivity : AppCompatActivity() {
         val web = currentWebTabId != null
         val backEnabled = (web && webView.canGoBack()) || history?.backStack?.isNotEmpty() == true
         val forwardEnabled = (web && webView.canGoForward()) || history?.forwardStack?.isNotEmpty() == true
+        // The glyphs keep the same black tint as the rest of the bar; the
+        // disabled state only stops the taps.
         binding.ivNavBack.isEnabled = backEnabled
-        binding.ivNavBack.imageAlpha = if (backEnabled) 255 else 77
         binding.ivNavForward.isEnabled = forwardEnabled
-        binding.ivNavForward.imageAlpha = if (forwardEnabled) 255 else 77
     }
 
     companion object {
