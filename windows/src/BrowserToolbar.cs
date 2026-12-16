@@ -339,7 +339,9 @@ internal sealed class BrowserToolbar : UserControl
 
     private void UpdateOverviewButton()
     {
-        overviewButton.RestingBackground = isOverviewActive ? theme.ControlPressed : null;
+        var capsuleBg = theme.IsDark ? theme.CardBackground : Color.White;
+        overviewButton.RestingBackground = capsuleBg;
+        overviewButton.IsActive = isOverviewActive;
         overviewButton.EnabledForeground = isOverviewActive ? theme.Accent : null;
     }
 
@@ -440,6 +442,7 @@ internal sealed class BrowserThemedButton : Button
     private Color? restingBackground;
     private Color? enabledForeground;
     private bool circularHover;
+    private bool isActive;
 
     public BrowserThemedButton()
     {
@@ -451,6 +454,16 @@ internal sealed class BrowserThemedButton : Button
     protected override void OnPaintBackground(PaintEventArgs pevent)
     {
         // All background painting is handled in OnPaint to prevent gray/black WinForms artifacts.
+    }
+
+    public bool IsActive
+    {
+        get => isActive;
+        set
+        {
+            isActive = value;
+            Invalidate();
+        }
     }
 
     public bool CircularHover
@@ -548,10 +561,10 @@ internal sealed class BrowserThemedButton : Button
                 (ClientSize.Height - diameter) / 2,
                 diameter,
                 diameter);
-            if (Enabled && (isPressed || isHovered))
+            if (Enabled && (isPressed || isHovered || isActive))
             {
                 args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using var brush = new SolidBrush(isPressed ? theme.ControlPressed : theme.ControlHover);
+                using var brush = new SolidBrush((isPressed || isActive) ? theme.ControlPressed : theme.ControlHover);
                 args.Graphics.FillEllipse(brush, circle);
             }
 
