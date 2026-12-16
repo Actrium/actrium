@@ -151,6 +151,13 @@ class BrowserViewModel: ObservableObject {
     func cancelRealmNavigationsForTesting(_ tabId: UUID) {
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
     }
+
+    /// Seeds and inspects the per-tab pending Realm addresses so tests can
+    /// assert that discovery keeps the current surface and reload retries it.
+    var pendingRealmAddressesForTesting: [UUID: URL] {
+        get { pendingRealmAddresses }
+        set { pendingRealmAddresses = newValue }
+    }
     #endif
 
     /// The last URL WebKit *committed* for each web tab. `tab.url` may hold a
@@ -231,6 +238,12 @@ class BrowserViewModel: ObservableObject {
     /// restart; discovery runs when the tab becomes current and the entry is
     /// dropped once its front imports.
     private var deferredRealmAddresses: [UUID: URL] = [:]
+    /// `actr://` addresses whose discovery has started but not yet imported a
+    /// Front. Kept out of `tab.url` so a pending or failed open never flips the
+    /// renderer and replaces the current web or start page; `reloadCurrentTab`
+    /// retries discovery from here until the Front imports or a navigation
+    /// supersedes it.
+    private var pendingRealmAddresses: [UUID: URL] = [:]
     /// Serializes invite redemption across tabs that share this installation's
     /// Realm client keys.
     private var inviteRedemptionTail: Task<RealmJoinService.VerifiedProfile, Error>?
@@ -1007,6 +1020,7 @@ class BrowserViewModel: ObservableObject {
         // its Realm Service binding (stops the ActrNode).
         realmNavigations.removeValue(forKey: id)?.task.cancel()
         deferredRealmAddresses.removeValue(forKey: id)
+        pendingRealmAddresses.removeValue(forKey: id)
         RealmServiceBindings.shared.remove(id, windowId: windowId)
         capabilitySessionGrants.clear(tabId: id, windowId: windowId)
         GuestLocalStorageManager.shared.remove(id)
@@ -1694,6 +1708,15 @@ class BrowserViewModel: ObservableObject {
             return
         }
 
+        // A Realm address whose discovery has not imported a Front yet retries
+        // the funnel. The address never overwrites `tab.url`, so the current
+        // web or start page survives a pending or failed open.
+        if let pending = pendingRealmAddresses[id] {
+            logger.notice("🔄 [reloadCurrentTab] Retry pending Realm discovery")
+            openRealmAddress(pending.absoluteString, replacingTabId: id, recordsHistory: false)
+            return
+        }
+
         logger.notice("🔄 [reloadCurrentTab] Start Refresh tab: \(self.tabs[index].title), reloadNonce: \(self.tabs[index].reloadNonce)")
 
         // If there is no source URL, only add reloadNonce Force RN Remount
@@ -1709,9 +1732,6 @@ class BrowserViewModel: ObservableObject {
         // guest runtime renders in the RN pool, so it has no WKWebView to reload.
         if tabs[index].isWebPage {
             logger.notice("🔄 [reloadCurrentTab] Web content, reload WKWebView")
-            // A user-requested reload supersedes any in-flight Realm discovery,
-            // mirroring the macOS `webTabDidActivateLink`.
-            realmNavigations.removeValue(forKey: id)?.task.cancel()
             if let holder = webViewHolderManager.existingHolder(for: id) {
                 holder.reload()
                 holder.publishNavigationState()
@@ -2304,6 +2324,7 @@ class BrowserViewModel: ObservableObject {
         // it is unaffected.
         if let tabId = currentTabId {
             deferredRealmAddresses.removeValue(forKey: tabId)
+            pendingRealmAddresses.removeValue(forKey: tabId)
         }
         switch route {
         case .invite(let code):
@@ -2798,6 +2819,7 @@ extension BrowserViewModel {
         // An explicit navigation supersedes any pending restore of this tab.
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
         deferredRealmAddresses.removeValue(forKey: tabId)
+        pendingRealmAddresses.removeValue(forKey: tabId)
         RealmServiceBindings.shared.remove(tabId, windowId: windowId)
         capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
         ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId, windowId: windowId)
@@ -2909,6 +2931,7 @@ extension BrowserViewModel {
         }
         // A regular history navigation supersedes any Realm replay in flight.
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+        pendingRealmAddresses.removeValue(forKey: tabId)
 
         if let systemType = SystemTabType.from(url: url) {
             // Overlay-backed pages never enter the tab navigation stack; leave
@@ -2948,6 +2971,7 @@ extension BrowserViewModel {
 
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
         deferredRealmAddresses.removeValue(forKey: tabId)
+        pendingRealmAddresses.removeValue(forKey: tabId)
         RealmServiceBindings.shared.remove(tabId, windowId: windowId)
         capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
         ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId, windowId: windowId)
@@ -3184,14 +3208,11 @@ extension BrowserViewModel {
     ) {
         let navigationId = UUID()
         realmNavigations.removeValue(forKey: replacingTabId)?.task.cancel()
-        // Remember the attempted address immediately so the tab keeps showing it
-        // — and a later reload retries discovery — even when the funnel fails
-        // before a Front is imported. A successful import overwrites it with the
-        // same actr:// address through `appendRuntimeTab`.
-        if let index = tabs.firstIndex(where: { $0.id == replacingTabId }) {
-            tabs[index].url = address
-            reconcileBookmarkFlag(forTabAt: index)
-        }
+        // Record the attempted address without touching `tab.url`: writing it
+        // would flip the renderer mid-discovery and replace the current web or
+        // start page (losing Back and the persisted tab) before the Front
+        // imports. A failed open keeps this so a reload retries discovery.
+        pendingRealmAddresses[replacingTabId] = address
         let realmName = "\(realmId)@\(domain)"
         let reservations = PendingRealmInvites.shared
         if let invite { reservations.register(navigationId, code: invite.code, for: realmName) }
@@ -3438,8 +3459,9 @@ extension BrowserViewModel {
                 )
                 try checkCurrent()
                 // The front is live; a restored tab no longer needs its
-                // deferred address.
+                // deferred address, and the pending Realm open is satisfied.
                 deferredRealmAddresses.removeValue(forKey: replacingTabId)
+                pendingRealmAddresses.removeValue(forKey: replacingTabId)
                 if let binding = candidateBinding {
                     RealmServiceBindings.shared.attach(binding, to: replacingTabId, windowId: windowId)
                     candidateBinding = nil

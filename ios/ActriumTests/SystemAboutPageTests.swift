@@ -440,10 +440,30 @@ final class SystemAboutPageTests: XCTestCase {
         XCTAssertEqual(viewModel.tabs[0].reloadNonce, realmTab.reloadNonce + 1)
     }
 
-    func testSubmitRealmAddressRemembersItForReload() throws {
-        // A blank start-page tab (no URL) submits an actr:// address. Discovery
-        // must record the address on the tab so a later reload retries the
-        // funnel instead of returning at the no-URL guard.
+    func testRealmDiscoveryKeepsWebTabOnItsPage() throws {
+        // Submitting an actr:// address must not rewrite the web tab's URL or
+        // flip its renderer while discovery runs; only the pending address is
+        // recorded, so the page and Back survive a pending or failed open.
+        let webURL = try XCTUnwrap(URL(string: "https://example.com/article"))
+        let webTab = Tab(title: "Article", url: webURL)
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [webTab]
+        viewModel.currentTabId = webTab.id
+
+        viewModel.submitAddress("actr://realm.example/echo")
+        defer { viewModel.cancelRealmNavigationsForTesting(webTab.id) }
+
+        XCTAssertTrue(viewModel.tabs[0].isWebPage)
+        XCTAssertEqual(viewModel.tabs[0].url, webURL)
+        XCTAssertEqual(
+            viewModel.pendingRealmAddressesForTesting[webTab.id]?.absoluteString,
+            "actr://realm.example/echo"
+        )
+        XCTAssertNotNil(viewModel.realmNavigationsForTesting[webTab.id])
+    }
+
+    func testRealmDiscoveryKeepsStartPage() {
+        // A start-page tab stays a start page until the Front imports.
         let viewModel = BrowserViewModel()
         let shellTab = Tab(title: "Start", htmlContent: "<!DOCTYPE html>", unifiedScript: "/* shell */")
         viewModel.tabs = [shellTab]
@@ -452,28 +472,28 @@ final class SystemAboutPageTests: XCTestCase {
         viewModel.submitAddress("actr://realm.example/echo")
         defer { viewModel.cancelRealmNavigationsForTesting(shellTab.id) }
 
-        XCTAssertEqual(viewModel.tabs[0].url?.absoluteString, "actr://realm.example/echo")
-        XCTAssertNotNil(viewModel.realmNavigationsForTesting[shellTab.id])
+        XCTAssertTrue(viewModel.tabs[0].isPhoneStartPage)
+        XCTAssertNil(viewModel.tabs[0].url)
+        XCTAssertNotNil(viewModel.pendingRealmAddressesForTesting[shellTab.id])
     }
 
-    func testReloadRetriesUnimportedRealmDiscovery() throws {
-        // A Realm tab whose Front is not imported yet (no appId/guestExtractedPath)
-        // retries discovery on reload instead of bumping the nonce at the no-URL
-        // guard.
+    func testReloadRetriesPendingRealmDiscovery() throws {
+        // After discovery fails, the pending address stays; reload retries the
+        // funnel rather than reloading the web page.
         let realmAddress = try XCTUnwrap(URL(string: "actr://realm.example/echo"))
-        let shellTab = Tab(
-            title: "Start", url: realmAddress,
-            htmlContent: "<!DOCTYPE html>", unifiedScript: "/* shell */"
-        )
+        let webURL = try XCTUnwrap(URL(string: "https://example.com/article"))
+        let webTab = Tab(title: "Article", url: webURL)
         let viewModel = BrowserViewModel()
-        viewModel.tabs = [shellTab]
-        viewModel.currentTabId = shellTab.id
+        viewModel.tabs = [webTab]
+        viewModel.currentTabId = webTab.id
+        viewModel.pendingRealmAddressesForTesting = [webTab.id: realmAddress]
 
         viewModel.reloadCurrentTab()
-        defer { viewModel.cancelRealmNavigationsForTesting(shellTab.id) }
+        defer { viewModel.cancelRealmNavigationsForTesting(webTab.id) }
 
-        XCTAssertNotNil(viewModel.realmNavigationsForTesting[shellTab.id])
-        XCTAssertEqual(viewModel.tabs[0].reloadNonce, shellTab.reloadNonce)
+        XCTAssertNotNil(viewModel.realmNavigationsForTesting[webTab.id])
+        XCTAssertTrue(viewModel.tabs[0].isWebPage)
+        XCTAssertEqual(viewModel.tabs[0].url, webURL)
     }
 
     func testExplicitRealmNavigationClearsDeferredRestore() throws {
