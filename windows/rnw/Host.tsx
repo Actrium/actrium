@@ -1,3 +1,4 @@
+import './intl-runtime';
 import React from 'react';
 import { AppRegistry, DeviceEventEmitter, NativeModules, Text, TurboModuleRegistry, View, type TurboModule } from 'react-native';
 import { ActrErrorPage } from '../../packages/actrium/src/runtime-host/ActrErrorPage';

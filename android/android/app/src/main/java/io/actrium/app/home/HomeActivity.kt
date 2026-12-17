@@ -45,7 +45,9 @@ import io.actrium.app.BuildConfig
 import io.actrium.app.core.actr.RealmFrontResolver
 import io.actrium.app.core.actr.RealmJoinService
 import io.actrium.app.core.log.AppLog
+import io.actrium.app.data.database.BrowserBookmarkItem
 import io.actrium.app.data.database.BrowserHistoryItem
+import io.actrium.app.data.repository.AppBookmarkRepository
 import io.actrium.app.data.repository.BrowserDataRepository
 import io.actrium.app.data.sync.BrowserSyncStack
 import io.actrium.app.databinding.ActivityHomeBinding
@@ -86,6 +88,9 @@ class HomeActivity : AppCompatActivity() {
     private val guestStorage: GuestLocalStorage by lazy { GuestLocalStorage(applicationContext) }
     private val browserDataRepository: BrowserDataRepository by lazy {
         BrowserSyncStack.getInstance(applicationContext).repository
+    }
+    private val appBookmarkRepository: AppBookmarkRepository by lazy {
+        AppBookmarkRepository(applicationContext)
     }
     private val permissionController: GuestPermissionController by lazy {
         GuestPermissionController(this, ::isFrontRevisionLive)
@@ -254,11 +259,12 @@ class HomeActivity : AppCompatActivity() {
                 val address = when (tabId) {
                     SystemPage.History.tabId -> browserDataRepository.loadRecentHistory(HISTORY_FETCH_LIMIT)
                         .firstOrNull { it.address == id }?.address
-                    SystemPage.Bookmarks.tabId -> browserDataRepository.loadBookmarks()
+                    SystemPage.Bookmarks.tabId -> mergedBookmarks()
                         .firstOrNull { it.id == id }?.address
                     else -> null
                 }
-                if (address != null && AddressEntry.parse(address) is AddressEntry.Web) {
+                val entry = address?.let(AddressEntry::parse)
+                if (address != null && (entry is AddressEntry.Web || entry is AddressEntry.Realm)) {
                     submitNavigation(address)
                     completion(KeelCapabilityResult.success())
                 } else {
@@ -272,8 +278,8 @@ class HomeActivity : AppCompatActivity() {
                 val removed = when (tabId) {
                     SystemPage.History.tabId -> browserDataRepository.deleteHistory(id)
                     SystemPage.Bookmarks.tabId -> {
-                        val bookmark = browserDataRepository.loadBookmarks().firstOrNull { it.id == id }
-                        bookmark?.let { browserDataRepository.deleteBookmark(it.address) } ?: false
+                        val bookmark = mergedBookmarks().firstOrNull { it.id == id }
+                        bookmark?.let { FavoriteStore.removePersisted(it.address) } ?: false
                     }
                     else -> false
                 }
@@ -552,9 +558,17 @@ class HomeActivity : AppCompatActivity() {
             )
             .toString()
         val previousActive = GuestTabStore.activeTab()
+        // A blank state means the user asked for a new tab, so the Realm gets
+        // a fresh id instead of replacing its already-open canonical tab.
+        val targetTabId = RealmTabTargetPolicy.targetTabId(
+            active = previousActive,
+            realmName = resolved.realmName,
+            address = resolved.address,
+            freshTabId = { UUID.randomUUID().toString() },
+        )
         val previousRegistration = previousActive?.let { frontRevisionRegistry.registration(it.tabId) }
         val previousWebTabId = currentWebTabId
-        val existingTab = GuestTabStore.tabs().firstOrNull { it.tabId == resolved.realmName }
+        val existingTab = GuestTabStore.tabs().firstOrNull { it.tabId == targetTabId }
         val restoredScrollOffsets = GuestTabRestore.offsetsForLoad(
             existingAddress = existingTab?.address,
             existingIsLoaded = existingTab?.isLoaded ?: true,
@@ -566,7 +580,7 @@ class HomeActivity : AppCompatActivity() {
         // Commit the tab only after its renderer attaches. A full process pool
         // must leave the previous active tab intact.
         val tab = GuestTabStore.GuestTab(
-            tabId = resolved.realmName,
+            tabId = targetTabId,
             title = resolved.displayName,
             address = resolved.address,
             fingerprint = resolved.publisherDomain,
@@ -591,8 +605,8 @@ class HomeActivity : AppCompatActivity() {
             beforeCommit = {
                 // The old root and its Service operations remain active while
                 // the replacement is staged. Switch ownership only at commit.
-                closeGuestSessions(setOf(resolved.realmName))
-                frontRevisionRegistry.activate(resolved.realmName, frontRevision, attachmentId)
+                closeGuestSessions(setOf(targetTabId))
+                frontRevisionRegistry.activate(targetTabId, frontRevision, attachmentId)
             },
         ) { result, errorMessage, embedded ->
             if (result != RendererAttachResult.ATTACHED &&
@@ -1032,7 +1046,7 @@ class HomeActivity : AppCompatActivity() {
                 root.put("historyPage", JSONObject().put("index", index).put("count", pageCount))
             }
             SystemPage.Bookmarks -> {
-                val items = browserDataRepository.loadBookmarks()
+                val items = mergedBookmarks()
                 root.put(
                     "bookmarks",
                     JSONArray().apply {
@@ -1051,6 +1065,21 @@ class HomeActivity : AppCompatActivity() {
             else -> Unit
         }
         return root.toString()
+    }
+
+    /** Shared browser bookmarks plus app-local Realm bookmarks, newest first —
+     *  one list for the Library page, its rows, and the star reconciliation. */
+    private suspend fun mergedBookmarks(): List<BrowserBookmarkItem> {
+        val local = appBookmarkRepository.loadAll().map { item ->
+            BrowserBookmarkItem(
+                id = item.id,
+                title = item.title,
+                address = item.address,
+                createdAtUnixSeconds = item.createdAtUnixSeconds,
+            )
+        }
+        return (browserDataRepository.loadBookmarks() + local)
+            .sortedByDescending { it.createdAtUnixSeconds }
     }
 
     /** Replaces the shared WebView with a fresh instance, the only reliable
@@ -1834,26 +1863,30 @@ class HomeActivity : AppCompatActivity() {
         val favorited = FavoriteStore.contains(favoriteAddress)
         var popup: PopupWindow? = null
 
-        menu.addView(menuRow(if (favorited) "Remove Bookmark" else "Bookmark") {
-            popup?.dismiss()
-            if (favorited) {
-                FavoriteStore.remove(favoriteAddress)
-            } else {
-                BookmarkSheet(
-                    this,
-                    initialTitle = favoriteTitle(favoriteAddress),
-                    initialAddress = favoriteAddress,
-                    onSave = { title, editedAddress ->
-                        val target = PageMenuPolicy.favoriteAddress(
-                            editedAddress,
-                            ActrLinkInvite::strippingInviteArgs,
-                        )
-                        FavoriteStore.add(title = title.ifEmpty { target }, address = target)
-                    },
-                ).show()
-            }
-        })
-        menu.addView(menuDivider())
+        // System pages (`about:`) and other non-addressable targets cannot be
+        // bookmarked, so they never offer an action that would do nothing.
+        if (FavoriteStore.canBookmark(favoriteAddress)) {
+            menu.addView(menuRow(if (favorited) "Remove Bookmark" else "Bookmark") {
+                popup?.dismiss()
+                if (favorited) {
+                    FavoriteStore.remove(favoriteAddress)
+                } else {
+                    BookmarkSheet(
+                        this,
+                        initialTitle = favoriteTitle(favoriteAddress),
+                        initialAddress = favoriteAddress,
+                        onSave = { title, editedAddress ->
+                            val target = PageMenuPolicy.favoriteAddress(
+                                editedAddress,
+                                ActrLinkInvite::strippingInviteArgs,
+                            )
+                            FavoriteStore.add(title = title.ifEmpty { target }, address = target)
+                        },
+                    ).show()
+                }
+            })
+            menu.addView(menuDivider())
+        }
         menu.addView(menuRow("Open in New Tab") {
             popup?.dismiss()
             PageMenuPolicy.openInNewTab(

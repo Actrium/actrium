@@ -2,8 +2,11 @@
   "compilerOptions": {
     "jsx": "react-jsx",
     "paths": {
+      "@goaskaway/supramark-rn": ["./node_modules/@goaskaway/supramark-rn"],
+      "keel/host/preset": ["../keel/src/host/preset/index.ts"],
       "react": ["./node_modules/react"],
       "react/jsx-runtime": ["./node_modules/react/jsx-runtime.js"],
+      "react/jsx-dev-runtime": ["./node_modules/react/jsx-dev-runtime.js"],
       "react-native": ["./node_modules/react-native"]
     }
   }

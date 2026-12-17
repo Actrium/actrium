@@ -284,7 +284,7 @@ struct PhoneSafariToolbar: View {
         let hasPage = tab?.url != nil
         return VStack(spacing: 0) {
             menuRow(
-                title: isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark(),
+                title: isBookmarked ? "Remove Bookmark" : "Add Bookmark",
                 systemImage: isBookmarked ? "star.slash" : "star",
                 enabled: tab?.supportsBookmark == true
             ) {
@@ -304,7 +304,7 @@ struct PhoneSafariToolbar: View {
                 enabled: hasPage
             ) {
                 if let url = tab?.url {
-                    viewModel.openHistoryEntry(url, inNewTab: true)
+                    viewModel.openHistoryEntry(url, inNewTab: true, groupId: tab?.groupId)
                 }
                 isMenuPresented = false
             }

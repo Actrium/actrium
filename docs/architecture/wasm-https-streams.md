@@ -13,7 +13,9 @@ caller can read its terminal `DeliveryUncertain` result and operation ID for
 up to 30 seconds after the failure.
 
 Streaming grants are supported for foreground `actr run` and embedded Hosts.
-Loran ASP does not provision streaming grants for managed WASM Services.
+Loran ASP derives streaming grants from the signed terminal for managed
+WASM and OCI Services. The Agent verifies the grants against the downloaded
+package and writes them to the instance's runtime configuration.
 
 The Host requires `actr:workload@0.9.0`. Rebuild and redeploy all older
 Components with the current SDK, including those that do not use HTTPS.
@@ -39,31 +41,29 @@ The terminal's source must be a declared local Actr role. URLs use HTTPS on
 port 443, without embedded credentials, and resolve only to public addresses.
 The Host validates TLS and does not follow redirects.
 
-For `actr run`, a trusted operator supplies a matching managed egress file:
+For a foreground `actr run`, supply the matching Host grant in `actr.toml`:
 
-```json
-{
-  "realm": "example@realm.example",
-  "source_sha256": "<signed-service-package-sha256>",
-  "dependencies": {},
-  "streaming_https": {
-    "model": {
-      "url": "https://model.example.com/v1/responses",
-      "method": "POST",
-      "data_classes": ["private"],
-      "bearer_token_env": "MODEL_API_KEY"
-    }
-  }
-}
+```toml
+[hyper.egress]
+realm = "example@realm.example"
+source_sha256 = "<signed-service-package-sha256>"
+dependencies = {}
+
+[hyper.egress.streaming_https.model]
+url = "https://model.example.com/v1/responses"
+method = "POST"
+data_classes = ["private"]
+bearer_token_env = "MODEL_API_KEY"
 ```
 
 Replace the placeholder digest with the SHA-256 of the entire signed package.
-Set `MODEL_API_KEY` in the Host process environment, then use a WASM-enabled
-`actr` binary:
+Set `MODEL_API_KEY` in the Host process environment, then run
+`actr run --config actr.toml` with a WASM-enabled binary.
 
-```sh
-actr run --config service.toml --managed-egress-file managed-egress.json
-```
+For ASP deployments the Agent writes this section automatically. The variable
+name for a signed Bearer stream is `ACTR_BEARER_<package-sha256>_<alias-sha256>`
+using lowercase hex digests of the archive and the UTF-8 alias. Set its value
+in the workload Host environment. Repacking the archive changes this name.
 
 The Host reads and injects the bearer credential; it is not passed to the
 Guest. For an endpoint without authentication, sign the terminal with

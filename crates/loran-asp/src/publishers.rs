@@ -14,10 +14,11 @@ use asp_protocol::artifact::validate_digest;
 
 use crate::{
     catalog::{Catalog, verify_front_selection},
+    package_profile::{self, VerifiedProfile},
     protocol::{Artifact, Package, PublishedRelease},
 };
 
-const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DESCRIPTOR_BYTES: usize = 1024 * 1024;
 const PACKAGE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -103,6 +104,8 @@ pub struct Release {
     pub profile: String,
     pub size: u64,
     pub signing_key_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_href: Option<String>,
 }
 
 impl Release {
@@ -147,6 +150,10 @@ impl ConsolePublishers {
     }
 
     async fn pinned_client(&self, url: &Url, timeout: Duration) -> Result<Client> {
+        #[cfg(test)]
+        if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") {
+            return Ok(Client::builder().no_proxy().timeout(timeout).build()?);
+        }
         ensure!(
             url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
             "Publisher URL must use credential-free HTTPS"
@@ -233,14 +240,56 @@ impl ConsolePublishers {
         let releases: Vec<Release> =
             serde_json::from_slice(&read_bounded(response, MAX_CATALOG_BYTES).await?)
                 .context("Publisher returned an invalid release inventory")?;
-        let releases = releases
+        let mut releases = releases
             .into_iter()
             .filter(|release| release.is_service() || release.is_front())
             .collect::<Vec<_>>();
-        for release in &releases {
+        for release in &mut releases {
             release.validate()?;
+            // An advertisement is never an instruction to download from another origin.
+            if release
+                .profile_href
+                .as_ref()
+                .is_some_and(|path| path != &package_profile::path(&release.sha256))
+            {
+                release.profile_href = None;
+            }
         }
         Ok(releases)
+    }
+
+    /// A preview never obtains a Catalog or requests an archive.
+    pub(crate) async fn preview(
+        &self,
+        publisher: &Publisher,
+        digest: &str,
+    ) -> Result<serde_json::Value> {
+        validate_digest(digest)?;
+        let releases = self.releases(publisher).await?;
+        let (_, profile) = self.service_profile(publisher, &releases, digest).await?;
+        Ok(profile.into_document())
+    }
+
+    async fn service_profile(
+        &self,
+        publisher: &Publisher,
+        releases: &[Release],
+        digest: &str,
+    ) -> Result<(PublishedRelease, VerifiedProfile)> {
+        let service = releases
+            .iter()
+            .find(|release| release.sha256 == digest && release.is_service())
+            .context("selected Service release is no longer available from this Publisher")?;
+        ensure!(
+            service.profile_href.is_some(),
+            "This Service has no signed Package Profile. Ask the Publisher to republish it."
+        );
+        let release = self.trusted_release(publisher, service).await?;
+        let url = publisher.summary.url.join(&package_profile::path(digest))?;
+        let client = self.pinned_client(&url, Duration::from_secs(12)).await?;
+        let profile =
+            VerifiedProfile::fetch(client.get(url), &release.artifact, &release.profile).await?;
+        Ok((release, profile))
     }
 
     pub async fn prepare(
@@ -255,16 +304,20 @@ impl ConsolePublishers {
             validate_digest(digest)?;
         }
         let releases = self.releases(publisher).await?;
-        let service = releases
-            .iter()
-            .find(|release| release.sha256 == service_digest && release.is_service())
-            .context("selected Service release is no longer available from this Publisher")?;
+        let (service, profile) = self
+            .service_profile(publisher, &releases, service_digest)
+            .await?;
+        let runtime = service.profile.clone();
         let service_artifact = self.cache_release(publisher, service, catalog).await?;
+        profile
+            .check_archive(catalog.path(service_digest)?, service_digest.to_owned())
+            .await?;
         let front = if let Some(digest) = front_digest {
             let release = releases
                 .iter()
                 .find(|release| release.sha256 == digest && release.is_front())
                 .context("selected Front release is no longer available from this Publisher")?;
+            let release = self.trusted_release(publisher, release).await?;
             let artifact = self.cache_release(publisher, release, catalog).await?;
             let path = catalog.path(&artifact.sha256)?;
             let service = service_artifact.clone();
@@ -274,20 +327,19 @@ impl ConsolePublishers {
             None
         };
         Ok(Package {
-            name: service.actor_type.clone(),
-            profile: service.profile.clone(),
+            name: service_artifact.actor_type.clone(),
+            profile: runtime,
             service: service_artifact,
             front,
             publisher_id: Some(publisher.summary.id),
         })
     }
 
-    async fn cache_release(
+    async fn trusted_release(
         &self,
         publisher: &Publisher,
         release: &Release,
-        catalog: &Catalog,
-    ) -> Result<Artifact> {
+    ) -> Result<PublishedRelease> {
         let actor_type = actr_protocol::ActrType::from_string_repr(&release.actor_type)?;
         if publisher.summary.url.host_str() == Some(actor_type.publisher.as_str()) {
             // Refresh under the original registry pins before resolving rotated keys.
@@ -313,27 +365,29 @@ impl ConsolePublishers {
             public_key: key.public_key,
             key_id: key.key_id,
         };
-        let href = publisher
-            .summary
-            .url
-            .join(&format!("actr/publisher/v1/packages/{}", release.sha256))?;
-        let timeout = PACKAGE_DOWNLOAD_TIMEOUT;
-        let client = self.pinned_client(&href, timeout).await?;
-        let request = client.get(href);
-        catalog
-            .cache_release(
-                PublishedRelease {
-                    artifact: expected,
-                    profile: release.profile.clone(),
-                    size: release.size,
-                },
-                request,
-            )
-            .await
+        Ok(PublishedRelease {
+            artifact: expected,
+            profile: release.profile.clone(),
+            size: release.size,
+        })
+    }
+
+    async fn cache_release(
+        &self,
+        publisher: &Publisher,
+        release: PublishedRelease,
+        catalog: &Catalog,
+    ) -> Result<Artifact> {
+        let href = publisher.summary.url.join(&format!(
+            "actr/publisher/v1/packages/{}",
+            release.artifact.sha256
+        ))?;
+        let client = self.pinned_client(&href, PACKAGE_DOWNLOAD_TIMEOUT).await?;
+        catalog.cache_release(release, client.get(href)).await
     }
 }
 
-async fn read_bounded(mut response: Response, limit: usize) -> Result<Vec<u8>> {
+pub(crate) async fn read_bounded(mut response: Response, limit: usize) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         ensure!(
@@ -382,6 +436,7 @@ mod tests {
             profile: "actr.component/1".into(),
             size: 1,
             signing_key_id: "actr-pub-0123456789abcdef".into(),
+            profile_href: None,
         };
         release.validate()?;
         release.signing_key_id = "invalid".into();
@@ -389,3 +444,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "publisher_profile_tests.rs"]
+mod profile_tests;

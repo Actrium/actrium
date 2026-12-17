@@ -231,6 +231,8 @@ export interface PublisherRelease {
   published_href?: string | null;
 }
 export interface PublishedPackage {
+  profile_href?: string;
+  signing_key_id?: string;
   actr_type: string;
   runtime: string;
   sha256: string;
@@ -606,14 +608,24 @@ export const api = {
       body: JSON.stringify(deployment),
     }),
 
-  aspProfileKeys: (signal?: AbortSignal) =>
-    request<{ keys: PackageProfileKey[] }>("/services/asp/profile-keys", { signal, cache: "no-store" }),
-
-  aspPackageProfile: async (digest: string, publisher: string, signal: AbortSignal) => {
-    const query = new URLSearchParams({ service_digest: digest });
-    if (publisher !== "local") query.set("publisher_id", publisher);
-    const response = await apiResponse(`/services/asp/package-profile?${query}`, { signal, cache: "no-store" });
-    return response.status === 202 ? null : await response.json() as PackageProfile;
+  publisherKey: async (publisher: string, keyId: string, signal: AbortSignal): Promise<PackageProfileKey> => {
+    const query = new URLSearchParams({ key_id: keyId });
+    const response = await fetch(`/registry/publishers/${encodeURIComponent(publisher)}/verifying-key?${query}`, {
+      signal, credentials: "omit", redirect: "error", cache: "no-store",
+    });
+    if (!response.ok) throw new Error("The Publisher key is unavailable or revoked.");
+    return response.json();
+  },
+  aspPackageProfile: async (digest: string, publisher: string, signal: AbortSignal): Promise<PackageProfile> => {
+    if (publisher !== "local") {
+      const query = new URLSearchParams({ service_digest: digest, publisher_id: publisher });
+      return request<PackageProfile>(`/services/asp/package-profile?${query}`, { signal, cache: "no-store" });
+    }
+    const response = await fetch(`/actr/publisher/v1/packages/${encodeURIComponent(digest)}/profile`, {
+      signal, credentials: "omit", redirect: "error", cache: "no-store",
+    });
+    if (!response.ok) throw new Error("No signed Package Profile is available for this release.");
+    return response.json();
   },
 
   prepareAspService: (service: { request_id: string; name: string; service_digest: string; pool_id: string; resources: AspResources; workload_config: Record<string, WorkloadValue> }) =>

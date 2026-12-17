@@ -55,6 +55,9 @@ python3 crates/loran-asp/deploy/build-bundled-echo.py \
   --oci-architecture amd64 --output crates/loran-asp/deploy/catalog
 ```
 
+Before preparing a named built-in Service, publish the same signed Service
+archive on the configured Loran origin with its Publisher release signer.
+ASP requires a matching signed Package Profile even for an empty form.
 The published catalog maps each release to immutable archive bytes. Preserve
 previous releases in the catalog and image while any deployment depends on
 their digests. For a WASM-only staging run, omit the OCI guest options.
@@ -265,7 +268,14 @@ updates must follow the accepted rotation chain. The origin serves the public
 inventory at `/actr/publisher/v1/packages` and signed archives at
 `/actr/publisher/v1/packages/{sha256}`.
 
+Each Service needs a [signed Package Profile](../../docs/architecture/workload-package-profile.md)
+at the inventory's `profile_href`. Older releases without a profile are
+download-only until their Publisher republishes them with the release key.
+
 Choose the Publisher under **Prepare Service** and select a published digest.
+Preview verifies the signed fields without fetching the archive or requiring
+a local Loran Package Store. At Prepare, ASP compares those fields with the
+verified manifest and privacy contract before accepting any configuration.
 ASP checks the archive size, SHA-256, manifest identity, profile, and signature
 before publishing the verified copy in its cache. The signing key is resolved
 from the Publisher Registry for the release's Publisher and key ID. The
@@ -330,18 +340,18 @@ Service's runtime ACL allows same-Realm peers at both ends of every direct
 dependency edge. Managed WASM Services use their signed egress contracts
 and the assigned dependency Actr IDs to constrain outbound business calls.
 
-Operators can grant an exact public HTTPS GET terminal already declared by
-the signed Service package. Set the source package digest, terminal alias
-and exact URL in Loran configuration. For example, the published Notes
-Search Notebook release declares the Japan Meteorological Agency forecast.
+For managed WASM and OCI Services, ASP derives network grants at launch from
+the signed Privacy Contract and validated workload parameters. These cover
+fixed public HTTPS GETs, bound HTTP(S) terminals and HTTPS event streams.
+The Agent checks the grants against the verified archive and writes them to
+`[hyper.egress]` in the instance's `actr.toml`. The standalone
+`--managed-egress-file` option was removed. Upgrade the CLI and Agent together.
 
-```toml
-[services.asp.public_https."3edefb4d2bd49edd39bf475938c61579c12137c1e5811e03b74951bae6917e56"]
-tokyo-weather = "https://www.jma.go.jp/bosai/forecast/data/forecast/130000.json"
-```
-
-Each deployment snapshots the approved terminals. The runtime checks the
-signed contract and enforces the public network and response size limits.
+The OCI instance also receives the matching network capabilities and URLs in
+`[hyper.oci]`. The Host template stays unchanged. The previous ASP terminal
+allowlists do not restrict these automatically derived grants. The Host still
+checks the signed scope and enforces public network and response size limits.
+For streaming credentials see [HTTPS streams](../../docs/architecture/wasm-https-streams.md).
 
 Once the Service is running and its deployment matches the current Realm
 Profile, use **Open in Actrium** on the application page. For an invite-only

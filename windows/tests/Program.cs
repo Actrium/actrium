@@ -1631,6 +1631,92 @@ var tests = new (string Name, Func<Task> Run)[]
         DeleteBrowserStoreFiles(filePath);
         return Task.CompletedTask;
     }),
+    ("keeps repeated start page reads free of database writes", () =>
+    {
+        var path = CreateTempDatabasePath();
+        try
+        {
+            var bookmarks = new BrowserBookmarkStore(new BrowserStorageDatabase(path), path + ".bookmarks.json");
+            var history = new BrowserHistoryStore(new BrowserStorageDatabase(path), path + ".history.json");
+            AssertTrue(bookmarks.AddOrUpdate("Example", "https://example.com/", DateTimeOffset.UtcNow));
+            AssertTrue(history.AddVisit("Recent", "https://recent.example.com/", DateTimeOffset.UtcNow));
+            // Finish the one-time legacy import checks before observing repeated reads.
+            bookmarks.Load();
+            history.Load();
+            using var observer = OpenSqlite(path);
+            using var version = observer.CreateCommand();
+            version.CommandText = "PRAGMA data_version";
+            var before = version.ExecuteScalar();
+            for (var i = 0; i < 2; i++)
+            {
+                var page = BrowserStartPagePolicy.Create(bookmarks.Load().Items, history.Load().Items);
+                AssertEqual("https://example.com/", page.Favorites.Single().Address);
+                AssertEqual("https://recent.example.com/", page.Recent.Single().Address);
+            }
+            AssertEqual(before, version.ExecuteScalar());
+        }
+        finally
+        {
+            DeleteDatabaseFiles(path);
+        }
+        return Task.CompletedTask;
+    }),
+    ("enforces history foreign keys on a fresh connection with a warm schema cache", () =>
+    {
+        var path = CreateTempDatabasePath();
+        try
+        {
+            var database = new BrowserStorageDatabase(path);
+            database.LoadHistoryItems(10);
+            // A reused connection could still have foreign keys enabled by the initial schema SQL.
+            SqliteConnection.ClearAllPools();
+            try
+            {
+                database.InsertHistoryVisit(new BrowserHistoryItemSnapshot("Orphan", "https://example.com/", 100, 1));
+                throw new InvalidOperationException("Accepted a visit without a history page.");
+            }
+            catch (SqliteException error) when (error.SqliteExtendedErrorCode == 787) // SQLITE_CONSTRAINT_FOREIGNKEY
+            {
+                AssertEqual("0", QueryScalarString(path, "SELECT COUNT(*) FROM browser_history_visits"));
+            }
+        }
+        finally
+        {
+            DeleteDatabaseFiles(path);
+        }
+        return Task.CompletedTask;
+    }),
+    ("migrates a replacement database even when its SQLite schema counter matches", () =>
+    {
+        foreach (var missingMetadata in new[] { false, true })
+        {
+            var path = CreateTempDatabasePath();
+            try
+            {
+                var database = new BrowserStorageDatabase(path);
+                database.LoadHistoryItems(10);
+                var counter = QueryScalarString(path, "PRAGMA schema_version");
+                DeleteDatabaseFiles(path);
+                CreateLegacyBrowserStorageDatabase(path, 1);
+                // Simulate two independent files with the same number of schema changes.
+                using (var replacement = OpenSqlite(path))
+                {
+                    if (missingMetadata)
+                        ExecuteSql(replacement, "DROP TABLE browser_schema_meta");
+                    ExecuteSql(replacement, $"PRAGMA schema_version = {counter}");
+                }
+                AssertEqual(counter, QueryScalarString(path, "PRAGMA schema_version"));
+                AssertEqual("https://example.com/history-v1", database.LoadHistoryItems(10).Single().Address);
+                AssertEqual(BrowserStorageDatabase.SchemaVersion.ToString(), QueryScalarString(path,
+                    "SELECT value FROM browser_schema_meta WHERE key = 'browser_storage_schema_version'"));
+            }
+            finally
+            {
+                DeleteDatabaseFiles(path);
+            }
+        }
+        return Task.CompletedTask;
+    }),
     ("migrates browser storage sqlite v1 v2 v3 to v6", () =>
     {
         for (var legacyVersion = 1; legacyVersion <= 3; legacyVersion++)

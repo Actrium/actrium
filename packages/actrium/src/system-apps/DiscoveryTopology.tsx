@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { EdgeOverlay, EdgeStroke } from './DiscoveryWires';
 import type { AssuranceStatus, Health } from './discovery-assurance';
 import {
   cardHeight, cardWidth, edgeSegments, linksAt, topologyLayout,
@@ -35,7 +36,6 @@ type Props = {
   inspect(value: Inspection): void;
 };
 
-const wire = '#95a8c7';
 function Edges({ paths, zoom, inspect }: Pick<ReturnType<typeof topologyLayout>, 'paths'> &
   { zoom: number; inspect: Props['inspect'] }) {
   const segments = useMemo(() => edgeSegments(paths, zoom), [paths, zoom]);
@@ -55,19 +55,11 @@ function Edges({ paths, zoom, inspect }: Pick<ReturnType<typeof topologyLayout>,
           }}
           testID={last ? 'edge-' + link.source + '-' + link.target : undefined}
           style={[styles.segment, rect]}>
-          {/* Clip one uniform native border to a single side. The view
-              count is constant even for lines spanning thousands of pixels. */}
-          <View pointerEvents="none" style={vertical ? styles.verticalStroke : styles.horizontalStroke}>
-            <View style={[styles.stroke, link.connected ? styles.solid : styles.dashed]} />
-          </View>
+          <EdgeStroke vertical={vertical} connected={link.connected} />
         </Pressable>
       );
     })}
-    {paths.map(({ link, points }) => {
-      const end = points[points.length - 1];
-      return <View key={JSON.stringify([link.source, link.target])} pointerEvents="none"
-        style={[styles.arrow, { left: end.x * zoom - 5, top: end.y * zoom - 7 }]} />;
-    })}
+    <EdgeOverlay segments={segments} />
   </>;
 }
 
@@ -187,13 +179,6 @@ const styles = StyleSheet.create({
   name: { flex: 1, color: '#f3f6fa', fontWeight: '600' },
   candidates: { gap: 10, padding: 16 },
   segment: { position: 'absolute', alignItems: 'center', justifyContent: 'center' },
-  verticalStroke: { width: 2, height: '100%', overflow: 'hidden' },
-  horizontalStroke: { height: 2, width: '100%', overflow: 'hidden' },
-  stroke: { position: 'absolute', top: 0, left: 0, right: -6, bottom: -6, borderWidth: 2, borderColor: wire },
-  solid: { borderStyle: 'solid' },
-  dashed: { borderStyle: 'dashed' },
-  arrow: { position: 'absolute', borderLeftWidth: 5, borderRightWidth: 5, borderTopWidth: 7,
-    borderLeftColor: 'transparent', borderRightColor: 'transparent', borderTopColor: wire },
   tools: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: 16 },
   legend: { flexDirection: 'row', flexWrap: 'wrap', gap: 14 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 6 },

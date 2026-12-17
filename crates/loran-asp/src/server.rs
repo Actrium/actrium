@@ -673,8 +673,7 @@ impl Server {
         })
     }
 
-    // Profile generation, explicit preparation and inline reservation must
-    // use the same trust and download path. Never fetch a template's href.
+    // Explicit preparation and inline reservation share the same verification path.
     async fn resolve_service_package(
         &self,
         service_digest: &str,
@@ -699,30 +698,30 @@ impl Server {
         })
     }
 
-    pub async fn verified_service_archive(
-        &self,
-        service_digest: &str,
-        publisher_id: Option<Uuid>,
-    ) -> Api<std::path::PathBuf> {
-        let package = self
-            .resolve_service_package(service_digest, publisher_id)
-            .await?;
-        Ok(self.state.catalog.path(&package.service.sha256)?)
+    pub async fn external_service_profile(&self, digest: &str, publisher_id: Uuid) -> Api<Value> {
+        let publisher = store_blocking({
+            let state = self.state.clone();
+            move || state.store.publisher(publisher_id)
+        })
+        .await?;
+        Ok(self.state.publishers.preview(&publisher, digest).await?)
     }
 
     // Prepare verifies the package independently of the UI's signed form projection.
     fn validate_configuration(
         state: &App,
         package: &crate::protocol::Package,
-        pool: Uuid,
         values: crate::protocol::WorkloadConfig,
     ) -> Api<crate::workload_config::PreparedConfig> {
         let file = std::fs::File::open(state.catalog.path(&package.service.sha256)?)
             .map_err(anyhow::Error::from)?;
-        let grants = state.store.http_grants(pool, &package.service.sha256);
-        let terminals = crate::workload_config::validate(&file, &values, grants)
+        asp_protocol::artifact::network_grants(&file, &values, &package.service.sha256)
             .map_err(|error| ApiError(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
-        Ok(crate::workload_config::PreparedConfig { values, terminals })
+        // Keep instance values sealed. Resolve grants again only when delivering a start.
+        Ok(crate::workload_config::PreparedConfig {
+            values,
+            ..Default::default()
+        })
     }
 
     pub async fn prepare_published(&self, input: PreparePublished) -> Api<PreparedService> {
@@ -750,7 +749,7 @@ impl Server {
                 let pool = input.pool_id;
                 let resources = input.resources;
                 let configuration =
-                    Self::validate_configuration(&state, &package, pool, input.workload_config)?;
+                    Self::validate_configuration(&state, &package, input.workload_config)?;
                 store_blocking(move || {
                     state.store.prepare_configured(
                         package,
@@ -826,12 +825,8 @@ impl Server {
             }
             let app = state.clone();
             let service = tokio::task::spawn_blocking(move || {
-                let configuration = Self::validate_configuration(
-                    &app,
-                    &package,
-                    spec.pool_id,
-                    spec.workload_config,
-                )?;
+                let configuration =
+                    Self::validate_configuration(&app, &package, spec.workload_config)?;
                 Ok::<_, ApiError>(crate::store::NewService {
                     package,
                     pool: spec.pool_id,
@@ -1015,12 +1010,7 @@ impl Server {
                     .await?;
                 // This endpoint does not accept workload configuration. Validate
                 // the empty input before reserving a Service or provisioning a Realm.
-                Self::validate_configuration(
-                    &state,
-                    &package,
-                    release.pool_id,
-                    Default::default(),
-                )?;
+                Self::validate_configuration(&state, &package, Default::default())?;
                 store_blocking(move || {
                     state.store.deploy_published(
                         package,
@@ -1421,18 +1411,28 @@ async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api
             .get(&input.package)
             .context("unknown built-in package")?
             .clone();
+        // Named, staged Services must also have a published release-key profile.
+        let signed = state
+            .loran
+            .service_profile(&package.service, &package.profile)
+            .await?;
         let verification = package.clone();
         let catalog = state.clone();
         tokio::task::spawn_blocking(move || catalog.catalog.verify(&verification))
             .await
             .map_err(anyhow::Error::from)??;
+        signed
+            .check_archive(
+                state.catalog.path(&package.service.sha256)?,
+                package.service.sha256.clone(),
+            )
+            .await?;
         package
     };
     let name = input.name;
     let pool = input.pool_id;
     let resources = input.resources;
-    let configuration =
-        Server::validate_configuration(&state, &package, pool, input.workload_config)?;
+    let configuration = Server::validate_configuration(&state, &package, input.workload_config)?;
     let service = store_blocking(move || {
         state.store.prepare_configured(
             package,
@@ -1719,11 +1719,13 @@ async fn poll(
             let certificate = certificate.clone();
             let runtime = runtime.clone();
             tokio::task::spawn_blocking(move || {
-                state
-                    .store
-                    .poll_next_task(id, &certificate, invite_capable, |task| {
-                        runtime.block_on(state.admission.offer(task))
-                    })
+                state.store.poll_with_grants(
+                    id,
+                    &certificate,
+                    invite_capable,
+                    |task| runtime.block_on(state.admission.offer(task)),
+                    |deployment| apply_network_grants(&state.catalog, deployment),
+                )
             })
             .await
             .map_err(anyhow::Error::from)?
@@ -1734,6 +1736,25 @@ async fn poll(
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+fn apply_network_grants(
+    catalog: &Catalog,
+    deployment: &mut crate::protocol::Deployment,
+) -> Result<()> {
+    if matches!(
+        deployment.package.profile.as_str(),
+        "actr.component/1" | "actr.container/1"
+    ) {
+        let digest = &deployment.package.service.sha256;
+        let file = std::fs::File::open(catalog.path(digest)?)?;
+        let grants =
+            asp_protocol::artifact::network_grants(&file, &deployment.workload_config, digest)?;
+        deployment.public_https = grants.public_https;
+        deployment.streaming_https = grants.streaming_https;
+        deployment.http_terminals = grants.http_terminals;
+    }
+    Ok(())
 }
 
 fn agent_access_error(error: anyhow::Error) -> ApiError {

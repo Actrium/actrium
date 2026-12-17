@@ -7,12 +7,19 @@ import type {
 import type { DiscoverySnapshot } from './discovery-graph';
 
 type TestNode = {
+  type: unknown;
+  findAll(predicate: (node: TestNode) => boolean): TestNode[];
   children: (string | TestNode)[];
   findAllByType(type: string): TestNode[];
   props: {
     testID?: string;
+    accessibilityLabel?: string;
+    width?: number;
+    height?: number;
+    pointerEvents?: string;
+    strokeDasharray?: number[];
     accessibilityRole?: string;
-    style?: { backgroundColor?: string };
+    style?: { backgroundColor?: string; left?: number; top?: number };
     onPress?: (event?: { nativeEvent: { locationX: number; locationY: number } }) => void | Promise<void>;
     onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
   };
@@ -60,6 +67,7 @@ const bridge = {
 
 const reactEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 reactEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+mock.module('react-native-svg', () => ({ default: 'Svg', Path: 'Path' }));
 // The macOS renderer process never becomes the active application.
 mock.module('react-native', () => ({
   Platform: { OS: 'macos' },
@@ -81,6 +89,15 @@ mock.module('react-native', () => ({
   Pressable: 'Pressable',
 }));
 const { discoveredPackages, summarizeDiscovery, topologyLayout, edgeSegments, linksAt } = await import('./discovery-graph');
+// Capture the original components before mocking. The page can keep these
+// wrappers for its whole lifetime, even when imports are bound only once.
+const defaultWires = { ...await import('./DiscoveryWires') };
+const windowsWires = await import('./DiscoveryWires.windows');
+let activeWires: typeof defaultWires | typeof windowsWires = defaultWires;
+mock.module('./DiscoveryWires', () => ({
+  EdgeStroke: (props: Parameters<typeof defaultWires.EdgeStroke>[0]) => <activeWires.EdgeStroke {...props} />,
+  EdgeOverlay: (props: Parameters<typeof defaultWires.EdgeOverlay>[0]) => <activeWires.EdgeOverlay {...props} />,
+}));
 const { ActrDiscoveryPage } = await import('./ActrDiscoveryPage');
 
 let screen: TestScreen | undefined;
@@ -123,6 +140,7 @@ afterEach(async () => {
   try {
     if (screen) await act(async () => screen?.unmount());
   } finally {
+    activeWires = defaultWires;
     screen = undefined;
     downstream = undefined;
     jest.useRealTimers();
@@ -715,6 +733,79 @@ async function layeredSnapshot(width: number, replicas: number) {
   }
   return snapshot;
 }
+
+test('Windows paints the overlay after both hit areas without drawing native borders', async () => {
+  activeWires = windowsWires;
+  await showSnapshot(await bridge.discover('system', 'app-tab-a', 'binding-a', 1));
+  const layers = screen!.root.findAll(n => n.type === 'Svg' ||
+    (n.type === 'Pressable' && n.props.accessibilityLabel === 'Authenticated connection'));
+  expect(layers.map(n => n.type)).toEqual(['Pressable', 'Pressable', 'Svg', 'Svg']);
+  for (const hit of layers.slice(0, 2)) {
+    const strokes = hit.findAll(n => n.type === windowsWires.EdgeStroke);
+    expect(strokes).toHaveLength(1);
+    expect(strokes[0].children).toHaveLength(0);
+  }
+  expect(layers[2].findAllByType('Path')[0].props).toMatchObject({ fill: 'none' });
+  await tap('edge-a-b');
+  expect(texts()).toContain('Attach');
+});
+
+test('the default renderer keeps native borders, arrows and both hit areas', async () => {
+  await showSnapshot(await bridge.discover('system', 'app-tab-a', 'binding-a', 1));
+  expect(screen!.root.findAllByType('Svg')).toHaveLength(0);
+  expect(button('edge-a-b')!.findAllByType('View')).toHaveLength(2);
+  const hits = screen!.root.findAllByType('Pressable').filter(n =>
+    n.props.accessibilityLabel === 'Authenticated connection');
+  expect(hits).toHaveLength(2);
+  const arrows = screen!.root.findAllByType('View').flatMap(({ props: { style } }) =>
+    Array.isArray(style) && style[0]?.borderTopWidth === 7 ? [style[1]] : []);
+  expect(arrows).toEqual([{ left: 96, top: 165 }]);
+  await tap('edge-a-b');
+  expect(texts()).toContain('Attach');
+});
+
+async function drawWindows(snapshot: DiscoverySnapshot, zoom: number) {
+  const graph = topologyLayout(discoveredPackages(snapshot), snapshot.connection);
+  const segments = edgeSegments(graph.paths, zoom);
+  await act(() => { screen = create(<windowsWires.EdgeOverlay segments={segments} />); });
+  return screen!.root.findAllByType('Svg');
+}
+
+test('Windows joins aligned strokes and draws one centered arrow per target', async () => {
+  downstream = [];
+  const snapshot = await bridge.discover('system', 'app-tab-a', 'binding-a', 1);
+  const surfaces = await drawWindows(snapshot, 0.8);
+  expect(surfaces).toHaveLength(4);
+  const strokes = surfaces.filter(n => n.props.width === 2);
+  expect(strokes).toHaveLength(2);
+  expect(strokes.map(n => n.findAllByType('Path')[0].props.strokeDasharray)).toEqual([undefined, [4, 4]]);
+  const arrows = surfaces.filter(n => n.props.width === 12);
+  expect(arrows).toHaveLength(2);
+  expect(arrows[0].props.style).toMatchObject({ left: 101 * 0.8 - 6, top: 172 * 0.8 - 9 });
+  expect(arrows[0].findAllByType('Path')[0].props).toMatchObject({ d: 'M6 9 L0 0 H12 Z', fill: '#95a8c7' });
+});
+
+test('Windows bounds native surfaces and shares overlapping wires on a large graph', async () => {
+  const surfaces = await drawWindows(await layeredSnapshot(10, 32), 1.8);
+  expect(surfaces.length).toBeLessThan(320);
+  expect(surfaces.filter(n => n.props.width === 12 && n.props.height === 9)).toHaveLength(21);
+  for (const { props } of surfaces) {
+    expect(Math.max(props.width!, props.height!)).toBeLessThanOrEqual(1024);
+    expect(props.pointerEvents).toBe('none');
+  }
+  const horizontal = surfaces.filter(n => n.props.height === 2);
+  // The ten groups in each row span nine gaps between group centers.
+  const span = 9 * (32 * (186 + 16) + 24) * 1.8;
+  const rows = new Set(horizontal.map(n => n.props.style!.top));
+  expect(rows.size).toBe(2);
+  for (const top of rows) {
+    const row = horizontal.filter(n => n.props.style!.top === top);
+    expect(row.reduce((sum, n) => sum + n.props.width!, 0)).toBe(Math.ceil(span));
+    for (const [index, tile] of row.entries()) {
+      expect(tile.props.style!.left).toBeCloseTo(row[0].props.style!.left! + index * 1024);
+    }
+  }
+});
 
 test('long dashed segments have bounded drawing cost on a 10 by 10 graph with 32 replicas per package', async () => {
   const snapshot = await layeredSnapshot(10, 32);
