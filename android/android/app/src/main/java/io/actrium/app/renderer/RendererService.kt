@@ -53,9 +53,13 @@ open class RendererService : Service() {
         currentTab = { tabs[it] },
     )
 
-    /** Tabs whose tap-triggered presentation is already queued. Coalesces a
-     *  burst of taps on one tab into a single surface reconfigure. */
-    private val pendingTapPresentation = ConcurrentHashMap.newKeySet<String>()
+    /** Trailing-edge debounce for tap-triggered presentation; a burst of taps
+     *  on one tab presents the last commit instead of a stale one. */
+    private val tapPresentation = TapPresentation(
+        postDelayed = { call, delayMs -> mainHandler.postDelayed(call, delayMs) },
+        removeCallbacks = { call -> mainHandler.removeCallbacks(call) },
+        present = { tabId -> surfaceRecovery.forceFrame(tabId) },
+    )
 
     @Volatile
     private var host: IRendererHost? = null
@@ -137,7 +141,7 @@ open class RendererService : Service() {
             if (view != null) existing?.container?.removeView(view)
             existing?.scvh?.release()
             val container = GuestSurfaceContainer.create(displayContext, view) {
-                presentAfterTap(tabId)
+                tapPresentation.request(tabId)
             }
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
             // ViewRootImpl installs a SurfaceControlViewHost root only once.
@@ -462,22 +466,10 @@ open class RendererService : Service() {
         return createDisplayContext(display)
     }
 
-    /** A tap that changes only local page state commits a frame this process
-     *  never presents by itself — the next input event would. Present it once
-     *  the commit has landed instead, so the tap's own result is what the user
-     *  sees rather than the following touch. */
-    private fun presentAfterTap(tabId: String) {
-        if (!pendingTapPresentation.add(tabId)) return
-        mainHandler.postDelayed({
-            pendingTapPresentation.remove(tabId)
-            surfaceRecovery.forceFrame(tabId)
-        }, TAP_PRESENT_DELAY_MS)
-    }
-
     /** Runs on the renderer main thread so React can execute JS cleanup before
      *  the embedded surface and its native resources are released. */
     private fun releaseTabSurface(tabId: String, tab: TabSurface) {
-        pendingTapPresentation.remove(tabId)
+        tapPresentation.release(tabId)
         tab.view?.let { view ->
             RendererGuestMenus.unregister(tabId, view)
             view.unmountReactApplication()
@@ -608,8 +600,6 @@ open class RendererService : Service() {
     companion object {
         private const val TAG = "RendererService"
         private const val ATTACH_TIMEOUT_SECONDS = 15L
-        /** Lets a tap's Fabric commit mount before the surface is reconfigured. */
-        private const val TAP_PRESENT_DELAY_MS = 150L
         private const val GUEST_COMPONENT_NAME = "ActriumGuestHost"
         private const val DEFAULT_GUEST_ENTRY = "guest.bundle.js"
 

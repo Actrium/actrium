@@ -60,6 +60,11 @@ class GuestSurfaceContainerInstrumentedTest {
         dispatch(container, MotionEvent.ACTION_DOWN, 100f, 200L)
         dispatch(container, MotionEvent.ACTION_UP, 100f + slop * 4f, 240L)
         assertEquals("a scroll drag presents nothing of its own", 1, taps)
+
+        dispatch(container, MotionEvent.ACTION_DOWN, 100f, 300L)
+        dispatch(container, MotionEvent.ACTION_MOVE, 100f + slop * 4f, 310L)
+        dispatch(container, MotionEvent.ACTION_UP, 100f + slop / 2f, 350L)
+        assertEquals("a drag that returns near its start stays a drag", 1, taps)
     }
 
     private fun dispatch(container: View, action: Int, x: Float, offsetMs: Long) {

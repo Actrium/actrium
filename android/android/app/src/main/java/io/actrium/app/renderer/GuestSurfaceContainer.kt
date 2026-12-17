@@ -75,6 +75,15 @@ private class TapPresentingLayout(
                 downY = event.y
                 tracking = true
             }
+            MotionEvent.ACTION_MOVE -> {
+                // A drag that crosses the slop stays a drag even if it returns
+                // near its start: the scroll already moved the content.
+                if (tracking) {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (dx * dx + dy * dy > touchSlop * touchSlop) tracking = false
+                }
+            }
             MotionEvent.ACTION_UP -> {
                 val dx = event.x - downX
                 val dy = event.y - downY
