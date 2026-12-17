@@ -73,5 +73,10 @@
     "source": "commit f76881b5a (feat(android): start page, rebuilt address bar, and tab overview groups)",
     "line_sha256": "e0294edc89b603df783c85d2b85dc8ae4a42cd6ddf57c039e6421abc7e99a313",
     "reason": "Commit message retained in main's history; the word is ordinary English prose, not a package protocol identifier."
+  },
+  {
+    "source": "commit 7aa949394df57e142467ada07fce044b3e6e36f1 (fix(android): record actr Realm addresses in start page history (#803))",
+    "line_sha256": "65ba18085f64f6763632b63c208173d7c075522a1377b0e9a340da255969f0ca",
+    "reason": "Squash-merge commit body retained in main's history; the flagged word is a verb in the reviewed PR description, not a package protocol identifier."
   }
 ]
