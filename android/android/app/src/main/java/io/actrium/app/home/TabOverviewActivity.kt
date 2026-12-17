@@ -48,9 +48,10 @@ import kotlin.math.abs
 
 /** Safari-style tab overview with tab groups.
  *
- *  - Bottom segment switches between tab groups. The default "No Tab Group"
- *    stays first, one group fills the segment, and two groups are shown at a
- *    time (scrollable when there are more). Long-pressing a group tab expands
+ *  - Bottom segment switches between tab groups. The default group stays
+ *    first and is labeled with its tab count ("3 Tabs"), one group fills the
+ *    segment, and two groups are shown at a time (scrollable when there are
+ *    more). Long-pressing a group tab expands
  *    it across the bar, hides the side actions, and lets a held drag scrub
  *    through the groups.
  *  - Top-right more menu provides group creation, bulk tab actions, and the
@@ -235,6 +236,14 @@ class TabOverviewActivity : AppCompatActivity() {
             group.name
         }
 
+    /** The default group has no user-given name, so its pill shows how many
+     *  tabs it holds (Safari-style "2 Tabs") and stays live as tabs change. */
+    private fun groupPillLabel(group: GuestTabStore.TabGroup): String {
+        if (group.id != GuestTabStore.DEFAULT_GROUP_ID) return group.name
+        val count = GuestTabStore.tabsInGroup(group.id).size
+        return if (count == 1) "1 Tab" else "$count Tabs"
+    }
+
     private fun styleGroupPill(pill: TextView, selected: Boolean) {
         pill.setTextColor(if (selected) COLOR_SELECTED else COLOR_UNSELECTED)
         pill.setBackgroundResource(
@@ -248,7 +257,7 @@ class TabOverviewActivity : AppCompatActivity() {
         width: Int,
     ): TextView {
         val pill = TextView(this).apply {
-            text = groupTitle(group)
+            text = groupPillLabel(group)
             gravity = Gravity.CENTER
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -377,7 +386,7 @@ class TabOverviewActivity : AppCompatActivity() {
                     params.width = widths[i]
                     params.height = ViewGroup.LayoutParams.MATCH_PARENT
                     layoutParams = params
-                    text = groupTitle(group)
+                    text = groupPillLabel(group)
                 }
             } else {
                 createGroupPill(group, selected = false, width = widths[i]).apply {
