@@ -24,6 +24,7 @@ on:
       ANDROID_KEYSTORE_PASSWORD: { required: false }
       ANDROID_KEY_ALIAS: { required: false }
       ANDROID_KEY_PASSWORD: { required: false }
+      ANDROID_SIGNING_CERT_SHA256: { required: false }
 
 permissions:
   contents: read
@@ -85,10 +86,10 @@ jobs:
             fi
             printf 'TAG=%s\nAPP_VERSION=%s\n' "$RELEASE_TAG" "$version" >> "$GITHUB_ENV"
           fi
-          [[ "$GITHUB_RUN_NUMBER" =~ ^[0-9]+$ ]]
-          # Android has never been published externally; use the per-workflow
-          # run number as the monotonic versionCode, like macOS build numbers.
-          printf 'ANDROID_VERSION_CODE=%s\n' "$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          # Snapshots and release-train builds share one commit history, so the
+          # commit count keeps versionCode monotonic across both workflows.
+          version_code=$(bash scripts/actrium/android-version-code.sh HEAD)
+          printf 'ANDROID_VERSION_CODE=%s\n' "$version_code" >> "$GITHUB_ENV"
 
       - name: Check the release signing configuration
         if: inputs.publish
@@ -185,6 +186,8 @@ jobs:
 
       - name: Verify the APK contents and signature
         id: verify
+        env:
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
           apk="dist/android/$ANDROID_APK_ASSET"
           package_id=$(sed -n 's/.*applicationId[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' android/android/app/build.gradle | head -n1)
@@ -192,6 +195,9 @@ jobs:
           args=(--version-name "$APP_VERSION" --version-code "$ANDROID_VERSION_CODE" --package "$package_id")
           if [[ "$PUBLISH" == true ]]; then
             args+=(--signed)
+            if [[ -n "${ANDROID_SIGNING_CERT_SHA256:-}" ]]; then
+              args+=(--expected-signer-sha256 "$ANDROID_SIGNING_CERT_SHA256")
+            fi
           else
             args+=(--unsigned)
           fi

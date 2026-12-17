@@ -69,6 +69,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-java@v4
         with:
@@ -140,9 +142,9 @@ jobs:
           app_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"].split("-")[0].split("+")[0])')
           package_id=$(sed -n 's/.*applicationId[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' android/android/app/build.gradle | head -n1)
           test -n "$package_id"
-          [[ "$GITHUB_RUN_NUMBER" =~ ^[0-9]+$ ]]
+          version_code=$(bash scripts/actrium/android-version-code.sh HEAD)
           printf 'APP_VERSION=%s\nANDROID_VERSION_CODE=%s\nANDROID_PACKAGE_ID=%s\n' \
-            "$app_version" "$GITHUB_RUN_NUMBER" "$package_id" >> "$GITHUB_ENV"
+            "$app_version" "$version_code" "$package_id" >> "$GITHUB_ENV"
 
       - name: Package the unsigned release APK
         run: bash scripts/actrium/package-android.sh --unsigned

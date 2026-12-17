@@ -123,19 +123,15 @@ android {
 //            }
 //        }
     }
-    def isCI = System.getenv("CI") == "true"
-    def releaseKeystorePath = isCI ?
-        System.getenv("KEYSTORE_PATH") :
-        localProperties.getProperty('KEYSTORE_PATH')
-    def releaseStorePassword = isCI ?
-        System.getenv("KEYSTORE_PASSWORD") :
-        localProperties.getProperty('KEYSTORE_PASSWORD')
-    def releaseKeyAlias = isCI ?
-        System.getenv("KEY_ALIAS") :
-        localProperties.getProperty('KEY_ALIAS')
-    def releaseKeyPassword = isCI ?
-        System.getenv("KEY_PASSWORD") :
-        localProperties.getProperty('KEY_PASSWORD')
+    // Environment variables take precedence so the packaging script works the
+    // same locally and in CI; local.properties remains the fallback.
+    def signingValue = { String name ->
+        System.getenv(name) ?: localProperties.getProperty(name)
+    }
+    def releaseKeystorePath = signingValue('KEYSTORE_PATH')
+    def releaseStorePassword = signingValue('KEYSTORE_PASSWORD')
+    def releaseKeyAlias = signingValue('KEY_ALIAS')
+    def releaseKeyPassword = signingValue('KEY_PASSWORD')
     def releaseKeystore = releaseKeystorePath ? file(releaseKeystorePath) : file('../Actrium.jks')
     // Validation packaging produces an unsigned release APK when there is no
     // keystore, or when --unsigned was requested explicitly.

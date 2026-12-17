@@ -1189,6 +1189,7 @@ def test_android_release_and_verify_are_wired() -> None:
         "ANDROID_KEYSTORE_PASSWORD",
         "ANDROID_KEY_ALIAS",
         "ANDROID_KEY_PASSWORD",
+        "ANDROID_SIGNING_CERT_SHA256",
     ):
         assertion = f"{secret}: ${{{{ secrets.{secret} }}}}"
         assert assertion in manual
@@ -1204,7 +1205,9 @@ def test_android_release_and_verify_are_wired() -> None:
     assert 'if: "!inputs.publish"' in reusable
     assert "refs/heads/main" in reusable
     assert "Actrium Android APK\\tpublish-actrium-android\\tandroid_apk" in reusable
-    assert "GITHUB_RUN_NUMBER" in reusable
+    assert "android-version-code.sh" in reusable
+    assert "ANDROID_SIGNING_CERT_SHA256" in reusable
+    assert "GITHUB_RUN_NUMBER" not in reusable
     assert "12800" not in reusable
     assert "android_apk" in RELEASE_TRAIN_SCRIPT.read_text(encoding="utf-8")
 
@@ -1215,17 +1218,78 @@ def test_android_release_and_verify_are_wired() -> None:
     assert "npm run verify:android" in verify
     assert "package-android.sh --unsigned" in verify
     assert "verify_android_apk.sh" in verify
-    assert "GITHUB_RUN_NUMBER" in verify
+    assert "android-version-code.sh" in verify
+    assert "fetch-depth: 0" in verify
+    assert "GITHUB_RUN_NUMBER" not in verify
     assert "12800" not in verify
 
     package_script = (ROOT / "scripts/actrium/package-android.sh").read_text(
         encoding="utf-8"
     )
-    assert 'ANDROID_VERSION_CODE="${GITHUB_RUN_NUMBER:-1}"' in package_script
+    assert "android-version-code.sh" in package_script
     assert "12800" not in package_script
 
     metro = (ROOT / "android/metro.config.js").read_text(encoding="utf-8")
     assert "keel-native-workers.stub.js" in metro
+
+
+def test_android_version_code_uses_shared_commit_order() -> None:
+    script = ROOT / "scripts/actrium/android-version-code.sh"
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+
+        def git(*args: str) -> None:
+            subprocess.run(
+                ["git", "-C", str(repo), *args],
+                check=True,
+                capture_output=True,
+                env=env,
+            )
+
+        def version_code(run_number: str) -> int:
+            return int(
+                subprocess.check_output(
+                    ["bash", str(script)],
+                    cwd=repo,
+                    text=True,
+                    env={**env, "GITHUB_RUN_NUMBER": run_number},
+                ).strip()
+            )
+
+        git("init", "-q")
+        git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "snapshot",
+        )
+        snapshot = version_code("50")
+        git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "official release",
+        )
+        official = version_code("12")
+
+        assert snapshot == 1
+        assert official == snapshot + 1
+        assert version_code("999") == official
 
 
 def test_windows_release_validates_formal_tag_with_windows_python() -> None:
@@ -1304,6 +1368,7 @@ if __name__ == "__main__":
     test_macos_delivery_requires_stable_signing()
     test_windows_release_matches_macos_triggers()
     test_android_release_and_verify_are_wired()
+    test_android_version_code_uses_shared_commit_order()
     test_windows_release_validates_formal_tag_with_windows_python()
     test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix()
     test_release_train_forwards_release_context()

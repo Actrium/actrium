@@ -8,12 +8,13 @@
 #
 # Usage:
 #   verify_android_apk.sh <apk> --version-name <X.Y.Z> --version-code <N> \
-#     (--signed | --unsigned) --package <applicationId>
+#     (--signed | --unsigned) --package <applicationId> \
+#     [--expected-signer-sha256 <hex>]
 set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: verify_android_apk.sh <apk> --version-name <X.Y.Z> --version-code <N> (--signed|--unsigned) --package <id>
+Usage: verify_android_apk.sh <apk> --version-name <X.Y.Z> --version-code <N> (--signed|--unsigned) --package <id> [--expected-signer-sha256 <hex>]
 USAGE
 }
 
@@ -23,6 +24,7 @@ version_code=""
 expect_signed=false
 expect_unsigned=false
 package_id=""
+expected_signer_sha256=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -36,6 +38,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --package)
             package_id="${2:-}"
+            shift 2
+            ;;
+        --expected-signer-sha256)
+            expected_signer_sha256="${2:-}"
             shift 2
             ;;
         --signed)
@@ -162,7 +168,23 @@ if [[ "$expect_signed" == true ]]; then
         echo "error: release APK is not correctly signed" >&2
         exit 1
     fi
-    "$apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: /Signer: /p'
+    signer_sha="$("$apksigner" verify --print-certs "$apk" |
+        sed -n 's/^Signer #1 certificate SHA-256 digest: //p' |
+        head -n1 | tr -d '[:space:]:' | tr 'A-F' 'a-f')"
+    if [[ -z "$signer_sha" ]]; then
+        echo "error: could not read the signer certificate" >&2
+        exit 1
+    fi
+    if [[ -n "$expected_signer_sha256" ]]; then
+        expected_sha="$(
+            printf '%s' "$expected_signer_sha256" | tr -d '[:space:]:' | tr 'A-F' 'a-f'
+        )"
+        if [[ "$signer_sha" != "$expected_sha" ]]; then
+            echo "error: signer certificate mismatch: ${signer_sha} != ${expected_sha}" >&2
+            exit 1
+        fi
+    fi
+    echo "Signer: ${signer_sha}"
 else
     if "$apksigner" verify "$apk" >/dev/null 2>&1; then
         echo "error: validation build unexpectedly carries a release signature" >&2
