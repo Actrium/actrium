@@ -42,7 +42,10 @@ use tokio::{
 };
 use url::Url;
 
-use super::AdminApiState;
+use super::{
+    AdminApiState,
+    packages::{PackageCatalog, PublicRelease},
+};
 
 mod catalog;
 mod pending;
@@ -53,6 +56,10 @@ use pending::PendingSegments;
 pub(super) struct PublishedPackage {
     pub(super) actr_type: String,
     pub(super) runtime: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) signing_key_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) profile_href: Option<String>,
     pub(super) sha256: String,
     pub(super) href: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,8 +74,6 @@ pub(in crate::service::http) struct PackageUploads {
     pending: Arc<PendingSegments>,
     artifact_url: Url,
     transfers: Arc<Semaphore>,
-    profile_signer: Option<profile::ProfileSigner>,
-    profile_jobs: profile::ProfileJobs,
 }
 
 impl PackageUploads {
@@ -85,7 +90,7 @@ impl PackageUploads {
             );
             return Ok(Some(directory.clone()));
         }
-        if packages.release_signers.is_empty() && packages.package_profile_signer.is_none() {
+        if packages.release_signers.is_empty() {
             return Ok(None);
         }
         Ok(Some(std::path::absolute(
@@ -108,8 +113,6 @@ impl PackageUploads {
             directory,
             artifact_url: Url::parse(&format!("{origin}/actr/packages/artifact"))?,
             transfers: Arc::new(Semaphore::new(2)),
-            profile_signer: profile::ProfileSigner::configured(config).await?,
-            profile_jobs: Default::default(),
         })))
     }
 
@@ -235,6 +238,10 @@ impl PackageUploads {
                     .map(|(sha256, entry)| PublishedPackage {
                         actr_type: entry.actr_type,
                         runtime: entry.runtime,
+                        signing_key_id: entry.signing_key_id.filter(|_| entry.has_profile),
+                        profile_href: entry
+                            .has_profile
+                            .then(|| loran_asp::package_profile::path(&sha256)),
                         href: uploads.artifact_href(&sha256),
                         sha256,
                         source_id: Some("local".to_owned()),
@@ -306,7 +313,7 @@ impl PackageUploads {
 
     pub(super) async fn list_public_releases(
         directory: PathBuf,
-    ) -> Result<Vec<(String, String, String, u64, String)>, ApiError> {
+    ) -> Result<Vec<PublicRelease>, ApiError> {
         spawn_blocking(move || {
             let store = Store::new(directory.clone());
             let entries = catalog::list(&directory, &store)?;
@@ -317,13 +324,14 @@ impl PackageUploads {
                     continue;
                 };
                 if size > 0 {
-                    releases.push((
-                        entry.actr_type,
+                    releases.push(PublicRelease {
+                        profile_href: entry.has_profile.then(|| loran_asp::package_profile::path(&sha256)),
+                        actor_type: entry.actr_type,
                         sha256,
-                        entry.runtime,
+                        profile: entry.runtime,
                         size,
                         signing_key_id,
-                    ));
+                    });
                 }
             }
             Ok::<_, io::Error>(releases)
@@ -362,12 +370,20 @@ impl PackageUploads {
 
     pub(super) async fn publish_signed(
         self: &Arc<Self>,
+        catalog: &PackageCatalog,
         file: File,
         index: Index,
     ) -> Result<(), ApiError> {
-        publish(Arc::clone(self), file, index, HeaderMap::new(), None)
-            .await
-            .map(|_| ())
+        publish(
+            Arc::clone(self),
+            Some(catalog),
+            file,
+            index,
+            HeaderMap::new(),
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 }
 
@@ -521,11 +537,12 @@ async fn publisher_key(
             .and_then(|raw| VerifyingKey::from_bytes(&raw).ok());
         return key.ok_or_else(|| error(StatusCode::BAD_REQUEST, "Invalid Publisher public key."));
     }
+    registry_key(&manifest.actr.publisher, &manifest.signature.key_id).await
+}
+
+async fn registry_key(publisher: &str, key_id: &str) -> Result<VerifyingKey, ApiError> {
     let manager = PublisherRegistryManager::new(get_database().get_pool().clone());
-    let trusted = match manager
-        .package_signing_key(&manifest.actr.publisher, &manifest.signature.key_id)
-        .await
-    {
+    let trusted = match manager.package_signing_key(publisher, key_id).await {
         Ok(PackageSigningKey::Trusted(info)) => info,
         _ => {
             return Err(error(
@@ -571,18 +588,19 @@ fn verify(
 
 async fn publish(
     uploads: Arc<PackageUploads>,
+    catalog: Option<&PackageCatalog>,
     mut file: File,
     index: Index,
     headers: HeaderMap,
     permit: Option<OwnedSemaphorePermit>,
 ) -> Result<Json<Value>, ApiError> {
     let manifest = read_actr_package_file_manifest(&file).map_err(invalid_package)?;
-    let key = if uploads.profile_signer.is_some() {
-        publisher_key(&manifest, &HeaderMap::new()).await?
+    let release = catalog.filter(|catalog| catalog.signs(&manifest.actr.publisher));
+    let key = if release.is_some() {
+        registry_key(&manifest.actr.publisher, &manifest.signature.key_id).await?
     } else {
         publisher_key(&manifest, &headers).await?
     };
-    let build_profile = uploads.profile_signer.is_some() || !manifest.workload.config.is_empty();
     let validated = Arc::clone(&uploads);
     let (mut file, index, manifest) = spawn_blocking(move || {
         verify(&mut file, &manifest, &key, &index, &validated.directory)?;
@@ -591,22 +609,26 @@ async fn publish(
     .await
     .map_err(internal)?
     .map_err(invalid_package)?;
-    if build_profile {
+    let mut entry = catalog::Entry::from_manifest(&manifest, index.archive_size);
+    if let Some(release) = release {
         uploads
             .sign_profile(
+                release,
                 file.try_clone().map_err(internal)?,
-                index.archive_sha256.clone(),
+                &index.archive_sha256,
             )
             .await?;
+        entry.has_profile = true;
+    } else if !manifest.workload.config.is_empty() {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "This Publisher needs a release signer for its Package Profile.",
+        ));
     }
 
     spawn_blocking(move || {
         let _permit = permit;
-        catalog::register(
-            &uploads.directory,
-            &index.archive_sha256,
-            &catalog::Entry::from_manifest(&manifest, index.archive_size),
-        )?;
+        catalog::register(&uploads.directory, &index.archive_sha256, &entry)?;
         uploads.pending.publish(&uploads.store, &index, &mut file)?;
         Ok::<_, PackError>(uploads.receipt(&index))
     })
@@ -637,7 +659,15 @@ async fn upload(
     .await
     .map_err(internal)?
     .map_err(invalid_package)?;
-    publish(uploads, file, index, headers, Some(permit)).await
+    publish(
+        uploads,
+        state.package_catalog.as_deref(),
+        file,
+        index,
+        headers,
+        Some(permit),
+    )
+    .await
 }
 
 async fn commit(
@@ -677,7 +707,15 @@ async fn commit(
             invalid_package(cause)
         }
     })?;
-    publish(uploads, file, index, headers, Some(permit)).await
+    publish(
+        uploads,
+        state.package_catalog.as_deref(),
+        file,
+        index,
+        headers,
+        Some(permit),
+    )
+    .await
 }
 
 pub(super) fn routes() -> Router<Arc<AdminApiState>> {
@@ -703,8 +741,6 @@ mod tests {
             pending: Arc::new(PendingSegments::new(directory.path())),
             artifact_url: Url::parse("https://packages.example/actr/packages/artifact").unwrap(),
             transfers: Arc::new(Semaphore::new(1)),
-            profile_signer: None,
-            profile_jobs: Default::default(),
         };
         (directory, uploads)
     }

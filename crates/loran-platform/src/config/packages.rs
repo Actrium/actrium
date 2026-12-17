@@ -12,11 +12,9 @@ pub struct PackagesConfig {
     /// Private store populated by the operator with verified package indexes and blobs.
     #[serde(default, alias = "delta_store")]
     pub store: Option<std::path::PathBuf>,
-    /// Publisher domain to dedicated package-signing key ID in the configured Signer.
+    /// Publisher domain to Signer key ID for both the package and its Package Profile.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub release_signers: BTreeMap<String, u32>,
-    /// Dedicated Signer key for package profiles.
-    pub package_profile_signer: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]

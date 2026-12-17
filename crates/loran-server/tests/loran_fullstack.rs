@@ -473,6 +473,38 @@ async fn admin_http_upload_serves_only_verified_packages_and_reuses_segments() {
         packages_list
     );
     assert!(entry.is_file());
+    // Older catalogs have no has_profile flag. Neither they nor new archive-only
+    // uploads may advertise a form, even if the Service takes no parameters.
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&entry).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("has_profile");
+    fs::write(&entry, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let inventory: Vec<Value> = client
+        .get(format!("{base}/admin/api/services/asp/published"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(inventory.len(), 2);
+    for release in inventory {
+        assert!(release.get("profile_href").is_none());
+        let digest = release["sha256"].as_str().unwrap();
+        assert_eq!(
+            client
+                .get(format!(
+                    "{base}/actr/publisher/v1/packages/{digest}/profile"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
     harness.shutdown();
 }
 
@@ -6838,6 +6870,118 @@ fn create_body(realm: &str) -> Value {
     body
 }
 
+async fn check_service_profile(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    publisher: &str,
+    key_id: &str,
+) -> String {
+    use reqwest::multipart::{Form, Part};
+    use sha2::{Digest, Sha256};
+
+    let mut service = actr_pack::ActrPackageManifest::from_toml(include_str!(
+        "../../actr-pack/tests/fixtures/registration-v2.toml"
+    ))
+    .unwrap();
+    let payload = b"native payload";
+    service.actr.publisher = publisher.into();
+    service.workload.profile = "actr.native/1".into();
+    service.workload.entry = "bin/service.so".into();
+    service.workload.config.insert(
+        "credential".into(),
+        serde_json::from_value(json!({
+            "type":"string","required":true,"sensitive":true
+        }))
+        .unwrap(),
+    );
+    service.files[0].path = service.workload.entry.clone();
+    service.files[0].media_type = "application/octet-stream".into();
+    service.files[0].size = payload.len() as u64;
+    service.files[0].sha256 = hex::encode(Sha256::digest(payload));
+    service.signature.key_id = key_id.into();
+
+    let url = format!("{base}/admin/api/publisher-signing-requests");
+    let submit = Form::new()
+        .part("manifest.toml", Part::text(service.to_toml().unwrap()))
+        .text("path", service.workload.entry)
+        .part("file", Part::bytes(payload.as_slice()));
+    let request: Value = client
+        .post(&url)
+        .bearer_auth(token)
+        .multipart(submit)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let url = format!("{url}/{}", request["id"]);
+    client
+        .post(format!("{url}/approve"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let release: Value = client
+        .post(format!("{url}/sign"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let digest = release["package_sha256"].as_str().unwrap();
+    let profile: Value = client
+        .get(format!(
+            "{base}/actr/publisher/v1/packages/{digest}/profile"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let releases: Vec<Value> = client
+        .get(format!("{base}/admin/api/services/asp/published"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let item = releases
+        .iter()
+        .find(|item| item["sha256"] == digest)
+        .unwrap();
+    assert_eq!(
+        item["profile_href"],
+        format!("/actr/publisher/v1/packages/{digest}/profile")
+    );
+    assert_eq!(item["signing_key_id"], key_id);
+    assert_eq!(profile["signature"]["key_id"], key_id);
+    assert_eq!(profile["package"]["workload_profile"], "actr.native/1");
+    assert_eq!(
+        profile["fields"],
+        json!([{
+            "name":"credential","type":"string","required":true,"sensitive":true,"input":"password"
+        }])
+    );
+    digest.to_owned()
+}
+
 #[tokio::test]
 #[serial]
 async fn publisher_validates_manifest_files_and_signs_while_another_upload_is_stalled() {
@@ -6861,9 +7005,10 @@ async fn publisher_validates_manifest_files_and_signs_while_another_upload_is_st
     .await;
     let base = harness.base_url();
     let client = test_http_client();
+    let password = "testpassword123";
     let login: Value = client
         .post(format!("{base}/admin/api/auth/login"))
-        .json(&json!({ "password": "testpassword123" }))
+        .json(&json!({ "password": password }))
         .send()
         .await
         .unwrap()
@@ -7205,6 +7350,30 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         .unwrap();
     assert_eq!(request_after_failure["status"], "approved");
     assert!(request_after_failure["package_href"].is_null());
+    // The profile was staged but the transport index has not committed yet.
+    let profiles_dir = store_path.join("package-profiles");
+    let staged = fs::read_dir(&profiles_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let staged_digest = staged.file_stem().unwrap().to_str().unwrap();
+    let public = format!("{base}/actr/publisher/v1/packages");
+    let profile_url = format!("{public}/{staged_digest}/profile");
+    assert_eq!(
+        client.get(&profile_url).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(format!("{public}/invalid/profile"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     fs::remove_file(&catalog_path).unwrap();
 
     let (first, second) = tokio::join!(
@@ -7278,6 +7447,79 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         payload
     );
     let digest = hex::encode(Sha256::digest(&signed_archive));
+    assert_eq!(digest, staged_digest);
+    let listing = client
+        .get(&public)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(listing.headers()["access-control-allow-origin"], "*");
+    let releases: Vec<Value> = listing.json().await.unwrap();
+    let item = releases.iter().find(|r| r["sha256"] == digest).unwrap();
+    assert_eq!(
+        item["profile_href"],
+        format!("/actr/publisher/v1/packages/{digest}/profile")
+    );
+    let response = client
+        .get(&profile_url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(response.headers()["access-control-allow-origin"], "*");
+    let mut profile: Value = response.json().await.unwrap();
+    assert_eq!(profile["kind"], "actr.package.profile");
+    assert_eq!(profile["schema_version"], 1);
+    assert_eq!(profile["package"]["sha256"], digest);
+    assert_eq!(profile["package"]["actr_type"], manifest.actr_type());
+    assert_eq!(
+        profile["manifest_sha256"],
+        hex::encode(Sha256::digest(&reviewed))
+    );
+    let signature = profile
+        .as_object_mut()
+        .unwrap()
+        .remove("signature")
+        .unwrap();
+    assert_eq!(signature["key_id"], item["signing_key_id"]);
+    assert_eq!(signature["key_id"], manifest.signature.key_id);
+    let registry = format!(
+        "{base}/registry/publishers/{publisher}/verifying-key?key_id={}",
+        manifest.signature.key_id
+    );
+    let response = client
+        .get(&registry)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(response.headers()["access-control-allow-origin"], "*");
+    let key_info: Value = response.json().await.unwrap();
+    assert_eq!(key_info["key_id"], manifest.signature.key_id);
+    assert_eq!(
+        key_info["public_key"],
+        base64::engine::general_purpose::STANDARD.encode(key.as_bytes())
+    );
+    let profile_sig = Signature::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(signature["value"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let message = actr_protocol::app_profile::jcs(&profile);
+    key.verify_strict(message.as_bytes(), &profile_sig).unwrap();
+    assert!(key.verify_strict(&reviewed, &profile_sig).is_err());
+    assert!(
+        key.verify_strict(
+            message.as_bytes(),
+            &Signature::from_slice(&detached).unwrap()
+        )
+        .is_err()
+    );
     let asp_release = format!("{base}/admin/api/services/asp/published/{digest}");
     assert_eq!(
         client.get(&asp_release).send().await.unwrap().status(),
@@ -7441,6 +7683,62 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     assert_eq!(
         profile["profile"]["app"]["application_template_id"],
         template_id
+    );
+    let service_digest =
+        check_service_profile(&client, &base, token, publisher, &manifest.signature.key_id).await;
+    // Exercise ASP directly, without a browser. A cached archive still requires
+    // its signed release profile on each new preparation.
+    let descriptor: actr_protocol::AuthorityDescriptor = client
+        .get(format!("{base}/.well-known/actr"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let loran = loran_asp::loran::Loran::new(
+        base.parse().unwrap(),
+        password.into(),
+        Some(&harness.tmp.path().join("tls-cert.pem")),
+        descriptor.app_signing_keys.unwrap(),
+        PROVIDER_ID.into(),
+        base.parse().unwrap(),
+    )
+    .unwrap();
+    let cache = loran_asp::catalog::Catalog::default()
+        .with_cache(harness.tmp.path().join("asp-cache"))
+        .unwrap();
+    let prepare_service = || loran.prepare_package(&service_digest, None, &cache);
+    assert_eq!(
+        prepare_service().await.unwrap().service.sha256,
+        service_digest
+    );
+    let service_profile = profiles_dir.join(format!("{service_digest}.json"));
+    let original_service = fs::read(&service_profile).unwrap();
+    fs::remove_file(&service_profile).unwrap();
+    assert!(prepare_service().await.is_err());
+    fs::write(&service_profile, original_service).unwrap();
+
+    // Public reads cannot regenerate a damaged profile or serve it after suspension.
+    let original = fs::read(&staged).unwrap();
+    let mut tampered: Value = serde_json::from_slice(&original).unwrap();
+    tampered["fields"] = json!([{"name":"forged"}]);
+    fs::write(&staged, serde_json::to_vec(&tampered).unwrap()).unwrap();
+    assert_eq!(
+        client.get(&profile_url).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    fs::write(&staged, original).unwrap();
+    sqlx::query("UPDATE publisher SET status='suspended' WHERE name = ?")
+        .bind(publisher)
+        .execute(db.get_pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        client.get(&profile_url).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
     );
     harness.shutdown();
 }

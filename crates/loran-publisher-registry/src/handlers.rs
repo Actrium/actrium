@@ -18,6 +18,19 @@ pub fn create_public_router(state: PublisherRegistryState) -> Router {
     Router::new()
         // Hyper runtime: fetches a Publisher public key for package verification
         .route("/publishers/{name}/verifying-key", get(get_verifying_key))
+        .layer(axum::middleware::map_response(
+            |mut response: axum::response::Response| async move {
+                use axum::http::{HeaderValue, header};
+                response.headers_mut().insert(
+                    header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                    HeaderValue::from_static("*"),
+                );
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                response
+            },
+        ))
         .with_state(state)
 }
 
