@@ -120,26 +120,30 @@ object FavoriteStore {
      *  `about:` system pages and other internal schemes no. */
     fun canBookmark(address: String): Boolean = isBookmarkable(address)
 
-    /** Adds the bookmark or refreshes its title when the address is already
-     *  bookmarked (macOS upsert semantics). System pages (`about:`) and other
-     *  non-addressable targets are ignored; Realm pages (`actr://…`) are
-     *  bookmarks like web pages. */
+    /** Adds the bookmark. Web rows refresh their title in the shared store
+     *  (upsert semantics); app-local rows are first-write-wins, so an address
+     *  that is already bookmarked keeps the stored title and is not written
+     *  again. System pages (`about:`) and other non-addressable targets are
+     *  ignored; Realm pages (`actr://…`) are bookmarks like web pages. */
     fun add(title: String, address: String) {
         if (!isBookmarkable(address)) return
         val existing = favorites.indexOfFirst { it.address == address }
         if (existing >= 0) {
+            if (!isBrowserAddress(address)) return
             favorites[existing].title = title
-        } else {
-            favorites.add(
-                0,
-                Favorite(
-                    id = UUID.randomUUID().toString(),
-                    title = title,
-                    address = address,
-                    createdAtUnixSeconds = currentUnixSeconds(),
-                ),
-            )
+            notifyListeners()
+            ioScope.launch { upsertPersisted(title, address) }
+            return
         }
+        favorites.add(
+            0,
+            Favorite(
+                id = UUID.randomUUID().toString(),
+                title = title,
+                address = address,
+                createdAtUnixSeconds = currentUnixSeconds(),
+            ),
+        )
         notifyListeners()
         ioScope.launch { upsertPersisted(title, address) }
     }

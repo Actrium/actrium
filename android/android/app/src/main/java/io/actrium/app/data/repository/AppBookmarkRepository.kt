@@ -9,6 +9,8 @@ import io.actrium.app.rust.CoreBookmarkInfo
 import io.actrium.app.rust.CoreSqlValueInfo
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class AppBookmarkItem(
@@ -33,8 +35,12 @@ internal class AppBookmarkRepository(
     databaseName: String = AppLocalDatabase.DATABASE_NAME,
 ) {
 
-    private val database = AppLocalDatabase(context.applicationContext)
+    private val database = AppLocalDatabase(context.applicationContext, databaseName)
     private val sql = ActriumCore.coreBookmarkRepositorySql()
+    /** Serializes the check+insert pair: the core schema has no unique index
+     *  on app_url, so two concurrent adds for one address would both pass the
+     *  existence check and persist duplicate rows. */
+    private val insertMutex = Mutex()
 
     suspend fun loadAll(): List<AppBookmarkItem> = withContext(Dispatchers.IO) {
         val items = mutableListOf<AppBookmarkItem>()
@@ -54,37 +60,52 @@ internal class AppBookmarkRepository(
         items
     }
 
-    /** Adds the bookmark; an address that is already bookmarked is a no-op. */
+    /** Adds the bookmark; an address that is already bookmarked is a no-op.
+     *  The whole body is guarded and the check+insert is atomic, so a SQLite
+     *  failure returns false instead of escaping and concurrent adds cannot
+     *  persist duplicate rows. */
     suspend fun add(title: String, address: String, favicon: String? = null): Boolean =
         withContext(Dispatchers.IO) {
-            val db = database.writableDatabase
-            if (idForAddress(db, address) != null) return@withContext true
-            val now = System.currentTimeMillis() / 1000
-            runCatching {
-                db.execSQL(
-                    sql.insertBookmark,
-                    ActriumCore.coreBookmarkInsertParams(
-                        CoreBookmarkInfo(
-                            id = UUID.randomUUID().toString(),
-                            title = title.ifBlank { address },
-                            appUrl = address,
-                            appId = null,
-                            createdAtSeconds = now,
-                            lastUsedAtSeconds = null,
-                            publisher = null,
-                            notes = null,
-                            favicon = favicon,
-                        ),
-                    ).map { it.toSqlArg() }.toTypedArray(),
-                )
-            }.isSuccess
+            insertMutex.withLock {
+                runCatching {
+                    val db = database.writableDatabase
+                    db.beginTransaction()
+                    try {
+                        if (idForAddress(db, address) == null) {
+                            val now = System.currentTimeMillis() / 1000
+                            db.execSQL(
+                                sql.insertBookmark,
+                                ActriumCore.coreBookmarkInsertParams(
+                                    CoreBookmarkInfo(
+                                        id = UUID.randomUUID().toString(),
+                                        title = title.ifBlank { address },
+                                        appUrl = address,
+                                        appId = null,
+                                        createdAtSeconds = now,
+                                        lastUsedAtSeconds = null,
+                                        publisher = null,
+                                        notes = null,
+                                        favicon = favicon,
+                                    ),
+                                ).map { it.toSqlArg() }.toTypedArray(),
+                            )
+                        }
+                        db.setTransactionSuccessful()
+                    } finally {
+                        db.endTransaction()
+                    }
+                    true
+                }.getOrDefault(false)
+            }
         }
 
     suspend fun delete(address: String): Boolean = withContext(Dispatchers.IO) {
-        val db = database.writableDatabase
-        val id = runCatching { idForAddress(db, address) }.getOrNull()
-            ?: return@withContext false
-        runCatching { db.execSQL(sql.deleteById, arrayOf<Any?>(id)) }.isSuccess
+        runCatching {
+            val db = database.writableDatabase
+            val id = idForAddress(db, address) ?: return@runCatching false
+            db.execSQL(sql.deleteById, arrayOf<Any?>(id))
+            true
+        }.getOrDefault(false)
     }
 
     suspend fun contains(address: String): Boolean = withContext(Dispatchers.IO) {
