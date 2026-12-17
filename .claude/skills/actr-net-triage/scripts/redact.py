@@ -46,6 +46,15 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
         ),
         r"\1[REDACTED:ICE_PWD]",
     ),
+    # HTTP Cookie / Set-Cookie headers (quoted or full unquoted header values)
+    (
+        re.compile(r'(?i)(["\']?(?:set-cookie|cookie)["\']?\s*[:=]\s*)(["\'])([^"\'\r\n]+)\2'),
+        r"\1\2[REDACTED:COOKIE]\2",
+    ),
+    (
+        re.compile(r"(?i)(\b(?:set-cookie|cookie)\s*:\s*)([^\r\n}\]]+)"),
+        r"\1[REDACTED:COOKIE]",
+    ),
     # JSON / TOML / key=value secrets
     (
         re.compile(
@@ -163,6 +172,16 @@ def redact_obj(obj: Any) -> Tuple[Any, int]:
             total += cnt
         return out_list, total
     if isinstance(obj, dict):
+        # OTLP KeyValue attributes: {"key": "<attr_name>", "value": <AnyValue>}
+        if len(obj) == 2 and isinstance(obj.get("key"), str) and "value" in obj:
+            attr_name, name_cnt = redact_text(obj["key"])
+            attr_val = obj["value"]
+            if _is_sensitive_key(obj["key"]):
+                if attr_val not in (None, "", [], {}):
+                    return {"key": attr_name, "value": "[REDACTED:FIELD]"}, name_cnt + 1
+                return {"key": attr_name, "value": attr_val}, name_cnt
+            redacted_val, val_cnt = redact_obj(attr_val)
+            return {"key": attr_name, "value": redacted_val}, name_cnt + val_cnt
         total = 0
         out_dict = {}
         for k, v in obj.items():

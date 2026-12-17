@@ -621,6 +621,85 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                 self.assertEqual(facts2["mode"], "spans+logs")
                 self.assertEqual(facts2["counts"]["logs"], 0)
 
+    def test_collect_local_redacts_full_cookie_header_and_otlp_attribute_values_in_zip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_file = root / "app.log"
+            log_file.write_text(
+                "2026-12-17T03:00:00Z DEBUG actr_hyper::http: Cookie: theme=dark; session=SYNTH_COOKIE_756\n"
+                "2026-12-17T03:00:01Z DEBUG actr_hyper::http: Set-Cookie: sid=SYNTH_SET_COOKIE_756; HttpOnly; Path=/\n",
+                encoding="utf-8",
+            )
+            spans_file = root / "s.ndjson"
+            spans_file.write_text(
+                json.dumps(
+                    {
+                        "trace_id": "t-otlp-attr-1",
+                        "span_id": "s-1",
+                        "service": "actr-caller",
+                        "name": "http.request",
+                        "attributes": [
+                            {
+                                "key": "authorization",
+                                "value": {"stringValue": "Bearer SYNTH_AUTH_756"},
+                            },
+                            {
+                                "key": "http.request.header.cookie",
+                                "value": {"stringValue": "theme=dark; session=SYNTH_SPAN_COOKIE_756"},
+                            },
+                            {
+                                "key": "http.method",
+                                "value": {"stringValue": "POST"},
+                            },
+                        ],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            bundle_dir = root / "out"
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(self.collect_sh),
+                    "--out",
+                    str(bundle_dir),
+                    "--log",
+                    str(log_file),
+                    "--spans",
+                    str(spans_file),
+                    "--zip",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            zip_path = root / "out.zip"
+            self.assertTrue(zip_path.exists())
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for member in zf.namelist():
+                    if member.endswith("/"):
+                        continue
+                    content = zf.read(member).decode("utf-8", errors="replace")
+                    for marker in (
+                        "SYNTH_COOKIE_756",
+                        "SYNTH_SET_COOKIE_756",
+                        "SYNTH_AUTH_756",
+                        "SYNTH_SPAN_COOKIE_756",
+                    ):
+                        self.assertNotIn(marker, content, msg=f"Marker {marker} leaked in {member}")
+                spans_lines = [
+                    json.loads(line)
+                    for line in zf.read("out/spans.ndjson").decode("utf-8").splitlines()
+                    if line.strip()
+                ]
+                self.assertEqual(len(spans_lines), 1)
+                attrs_by_key = {a["key"]: a["value"] for a in spans_lines[0]["attributes"]}
+                self.assertEqual(attrs_by_key["authorization"], "[REDACTED:FIELD]")
+                self.assertEqual(attrs_by_key["http.request.header.cookie"], "[REDACTED:FIELD]")
+                self.assertEqual(attrs_by_key["http.method"], {"stringValue": "POST"})
+
 
 if __name__ == "__main__":
     unittest.main()
