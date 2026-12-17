@@ -1141,7 +1141,7 @@ def test_dependency_audit_covers_all_workspace_lockfiles() -> None:
 def test_windows_release_matches_macos_triggers() -> None:
     train = RELEASE_TRAIN_WORKFLOW.read_text(encoding="utf-8")
     macos = _job(train, "publish-actrium-macos", "publish-actrium-windows")
-    windows = _job(train, "publish-actrium-windows", "publish-loran")
+    windows = _job(train, "publish-actrium-windows", "publish-actrium-ios")
     for key in ("needs", "if", "tag", "source_sha", "publish"):
         pattern = rf"^ +{key}: (.+)$"
         assert re.search(pattern, windows, re.M)[1] == re.search(pattern, macos, re.M)[1], key
@@ -1212,6 +1212,164 @@ def test_windows_release_validates_formal_tag_with_windows_python() -> None:
         assert github_env.read_text(encoding="utf-8") == "TAG=v0.11.0\nAPP_VERSION=0.11.0\n"
 
 
+def test_ios_release_matches_macos_triggers() -> None:
+    train = RELEASE_TRAIN_WORKFLOW.read_text(encoding="utf-8")
+    macos = _job(train, "publish-actrium-macos", "publish-actrium-windows")
+    ios = _job(train, "publish-actrium-ios", "publish-loran")
+    for key in ("needs", "if", "tag", "source_sha", "publish"):
+        pattern = rf"^ +{key}: (.+)$"
+        assert re.search(pattern, ios, re.M)[1] == re.search(pattern, macos, re.M)[1], key
+    assert "uses: ./.github/workflows/_actrium-ios-release.yml" in ios
+
+    report_job = _job(train, "collect-report", "notify-wechat")
+    assert "- publish-actrium-ios" in report_job
+    assert (
+        "IOS_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' "
+        "&& needs.context.outputs.pre_release == 'false' && needs.publish-actrium-ios.result || '' }}"
+        in report_job
+    )
+
+    workflows = RELEASE_TRAIN_WORKFLOW.parent
+    macos_manual = (workflows / "release-actrium-macos.yml").read_text(encoding="utf-8")
+    ios_manual = (workflows / "release-actrium-ios.yml").read_text(encoding="utf-8")
+    manual_events = ios_manual.split("on:\n", 1)[1].split("permissions:", 1)[0]
+    assert re.findall(r"^  (\w+):", manual_events, re.M) == ["workflow_dispatch"]
+    macos_permissions = macos_manual.split("permissions:\n", 1)[1].split("\n\n", 1)[0]
+    ios_permissions = ios_manual.split("permissions:\n", 1)[1].split("\n\n", 1)[0]
+    assert ios_permissions == macos_permissions
+    macos_concurrency = macos_manual.split("concurrency:\n", 1)[1].split("\n\n", 1)[0]
+    ios_concurrency = ios_manual.split("concurrency:\n", 1)[1].split("\n\n", 1)[0]
+    assert "cancel-in-progress: false" in macos_concurrency
+    assert ios_concurrency == "  group: actrium-ios-release\n  cancel-in-progress: false"
+    for input_name in ("publish", "internal_test"):
+        input_block = re.search(rf"^      {input_name}:\n(?:        .+\n)+", ios_manual, re.M)
+        assert input_block and "type: boolean" in input_block.group(0)
+    publish_input = ios_manual.split("      publish:\n", 1)[1].split("default:", 1)[1]
+    assert publish_input.splitlines()[0].strip() == "true"
+    internal_input = ios_manual.split("      internal_test:\n", 1)[1].split("default:", 1)[1]
+    assert internal_input.splitlines()[0].strip() == "false"
+    assert "source_sha: ${{ github.sha }}" in ios_manual
+    assert "publish: ${{ inputs.publish && !inputs.internal_test }}" in ios_manual
+    assert "signed_dry_run: ${{ !inputs.publish || inputs.internal_test }}" in ios_manual
+    assert "internal_test: ${{ inputs.internal_test }}" in ios_manual
+
+    reusable = (workflows / "_actrium-ios-release.yml").read_text(encoding="utf-8")
+    events = reusable.split("on:\n", 1)[1].split("permissions:", 1)[0]
+    assert re.findall(r"^  (\w+):", events, re.M) == ["workflow_call"]
+    assert "runs-on: macos-26" in reusable
+    assert "timeout-minutes: 180" in reusable
+    assert "working-directory: source" in reusable
+    assert "ref: ${{ github.workflow_sha }}" in reusable
+    assert "ref: ${{ inputs.source_sha }}" in reusable
+    assert 'test "$GITHUB_REF" = refs/heads/main' in reusable
+    assert "XCODE_XCCONFIG_FILE" in reusable
+    assert "verify_ios_ipa.sh" in reusable
+    assert "xcrun altool --upload-app" in reusable
+    assert 'gh release upload "$RELEASE_TAG" "$IPA_PATH" "$IPA_PATH.sha256" --clobber' in reusable
+    assert "release-train-${RELEASE_TAG}.publish-actrium-ios.state.tsv" in reusable
+    assert "actrium-ios-release-state" in reusable
+    for caller in (ios_manual, ios):
+        for secret in (
+            "IOS_SIGNING_P12_BASE64",
+            "IOS_SIGNING_P12_PASSWORD",
+            "IOS_APP_STORE_PROFILE_BASE64",
+            "APP_STORE_CONNECT_API_KEY_BASE64",
+            "APP_STORE_CONNECT_API_KEY_ID",
+            "APP_STORE_CONNECT_API_ISSUER_ID",
+        ):
+            assert f"{secret}: ${{{{ secrets.{secret} }}}}" in caller
+
+
+def test_ios_release_reads_project_marketing_version() -> None:
+    workflow = RELEASE_TRAIN_WORKFLOW.parent / "_actrium-ios-release.yml"
+    step = workflow.read_text(encoding="utf-8").split(
+        "      - name: Validate source and choose the tag\n", 1
+    )[1].split("\n      - ", 1)[0]
+    script = dedent(step.split("        run: |\n", 1)[1])
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        root = Path(temp_dir)
+        (root / "ios/Actrium.xcodeproj").mkdir(parents=True)
+        (root / "ios/Actrium.xcodeproj/project.pbxproj").write_text(
+            "\n\t\tE55901B22F163A5D00514034 /* Release */ = {\n"
+            "\t\t\tisa = XCBuildConfiguration;\n"
+            "\t\t\tbuildSettings = {\n"
+            "\t\t\t\tMARKETING_VERSION = 1.28.5;\n"
+            "\t\t\t};\n"
+            "\t\t\tname = Release;\n"
+            "\t\t};\n",
+            encoding="utf-8",
+        )
+        (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.13.0"\n', encoding="utf-8")
+        github_env = root / "github-env"
+        base_env = {
+            **os.environ,
+            "SOURCE_SHA": "a" * 40,
+            "INTERNAL_TEST": "false",
+            "SIGNED_DRY_RUN": "false",
+            "GITHUB_RUN_NUMBER": "12",
+            "GITHUB_RUN_ATTEMPT": "2",
+            "GITHUB_ENV": github_env.as_posix(),
+        }
+        git_mock = (
+            'git() { if [[ "$1" == rev-parse && "$2" == HEAD ]]; then printf "%s\\n" "$SOURCE_SHA"; '
+            'elif [[ "$1" == show-ref ]]; then return 0; '
+            'elif [[ "$1" == rev-parse ]]; then printf "%s\\n" "$SOURCE_SHA"; fi; }\n'
+        )
+
+        result = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", git_mock + script],
+            cwd=root,
+            env={
+                **base_env,
+                "RELEASE_TAG": "v0.13.0",
+                "PUBLISH": "true",
+                "GITHUB_REF": "refs/heads/main",
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        assert github_env.read_text(encoding="utf-8") == (
+            "APP_VERSION=1.28.5\nBUILD_NUMBER=1000122\nRELEASE_TAG=v0.13.0\n"
+        )
+
+        github_env.unlink()
+        result = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", git_mock + script],
+            cwd=root,
+            env={
+                **base_env,
+                "RELEASE_TAG": "",
+                "PUBLISH": "false",
+                "SIGNED_DRY_RUN": "true",
+                "INTERNAL_TEST": "true",
+                "GITHUB_REF": "refs/heads/feature/ios-test",
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        assert github_env.read_text(encoding="utf-8") == (
+            "APP_VERSION=1.28.5\nBUILD_NUMBER=2000122\nRELEASE_TAG=\n"
+        )
+
+        result = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", git_mock + script],
+            cwd=root,
+            env={
+                **base_env,
+                "RELEASE_TAG": "",
+                "PUBLISH": "true",
+                "INTERNAL_TEST": "false",
+                "GITHUB_REF": "refs/heads/feature/ios-test",
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode != 0
+
+
 if __name__ == "__main__":
     test_dependency_audit_covers_all_workspace_lockfiles()
     test_gate_aggregates_webrtc_domain()
@@ -1242,6 +1400,8 @@ if __name__ == "__main__":
     test_macos_delivery_requires_stable_signing()
     test_windows_release_matches_macos_triggers()
     test_windows_release_validates_formal_tag_with_windows_python()
+    test_ios_release_matches_macos_triggers()
+    test_ios_release_reads_project_marketing_version()
     test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix()
     test_release_train_forwards_release_context()
     test_release_train_supports_generic_maintenance_branches()
