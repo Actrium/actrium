@@ -21,6 +21,12 @@ extension BrowserViewModel {
         guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return nil }
 
         if let url {
+            if tabs[index].url != url {
+                // A committed navigation to a different page supersedes any
+                // pending Realm open; a same-address finish belongs to a load
+                // already in flight and must not clear it.
+                clearPendingRealmAddress(tabId)
+            }
             tabs[index].url = url
             markWebURLCommitted(url, for: tabId)
             // A clicked link or redirect can land on a different page; the star
@@ -57,6 +63,9 @@ extension BrowserViewModel {
             return
         }
 
+        // A redirect or SPA history navigation to a different address supersedes
+        // any pending Realm open for this tab.
+        clearPendingRealmAddress(tabId)
         tabs[index].url = url
         markWebURLCommitted(url, for: tabId)
         // Redirects and SPA history navigation also change the address; keep
