@@ -1,7 +1,8 @@
 //! Generate and inspect Verifier deployment inputs.
 use crate::core::{Command, CommandContext, CommandResult, ComponentType};
 use actr_hyper::verifier::{
-    keel_host_manifest, keel_windows_host_manifest, wasm_catalog, wasm_host_manifest,
+    keel_android_host_manifest, keel_host_manifest, keel_windows_host_manifest, wasm_catalog,
+    wasm_host_manifest,
 };
 use actr_protocol::verifier::{PrecheckPolicy, VerifierBinding};
 use anyhow::Context as _;
@@ -21,8 +22,12 @@ enum VerifierCommand {
     HostCatalog,
     /// Export the precheck manifest from the running actr or a built Actrium app.
     HostManifest {
+        /// Final macOS or iOS .app bundle.
         #[arg(long)]
         actrium_app: Option<PathBuf>,
+        /// Final signed standalone Android APK (not an AAB or split APK).
+        #[arg(long, conflicts_with_all = ["actrium_app", "actrium_windows_dir"])]
+        actrium_android_apk: Option<PathBuf>,
         #[arg(long, conflicts_with = "actrium_app")]
         actrium_windows_dir: Option<PathBuf>,
     },
@@ -45,12 +50,14 @@ impl Command for VerifierArgs {
             }
             VerifierCommand::HostManifest {
                 actrium_app,
+                actrium_android_apk,
                 actrium_windows_dir,
             } => {
-                let manifest = match (actrium_app, actrium_windows_dir) {
-                    (Some(app), _) => keel_host_manifest(app)?,
-                    (_, Some(directory)) => keel_windows_host_manifest(directory)?,
-                    (None, None) => wasm_host_manifest(&std::env::current_exe()?)?,
+                let manifest = match (actrium_app, actrium_android_apk, actrium_windows_dir) {
+                    (Some(app), _, _) => keel_host_manifest(app)?,
+                    (_, Some(apk), _) => keel_android_host_manifest(apk)?,
+                    (_, _, Some(directory)) => keel_windows_host_manifest(directory)?,
+                    (None, None, None) => wasm_host_manifest(&std::env::current_exe()?)?,
                 };
                 println!("{}", serde_json::to_string_pretty(&manifest)?);
             }

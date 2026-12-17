@@ -90,7 +90,25 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+def catalogAssets = layout.buildDirectory.dir("generated/hostCatalog/assets")
+def generateHostCatalog = tasks.register("generateHostCatalog", Exec) {
+    def runtime = rootProject.file("../../packages/actrium")
+    def output = catalogAssets.get().file("host-capability-catalog.json").asFile
+    inputs.file(new File(runtime, "scripts/generate-host-capability-catalog.cjs"))
+    inputs.dir(new File(runtime, "src/runtime-host"))
+    outputs.file(output)
+    commandLine localProperties.getProperty("reactNative.nodeExecutableAndArgs", "node"),
+        new File(runtime, "scripts/generate-host-capability-catalog.cjs")
+    doFirst {
+        output.parentFile.mkdirs()
+        standardOutput = new FileOutputStream(output)
+    }
+}
+
+tasks.named("preBuild").configure { dependsOn(generateHostCatalog) }
+
 android {
+    sourceSets.main.assets.srcDir(catalogAssets)
     ndkVersion = rootProject.ext.ndkVersion
     buildToolsVersion = rootProject.ext.buildToolsVersion
     compileSdk = rootProject.ext.compileSdkVersion

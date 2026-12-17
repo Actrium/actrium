@@ -137,13 +137,19 @@ fn installed_host(profile: &str) -> Option<&'static HostManifest> {
     .as_ref()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
+    let apk = std::env::var_os("ACTRIUM_HOST_APK")
+        .context("Keel Host requires a single installed APK")?;
+    keel_android_host_manifest(Path::new(&apk))
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
 fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
     let exe = std::env::current_exe()?;
     let app = exe
         .ancestors()
-        .nth(3)
-        .filter(|root| root.extension().is_some_and(|ext| ext == "app"))
+        .find(|root| root.extension().is_some_and(|ext| ext == "app"))
         .ok_or_else(|| anyhow::anyhow!("Keel Host does not run within an app bundle"))?;
     keel_host_manifest(app)
 }
@@ -190,15 +196,57 @@ pub fn wasm_host_manifest(exe: &Path) -> anyhow::Result<HostManifest> {
 }
 
 pub fn keel_host_manifest(app: &Path) -> anyhow::Result<HostManifest> {
-    let catalog = parse_catalog(&fs::read(
-        app.join("Contents/Resources").join(CATALOG_FILE),
-    )?)
-    .map_err(anyhow::Error::msg)?;
+    let resources = if app.join("Contents/Resources").is_dir() {
+        app.join("Contents/Resources")
+    } else {
+        anyhow::ensure!(
+            app.join("Actrium").is_file() && app.join("Info.plist").is_file(),
+            "expected a flat Actrium iOS app or macOS app bundle"
+        );
+        app.to_owned()
+    };
+    let path = resources.join(CATALOG_FILE);
+    let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+    let catalog = parse_catalog(&bytes).map_err(anyhow::Error::msg)?;
     let mut artifacts = BTreeMap::new();
     visit_artifacts(app, app, &mut artifacts)?;
     let manifest = HostManifest {
         workload_profile: KEEL_PROFILE.into(),
         artifacts,
+        catalog,
+    };
+    manifest.validate().map_err(anyhow::Error::msg)?;
+    Ok(manifest)
+}
+
+/// A standalone APK includes the installed code, native libraries and assets.
+pub fn keel_android_host_manifest(apk: &Path) -> anyhow::Result<HostManifest> {
+    use std::io::{Read, Seek};
+    let mut file = File::open(apk)?;
+    let mut archive = zip::ZipArchive::new(&mut file)?;
+    anyhow::ensure!(
+        archive.index_for_name("AndroidManifest.xml").is_some(),
+        "missing AndroidManifest.xml"
+    );
+    let mut bytes = Vec::new();
+    const MAX_CATALOG: u64 = 1024 * 1024;
+    archive
+        .by_name("assets/host-capability-catalog.json")
+        .context("missing Android Host capability catalog")?
+        .take(MAX_CATALOG + 1)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 <= MAX_CATALOG, "oversized Host catalog");
+    let catalog = parse_catalog(&bytes).map_err(anyhow::Error::msg)?;
+    drop(archive);
+    file.rewind()?;
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash)?;
+    let artifact = HostArtifact::File {
+        sha256: hex::encode(hash.finalize()),
+    };
+    let manifest = HostManifest {
+        workload_profile: KEEL_PROFILE.into(),
+        artifacts: BTreeMap::from([("base.apk".into(), artifact)]),
         catalog,
     };
     manifest.validate().map_err(anyhow::Error::msg)?;
@@ -290,6 +338,77 @@ pub(crate) fn keel_components(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CATALOG: &[u8] =
+        br#"{"capabilities":{"service.call":true},"aliases":{},"components":["View"]}"#;
+
+    #[test]
+    fn macos_keeps_using_contents_resources() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("Actrium.app");
+        let resources = root.join("Contents/Resources");
+        fs::create_dir_all(&resources)?;
+        fs::write(resources.join(CATALOG_FILE), CATALOG)?;
+        fs::write(root.join(CATALOG_FILE), b"invalid")?;
+        let manifest = keel_host_manifest(&root)?;
+        assert_eq!(manifest.catalog.components, ["View"]);
+        assert_eq!(manifest.artifacts.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn ios_manifest_tracks_flat_bundle() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("Actrium.app");
+        fs::create_dir(&root)?;
+        fs::write(root.join("Actrium"), b"first")?;
+        fs::write(root.join("Info.plist"), b"info")?;
+        assert!(keel_host_manifest(&root).is_err());
+        fs::write(root.join(CATALOG_FILE), CATALOG)?;
+        let before = keel_host_manifest(&root)?;
+        assert!(before.artifacts.contains_key("Actrium"));
+        fs::write(root.join("Actrium"), b"second")?;
+        let after = keel_host_manifest(&root)?;
+        assert_ne!(before.build_digest(), after.build_digest());
+        assert_eq!(before.catalog_digest(), after.catalog_digest());
+        Ok(())
+    }
+
+    fn apk(path: &Path, catalog: &[u8]) -> anyhow::Result<()> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(File::create(path)?);
+        for (name, bytes) in [
+            ("AndroidManifest.xml", b"manifest".as_slice()),
+            ("assets/host-capability-catalog.json", catalog),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())?;
+            zip.write_all(bytes)?;
+        }
+        zip.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn android_manifest_tracks_whole_apk_independent_of_name() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("debug.apk");
+        apk(&path, CATALOG)?;
+        let before = keel_android_host_manifest(&path)?;
+        let installed = temp.path().join("base.apk");
+        fs::rename(path, &installed)?;
+        let after = keel_android_host_manifest(&installed)?;
+        assert_eq!(before.build_digest(), after.build_digest());
+        assert_eq!(after.artifacts.len(), 1);
+        let HostArtifact::File { sha256 } = &after.artifacts["base.apk"] else {
+            anyhow::bail!("expected the APK file");
+        };
+        assert_eq!(*sha256, hex::encode(hash_bytes(&fs::read(&installed)?)));
+        apk(&installed, &[b' '; 1024 * 1024 + 1])?;
+        assert!(keel_android_host_manifest(&installed).is_err());
+        apk(&installed, b"invalid")?;
+        assert!(keel_android_host_manifest(&installed).is_err());
+        Ok(())
+    }
 
     #[test]
     fn windows_keel_manifest_tracks_the_application_and_renderer() {
