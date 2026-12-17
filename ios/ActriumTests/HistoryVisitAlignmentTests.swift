@@ -164,12 +164,15 @@ final class HistoryVisitAlignmentTests: XCTestCase {
         try Data("package".utf8).write(to: packageFile)
         let viewModel = HistoryRoutingBrowserViewModel()
 
+        let group = viewModel.createGroup(name: "Packages")
+
         XCTAssertEqual(
-            viewModel.openHistoryEntry(packageFile),
+            viewModel.openHistoryEntry(packageFile, inNewTab: true, groupId: group.id),
             .localPackage(packageFile.standardizedFileURL)
         )
 
         XCTAssertEqual(viewModel.importedPackageURLs, [packageFile.standardizedFileURL])
+        XCTAssertEqual(viewModel.importedPackageGroupIds, [group.id])
         XCTAssertTrue(viewModel.openedRealmRoutes.isEmpty)
     }
 
@@ -236,12 +239,14 @@ final class HistoryVisitAlignmentTests: XCTestCase {
 private final class HistoryRoutingBrowserViewModel: BrowserViewModel {
     private(set) var openedRealmRoutes: [RealmRoute] = []
     private(set) var importedPackageURLs: [URL] = []
+    private(set) var importedPackageGroupIds: [UUID?] = []
 
     override func openRealmRoute(_ route: RealmRoute) {
         openedRealmRoutes.append(route)
     }
 
-    override func importACTRPackage(from fileURL: URL) {
+    override func importACTRPackage(from fileURL: URL, groupId: UUID? = nil) {
         importedPackageURLs.append(fileURL.standardizedFileURL)
+        importedPackageGroupIds.append(groupId)
     }
 }
