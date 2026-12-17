@@ -8,8 +8,8 @@
 # Environment:
 #   TAG                  asset name tag (default: v<workspace version>)
 #   APP_VERSION          versionName baked into the APK (default: workspace base version)
-#   ANDROID_VERSION_CODE versionCode baked into the APK (default: 12801 locally;
-#                        CI passes 12800 + GITHUB_RUN_NUMBER)
+#   ANDROID_VERSION_CODE versionCode baked into the APK (default: GITHUB_RUN_NUMBER
+#                        when set, otherwise 1)
 #   KEYSTORE_PATH        release keystore; with KEYSTORE_PASSWORD, KEY_ALIAS and
 #   KEYSTORE_PASSWORD    KEY_PASSWORD the release build is signed. Without them the
 #   KEY_ALIAS            build produces app-release-unsigned.apk, which is what a
@@ -59,9 +59,8 @@ if [[ -z "${APP_VERSION:-}" || -z "${TAG:-}" ]]; then
 fi
 
 if [[ -z "${ANDROID_VERSION_CODE:-}" ]]; then
-    # CI always passes 12800 + GITHUB_RUN_NUMBER. Local builds stay above the
-    # last hand-maintained 1.28.0 code (12800) without reusing a shipped code.
-    ANDROID_VERSION_CODE=12801
+    # CI passes its per-workflow run number; local builds are not published.
+    ANDROID_VERSION_CODE="${GITHUB_RUN_NUMBER:-1}"
 fi
 [[ "$ANDROID_VERSION_CODE" =~ ^[0-9]+$ ]] || {
     echo "error: ANDROID_VERSION_CODE must be numeric: $ANDROID_VERSION_CODE" >&2

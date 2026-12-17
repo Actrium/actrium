@@ -29,10 +29,10 @@ the script is used across multiple top-level areas.
 - `package-android.sh` builds the Android release APK, copies it to
   `dist/android/Actrium_<TAG>_android-arm64[_unsigned].apk`, and writes its
   SHA-256 checksum. Release packaging injects the workspace version through
-  `-PactriumVersionName` and uses `12800 + GITHUB_RUN_NUMBER` for
-  `-PactriumVersionCode` so builds stay monotonic above the legacy 1.28 line;
-  without release signing variables, or with `--unsigned`, it produces an
-  unsigned validation APK for the `Release Actrium Android` workflow.
+  `-PactriumVersionName` and uses `GITHUB_RUN_NUMBER` for
+  `-PactriumVersionCode`; without release signing variables, or with
+  `--unsigned`, it produces an unsigned validation APK for the
+  `Release Actrium Android` workflow.
 - `PrepareAndroidBinaryAssets.java` is the JDK-only downloader used by Android
   Gradle `prepareAsrModels`. It reads the pinned Android asset lock, verifies
   archive SHA-256 values, safely extracts through a staging directory, and

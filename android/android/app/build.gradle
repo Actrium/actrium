@@ -106,7 +106,7 @@ android {
     // release tag even though this project historically versioned on its own.
     def actriumVersionName = (project.findProperty('actriumVersionName') ?: '1.28.0').toString()
     def actriumVersionCode =
-        (project.findProperty('actriumVersionCode') ?: '12800').toString().replace('_', '').toInteger()
+        (project.findProperty('actriumVersionCode') ?: '1').toString().replace('_', '').toInteger()
 
     defaultConfig {
         applicationId = "io.actrium.actro"

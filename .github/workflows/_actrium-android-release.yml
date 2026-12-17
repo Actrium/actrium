@@ -86,9 +86,9 @@ jobs:
             printf 'TAG=%s\nAPP_VERSION=%s\n' "$RELEASE_TAG" "$version" >> "$GITHUB_ENV"
           fi
           [[ "$GITHUB_RUN_NUMBER" =~ ^[0-9]+$ ]]
-          # 1_28_00 was the last hand-maintained versionCode. Add the monotonic
-          # run number so every build clears that floor and the previous one.
-          printf 'ANDROID_VERSION_CODE=%s\n' "$((12800 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          # Android has never been published externally; use the per-workflow
+          # run number as the monotonic versionCode, like macOS build numbers.
+          printf 'ANDROID_VERSION_CODE=%s\n' "$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
 
       - name: Check the release signing configuration
         if: inputs.publish

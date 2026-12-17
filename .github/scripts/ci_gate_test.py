@@ -1204,7 +1204,8 @@ def test_android_release_and_verify_are_wired() -> None:
     assert 'if: "!inputs.publish"' in reusable
     assert "refs/heads/main" in reusable
     assert "Actrium Android APK\\tpublish-actrium-android\\tandroid_apk" in reusable
-    assert "12800 + GITHUB_RUN_NUMBER" in reusable
+    assert "GITHUB_RUN_NUMBER" in reusable
+    assert "12800" not in reusable
     assert "android_apk" in RELEASE_TRAIN_SCRIPT.read_text(encoding="utf-8")
 
     verify = (workflows / "android-verify.yml").read_text(encoding="utf-8")
@@ -1214,12 +1215,14 @@ def test_android_release_and_verify_are_wired() -> None:
     assert "npm run verify:android" in verify
     assert "package-android.sh --unsigned" in verify
     assert "verify_android_apk.sh" in verify
-    assert "12800 + GITHUB_RUN_NUMBER" in verify
+    assert "GITHUB_RUN_NUMBER" in verify
+    assert "12800" not in verify
 
     package_script = (ROOT / "scripts/actrium/package-android.sh").read_text(
         encoding="utf-8"
     )
-    assert "ANDROID_VERSION_CODE=12801" in package_script
+    assert 'ANDROID_VERSION_CODE="${GITHUB_RUN_NUMBER:-1}"' in package_script
+    assert "12800" not in package_script
 
     metro = (ROOT / "android/metro.config.js").read_text(encoding="utf-8")
     assert "keel-native-workers.stub.js" in metro

@@ -142,7 +142,7 @@ jobs:
           test -n "$package_id"
           [[ "$GITHUB_RUN_NUMBER" =~ ^[0-9]+$ ]]
           printf 'APP_VERSION=%s\nANDROID_VERSION_CODE=%s\nANDROID_PACKAGE_ID=%s\n' \
-            "$app_version" "$((12800 + GITHUB_RUN_NUMBER))" "$package_id" >> "$GITHUB_ENV"
+            "$app_version" "$GITHUB_RUN_NUMBER" "$package_id" >> "$GITHUB_ENV"
 
       - name: Package the unsigned release APK
         run: bash scripts/actrium/package-android.sh --unsigned
