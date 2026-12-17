@@ -13,7 +13,7 @@ pub struct ManagedActrBinding {
 }
 
 /// Operator-approved streaming HTTPS endpoint for a scoped Service.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManagedHttpsStream {
     pub url: String,
@@ -25,7 +25,8 @@ pub struct ManagedHttpsStream {
 
 /// Host grants supplied by the deployment operator for one Service instance.
 /// The broker also checks the signed package's routes and locked dependencies.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManagedActrEgress {
     pub realm: String,
     pub source_sha256: String,

@@ -262,6 +262,10 @@ pub struct RawHyperConfig {
     #[serde(default)]
     pub workload_config: WorkloadValues,
 
+    /// Host-side grants for this package and Realm. Consumed by actr run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<actr_protocol::managed_egress::ManagedActrEgress>,
+
     /// Existing host directory exposed to a WASM workload at `/data`.
     /// Relative paths resolve against the config file's directory.
     #[serde(default)]

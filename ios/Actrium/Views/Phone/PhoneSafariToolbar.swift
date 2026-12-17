@@ -304,7 +304,7 @@ struct PhoneSafariToolbar: View {
                 enabled: hasPage
             ) {
                 if let url = tab?.url {
-                    viewModel.openHistoryEntry(url, inNewTab: true)
+                    viewModel.openHistoryEntry(url, inNewTab: true, groupId: tab?.groupId)
                 }
                 isMenuPresented = false
             }

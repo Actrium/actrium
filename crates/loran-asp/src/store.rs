@@ -1367,12 +1367,24 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn poll_next_task(
         &self,
         pool: Uuid,
         certificate: &str,
         invite_capable: bool,
         offer_invite: impl FnMut(&Task) -> Result<ServiceAdmission>,
+    ) -> Result<Option<DeliveredTask>> {
+        self.poll_with_grants(pool, certificate, invite_capable, offer_invite, |_| Ok(()))
+    }
+
+    pub(crate) fn poll_with_grants(
+        &self,
+        pool: Uuid,
+        certificate: &str,
+        invite_capable: bool,
+        offer_invite: impl FnMut(&Task) -> Result<ServiceAdmission>,
+        grant: impl Fn(&mut Deployment) -> Result<()>,
     ) -> Result<Option<DeliveredTask>> {
         self.tx(|tx| {
             let enabled: bool = tx
@@ -1383,9 +1395,15 @@ impl Store {
                 )
                 .optional()?
                 .context("Agent certificate is not registered for this resource pool")?;
-            claim_next_task(tx, pool, enabled, invite_capable, offer_invite, |service| {
-                self.open_workload_config(pool, service)
-            })
+            claim_next_task(
+                tx,
+                pool,
+                enabled,
+                invite_capable,
+                offer_invite,
+                |service| self.open_workload_config(pool, service),
+                grant,
+            )
         })
     }
 
@@ -1882,6 +1900,7 @@ fn claim_next_task(
     invite_capable: bool,
     mut offer_invite: impl FnMut(&Task) -> Result<ServiceAdmission>,
     prepare_config: impl Fn(&Service) -> Result<PreparedConfig>,
+    grant: impl Fn(&mut Deployment) -> Result<()>,
 ) -> Result<Option<DeliveredTask>> {
     let mut query = tx.prepare(
         "SELECT document,task FROM operations
@@ -1950,16 +1969,20 @@ fn claim_next_task(
         } else {
             None
         };
+        if let Some(config) = workload_config {
+            task.deployment.workload_config = config.values;
+            task.deployment.http_terminals = config.terminals;
+            if let Err(error) = grant(&mut task.deployment) {
+                failed.push((service, operation, error.to_string()));
+                continue;
+            }
+        }
         if operation.phase == Phase::WaitingForInvite {
             operation.detail = "Agent claimed the task".into();
         }
         operation.phase = Phase::Running;
         operation.claimed = true;
         save_operation(tx, &operation)?;
-        if let Some(config) = workload_config {
-            task.deployment.workload_config = config.values;
-            task.deployment.http_terminals = config.terminals;
-        }
         delivery = Some(DeliveredTask {
             task,
             service_admission,
@@ -3351,6 +3374,7 @@ mod tests {
             service_href: String::new(),
             dependencies: BTreeMap::new(),
             public_https: BTreeMap::new(),
+            streaming_https: BTreeMap::new(),
             http_terminals: Default::default(),
             workload_config: Default::default(),
             generate_peer_acl: false,
@@ -3806,7 +3830,14 @@ mod tests {
     fn invalid_workload_config_does_not_block_other_tasks() -> Result<()> {
         use crate::protocol::DispatchApplication;
 
-        for revoked_grant in [true, false] {
+        for (failure, reason) in [
+            (
+                "revoked",
+                "resource pool HTTP grant does not match the prepared Service",
+            ),
+            ("rotated", "could not decrypt workload configuration"),
+            ("contract", "invalid signed terminal"),
+        ] {
             let (dir, mut store, pool, [invalid, healthy]) = configured_application_fixture()?;
             let provision = |service_id, realm: &str| -> Result<Operation> {
                 let request = DispatchApplication {
@@ -3833,26 +3864,33 @@ mod tests {
             let next = provision(healthy, "healthy@example.com")?;
 
             // Change the grant or key after provisioning but before the Agent polls.
-            if revoked_grant {
+            if failure == "revoked" {
                 store.2.clear();
-            } else {
+            } else if failure == "rotated" {
                 let replacement = dir.path().join("replacement-workload-key");
                 std::fs::write(&replacement, "cd".repeat(32))?;
                 store.1 = Some(crate::workload_config::ConfigKey::read(&replacement)?);
             }
             let delivered = store
-                .poll_next_task(pool, "certificate", false, |_| unreachable!())?
+                .poll_with_grants(
+                    pool,
+                    "certificate",
+                    false,
+                    |_| unreachable!(),
+                    |deployment| {
+                        ensure!(
+                            deployment.realm != "invalid@example.com",
+                            "invalid signed terminal"
+                        );
+                        Ok(())
+                    },
+                )?
                 .context("unrelated Service must still be dispatched in the same poll")?;
             assert_eq!(delivered.task.operation_id, next.id);
             assert!(delivered.task.deployment.workload_config.is_empty());
             let operation = store.operation(rejected.id)?;
             assert_eq!(operation.phase, Phase::Failed);
             assert!(!operation.claimed);
-            let reason = if revoked_grant {
-                "resource pool HTTP grant does not match the prepared Service"
-            } else {
-                "could not decrypt workload configuration"
-            };
             assert!(operation.detail.contains(reason));
             assert_eq!(store.service(invalid)?.state, "failed");
         }
@@ -4696,6 +4734,7 @@ mod tests {
                 generate_peer_acl: false,
                 dependencies: BTreeMap::new(),
                 public_https: BTreeMap::new(),
+                streaming_https: BTreeMap::new(),
                 http_terminals: Default::default(),
                 workload_config: Default::default(),
                 cpu_millis: 500,

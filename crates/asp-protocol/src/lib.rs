@@ -368,6 +368,8 @@ pub struct Deployment {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub public_https: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub streaming_https: BTreeMap<String, actr_protocol::managed_egress::ManagedHttpsStream>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub http_terminals: BTreeMap<String, actr_protocol::managed_egress::ManagedHttpTerminal>,
     #[serde(default, skip_serializing_if = "WorkloadConfig::is_empty")]
     pub workload_config: WorkloadConfig,

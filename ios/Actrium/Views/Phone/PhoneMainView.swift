@@ -40,10 +40,10 @@ struct PhoneMainView: View {
                         bookmarks: Array(viewModel.bookmarks.prefix(24)),
                         historyItems: historyVM.recentItems,
                         onOpen: { url in
-                            viewModel.openHistoryEntry(url)
+                            viewModel.openHistoryEntry(url, groupId: tab.groupId)
                         },
                         onOpenInNewTab: { url in
-                            viewModel.openHistoryEntry(url, inNewTab: true)
+                            viewModel.openHistoryEntry(url, inNewTab: true, groupId: tab.groupId)
                         },
                         onDeleteBookmark: { address in
                             _ = viewModel.deleteBookmark(address: address)
