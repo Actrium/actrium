@@ -400,6 +400,15 @@ class HomeActivity : AppCompatActivity() {
                         }
                         state.guestTitles.forEach { (tabId, title) ->
                             GuestTabStore.updateTitle(tabId, title)
+                            // Same as onReceivedTitle for web pages: refresh
+                            // the recorded Realm row in place instead of
+                            // inserting another visit. The entry outlives a
+                            // guest-to-web conversion, so only actr addresses
+                            // may take their title from it.
+                            GuestTabStore.tabs().firstOrNull { it.tabId == tabId }
+                                ?.address
+                                ?.takeIf { it.startsWith("actr://") }
+                                ?.let { address -> HistoryStore.updateTitle(title, address) }
                         }
                         updateAddressBarMode()
                     }
@@ -597,6 +606,10 @@ class HomeActivity : AppCompatActivity() {
                 if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
                 GuestTabStore.upsert(tab, activate = embedded)
                 recordNavigation(tab.tabId, tab.address, front.navigationGeneration)
+                // A Realm page is a visit like a web page: the start page
+                // lists the settled actr:// address by day. A background
+                // adoption never reached the screen, so it records nothing.
+                if (embedded) HistoryStore.record(tab.title, tab.address)
                 return@showGuestSurface
             }
             if (result == RendererAttachResult.INVALIDATED) {

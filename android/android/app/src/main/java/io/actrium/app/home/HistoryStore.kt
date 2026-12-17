@@ -1,17 +1,19 @@
 package io.actrium.app.home
 
 import android.content.Context
+import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Visited web pages, keyed by address (one row per address, the newest visit
- * wins). Mirrors the shell history the iOS start page lists by day: entries are
- * recorded from the web view's settled addresses and shown in the start page's
- * History section, folded by calendar day. Persisted write-through to a JSON
- * file so history survives restarts.
+ * Visited pages, keyed by address (one row per address, the newest visit
+ * wins). Mirrors the shell history the iOS start page lists by day: entries
+ * are recorded from the web view's settled addresses and from attached
+ * actr:// Realm fronts, and shown in the start page's History section, folded
+ * by calendar day. Persisted write-through to a JSON file so history survives
+ * restarts.
  *
  * Main-thread only; only the file write is offloaded.
  */
@@ -50,9 +52,10 @@ object HistoryStore {
     /** Every visit, newest first. */
     fun all(): List<Entry> = entries.sortedByDescending { it.visitedAt }
 
-    /** Records a settled page. Only web addresses are kept. */
+    /** Records a settled page. Web pages and actr:// Realm addresses are
+     *  kept; about: and every other internal scheme is not. */
     fun record(title: String, address: String) {
-        if (!address.startsWith("http://") && !address.startsWith("https://")) return
+        if (!isRecordableAddress(address)) return
         val now = System.currentTimeMillis()
         val existing = entries.firstOrNull { it.address == address }
         if (existing != null) {
@@ -86,6 +89,15 @@ object HistoryStore {
 
     fun remove(address: String) {
         if (entries.removeAll { it.address == address }) persist()
+    }
+
+    /** http(s) pages and actr:// Realm pages are the only addresses the
+     *  history lists; about: and data: pages never enter it. */
+    private fun isRecordableAddress(address: String): Boolean {
+        return when (Uri.parse(address.trim()).scheme?.lowercase()) {
+            "http", "https", "actr" -> true
+            else -> false
+        }
     }
 
     private fun persist() {

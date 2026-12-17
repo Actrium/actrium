@@ -262,11 +262,17 @@ struct PhoneTabListView: View {
     // MARK: - Bottom bar
 
     private var allGroupEntries: [(id: UUID?, title: String)] {
-        var entries: [(id: UUID?, title: String)] = [(nil, "No Tab Group")]
+        // The unnamed entry shows every tab, so label it with the live tab
+        // count instead of a group name (Safari-style "2 Tabs").
+        var entries: [(id: UUID?, title: String)] = [(nil, Self.tabCountTitle(for: viewModel.tabs.count))]
         for group in viewModel.tabGroups {
             entries.append((group.id, group.name.isEmpty ? "Tab Group" : group.name))
         }
         return entries
+    }
+
+    private static func tabCountTitle(for count: Int) -> String {
+        count == 1 ? "1 Tab" : "\(count) Tabs"
     }
 
     private var displayedGroupEntries: [(id: UUID?, title: String)] {
@@ -307,8 +313,9 @@ struct PhoneTabListView: View {
     }
 
     /// Tab-group switcher:
-    /// - 1 group: "No Tab Group" fills the full switcher width.
-    /// - 2+ groups: shows 2 pills by default ("No Tab Group" always first).
+    /// - The all-tabs entry is labelled with the tab count and fills the full
+    ///   switcher width when no groups exist.
+    /// - 2+ entries: shows 2 pills by default (the tab-count pill always first).
     /// - Long-press: hides side buttons, expands to full width showing all
     ///   groups, and lets the user scrub horizontally to switch groups.
     private var groupSwitcher: some View {
@@ -483,22 +490,12 @@ struct PhoneTabListView: View {
         UIPasteboard.general.string = urls.joined(separator: "\n")
     }
 
-    /// Bookmarks every Tab that can be bookmarked. A tab whose canonical
-    /// address is already bookmarked is skipped, so the bulk action never
-    /// rewrites an existing bookmark's title or other metadata.
+    /// Bookmarks every tab that supports it. The write helpers skip addresses
+    /// that are already bookmarked, so the bulk action never rewrites an
+    /// existing bookmark's title or other metadata.
     private func bookmarkAllTabs() {
-        var bookmarked = BrowserDataRepository.shared.bookmarkedCanonicalAddresses()
         for tab in viewModel.tabs where tab.supportsBookmark {
-            guard let url = tab.url,
-                  let canonical = BrowserDataRepository.canonicalAddress(url),
-                  !bookmarked.contains(canonical) else { continue }
-            _ = BrowserDataRepository.shared.setBookmark(
-                title: tab.title,
-                address: url.absoluteString,
-                favicon: nil,
-                bookmarked: true
-            )
-            bookmarked.insert(canonical)
+            _ = viewModel.addBookmarkQuietly(for: tab)
         }
         viewModel.refreshBookmarks()
     }
@@ -790,12 +787,14 @@ struct PhoneBrowserView: View {
     @ObservedObject var viewModel: BrowserViewModel
     var historyVM: HistoryViewModel
 
-    /// The runtime-hosted Library pages paint their own page colour. Matching it
-    /// behind the safe-area strips keeps those strips reading as one full-screen
-    /// surface instead of the black letterbox used by web and Guest pages.
+    /// The runtime-hosted Library and Discovery pages paint their own page
+    /// colour. Matching it behind the safe-area strips keeps those strips
+    /// reading as one full-screen surface instead of the black letterbox used
+    /// by web and Guest pages.
     private var pageBackground: Color {
         switch tab.systemTabType {
         case .bookmarks, .history: return ActriumTheme.libraryPageBackground
+        case .actrDiscovery: return ActriumTheme.discoveryPageBackground
         default: return Color.black
         }
     }

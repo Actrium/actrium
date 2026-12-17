@@ -121,6 +121,9 @@ class BrowserViewModel: ObservableObject {
     private let tabsKey = "persistedTabs"
     private let tabGroupsKey = "persistedTabGroups"
     private let browserDataRepository = BrowserDataRepository.shared
+    /// App-local bookmark table for targets the shared browser-storage store
+    /// rejects (`actr://` and other non-browser addresses).
+    private let localBookmarkRepository = BookmarkRepository()
     private var cancellables = Set<AnyCancellable>()
 
     /// Session-only capability decisions shared with native permission prompts.
@@ -140,6 +143,23 @@ class BrowserViewModel: ObservableObject {
     var deferredRealmAddressesForTesting: [UUID: URL] {
         get { deferredRealmAddresses }
         set { deferredRealmAddresses = newValue }
+    }
+
+    /// In-flight Realm navigations keyed by tab, so reload tests can assert that
+    /// discovery restarted without letting the network task outlive the test.
+    var realmNavigationsForTesting: [UUID: UUID] {
+        realmNavigations.mapValues { $0.id }
+    }
+
+    func cancelRealmNavigationsForTesting(_ tabId: UUID) {
+        realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+    }
+
+    /// Seeds and inspects the per-tab pending Realm addresses so tests can
+    /// assert that discovery keeps the current surface and reload retries it.
+    var pendingRealmAddressesForTesting: [UUID: URL] {
+        get { pendingRealmAddresses }
+        set { pendingRealmAddresses = newValue }
     }
     #endif
 
@@ -221,6 +241,19 @@ class BrowserViewModel: ObservableObject {
     /// restart; discovery runs when the tab becomes current and the entry is
     /// dropped once its front imports.
     private var deferredRealmAddresses: [UUID: URL] = [:]
+    /// `actr://` addresses whose discovery has started but not yet imported a
+    /// Front. Kept out of `tab.url` so a pending or failed open never flips the
+    /// renderer and replaces the current web or start page; `reloadCurrentTab`
+    /// retries discovery from here until the Front imports or a navigation
+    /// supersedes it.
+    private var pendingRealmAddresses: [UUID: URL] = [:]
+
+    /// A committed web navigation (link activation, Back/Forward, redirect, or a
+    /// same-address resubmission) supersedes any pending Realm open for the tab,
+    /// so a later reload does not silently retry an old Realm.
+    func clearPendingRealmAddress(_ tabId: UUID) {
+        pendingRealmAddresses.removeValue(forKey: tabId)
+    }
     /// Serializes invite redemption across tabs that share this installation's
     /// Realm client keys.
     private var inviteRedemptionTail: Task<RealmJoinService.VerifiedProfile, Error>?
@@ -328,38 +361,61 @@ class BrowserViewModel: ObservableObject {
 
     // MARK: - Bookmarks
 
-    /// Reload the URL-keyed bookmark list and reconcile each open tab's star.
+    /// Reload the bookmark list and reconcile each open tab's star.
+    ///
+    /// `http(s)` entries come from the shared browser-storage store; Realm
+    /// (`actr://`) and other non-browser entries come from the app-local
+    /// bookmark table, mirroring the macOS shell.
     func refreshBookmarks() {
         // One-time migration of legacy tab flags; a no-op once the meta flag is
         // set. Kept here so every entry path (restored session, fresh launch)
         // migrates before the first reconcile.
         browserDataRepository.backfillBookmarksIfNeeded(tabs)
 
-        // The list stays capped for rendering, but star membership must see
-        // every bookmark, including rows outside the newest page.
-        bookmarks = browserDataRepository.loadBookmarks()
-        let addresses = browserDataRepository.bookmarkedCanonicalAddresses()
+        // The shared list stays capped for rendering, but star membership must
+        // see every bookmark, including rows outside the newest page.
+        bookmarks = (browserDataRepository.loadBookmarks() + localBookmarkItems())
+            .sorted { $0.createdAtUnixSeconds > $1.createdAtUnixSeconds }
+        reconcileAllBookmarkFlags()
+    }
+
+    /// Reconcile every tab's star against both bookmark stores.
+    private func reconcileAllBookmarkFlags() {
+        let sharedAddresses = browserDataRepository.bookmarkedCanonicalAddresses()
+        let localAddresses = Set(
+            localBookmarkRepository.getAll().compactMap { $0.appURL?.absoluteString }
+        )
         let tabAddresses = tabs.compactMap { $0.url?.absoluteString }
         let identities = BrowserDataRepository.canonicalAddresses(tabAddresses)
         for index in tabs.indices {
-            let marked = tabs[index].url
-                .flatMap { identities[$0.absoluteString] }
-                .map { addresses.contains($0) } ?? false
+            guard let url = tabs[index].url else {
+                tabs[index].isBookmarked = false
+                continue
+            }
+            let marked: Bool
+            if let key = identities[url.absoluteString] {
+                marked = sharedAddresses.contains(key)
+            } else {
+                marked = localAddresses.contains(url.absoluteString)
+            }
             if tabs[index].isBookmarked != marked {
                 tabs[index].isBookmarked = marked
             }
         }
     }
 
-    /// Reconcile one tab's star with the URL-keyed bookmark list after its
-    /// address changes, so a tab that navigates onto (or away from) a
-    /// bookmarked page shows the correct state without a full reload.
+    /// Reconcile one tab's star with both bookmark stores after its address
+    /// changes, so a tab that navigates onto (or away from) a bookmarked page
+    /// shows the correct state without a full reload.
     func reconcileBookmarkFlag(forTabAt index: Int) {
         guard tabs.indices.contains(index) else { return }
         let marked: Bool
-        if let url = tabs[index].url,
-           let key = BrowserDataRepository.canonicalAddress(url) {
-            marked = browserDataRepository.bookmarkedCanonicalAddresses().contains(key)
+        if let url = tabs[index].url {
+            if let key = BrowserDataRepository.canonicalAddress(url) {
+                marked = browserDataRepository.bookmarkedCanonicalAddresses().contains(key)
+            } else {
+                marked = localBookmarkRepository.isBookmarked(appURL: url)
+            }
         } else {
             marked = false
         }
@@ -368,8 +424,30 @@ class BrowserViewModel: ObservableObject {
         }
     }
 
-    /// Set a tab's bookmark state, persisting it as a URL-keyed bookmark so it
-    /// survives the tab closing.
+    /// Non-browser bookmarks converted into the shared list's row shape so the
+    /// Favorites grid, the tab switcher search and the RN Library page can
+    /// render one merged list.
+    private func localBookmarkItems() -> [AppleBrowserBookmarkItem] {
+        localBookmarkRepository.getAll().compactMap { bookmark in
+            guard let url = bookmark.appURL,
+                  !BrowserDataRepository.isBrowserPageURL(url) else { return nil }
+            return AppleBrowserBookmarkItem(
+                id: bookmark.id.uuidString,
+                title: bookmark.title,
+                address: url.absoluteString,
+                createdAtUnixSeconds: Int64(bookmark.createdAt.timeIntervalSince1970),
+                updatedAtUnixSeconds: Int64(
+                    (bookmark.lastUsedAt ?? bookmark.createdAt).timeIntervalSince1970
+                ),
+                sortOrder: 0,
+                favicon: bookmark.favicon,
+                ownerKind: "user",
+                ownerId: ""
+            )
+        }
+    }
+
+    /// Set a tab's bookmark state, persisting it so it survives the tab closing.
     @discardableResult
     func setBookmark(_ bookmarked: Bool, for tabId: UUID) -> Bool {
         guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return false }
@@ -383,19 +461,26 @@ class BrowserViewModel: ObservableObject {
         return setBookmark(!tab.isBookmarked, for: tabId)
     }
 
+    /// Add or remove a bookmark from the add-bookmark sheet.
+    @discardableResult
+    func setBookmark(
+        title: String, address: String, favicon: String?, bookmarked: Bool
+    ) -> Bool {
+        guard let url = URL(string: address),
+              writeBookmark(title: title, url: url, favicon: favicon, bookmarked: bookmarked)
+        else { return false }
+        BrowserViewModel.refreshBookmarksInAllWindows()
+        return true
+    }
+
     @discardableResult
     private func setBookmark(_ bookmarked: Bool, forTabAt index: Int) -> Bool {
         let tab = tabs[index]
-        // Only http(s) pages are bookmarkable; actr:// and other schemes have
-        // no URL-keyed entry, so leave the star untouched on a rejected write.
-        guard tab.supportsBookmark, let url = tab.url else { return false }
-        let succeeded = browserDataRepository.setBookmark(
-            title: tab.title,
-            address: url.absoluteString,
-            favicon: tab.icon,
-            bookmarked: bookmarked
-        )
-        guard succeeded else { return false }
+        guard tab.supportsBookmark, let url = tab.url,
+              writeBookmark(
+                  title: tab.title, url: url, favicon: tab.icon, bookmarked: bookmarked
+              )
+        else { return false }
         tabs[index].isBookmarked = bookmarked
         NotificationCenter.default.post(
             name: .tabBookmarkChangedFromNative,
@@ -411,15 +496,91 @@ class BrowserViewModel: ObservableObject {
         return true
     }
 
-    /// Open a URL-keyed bookmark, reusing a tab with the same sync-canonical
-    /// identity, otherwise creating a fresh web tab. Path casing stays distinct.
+    /// Add a bookmark without reloading the lists. Bulk callers write every tab
+    /// this way and refresh once afterwards.
+    @discardableResult
+    func addBookmarkQuietly(for tab: Tab) -> Bool {
+        guard tab.supportsBookmark, let url = tab.url else { return false }
+        // The shared store upserts by canonical address, so re-adding a page
+        // that is already bookmarked would overwrite a user-edited title or
+        // favicon. Skip existing rows here; reading the stores per tab also
+        // catches duplicates within one bulk batch. The local store already
+        // treats a duplicate as a no-op.
+        if let key = BrowserDataRepository.canonicalAddress(url) {
+            guard !browserDataRepository.bookmarkedCanonicalAddresses().contains(key) else {
+                return false
+            }
+        } else {
+            guard !localBookmarkRepository.isBookmarked(appURL: url) else { return false }
+        }
+        return writeBookmark(title: tab.title, url: url, favicon: tab.icon, bookmarked: true)
+    }
+
+    /// Route the write to the store that accepts the address: `http(s)` to the
+    /// shared browser-storage table, everything else to the app-local table.
+    private func writeBookmark(
+        title: String, url: URL, favicon: String?, bookmarked: Bool
+    ) -> Bool {
+        guard Bookmark.canBookmark(url) else { return false }
+        if BrowserDataRepository.isBrowserPageURL(url) {
+            return browserDataRepository.setBookmark(
+                title: title,
+                address: url.absoluteString,
+                favicon: favicon,
+                bookmarked: bookmarked
+            )
+        }
+        if bookmarked {
+            guard !localBookmarkRepository.isBookmarked(appURL: url) else { return true }
+            localBookmarkRepository.add(
+                Bookmark(
+                    title: title.isEmpty ? (url.host ?? url.absoluteString) : title,
+                    appURL: url,
+                    favicon: favicon
+                )
+            )
+            return localBookmarkRepository.isBookmarked(appURL: url)
+        }
+        guard let existing = localBookmarkRepository.getBookmark(for: url) else { return false }
+        localBookmarkRepository.delete(id: existing.id)
+        return !localBookmarkRepository.isBookmarked(appURL: url)
+    }
+
+    /// Delete a bookmark by address from whichever store holds it.
+    @discardableResult
+    func deleteBookmark(address: String) -> Bool {
+        guard let url = URL(string: address) else { return false }
+        let succeeded: Bool
+        if BrowserDataRepository.isBrowserPageURL(url) {
+            succeeded = browserDataRepository.deleteBookmark(address: address)
+        } else if let existing = localBookmarkRepository.getBookmark(for: url) {
+            localBookmarkRepository.delete(id: existing.id)
+            succeeded = !localBookmarkRepository.isBookmarked(appURL: url)
+        } else {
+            succeeded = false
+        }
+        if succeeded {
+            BrowserViewModel.refreshBookmarksInAllWindows()
+        }
+        return succeeded
+    }
+
+    /// Open a bookmark, reusing a tab with the same address, otherwise creating
+    /// a fresh tab. Browser entries compare by sync-canonical identity (path
+    /// casing stays distinct); non-browser entries (`actr://`) compare exactly.
     @discardableResult
     func openBookmark(_ bookmark: AppleBrowserBookmarkItem) -> Tab? {
-        guard let url = URL(string: bookmark.address),
-              let key = BrowserDataRepository.canonicalAddress(url) else { return nil }
-        if let existing = tabs.first(where: {
-            $0.url.flatMap(BrowserDataRepository.canonicalAddress) == key
+        guard let url = URL(string: bookmark.address) else { return nil }
+        let key = BrowserDataRepository.canonicalAddress(url)
+        if let existing = tabs.first(where: { tab in
+            if let key {
+                return tab.url.flatMap(BrowserDataRepository.canonicalAddress) == key
+            }
+            return tab.url?.absoluteString == url.absoluteString
         }) {
+            // Opening a bookmark for the page already shown supersedes any
+            // pending Realm open for that tab.
+            clearPendingRealmAddress(existing.id)
             switchToTab(id: existing.id)
             if let index = tabs.firstIndex(where: { $0.id == existing.id }) {
                 reconcileBookmarkFlag(forTabAt: index)
@@ -999,6 +1160,7 @@ class BrowserViewModel: ObservableObject {
         // its Realm Service binding (stops the ActrNode).
         realmNavigations.removeValue(forKey: id)?.task.cancel()
         deferredRealmAddresses.removeValue(forKey: id)
+        pendingRealmAddresses.removeValue(forKey: id)
         RealmServiceBindings.shared.remove(id, windowId: windowId)
         capabilitySessionGrants.clear(tabId: id, windowId: windowId)
         GuestLocalStorageManager.shared.remove(id)
@@ -1686,6 +1848,15 @@ class BrowserViewModel: ObservableObject {
             return
         }
 
+        // A Realm address whose discovery has not imported a Front yet retries
+        // the funnel. The address never overwrites `tab.url`, so the current
+        // web or start page survives a pending or failed open.
+        if let pending = pendingRealmAddresses[id] {
+            logger.notice("🔄 [reloadCurrentTab] Retry pending Realm discovery")
+            openRealmAddress(pending.absoluteString, replacingTabId: id, recordsHistory: false)
+            return
+        }
+
         logger.notice("🔄 [reloadCurrentTab] Start Refresh tab: \(self.tabs[index].title), reloadNonce: \(self.tabs[index].reloadNonce)")
 
         // If there is no source URL, only add reloadNonce Force RN Remount
@@ -1696,7 +1867,50 @@ class BrowserViewModel: ObservableObject {
             return
         }
 
-        logger.debug("🔄 [reloadCurrentTab] It's a source. URLReread package")
+        // Web content reloads in place; WKWebView keeps its history. Route on
+        // the renderer's own condition: a tab carrying an http(s) URL *and* a
+        // guest runtime renders in the RN pool, so it has no WKWebView to reload.
+        if tabs[index].isWebPage {
+            logger.notice("🔄 [reloadCurrentTab] Web content, reload WKWebView")
+            if let holder = webViewHolderManager.existingHolder(for: id) {
+                holder.reload()
+                holder.publishNavigationState()
+            }
+            return
+        }
+
+        let scheme = sourceURL.scheme?.lowercased()
+
+        // A remote Realm tab keeps its actr:// address instead of a file path.
+        // Once the verified Front is imported, a reload restarts the Guest via
+        // the reload nonce (the RN subtree is keyed on it); before that, retry
+        // the discovery / verification funnel, mirroring the macOS shell.
+        if scheme == "actr" {
+            if tabs[index].appId != nil, tabs[index].guestExtractedPath != nil {
+                logger.notice("🔄 [reloadCurrentTab] Reload the active Realm Front")
+                tabs[index].reloadNonce &+= 1
+                objectWillChange.send()
+            } else {
+                logger.notice("🔄 [reloadCurrentTab] Retry Realm discovery")
+                openRealmAddress(
+                    sourceURL.absoluteString,
+                    replacingTabId: id,
+                    recordsHistory: false
+                )
+            }
+            return
+        }
+
+        // An http(s) address that is not a web page belongs to the RN pool (a
+        // guest runtime), so remount instead of treating it as a local file path.
+        if scheme == "http" || scheme == "https" {
+            logger.notice("🔄 [reloadCurrentTab] Guest page with an http(s) address, remount")
+            tabs[index].reloadNonce &+= 1
+            objectWillChange.send()
+            return
+        }
+
+        logger.debug("🔄 [reloadCurrentTab] Local package, read again")
 
         // Re-read the .actr package
         let resolvedURL = sourceURL.standardizedFileURL
@@ -2250,6 +2464,7 @@ class BrowserViewModel: ObservableObject {
         // it is unaffected.
         if let tabId = currentTabId {
             deferredRealmAddresses.removeValue(forKey: tabId)
+            pendingRealmAddresses.removeValue(forKey: tabId)
         }
         switch route {
         case .invite(let code):
@@ -2731,6 +2946,8 @@ extension BrowserViewModel {
         // Keep WebKit's back/forward history and publish the unchanged state so
         // the toolbar's Back button is not disabled.
         if tabs[index].isWebPage, tabs[index].url == url {
+            // Re-submitting the current address supersedes any pending Realm open.
+            clearPendingRealmAddress(tabId)
             if let holder = webViewHolderManager.existingHolder(for: tabId) {
                 holder.reload()
                 holder.publishNavigationState()
@@ -2744,6 +2961,7 @@ extension BrowserViewModel {
         // An explicit navigation supersedes any pending restore of this tab.
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
         deferredRealmAddresses.removeValue(forKey: tabId)
+        pendingRealmAddresses.removeValue(forKey: tabId)
         RealmServiceBindings.shared.remove(tabId, windowId: windowId)
         capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
         ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId, windowId: windowId)
@@ -2855,6 +3073,7 @@ extension BrowserViewModel {
         }
         // A regular history navigation supersedes any Realm replay in flight.
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+        pendingRealmAddresses.removeValue(forKey: tabId)
 
         if let systemType = SystemTabType.from(url: url) {
             // Overlay-backed pages never enter the tab navigation stack; leave
@@ -2894,6 +3113,7 @@ extension BrowserViewModel {
 
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
         deferredRealmAddresses.removeValue(forKey: tabId)
+        pendingRealmAddresses.removeValue(forKey: tabId)
         RealmServiceBindings.shared.remove(tabId, windowId: windowId)
         capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
         ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId, windowId: windowId)
@@ -2941,17 +3161,18 @@ extension BrowserViewModel {
     // MARK: - Library system page actions (from RN)
 
     func openBookmarkFromLibrary(tabId: UUID, bookmarkId: String) {
+        // The RN Library page renders the merged list, so resolve through it
+        // instead of the shared-only store (Realm bookmarks live locally).
         guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .bookmarks }),
-              let bookmark = BrowserDataRepository.shared.loadBookmarks().first(where: { $0.id == bookmarkId }),
+              let bookmark = bookmarks.first(where: { $0.id == bookmarkId }),
               let url = URL(string: bookmark.address) else { return }
         openHistoryEntry(url, inNewTab: true)
     }
 
     func deleteBookmarkFromLibrary(tabId: UUID, bookmarkId: String) {
         guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .bookmarks }),
-              let bookmark = BrowserDataRepository.shared.loadBookmarks().first(where: { $0.id == bookmarkId }) else { return }
-        guard BrowserDataRepository.shared.deleteBookmark(address: bookmark.address) else { return }
-        BrowserViewModel.refreshBookmarksInAllWindows()
+              let bookmark = bookmarks.first(where: { $0.id == bookmarkId }) else { return }
+        _ = deleteBookmark(address: bookmark.address)
     }
 
     func setHistoryPage(tabId: UUID, page: Int) {
@@ -3130,6 +3351,11 @@ extension BrowserViewModel {
     ) {
         let navigationId = UUID()
         realmNavigations.removeValue(forKey: replacingTabId)?.task.cancel()
+        // Record the attempted address without touching `tab.url`: writing it
+        // would flip the renderer mid-discovery and replace the current web or
+        // start page (losing Back and the persisted tab) before the Front
+        // imports. A failed open keeps this so a reload retries discovery.
+        pendingRealmAddresses[replacingTabId] = address
         let realmName = "\(realmId)@\(domain)"
         let reservations = PendingRealmInvites.shared
         if let invite { reservations.register(navigationId, code: invite.code, for: realmName) }
@@ -3376,8 +3602,9 @@ extension BrowserViewModel {
                 )
                 try checkCurrent()
                 // The front is live; a restored tab no longer needs its
-                // deferred address.
+                // deferred address, and the pending Realm open is satisfied.
                 deferredRealmAddresses.removeValue(forKey: replacingTabId)
+                pendingRealmAddresses.removeValue(forKey: replacingTabId)
                 if let binding = candidateBinding {
                     RealmServiceBindings.shared.attach(binding, to: replacingTabId, windowId: windowId)
                     candidateBinding = nil
