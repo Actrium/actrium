@@ -563,7 +563,7 @@ class TabOverviewActivity : AppCompatActivity() {
             val tabs = GuestTabStore.tabsInGroup(GuestTabStore.activeGroupId)
             var added = 0
             for (tab in tabs) {
-                if (tab.address.isNotBlank()) {
+                if (tab.address.isNotBlank() && FavoriteStore.canBookmark(tab.address)) {
                     FavoriteStore.add(tab.title.ifBlank { tab.address }, tab.address)
                     added++
                 }
