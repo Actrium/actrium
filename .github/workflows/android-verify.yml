@@ -187,7 +187,7 @@ jobs:
             -validity 1 >/dev/null 2>&1
           "$build_tools/apksigner" sign --ks "$tmp/test.jks" \
             --ks-pass pass:testpass --key-pass pass:testpass \
-            --out "$tmp/damaged.apk" "$apk" >/dev/null
+            --ks-key-alias test --out "$tmp/damaged.apk" "$apk" >/dev/null
           printf 'extra\n' > "$tmp/extra.txt"
           (cd "$tmp" && zip -q damaged.apk extra.txt)
           if output=$(bash .github/scripts/verify_android_apk.sh "$tmp/damaged.apk" \
