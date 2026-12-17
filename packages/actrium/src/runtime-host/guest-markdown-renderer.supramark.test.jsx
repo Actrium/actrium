@@ -6,13 +6,12 @@ import { createDocumentSelection } from './document-selection';
 
 const paragraph = (value) => ({ type: 'paragraph', children: [{ type: 'text', value }] });
 const parse = mock(async (source) => ({ type: 'root', children: [paragraph('Parsed: ' + source)] }));
-const DocumentSelectionContext = React.createContext(null);
 const range = {
   anchor: { unitId: 'text', offset: 0 },
   focus: { unitId: 'text', offset: 1 },
 };
 
-function Renderer({ ast, selection, theme, containerRenderers, onOpenHtmlPage }) {
+function Renderer({ ast = { children: [] }, selection, theme, containerRenderers, onOpenHtmlPage }) {
   const text = ast.children.find((node) => node.type === 'paragraph')?.children[0]?.value;
   const dark = theme === 'dark';
   const styles = {
@@ -36,7 +35,11 @@ function Renderer({ ast, selection, theme, containerRenderers, onOpenHtmlPage })
   </>;
 }
 
-mock.module('react-native', () => ({ Text: 'text', View: 'view', Pressable: 'pressable' }));
+mock.module('react-native', () => ({
+  Text: 'text', View: 'view', Pressable: 'pressable',
+  DeviceEventEmitter: {}, NativeModules: {},
+  Platform: { OS: 'windows' }, PlatformColor: name => name, UIManager: {}, findNodeHandle: () => null,
+}));
 mock.module('@goaskaway/supramark-d2-native-rn', () => ({}));
 mock.module('@goaskaway/supramark-markdown-native-rn', () => ({}));
 mock.module('@goaskaway/supramark-mermaid-native-rn', () => ({}));
@@ -44,9 +47,11 @@ mock.module('@goaskaway/supramark-plantuml-native-rn', () => ({}));
 mock.module('@goaskaway/supramark-core/rn', () => ({ parse }));
 mock.module('@goaskaway/supramark-rn', () => ({ Supramark: Renderer }));
 mock.module('keel/host/preset', () => ({ InitialScrollContent: ({ children }) => children }));
-mock.module('./DocumentSelectionSurface', () => ({ DocumentSelectionContext }));
+const { DocumentSelectionContext } = await import('./DocumentSelectionSurface');
 
 const { Supramark } = await import('./guest-markdown-renderer.supramark');
+const { Supramark: WindowsSupramark } = await import('../../../../windows/rnw/GuestSupramark');
+const { GuestSelectionSurface } = await import('../../../../windows/rnw/GuestSelection');
 let renderer;
 let actEnvironment;
 
@@ -341,6 +346,38 @@ test('reports a failed parse and keeps the last successful result while retrying
   expect(renderer.root.findByType(Renderer).props.markdown).toBe('First');
   await act(async () => finishParse({ type: 'root', children: [paragraph('Recovered')] }));
   expect(renderer.root.findByType('paragraph').props.children).toBe('Recovered');
+});
+
+test.each(['shared', 'windows'])('%s renderer copies raw code through the Host clipboard', async (platform) => {
+  const writeText = mock(() => {});
+  const code = 'if (ready) {\n  start();\n}';
+  const markdown = '```js\n' + code + '\n```';
+  if (platform === 'windows') {
+    await act(async () => {
+      renderer = create(
+        <GuestSelectionSurface writeText={writeText}>
+          <WindowsSupramark markdown={markdown} />
+        </GuestSelectionSurface>
+      );
+    });
+  } else {
+    await render({ markdown }, { ...createDocumentSelection(), writeText });
+  }
+  const { onCopyCode } = renderer.root.findByType(Renderer).props;
+  await onCopyCode(code, { type: 'code', lang: 'js', value: code });
+  expect(writeText.mock.calls).toEqual([[code]]);
+});
+
+test('keeps code copy disabled without a clipboard and propagates write failures', async () => {
+  const props = { markdown: '```js\nstart();\n```' };
+  await render(props);
+  expect(renderer.root.findByType(Renderer).props.onCopyCode).toBeUndefined();
+
+  const failure = new Error('Clipboard unavailable');
+  const writeText = async () => { throw failure; };
+  await render(props, { ...createDocumentSelection(), writeText });
+  const { onCopyCode } = renderer.root.findByType(Renderer).props;
+  await expect(onCopyCode('start();')).rejects.toBe(failure);
 });
 
 test('copies toolbar selections through the Host selection surface', async () => {

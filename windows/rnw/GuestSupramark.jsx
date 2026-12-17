@@ -2,6 +2,7 @@ import React from 'react';
 import { Text } from 'react-native';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import { InitialScrollContent } from 'keel/host/preset';
+import { useCopyCode } from '../../packages/actrium/src/runtime-host/DocumentSelectionSurface';
 import { renderHtmlCard, useHtmlPageHandler } from '../../packages/actrium/src/runtime-host/guest-html-page';
 import { renderWeatherCard } from '../../packages/actrium/src/runtime-host/guest-weather-card';
 import { useGuestSelection } from './GuestSelection';
@@ -15,6 +16,7 @@ const createMessageScheduler = createMarkdownParseScheduler();
 
 export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant, onOpenHtmlPage, onPreviewError }) {
   const selection = useGuestSelection();
+  const onCopyCode = useCopyCode();
   const openPage = useHtmlPageHandler(onOpenHtmlPage);
   const scheduleDocumentParse = React.useMemo(createMessageScheduler, []);
   const styles = React.useMemo(() => ({
@@ -39,7 +41,7 @@ export function Supramark({ markdown, sourceState = 'streaming', theme, paddingH
     ) : (
       <SupramarkRenderer markdown={markdown} sourceState={sourceState}
         scheduleDocumentParse={scheduleDocumentParse} theme={dark ? 'dark' : 'light'}
-        config={config} styles={styles} selection={selection} containerRenderers={containerRenderers}
+        config={config} styles={styles} selection={selection} onCopyCode={onCopyCode} containerRenderers={containerRenderers}
         onOpenHtmlPage={openPage} onError={onPreviewError} />
     )}
   </InitialScrollContent>;

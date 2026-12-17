@@ -17,6 +17,7 @@ export function GuestSelectionSurface({ children, writeText }) {
   const focus = useMemo(() => ({ keyboard, pendingPointerFocus }), [keyboard]);
   const available = useRef(false);
   const selection = useMemo(() => createDocumentSelection(selected => { available.current = selected; }), []);
+  const context = useMemo(() => ({ ...selection, writeText, toolbar: false }), [selection, writeText]);
 
   function onKeyDown(event) {
     const { key, ctrlKey, altKey, shiftKey, metaKey } = event.nativeEvent;
@@ -40,7 +41,7 @@ export function GuestSelectionSurface({ children, writeText }) {
     if (tag != null) UIManager.dispatchViewManagerCommand(tag, 'focus', []);
   }
 
-  return <DocumentSelectionContext.Provider value={selection}>
+  return <DocumentSelectionContext.Provider value={context}>
     <View ref={view} collapsable={false} focusable enableFocusRing={false} style={{ flex: 1 }} onKeyDown={onKeyDown}
       onFocusCapture={(event) => {
         // RNW can deliver focus after pointer-up. Consume the request only once.

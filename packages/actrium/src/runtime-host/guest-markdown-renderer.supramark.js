@@ -8,7 +8,7 @@ import { parse } from '@goaskaway/supramark-core/rn';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import structuredClone from '@ungap/structured-clone';
 import { InitialScrollContent } from 'keel/host/preset';
-import { DocumentSelectionContext } from './DocumentSelectionSurface';
+import { DocumentSelectionContext, useCopyCode } from './DocumentSelectionSurface';
 import { canRenderGuestDiagram } from './guest-diagram-policy.mjs';
 import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
@@ -127,6 +127,7 @@ function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, var
   const document = literal ? { markdown, ast: literal } : matchingDocument;
   const failed = !literal && result.failedMarkdown === markdown;
   const selection = useMarkdownSelection(!failed && document ? literalKey : null);
+  const onCopyCode = useCopyCode();
 
   useEffect(() => {
     if (failed && typeof onPreviewError === 'function') onPreviewError();
@@ -138,7 +139,7 @@ function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, var
   return <InitialScrollContent>
     {document ? <SupramarkRenderer key={literalKey} markdown={document.markdown} ast={document.ast}
       sourceState={document.markdown === markdown ? sourceState : 'streaming'}
-      config={config} theme={theme} selection={selection} styles={styles}
+      config={config} theme={theme} selection={selection} styles={styles} onCopyCode={onCopyCode}
       onOpenHtmlPage={openPage} onError={onPreviewError} containerRenderers={containerRenderers} /> : null}
   </InitialScrollContent>;
 }
