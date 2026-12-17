@@ -570,12 +570,10 @@ private struct PhoneAddBookmarkSheet: View {
     private func saveBookmark() {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Web pages and Realm addresses are both bookmarkable; Realm entries
-        // go to the app-local store because the shared one rejects actr://.
-        guard let url = URL(string: trimmedAddress),
-              let scheme = url.scheme?.lowercased(),
-              ["http", "https", "actr", "file"].contains(scheme),
-              scheme == "file" || url.host?.isEmpty == false else {
+        // One eligibility rule for the sheet, the tab actions and bulk add;
+        // Realm entries go to the app-local store because the shared one
+        // rejects actr://.
+        guard let url = URL(string: trimmedAddress), Bookmark.canBookmark(url) else {
             errorMessage = "Enter a complete address, like https://example.com."
             return
         }

@@ -63,4 +63,22 @@ extension Bookmark {
             favicon: tab.icon ?? "star.fill"
         )
     }
+
+    /// Addresses Favorites, the tab-switcher search and the RN Library page
+    /// can route back to content. Shared by the add-bookmark sheet, the tab
+    /// actions and "Bookmark All Tabs" so every entry point accepts exactly
+    /// the same schemes; an unsupported scheme would save a row that silently
+    /// does nothing when tapped.
+    static func canBookmark(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        if BrowserDataRepository.isBrowserPageURL(url) {
+            return url.host?.isEmpty == false
+        }
+        if RealmLinkRouter.route(url.absoluteString) != nil {
+            return url.host?.isEmpty == false
+        }
+        // `historyEntryRoute` only reopens a local file while it exists.
+        return url.isFileURL
+            && FileManager.default.fileExists(atPath: url.standardizedFileURL.path)
+    }
 }

@@ -471,6 +471,18 @@ class BrowserViewModel: ObservableObject {
     @discardableResult
     func addBookmarkQuietly(for tab: Tab) -> Bool {
         guard tab.supportsBookmark, let url = tab.url else { return false }
+        // The shared store upserts by canonical address, so re-adding a page
+        // that is already bookmarked would overwrite a user-edited title or
+        // favicon. Skip existing rows here; reading the stores per tab also
+        // catches duplicates within one bulk batch. The local store already
+        // treats a duplicate as a no-op.
+        if let key = BrowserDataRepository.canonicalAddress(url) {
+            guard !browserDataRepository.bookmarkedCanonicalAddresses().contains(key) else {
+                return false
+            }
+        } else {
+            guard !localBookmarkRepository.isBookmarked(appURL: url) else { return false }
+        }
         return writeBookmark(title: tab.title, url: url, favicon: tab.icon, bookmarked: true)
     }
 
@@ -479,6 +491,7 @@ class BrowserViewModel: ObservableObject {
     private func writeBookmark(
         title: String, url: URL, favicon: String?, bookmarked: Bool
     ) -> Bool {
+        guard Bookmark.canBookmark(url) else { return false }
         if BrowserDataRepository.isBrowserPageURL(url) {
             return browserDataRepository.setBookmark(
                 title: title,

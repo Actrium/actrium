@@ -185,12 +185,13 @@ struct Tab: Identifiable {
     /// Tab bookmark status (managed by RN side)
     var isBookmarked: Bool
 
-    /// Any addressed content tab can be bookmarked: `http(s)` entries go to the
-    /// shared browser-storage store, while `actr://` and other schemes are kept
-    /// in the app-local bookmark table (matching the macOS shell). System pages
-    /// (`about:`) and tabs without an address have nothing to bookmark.
+    /// Any content tab whose address the Favorites/Library tables can open
+    /// again. `http(s)` entries go to the shared browser-storage store, while
+    /// `actr://` and local files stay in the app-local bookmark table (matching
+    /// the macOS shell). System pages (`about:`) and unsupported schemes have
+    /// no reopen route, so they cannot be bookmarked.
     var supportsBookmark: Bool {
-        systemTabType == nil && url != nil
+        systemTabType == nil && Bookmark.canBookmark(url)
     }
 
     /// Tab status: alive or dead
