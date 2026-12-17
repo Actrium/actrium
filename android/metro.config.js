@@ -82,6 +82,22 @@ const config = {
         };
       }
 
+      // Keel's native-guest hosts create DOM Workers through
+      // `new URL(..., import.meta.url)`. React Native has no Worker and Hermes
+      // rejects `import.meta`, so replace both entry points with the shared
+      // loud-failure stub the runtime Metro config uses for Apple shells.
+      if (
+        /native-guest\/(native-compute-pool|native-worker-view)$/.test(moduleName)
+      ) {
+        return {
+          type: 'sourceFile',
+          filePath: path.resolve(
+            runtimeShimsDir,
+            'keel-native-workers.stub.js',
+          ),
+        };
+      }
+
       // pnpm resolves @goaskaway/supramark-engines into multiple peer variants
       // (one per peer context). Metro bundles each variant separately, which
       // splits the registerNativeEngineAdapter registry: d2/mermaid/plantuml
