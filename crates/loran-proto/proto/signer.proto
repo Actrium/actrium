@@ -68,6 +68,10 @@ message GetVerifyingKeyResponse {
   required string verifying_key = 2;
 
   reserved 3, 4;
+
+  // Retired keys can still verify historical releases. Only an explicit
+  // true authorizes a new signing request.
+  optional bool signing_active = 5;
 }
 
 // ============================================================================

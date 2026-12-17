@@ -431,8 +431,8 @@ impl KeyStorageBackend for PostgresBackend {
     }
 
     async fn get_key_record(&self, key_id: u32) -> SignerResult<Option<KeyRecord>> {
-        let result = sqlx::query_as::<_, (i32, String, i64)>(
-            "SELECT key_id, public_key, created_at FROM keys WHERE key_id = $1",
+        let result = sqlx::query_as::<_, (i32, String, i64, bool)>(
+            "SELECT key_id, public_key, created_at, secret_key <> '' FROM keys WHERE key_id = $1",
         )
         .bind(key_id as i32)
         .fetch_optional(&self.pool)
@@ -444,12 +444,13 @@ impl KeyStorageBackend for PostgresBackend {
         })?;
 
         match result {
-            Some((id, public_key, created_at)) => {
+            Some((id, public_key, created_at, signing_active)) => {
                 crate::recording::debug!("Found key record for key_id: {} in PostgreSQL", key_id);
                 Ok(Some(KeyRecord {
                     key_id: id as u32,
                     public_key,
                     created_at: created_at as u64,
+                    signing_active,
                 }))
             }
             None => {
@@ -549,7 +550,23 @@ mod tests {
             backend.lookup_named_keys(&names).await.unwrap(),
             vec![("k1".to_string(), key_pair.verifying_key)]
         );
+        assert!(
+            backend
+                .get_key_record(key_pair.key_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .signing_active
+        );
         backend.retire_named_key("k1").await.unwrap();
+        assert!(
+            !backend
+                .get_key_record(key_pair.key_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .signing_active
+        );
         assert!(backend.lookup_named_keys(&names).await.unwrap().is_empty());
         assert_eq!(backend.get_key_count().await.unwrap(), 1);
 

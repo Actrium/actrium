@@ -113,6 +113,14 @@ impl SignerClientWrapper {
         .await
     }
 
+    /// Read an active signing key without making a signing request.
+    pub async fn active_signing_key(&self, key_id: u32) -> Result<[u8; 32], signer::SignerError> {
+        self.call_with_rebuild("active_signing_key", true, |client| {
+            Box::pin(client.active_signing_key(key_id))
+        })
+        .await
+    }
+
     pub async fn lookup_named_keys(
         &self,
         names: &[String],

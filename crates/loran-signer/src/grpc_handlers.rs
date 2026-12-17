@@ -131,6 +131,7 @@ impl Signer for SignerGrpcService {
         Ok(Response::new(GetVerifyingKeyResponse {
             key_id,
             verifying_key: key_record.public_key,
+            signing_active: Some(key_record.signing_active),
         }))
     }
 

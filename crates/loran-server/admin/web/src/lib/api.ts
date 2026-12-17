@@ -217,6 +217,16 @@ export interface ApplicationTemplate {
 }
 export type ApplicationTemplateInput = Omit<ApplicationTemplate, "id">;
 
+export interface ReleaseSigner {
+  publisher: string;
+  signing_key_id: string;
+}
+export interface PublisherReview {
+  review_sha256: string;
+  changes: string[];
+  files: { path: string; size: number; sha256: string }[];
+  version_conflict: boolean;
+}
 export interface PublisherRelease {
   id: number;
   actr_type: string;
@@ -457,13 +467,18 @@ export const api = {
   listActrPublisherPackages: (id: string) =>
     request<PublishedPackage[]>(`/actr-publishers/${encodeURIComponent(id)}/packages`),
   listPublisherReleases: () => request<PublisherRelease[]>("/publisher-signing-requests"),
+  listReleaseSigners: () => request<ReleaseSigner[]>("/publisher-signing-requests/signers"),
   checkPublisherManifest: (manifest: File) =>
     request<string[]>("/publisher-signing-requests/check-manifest", {
       method: "POST", body: manifest, headers: { "Content-Type": "application/toml" },
     }),
-  uploadPublisherRelease: (files: FormData) =>
-    request<PublisherRelease>("/publisher-signing-requests", { method: "POST", body: files }),
-  approvePublisherRelease: (id: number) => request<PublisherRelease>(`/publisher-signing-requests/${id}/approve`, { method: "POST" }),
+  uploadPublisherRelease: (files: FormData, publisher: string) =>
+    request<PublisherRelease>(`/publisher-signing-requests?publisher=${encodeURIComponent(publisher)}`, { method: "POST", body: files }),
+  reviewPublisherRelease: (id: number) => request<PublisherReview>(`/publisher-signing-requests/${id}/review`),
+  approvePublisherRelease: (id: number, review_sha256: string) =>
+    request<PublisherRelease>(`/publisher-signing-requests/${id}/approve`, {
+      method: "POST", body: JSON.stringify({ review_sha256 }),
+    }),
   signPublisherRelease: (id: number) => request<PublisherRelease>(`/publisher-signing-requests/${id}/sign`, { method: "POST" }),
   downloadReleasePackage: async (id: number) => {
     const response = await apiResponse(`/publisher-signing-requests/${id}/package.actr`);

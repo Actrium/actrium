@@ -213,6 +213,26 @@ impl GrpcClient {
     ///
     /// Returns the 32-byte Ed25519 verifying key
     pub async fn get_verifying_key(&mut self, key_id: u32) -> Result<[u8; 32], SignerError> {
+        Ok(self.verifying_key_status(key_id).await?.0)
+    }
+
+    /// Resolve the public key only if the Signer can still sign with it.
+    /// This read-only check does not request a signature.
+    pub async fn active_signing_key(&mut self, key_id: u32) -> Result<[u8; 32], SignerError> {
+        let (public, active) = self.verifying_key_status(key_id).await?;
+        match active {
+            Some(true) => Ok(public),
+            Some(false) => Err(SignerError::KeyRetired(key_id)),
+            None => Err(SignerError::Config(
+                "Upgrade Signer to report signing key status.".into(),
+            )),
+        }
+    }
+
+    async fn verifying_key_status(
+        &mut self,
+        key_id: u32,
+    ) -> Result<([u8; 32], Option<bool>), SignerError> {
         let request_data = format!("get_verifying_key:{key_id}");
         let nonce_credential = CredentialBuilder::new(self.loran_shared_key.as_bytes())
             .sign(request_data.as_bytes())?;
@@ -225,15 +245,26 @@ impl GrpcClient {
 
         let request = tonic::Request::new(GetVerifyingKeyRequest { key_id, credential });
 
-        let response = self
-            .client
-            .get_verifying_key(request)
-            .await
-            .map_err(|e| SignerError::Internal(format!("gRPC GetVerifyingKey failed: {e}")))?;
+        let response =
+            self.client
+                .get_verifying_key(request)
+                .await
+                .map_err(|e| match e.code() {
+                    tonic::Code::NotFound => SignerError::KeyNotFound(key_id),
+                    _ => SignerError::Internal(format!("gRPC GetVerifyingKey failed: {e}")),
+                })?;
 
         let resp = response.into_inner();
 
-        decode_verifying_key(&resp.verifying_key)
+        if resp.key_id != key_id {
+            return Err(SignerError::Internal(
+                "Signer returned a different key ID.".into(),
+            ));
+        }
+        Ok((
+            decode_verifying_key(&resp.verifying_key)?,
+            resp.signing_active,
+        ))
     }
 
     /// Return active public keys only. Older servers reject the read-only RPC.

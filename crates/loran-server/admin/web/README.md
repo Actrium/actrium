@@ -31,19 +31,80 @@ type, including the publisher, name and version.
 
 ## Publisher Releases
 
-Sign in as an administrator and choose **Upload signing files** in **Actr
-Publisher**. Select a folder with `manifest.toml` at its root and every file
-declared in `[[files]]` at its listed relative path. The manifest uses
-`actr-package/2` and identifies the Publisher's signing key in
-`signature.key-id`. The browser submits the files declared by the manifest.
-Extra top-level metadata is accepted in the upload and omitted from the
-package manifest shown for review.
+Build an unsigned Service and Front once, then upload the same folders to
+each AFP. See the [Echo build and verification steps](../../../loran-asp/README.md#build-unsigned-echo-folders-for-afp-signing).
+Keep credentials and deployment values out of these folders.
 
-Loran checks the uploaded sizes, SHA-256 digests and Workload Profile before
-showing the request for review. After approval, choose **Sign and publish**.
-The signed archive goes into Loran's Package Store and appears in the
-Application Templates package picker. **Download .actr** retrieves the same
-archive. Packages sent to Loran with `actr pkg publish` appear in the same picker.
+1. As an administrator, choose **Actr Publisher → Upload signing files**.
+   Select the Service folder first. Its root must contain `manifest.toml`
+   and all declared files, without `manifest.sig`. Repeat for the Front.
+2. Choose a Publisher if several are eligible. Loran selects the only
+   eligible signer automatically. A Publisher or key already specified in
+   the manifest must match the selected signer.
+3. Review the resolved identity, release key, changed fields and final file
+   digests. An already signed or published version requires a version change.
+   **Approve review** binds the manifest, staged files and signing key.
+4. Choose **Sign and publish**. Loran checks the signing authority again,
+   verifies the archive and signs its v1 Package Profile with the same key.
+   Once both are ready, the package appears in Application Templates.
+   **Download .actr** retrieves the published archive. If the key or files
+   change, upload the unsigned folder again and review the new request.
+
+### Upload template
+
+Only the signing upload accepts an incomplete `actr-package/2` manifest.
+You may omit `actr.publisher`, `signature.algorithm` and `signature.key-id`
+(including the entire `[signature]` table). Fully specified signing folders
+are also accepted. Extra top-level project metadata is omitted from review.
+Use the literal `$publisher/` prefix only in fields that belong to this
+Publisher. For example, the following entries select the same Service.
+
+```toml
+# manifest.toml
+[dependencies.service]
+actr = "$publisher/EchoService"
+version = "^1.0.0"
+contract = "contracts/echo.proto"
+required = true
+
+# Corresponding fields in a v2 manifest.lock.toml [[dependency]] entry
+# alias = "service"
+# actr_type = "$publisher/EchoService@1.0.1"
+```
+
+Both references must use the marker and the same alias. Keep the lock's
+normal metadata, files and RPC fingerprints. In `contracts/privacy.toml`,
+use `$publisher/EchoService@1.0.1` for the Service's `release_id` and
+`actr_role[].actr_type`, and `$publisher/EchoService@1.0.1#privacy` for
+`contract_id`. A marked role must resolve to the release or a local locked
+dependency. Leave other Publishers' identifiers and URLs unchanged.
+
+List every payload in `[[files]]` with the size and SHA-256 of the exact
+uploaded bytes, including templates. Use role `lock` for `manifest.lock.toml`
+and `contract` for `contracts/privacy.toml`. Loran verifies all original
+files before editing any identifiers, then updates only the affected entries.
+Signed archives use the existing `actr pkg publish` path.
+
+### Signing API
+
+All signing routes require an Admin session. Under
+`/admin/api/publisher-signing-requests`, use `GET /signers` to list the
+eligible Publishers and public key IDs. Send the manifest to
+`POST /check-manifest` to list the required payload paths. Submit the
+multipart form to the base route with `?publisher=a.example`, starting
+with `manifest.toml` followed by a `path` and `file` pair for each payload.
+
+Read `GET /{id}/review` and inspect the final manifest at
+`GET /{id}/manifest`. Pass the returned `review_sha256` in a JSON object
+to `POST /{id}/approve`, then call `POST /{id}/sign`. Older clients can
+still approve a fully specified folder by ID when no fields were resolved.
+
+### Signer configuration
+
+Upgrade a separately hosted Signer before upgrading Admin. Its
+`GetVerifyingKey` response must confirm that the key can still sign.
+Historical public keys remain available for verification. Review pending
+unsigned requests from older installations again before signing.
 
 Configure each Publisher's Ed25519 release key ID in the Signer used by the
 Issuer. The matching public key must be active in Publisher Registry. The same
@@ -116,6 +177,8 @@ Open the resulting Application to see the bindings and launch Actrium.
 ### Check the development proxy and Package Profile form
 
 Run `node scripts/test-package-profile.mjs` for Web Crypto verification.
+Run `node scripts/e2e-signing-folders.mjs` for the upload and review form
+with a simulated Admin API.
 With Playwright and Chromium installed, run `node scripts/e2e-package-profile.mjs`
 from this directory. The test starts Vite with a temporary backend and
 checks the local and external forms, including tampered and missing profiles.
