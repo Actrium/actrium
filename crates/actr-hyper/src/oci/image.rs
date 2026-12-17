@@ -173,7 +173,7 @@ pub(super) async fn prepare(
         limits.constrain(&mut cmd)?;
         let status = crate::timer::timeout(
             crate::timer::ids::OCI_IMAGE_UNPACK,
-            Duration::from_secs(60),
+            Duration::from_secs(60 * 60),
             cmd.status(),
         )
         .await

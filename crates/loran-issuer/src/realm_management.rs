@@ -340,16 +340,24 @@ async fn create_realm(
     }
     let requester = request.requester.clone().unwrap_or_default();
 
-    let created = Realm {
-        name: name.to_string(),
-        status: RealmStatus::Pending,
-        requester: requester.clone(),
-        policy,
-        pending_expires_at: Some(Utc::now().timestamp() as u64 + config.pending_ttl_secs()),
-        ..Default::default()
-    }
-    .insert_requested_with_selection(config, Some(selection))
-    .await;
+    let created = match profiles.creation_verifier_binding() {
+        Ok(binding) => {
+            Realm {
+                name: name.to_string(),
+                status: RealmStatus::Pending,
+                requester: requester.clone(),
+                policy,
+                pending_expires_at: Some(Utc::now().timestamp() as u64 + config.pending_ttl_secs()),
+                ..Default::default()
+            }
+            .insert_requested_with_selection(config, Some(selection), binding.as_ref())
+            .await
+        }
+        // A replay reads the Realm's original binding (if any), independently
+        // of the current instance default.
+        Err(_) if Realm::get(name).await?.is_some() => Err(RealmError::AlreadyExists),
+        Err(error) => return Err(error.into()),
+    };
     let (realm, selection) = match created {
         Ok(realm) => (realm, selection.clone()),
         Err(RealmError::AlreadyExists) => {
@@ -423,11 +431,8 @@ async fn publish_profile(
     if profile.app.status == ProfileStatus::Active {
         // An active App Profile names exactly this Actr Facility Provider's Issuer,
         // the Realm's issuer key and this Actr Facility Provider's endpoints.
-        let expected = profiles
-            .draft(name, profile.sequence, "", None, None, false)
-            .await?;
-        let named = |member: &str, value: Value| expected[member] == value;
-        if !named("issuer", json!(profile.issuer)) || !named("provider", json!(profile.provider)) {
+        let (issuer, provider) = profiles.issuer_and_provider(name).await?;
+        if json!(issuer) != json!(profile.issuer) || json!(provider) != json!(profile.provider) {
             return Err(ManagementError::Invalid(
                 "the App Profile must name this Actr Facility Provider's issuer and endpoints"
                     .to_string(),

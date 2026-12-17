@@ -17,13 +17,12 @@ use crate::{
     },
     publishers::{ConsolePublishers, PublisherSummary, PublisherTrust, RegisterPublisher, Release},
     store::{ApplicationService, Operation, Pool, Service, Store, now},
-    tls::{Listener, PeerCertificate, digest, new_client_certificate},
+    tls::{Listener, PackageProgress, PeerCertificate, digest, new_client_certificate},
 };
 use actr_protocol::realm_membership::MembershipRequest;
 use anyhow::{Context, Result, ensure};
 use axum::{
     Extension, Json, Router,
-    body::Body,
     extract::{Path as RoutePath, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
@@ -1784,6 +1783,7 @@ async fn redeem_service_invite(
 
 async fn package_download(
     State(state): State<Shared>,
+    progress: Option<Extension<PackageProgress>>,
     RoutePath(name): RoutePath<String>,
 ) -> Api<Response> {
     let missing = |_| ApiError(StatusCode::NOT_FOUND, "unknown built-in package".into());
@@ -1791,13 +1791,12 @@ async fn package_download(
     let path = state.catalog.path(digest).map_err(|_| missing(()))?;
     let file = tokio::fs::File::open(path).await.map_err(|_| missing(()))?;
     let size = file.metadata().await.map_err(|_| missing(()))?.len();
-    let source = tokio_util::io::ReaderStream::new(file);
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream".into()),
             (header::CONTENT_LENGTH, size.to_string()),
         ],
-        Body::from_stream(source),
+        PackageProgress::body(file, progress.map(|Extension(value)| value)),
     )
         .into_response())
 }

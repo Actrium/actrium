@@ -475,6 +475,20 @@ impl Database {
         .execute(&mut *tx)
         .await?;
 
+        // A versioned Verifier policy is pinned in the Realm creation transaction.
+        // This additive table requires no rewrite or backfill of existing Realms.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS realm_verifier_policy (
+                realm TEXT PRIMARY KEY,
+                policy_version TEXT NOT NULL CHECK(length(policy_version) > 0),
+                policy_digest BLOB NOT NULL
+                    CHECK(typeof(policy_digest) = 'blob' AND length(policy_digest) = 32),
+                FOREIGN KEY(realm) REFERENCES realm(name) ON DELETE CASCADE
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
         // Preserve Front release receipts when enabling managed Service releases.
         if version == 13 {
             sqlx::query("ALTER TABLE realm_front_update RENAME TO realm_package_release")

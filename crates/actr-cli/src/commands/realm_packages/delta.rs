@@ -111,7 +111,7 @@ async fn download_segment(address: &str, segment: &Segment, store: &Store) -> Re
     let mut response = download_response(address, segment.length, PACKAGE_DOWNLOAD_TIMEOUT).await?;
     let mut buffer = tempfile::tempfile()?;
     let mut remaining = segment.length;
-    while let Some(chunk) = response.chunk().await? {
+    while let Some(chunk) = super::archive_chunk(&mut response).await? {
         remaining = remaining
             .checked_sub(chunk.len() as u64)
             .context("delta segment exceeds its declared size")?;

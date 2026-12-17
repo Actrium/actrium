@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Windows.Forms;
 
@@ -22,6 +23,7 @@ internal sealed class BrowserToolbar : UserControl
     private readonly TextBox addressBox;
     private readonly ToolTip toolTip;
     private BrowserTheme theme = BrowserTheme.Light;
+    private Rectangle actionCapsuleBounds;
     private bool isBookmarked;
     private bool isOverviewActive;
 
@@ -46,13 +48,19 @@ internal sealed class BrowserToolbar : UserControl
 
         toolTip = new ToolTip();
         newTabButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.NewTab), "toolbar.tooltip.newTab");
+        newTabButton.CircularHover = true;
         overviewButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.ToggleTabOverview), "toolbar.tooltip.tabOverview");
+        overviewButton.CircularHover = true;
         backButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Back), "toolbar.tooltip.back");
         forwardButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Forward), "toolbar.tooltip.forward");
         reloadStopButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Reload), "toolbar.tooltip.reload");
+        reloadStopButton.CircularHover = true;
         bookmarkButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.BookmarkPage), "toolbar.tooltip.bookmark");
+        bookmarkButton.CircularHover = true;
         closeTabButton = CreateGlyphButton(BrowserGlyphs.Stop, "toolbar.tooltip.closeTab");
+        closeTabButton.CircularHover = true;
         menuButton = CreateGlyphButton(BrowserGlyphs.AppMenu, "toolbar.tooltip.menu");
+        menuButton.Visible = false;
 
         addressBox = new TextBox
         {
@@ -65,7 +73,6 @@ internal sealed class BrowserToolbar : UserControl
         Controls.Add(TabStrip);
         Controls.Add(newTabButton);
         Controls.Add(overviewButton);
-        Controls.Add(menuButton);
         TabStrip.Controls.AddRange([backButton, forwardButton, addressPanel, reloadStopButton, bookmarkButton, closeTabButton]);
         TabStrip.ActiveBoundsChanged += (_, _) => LayoutActiveTab();
         TabStrip.MouseMove += (_, _) => LayoutActiveTab();
@@ -86,6 +93,8 @@ internal sealed class BrowserToolbar : UserControl
         reloadStopButton.Click += (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty);
         bookmarkButton.Click += (_, _) => BookmarkRequested?.Invoke(this, EventArgs.Empty);
         addressBox.KeyDown += OnAddressKeyDown;
+        addressBox.GotFocus += (_, _) => TabStrip.SetAddressEditing(true);
+        addressBox.LostFocus += (_, _) => TabStrip.SetAddressEditing(false);
 
         ApplyTheme(BrowserTheme.Light);
         SetNavigationState(canGoBack: false, canGoForward: false, isLoading: false);
@@ -116,6 +125,9 @@ internal sealed class BrowserToolbar : UserControl
 
         foreach (var button in new[] { backButton, forwardButton, reloadStopButton, bookmarkButton, closeTabButton })
             button.RestingBackground = theme.TabActiveBackground;
+        var capsuleBg = theme.IsDark ? theme.CardBackground : Color.White;
+        newTabButton.RestingBackground = capsuleBg;
+        overviewButton.RestingBackground = capsuleBg;
         UpdateBookmarkButton();
         UpdateOverviewButton();
 
@@ -213,10 +225,20 @@ internal sealed class BrowserToolbar : UserControl
     /// </summary>
     public void ShowAppMenu(ContextMenuStrip menu)
     {
-        menu.Show(
-            menuButton,
-            new Point(menuButton.Width, menuButton.Height),
-            ToolStripDropDownDirection.BelowLeft);
+        if (menuButton.Visible)
+        {
+            menu.Show(
+                menuButton,
+                new Point(menuButton.Width, menuButton.Height),
+                ToolStripDropDownDirection.BelowLeft);
+        }
+        else
+        {
+            menu.Show(
+                this,
+                new Point(ClientSize.Width - BrowserToolbarLayoutPolicy.EdgePadding(DeviceDpi), Height),
+                ToolStripDropDownDirection.BelowLeft);
+        }
     }
 
     protected override void OnResize(EventArgs args)
@@ -246,13 +268,43 @@ internal sealed class BrowserToolbar : UserControl
 
         var stripWidth = BrowserToolbarLayoutPolicy.TabStripWidth(ClientSize.Width, dpi);
         TabStrip.SetBounds(edgePadding, 0, stripWidth, ClientSize.Height);
-        var x = edgePadding + stripWidth + buttonGap;
-        foreach (var button in new[] { newTabButton, overviewButton, menuButton })
+        var capsuleStartX = edgePadding + stripWidth + buttonGap;
+        var x = capsuleStartX;
+        foreach (var button in new[] { newTabButton, overviewButton })
         {
             button.SetBounds(x, top, buttonWidth, buttonHeight);
             x += buttonWidth + buttonGap;
         }
+        var capsuleEndX = overviewButton.Right;
+        var padX = BrowserTheme.Metrics.Scale(4, dpi);
+        var padY = BrowserTheme.Metrics.Scale(2, dpi);
+        actionCapsuleBounds = Rectangle.FromLTRB(
+            Math.Max(0, capsuleStartX - padX),
+            Math.Max(0, top - padY),
+            Math.Min(ClientSize.Width - 1, capsuleEndX + padX),
+            Math.Min(ClientSize.Height - 1, top + buttonHeight + padY));
         LayoutActiveTab();
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (actionCapsuleBounds.Width <= 0 || actionCapsuleBounds.Height <= 0)
+            return;
+
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var d = Math.Min(actionCapsuleBounds.Width, actionCapsuleBounds.Height);
+        using var path = new GraphicsPath();
+        path.AddArc(actionCapsuleBounds.Left, actionCapsuleBounds.Top, d, d, 180, 90);
+        path.AddArc(actionCapsuleBounds.Right - d, actionCapsuleBounds.Top, d, d, 270, 90);
+        path.AddArc(actionCapsuleBounds.Right - d, actionCapsuleBounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(actionCapsuleBounds.Left, actionCapsuleBounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+
+        var capsuleBg = theme.IsDark ? theme.CardBackground : Color.White;
+        using var brush = new SolidBrush(capsuleBg);
+        e.Graphics.FillPath(brush, path);
     }
 
     private void LayoutActiveTab()
@@ -287,7 +339,9 @@ internal sealed class BrowserToolbar : UserControl
 
     private void UpdateOverviewButton()
     {
-        overviewButton.RestingBackground = isOverviewActive ? theme.ControlPressed : null;
+        var capsuleBg = theme.IsDark ? theme.CardBackground : Color.White;
+        overviewButton.RestingBackground = capsuleBg;
+        overviewButton.IsActive = isOverviewActive;
         overviewButton.EnabledForeground = isOverviewActive ? theme.Accent : null;
     }
 
@@ -296,7 +350,7 @@ internal sealed class BrowserToolbar : UserControl
         bookmarkButton.Text = (isBookmarked
             ? BrowserGlyphs.BookmarkStarFilled
             : BrowserGlyphs.BookmarkStar).ToString();
-        bookmarkButton.EnabledForeground = isBookmarked ? theme.Accent : null;
+        bookmarkButton.EnabledForeground = isBookmarked ? Color.FromArgb(245, 178, 0) : null;
         var label = BrowserStrings.Get(isBookmarked ? "toolbar.tooltip.removeBookmark" : "toolbar.tooltip.bookmark");
         bookmarkButton.AccessibleName = label;
         toolTip.SetToolTip(bookmarkButton, label);
@@ -387,12 +441,64 @@ internal sealed class BrowserThemedButton : Button
     private bool isPressed;
     private Color? restingBackground;
     private Color? enabledForeground;
+    private bool circularHover;
+    private bool isActive;
 
     public BrowserThemedButton()
     {
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs pevent)
+    {
+        // All background painting is handled in OnPaint to prevent gray/black WinForms artifacts.
+    }
+
+    public bool IsActive
+    {
+        get => isActive;
+        set
+        {
+            isActive = value;
+            Invalidate();
+        }
+    }
+
+    public bool CircularHover
+    {
+        get => circularHover;
+        set
+        {
+            circularHover = value;
+            UpdateCircularRegion();
+            Invalidate();
+        }
+    }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        UpdateCircularRegion();
+    }
+
+    private void UpdateCircularRegion()
+    {
+        if (!circularHover || ClientSize.Width <= 0 || ClientSize.Height <= 0)
+        {
+            Region = null;
+            return;
+        }
+        var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height));
+        var rect = new Rectangle(
+            (ClientSize.Width - diameter) / 2,
+            (ClientSize.Height - diameter) / 2,
+            diameter,
+            diameter);
+        using var path = new GraphicsPath();
+        path.AddEllipse(rect);
+        Region = new Region(path);
     }
 
     /// <summary>
@@ -467,6 +573,39 @@ internal sealed class BrowserThemedButton : Button
     protected override void OnPaint(PaintEventArgs args)
     {
         var restingColor = restingBackground ?? theme.BarBackground;
+        var textColor = Enabled
+            ? enabledForeground ?? theme.BarForeground
+            : theme.DisabledForeground;
+
+        if (circularHover)
+        {
+            args.Graphics.Clear(restingColor);
+            var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
+            var circle = new Rectangle(
+                (ClientSize.Width - diameter) / 2,
+                (ClientSize.Height - diameter) / 2,
+                diameter,
+                diameter);
+            if (Enabled && (isPressed || isHovered || isActive))
+            {
+                args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using var brush = new SolidBrush((isPressed || isActive) ? theme.ControlPressed : theme.ControlHover);
+                args.Graphics.FillEllipse(brush, circle);
+            }
+
+            TextRenderer.DrawText(
+                args.Graphics,
+                Text,
+                Font,
+                circle,
+                textColor,
+                TextFormatFlags.HorizontalCenter
+                | TextFormatFlags.VerticalCenter
+                | TextFormatFlags.NoPadding
+                | TextFormatFlags.NoPrefix);
+            return;
+        }
+
         var background = !Enabled
             ? restingColor
             : isPressed
@@ -476,9 +615,6 @@ internal sealed class BrowserThemedButton : Button
                     : restingColor;
         args.Graphics.Clear(background);
 
-        var textColor = Enabled
-            ? enabledForeground ?? theme.BarForeground
-            : theme.DisabledForeground;
         TextRenderer.DrawText(
             args.Graphics,
             Text,

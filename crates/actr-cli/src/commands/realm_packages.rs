@@ -40,8 +40,8 @@ pub(super) use front::release;
 use probe::ServiceProbeArgs;
 
 const DOCUMENT_LIMIT: usize = actr_protocol::app_profile::MAX_APP_PROFILE_BYTES;
-const LOCAL_FRONT_ARCHIVE_LIMIT: usize = 64 * 1024 * 1024;
-const PACKAGE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const LOCAL_FRONT_METADATA_LIMIT: usize = actr_pack::DEFAULT_MAX_VERIFIED_ENTRY_BYTES;
+const PACKAGE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Args, Debug)]
 pub struct FetchArgs {
@@ -121,7 +121,6 @@ async fn download_response(
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(host, &addresses)
             .connect_timeout(Duration::from_secs(5))
-            .read_timeout(Duration::from_secs(30))
             .timeout(timeout)
             .build()?;
         let response = client
@@ -165,6 +164,12 @@ async fn download(address: &str, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// A content-addressed server can assemble and hash the complete file before
+// sending headers. Apply the idle limit to body progress, not that preparation.
+async fn archive_chunk(response: &mut reqwest::Response) -> Result<Option<bytes::Bytes>> {
+    Ok(tokio::time::timeout(Duration::from_secs(30), response.chunk()).await??)
+}
+
 async fn download_archive(
     address: &str,
     expected: &str,
@@ -184,7 +189,7 @@ async fn download_archive(
     let mut response = download_response(address, limit, PACKAGE_DOWNLOAD_TIMEOUT).await?;
     let mut remaining = limit;
     let mut file = tokio::fs::File::from_std(file);
-    while let Some(chunk) = response.chunk().await? {
+    while let Some(chunk) = archive_chunk(&mut response).await? {
         remaining = remaining
             .checked_sub(chunk.len() as u64)
             .context("download exceeds size limit")?;
@@ -203,7 +208,7 @@ where
     Fut: Future<Output = Result<Vec<u8>>>,
 {
     async move |url: &str, _: &str, limit: u64, mut file: File, _: &Path| {
-        file.write_all(&get(url.to_owned(), limit as usize).await?)?;
+        file.write_all(&get(url.to_owned(), usize::try_from(limit).unwrap_or(usize::MAX)).await?)?;
         Ok(())
     }
 }
@@ -245,15 +250,20 @@ fn buffered_metadata(
     keys: &PublisherKeys,
     bytes: &[u8],
 ) -> Result<ArchiveMetadata> {
-    let manifest =
-        verify_realm_archive(reference, bytes, &keys.keys, LOCAL_FRONT_ARCHIVE_LIMIT)?.manifest;
+    let manifest = verify_realm_archive(
+        reference,
+        bytes,
+        &keys.keys,
+        actr_pack::archive::addressable_limit(),
+    )?
+    .manifest;
     ensure!(
         manifest.workload.profile != CONTAINER_PROFILE,
         "OCI packages require file-backed verification"
     );
-    let privacy = manifest.read_privacy_contract(bytes, LOCAL_FRONT_ARCHIVE_LIMIT)?;
+    let privacy = manifest.read_privacy_contract(bytes, LOCAL_FRONT_METADATA_LIMIT)?;
     let lock = if declares_lock(&manifest) {
-        actr_hyper::verified_package_lock(bytes, &manifest, LOCAL_FRONT_ARCHIVE_LIMIT)?
+        actr_hyper::verified_package_lock(bytes, &manifest, LOCAL_FRONT_METADATA_LIMIT)?
     } else {
         None
     };
@@ -300,8 +310,13 @@ fn file_metadata(
         });
     }
 
-    let verified =
-        verify_realm_archive_file(reference, file, &keys.keys, limit as usize, directory)?;
+    let verified = verify_realm_archive_file(
+        reference,
+        file,
+        &keys.keys,
+        usize::try_from(limit).unwrap_or(usize::MAX),
+        directory,
+    )?;
     let privacy = verified.privacy_contract()?;
     let lock = if declares_lock(&verified.manifest) {
         actr_hyper::verified_package_lock_with(&verified.manifest, |name| {
@@ -349,7 +364,7 @@ async fn archive(
     }
 }
 
-fn read_local_front(path: &Path) -> Result<Vec<u8>> {
+fn read_local_front(path: &Path) -> Result<actr_pack::archive::Snapshot> {
     let mut options = File::options();
     options.read(true);
     #[cfg(unix)]
@@ -369,10 +384,8 @@ fn read_local_front(path: &Path) -> Result<Vec<u8>> {
         file.metadata()?.is_file(),
         "The selected local Front must be a regular file."
     );
-    let mut bytes = Vec::new();
-    file.take(LOCAL_FRONT_ARCHIVE_LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
+    let size = file.metadata()?.len();
+    Ok(actr_pack::archive::Snapshot::capture(file, size)?)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {

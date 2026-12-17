@@ -928,6 +928,20 @@ impl AdminApiService {
         // A Realm under a domain whose Realm signing key Loran holds starts
         // pending and becomes active with its first Loran-signed Profile.
         let signer = self.signs_profiles_for(&req.realm);
+        if self
+            .running_config
+            .as_ref()
+            .and_then(|config| config.services.verifier.as_ref())
+            .is_some_and(|config| config.default_policy.is_some())
+            && self
+                .app_profiles
+                .as_ref()
+                .is_none_or(|p| p.verifier().is_none())
+        {
+            return Err(Status::unavailable(
+                "The default Verifier policy requires the HTTPS Verifier and Profile signing",
+            ));
+        }
         match signer {
             Some(profiles) => {
                 if profile.selection.is_none() {
@@ -994,8 +1008,21 @@ impl AdminApiService {
             ..Default::default()
         };
 
-        let mut realm = match realm.insert(self.max_realms()).await {
+        let verifier = signer
+            .map(|profiles| profiles.creation_verifier_binding())
+            .transpose()
+            .map_err(|error| Status::unavailable(error.to_string()))?
+            .flatten();
+        let mut realm = match realm
+            .insert_with_verifier(self.max_realms(), verifier.as_ref())
+            .await
+        {
             Ok(r) => r,
+            Err(RealmError::DatabaseError(error)) if verifier.is_some() => {
+                return Err(Status::unavailable(format!(
+                    "Could not save Realm Verifier policy: {error}"
+                )));
+            }
             Err(err) => return failed(format!("Failed to create realm: {err}")),
         };
         if let Some(profiles) = signer {
@@ -1008,6 +1035,11 @@ impl AdminApiService {
                             "Pending realm {} not discarded: {discard}",
                             realm.name
                         );
+                    }
+                    if let ProfileError::Unavailable(message) = err {
+                        return Err(Status::unavailable(format!(
+                            "App Profile not signed: {message}"
+                        )));
                     }
                     return failed(format!("App Profile not signed: {err}"));
                 }

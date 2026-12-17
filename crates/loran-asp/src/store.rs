@@ -555,7 +555,7 @@ impl Store {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn prepare(
         &self,
         package: Package,

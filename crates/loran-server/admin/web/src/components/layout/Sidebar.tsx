@@ -10,6 +10,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Shield,
+  ShieldCheck,
   ArrowLeftRight,
   Radio,
   Fingerprint,
@@ -54,6 +55,7 @@ const serviceItems: NavItem[] = [
   { to: "/admin/services/asp", icon: Server, label: "ASP" },
   { to: "/admin/services/issuer", icon: Fingerprint, label: "Issuer" },
   { to: "/admin/services/signer", icon: Key, label: "Signer" },
+  { to: "/admin/services/verifier", icon: ShieldCheck, label: "Verifier" },
 ];
 
 const hostItems: NavItem[] = [
