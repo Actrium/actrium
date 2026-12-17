@@ -3,6 +3,7 @@
 
 #include <JSI/JsiApiContext.h>
 #include <QuickJSSandboxJSI.h>
+#include <new>
 
 namespace actrium {
 REACT_MODULE(ActriumRendererModule, L"ActriumRenderer")
@@ -18,7 +19,12 @@ struct ActriumRendererModule {
     wchar_t name[LOCALE_NAME_MAX_LENGTH];
     if (!GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH))
       return {};
-    return winrt::to_string(name);
+    try {
+      return winrt::to_string(name);
+    } catch (std::bad_alloc const&) {
+      // Let the Host fall back to the RNW application locale.
+      return {};
+    }
   }
 
   REACT_SYNC_METHOD(installSandbox)

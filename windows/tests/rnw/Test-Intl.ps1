@@ -13,7 +13,7 @@ function require(name) {
     I18nManager: {getConstants() { return {localeIdentifier: 'fr-FR'}; }},
   };
 }
-const defaultLocale = nativeRenderer ? 'de-DE' : 'fr-FR';
+const defaultLocale = nativeRenderer?.regionalLocale() ? 'de-DE' : 'fr-FR';
 const nativeFormatter = Intl.DateTimeFormat;
 const date = new Date(1797486000000);
 const methods = ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'];
@@ -54,18 +54,23 @@ for (const args of [[], [undefined, options], [[], options], [{}, options], ['en
   equal(formatter.constructor, Intl.DateTimeFormat);
 }
 equal(Intl.DateTimeFormat.supportedLocalesOf('en-US')[0], 'en-US');
-for (const fn of [function() { date.toLocaleString('invalid_locale'); },
-                  function() { new Intl.DateTimeFormat('invalid_locale'); }]) {
-  let error;
-  try { fn(); } catch (e) { error = e; }
-  equal(error instanceof RangeError, true);
+function thrownBy(fn) {
+  try { fn(); } catch (error) { return error; }
+  throw new Error('Expected a locale error');
+}
+const sentinel = new Error('locale access failed');
+for (const format of [locales => date.toLocaleString(locales), locales => new Intl.DateTimeFormat(locales)]) {
+  equal(thrownBy(() => format('invalid_locale')) instanceof RangeError, true);
+  equal(thrownBy(() => format(['invalid_locale'])) instanceof RangeError, true);
+  equal(thrownBy(() => format({get length() { throw sentinel; }})), sentinel);
+  equal(thrownBy(() => format({length: 1, get 0() { throw sentinel; }})), sentinel);
 }
 print('Windows Hermes date formatting passed');
 '@
 # A native access violation must fail the test without killing the runner.
 $source = Get-Content -Raw -LiteralPath $runtime
-foreach ($renderer in "{regionalLocale() { return 'de-DE_phoneb'; }}", 'null') {
-    $code = "const nativeRenderer = $renderer;", $setup, $source, $tests -join "`n"
+foreach ($renderer in "{regionalLocale() { return 'de-DE_phoneb'; }}", "{regionalLocale() { return ''; }}", 'null') {
+    $code = "'use strict';", "const nativeRenderer = $renderer;", $setup, $source, $tests -join "`n"
     $code | & $Hermes -
     if ($LASTEXITCODE -ne 0) { throw "Hermes failed with exit code $LASTEXITCODE." }
 }
