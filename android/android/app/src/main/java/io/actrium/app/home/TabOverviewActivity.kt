@@ -1,11 +1,13 @@
 package io.actrium.app.home
 
 import android.animation.ValueAnimator
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -30,6 +32,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupWindow
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -559,12 +562,9 @@ class TabOverviewActivity : AppCompatActivity() {
         val menu = createMenuContainer()
         var popup: PopupWindow? = null
 
-        menu.addView(menuRow("New Tab Group") {
+        menu.addView(menuRow("Manage Tab Groups") {
             popup?.dismiss()
-            showNewGroupDialog { group ->
-                GuestTabStore.setActiveGroup(group.id)
-                refreshGroupsAndTabs()
-            }
+            showTabGroupManagerSheet()
         })
         menu.addView(menuDivider())
         menu.addView(menuRow("Copy All URLs") {
@@ -672,6 +672,348 @@ class TabOverviewActivity : AppCompatActivity() {
                 }
             }
             .show()
+    }
+
+    private fun showRenameGroupDialog(
+        group: GuestTabStore.TabGroup,
+        onRenamed: () -> Unit,
+    ) {
+        if (group.id == GuestTabStore.DEFAULT_GROUP_ID) return
+        val input = EditText(this).apply {
+            hint = "Tab group name"
+            setText(group.name)
+            setSelection(group.name.length)
+            inputType = InputType.TYPE_CLASS_TEXT
+            maxLines = 1
+        }
+        val container = FrameLayout(this).apply {
+            setPadding(dp(20), dp(12), dp(20), 0)
+            addView(
+                input,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Rename Tab Group")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isNotEmpty() && GuestTabStore.renameGroup(group.id, name)) {
+                    refreshGroupsAndTabs()
+                    onRenamed()
+                }
+            }
+            .show()
+    }
+
+    private fun showTabGroupManagerSheet() {
+        val dialog = Dialog(this)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+
+        var isEditing = false
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(20))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(Color.WHITE)
+                cornerRadii = floatArrayOf(
+                    dp(24).toFloat(), dp(24).toFloat(),
+                    dp(24).toFloat(), dp(24).toFloat(),
+                    0f, 0f,
+                    0f, 0f,
+                )
+            }
+        }
+
+        // Header: Edit pill | "Tab Groups" | Blue checkmark circle
+        val header = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(40),
+            ).apply { bottomMargin = dp(14) }
+        }
+
+        val editButton = TextView(this).apply {
+            text = "Edit"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(Color.parseColor("#1C1C1E"))
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(6), dp(16), dp(6))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.WHITE)
+                setStroke(dp(1), Color.parseColor("#E5E5EA"))
+            }
+        }
+        header.addView(
+            editButton,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(36),
+                Gravity.START or Gravity.CENTER_VERTICAL,
+            ),
+        )
+
+        val titleView = TextView(this).apply {
+            text = "Tab Groups"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#1C1C1E"))
+            gravity = Gravity.CENTER
+        }
+        header.addView(
+            titleView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            ),
+        )
+
+        val doneCircle = TextView(this).apply {
+            text = "\u2713"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#007AFF"))
+            }
+            setOnClickListener { dialog.dismiss() }
+        }
+        header.addView(
+            doneCircle,
+            FrameLayout.LayoutParams(
+                dp(36),
+                dp(36),
+                Gravity.END or Gravity.CENTER_VERTICAL,
+            ),
+        )
+        root.addView(header)
+
+        // Scrollable grouped card list
+        val listCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.parseColor("#F2F2F7"))
+            }
+        }
+        val scrollView = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            addView(
+                listCard,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        root.addView(scrollView)
+
+        lateinit var rebuildList: () -> Unit
+
+        fun showGroupContextMenu(group: GuestTabStore.TabGroup, anchor: View) {
+            if (group.id == GuestTabStore.DEFAULT_GROUP_ID) return
+            val menu = createMenuContainer()
+            var popup: PopupWindow? = null
+            menu.addView(menuRow("Rename") {
+                popup?.dismiss()
+                showRenameGroupDialog(group) { rebuildList() }
+            })
+            menu.addView(menuDivider())
+            menu.addView(menuRow("Delete", textColor = COLOR_DESTRUCTIVE) {
+                popup?.dismiss()
+                if (GuestTabStore.deleteGroup(group.id)) {
+                    refreshGroupsAndTabs()
+                    rebuildList()
+                }
+            })
+            popup = showPopupMenu(menu, anchor, alignEnd = false)
+        }
+
+        rebuildList = {
+            listCard.removeAllViews()
+            val groups = GuestTabStore.groups()
+            val activeId = GuestTabStore.activeGroupId
+            groups.forEachIndexed { index, group ->
+                val isDefault = group.id == GuestTabStore.DEFAULT_GROUP_ID
+                val isSelected = group.id == activeId
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(16), dp(14), dp(16), dp(14))
+                    isClickable = true
+                    isFocusable = true
+                }
+
+                val iconView = TextView(this).apply {
+                    text = if (isDefault) "\u25A2" else "\u2750"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                    setTextColor(Color.parseColor("#007AFF"))
+                    gravity = Gravity.CENTER
+                }
+                row.addView(
+                    iconView,
+                    LinearLayout.LayoutParams(dp(24), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(12)
+                    },
+                )
+
+                val nameView = TextView(this).apply {
+                    text = groupTitle(group)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    setTextColor(Color.parseColor("#1C1C1E"))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                row.addView(
+                    nameView,
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                )
+
+                if (isEditing && !isDefault) {
+                    val renameBtn = TextView(this).apply {
+                        text = "Rename"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                        setTextColor(Color.parseColor("#007AFF"))
+                        setPadding(dp(8), dp(4), dp(8), dp(4))
+                        setOnClickListener { showRenameGroupDialog(group) { rebuildList() } }
+                    }
+                    val deleteBtn = TextView(this).apply {
+                        text = "Delete"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                        setTextColor(COLOR_DESTRUCTIVE)
+                        setPadding(dp(8), dp(4), dp(4), dp(4))
+                        setOnClickListener {
+                            if (GuestTabStore.deleteGroup(group.id)) {
+                                refreshGroupsAndTabs()
+                                rebuildList()
+                            }
+                        }
+                    }
+                    row.addView(renameBtn)
+                    row.addView(deleteBtn)
+                } else if (isSelected) {
+                    val checkView = TextView(this).apply {
+                        text = "\u2713"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor("#007AFF"))
+                    }
+                    row.addView(checkView)
+                }
+
+                row.setOnClickListener {
+                    if (!isEditing) {
+                        GuestTabStore.setActiveGroup(group.id)
+                        refreshGroupsAndTabs()
+                        dialog.dismiss()
+                    }
+                }
+                if (!isDefault) {
+                    row.setOnLongClickListener {
+                        showGroupContextMenu(group, row)
+                        true
+                    }
+                }
+
+                listCard.addView(
+                    row,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+                if (index < groups.lastIndex) {
+                    val divider = View(this).apply {
+                        setBackgroundColor(Color.parseColor("#E2E2E7"))
+                    }
+                    listCard.addView(
+                        divider,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            dp(1),
+                        ).apply {
+                            marginStart = dp(52)
+                        },
+                    )
+                }
+            }
+        }
+
+        editButton.setOnClickListener {
+            isEditing = !isEditing
+            editButton.text = if (isEditing) "Done" else "Edit"
+            rebuildList()
+        }
+
+        rebuildList()
+
+        // Bottom pill: "+ New Empty Tab Group"
+        val addRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(24).toFloat()
+                setColor(Color.parseColor("#F2F2F7"))
+            }
+            setOnClickListener {
+                showNewGroupDialog { group ->
+                    GuestTabStore.setActiveGroup(group.id)
+                    refreshGroupsAndTabs()
+                    rebuildList()
+                }
+            }
+        }
+        val plusIcon = TextView(this).apply {
+            text = "+"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTextColor(Color.parseColor("#007AFF"))
+            gravity = Gravity.CENTER
+        }
+        addRow.addView(
+            plusIcon,
+            LinearLayout.LayoutParams(dp(24), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(12)
+            },
+        )
+        val addLabel = TextView(this).apply {
+            text = "New Empty Tab Group"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(Color.parseColor("#1C1C1E"))
+        }
+        addRow.addView(addLabel)
+        root.addView(
+            addRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(14)
+            },
+        )
+
+        dialog.setContentView(root)
+        dialog.show()
     }
 
     /** Settings jumps straight to this app's page in the system Settings app
