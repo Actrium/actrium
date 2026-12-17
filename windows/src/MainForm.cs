@@ -1667,7 +1667,7 @@ internal sealed partial class MainForm : Form
     }
 
     private async Task<BrowserTab> CreateAndActivateTabAsync(string? initialAddress, Guid? tabId = null,
-        bool focusAddress = false, bool recordActrVisit = true)
+        bool focusAddress = false, bool recordActrVisit = true, bool webPopup = false)
     {
         var isStartPage = string.IsNullOrWhiteSpace(initialAddress) || NavigationPolicy.IsHomeAddress(initialAddress);
         var tab = new BrowserTab(tabId) { IsShowingStartPage = isStartPage };
@@ -1676,10 +1676,16 @@ internal sealed partial class MainForm : Form
             tab.WebView.Hide();
             webViewHost.Controls.Add(tab.WebView);
         }
-        if (initialAddress is not null && NavigationPolicy.TryGetSystemPageAddress(initialAddress, out var systemAddress))
+        if (webPopup && initialAddress is not null)
+            tab.Address = initialAddress;
+        else if (initialAddress is not null && NavigationPolicy.TryGetSystemPageAddress(initialAddress, out var systemAddress))
             tab.Address = systemAddress;
         tabs.Add(tab);
         ActivateTab(tab.Id);
+        // Hiding the opener can move focus to the address box. Hand it to the
+        // new page before awaiting initialization so redirects can update the URL.
+        if (webPopup && !overviewPanel.Visible && !findBar.Visible)
+            tab.WebView.Focus();
 
         await tab.WebView.EnsureCoreWebView2Async(await GetWebViewEnvironmentAsync());
         ConfigureWebView(tab.WebView.CoreWebView2);
@@ -1725,7 +1731,8 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        await CreateAndActivateTabAsync(normalizedAddress);
+        await CreateAndActivateTabAsync(normalizedAddress,
+            webPopup: Uri.TryCreate(normalizedAddress, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https");
     }
 
     private async Task RestoreInitialTabsAsync()
