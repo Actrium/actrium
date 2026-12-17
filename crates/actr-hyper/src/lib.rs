@@ -1124,7 +1124,7 @@ impl Node<Init> {
     /// Attach a packaged workload (`wasm` / `dyn lib`) to this node.
     #[tracing::instrument(name = "hyper.attach", skip_all)]
     pub async fn attach(self, package: &WorkloadPackage) -> HyperResult<Node<Attached>> {
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let runtime_config = self
             .pending_runtime_config
             .as_ref()

@@ -450,7 +450,7 @@ impl RuntimeContext {
     ) -> ActrResult<Bytes> {
         // Sender-side argument validation and the single absolute deadline
         // for this operation. Receivers stay permissive.
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let metric_route = route_key.clone();
         let deadline = crate::transport::RpcDeadline::from_timeout_ms(timeout_ms)?;
         let result = self
