@@ -16,6 +16,8 @@ internal sealed partial class BrowserStorageDatabase
     private static readonly Lazy<BrowserStorageSyncSqlContract> SharedSyncSql = new(BrowserStorageSyncSqlContract.Load);
 
     private readonly string databasePath;
+    private readonly object schemaLock = new();
+    private long? initializedSchemaVersion;
 
     public BrowserStorageDatabase(string databasePath)
     {
@@ -1104,21 +1106,13 @@ internal sealed partial class BrowserStorageDatabase
         {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
+            ForeignKeys = true,
         }.ToString();
         var connection = new SqliteConnection(connectionString);
         try
         {
             connection.Open();
-            foreach (var statement in Contract.SchemaStatements)
-            {
-                using var command = connection.CreateCommand();
-                command.CommandText = statement;
-                command.ExecuteNonQuery();
-            }
-            MigrateBrowserStorageSchemaIfNeeded(connection);
-#if ACTRIUM_CORE_BINDINGS
-            InitializeAppLibrary(connection);
-#endif
+            EnsureBrowserStorageSchema(connection);
             return connection;
         }
         catch
@@ -1126,6 +1120,50 @@ internal sealed partial class BrowserStorageDatabase
             connection.Dispose();
             throw;
         }
+    }
+
+    private void EnsureBrowserStorageSchema(SqliteConnection connection)
+    {
+        // SQLite changes schema_version on DDL, not on ordinary history/bookmark writes.
+        // Replaying the core schema and migration plan writes two version stamps even
+        // when all tables and columns already exist.
+        lock (schemaLock)
+        {
+            using var version = connection.CreateCommand();
+            version.CommandText = "PRAGMA main.schema_version";
+            var needsMigration = initializedSchemaVersion != (long)version.ExecuteScalar()!
+                || !HasCurrentStorageVersion(connection);
+            if (needsMigration)
+            {
+                foreach (var statement in Contract.SchemaStatements)
+                {
+                    using var command = connection.CreateCommand();
+                    command.CommandText = statement;
+                    command.ExecuteNonQuery();
+                }
+                MigrateBrowserStorageSchemaIfNeeded(connection);
+            }
+#if ACTRIUM_CORE_BINDINGS
+            // App records have a separate migration marker and may add tables.
+            InitializeAppLibrary(connection);
+#endif
+            if (needsMigration)
+                initializedSchemaVersion = (long)version.ExecuteScalar()!;
+        }
+    }
+
+    private static bool HasCurrentStorageVersion(SqliteConnection connection)
+    {
+        // A restored older database can have the same SQLite DDL counter but no metadata table.
+        using var table = connection.CreateCommand();
+        table.CommandText = "SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = 'browser_schema_meta'";
+        if (table.ExecuteScalar() is null)
+            return false;
+
+        using var command = CreateCommand(connection, null,
+            "SELECT 1 FROM browser_schema_meta WHERE key = 'browser_storage_schema_version' AND value = ?",
+            SchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return command.ExecuteScalar() is not null;
     }
 
     // Replays the Rust-owned incremental schema migration plan

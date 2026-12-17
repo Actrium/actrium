@@ -427,9 +427,10 @@ const BROWSER_STORAGE_SCHEMA_MIGRATION_ADD_COLUMNS: &[(&str, &str, &str)] = &[
 
 /// Idempotent statements replayed after the incremental column additions:
 /// sync-state index group, session tab id index, `browser_sync_cursors`
-/// creation, and the schema version stamp. Every statement is guarded with
-/// `IF NOT EXISTS` / `OR REPLACE`, so platforms execute them unconditionally
-/// on every open without further introspection.
+/// creation, and the schema version stamp. These statements are safe to
+/// replay during initialization, but the version stamp still writes to disk.
+/// Windows skips replay on subsequent opens by the same storage instance
+/// while both the SQLite schema counter and the stored version match.
 const BROWSER_STORAGE_SCHEMA_MIGRATION_IDEMPOTENT_STATEMENTS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_browser_session_tabs_tab_id ON browser_session_tabs(session_id, tab_id)",
     "CREATE INDEX IF NOT EXISTS idx_browser_history_pages_sync_state ON browser_history_pages(sync_state, updated_at DESC)",
