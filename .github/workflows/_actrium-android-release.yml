@@ -85,10 +85,10 @@ jobs:
             fi
             printf 'TAG=%s\nAPP_VERSION=%s\n' "$RELEASE_TAG" "$version" >> "$GITHUB_ENV"
           fi
-          workspace_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          base_version="${workspace_version%%[-+]*}"
-          IFS=. read -r major minor patch <<< "$base_version"
-          printf 'ANDROID_VERSION_CODE=%s\n' "$((10#$major * 10000 + 10#$minor * 100 + 10#$patch))" >> "$GITHUB_ENV"
+          [[ "$GITHUB_RUN_NUMBER" =~ ^[0-9]+$ ]]
+          # 1_28_00 was the last hand-maintained versionCode. Add the monotonic
+          # run number so every build clears that floor and the previous one.
+          printf 'ANDROID_VERSION_CODE=%s\n' "$((12800 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
 
       - name: Check the release signing configuration
         if: inputs.publish

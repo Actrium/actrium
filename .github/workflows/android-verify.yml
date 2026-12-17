@@ -135,19 +135,24 @@ jobs:
       - name: Build the debug app and instrumentation APK
         run: npm run verify:android
 
+      - name: Resolve the Android version
+        run: |
+          app_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"].split("-")[0].split("+")[0])')
+          package_id=$(sed -n 's/.*applicationId[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' android/android/app/build.gradle | head -n1)
+          test -n "$package_id"
+          [[ "$GITHUB_RUN_NUMBER" =~ ^[0-9]+$ ]]
+          printf 'APP_VERSION=%s\nANDROID_VERSION_CODE=%s\nANDROID_PACKAGE_ID=%s\n' \
+            "$app_version" "$((12800 + GITHUB_RUN_NUMBER))" "$package_id" >> "$GITHUB_ENV"
+
       - name: Package the unsigned release APK
         run: bash scripts/actrium/package-android.sh --unsigned
 
       - name: Verify the release APK
         run: |
-          app_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"].split("-")[0].split("+")[0])')
-          IFS=. read -r major minor patch <<< "$app_version"
-          version_code=$((10#$major * 10000 + 10#$minor * 100 + 10#$patch))
-          package_id=$(sed -n 's/.*applicationId[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' android/android/app/build.gradle | head -n1)
-          test -n "$package_id"
           bash .github/scripts/verify_android_apk.sh \
             "dist/android/$ANDROID_APK_ASSET" \
-            --version-name "$app_version" --version-code "$version_code" --package "$package_id" --unsigned
+            --version-name "$APP_VERSION" --version-code "$ANDROID_VERSION_CODE" \
+            --package "$ANDROID_PACKAGE_ID" --unsigned
 
       - name: Upload Android APKs
         uses: actions/upload-artifact@v4
