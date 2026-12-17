@@ -654,17 +654,15 @@ class TabOverviewActivity : AppCompatActivity() {
     }
 
     /** Settings jumps straight to this app's page in the system Settings app
-     *  instead of showing an in-app version dialog. The overview closes first
-     *  so returning from Settings lands back on the browser, like iOS. */
+     *  instead of showing an in-app version dialog. The overview stays on the
+     *  back stack, so Back from Settings returns here and one more Back
+     *  reveals the browser. */
     private fun openSystemAppSettings() {
         val intent = Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.fromParts("package", packageName, null),
         )
-        val opened = runCatching { startActivity(intent) }.isSuccess
-        if (opened) {
-            finish()
-        } else {
+        if (runCatching { startActivity(intent) }.isFailure) {
             Toast.makeText(this, "Couldn't open app settings", Toast.LENGTH_SHORT).show()
         }
     }
