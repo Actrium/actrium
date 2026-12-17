@@ -8,7 +8,7 @@
 use actr_pack::oci::delta::{Index, MAX_ARCHIVE_BYTES, Store, copy_verified};
 use actr_pack::oci::{CONTAINER_PROFILE, OciArchive, OciLimits};
 use actr_pack::{ActrPackageManifest, read_actr_package_file_manifest, verify_actr_package_file};
-use actr_protocol::verifier::{KEEL_PROFILE, parse_keel_components};
+use actr_protocol::verifier::{KEEL_PROFILE, WASM_PROFILE, parse_keel_components};
 use axum::{
     Json, Router,
     body::Body,
@@ -119,8 +119,16 @@ fn verify_artifact(mut file: File, size: u64, key: &str) -> Option<VerifiedArtif
     let mut snapshot = tempfile::tempfile().ok()?;
     let digest = copy_and_hash(file, size, &mut snapshot).ok()??;
     snapshot.rewind().ok()?;
+    let (manifest, components) = verify_snapshot(&snapshot, &key)?;
+    Some((digest, manifest, components))
+}
+
+fn verify_snapshot(
+    snapshot: &File,
+    key: &VerifyingKey,
+) -> Option<(ActrPackageManifest, Option<Vec<String>>)> {
     let verified =
-        verify_actr_package_file(&snapshot, &key, actr_pack::archive::addressable_limit()).ok()?;
+        verify_actr_package_file(snapshot, key, actr_pack::archive::addressable_limit()).ok()?;
     // Read from the same verified snapshot, never from the original file.
     let components = (verified.manifest.workload.profile == KEEL_PROFILE)
         .then(|| {
@@ -133,12 +141,12 @@ fn verify_artifact(mut file: File, size: u64, key: &str) -> Option<VerifiedArtif
                 .as_deref()?;
             let raw = verified
                 .manifest
-                .read_declared_file_from(&snapshot, path, KEEL_CAPABILITIES_MAX_BYTES)
+                .read_declared_file_from(snapshot, path, KEEL_CAPABILITIES_MAX_BYTES)
                 .ok()?;
             parse_keel_components(&raw)
         })
         .flatten();
-    Some((digest, verified.manifest, components))
+    Some((verified.manifest, components))
 }
 
 #[derive(Debug)]
@@ -246,6 +254,45 @@ impl PackageDistributor {
         self.artifacts
             .get(sha256)
             .map(|artifact| (artifact.manifest.as_ref(), artifact.components.as_deref()))
+    }
+
+    /// Verify a published Keel or WASM archive against a currently trusted
+    /// Publisher key. The store checks every segment and the full SHA-256
+    /// while assembling the same private snapshot used for signature checks.
+    pub async fn verified_published_package<F: Future<Output = Option<String>>>(
+        &self,
+        sha256: &str,
+        trusted_key: impl FnOnce(String, String) -> F,
+    ) -> Option<(ActrPackageManifest, Option<Vec<String>>)> {
+        let (store, index) = lookup_index(self, sha256).await.ok()?;
+        let permit = download_permit(self).await.ok()?;
+        let (snapshot, publisher, key_id, permit) = tokio::task::spawn_blocking(move || {
+            let snapshot = store.assemble_file(&index).ok()?;
+            let manifest = read_actr_package_file_manifest(&snapshot).ok()?;
+            if !matches!(
+                manifest.workload.profile.as_str(),
+                KEEL_PROFILE | WASM_PROFILE
+            ) {
+                return None;
+            }
+            Some((
+                snapshot,
+                manifest.actr.publisher,
+                manifest.signature.key_id,
+                permit,
+            ))
+        })
+        .await
+        .ok()??;
+        let key = trusted_key(publisher, key_id).await?;
+        let raw: [u8; 32] = STANDARD.decode(key).ok()?.try_into().ok()?;
+        let key = VerifyingKey::from_bytes(&raw).ok()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            verify_snapshot(&snapshot, &key)
+        })
+        .await
+        .ok()?
     }
 
     pub fn with_store(mut self, directory: PathBuf) -> Self {
@@ -692,8 +739,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn caches_keel_components_from_verified_package() {
+    #[tokio::test]
+    async fn caches_keel_components_from_verified_package() {
         let directory = tempfile::tempdir().unwrap();
         let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
         let publisher = STANDARD.encode(key.verifying_key().to_bytes());
@@ -744,5 +791,41 @@ mod tests {
             components,
             Some(&["Button".to_string(), "Text".to_string()][..])
         );
+
+        let store = Store::new(directory.path());
+        let mut file = File::open(directory.path().join("front.actr")).unwrap();
+        let index = Index::from_package(&mut file).unwrap();
+        store
+            .cache_segment(&index.segments[0], bytes.as_slice())
+            .unwrap();
+        let published = PackageDistributor::new(
+            Url::parse("https://packages.example/actr/packages").unwrap(),
+            [],
+        )
+        .unwrap()
+        .with_store(directory.path().to_owned());
+        let resolve = |_: String, _: String| std::future::ready(Some(publisher.clone()));
+        assert!(
+            published
+                .verified_published_package(&sha256, resolve)
+                .await
+                .is_none()
+        );
+        store.publish(&index).unwrap();
+        let wrong = ed25519_dalek::SigningKey::from_bytes(&[10; 32]);
+        assert!(
+            published
+                .verified_published_package(&sha256, |_, _| async {
+                    Some(STANDARD.encode(wrong.verifying_key().to_bytes()))
+                })
+                .await
+                .is_none()
+        );
+        let (dynamic, declared) = published
+            .verified_published_package(&sha256, resolve)
+            .await
+            .unwrap();
+        assert_eq!(dynamic.actr_type(), parsed.actr_type());
+        assert_eq!(declared.as_deref(), components);
     }
 }

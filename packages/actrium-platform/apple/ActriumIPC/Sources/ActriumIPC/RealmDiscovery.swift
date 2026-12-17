@@ -39,7 +39,22 @@ public struct RealmDiscoveryTab: Codable, Sendable {
     }
 }
 
+public struct RealmDiscoveryApp: Codable, Equatable, Sendable {
+    public let displayName: String
+    public let providerId: String
+    public let profileSequence: String
+    public let verifierUrl: String?
+
+    public init(displayName: String, providerId: String, profileSequence: String, verifierUrl: String?) {
+        self.displayName = displayName
+        self.providerId = providerId
+        self.profileSequence = profileSequence
+        self.verifierUrl = verifierUrl
+    }
+}
+
 public struct RealmDiscoverySnapshot: Codable, Equatable, Sendable {
+    public let app: RealmDiscoveryApp?
     public let realm: String
     public let frontPackage: String
     public let primaryPackage: String
@@ -51,8 +66,9 @@ public struct RealmDiscoverySnapshot: Codable, Equatable, Sendable {
     public init(
         realm: String, frontPackage: String, primaryPackage: String, packages: [RealmDiscoveryPackage],
         connection: RealmDiscoveryConnection? = nil, instances: [RealmDiscoveryInstances] = [],
-        discoveryId: UUID? = nil
+        discoveryId: UUID? = nil, app: RealmDiscoveryApp? = nil
     ) {
+        self.app = app
         self.realm = realm
         self.frontPackage = frontPackage
         self.primaryPackage = primaryPackage

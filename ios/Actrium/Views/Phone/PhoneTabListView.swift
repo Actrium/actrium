@@ -490,22 +490,12 @@ struct PhoneTabListView: View {
         UIPasteboard.general.string = urls.joined(separator: "\n")
     }
 
-    /// Bookmarks every Tab that can be bookmarked. A tab whose canonical
-    /// address is already bookmarked is skipped, so the bulk action never
-    /// rewrites an existing bookmark's title or other metadata.
+    /// Bookmarks every tab that supports it. The write helpers skip addresses
+    /// that are already bookmarked, so the bulk action never rewrites an
+    /// existing bookmark's title or other metadata.
     private func bookmarkAllTabs() {
-        var bookmarked = BrowserDataRepository.shared.bookmarkedCanonicalAddresses()
         for tab in viewModel.tabs where tab.supportsBookmark {
-            guard let url = tab.url,
-                  let canonical = BrowserDataRepository.canonicalAddress(url),
-                  !bookmarked.contains(canonical) else { continue }
-            _ = BrowserDataRepository.shared.setBookmark(
-                title: tab.title,
-                address: url.absoluteString,
-                favicon: nil,
-                bookmarked: true
-            )
-            bookmarked.insert(canonical)
+            _ = viewModel.addBookmarkQuietly(for: tab)
         }
         viewModel.refreshBookmarks()
     }

@@ -1,5 +1,6 @@
 //! Cross-check of reported Actr evidence against the signed `.actr` package.
 use super::*;
+use loran_publisher_registry::{PublisherRegistryManager, manager::PackageSigningKey};
 use std::collections::BTreeMap;
 
 fn pinned_digest<'a>(context: &'a Context, actr_type: &str) -> Option<&'a str> {
@@ -15,19 +16,19 @@ fn pinned_digest<'a>(context: &'a Context, actr_type: &str) -> Option<&'a str> {
 
 /// Compare what a Hyper reports with the signed package the Verifier holds.
 ///
-/// - `Ok(true)`: the artifact is a configured, signed package whose digest is
+/// - `Ok(true)`: the artifact is a verified, signed package whose digest is
 ///   pinned for this `ActrType` in the accepted App Profile, and every reported
 ///   package fact agrees with it.
-/// - `Ok(false)`: the facts cannot be checked (no configured package for the
+/// - `Ok(false)`: the facts cannot be checked (no trusted package for the
 ///   digest, no matching App Profile pin for this `ActrType`, or no deployed
 ///   Host catalog to expand the declaration). The conclusion is then never
 ///   better than `UNKNOWN`.
 /// - `Err(Invalid)`: the evidence contradicts the signed package, for example by
 ///   omitting a declared permission or inventing a component.
-pub(super) fn check(
+pub(super) async fn check(
     server: &Verifier,
     context: &Context,
-    caller: &Caller,
+    kind: &ActrType,
     evidence: &SubmitActrStateEvidenceRequest,
 ) -> Result<bool> {
     let (Some(workload), Some(capabilities), Some(host)) =
@@ -39,12 +40,32 @@ pub(super) fn check(
         return Ok(false);
     }
     let reported_digest = hex::encode(&workload.artifact_digest);
-    let caller_type = caller.claims.actr_type.to_string_repr();
-    let Some((manifest, components)) = server
-        .packages
-        .as_ref()
-        .and_then(|packages| packages.verified_package(&reported_digest))
-    else {
+    let caller_type = kind.to_string_repr();
+    let pinned = pinned_digest(context, &caller_type) == Some(reported_digest.as_str());
+    let Some(packages) = &server.packages else {
+        return Ok(false);
+    };
+    // Only a digest selected by the accepted Profile may trigger store I/O.
+    // Keep checking configured artifacts for contradictions even if unpinned.
+    let published;
+    let (manifest, components) = if let Some(record) = packages.verified_package(&reported_digest) {
+        record
+    } else if pinned {
+        let registry = PublisherRegistryManager::new(server.pool.clone());
+        let Some(record) = packages
+            .verified_published_package(&reported_digest, |publisher, key_id| async move {
+                match registry.package_signing_key(&publisher, &key_id).await {
+                    Ok(PackageSigningKey::Trusted(info)) => Some(info.public_key),
+                    _ => None,
+                }
+            })
+            .await
+        else {
+            return Ok(false);
+        };
+        published = record;
+        (&published.0, published.1.as_deref())
+    } else {
         return Ok(false);
     };
     if manifest.actr_type() != caller_type
@@ -130,5 +151,5 @@ pub(super) fn check(
     } else if expected != reported {
         return Err(Error::Invalid);
     }
-    Ok(pinned_digest(context, &caller_type) == Some(reported_digest.as_str()))
+    Ok(pinned)
 }

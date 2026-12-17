@@ -20,9 +20,6 @@ struct PhoneMainView: View {
     static let startPageHistoryLimit = 120
 
     @State private var isTabSwitcherPresented = false
-    /// Favorites shown on the phone start page; loaded on the page's appear so
-    /// the body itself never reads the database.
-    @State private var startPageBookmarks: [AppleBrowserBookmarkItem] = []
     @Namespace private var animation
 
     private var currentTab: Tab? {
@@ -40,7 +37,7 @@ struct PhoneMainView: View {
                 // instead of the blank RN shell, mirroring the macOS shell.
                 if tab.isPhoneStartPage {
                     PhoneStartPageView(
-                        bookmarks: startPageBookmarks,
+                        bookmarks: Array(viewModel.bookmarks.prefix(24)),
                         historyItems: historyVM.recentItems,
                         onOpen: { url in
                             viewModel.openHistoryEntry(url)
@@ -49,9 +46,7 @@ struct PhoneMainView: View {
                             viewModel.openHistoryEntry(url, inNewTab: true)
                         },
                         onDeleteBookmark: { address in
-                            _ = BrowserDataRepository.shared.deleteBookmark(address: address)
-                            viewModel.refreshBookmarks()
-                            startPageBookmarks = BrowserDataRepository.shared.loadBookmarks(limit: 24)
+                            _ = viewModel.deleteBookmark(address: address)
                         },
                         onDeleteHistory: { item in
                             historyVM.deleteItem(item, limit: Self.startPageHistoryLimit)
@@ -59,7 +54,7 @@ struct PhoneMainView: View {
                     )
                     .id(tab.id)
                     .onAppear {
-                        startPageBookmarks = BrowserDataRepository.shared.loadBookmarks(limit: 24)
+                        viewModel.refreshBookmarks()
                         historyVM.loadRecent(limit: Self.startPageHistoryLimit)
                     }
                 } else {

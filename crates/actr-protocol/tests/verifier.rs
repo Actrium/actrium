@@ -422,3 +422,80 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
             .any(|f| f.code == "UNVERIFIED_PACKAGE_ARTIFACT")
     );
 }
+
+#[test]
+fn keel_components_must_match_the_reported_host_catalog() {
+    let manifest = HostManifest {
+        workload_profile: KEEL_PROFILE.into(),
+        artifacts: [(
+            "Actrium".into(),
+            HostArtifact::File {
+                sha256: "11".repeat(32),
+            },
+        )]
+        .into(),
+        catalog: HostCapabilityCatalog {
+            capabilities: [
+                ("service.call".into(), true),
+                ("host:clipboard.write".into(), true),
+            ]
+            .into(),
+            aliases: Default::default(),
+            components: vec!["Text".into()],
+        },
+    };
+    let policy = PrecheckPolicy {
+        assurance_ttl_ms: "30000".into(),
+        host_catalogs: vec![HostPolicy {
+            workload_profile: KEEL_PROFILE.into(),
+            host_build_digest: hex::encode(manifest.build_digest()),
+            catalog_digest: hex::encode(manifest.catalog_digest()),
+            capability_classes: [
+                ("service.call".into(), CapabilityClass::NoEgress),
+                (
+                    "host:clipboard.write".into(),
+                    CapabilityClass::PossibleEgress,
+                ),
+            ]
+            .into(),
+        }],
+    };
+    let loaded = LoadedPolicy::new(&policy, vec![manifest.clone()]).unwrap();
+    // Supply valid Host digests even for components Hyper would normally reject.
+    let evaluate = |components: &[&str], capability: &str| {
+        let evidence = SubmitActrStateEvidenceRequest {
+            workload: Some(WorkloadFacts {
+                profile: KEEL_PROFILE.into(),
+                ..Default::default()
+            }),
+            host: Some(HostFacts {
+                host_build_digest: Some(manifest.build_digest().to_vec().into()),
+                ..Default::default()
+            }),
+            capabilities: Some(CapabilityFacts {
+                catalog_digest: Some(manifest.catalog_digest().to_vec().into()),
+                components: components.iter().map(|s| (*s).into()).collect(),
+                requested_capabilities: vec![RequestedCapability {
+                    capability_id: capability.into(),
+                    optional_request: false,
+                }],
+            }),
+            ..Default::default()
+        };
+        loaded.evaluate(&evidence, true, false)
+    };
+
+    assert_eq!(
+        evaluate(&["Text"], "service.call").0,
+        AssuranceResult::PrecheckControlled
+    );
+    for components in [&["Svg"][..], &["Text", "Svg"]] {
+        let (result, findings) = evaluate(components, "service.call");
+        assert_eq!(result, AssuranceResult::Unknown);
+        assert!(findings.iter().any(|f| f.code == "UNKNOWN_HOST_COMPONENT"));
+    }
+    let (result, findings) = evaluate(&["Svg"], "host:clipboard.write");
+    assert_eq!(result, AssuranceResult::Uncontrolled);
+    assert!(findings.iter().any(|f| f.code == "POSSIBLE_EGRESS"));
+    assert!(findings.iter().any(|f| f.code == "UNKNOWN_HOST_COMPONENT"));
+}

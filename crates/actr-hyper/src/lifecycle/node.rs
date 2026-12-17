@@ -5487,6 +5487,9 @@ impl Inner {
         }
         tracing::info!("✅ Mailbox processing loop started");
         tracing::info!("✅ ActrNode started successfully");
+        crate::observability::record_node_start(
+            &node_ref.config.package.actr_type.to_string_repr(),
+        );
 
         {
             let ready_ctx = bootstrap_ctx_builder
