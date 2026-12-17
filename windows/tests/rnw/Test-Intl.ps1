@@ -5,11 +5,15 @@ $runtime = Join-Path $PSScriptRoot '../../rnw/intl-runtime.js'
 $setup = @'
 function require(name) {
   if (name !== 'react-native') throw new Error(name);
-  return {TurboModuleRegistry: {getEnforcing: function(name) {
-    if (name !== 'ActriumRenderer') throw new Error(name);
-    return {regionalLocale: function() { return 'de-DE'; }};
-  }}};
+  return {
+    TurboModuleRegistry: {get(key) {
+      if (key !== 'ActriumRenderer') throw new Error(key);
+      return nativeRenderer;
+    }},
+    I18nManager: {getConstants() { return {localeIdentifier: 'fr-FR'}; }},
+  };
 }
+const defaultLocale = nativeRenderer ? 'de-DE' : 'fr-FR';
 const nativeFormatter = Intl.DateTimeFormat;
 const date = new Date(1797486000000);
 const methods = ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'];
@@ -19,13 +23,26 @@ $tests = @'
 function equal(actual, expected) {
   if (actual !== expected) throw new Error(String(actual) + ' != ' + expected);
 }
+// Native Date methods read the time before evaluating a locale list.
+methods.forEach(function(name, i) {
+  const value = new Date(0);
+  let reads = 0;
+  const locales = {
+    get length() { reads++; value.setTime(date.getTime()); return 1; },
+    0: 'en-US',
+  };
+  equal(new Date(NaN)[name](locales), 'Invalid Date');
+  equal(reads, 0);
+  equal(value[name](locales), nativeMethods[i].call(new Date(0), 'en-US'));
+  equal(reads, 1);
+});
 function Derived() {}
 Derived.prototype = Object.create(Intl.DateTimeFormat.prototype);
 equal(Reflect.construct(Intl.DateTimeFormat, [], Derived) instanceof Derived, true);
 equal(new Date(NaN).toLocaleString(), 'Invalid Date');
 const options = {timeZone: 'UTC'};
 for (const args of [[], [undefined, options], [[], options], [{}, options], ['en-US', options], [['en-US'], options]]) {
-  const locale = args[0] && args[0].length ? args[0] : 'de-DE';
+  const locale = args[0] && args[0].length ? args[0] : defaultLocale;
   methods.forEach(function(name, i) {
     equal(date[name].apply(date, args), nativeMethods[i].call(date, locale, args[1]));
   });
@@ -46,6 +63,9 @@ for (const fn of [function() { date.toLocaleString('invalid_locale'); },
 print('Windows Hermes date formatting passed');
 '@
 # A native access violation must fail the test without killing the runner.
-$code = $setup, (Get-Content -Raw -LiteralPath $runtime), $tests -join "`n"
-$code | & $Hermes -
-if ($LASTEXITCODE -ne 0) { throw "Hermes failed with exit code $LASTEXITCODE." }
+$source = Get-Content -Raw -LiteralPath $runtime
+foreach ($renderer in "{regionalLocale() { return 'de-DE_phoneb'; }}", 'null') {
+    $code = "const nativeRenderer = $renderer;", $setup, $source, $tests -join "`n"
+    $code | & $Hermes -
+    if ($LASTEXITCODE -ne 0) { throw "Hermes failed with exit code $LASTEXITCODE." }
+}
