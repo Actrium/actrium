@@ -4,18 +4,16 @@ import React
 
 @objc(GuestFileExport)
 final class GuestFileExportModule: NSObject {
-    @objc(save:reloadKey:name:base64:resolver:rejecter:)
+    @objc(save:reloadKey:request:resolver:rejecter:)
     func save(
-        _ tabId: String, reloadKey: NSNumber, name: String, base64: String,
+        _ tabId: String, reloadKey: NSNumber, request: String,
         resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
-        guard base64.utf8.count <= GuestFileExportCall.maxBase64Bytes, let data = Data(base64Encoded: base64) else {
-            reject("invalid_file_export", "The file data is invalid or exceeds 7 MiB.", nil)
-            return
-        }
-        let call = GuestFileExportCall(reloadKey: reloadKey.intValue, name: name, data: data)
-        guard call.hasValidArguments else {
-            reject("invalid_file_export", "The file name is invalid or the file exceeds 7 MiB.", nil)
+        let call: GuestFileExportCall
+        do {
+            call = try GuestFileExportCall(reloadKey: reloadKey.intValue, request: request)
+        } catch {
+            reject("invalid_file_export", "Invalid export request.", error)
             return
         }
         DispatchQueue.main.async {

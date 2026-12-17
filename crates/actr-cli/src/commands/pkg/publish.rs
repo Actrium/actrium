@@ -89,7 +89,7 @@ pub(super) async fn execute(args: &Args, config_keychain: Option<&str>) -> Resul
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(30 * 60));
+        .timeout(Duration::from_secs(6 * 60 * 60));
     if base.scheme() == "http" {
         builder = builder.no_proxy();
     }

@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Actr Service Provider control plane embedded in Loran"
 
+[features]
+test-fixtures = []
+
 [dependencies]
 asp-protocol.workspace = true
 actr-pack.workspace = true
@@ -45,6 +48,9 @@ tracing.workspace = true
 uuid.workspace = true
 url = { workspace = true, features = ["serde"] }
 x509-parser = "0.18"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

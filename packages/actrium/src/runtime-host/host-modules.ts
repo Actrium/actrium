@@ -437,6 +437,7 @@ export function createHostModules(options: {
     },
     'host:file-export': {
       save: async (input) => {
+        if (input.action === 'reference') await options.authorizeCapability('host:file-import.pick');
         await options.authorizeCapability('host:file-export.save');
         if (!options.saveFile) throw new Error('The host file export module is unavailable.');
         return options.saveFile(input);

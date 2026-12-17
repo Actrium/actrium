@@ -191,3 +191,21 @@ test('a video error never launches another application without a press', async (
   await press('preview-open-external');
   expect(preview.openExternal).toHaveBeenCalledTimes(1);
 });
+
+test('exports the reference even when the text exceeds the preview limit', async () => {
+  const exportFile = mock(async () => ({ saved: false }));
+  const { press, close } = await render({ text: null, exportFile });
+  await press('preview-export');
+  expect(exportFile).toHaveBeenCalledTimes(1);
+  expect(close).not.toHaveBeenCalled();
+});
+
+test('a failed export keeps the preview usable and allows retry', async () => {
+  const exportFile = mock(async () => { throw Error('disk full'); });
+  const { press, close } = await render({ text: 'example', exportFile });
+  await press('preview-export');
+  expect(renderer.root.findByProps({ accessibilityLiveRegion: 'polite' }).props.children).toContain('Could not export');
+  await press('preview-export');
+  expect(exportFile).toHaveBeenCalledTimes(2);
+  expect(close).not.toHaveBeenCalled();
+});

@@ -21,7 +21,13 @@
 //!                          manifest.toml bytes -> Ed25519 sign -> manifest.sig
 //! ```
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use actr_config::{MAX_ARCHIVE_BYTES, MAX_UNPACKED_BYTES};
+#[cfg(target_arch = "wasm32")]
+const MAX_ARCHIVE_BYTES: u64 = 128 << 30;
 pub mod actr_package;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod archive;
 pub mod deployment;
 pub mod egress;
 pub mod error;

@@ -1,0 +1,14 @@
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp
+@@ -569,8 +569,8 @@
+       const auto &props = paragraphProps();
+
+-      // Calculate text offset
+-      const float textOffsetX = static_cast<float>(offset.x) + m_layoutMetrics.contentInsets.left;
+-      const float textOffsetY = static_cast<float>(offset.y) + m_layoutMetrics.contentInsets.top;
++      // Both drawing paths expect pixels. Fabric supplies content insets in DIPs.
++      const float textOffsetX = static_cast<float>(offset.x) + m_layoutMetrics.contentInsets.left * m_layoutMetrics.pointScaleFactor;
++      const float textOffsetY = static_cast<float>(offset.y) + m_layoutMetrics.contentInsets.top * m_layoutMetrics.pointScaleFactor;
+
+       // Draw selection highlight behind text
+       DrawSelectionHighlight(*d2dDeviceContext, textOffsetX, textOffsetY, m_layoutMetrics.pointScaleFactor);

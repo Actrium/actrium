@@ -252,6 +252,7 @@ struct WorkspaceMainView: View {
                                 nativeType: nativeType,
                                 isFocused: viewModel.actriumMode == .focus(tabId: tab.id),
                                 viewportSize: safeViewportSize,
+                                viewModel: viewModel,
                                 bookmarkVM: bookmarkVM,
                                 historyVM: historyVM,
                                 onNavigate: { url in
@@ -1739,6 +1740,7 @@ private struct PersistentNativeTabLayer: View {
     let nativeType: NativeContentType
     let isFocused: Bool
     let viewportSize: CGSize
+    @ObservedObject var viewModel: BrowserViewModel
     @ObservedObject var bookmarkVM: BookmarkViewModel
     @ObservedObject var historyVM: HistoryViewModel
     let onNavigate: (URL) -> Void
@@ -1752,7 +1754,35 @@ private struct PersistentNativeTabLayer: View {
                     recentHistory: historyVM.recentItems,
                     containerSize: viewportSize,
                     isCompactMode: false,
-                    onNavigate: onNavigate
+                    tabGroups: viewModel.tabGroups,
+                    onNavigate: onNavigate,
+                    onOpenInNewTab: { url in
+                        viewModel.openURLInNewTab(url)
+                    },
+                    onOpenInNewWindow: { url in
+                        (NSApp.delegate as? AppDelegate)?.createNewWindow()
+                        if let windowVM = (NSApp.keyWindow?.windowController as? MainWindowController)?.viewModel {
+                            windowVM.navigateCurrentTab(to: url.absoluteString)
+                        }
+                    },
+                    onOpenInNewTabGroup: { url in
+                        let group = viewModel.createGroup(name: "", color: .blue)
+                        let newTab = viewModel.addNewTab()
+                        viewModel.addTabToGroup(tabId: newTab.id, groupId: group.id)
+                        viewModel.navigateCurrentTab(to: url.absoluteString)
+                    },
+                    onOpenInTabGroup: { url, groupId in
+                        let newTab = viewModel.addNewTab()
+                        viewModel.addTabToGroup(tabId: newTab.id, groupId: groupId)
+                        viewModel.updateGroup(groupId: groupId, isCollapsed: false)
+                        viewModel.navigateCurrentTab(to: url.absoluteString)
+                    },
+                    onDeleteFavorite: { bookmark in
+                        bookmarkVM.removeBookmark(id: bookmark.id)
+                    },
+                    onDeleteHistory: { item in
+                        historyVM.deleteItem(item)
+                    }
                 )
             }
         }
@@ -2749,7 +2779,12 @@ private struct NewTabPanel: View {
             RoundedRectangle(cornerRadius: CardStyle.cornerRadius)
                 .stroke(AppColors.separatorColor, lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.3), radius: 5, x: 0, y: 2)
+        .shadow(
+            color: Color.black.opacity(Double(CardStyle.shadowOpacity)),
+            radius: CardStyle.shadowRadius,
+            x: CardStyle.shadowOffset.width,
+            y: CardStyle.shadowOffset.height
+        )
         .contentShape(Rectangle())
         .onTapGesture {
             onTap?()

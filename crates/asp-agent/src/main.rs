@@ -29,14 +29,16 @@ mod macos;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(180);
 const VM_STATE_DIR: &str = "/var/lib/asp-agent";
 const VM_WORKLOAD_CONTROL: &str = "/usr/local/libexec/asp-vm-workload-control";
-// The system unit allows a 35-minute cold start, including OCI download.
-const VM_START_TIMEOUT: Duration = Duration::from_secs(36 * 60);
+// Leave the systemd start budget a minute to report its result.
+const VM_START_TIMEOUT: Duration = Duration::from_secs(OCI_ROLLOUT_TIMEOUT.as_secs() + 60);
 // Allow for scheduling and pulling the image before the runtime starts.
 const ROLLOUT_TIMEOUT: Duration = Duration::from_secs(240);
-const OCI_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(1200);
-const OCI_READINESS_TIMEOUT: Duration = Duration::from_secs(600);
+const PACKAGE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
+const OCI_READINESS_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const OCI_ROLLOUT_TIMEOUT: Duration = Duration::from_secs(
-    OCI_DOWNLOAD_TIMEOUT.as_secs() + OCI_READINESS_TIMEOUT.as_secs() + ROLLOUT_TIMEOUT.as_secs(),
+    PACKAGE_DOWNLOAD_TIMEOUT.as_secs()
+        + OCI_READINESS_TIMEOUT.as_secs()
+        + ROLLOUT_TIMEOUT.as_secs(),
 );
 
 #[derive(Parser)]
@@ -77,7 +79,7 @@ enum Mode {
     },
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 struct WorkloadFuelArgs {
     /// Set a fixed fuel budget for this Workload.
     #[arg(long)]
@@ -1729,12 +1731,20 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
         configuration["realm-client.json"] = STANDARD.encode(serde_json::to_vec(key)?).into();
     }
     let is_oci = profile.package.profile == "actr.container/1";
+    let mut staging_limit = actr_pack::MAX_UNPACKED_BYTES;
     if is_oci {
         let source = config
             .oci_template
             .as_ref()
             .context("missing OCI host configuration")?;
-        configuration["oci-host.toml"] = STANDARD.encode(fs::read(source)?).into();
+        let raw = fs::read_to_string(source)?;
+        let template: toml::Table = toml::from_str(&raw)?;
+        if let Some(value) = template.get("max-unpack-bytes") {
+            staging_limit = staging_limit.min(u64::try_from(
+                value.as_integer().context("invalid max-unpack-bytes")?,
+            )?);
+        }
+        configuration["oci-host.toml"] = STANDARD.encode(raw).into();
     }
     let mut pod_spec = json!({
         "automountServiceAccountToken": false,
@@ -1784,7 +1794,7 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
         let staging_size = profile
             .memory_bytes
             .min(profile.storage_bytes)
-            .clamp(64 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
+            .min(staging_limit);
         pod_spec["nodeSelector"]["kubernetes.io/hostname"] = json!(oci.node_hostname);
         pod_spec["securityContext"]["runAsNonRoot"] = json!(false);
         pod_spec["securityContext"]["runAsUser"] = json!(0);
@@ -1879,7 +1889,7 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
         let rollout = if is_oci {
             OCI_ROLLOUT_TIMEOUT
         } else {
-            ROLLOUT_TIMEOUT
+            PACKAGE_DOWNLOAD_TIMEOUT + ROLLOUT_TIMEOUT
         };
         kube_with_timeout(
             config,
@@ -2075,6 +2085,10 @@ async fn download_with_trust(
         .send()
         .await?
         .error_for_status()?;
+    ensure!(
+        response.content_length().is_none_or(|len| len <= limit),
+        "package exceeds download limit"
+    );
     let directory = path.parent().context("invalid package location")?;
     let staged = tempfile::NamedTempFile::new_in(directory)?;
     let mut file = tokio::fs::File::from_std(staged.reopen()?);
@@ -2105,11 +2119,15 @@ async fn cache_package_with_trust(
     let directory = state.join("packages");
     fs::create_dir_all(&directory)?;
     let target = directory.join(format!("{}.actr", artifact.sha256));
-    if verify_artifact(&target, artifact, Some(profile)).is_ok() {
+    if fs::metadata(&target).is_ok_and(|m| m.len() <= limit)
+        && verify_artifact(&target, artifact, Some(profile)).is_ok()
+    {
         return Ok(target);
     }
     let legacy = state.join("echo.actr");
-    if verify_artifact(&legacy, artifact, Some(profile)).is_ok() {
+    if fs::metadata(&legacy).is_ok_and(|m| m.len() <= limit)
+        && verify_artifact(&legacy, artifact, Some(profile)).is_ok()
+    {
         fs::rename(&legacy, &target).context("migrate the verified Service package")?;
         return Ok(target);
     }
@@ -2169,6 +2187,7 @@ async fn workload(
         mut deployment,
     } = runtime_deployment;
     let mut acl = None;
+    let mut verifier = None;
     ensure!(
         !deployment.generate_peer_acl || deployment.realm_profile.is_some(),
         "peer ACL generation requires a signed Realm Profile"
@@ -2250,6 +2269,12 @@ async fn workload(
             .collect();
         deployment.service_href = package.href.clone();
         deployment.open_join = profile.policy.membership == MembershipMode::Open;
+        verifier = profile
+            .verifier
+            .map(|config| actr_protocol::verifier::VerifierBinding {
+                config,
+                profile_sequence: profile.sequence,
+            });
     }
     fs::create_dir_all(state)?;
     let lock = fs::OpenOptions::new()
@@ -2265,12 +2290,16 @@ async fn workload(
     }
     let asp_ca = source.join("asp-ca.pem");
     let asp_ca = asp_ca.exists().then_some(asp_ca.as_path());
-    let limit = actr_pack::DEFAULT_MAX_VERIFIED_ENTRY_BYTES as u64;
-    let (service_limit, download_timeout) = if deployment.package.profile == "actr.container/1" {
-        (deployment.storage_bytes, OCI_DOWNLOAD_TIMEOUT)
-    } else {
-        (limit, Duration::from_secs(30))
-    };
+    let mut service_limit = actr_pack::MAX_ARCHIVE_BYTES.min(deployment.storage_bytes);
+    let mut oci_settings = None;
+    if deployment.package.profile == "actr.container/1" {
+        let settings = oci_configuration(
+            &source.join("oci-host.toml"),
+            &deployment.package.service.sha256,
+        )?;
+        service_limit = service_limit.min(settings.1.max_package_bytes);
+        oci_settings = Some(settings);
+    }
     let package_path = cache_package_with_trust(
         PackageDownloadTrust {
             client: None,
@@ -2282,7 +2311,7 @@ async fn workload(
         &deployment.package.service,
         &deployment.package.profile,
         service_limit,
-        download_timeout,
+        PACKAGE_DOWNLOAD_TIMEOUT,
     )
     .await?;
     let (stun, turn): (Vec<_>, Vec<_>) = deployment
@@ -2316,11 +2345,13 @@ async fn workload(
         );
         private_write(&key_path, contents.as_bytes())?;
         config["deployment"]["realm_client_key"] = serde_json::to_value(key_path)?;
+        // Open Join fetches its own signed Profile in actr run. Invited Services
+        // use the Profile that the ASP verified for this deployment.
+        if let Some(binding) = verifier {
+            config["verifier"] = serde_json::to_value(binding)?;
+        }
     }
-    if deployment.package.profile == "actr.container/1" {
-        let oci_source = source.join("oci-host.toml");
-        let (mut template, oci) =
-            oci_configuration(&oci_source, &deployment.package.service.sha256)?;
+    if let Some((mut template, oci)) = oci_settings {
         template.insert(
             "memory-limit-bytes".into(),
             oci.memory_limit_bytes
@@ -2329,7 +2360,7 @@ async fn workload(
         );
         template.insert(
             "max-package-bytes".into(),
-            i64::try_from(oci.max_package_bytes.min(deployment.storage_bytes))?.into(),
+            i64::try_from(service_limit)?.into(),
         );
         if let Some(data) = &oci.data {
             fs::create_dir_all(state.join(&data.path))?;
@@ -2549,6 +2580,88 @@ mod tests {
             key_id: actr_pack::compute_key_id(&public_key),
         };
         (bytes, artifact)
+    }
+
+    #[tokio::test]
+    async fn invited_workload_projects_the_profile_verifier_into_actr_toml() -> Result<()> {
+        use actr_protocol::realm_membership::RealmClientKeyFile;
+
+        let dir = tempfile::tempdir()?;
+        let state = dir.path().join("state");
+        let cache = state.join("packages");
+        fs::create_dir_all(&cache)?;
+        let (bytes, artifact) = native_package("1.0.0");
+        fs::write(cache.join(format!("{}.actr", artifact.sha256)), bytes)?;
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../contracts/actr/test-vectors/app-profile.json"
+        ))?;
+        let mut profile = vectors["profiles"]["active"]["document"].clone();
+        profile["packages"]["notes"]["sha256"] = json!(artifact.sha256);
+        profile["packages"]["notes"]["type"] = json!(artifact.actor_type);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[13; 32]);
+        let member = RealmClientKeyFile::new(
+            profile["app"]["name"].as_str().unwrap(),
+            profile["provider"]["id"].as_str().unwrap(),
+            profile["issuer"]["url"].as_str().unwrap(),
+            &key,
+        );
+        private_write(
+            &dir.path().join("realm-client.json"),
+            &serde_json::to_vec(&member)?,
+        )?;
+        let verifier = json!({
+            "url": "https://provider.example/verifier/v1",
+            "public_key": hex::encode(key.verifying_key().to_bytes()),
+            "policy_digest": "ab".repeat(32),
+        });
+        for (membership, enabled) in [
+            ("invite-only", true),
+            ("invite-only", false),
+            ("open", true),
+        ] {
+            profile["policy"]["membership"] = json!(membership);
+            if enabled {
+                profile["verifier"] = verifier.clone();
+            } else {
+                profile.as_object_mut().unwrap().remove("verifier");
+            }
+            let deployment = serde_json::from_value(json!({
+                "realm": member.realm, "realm_profile": profile.to_string(),
+                "profile_sequence": profile["sequence"], "open_join": false,
+                "package": {"name": "echo", "profile": "actr.native/1", "service": artifact},
+                "signaling": "", "issuer": "", "ice_urls": [], "service_href": "",
+                "cpu_millis": 500, "memory_bytes": 536870912, "storage_bytes": 1073741824,
+            }))?;
+            // Stop at exec, after the real workload path writes the config.
+            let err = workload(
+                deployment,
+                &state,
+                &dir.path().join("missing-actr"),
+                dir.path(),
+                false,
+                state.join("ready"),
+                WorkloadFuelArgs::default(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::NotFound
+            );
+            let config: actr_config::RuntimeRawConfig =
+                toml::from_str(&fs::read_to_string(state.join("actr.toml"))?)?;
+            if enabled && membership == "invite-only" {
+                let binding = config.verifier.unwrap();
+                assert_eq!(serde_json::to_value(binding.config)?, verifier);
+                assert_eq!(
+                    binding.profile_sequence,
+                    profile["sequence"].as_u64().unwrap()
+                );
+            } else {
+                assert!(config.verifier.is_none());
+            }
+        }
+        Ok(())
     }
 
     async fn package_server(

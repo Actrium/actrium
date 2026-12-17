@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AC1234567890123456789012 /* GuestFileExportCall.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC1234567890123456789013; };
 		06003F9478A69D60FD7F0856 /* libPods-ActriumTests.a in Frameworks */ = {isa = PBXBuildFile; fileRef = DC9898C1A82CC64E51A8B19B /* libPods-ActriumTests.a */; };
 		442EB4E3928B6CB9A596ED32 /* libPods-Actrium.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 54BE6183EA33DF557E1EAE93 /* libPods-Actrium.a */; };
 		45693714731FFE1094AABA6D /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 9E8F106EEB5ACFC4B33B67C7 /* PrivacyInfo.xcprivacy */; };
@@ -30,6 +31,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		AC1234567890123456789013 /* GuestFileExportCall.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../packages/actrium-platform/apple/ActriumIPC/Sources/ActriumIPC/GuestFileExportCall.swift"; sourceTree = SOURCE_ROOT; };
 		06927ECF5C93151FF890669A /* Pods-Actrium.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Actrium.release.xcconfig"; path = "Target Support Files/Pods-Actrium/Pods-Actrium.release.xcconfig"; sourceTree = "<group>"; };
 		54BE6183EA33DF557E1EAE93 /* libPods-Actrium.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-Actrium.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		9E8F106EEB5ACFC4B33B67C7 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -117,6 +119,7 @@
 		E559019C2F163A5B00514034 = {
 			isa = PBXGroup;
 			children = (
+				AC1234567890123456789013 /* GuestFileExportCall.swift */,
 				E55901A72F163A5B00514034 /* Actrium */,
 				EA57E5712F30000000000003 /* ActriumTests */,
 				E55901A62F163A5B00514034 /* Products */,
@@ -337,6 +340,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AC1234567890123456789012 /* GuestFileExportCall.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

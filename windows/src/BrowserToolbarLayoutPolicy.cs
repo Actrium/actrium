@@ -11,7 +11,7 @@ internal static class BrowserToolbarLayoutPolicy
 
     public static int TabStripWidth(int toolbarWidth, int dpi)
     {
-        const int actionCount = 3; // New Tab, Tab Overview, Windows app menu
+        const int actionCount = 2; // New Tab, Tab Overview
         return Math.Max(0, toolbarWidth - (2 * EdgePadding(dpi))
             - actionCount * (ButtonWidth(dpi) + ButtonGap(dpi)));
     }

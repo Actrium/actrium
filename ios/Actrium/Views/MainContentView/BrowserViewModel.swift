@@ -256,6 +256,8 @@ class BrowserViewModel: ObservableObject {
                 event, tabId: session.tabId.uuidString, windowId: session.windowId?.uuidString
             )
         }
+        // ACTR Discovery enumerates every open tab to build its Realm list.
+        RealmServiceBindings.shared.openTabs = { BrowserViewModel.liveInstances.allObjects.flatMap(\.tabs) }
 
         // First, try to load persisted tabs
         loadPersistedTabGroups()
@@ -1662,6 +1664,16 @@ class BrowserViewModel: ObservableObject {
         guard let id = currentTabId,
               let index = tabs.firstIndex(where: { $0.id == id }) else {
             logger.warning("⚠️ [reloadCurrentTab] Cannot Refresh: No Current tab")
+            return
+        }
+
+        // Tab-backed `about:` pages have no source file to re-read. Refresh
+        // their backing store; the new data flows into the existing surface
+        // through the tab props.
+        if let systemType = tabs[index].systemTabType {
+            refreshSystemTabData(systemType)
+            tabs[index].reloadNonce &+= 1
+            objectWillChange.send()
             return
         }
 

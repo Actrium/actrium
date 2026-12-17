@@ -41,7 +41,15 @@ pub fn validate_signing_payloads(
     if manifest.workload.profile == CONTAINER_PROFILE {
         validate_package_image(manifest, directory, unpacked_layer_bytes)?;
     } else {
-        manifest.validate_workload_payload_with(read)?;
+        crate::profiles::validate_workload(manifest, |path| {
+            if path == manifest.workload.entry {
+                return Ok(crate::archive::Snapshot::capture(
+                    File::open(directory.join(path))?,
+                    manifest.workload_file()?.size,
+                )?);
+            }
+            read(path).map(crate::archive::Snapshot::Memory)
+        })?;
     }
     egress::validate_privacy_contract(manifest, read)?;
     Ok(())

@@ -183,6 +183,26 @@ impl KeyStorageBackend for SqliteBackend {
         Ok(())
     }
 
+    async fn lookup_named_keys(&self, names: &[String]) -> SignerResult<Vec<(String, String)>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT n.name, k.public_key FROM key_names n JOIN keys k ON k.key_id = n.key_id
+             WHERE k.secret_key <> '' AND n.name IN (",
+        );
+        let mut list = query.separated(", ");
+        for name in names {
+            list.push_bind(name);
+        }
+        query
+            .push(")")
+            .build_query_as()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| SignerError::Internal(format!("Failed to look up named keys: {e}")))
+    }
+
     async fn ensure_named_key(&self, name: &str) -> SignerResult<KeyPair> {
         if let Some(key_pair) = self.named_key(name).await? {
             return Ok(key_pair);

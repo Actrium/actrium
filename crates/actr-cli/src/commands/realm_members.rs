@@ -202,7 +202,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Timeout of a whole Realm request, reply included.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Allow the Issuer's five-minute package verification and time for its reply.
-const PACKAGE_RELEASE_TIMEOUT: Duration = Duration::from_secs(330);
+const PACKAGE_RELEASE_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60 + 30);
 
 /// HTTP client for membership and realm-management requests: with
 /// timeouts, and without redirects, so a signed request (or an invite

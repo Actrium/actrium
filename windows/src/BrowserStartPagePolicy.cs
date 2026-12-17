@@ -12,7 +12,10 @@ internal static class BrowserStartPagePolicy
         foreach (var item in bookmarks)
         {
             if (BrowserBookmarkStore.TryNormalizeBookmarkAddress(item.Address, out var address))
-                favorites.Add(new BrowserStartPageItem(item.Title, item.Title, address));
+            {
+                var label = GetDisplayLabel(item.Title, address);
+                favorites.Add(new BrowserStartPageItem(item.Title, label, address));
+            }
             if (favorites.Count == 16)
                 break;
         }
@@ -21,7 +24,10 @@ internal static class BrowserStartPagePolicy
         foreach (var item in history)
         {
             if (BrowserHistoryStore.TryNormalizeHistoryAddress(item.Address, out var address))
-                recent.Add(new BrowserStartPageItem(item.Title, GetRecentLabel(item.Title, address), address));
+            {
+                var label = GetDisplayLabel(item.Title, address);
+                recent.Add(new BrowserStartPageItem(item.Title, label, address));
+            }
             if (recent.Count == 10)
                 break;
         }
@@ -29,13 +35,8 @@ internal static class BrowserStartPagePolicy
         return new BrowserStartPageContent(favorites, recent);
     }
 
-    private static string GetRecentLabel(string title, string address)
-    {
-        var uri = new Uri(address);
-        if (uri.Scheme is not ("http" or "https"))
-            return title;
-        return uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? uri.Host[4..] : uri.Host;
-    }
+    private static string GetDisplayLabel(string title, string address) =>
+        string.IsNullOrWhiteSpace(title) ? address : title.Trim();
 }
 
 internal sealed record BrowserStartPageItem(string Title, string Label, string Address);
