@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
+import { EdgeOverlay, EdgeStroke } from './DiscoveryWires';
 import type { AssuranceStatus, Health } from './discovery-assurance';
 import {
   cardHeight, cardWidth, edgeSegments, linksAt, topologyLayout,
@@ -36,7 +36,6 @@ type Props = {
   inspect(value: Inspection): void;
 };
 
-const wire = '#95a8c7';
 function Edges({ paths, zoom, inspect }: Pick<ReturnType<typeof topologyLayout>, 'paths'> &
   { zoom: number; inspect: Props['inspect'] }) {
   const segments = useMemo(() => edgeSegments(paths, zoom), [paths, zoom]);
@@ -56,14 +55,11 @@ function Edges({ paths, zoom, inspect }: Pick<ReturnType<typeof topologyLayout>,
           }}
           testID={last ? 'edge-' + link.source + '-' + link.target : undefined}
           style={[styles.segment, rect]}>
-          <Svg width={rect.width} height={rect.height} pointerEvents="none">
-            <Path d={vertical ? `M10 0 V${rect.height - (last ? 8 : 0)}` : `M0 10 H${rect.width}`}
-              stroke={wire} strokeWidth={2} strokeDasharray={link.connected ? undefined : [4, 4]} />
-            {last && <Path d={`M10 ${rect.height} l-6 -9 h12 Z`} fill={wire} />}
-          </Svg>
+          <EdgeStroke vertical={vertical} connected={link.connected} />
         </Pressable>
       );
     })}
+    <EdgeOverlay segments={segments} />
   </>;
 }
 

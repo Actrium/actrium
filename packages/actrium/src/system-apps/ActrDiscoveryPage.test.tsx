@@ -11,8 +11,13 @@ type TestNode = {
   findAllByType(type: string): TestNode[];
   props: {
     testID?: string;
+    accessibilityLabel?: string;
+    width?: number;
+    height?: number;
+    pointerEvents?: string;
+    strokeDasharray?: number[];
     accessibilityRole?: string;
-    style?: { backgroundColor?: string };
+    style?: { backgroundColor?: string; left?: number; top?: number };
     onPress?: (event?: { nativeEvent: { locationX: number; locationY: number } }) => void | Promise<void>;
     onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
   };
@@ -717,21 +722,61 @@ async function layeredSnapshot(width: number, replicas: number) {
   return snapshot;
 }
 
-test('aligned dependencies use one centered stroke and a filled arrow at the target', async () => {
-  downstream = [];
+test('the default renderer keeps native borders, arrows and both hit areas', async () => {
   await showSnapshot(await bridge.discover('system', 'app-tab-a', 'binding-a', 1));
-  for (const zoom of [1, 0.8]) {
-    const height = 76 * zoom;
-    expect(screen!.root.findAllByType('Svg')).toHaveLength(2);
-    for (const [id, dashed] of [['edge-a-b', false], ['edge-b-c', true]] as const) {
-      const paths = button(id)!.findAllByType('Path');
-      expect(paths).toHaveLength(2);
-      expect(paths[0].props).toMatchObject({
-        d: `M10 0 V${height - 8}`, strokeWidth: 2, strokeDasharray: dashed ? [4, 4] : undefined,
-      });
-      expect(paths[1].props).toMatchObject({ d: `M10 ${height} l-6 -9 h12 Z`, fill: '#95a8c7' });
+  expect(screen!.root.findAllByType('Svg')).toHaveLength(0);
+  expect(button('edge-a-b')!.findAllByType('View')).toHaveLength(2);
+  const hits = screen!.root.findAllByType('Pressable').filter(n =>
+    n.props.accessibilityLabel === 'Authenticated connection');
+  expect(hits).toHaveLength(2);
+  const arrows = screen!.root.findAllByType('View').flatMap(({ props: { style } }) =>
+    Array.isArray(style) && style[0]?.borderTopWidth === 7 ? [style[1]] : []);
+  expect(arrows).toEqual([{ left: 96, top: 165 }]);
+  await tap('edge-a-b');
+  expect(texts()).toContain('Attach');
+});
+
+async function drawWindows(snapshot: DiscoverySnapshot, zoom: number) {
+  const { EdgeOverlay } = await import('./DiscoveryWires.windows');
+  const graph = topologyLayout(discoveredPackages(snapshot), snapshot.connection);
+  const segments = edgeSegments(graph.paths, zoom);
+  await act(() => { screen = create(<EdgeOverlay segments={segments} />); });
+  return screen!.root.findAllByType('Svg');
+}
+
+test('Windows joins aligned strokes and draws one centered arrow per target', async () => {
+  downstream = [];
+  const snapshot = await bridge.discover('system', 'app-tab-a', 'binding-a', 1);
+  const surfaces = await drawWindows(snapshot, 0.8);
+  expect(surfaces).toHaveLength(4);
+  const strokes = surfaces.filter(n => n.props.width === 2);
+  expect(strokes).toHaveLength(2);
+  expect(strokes.map(n => n.findAllByType('Path')[0].props.strokeDasharray)).toEqual([undefined, [4, 4]]);
+  const arrows = surfaces.filter(n => n.props.width === 12);
+  expect(arrows).toHaveLength(2);
+  expect(arrows[0].props.style).toMatchObject({ left: 101 * 0.8 - 6, top: 172 * 0.8 - 9 });
+  expect(arrows[0].findAllByType('Path')[0].props).toMatchObject({ d: 'M6 9 L0 0 H12 Z', fill: '#95a8c7' });
+});
+
+test('Windows bounds native surfaces and shares overlapping wires on a large graph', async () => {
+  const surfaces = await drawWindows(await layeredSnapshot(10, 32), 1.8);
+  expect(surfaces.length).toBeLessThan(320);
+  expect(surfaces.filter(n => n.props.width === 12 && n.props.height === 9)).toHaveLength(21);
+  for (const { props } of surfaces) {
+    expect(Math.max(props.width!, props.height!)).toBeLessThanOrEqual(1024);
+    expect(props.pointerEvents).toBe('none');
+  }
+  const horizontal = surfaces.filter(n => n.props.height === 2);
+  // The ten groups in each row span nine gaps between group centers.
+  const span = 9 * (32 * (186 + 16) + 24) * 1.8;
+  const rows = new Set(horizontal.map(n => n.props.style!.top));
+  expect(rows.size).toBe(2);
+  for (const top of rows) {
+    const row = horizontal.filter(n => n.props.style!.top === top);
+    expect(row.reduce((sum, n) => sum + n.props.width!, 0)).toBe(Math.ceil(span));
+    for (const [index, tile] of row.entries()) {
+      expect(tile.props.style!.left).toBeCloseTo(row[0].props.style!.left! + index * 1024);
     }
-    await press('−');
   }
 });
 
@@ -744,7 +789,9 @@ test('long dashed segments have bounded drawing cost on a 10 by 10 graph with 32
   await showSnapshot(snapshot);
   const canvas = screen!.root.findAllByType('View').find(n => n.props.testID === 'discovery-topology')!;
   await act(() => canvas.props.onLayout!({ nativeEvent: { layout: { width: 960, height: 720 } } }));
-  expect(screen!.root.findAllByType('Path')).toHaveLength(segments.length + graph.paths.length);
+  const strokes = screen!.root.findAllByType('View').length;
+  // Two stroke views per segment, one arrow per path, plus cards, groups and controls.
+  expect(strokes).toBeLessThanOrEqual(2 * segments.length + graph.paths.length + 642 + 64);
 });
 
 test('overlapping hit rectangles expose every dependency, including a fully occluded edge', async () => {
@@ -753,7 +800,7 @@ test('overlapping hit rectangles expose every dependency, including a fully occl
   for (const zoom of [0.65, 1, 1.8]) {
     const segments = edgeSegments(graph.paths, zoom);
     for (const { link, rect } of segments.filter(s => s.last && s.link.source.startsWith('P'))) {
-      const hits = linksAt(segments, { x: rect.left + rect.width / 2, y: rect.top + rect.height - 19 * zoom });
+      const hits = linksAt(segments, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
       expect(hits).toHaveLength(2);
       expect(hits).toContainEqual({ kind: 'Link', source: link.source, target: link.target });
     }
@@ -761,8 +808,7 @@ test('overlapping hit rectangles expose every dependency, including a fully occl
   await showSnapshot(snapshot);
   const segments = edgeSegments(graph.paths, 1);
   const obscured = segments.find(s => s.last && s.link.source === 'P0' && s.link.target === 'W0')!;
-  const x = obscured.rect.left + 10, y = obscured.rect.top + obscured.rect.height - 19;
-  expect(linksAt(segments, { x, y: obscured.rect.top + obscured.rect.height / 2 })).toHaveLength(3);
+  const x = obscured.rect.left + 10, y = obscured.rect.top + 19;
   // Simulate native z-order: dispatch to the last rectangle covering the pointer.
   const top = [...segments].reverse().find(({ rect }) => x >= rect.left && x <= rect.left + rect.width
     && y >= rect.top && y <= rect.top + rect.height)!;

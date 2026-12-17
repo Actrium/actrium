@@ -208,7 +208,6 @@ export function topologyLayout(packages: DiscoveredPackage[], connection?: Disco
     const a = { x: from.x + (link.connected ? pitch : from.width) / 2, y: from.y + cardHeight };
     const b = { x: to.x + (link.connected ? pitch : to.width) / 2, y: to.y };
     if (to.y === from.y + level) {
-      if (a.x === b.x) return { link, points: [a, b] };
       const y = (a.y + b.y) / 2;
       return { link, points: [a, { x: a.x, y }, { x: b.x, y }, b] };
     }
