@@ -153,6 +153,7 @@ require_entry "assets/index.android.bundle"
 require_entry "lib/arm64-v8a/libactr.so"
 require_entry "lib/arm64-v8a/libactrium_core.so"
 require_entry "lib/arm64-v8a/libactrium_vault.so"
+require_entry "lib/arm64-v8a/libkeelsandbox.so"
 require_entry "lib/arm64-v8a/libreactnative.so"
 require_entry "lib/arm64-v8a/libhermes.so"
 require_entry "lib/arm64-v8a/libfbjni.so"
@@ -162,6 +163,23 @@ require_entry "assets/model/asr/zh/am/final.mdl"
 
 forbid_entry "lib/arm64-v8a/libreact_featureflagsjni.so"
 forbid_entry "lib/arm64-v8a/librninstance.so"
+
+has_apk_signing_block() {
+    python3 - "$1" <<'PY'
+import struct
+import sys
+
+with open(sys.argv[1], "rb") as apk:
+    data = apk.read()
+eocd = data.rfind(b"PK\x05\x06", max(0, len(data) - 65557))
+if eocd < 0:
+    sys.exit(2)
+central_directory = struct.unpack_from("<I", data, eocd + 16)[0]
+if central_directory < 16:
+    sys.exit(2)
+sys.exit(0 if data[central_directory - 16:central_directory] == b"APK Sig Block 42" else 1)
+PY
+}
 
 if [[ "$expect_signed" == true ]]; then
     if ! "$apksigner" verify --verbose --min-sdk-version 30 "$apk" >/dev/null; then
@@ -186,8 +204,26 @@ if [[ "$expect_signed" == true ]]; then
     fi
     echo "Signer: ${signer_sha}"
 else
-    if "$apksigner" verify "$apk" >/dev/null 2>&1; then
+    set +e
+    verify_output="$("$apksigner" verify --verbose --print-certs "$apk" 2>&1)"
+    verify_status=$?
+    set -e
+    if [[ "$verify_status" -eq 0 ]]; then
         echo "error: validation build unexpectedly carries a release signature" >&2
+        exit 1
+    fi
+    # A damaged signature is not the same thing as an unsigned APK. Check for
+    # signing data before treating a nonzero apksigner exit as "unsigned".
+    if grep -q 'Signer #1 certificate' <<<"$verify_output" ||
+        grep -Eiq '^META-INF/.*\.(RSA|DSA|EC)$' <<<"$entries" ||
+        has_apk_signing_block "$apk"; then
+        echo "error: release APK carries signing data but does not verify" >&2
+        printf '%s\n' "$verify_output" >&2
+        exit 1
+    fi
+    if ! grep -q 'DOES NOT VERIFY' <<<"$verify_output"; then
+        echo "error: apksigner failed to inspect the APK" >&2
+        printf '%s\n' "$verify_output" >&2
         exit 1
     fi
 fi

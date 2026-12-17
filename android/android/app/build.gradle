@@ -104,9 +104,11 @@ android {
 
     // Release packaging injects the workspace version so the APK matches the
     // release tag even though this project historically versioned on its own.
+    // The default stays above the previous 1_28_00 install baseline so a direct
+    // Gradle build can replace an existing developer install.
     def actriumVersionName = (project.findProperty('actriumVersionName') ?: '1.28.0').toString()
     def actriumVersionCode =
-        (project.findProperty('actriumVersionCode') ?: '1').toString().replace('_', '').toInteger()
+        (project.findProperty('actriumVersionCode') ?: '12801').toString().replace('_', '').toInteger()
 
     defaultConfig {
         applicationId = "io.actrium.actro"

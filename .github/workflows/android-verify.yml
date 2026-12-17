@@ -27,6 +27,8 @@ on:
       - "packages/actrium-platform/android/**"
       - "packages/keel/**"
       - "crates/actr-ffi/**"
+      - "crates/actr-protocol/**"
+      - "crates/actr-hyper/**"
       - "crates/actrium-core/**"
       - "crates/actrium-vault/**"
       - "scripts/actrium/**"
@@ -45,6 +47,8 @@ on:
       - "packages/actrium-platform/android/**"
       - "packages/keel/**"
       - "crates/actr-ffi/**"
+      - "crates/actr-protocol/**"
+      - "crates/actr-hyper/**"
       - "crates/actrium-core/**"
       - "crates/actrium-vault/**"
       - "scripts/actrium/**"
@@ -159,6 +163,40 @@ jobs:
             "dist/android/$ANDROID_APK_ASSET" \
             --version-name "$APP_VERSION" --version-code "$ANDROID_VERSION_CODE" \
             --package "$ANDROID_PACKAGE_ID" --unsigned
+
+      - name: Negative verifier checks
+        run: |
+          apk="dist/android/$ANDROID_APK_ASSET"
+          tmp="$RUNNER_TEMP/android-verifier-negative"
+          mkdir -p "$tmp"
+
+          cp "$apk" "$tmp/missing-lib.apk"
+          zip -q -d "$tmp/missing-lib.apk" lib/arm64-v8a/libkeelsandbox.so
+          if output=$(bash .github/scripts/verify_android_apk.sh "$tmp/missing-lib.apk" \
+              --version-name "$APP_VERSION" --version-code "$ANDROID_VERSION_CODE" \
+              --package "$ANDROID_PACKAGE_ID" --unsigned 2>&1); then
+            echo "error: verifier accepted an APK without libkeelsandbox.so" >&2
+            exit 1
+          fi
+          grep -q 'missing required entry: lib/arm64-v8a/libkeelsandbox.so' <<<"$output"
+
+          build_tools=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" \
+            -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          keytool -genkeypair -keystore "$tmp/test.jks" -storepass testpass \
+            -keypass testpass -alias test -dname CN=Test -keyalg RSA \
+            -validity 1 >/dev/null 2>&1
+          "$build_tools/apksigner" sign --ks "$tmp/test.jks" \
+            --ks-pass pass:testpass --key-pass pass:testpass \
+            --out "$tmp/damaged.apk" "$apk" >/dev/null
+          printf 'extra\n' > "$tmp/extra.txt"
+          (cd "$tmp" && zip -q damaged.apk extra.txt)
+          if output=$(bash .github/scripts/verify_android_apk.sh "$tmp/damaged.apk" \
+              --version-name "$APP_VERSION" --version-code "$ANDROID_VERSION_CODE" \
+              --package "$ANDROID_PACKAGE_ID" --unsigned 2>&1); then
+            echo "error: verifier accepted an APK with a damaged signature" >&2
+            exit 1
+          fi
+          grep -q 'carries signing data but does not verify' <<<"$output"
 
       - name: Upload Android APKs
         uses: actions/upload-artifact@v4

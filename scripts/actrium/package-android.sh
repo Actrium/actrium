@@ -9,7 +9,7 @@
 #   TAG                  asset name tag (default: v<workspace version>)
 #   APP_VERSION          versionName baked into the APK (default: workspace base version)
 #   ANDROID_VERSION_CODE versionCode baked into the APK (default: shared commit
-#                        count, or 1 outside a git checkout)
+#                        count above the 12800 baseline; 12801 outside git)
 #   KEYSTORE_PATH        release keystore; with KEYSTORE_PASSWORD, KEY_ALIAS and
 #   KEYSTORE_PASSWORD    KEY_PASSWORD the release build is signed. Without them the
 #   KEY_ALIAS            build produces app-release-unsigned.apk, which is what a
@@ -61,7 +61,7 @@ fi
 if [[ -z "${ANDROID_VERSION_CODE:-}" ]]; then
     # CI passes the shared commit-count code; local builds use the same rule.
     ANDROID_VERSION_CODE="$(
-        bash "$repo_root/scripts/actrium/android-version-code.sh" HEAD 2>/dev/null || echo 1
+        bash "$repo_root/scripts/actrium/android-version-code.sh" HEAD 2>/dev/null || echo 12801
     )"
 fi
 [[ "$ANDROID_VERSION_CODE" =~ ^[0-9]+$ ]] || {

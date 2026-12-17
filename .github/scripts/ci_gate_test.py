@@ -1227,6 +1227,8 @@ def test_android_release_and_verify_are_wired() -> None:
     for block in (verify_push, verify_pr):
         assert '"package.json"' in block
         assert '"pnpm-lock.yaml"' in block
+        assert '"crates/actr-protocol/**"' in block
+        assert '"crates/actr-hyper/**"' in block
 
     job_env = reusable.split("    env:\n", 1)[1].split("    steps:\n", 1)[0]
     assert "GITHUB_TOKEN" not in job_env
@@ -1243,7 +1245,20 @@ def test_android_release_and_verify_are_wired() -> None:
         encoding="utf-8"
     )
     assert "android-version-code.sh" in package_script
-    assert "12800" not in package_script
+    assert "12801" in package_script
+
+    verifier = (ROOT / ".github/scripts/verify_android_apk.sh").read_text(
+        encoding="utf-8"
+    )
+    assert 'require_entry "lib/arm64-v8a/libkeelsandbox.so"' in verifier
+    assert "has_apk_signing_block" in verifier
+    assert "carries signing data but does not verify" in verifier
+    assert "Negative verifier checks" in verify
+
+    build_gradle = (ROOT / "android/android/app/build.gradle").read_text(
+        encoding="utf-8"
+    )
+    assert "'actriumVersionCode') ?: '12801'" in build_gradle
 
     metro = (ROOT / "android/metro.config.js").read_text(encoding="utf-8")
     assert "keel-native-workers.stub.js" in metro
@@ -1303,7 +1318,9 @@ def test_android_version_code_uses_shared_commit_order() -> None:
         )
         official = version_code("12")
 
-        assert snapshot == 1
+        # The previous hand-maintained code was 12800; the shared scheme starts
+        # one above it, so existing developer installs can update in place.
+        assert snapshot == 12801
         assert official == snapshot + 1
         assert version_code("999") == official
 
