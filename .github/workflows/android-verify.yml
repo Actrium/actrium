@@ -198,6 +198,20 @@ jobs:
           fi
           grep -q 'carries signing data but does not verify' <<<"$output"
 
+          fake_sdk="$tmp/fake-sdk"
+          mkdir -p "$fake_sdk/build-tools/99.0.0"
+          ln -s "$build_tools/aapt" "$fake_sdk/build-tools/99.0.0/aapt"
+          printf '#!/usr/bin/env bash\necho "simulated apksigner failure" >&2\nexit 3\n' \
+            > "$fake_sdk/build-tools/99.0.0/apksigner"
+          chmod +x "$fake_sdk/build-tools/99.0.0/apksigner"
+          if output=$(ANDROID_SDK_ROOT="$fake_sdk" bash .github/scripts/verify_android_apk.sh "$apk" \
+              --version-name "$APP_VERSION" --version-code "$ANDROID_VERSION_CODE" \
+              --package "$ANDROID_PACKAGE_ID" --unsigned 2>&1); then
+            echo "error: verifier accepted an apksigner failure as unsigned" >&2
+            exit 1
+          fi
+          grep -q 'apksigner failed to inspect the APK' <<<"$output"
+
       - name: Upload Android APKs
         uses: actions/upload-artifact@v4
         with:
