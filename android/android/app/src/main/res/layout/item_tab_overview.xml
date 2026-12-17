@@ -3,11 +3,16 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:padding="8dp">
+    android:padding="2dp">
 
+    <!-- The 6dp padding plus clipChildren/clipToPadding=false leaves room for
+         the card's elevation shadow, which is clipped at its parent's bounds. -->
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content">
+        android:layout_height="wrap_content"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:padding="6dp">
 
         <!-- clipToOutline clips the snapshot to the rounded card. -->
         <FrameLayout
@@ -15,7 +20,8 @@
             android:layout_width="match_parent"
             android:layout_height="280dp"
             android:background="@drawable/bg_tab_overview_card_dark"
-            android:clipToOutline="true">
+            android:clipToOutline="true"
+            android:elevation="3dp">
 
             <ImageView
                 android:id="@+id/ivSnapshot"
@@ -34,7 +40,7 @@
             android:layout_margin="10dp"
             android:background="@drawable/bg_tab_overview_close"
             android:contentDescription="@string/menu_close_tab"
-            android:elevation="2dp"
+            android:elevation="5dp"
             android:padding="8dp"
             android:src="@drawable/ic_close" />
     </FrameLayout>
@@ -44,8 +50,8 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="4dp"
-        android:paddingTop="8dp">
+        android:paddingStart="10dp"
+        android:paddingTop="2dp">
 
         <ImageView
             android:layout_width="16dp"

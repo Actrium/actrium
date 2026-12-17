@@ -3,20 +3,16 @@ import XCTest
 @testable import Actrium
 
 final class GuestFileExportTests: XCTestCase {
-    func testValidArgumentsAcceptNormalAndBoundaryInputs() {
-        XCTAssertTrue(GuestFileExportCall(
-            reloadKey: 0, name: "report.pdf", data: Data("hello".utf8)
-        ).hasValidArguments)
-        // Multi-byte UTF-8 name (emoji) exercises the byte-length limit.
-        XCTAssertTrue(GuestFileExportCall(
-            reloadKey: 3, name: "emoji-\u{1F600}.txt", data: Data()
-        ).hasValidArguments)
-        XCTAssertTrue(GuestFileExportCall(
-            reloadKey: 0, name: String(repeating: "a", count: 255), data: Data()
-        ).hasValidArguments)
-        XCTAssertTrue(GuestFileExportCall(
-            reloadKey: 0, name: "full.bin", data: Data(count: GuestFileExportCall.maxBytes)
-        ).hasValidArguments)
+    private func chunk(_ data: Data, reloadKey: Int = 0) throws -> GuestFileExportCall {
+        let request = #"{"action":"write","transfer":1,"offset":0,"base64":"\#(data.base64EncodedString())"}"#
+        return try GuestFileExportCall(reloadKey: reloadKey, request: request)
+    }
+
+    func testValidArgumentsAcceptNormalAndBoundaryInputs() throws {
+        XCTAssertTrue(GuestFileExportCall.validName("report.pdf"))
+        XCTAssertTrue(GuestFileExportCall.validName("emoji-\u{1F600}.txt"))
+        XCTAssertTrue(GuestFileExportCall.validName(String(repeating: "a", count: 255)))
+        XCTAssertTrue(try chunk(Data(count: GuestFileExportCall.maxBytes)).hasValidArguments)
     }
 
     func testInvalidFileNamesAreRejected() {
@@ -35,28 +31,24 @@ final class GuestFileExportTests: XCTestCase {
         ]
         for name in invalidNames {
             XCTAssertFalse(
-                GuestFileExportCall(reloadKey: 0, name: name, data: Data()).hasValidArguments,
+                GuestFileExportCall.validName(name),
                 "Expected invalid file name to be rejected: \(name.debugDescription)"
             )
         }
     }
 
     func testNegativeReloadKeyAndOversizedDataAreRejected() {
-        XCTAssertFalse(GuestFileExportCall(
-            reloadKey: -1, name: "report.pdf", data: Data()
-        ).hasValidArguments)
-        XCTAssertFalse(GuestFileExportCall(
-            reloadKey: 0, name: "report.pdf", data: Data(count: GuestFileExportCall.maxBytes + 1)
-        ).hasValidArguments)
+        XCTAssertThrowsError(try chunk(Data([1]), reloadKey: -1))
+        XCTAssertThrowsError(try chunk(Data(count: GuestFileExportCall.maxBytes + 1)))
     }
 
-    func testBase64SizeLimitMatchesSevenMiBLimit() throws {
+    func testBase64SizeLimitMatchesChunkLimit() throws {
         let payload = Data((0..<GuestFileExportCall.maxBytes).map { UInt8($0 % 251) })
         let encoded = payload.base64EncodedString()
         XCTAssertEqual(encoded.utf8.count, GuestFileExportCall.maxBase64Bytes)
         XCTAssertEqual(Data(base64Encoded: encoded), payload)
 
-        // 7 MiB % 3 == 1, so 7 MiB, 7 MiB + 1, and 7 MiB + 2 all encode to
+        // 256 KiB % 3 == 1, so 256 KiB, 256 KiB + 1, and 256 KiB + 2 all encode to
         // maxBase64Bytes characters (padding shrinks from "==" to none). The
         // decoded byte count check in `hasValidArguments` rejects the overshoot.
         for extra in [1, 2] {
@@ -65,12 +57,10 @@ final class GuestFileExportTests: XCTestCase {
             XCTAssertEqual(encodedOver.utf8.count, GuestFileExportCall.maxBase64Bytes)
             let decodedOver = try XCTUnwrap(Data(base64Encoded: encodedOver))
             XCTAssertEqual(decodedOver.count, GuestFileExportCall.maxBytes + extra)
-            XCTAssertFalse(GuestFileExportCall(
-                reloadKey: 0, name: "full.bin", data: decodedOver
-            ).hasValidArguments)
+            XCTAssertThrowsError(try chunk(decodedOver))
         }
 
-        // 7 MiB + 3 starts a new three-byte group and exceeds maxBase64Bytes.
+        // 256 KiB + 3 starts a new three-byte group and exceeds maxBase64Bytes.
         let threeBytesOverEncoded = Data(count: GuestFileExportCall.maxBytes + 3).base64EncodedString()
         XCTAssertGreaterThan(threeBytesOverEncoded.utf8.count, GuestFileExportCall.maxBase64Bytes)
         XCTAssertGreaterThan((encoded + "A").utf8.count, GuestFileExportCall.maxBase64Bytes)

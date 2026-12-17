@@ -170,7 +170,7 @@ impl Loran {
             .client
             .get(self.admin.join("/actr/packages/artifact")?)
             .query(&[("sha256", release.artifact.sha256.as_str())])
-            .timeout(Duration::from_secs(15 * 60));
+            .timeout(Duration::from_secs(6 * 60 * 60));
         catalog.cache_release(release, download).await
     }
 

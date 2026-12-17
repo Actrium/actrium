@@ -37,7 +37,7 @@ mod download;
 /// Maximum interval without progress on an active package transfer.
 pub const PACKAGE_TRANSFER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum elapsed time for an active package transfer.
-pub const PACKAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+pub const PACKAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 
 // Keep the snapshot bound even if a client disconnects during verification.
 const MAX_CONCURRENT_DOWNLOADS: usize = 4;
@@ -47,7 +47,7 @@ pub enum PackageDistributorError {
     #[error("package endpoint must be an absolute HTTP(S) URL: {0}")]
     InvalidEndpoint(String),
     #[error(
-        "package artifact must be an absolute .actr path containing a signed actr-package/2 archive up to 1 GiB: {0}"
+        "package artifact must be an absolute .actr path containing a signed actr-package/2 archive up to 128 GiB: {0}"
     )]
     InvalidArtifact(String),
 }
@@ -119,7 +119,8 @@ fn verify_artifact(mut file: File, size: u64, key: &str) -> Option<VerifiedArtif
     let mut snapshot = tempfile::tempfile().ok()?;
     let digest = copy_and_hash(file, size, &mut snapshot).ok()??;
     snapshot.rewind().ok()?;
-    let verified = verify_actr_package_file(&snapshot, &key, MAX_ARCHIVE_BYTES as usize).ok()?;
+    let verified =
+        verify_actr_package_file(&snapshot, &key, actr_pack::archive::addressable_limit()).ok()?;
     // Read from the same verified snapshot, never from the original file.
     let components = (verified.manifest.workload.profile == KEEL_PROFILE)
         .then(|| {

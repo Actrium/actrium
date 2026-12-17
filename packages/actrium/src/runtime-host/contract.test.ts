@@ -230,7 +230,7 @@ const placeholderInputs: ReadonlyArray<
   ['host:navigate', 'navigate', { path: '/settings', mode: 'push' }],
   ['host:file-import', 'pick', { accept: ['.png'], multiple: true }],
   ['host:file-import', 'pick', { source: 'photos', multiple: true }],
-  ['host:file-export', 'save', { name: 'notes.txt', base64: 'AAEC' }],
+  ['host:file-export', 'save', { action: 'write', transfer: 1, offset: 0, base64: 'AAEC' }],
   ['host:share', 'share', { text: 'hello' }],
   ['host:net', 'request', { url: 'https://api.example.com/v1', method: 'GET' }],
   [
@@ -404,4 +404,15 @@ test('upload send accepts a scoped file reference as the only byte source', () =
   expect(parse?.(input)).toEqual(input);
   expect(() => parse?.({ ...input, payloadBase64: '' })).toThrow();
   expect(() => parse?.({ ...input, fileId: 'file:///tmp/private.pdf' })).toThrow();
+});
+
+test('file export rejects invalid references, offsets and unbounded writes', () => {
+  const parse = descriptor('host:file-export', 'save').schema!.parseInput!;
+  const chunk = { action: 'write', transfer: 1, offset: 0, base64: 'YQ==' };
+  for (const input of [
+    { action: 'reference', fileId: '../file' }, { ...chunk, offset: -1 }, { ...chunk, base64: '' },
+    { ...chunk, base64: 'AAAA'.repeat(87382) }, { ...chunk, transfer: 0 }, { action: 'unknown' },
+  ]) expect(() => parse(input)).toThrow();
+  const empty = { action: 'finish', transfer: 1, offset: 0, name: 'empty' };
+  expect(parse(empty)).toEqual(empty);
 });

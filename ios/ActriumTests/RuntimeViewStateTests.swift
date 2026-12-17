@@ -195,16 +195,35 @@ final class RuntimeViewStateTests: XCTestCase {
         let tabId = UUID()
         let windowId = UUID()
         let first = SingleTabRootIdentity(
-            tabId: tabId, windowId: windowId, runtimeFingerprint: "script.first", rebuildGeneration: 0
+            tabId: tabId, windowId: windowId, runtimeFingerprint: "script.first", rebuildGeneration: 0,
+            contentVariant: "guest"
         )
         let replacement = SingleTabRootIdentity(
-            tabId: tabId, windowId: windowId, runtimeFingerprint: "script.replacement", rebuildGeneration: 0
+            tabId: tabId, windowId: windowId, runtimeFingerprint: "script.replacement", rebuildGeneration: 0,
+            contentVariant: "guest"
         )
 
         XCTAssertNotEqual(first, replacement)
         XCTAssertEqual(first, SingleTabRootIdentity(
-            tabId: tabId, windowId: windowId, runtimeFingerprint: "script.first", rebuildGeneration: 0
+            tabId: tabId, windowId: windowId, runtimeFingerprint: "script.first", rebuildGeneration: 0,
+            contentVariant: "guest"
         ))
+    }
+
+    func testRootIdentitySeparatesTabBackedSystemPages() {
+        let tabId = UUID()
+        let windowId = UUID()
+
+        XCTAssertNotEqual(
+            SingleTabRootIdentity(
+                tabId: tabId, windowId: windowId, runtimeFingerprint: "system",
+                rebuildGeneration: 0, contentVariant: "history"
+            ),
+            SingleTabRootIdentity(
+                tabId: tabId, windowId: windowId, runtimeFingerprint: "system",
+                rebuildGeneration: 0, contentVariant: "bookmarks"
+            )
+        )
     }
 
     func testSameFingerprintKeepsRootIdentityAcrossGuestSessions() {
@@ -220,12 +239,16 @@ final class RuntimeViewStateTests: XCTestCase {
 
         XCTAssertEqual(fingerprint, RuntimeInstancePool.canonicalFingerprint(replacement.runtimeFingerprint))
         XCTAssertEqual(
-            SingleTabRootIdentity(tabId: tabId, windowId: windowId, runtimeFingerprint: fingerprint, rebuildGeneration: 0),
+            SingleTabRootIdentity(
+                tabId: tabId, windowId: windowId, runtimeFingerprint: fingerprint, rebuildGeneration: 0,
+                contentVariant: "guest"
+            ),
             SingleTabRootIdentity(
                 tabId: tabId,
                 windowId: windowId,
                 runtimeFingerprint: RuntimeInstancePool.canonicalFingerprint(replacement.runtimeFingerprint),
-                rebuildGeneration: 0
+                rebuildGeneration: 0,
+                contentVariant: "guest"
             )
         )
     }

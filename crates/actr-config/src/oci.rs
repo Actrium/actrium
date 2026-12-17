@@ -118,12 +118,17 @@ const fn default_memory_limit_bytes() -> i64 {
     256 * 1024 * 1024
 }
 
+/// Signed archive size including ZIP metadata, shared across workload profiles.
+pub const MAX_ARCHIVE_BYTES: u64 = 128 << 30;
+/// Cumulative unpacked payload budget.
+pub const MAX_UNPACKED_BYTES: u64 = 256 << 30;
+
 const fn default_package_bytes() -> u64 {
-    8 * 1024 * 1024 * 1024
+    MAX_ARCHIVE_BYTES
 }
 
 const fn default_unpack_bytes() -> u64 {
-    16 * 1024 * 1024 * 1024
+    MAX_UNPACKED_BYTES
 }
 
 const fn default_unpack_inodes() -> u64 {

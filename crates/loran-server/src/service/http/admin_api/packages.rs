@@ -926,7 +926,7 @@ pub(super) fn routes() -> Router<Arc<AdminApiState>> {
             "/admin/api/publisher-signing-requests",
             get(list)
                 .post(submit)
-                .layer(DefaultBodyLimit::max(upload::MAX_REQUEST_BYTES)),
+                .layer(DefaultBodyLimit::max(upload::max_request_bytes())),
         )
         .route(
             "/admin/api/publisher-signing-requests/check-manifest",

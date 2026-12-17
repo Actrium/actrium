@@ -17,6 +17,7 @@ import { TurnService } from "./pages/services/TurnService";
 import { SignalingService } from "./pages/services/SignalingService";
 import { IssuerService } from "./pages/services/IssuerService";
 import { SignerService } from "./pages/services/SignerService";
+import { VerifierService } from "./pages/services/VerifierService";
 import { PublisherRegistryPage } from "./pages/services/PublisherRegistryPage";
 import { Overview2Page } from "./pages/general/Overview2Page";
 import { RecordingSection } from "./pages/platform/RecordingSection";
@@ -66,6 +67,7 @@ export function App() {
             <Route path="services/signaling" element={<SignalingService />} />
             <Route path="services/issuer" element={<IssuerService />} />
             <Route path="services/signer" element={<SignerService />} />
+            <Route path="services/verifier" element={<VerifierService />} />
             <Route path="publishers" element={<PublisherRegistryPage />} />
             <Route path="services/asp" element={<AspService />} />
           </Route>

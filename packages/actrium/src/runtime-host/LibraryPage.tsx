@@ -1,7 +1,12 @@
 import React, { useMemo } from 'react';
-import { Image, Pressable, SectionList, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import { Image, Platform, Pressable, SectionList, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { historySections, historySiteLabel } from './history-sections';
 import type { BookmarkData, HistoryItemData, HistoryPageData } from './types';
+
+// The phone shell hosts this page below its own Favorites / History switcher,
+// so the row layout is tuned for the narrow iPhone width. iPad and the desktop
+// shells (macOS/Windows) keep the original wide, single-line title + address.
+const isPhone = Platform.OS === 'ios' && (Platform as { isPad?: boolean }).isPad !== true;
 
 type LibraryItem = HistoryItemData | BookmarkData;
 type LibraryPageProps = { actions: LibraryPageActions } & (
@@ -41,14 +46,14 @@ export function LibraryPage(props: LibraryPageProps) {
     <SectionList<LibraryItem, { title?: string }>
       key={page?.index}
       style={[styles.page, { backgroundColor: colors.pageBackground }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, isPhone && styles.contentPhone]}
       sections={sections}
       keyExtractor={item => item.id}
       stickySectionHeadersEnabled={false}
       ListHeaderComponent={
-        <View style={styles.pageHeader}>
+        <View style={[styles.pageHeader, isPhone && styles.pageHeaderPhone]}>
           <View accessible accessibilityRole="header" accessibilityLabel={title}>
-            <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
+            <Text style={[styles.title, isPhone && styles.titlePhone, { color: colors.text }]}>{title}</Text>
           </View>
           {page && page.count > 1 && actions.setPage ? (
             <HistoryPageControls page={page} setPage={actions.setPage} colors={colors} />
@@ -61,9 +66,10 @@ export function LibraryPage(props: LibraryPageProps) {
         </View>
       }
       renderSectionHeader={({ section }) => (
-        <View style={[styles.cardSides, styles.cardHeader, card]}>
+        <View style={[styles.cardSides, styles.cardHeader, isPhone && styles.cardHeaderPhone, card]}>
           {section.title ? (
-            <View accessible accessibilityRole="header" accessibilityLabel={section.title} style={styles.heading}>
+            <View accessible accessibilityRole="header" accessibilityLabel={section.title}
+              style={[styles.heading, isPhone && styles.headingPhone]}>
               <Text style={[styles.section, { color: colors.text }]}>{section.title}</Text>
             </View>
           ) : null}
@@ -116,12 +122,13 @@ function LibraryRow({
       style={[
         styles.cardSides,
         styles.row,
+        isPhone && styles.rowPhone,
         { backgroundColor: colors.background, borderColor: colors.border },
         showDivider && styles.rowDivider,
       ]}
     >
       {isVisit ? (
-        <Text style={[styles.time, { color: colors.secondary }]}>
+        <Text style={[styles.time, isPhone && styles.timePhone, { color: colors.secondary }]}>
           {item.visitTimeLabel ?? new Date(item.visitTime).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
         </Text>
       ) : null}
@@ -140,12 +147,14 @@ function LibraryRow({
             </Text>
           </View>
         ) : null}
-        <View style={styles.itemDetails}>
-          <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.itemTitle, { color: colors.text }]}>
+        <View style={[styles.itemDetails, isPhone && styles.itemDetailsPhone]}>
+          <Text numberOfLines={1} ellipsizeMode="tail"
+            style={[styles.itemTitle, isPhone && styles.itemTitlePhone, { color: colors.text }]}>
             {item.title}
           </Text>
           {address ? (
-            <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.url, { color: colors.secondary }]}>
+            <Text numberOfLines={1} ellipsizeMode="middle"
+              style={[styles.url, isPhone && styles.urlPhone, { color: colors.secondary }]}>
               {address}
             </Text>
           ) : null}
@@ -178,7 +187,10 @@ function RemoveButton({
       accessibilityRole="button"
       disabled={!onPress}
       onPress={onPress}
-      style={({ pressed }) => [styles.remove, !onPress && styles.disabled, pressed && { backgroundColor: colors.pressed }]}
+      style={({ pressed }) => [
+        styles.remove, isPhone && styles.removePhone, !onPress && styles.disabled,
+        pressed && { backgroundColor: colors.pressed },
+      ]}
     >
       <TrashIcon />
     </Pressable>
@@ -222,4 +234,20 @@ const styles = StyleSheet.create({
   initial: { fontSize: 11, fontWeight: '600' },
   remove: { marginLeft: 8, paddingHorizontal: 8, paddingVertical: 8, borderRadius: 5 },
   trashIcon: { width: 14, height: 14 },
+
+  // iPhone-only overrides. The phone hosts the list under its own switcher, so
+  // the page uses tighter side gutters and stacks the title above the address.
+  // The address no longer competes with a non-shrinking title for one line,
+  // which is what pushed the earlier rows past the right edge.
+  contentPhone: { paddingHorizontal: 16, paddingVertical: 16 },
+  pageHeaderPhone: { marginBottom: 12 },
+  titlePhone: { fontSize: 22 },
+  cardHeaderPhone: { paddingTop: 6 },
+  headingPhone: { paddingHorizontal: 16, paddingTop: 11, paddingBottom: 10 },
+  rowPhone: { minHeight: 54, paddingHorizontal: 14 },
+  timePhone: { width: 54 },
+  itemDetailsPhone: { flexDirection: 'column', alignItems: 'flex-start', gap: 2 },
+  itemTitlePhone: { flexShrink: 1, minWidth: 0 },
+  urlPhone: { flexGrow: 0, flexShrink: 1, minWidth: 0 },
+  removePhone: { marginLeft: 4 },
 });

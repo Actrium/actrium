@@ -8,7 +8,7 @@ export type TextPreview = {
   text: string | null;
 };
 
-export type AttachmentPreview = { fileId: string } & (
+export type AttachmentPreview = { fileId: string; exportFile?: () => Promise<{ saved: boolean }> } & (
   | { uri: string; name: string }
   | PdfSource
   | NativePreview

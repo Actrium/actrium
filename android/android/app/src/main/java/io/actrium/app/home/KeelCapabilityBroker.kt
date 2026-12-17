@@ -1,6 +1,5 @@
 package io.actrium.app.home
 
-import android.util.Base64
 import io.actrium.app.renderer.KeelCapabilityHandler
 import io.actrium.app.renderer.KeelCapabilityRequest
 import io.actrium.app.renderer.KeelCapabilityResult
@@ -43,8 +42,7 @@ class KeelCapabilityBroker(
     fun interface FileExporter {
         fun save(
             request: KeelCapabilityRequest,
-            name: String,
-            bytes: ByteArray,
+            input: JSONObject,
             completion: (KeelCapabilityResult) -> Unit,
         )
     }
@@ -285,15 +283,7 @@ class KeelCapabilityBroker(
                 completion(KeelCapabilityResult.success())
             }
             request.moduleId == "host:file-export" && request.method == "save" -> {
-                val name = input.getString("name")
-                val nameBytes = name.toByteArray(Charsets.UTF_8)
-                require(nameBytes.size in 1..255 && name != "." && name != ".." &&
-                    name.none { it == '/' || it == '\\' || it.isISOControl() }) {
-                    "The export name is invalid"
-                }
-                val bytes = Base64.decode(input.getString("base64"), Base64.DEFAULT)
-                require(bytes.size <= MAX_FILE_BYTES) { "The export exceeds the 7 MiB limit" }
-                fileExporter.save(request, name, bytes, completion)
+                fileExporter.save(request, input, completion)
             }
             request.moduleId == "host:clipboard" && request.method == "writeText" -> {
                 clipboardWriter.write(request, input.getString("text"), completion)
@@ -503,7 +493,6 @@ class KeelCapabilityBroker(
         private const val HEX = "0123456789abcdef"
         private const val DEFAULT_SERVICE_TIMEOUT_MS = 30_000L
         private const val MAX_SERVICE_TIMEOUT_MS = 300_000L
-        private const val MAX_FILE_BYTES = 7 * 1024 * 1024
         private const val MAX_SCROLL_CONTAINERS = 32
         private const val MAX_SCROLL_KEY_LENGTH = 128
         private const val MAX_SCROLL_OFFSET = 10_000_000.0

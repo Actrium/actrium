@@ -59,6 +59,9 @@ internal sealed class ActrWindowsHost(
             setTitle(title);
             return null;
         }
+        // Cleanup is scoped to this renderer and must remain possible after focus or grant loss.
+        if (method == "file.save" && input.GetProperty("action").GetString() == "abort")
+            return files.AbortExport(input);
         RequireActive();
         switch (method)
         {
@@ -77,7 +80,12 @@ internal sealed class ActrWindowsHost(
                 return CachedFile(input);
             case "file.save":
                 RequireGrant("host:file-export.save", cancellation);
-                return files.Save(input, () => RequireActiveGrant("host:file-export.save"));
+                return await files.SaveAsync(input, () =>
+                {
+                    RequireActiveGrant("host:file-export.save");
+                    if (input.GetProperty("action").GetString() == "reference")
+                        RequireActiveGrant("host:file-import.pick");
+                }, cancellation);
             default: throw new InvalidDataException("Unknown Windows Host operation.");
         }
     }

@@ -52,6 +52,25 @@ function DocumentBody({ preview, Markdown, dark }: Pick<DocumentProps, 'preview'
   </MarkdownBoundary>;
 }
 
+function ExportAction({ save, color, message }: {
+  save: () => Promise<{ saved: boolean }>; color: string; message: (text: string) => void;
+}) {
+  const [saving, setSaving] = React.useState(false);
+  async function onPress() {
+    if (saving) return;
+    setSaving(true);
+    message('');
+    try {
+      await save();
+    } catch {
+      message('Could not export this file.');
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <Action id="preview-export" label="Export" color={color} disabled={saving} onPress={onPress} />;
+}
+
 export function AttachmentPreview({ preview, Markdown, copy, close }: Props) {
   const dark = useColorScheme() === 'dark';
   const colors = dark ? night : light;
@@ -95,6 +114,7 @@ export function AttachmentPreview({ preview, Markdown, copy, close }: Props) {
       {text ? <Action id="preview-copy" label="Copy" title="Copy source" color={colors.key} onPress={copySource} /> : null}
       {'openExternal' in preview && <Action id="preview-open-external" label="Open in…" disabled={opening}
         onPress={openExternal} color={colors.key} />}
+      {preview.exportFile && <ExportAction save={preview.exportFile} color={colors.key} message={setMessage} />}
       <Action id="preview-close" label="Close" color={colors.key} onPress={close} />
     </View>
     {message ? <Text accessibilityLiveRegion="polite" style={{ color: colors.punctuation, margin: 12 }}>{message}</Text> : null}
