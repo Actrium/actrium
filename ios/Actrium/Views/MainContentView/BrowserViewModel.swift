@@ -819,13 +819,16 @@ class BrowserViewModel: ObservableObject {
     /// New Tab to Add List (for"Pop up first sheet, and then show in the list"(interactive)
     var pendingNewTab: Tab?
 
+    private func resolvedGroupId(_ groupId: UUID?) -> UUID? {
+        guard let groupId, tabGroups.contains(where: { $0.id == groupId }) else { return nil }
+        return groupId
+    }
+
     @discardableResult
     func addNewTab(focus: Bool = true, deferAppend: Bool = false, groupId: UUID? = nil) -> Tab {
         logger.debug("🆕 Start New Tab...")
 
-        let resolvedGroupId = groupId.flatMap { id in
-            tabGroups.contains(where: { $0.id == id }) ? id : nil
-        }
+        let resolvedGroupId = resolvedGroupId(groupId)
 
         // Create Default RN Tab (same as when application started)
         let newTab = Tab(
@@ -2034,7 +2037,7 @@ class BrowserViewModel: ObservableObject {
     // MARK: - .actr Apply Load
 
     /// From Local .actr Package to create a new tab and load basic information
-    func importACTRPackage(from fileURL: URL) {
+    func importACTRPackage(from fileURL: URL, groupId: UUID? = nil) {
         let resolvedURL = fileURL.standardizedFileURL
         guard FileManager.default.fileExists(atPath: resolvedURL.path) else {
             logger.error(" Not found .actr Documents:\(resolvedURL.path)")
@@ -2107,7 +2110,8 @@ class BrowserViewModel: ObservableObject {
                     permissions: manifestInfo.permissions,
                     capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                     leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
-                    rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible
+                    rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
+                    groupId: groupId
                 )
             }
             // Legacy: Double Engine Structure
@@ -2124,7 +2128,8 @@ class BrowserViewModel: ObservableObject {
                     permissions: manifestInfo.permissions,
                     capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                     leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
-                    rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible
+                    rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
+                    groupId: groupId
                 )
             } else if let script = guestScript {
                 // Old architecture: one compatible guest.js
@@ -2137,7 +2142,8 @@ class BrowserViewModel: ObservableObject {
                     contractName: manifestInfo.contractName,
                     contractVersion: manifestInfo.contractVersion,
                     permissions: manifestInfo.permissions,
-                    capabilityManifestJSON: manifestInfo.capabilityManifestJSON
+                    capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
+                    groupId: groupId
                 )
             } else {
                 // No script, display application information page
@@ -2151,7 +2157,8 @@ class BrowserViewModel: ObservableObject {
                     title: tabTitle,
                     sourceURL: resolvedURL,
                     appId: manifestInfo.appId,
-                    htmlContent: html
+                    htmlContent: html,
+                    groupId: groupId
                 )
             }
         } catch {
@@ -2166,7 +2173,8 @@ class BrowserViewModel: ObservableObject {
                 title: resolvedURL.deletingPathExtension().lastPathComponent,
                 sourceURL: resolvedURL,
                 htmlContent: fallbackHTML,
-                recordsHistory: false
+                recordsHistory: false,
+                groupId: groupId
             )
         }
     }
@@ -2351,7 +2359,7 @@ class BrowserViewModel: ObservableObject {
 
     /// Load from development directory (not packaged .actr)
     /// Used for hot-reload development workflow and bookmark/history loading
-    func loadFromDevDirectory(_ directoryURL: URL) {
+    func loadFromDevDirectory(_ directoryURL: URL, groupId: UUID? = nil) {
         guard FileManager.default.fileExists(atPath: directoryURL.path) else {
             logger.error(" Can not get folder: %s: %s\(directoryURL.path)")
             return
@@ -2396,7 +2404,8 @@ class BrowserViewModel: ObservableObject {
                         capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                         leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
                         rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
-                        localStorageOrigin: storageOrigin
+                        localStorageOrigin: storageOrigin,
+                        groupId: groupId
                     )
                 } else if leftPanelScript != nil || rightPanelScript != nil {
                     self?.appendRuntimeTab(
@@ -2411,7 +2420,8 @@ class BrowserViewModel: ObservableObject {
                         capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                         leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
                         rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
-                        localStorageOrigin: storageOrigin
+                        localStorageOrigin: storageOrigin,
+                        groupId: groupId
                     )
                 } else if let script = guestScript {
                     self?.appendRuntimeTab(
@@ -2423,7 +2433,8 @@ class BrowserViewModel: ObservableObject {
                         contractVersion: manifestInfo.contractVersion,
                         permissions: manifestInfo.permissions,
                         capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
-                        localStorageOrigin: storageOrigin
+                        localStorageOrigin: storageOrigin,
+                        groupId: groupId
                     )
                 } else {
                     logger.warning(" [loadFromDevDirectory] No script file found")
@@ -2492,19 +2503,20 @@ class BrowserViewModel: ObservableObject {
     @discardableResult
     func openHistoryEntry(_ url: URL, inNewTab: Bool = false, groupId: UUID? = nil) -> HistoryEntryRoute? {
         guard let route = Self.historyEntryRoute(for: url) else { return nil }
+        let targetGroupId = groupId ?? (inNewTab ? nil : currentTab?.groupId)
         switch route {
         case .web(let url):
-            let tab = inNewTab ? addNewTab(groupId: groupId) : (currentTab ?? addNewTab(groupId: groupId))
+            let tab = inNewTab ? addNewTab(groupId: targetGroupId) : (currentTab ?? addNewTab(groupId: targetGroupId))
             navigateCurrentTabToWebURL(url, tabId: tab.id)
         case .realm(let route):
             if inNewTab {
-                addNewTab(groupId: groupId)
+                addNewTab(groupId: targetGroupId)
             }
             openRealmRoute(route)
         case .localPackage(let url):
-            importACTRPackage(from: url)
+            importACTRPackage(from: url, groupId: targetGroupId)
         case .localDirectory(let url):
-            loadFromDevDirectory(url)
+            loadFromDevDirectory(url, groupId: targetGroupId)
         }
         return route
     }
@@ -2513,9 +2525,7 @@ class BrowserViewModel: ObservableObject {
     @discardableResult
     func duplicateTab(_ tab: Tab) -> Tab? {
         guard let url = tab.url, let route = Self.historyEntryRoute(for: url) else { return nil }
-        let groupId = tab.groupId.flatMap { id in
-            tabGroups.contains { $0.id == id } ? id : nil
-        }
+        let groupId = resolvedGroupId(tab.groupId)
         switch route {
         case .web(let webURL):
             let newTab = addNewTab(groupId: groupId)
@@ -2526,10 +2536,11 @@ class BrowserViewModel: ObservableObject {
             openRealmRoute(realmRoute)
             return newTab
         case .localPackage(let localURL):
-            importACTRPackage(from: localURL)
-            return nil
+            let previousIds = Set(tabs.map(\.id))
+            importACTRPackage(from: localURL, groupId: groupId)
+            return tabs.last(where: { !previousIds.contains($0.id) })
         case .localDirectory(let localURL):
-            loadFromDevDirectory(localURL)
+            loadFromDevDirectory(localURL, groupId: groupId)
             return nil
         }
     }
@@ -2565,7 +2576,8 @@ class BrowserViewModel: ObservableObject {
         recordsHistory: Bool = true,
         localStorageOrigin: String? = nil,
         localStoragePublisherIdentity: String? = nil,
-        preparedLocalStorage: PreparedLocalStorage? = nil
+        preparedLocalStorage: PreparedLocalStorage? = nil,
+        groupId: UUID? = nil
     ) {
         // Same-tab replace (actr:// discovery funnel): update the originating
         // tab in place so the address bar replaces instead of a second tab
@@ -2641,6 +2653,7 @@ class BrowserViewModel: ObservableObject {
             url: realmAddress ?? sourceURL,
             appId: appId,
             htmlContent: htmlContent,
+            groupId: resolvedGroupId(groupId),
             guestScript: guestScript,
             leftPanelScript: leftPanelScript,
             rightPanelScript: rightPanelScript,
@@ -2684,6 +2697,7 @@ class BrowserViewModel: ObservableObject {
             object: nil,
             userInfo: tabOpenedUserInfo(for: newTab)
         )
+        saveTabs()
         // Realm visits are recorded once, after their final activation below.
         recordVisit(newTab, when: recordsHistory && realmAddress == nil)
     }

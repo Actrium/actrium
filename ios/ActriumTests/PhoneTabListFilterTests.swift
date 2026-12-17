@@ -1,4 +1,6 @@
+import CryptoKit
 import XCTest
+import ZIPFoundation
 import ActriumCore
 @testable import Actrium
 
@@ -201,5 +203,192 @@ final class PhoneTabListFilterTests: XCTestCase {
             PhoneTabListFilter.tabs(viewModel.tabs, inGroup: group.id, query: "", displayTitle: \.title).map(\.id),
             [viewModel.currentTab?.id].compactMap { $0 }
         )
+    }
+
+    @MainActor
+    func testLocalPackageOpenInNewTabAndDuplicatePreserveAndValidateGroup() throws {
+        let defaults = UserDefaults.standard
+        let originalTabs = defaults.data(forKey: "persistedTabs")
+        let originalGroups = defaults.data(forKey: "persistedTabGroups")
+        let fixture = try Self.makeLocalGuestFixture(prefix: "grouped-local-package")
+        defer {
+            try? FileManager.default.removeItem(at: fixture.root)
+            defaults.set(originalTabs, forKey: "persistedTabs")
+            defaults.set(originalGroups, forKey: "persistedTabGroups")
+        }
+
+        let viewModel = BrowserViewModel(historyVisitRecorder: { _ in })
+        let ungroupedBefore = PhoneTabListFilter.ungroupedCount(in: viewModel.tabs)
+        let group = viewModel.createGroup(name: "Local Packages")
+
+        let route = viewModel.openHistoryEntry(fixture.archiveURL, inNewTab: true, groupId: group.id)
+        XCTAssertEqual(route, .localPackage(fixture.archiveURL.standardizedFileURL))
+
+        let openedTab = try XCTUnwrap(viewModel.currentTab)
+        XCTAssertEqual(openedTab.groupId, group.id)
+        XCTAssertEqual(openedTab.url, fixture.archiveURL.standardizedFileURL)
+        XCTAssertEqual(PhoneTabListFilter.ungroupedCount(in: viewModel.tabs), ungroupedBefore)
+        XCTAssertEqual(
+            PhoneTabListFilter.initialGroupId(for: viewModel.currentTab, groups: viewModel.tabGroups),
+            group.id
+        )
+
+        let persistedData = try XCTUnwrap(defaults.data(forKey: "persistedTabs"))
+        let persistedTabs = try JSONDecoder().decode([PersistedTab].self, from: persistedData)
+        XCTAssertEqual(persistedTabs.first(where: { $0.id == openedTab.id })?.groupId, group.id)
+
+        let duplicatedTab = try XCTUnwrap(viewModel.duplicateTab(openedTab))
+        XCTAssertNotEqual(duplicatedTab.id, openedTab.id)
+        XCTAssertEqual(duplicatedTab.groupId, group.id)
+        XCTAssertEqual(PhoneTabListFilter.ungroupedCount(in: viewModel.tabs), ungroupedBefore)
+        XCTAssertEqual(
+            PhoneTabListFilter.tabs(viewModel.tabs, inGroup: group.id, query: "", displayTitle: \.title).map(\.id),
+            [openedTab.id, duplicatedTab.id]
+        )
+
+        _ = viewModel.openHistoryEntry(fixture.archiveURL, inNewTab: true, groupId: UUID())
+        let staleGroupTab = try XCTUnwrap(viewModel.currentTab)
+        XCTAssertNotEqual(staleGroupTab.id, duplicatedTab.id)
+        XCTAssertNil(staleGroupTab.groupId)
+    }
+
+    @MainActor
+    func testLocalDirectoryOpenInNewTabAndDuplicatePreserveAndValidateGroup() async throws {
+        let defaults = UserDefaults.standard
+        let originalTabs = defaults.data(forKey: "persistedTabs")
+        let originalGroups = defaults.data(forKey: "persistedTabGroups")
+        let fixture = try Self.makeLocalGuestFixture(prefix: "grouped-local-directory")
+        defer {
+            try? FileManager.default.removeItem(at: fixture.root)
+            defaults.set(originalTabs, forKey: "persistedTabs")
+            defaults.set(originalGroups, forKey: "persistedTabGroups")
+        }
+
+        let viewModel = BrowserViewModel(historyVisitRecorder: { _ in })
+        let ungroupedBefore = PhoneTabListFilter.ungroupedCount(in: viewModel.tabs)
+        let group = viewModel.createGroup(name: "Dev Guests")
+
+        let route = viewModel.openHistoryEntry(fixture.directoryURL, inNewTab: true, groupId: group.id)
+        XCTAssertEqual(route, .localDirectory(fixture.directoryURL.standardizedFileURL))
+        await Self.flushMainQueue()
+
+        let openedTab = try XCTUnwrap(viewModel.currentTab)
+        XCTAssertEqual(openedTab.groupId, group.id)
+        XCTAssertEqual(openedTab.url, fixture.directoryURL)
+        XCTAssertEqual(PhoneTabListFilter.ungroupedCount(in: viewModel.tabs), ungroupedBefore)
+        XCTAssertEqual(
+            PhoneTabListFilter.initialGroupId(for: viewModel.currentTab, groups: viewModel.tabGroups),
+            group.id
+        )
+
+        let persistedData = try XCTUnwrap(defaults.data(forKey: "persistedTabs"))
+        let persistedTabs = try JSONDecoder().decode([PersistedTab].self, from: persistedData)
+        XCTAssertEqual(persistedTabs.first(where: { $0.id == openedTab.id })?.groupId, group.id)
+
+        _ = viewModel.duplicateTab(openedTab)
+        await Self.flushMainQueue()
+
+        let duplicatedTab = try XCTUnwrap(viewModel.currentTab)
+        XCTAssertNotEqual(duplicatedTab.id, openedTab.id)
+        XCTAssertEqual(duplicatedTab.groupId, group.id)
+        XCTAssertEqual(PhoneTabListFilter.ungroupedCount(in: viewModel.tabs), ungroupedBefore)
+        XCTAssertEqual(
+            PhoneTabListFilter.tabs(viewModel.tabs, inGroup: group.id, query: "", displayTitle: \.title).map(\.id),
+            [openedTab.id, duplicatedTab.id]
+        )
+
+        // Validate against tabGroups at tab creation time: if the target group
+        // disappears before the queued directory append runs, fall back to nil.
+        let transientGroup = viewModel.createGroup(name: "Transient")
+        _ = viewModel.openHistoryEntry(fixture.directoryURL, inNewTab: true, groupId: transientGroup.id)
+        viewModel.deleteGroup(groupId: transientGroup.id)
+        await Self.flushMainQueue()
+
+        let fallbackTab = try XCTUnwrap(viewModel.currentTab)
+        XCTAssertNotEqual(fallbackTab.id, duplicatedTab.id)
+        XCTAssertNil(fallbackTab.groupId)
+    }
+
+    private static func flushMainQueue() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    private static func makeLocalGuestFixture(
+        prefix: String
+    ) throws -> (root: URL, directoryURL: URL, archiveURL: URL) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        let directoryURL = root.appendingPathComponent("FixtureGuest", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directoryURL.appendingPathComponent("workload", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        let guestData = Data("globalThis.groupedLocalGuestFixture = true;\n".utf8)
+        let capabilitiesData = Data("""
+            {"schemaVersion":1,"guestEntry":"workload/guest.js","keelApi":"1.0","imports":[],"hostModules":{}}
+            """.utf8)
+        try guestData.write(to: directoryURL.appendingPathComponent("workload/guest.js"))
+        try capabilitiesData.write(to: directoryURL.appendingPathComponent("workload/capabilities.json"))
+
+        func sha256Hex(_ data: Data) -> String {
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+
+        let manifest = """
+            format = "actr-package/2"
+
+            [actr]
+            publisher = "dev"
+            name = "grouped-local-guest"
+            version = "1.0.0"
+
+            [workload]
+            profile = "keel.guest/1"
+            entry = "workload/guest.js"
+
+            [workload.keel]
+            runtime = "js"
+            guest-api = "keel.guest/1"
+            capabilities = "workload/capabilities.json"
+
+            [host]
+            profile = "actr.host/1"
+            api = "^1"
+            required-capabilities = []
+
+            [signature]
+            algorithm = "ed25519"
+            key-id = "actr-pub-0000000000000000"
+
+            [[files]]
+            path = "workload/guest.js"
+            role = "workload"
+            media-type = "text/javascript"
+            size = \(guestData.count)
+            sha256 = "\(sha256Hex(guestData))"
+
+            [[files]]
+            path = "workload/capabilities.json"
+            role = "profile"
+            media-type = "application/json"
+            size = \(capabilitiesData.count)
+            sha256 = "\(sha256Hex(capabilitiesData))"
+            """
+        try manifest.write(
+            to: directoryURL.appendingPathComponent("manifest.toml"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let archiveURL = root.appendingPathComponent("FixtureGuest.actr")
+        try FileManager.default.zipItem(
+            at: directoryURL,
+            to: archiveURL,
+            shouldKeepParent: false
+        )
+        return (root, directoryURL, archiveURL)
     }
 }
