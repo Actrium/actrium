@@ -82,14 +82,19 @@ export function PublishedServices({
   const [formProfile, setFormProfile] = useState<{ selection: string; fields: PackageProfileField[] } | null>(null);
   const [profileError, setProfileError] = useState("");
   const [profileRetry, setProfileRetry] = useState(0);
-  const selection = `${source}/${release}`;
-  const fields = formProfile?.selection === selection ? formProfile.fields : null;
+  const releases = (source === "local"
+    ? localReleases.map(({ actr_type, runtime, ...item }) => ({ ...item, type: actr_type, profile: runtime }))
+    : externalReleases
+  ).filter((item) => serviceProfiles.includes(item.profile));
+  const canPreview = (item: typeof releases[number]) =>
+    !!item.signing_key_id && item.profile_href === `/actr/publisher/v1/packages/${item.sha256}/profile`;
+  const selectedRelease = releases.find((item) => item.sha256 === release && canPreview(item));
+  const selectedProfile = selectedRelease?.profile;
+  const selectedType = selectedRelease?.type;
+  const selectedKey = selectedRelease?.signing_key_id;
+  const selection = JSON.stringify([source, release, selectedType, selectedProfile, selectedKey]);
+  const fields = selectedRelease && formProfile?.selection === selection ? formProfile.fields : null;
   const attempt = useRef<{ fingerprint: string; id: string } | null>(null);
-  const local = source === "local" ? localReleases.find((item) => item.sha256 === release) : undefined;
-  const external = source !== "local" ? externalReleases.find((item) => item.sha256 === release) : undefined;
-  const selectedProfile = local?.runtime ?? external?.profile;
-  const selectedType = local?.actr_type ?? external?.type;
-  const selectedKey = local?.signing_key_id ?? external?.signing_key_id;
   const availablePools = (inventory?.pools ?? []).filter((pool) => pool.online && pool.enabled && (pool.backend !== "kubernetes" || pool.storage_class) && !!selectedProfile && pool.profiles.includes(selectedProfile));
   const selectedPool = availablePools.find((pool) => pool.id === poolId);
 
@@ -136,10 +141,12 @@ export function PublishedServices({
     attempt.current = null;
 
     async function load() {
-      if (!selectedType || !selectedProfile) return;
+      if (!selectedType || !selectedProfile || !selectedKey) {
+        throw new Error("Select a release with a signed Package Profile.");
+      }
       const document = await api.aspPackageProfile(release, source, controller.signal);
       const publisher = selectedType.split("/")[0];
-      if (!selectedKey || selectedKey !== document.signature.key_id) throw new Error("Release and Package Profile signing keys differ.");
+      if (selectedKey !== document.signature.key_id) throw new Error("Release and Package Profile signing keys differ.");
       const key = await api.publisherKey(publisher, selectedKey, controller.signal);
       const fields = await verifyPackageProfile(document, release, selectedType, selectedProfile, key);
       if (!controller.signal.aborted) setFormProfile({ selection, fields });
@@ -437,29 +444,24 @@ export function PublishedServices({
                     ? "Loading releases…"
                     : "Select a published actr package"}
                 </option>
-                {source === "local" &&
-                  localReleases
-                    .filter((item) => serviceProfiles.includes(item.runtime))
-                    .map((item) => (
-                      <option key={item.sha256} value={item.sha256}>
-                        {item.actr_type} · {item.sha256.slice(0, 12)}
-                      </option>
-                    ))}
-                {source !== "local" &&
-                  externalReleases
-                    .filter((item) => serviceProfiles.includes(item.profile))
-                    .map((item) => (
-                      <option key={item.sha256} value={item.sha256}>
-                        {item.type} · {item.sha256.slice(0, 12)}
-                      </option>
-                    ))}
+                {releases.map((item) => (
+                  <option key={item.sha256} value={item.sha256} disabled={!canPreview(item)}>
+                    {item.type} · {item.sha256.slice(0, 12)}{canPreview(item) ? "" : " · Download only"}
+                  </option>
+                ))}
               </select>
             </label>
+            {releases.some((item) => !canPreview(item)) && (
+              <p className="text-sm text-amber-800">
+                Download-only releases need a Package Profile signed with the Publisher release key.
+                Ask the Publisher to republish them, even if they have no configuration fields.
+              </p>
+            )}
             <button
               type="button"
               className={managementButton.secondary}
               disabled={busy || loadingReleases}
-              onClick={() => setReleaseRefresh((value) => value + 1)}
+              onClick={() => { setRelease(""); setReleaseRefresh((value) => value + 1); }}
             >
               <RefreshCw size={14} /> Refresh releases
             </button>

@@ -31,6 +31,8 @@ export default defineConfig({
       "/admin/api": "http://localhost:80",
       "/admin/health": "http://localhost:80",
       "/actr/ice-config": "http://localhost:80",
+      "/actr/publisher/v1/packages/": "http://localhost:80",
+      "/registry/publishers/": "http://localhost:80",
     },
   },
   build: {

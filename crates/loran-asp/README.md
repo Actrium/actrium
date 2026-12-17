@@ -55,6 +55,9 @@ python3 crates/loran-asp/deploy/build-bundled-echo.py \
   --oci-architecture amd64 --output crates/loran-asp/deploy/catalog
 ```
 
+Before preparing a named built-in Service, publish the same signed Service
+archive on the configured Loran origin with its Publisher release signer.
+ASP requires a matching signed Package Profile even for an empty form.
 The published catalog maps each release to immutable archive bytes. Preserve
 previous releases in the catalog and image while any deployment depends on
 their digests. For a WASM-only staging run, omit the OCI guest options.
@@ -265,7 +268,14 @@ updates must follow the accepted rotation chain. The origin serves the public
 inventory at `/actr/publisher/v1/packages` and signed archives at
 `/actr/publisher/v1/packages/{sha256}`.
 
+Each Service needs a [signed Package Profile](../../docs/architecture/workload-package-profile.md)
+at the inventory's `profile_href`. Older releases without a profile are
+download-only until their Publisher republishes them with the release key.
+
 Choose the Publisher under **Prepare Service** and select a published digest.
+Preview verifies the signed fields without fetching the archive or requiring
+a local Loran Package Store. At Prepare, ASP compares those fields with the
+verified manifest and privacy contract before accepting any configuration.
 ASP checks the archive size, SHA-256, manifest identity, profile, and signature
 before publishing the verified copy in its cache. The signing key is resolved
 from the Publisher Registry for the release's Publisher and key ID. The

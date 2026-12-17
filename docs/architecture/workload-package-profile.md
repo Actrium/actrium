@@ -29,10 +29,27 @@ They support browser clients without cookies or an Admin token.
    encoding of the remaining object. The signed `kind` identifies the
    profile. The archive signature still covers its original TOML manifest.
 
-Only render configuration fields after verification. ASP still validates
-the submitted values against the actual verified archive. External sources
-must serve their own signed profiles. The authenticated ASP adapter checks
-the projection against the verified external archive.
+## Preparing a Service
+
+Every new Service preparation requires a Package Profile signed by the
+release key, including a Service with `fields: []`. A release without a
+`profile_href` remains available for download. Admin disables it in the
+Prepare picker. A link advertises a profile, and successful verification
+enables the form. A missing document, invalid signature or revoked key
+blocks preparation.
+
+For an external source, Admin passes the registered `publisher_id` to the
+authenticated ASP adapter. ASP reads the inventory and profile from that
+origin, resolves the release key through the Registry and checks the
+signature, digest, Actr type and runtime. This preview requires neither a
+local Loran Package Store nor a download of the archive.
+
+At Prepare, ASP independently verifies the current signed profile and the
+archive, including cached archives. It derives the expected document from
+the verified manifest and privacy contract. The entire unsigned document
+and signing key ID must match. ASP validates the submitted values and
+resource pool grants before reserving the Service. Inline application
+creation performs the same checks for each new Service.
 
 ## Publisher declarations
 
@@ -88,9 +105,16 @@ Before upgrading, remove `services.packages.package_profile_signer` and set
 must correspond to an active package key registered for that domain.
 App and Publisher identity signing keys retain their separate roles.
 The former authenticated `profile-keys` endpoint is superseded by the
-Publisher Registry. The v1 JSON signing format is unchanged. Publish new
-releases to replace profiles signed with a separate key. An archive-only store without release keys
-can still distribute signed packages without configuration fields.
+Publisher Registry. The v1 JSON signing format is unchanged.
+
+For existing archives and profiles signed with the former separate key,
+configure the Publisher's active release signer and republish the Service.
+Check that the inventory advertises `profile_href` for the new release and
+refresh the Admin release list. For a named built-in Service, publish its
+exact archive digest on the configured Loran origin. External Publishers
+must upgrade their own inventory and publish matching signed profiles.
+An archive-only store can still distribute signed packages without
+configuration fields. Public reads never generate missing profiles.
 
 Set `services.asp.workload_config_key_file` to a private file containing a
 32-byte key encoded as hex. Keep the key available for prepared and running

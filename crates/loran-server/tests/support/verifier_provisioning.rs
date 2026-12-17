@@ -453,6 +453,31 @@ async fn start_with_default() -> DefaultFixture {
     }
 }
 
+#[tokio::test]
+#[serial]
+async fn package_profile_routes_external_requests_without_a_local_store() {
+    let DefaultFixture { instance, .. } = start_with_default().await;
+    let base = instance.harness.base_url();
+    let client = test_http_client();
+    let token = admin_token(&client, &base).await;
+    let url = format!(
+        "{base}/admin/api/services/asp/package-profile?service_digest={}",
+        "a".repeat(64)
+    );
+    let get = |url: String| client.get(url).bearer_auth(&token).send();
+    assert_eq!(
+        get(url.clone()).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // An unknown external ID must reach ASP's publisher registry instead of failing
+    // at the missing local store. The ASP tests exercise a registered HTTP source.
+    let response = get(format!("{url}&publisher_id={}", Uuid::new_v4()))
+        .await
+        .unwrap();
+    let body = json_response(response, StatusCode::CONFLICT).await;
+    assert_eq!(body["error"], "unknown actr publisher");
+}
+
 /// Pause only the admin RPC. Forward health checks, key provisioning and
 /// signing to the disposable Loran's real Signer without waiting on this gate.
 #[tokio::test]

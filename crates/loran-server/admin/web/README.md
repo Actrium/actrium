@@ -55,6 +55,13 @@ Remove the old `services.packages.package_profile_signer` setting before upgradi
 "publisher.example" = 42
 ```
 
+**Prepare actr** requires a release-key-signed Package Profile, including
+for Services with no parameters. Republish download-only releases and
+releases using the old profile key, then refresh the list. For an external
+Publisher, ask its operator to publish the profile and advertise
+`profile_href`. An external preview uses the registered source without
+requiring a local package store.
+
 Use `services.packages.store` to set the Package Store location. When Publisher
 signing is configured, the default is `package-store` under `sqlite_path`.
 Loran keeps the reviewed files privately until publication and stores the
@@ -105,3 +112,12 @@ the resource budget, then click **Prepare Service**. In **Applications**,
 choose **Create with prepared Service**, select a template and a prepared
 Service for each package. Services in one Application may use different pools.
 Open the resulting Application to see the bindings and launch Actrium.
+
+### Check the development proxy and Package Profile form
+
+Run `node scripts/test-package-profile.mjs` for Web Crypto verification.
+With Playwright and Chromium installed, run `node scripts/e2e-package-profile.mjs`
+from this directory. The test starts Vite with a temporary backend and
+checks the local and external forms, including tampered and missing profiles.
+Set `PLAYWRIGHT_MODULE` and `CHROMIUM_EXECUTABLE` to override the default
+installation paths.

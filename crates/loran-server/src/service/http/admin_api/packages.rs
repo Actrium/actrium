@@ -650,6 +650,7 @@ pub(super) async fn list_local_published(
                 actr_type,
                 runtime,
                 signing_key_id: None,
+                profile_href: None,
                 sha256,
                 href,
                 source_id: Some("local".to_owned()),

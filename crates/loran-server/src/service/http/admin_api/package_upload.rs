@@ -58,6 +58,8 @@ pub(super) struct PublishedPackage {
     pub(super) runtime: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) signing_key_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) profile_href: Option<String>,
     pub(super) sha256: String,
     pub(super) href: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -237,6 +239,9 @@ impl PackageUploads {
                         actr_type: entry.actr_type,
                         runtime: entry.runtime,
                         signing_key_id: entry.signing_key_id.filter(|_| entry.has_profile),
+                        profile_href: entry
+                            .has_profile
+                            .then(|| loran_asp::package_profile::path(&sha256)),
                         href: uploads.artifact_href(&sha256),
                         sha256,
                         source_id: Some("local".to_owned()),
@@ -320,7 +325,7 @@ impl PackageUploads {
                 };
                 if size > 0 {
                     releases.push(PublicRelease {
-                        profile_href: entry.has_profile.then(||format!("/actr/publisher/v1/packages/{sha256}/profile")),
+                        profile_href: entry.has_profile.then(|| loran_asp::package_profile::path(&sha256)),
                         actor_type: entry.actr_type,
                         sha256,
                         profile: entry.runtime,

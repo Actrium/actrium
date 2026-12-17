@@ -96,6 +96,8 @@ struct RemoteRelease {
     #[serde(default)]
     signing_key_id: Option<String>,
     #[serde(default)]
+    profile_href: Option<String>,
+    #[serde(default)]
     href: Option<String>,
 }
 
@@ -319,6 +321,9 @@ async fn fetch_remote_packages(
             actr_type: item.actor_type,
             runtime: item.profile,
             signing_key_id: item.signing_key_id,
+            profile_href: item
+                .profile_href
+                .filter(|path| path == &loran_asp::package_profile::path(&item.sha256)),
             sha256: item.sha256,
             href,
             source_id: Some(source_id.to_owned()),

@@ -15,6 +15,7 @@ use asp_protocol::artifact::validate_digest;
 
 use crate::{
     catalog::{Catalog, verify_front_selection},
+    package_profile::{self, VerifiedProfile},
     protocol::{Artifact, Deployment, Package, PublishedRelease, StartPublished},
     store::{Service, Store},
 };
@@ -102,6 +103,16 @@ impl Loran {
             .await
     }
 
+    pub(crate) async fn service_profile(
+        &self,
+        artifact: &Artifact,
+        runtime: &str,
+    ) -> Result<VerifiedProfile> {
+        validate_digest(&artifact.sha256)?;
+        let url = self.admin.join(&package_profile::path(&artifact.sha256))?;
+        VerifiedProfile::fetch(self.client.get(url), artifact, runtime).await
+    }
+
     pub async fn prepare_package(
         &self,
         service_digest: &str,
@@ -119,7 +130,11 @@ impl Loran {
             "selected release is not a supported Service"
         );
         let profile = service.profile.clone();
+        let signed = self.service_profile(&service.artifact, &profile).await?;
         let service = self.cache_published(service, catalog).await?;
+        signed
+            .check_archive(catalog.path(service_digest)?, service_digest.to_owned())
+            .await?;
         let front = if let Some(digest) = front_digest {
             validate_digest(digest)?;
             let release = self.published_release(&token, digest).await?;

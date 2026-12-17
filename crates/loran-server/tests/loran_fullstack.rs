@@ -473,6 +473,38 @@ async fn admin_http_upload_serves_only_verified_packages_and_reuses_segments() {
         packages_list
     );
     assert!(entry.is_file());
+    // Older catalogs have no has_profile flag. Neither they nor new archive-only
+    // uploads may advertise a form, even if the Service takes no parameters.
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&entry).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("has_profile");
+    fs::write(&entry, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let inventory: Vec<Value> = client
+        .get(format!("{base}/admin/api/services/asp/published"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(inventory.len(), 2);
+    for release in inventory {
+        assert!(release.get("profile_href").is_none());
+        let digest = release["sha256"].as_str().unwrap();
+        assert_eq!(
+            client
+                .get(format!(
+                    "{base}/actr/publisher/v1/packages/{digest}/profile"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
     harness.shutdown();
 }
 
@@ -6844,7 +6876,7 @@ async fn check_service_profile(
     token: &str,
     publisher: &str,
     key_id: &str,
-) {
+) -> String {
     use reqwest::multipart::{Form, Part};
     use sha2::{Digest, Sha256};
 
@@ -6919,6 +6951,26 @@ async fn check_service_profile(
         .json()
         .await
         .unwrap();
+    let releases: Vec<Value> = client
+        .get(format!("{base}/admin/api/services/asp/published"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let item = releases
+        .iter()
+        .find(|item| item["sha256"] == digest)
+        .unwrap();
+    assert_eq!(
+        item["profile_href"],
+        format!("/actr/publisher/v1/packages/{digest}/profile")
+    );
+    assert_eq!(item["signing_key_id"], key_id);
     assert_eq!(profile["signature"]["key_id"], key_id);
     assert_eq!(profile["package"]["workload_profile"], "actr.native/1");
     assert_eq!(
@@ -6927,6 +6979,7 @@ async fn check_service_profile(
             "name":"credential","type":"string","required":true,"sensitive":true,"input":"password"
         }])
     );
+    digest.to_owned()
 }
 
 #[tokio::test]
@@ -6952,9 +7005,10 @@ async fn publisher_validates_manifest_files_and_signs_while_another_upload_is_st
     .await;
     let base = harness.base_url();
     let client = test_http_client();
+    let password = "testpassword123";
     let login: Value = client
         .post(format!("{base}/admin/api/auth/login"))
-        .json(&json!({ "password": "testpassword123" }))
+        .json(&json!({ "password": password }))
         .send()
         .await
         .unwrap()
@@ -7630,7 +7684,42 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         profile["profile"]["app"]["application_template_id"],
         template_id
     );
-    check_service_profile(&client, &base, token, publisher, &manifest.signature.key_id).await;
+    let service_digest =
+        check_service_profile(&client, &base, token, publisher, &manifest.signature.key_id).await;
+    // Exercise ASP directly, without a browser. A cached archive still requires
+    // its signed release profile on each new preparation.
+    let descriptor: actr_protocol::AuthorityDescriptor = client
+        .get(format!("{base}/.well-known/actr"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let loran = loran_asp::loran::Loran::new(
+        base.parse().unwrap(),
+        password.into(),
+        Some(&harness.tmp.path().join("tls-cert.pem")),
+        descriptor.app_signing_keys.unwrap(),
+        PROVIDER_ID.into(),
+        base.parse().unwrap(),
+    )
+    .unwrap();
+    let cache = loran_asp::catalog::Catalog::default()
+        .with_cache(harness.tmp.path().join("asp-cache"))
+        .unwrap();
+    let prepare_service = || loran.prepare_package(&service_digest, None, &cache);
+    assert_eq!(
+        prepare_service().await.unwrap().service.sha256,
+        service_digest
+    );
+    let service_profile = profiles_dir.join(format!("{service_digest}.json"));
+    let original_service = fs::read(&service_profile).unwrap();
+    fs::remove_file(&service_profile).unwrap();
+    assert!(prepare_service().await.is_err());
+    fs::write(&service_profile, original_service).unwrap();
 
     // Public reads cannot regenerate a damaged profile or serve it after suspension.
     let original = fs::read(&staged).unwrap();

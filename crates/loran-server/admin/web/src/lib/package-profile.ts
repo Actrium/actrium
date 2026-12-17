@@ -39,6 +39,20 @@ function decode(value: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/")), (byte) => byte.charCodeAt(0));
 }
 
+// External forms are rendered before the archive is available. Restrict signed
+// field definitions to the controls and values supported by the deployment API.
+function validField(field: PackageProfileField): boolean {
+  if (!field || typeof field.name !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(field.name)
+      || typeof field.required !== "boolean"
+      || (field.description !== undefined && typeof field.description !== "string")) return false;
+  const schemes = field.constraints?.allowed_schemes;
+  if (field.constraints !== undefined && (field.type !== "string" || !Array.isArray(schemes)
+      || !schemes.length || !schemes.every((scheme) => scheme === "http" || scheme === "https"))) return false;
+  return (field.type === "string" && ["text", "password", "url"].includes(field.input))
+    || (field.type === "integer" && field.input === "number")
+    || (field.type === "boolean" && field.input === "checkbox");
+}
+
 export async function verifyPackageProfile(
   document: PackageProfile,
   digest: string,
@@ -60,6 +74,10 @@ export async function verifyPackageProfile(
   const key = await crypto.subtle.importKey("raw", raw, "Ed25519", false, ["verify"]);
   if (!await crypto.subtle.verify("Ed25519", key, decode(signature.value), new TextEncoder().encode(canonical(payload)))) {
     throw new Error("Invalid Package Profile signature.");
+  }
+  if (!Array.isArray(payload.fields) || payload.fields.length > 128 || !payload.fields.every(validField)
+      || new Set(payload.fields.map((field) => field.name)).size !== payload.fields.length) {
+    throw new Error("Invalid Package Profile field definitions.");
   }
   return payload.fields;
 }

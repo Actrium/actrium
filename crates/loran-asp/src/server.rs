@@ -673,8 +673,7 @@ impl Server {
         })
     }
 
-    // Profile generation, explicit preparation and inline reservation must
-    // use the same trust and download path. Never fetch a template's href.
+    // Explicit preparation and inline reservation share the same verification path.
     async fn resolve_service_package(
         &self,
         service_digest: &str,
@@ -699,27 +698,13 @@ impl Server {
         })
     }
 
-    pub async fn external_service_profile(
-        &self,
-        digest: &str,
-        publisher_id: Uuid,
-    ) -> Api<(std::path::PathBuf, Vec<u8>)> {
+    pub async fn external_service_profile(&self, digest: &str, publisher_id: Uuid) -> Api<Value> {
         let publisher = store_blocking({
             let state = self.state.clone();
             move || state.store.publisher(publisher_id)
         })
         .await?;
-        let profile = self
-            .state
-            .publishers
-            .package_profile(&publisher, digest)
-            .await?;
-        let package = self
-            .state
-            .publishers
-            .prepare(&publisher, digest, None, &self.state.catalog)
-            .await?;
-        Ok((self.state.catalog.path(&package.service.sha256)?, profile))
+        Ok(self.state.publishers.preview(&publisher, digest).await?)
     }
 
     // Prepare verifies the package independently of the UI's signed form projection.
@@ -1433,11 +1418,22 @@ async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api
             .get(&input.package)
             .context("unknown built-in package")?
             .clone();
+        // Named, staged Services must also have a published release-key profile.
+        let signed = state
+            .loran
+            .service_profile(&package.service, &package.profile)
+            .await?;
         let verification = package.clone();
         let catalog = state.clone();
         tokio::task::spawn_blocking(move || catalog.catalog.verify(&verification))
             .await
             .map_err(anyhow::Error::from)??;
+        signed
+            .check_archive(
+                state.catalog.path(&package.service.sha256)?,
+                package.service.sha256.clone(),
+            )
+            .await?;
         package
     };
     let name = input.name;

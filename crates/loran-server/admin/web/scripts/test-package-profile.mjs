@@ -18,13 +18,17 @@ const payload = {
   package: { actr_type: type, sha256: digest, workload_profile: runtime },
   schema_version: 1,
 };
-function signed() {
-  const value = sign(null, Buffer.from(JSON.stringify(payload)), privateKey).toString("base64url");
-  return { signature: { algorithm: "ed25519", key_id, value }, ...payload };
+function signed(document = payload) {
+  const value = sign(null, Buffer.from(JSON.stringify(document)), privateKey).toString("base64url");
+  return { signature: { algorithm: "ed25519", key_id, value }, ...document };
 }
 const profile = signed();
 const check = (doc, key = trusted) => verifyPackageProfile(doc, digest, type, runtime, key);
 assert.deepEqual(await check(profile), payload.fields);
+assert.deepEqual(await check(signed({ ...payload, fields: [] })), []);
+for (const fields of [[null], [...payload.fields, ...payload.fields], [{ ...payload.fields[0], input: "file" }]]) {
+  await assert.rejects(check(signed({ ...payload, fields })), /field definitions/);
+}
 await assert.rejects(check({ ...profile, schema_version: 99 }), /selected release/);
 await assert.rejects(check({ ...profile, fields: [] }), /signature/);
 await assert.rejects(check(profile, { ...trusted, public_key: Buffer.alloc(32).toString("base64") }), /ID mismatch/);

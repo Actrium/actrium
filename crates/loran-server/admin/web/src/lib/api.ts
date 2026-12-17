@@ -231,6 +231,7 @@ export interface PublisherRelease {
   published_href?: string | null;
 }
 export interface PublishedPackage {
+  profile_href?: string;
   signing_key_id?: string;
   actr_type: string;
   runtime: string;

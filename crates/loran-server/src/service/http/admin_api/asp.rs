@@ -157,14 +157,21 @@ pub(super) async fn package_profile(
     State(state): State<Arc<AdminApiState>>,
     axum::extract::Query(query): axum::extract::Query<ProfileQuery>,
 ) -> Result<Response, ApiError> {
-    let uploads = package_store(&state)?;
-    let profile = uploads
-        .package_profile(
-            hosted_asp(&state)?,
-            query.service_digest,
-            query.publisher_id,
-        )
-        .await?;
+    let asp = hosted_asp(&state)?;
+    let profile = match query.publisher_id {
+        Some(id) => asp
+            .external_service_profile(&query.service_digest, id)
+            .await
+            .map_err(|cause| {
+                let (status, message) = cause.into_parts();
+                error(status, message)
+            })?,
+        None => {
+            package_store(&state)?
+                .local_profile(query.service_digest)
+                .await?
+        }
+    };
     Ok(Json(profile).into_response())
 }
 
