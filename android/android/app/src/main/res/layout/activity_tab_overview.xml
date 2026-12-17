@@ -67,14 +67,90 @@
     </LinearLayout>
 
     <!-- Tab thumbnail grid -->
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/rvTabs"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:clipToPadding="false"
-        android:paddingHorizontal="8dp"
-        android:paddingTop="8dp" />
+        android:layout_weight="1">
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvTabs"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:paddingHorizontal="8dp"
+            android:paddingTop="8dp" />
+
+        <!-- No tab in the active group. Mirrors the iOS phone switcher's
+             "Apps will show here / Tap + above" page. -->
+        <ScrollView
+            android:id="@+id/svEmptyTabs"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:paddingTop="80dp"
+                android:paddingBottom="80dp">
+
+                <ImageView
+                    android:layout_width="80dp"
+                    android:layout_height="52dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/active_empty" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="43dp"
+                    android:gravity="center"
+                    android:lineSpacingExtra="3dp"
+                    android:text="@string/active_empty_text"
+                    android:textColor="#565656"
+                    android:textSize="20sp" />
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- The search query matches no tab. Mirrors the iOS phone switcher's
+             magnifier + "No Results" pane. -->
+        <ScrollView
+            android:id="@+id/svNoResults"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:paddingTop="80dp"
+                android:paddingBottom="80dp">
+
+                <ImageView
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:contentDescription="@null"
+                    android:src="@android:drawable/ic_menu_search"
+                    app:tint="#565656" />
+
+                <TextView
+                    android:id="@+id/tvNoResults"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="43dp"
+                    android:gravity="center"
+                    android:lineSpacingExtra="3dp"
+                    android:textColor="#565656"
+                    android:textSize="20sp" />
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
 
     <!-- Bottom bar: new tab / section switch / done -->
     <LinearLayout

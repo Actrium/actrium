@@ -94,6 +94,8 @@ class TabOverviewActivity : AppCompatActivity() {
         binding.btnNewTab.setOnClickListener { onNewTab() }
         binding.btnSearch.setOnClickListener { expandSearch() }
         binding.btnMore.setOnClickListener { showMoreMenu(it) }
+        // Hardcoded like the iOS switcher's "No Results" literal.
+        binding.tvNoResults.text = "No Results"
         binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -473,6 +475,16 @@ class TabOverviewActivity : AppCompatActivity() {
             }
         }
         tabAdapter.submit(visibleTabs)
+        updateEmptyStates(tabsEmpty = tabs.isEmpty(), noResults = query.isNotEmpty() && visibleTabs.isEmpty())
+    }
+
+    /** The group has no tabs at all: mirror the iOS switcher's "Apps will show
+     *  here" page. A non-empty group with a query that matches nothing shows
+     *  the search pane instead. */
+    private fun updateEmptyStates(tabsEmpty: Boolean, noResults: Boolean) {
+        binding.svEmptyTabs.visibility = if (tabsEmpty) View.VISIBLE else View.GONE
+        binding.svNoResults.visibility =
+            if (!tabsEmpty && noResults) View.VISIBLE else View.GONE
     }
 
     private fun expandSearch() {
