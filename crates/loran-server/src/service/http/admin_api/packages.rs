@@ -480,7 +480,7 @@ impl PackageCatalog {
     }
 }
 
-/// Only sign a verified manifest or the domain-separated projection of its final archive.
+/// Only sign a verified TOML manifest or a server-constructed v1 JSON package profile.
 /// Recheck the exact key on both sides of the RPC, including across a rotation.
 pub(super) async fn sign_release_bytes(
     catalog: &PackageCatalog,

@@ -11,7 +11,7 @@ export interface PackageProfileField {
 
 export interface PackageProfile {
   kind: "actr.package.profile";
-  schema_version: 2;
+  schema_version: 1;
   package: { sha256: string; actr_type: string; workload_profile: string };
   manifest_sha256: string;
   fields: PackageProfileField[];
@@ -47,7 +47,7 @@ export async function verifyPackageProfile(
   trusted: PackageProfileKey,
 ): Promise<PackageProfileField[]> {
   const { signature, ...payload } = document;
-  if (payload.kind !== "actr.package.profile" || payload.schema_version !== 2
+  if (payload.kind !== "actr.package.profile" || payload.schema_version !== 1
       || payload.package.actr_type !== actrType || payload.package.workload_profile !== runtime
       || payload.package.sha256 !== digest || signature.algorithm !== "ed25519") {
     throw new Error("Package Profile does not match the selected release.");
@@ -58,7 +58,7 @@ export async function verifyPackageProfile(
   const id = Array.from(fingerprint.slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
   if (trusted.key_id !== "actr-pub-" + id) throw new Error("Publisher key ID mismatch.");
   const key = await crypto.subtle.importKey("raw", raw, "Ed25519", false, ["verify"]);
-  if (!await crypto.subtle.verify("Ed25519", key, decode(signature.value), new TextEncoder().encode("actr.package.profile/v2\0" + canonical(payload)))) {
+  if (!await crypto.subtle.verify("Ed25519", key, decode(signature.value), new TextEncoder().encode(canonical(payload)))) {
     throw new Error("Invalid Package Profile signature.");
   }
   return payload.fields;

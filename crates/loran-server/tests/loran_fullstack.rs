@@ -7417,7 +7417,8 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         .unwrap();
     assert_eq!(response.headers()["access-control-allow-origin"], "*");
     let mut profile: Value = response.json().await.unwrap();
-    assert_eq!(profile["schema_version"], 2);
+    assert_eq!(profile["kind"], "actr.package.profile");
+    assert_eq!(profile["schema_version"], 1);
     assert_eq!(profile["package"]["sha256"], digest);
     assert_eq!(profile["package"]["actr_type"], manifest.actr_type());
     assert_eq!(
@@ -7455,13 +7456,8 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             .unwrap(),
     )
     .unwrap();
-    let canonical = actr_protocol::app_profile::jcs(&profile);
-    let message = format!("actr.package.profile/v2\0{canonical}");
+    let message = actr_protocol::app_profile::jcs(&profile);
     key.verify_strict(message.as_bytes(), &profile_sig).unwrap();
-    assert!(
-        key.verify_strict(canonical.as_bytes(), &profile_sig)
-            .is_err()
-    );
     assert!(key.verify_strict(&reviewed, &profile_sig).is_err());
     assert!(
         key.verify_strict(

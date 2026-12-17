@@ -18,19 +18,12 @@ use super::{
 };
 use crate::service::http::admin_api::packages::sign_release_bytes;
 
-// The zero byte makes this message disjoint from a valid UTF-8 TOML manifest.
-fn profile_message(document: &Value) -> Vec<u8> {
-    let mut message = b"actr.package.profile/v2\0".to_vec();
-    message.extend_from_slice(jcs(document).as_bytes());
-    message
-}
-
 fn document(file: &File, digest: &str) -> Result<(Value, String, String), ApiError> {
     let (manifest, privacy, manifest_sha256) = read_verified(file).map_err(invalid_package)?;
     let fields = profile_fields(&manifest, privacy.as_ref().map(|contract| &contract.egress));
     let payload = json!({
         "kind": "actr.package.profile",
-        "schema_version": 2,
+        "schema_version": 1,
         "package": {
             "actr_type": manifest.actr_type(), "sha256": digest,
             "workload_profile": manifest.workload.profile
@@ -60,7 +53,7 @@ async fn verified(
         .ok_or_else(missing)?;
     if expected.is_some_and(|payload| payload != &profile)
         || profile["kind"] != "actr.package.profile"
-        || profile["schema_version"] != 2
+        || profile["schema_version"] != 1
         || signature["algorithm"] != "ed25519"
         || signature["key_id"] != key_id
     {
@@ -73,7 +66,7 @@ async fn verified(
     let key = registry_key(publisher, key_id)
         .await
         .map_err(|_| missing())?;
-    key.verify_strict(&profile_message(&profile), &sig)
+    key.verify_strict(jcs(&profile).as_bytes(), &sig)
         .map_err(|_| missing())?;
     profile["signature"] = signature;
     Ok(profile)
@@ -95,7 +88,7 @@ impl PackageUploads {
             .await
             .map_err(internal)??;
         let signature =
-            sign_release_bytes(catalog, &publisher, &key_id, &profile_message(&profile)).await?;
+            sign_release_bytes(catalog, &publisher, &key_id, jcs(&profile).as_bytes()).await?;
         profile["signature"] = json!({
             "algorithm":"ed25519", "key_id": key_id, "value": URL_SAFE_NO_PAD.encode(signature),
         });

@@ -23,12 +23,11 @@ They support browser clients without cookies or an Admin token.
    `/registry/publishers/{publisher}/verifying-key?key_id={signing_key_id}`
    using the Publisher domain of the selected type. Its `public_key` uses
    standard Base64. Allow rotation by key ID and reject failed lookups.
-4. Require `kind = "actr.package.profile"`, `schema_version = 2` and
+4. Require `kind = "actr.package.profile"`, `schema_version = 1` and
    `signature.algorithm = "ed25519"`. Remove the entire `signature` member.
-   Verify the unpadded Base64url `signature.value` over the ASCII bytes of
-   `actr.package.profile/v2`, a single zero byte and the UTF-8 JCS encoding
-   of the remaining object, in that order. This separates profile signatures
-   from signatures over the original TOML manifest bytes.
+   Verify the unpadded Base64url `signature.value` over the UTF-8 JCS
+   encoding of the remaining object. The signed `kind` identifies the
+   profile. The archive signature still covers its original TOML manifest.
 
 Only render configuration fields after verification. ASP still validates
 the submitted values against the actual verified archive. External sources
@@ -89,8 +88,8 @@ Before upgrading, remove `services.packages.package_profile_signer` and set
 must correspond to an active package key registered for that domain.
 App and Publisher identity signing keys retain their separate roles.
 The former authenticated `profile-keys` endpoint is superseded by the
-Publisher Registry. Version 1 profiles are not served. Publish new releases
-to generate version 2 profiles. An archive-only store without release keys
+Publisher Registry. The v1 JSON signing format is unchanged. Publish new
+releases to replace profiles signed with a separate key. An archive-only store without release keys
 can still distribute signed packages without configuration fields.
 
 Set `services.asp.workload_config_key_file` to a private file containing a

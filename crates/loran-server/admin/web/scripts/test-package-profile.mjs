@@ -16,16 +16,16 @@ const payload = {
   kind: "actr.package.profile",
   manifest_sha256: "b".repeat(64),
   package: { actr_type: type, sha256: digest, workload_profile: runtime },
-  schema_version: 2,
+  schema_version: 1,
 };
-function signed(prefix) {
-  const value = sign(null, Buffer.from(prefix + JSON.stringify(payload)), privateKey).toString("base64url");
+function signed() {
+  const value = sign(null, Buffer.from(JSON.stringify(payload)), privateKey).toString("base64url");
   return { signature: { algorithm: "ed25519", key_id, value }, ...payload };
 }
-const profile = signed("actr.package.profile/v2\0");
+const profile = signed();
 const check = (doc, key = trusted) => verifyPackageProfile(doc, digest, type, runtime, key);
 assert.deepEqual(await check(profile), payload.fields);
-await assert.rejects(check(signed("")), /signature/);
+await assert.rejects(check({ ...profile, schema_version: 99 }), /selected release/);
 await assert.rejects(check({ ...profile, fields: [] }), /signature/);
 await assert.rejects(check(profile, { ...trusted, public_key: Buffer.alloc(32).toString("base64") }), /ID mismatch/);
 await assert.rejects(verifyPackageProfile(profile, "f".repeat(64), type, runtime, trusted), /selected release/);
