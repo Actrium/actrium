@@ -1661,15 +1661,20 @@ var tests = new (string Name, Func<Task> Run)[]
         }
         return Task.CompletedTask;
     }),
-    ("reinitializes browser storage after the database is recreated", () =>
+    ("migrates a replacement database even when its SQLite schema counter matches", () =>
     {
         var path = CreateTempDatabasePath();
         try
         {
             var database = new BrowserStorageDatabase(path);
             database.LoadHistoryItems(10);
+            var counter = QueryScalarString(path, "PRAGMA schema_version");
             DeleteDatabaseFiles(path);
             CreateLegacyBrowserStorageDatabase(path, 1);
+            // Simulate two independent files with the same number of schema changes.
+            using (var replacement = OpenSqlite(path))
+                ExecuteSql(replacement, $"PRAGMA schema_version = {counter}");
+            AssertEqual(counter, QueryScalarString(path, "PRAGMA schema_version"));
             AssertEqual("https://example.com/history-v1", database.LoadHistoryItems(10).Single().Address);
             AssertEqual(BrowserStorageDatabase.SchemaVersion.ToString(), QueryScalarString(path,
                 "SELECT value FROM browser_schema_meta WHERE key = 'browser_storage_schema_version'"));

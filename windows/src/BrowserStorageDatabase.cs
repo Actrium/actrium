@@ -1131,7 +1131,8 @@ internal sealed partial class BrowserStorageDatabase
         {
             using var version = connection.CreateCommand();
             version.CommandText = "PRAGMA main.schema_version";
-            var needsMigration = initializedSchemaVersion != (long)version.ExecuteScalar()!;
+            var needsMigration = initializedSchemaVersion != (long)version.ExecuteScalar()!
+                || !HasCurrentStorageVersion(connection);
             if (needsMigration)
             {
                 foreach (var statement in Contract.SchemaStatements)
@@ -1149,6 +1150,15 @@ internal sealed partial class BrowserStorageDatabase
             if (needsMigration)
                 initializedSchemaVersion = (long)version.ExecuteScalar()!;
         }
+    }
+
+    private static bool HasCurrentStorageVersion(SqliteConnection connection)
+    {
+        // A restored older database can have the same SQLite DDL counter.
+        using var command = CreateCommand(connection, null,
+            "SELECT 1 FROM browser_schema_meta WHERE key = 'browser_storage_schema_version' AND value = ?",
+            SchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return command.ExecuteScalar() is not null;
     }
 
     // Replays the Rust-owned incremental schema migration plan
