@@ -974,3 +974,256 @@ async fn new_realms_serve_verifier_from_the_first_profile_through_asp_and_afp() 
         3
     );
 }
+
+// The upload endpoint validates the current SDK export, unlike the legacy
+// component used in static-package fixtures. Generate it without a guest build.
+fn publishable_service(publisher: &SigningKey) -> Vec<u8> {
+    let mut resolve = wit_parser::Resolve::default();
+    let pkg = resolve
+        .push_str(
+            "actr-workload.wit",
+            actr_framework::guest::WASM_WORKLOAD_WIT,
+        )
+        .unwrap();
+    let world = resolve
+        .select_world(&[pkg], Some("actr-workload-guest-v2"))
+        .unwrap();
+    let mut module =
+        wit_component::dummy_module(&resolve, world, wit_parser::ManglingAndAbi::Standard32);
+    wit_component::embed_component_metadata(
+        &mut module,
+        &resolve,
+        world,
+        wit_component::StringEncoding::UTF8,
+    )
+    .unwrap();
+    let wasm = wit_component::ComponentEncoder::default()
+        .module(&module)
+        .unwrap()
+        .encode()
+        .unwrap();
+    let mut manifest = ActrPackageManifest::from_toml(include_str!(
+        "../../../actr-pack/tests/fixtures/registration-v2.toml"
+    ))
+    .unwrap();
+    manifest.actr.publisher = PUBLISHER.into();
+    manifest.actr.name = SERVICE.into();
+    manifest.host.required_capabilities = vec!["actr.receive".into()];
+    pack_actr_package(&ActrPackOptions {
+        payloads: [(manifest.workload.entry.clone(), wasm)].into(),
+        manifest,
+        signing_key: publisher.clone(),
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+#[serial]
+async fn verifier_checks_published_packages_and_rechecks_trust_without_restart() {
+    let publisher = SigningKey::from_bytes(&[91; 32]);
+    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &publisher);
+    let service_archive = publishable_service(&publisher);
+    let keel = host(KEEL_PROFILE, &[("service.call", true)]);
+    let wasm = host(
+        WASM_PROFILE,
+        &[("actr.receive", true), (WASM_DATA_STREAM_CAPABILITY, true)],
+    );
+    let rules = PrecheckPolicy {
+        assurance_ttl_ms: "30000".into(),
+        host_catalogs: [&keel, &wasm]
+            .into_iter()
+            .map(|host| HostPolicy {
+                workload_profile: host.workload_profile.clone(),
+                host_build_digest: hex::encode(host.build_digest()),
+                catalog_digest: hex::encode(host.catalog_digest()),
+                capability_classes: host
+                    .catalog
+                    .capabilities
+                    .keys()
+                    .map(|name| (name.clone(), CapabilityClass::NoEgress))
+                    .collect(),
+            })
+            .collect(),
+    };
+    let harness = LoranHarness::start_configured(DEFAULT_TOKEN_TTL, None, false, true, true, None, |dir, config, _| {
+        fs::write(dir.join("rules.json"), serde_json::to_vec(&rules).unwrap()).unwrap();
+        fs::write(dir.join("keel.json"), serde_json::to_vec(&keel).unwrap()).unwrap();
+        fs::write(dir.join("wasm.json"), serde_json::to_vec(&wasm).unwrap()).unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(config).unwrap();
+        writeln!(file, "\n[services.verifier.realms.\"{REALM}\"]\nrules_file = \"rules.json\"\nhost_manifest_files = [\"keel.json\", \"wasm.json\"]").unwrap();
+    }).await;
+    let base = harness.base_url();
+    let client = test_http_client();
+    let token = admin_token(&client, &base).await;
+    for archive in [&front_archive, &service_archive] {
+        let response = client
+            .post(format!("{base}/admin/api/packages"))
+            .bearer_auth(&token)
+            .header("content-type", "application/octet-stream")
+            .header(
+                "x-actr-publisher-key",
+                hex::encode(publisher.verifying_key().as_bytes()),
+            )
+            .body(archive.clone())
+            .send()
+            .await
+            .unwrap();
+        json_response(response, StatusCode::OK).await;
+    }
+    let mut body = package_selection(&base, &front_archive, &service_archive);
+    body["app_id"] = json!(REALM);
+    body["application_template_id"] = json!("precheck");
+    let created = create_provider_realm_with(&client, &base, &token, body).await;
+    let label = "published-verifier";
+    assert_eq!(
+        join(
+            &base,
+            REALM,
+            created["owner_invite"].as_str().unwrap(),
+            label
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let front = Reporter::register(&harness, REALM, &front_archive, &publisher, label).await;
+    let service = Reporter::register_with_access(
+        &harness,
+        REALM,
+        &service_archive,
+        &publisher,
+        label,
+        Some(FRONT),
+    )
+    .await;
+    let profile = AppProfile::verify(
+        &profile_bytes(&client, &base, REALM).await,
+        REALM,
+        &app_signing_keys(&client, &base).await,
+    )
+    .unwrap();
+    let config = profile.verifier.unwrap();
+    let evidence = front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
+    let service_evidence = service.evidence(
+        1,
+        &service_archive,
+        &wasm,
+        &rules,
+        &["actr.receive", WASM_DATA_STREAM_CAPABILITY],
+        &[],
+    );
+    // An operator-supplied upload key by itself must never earn a passing verdict.
+    assert_unverified_package(&front.submit(&evidence).await);
+    let db = Database::new(&harness.data_dir).await.unwrap();
+    let registry = loran_publisher_registry::PublisherRegistryManager::new(db.get_pool().clone());
+    let root = SigningKey::from_bytes(&[42; 32]);
+    let now = chrono::Utc::now();
+    let key =
+        base64::engine::general_purpose::STANDARD.encode(publisher.verifying_key().as_bytes());
+    let mut document = json!({
+        "schema": "actr.publisher/v1", "domain": PUBLISHER, "sequence": 1,
+        "profile_issued_at": (now - chrono::Duration::minutes(1)).to_rfc3339(),
+        "profile_expires_at": (now + chrono::Duration::days(1)).to_rfc3339(),
+        "profile_signing_keys": [{"id":"root", "algorithm":"Ed25519", "status":"active",
+            "public_key":base64::engine::general_purpose::STANDARD.encode(root.verifying_key().as_bytes())}],
+        "keys": [{"id":actr_pack::compute_key_id(publisher.verifying_key().as_bytes()),
+            "algorithm":"Ed25519", "public_key":key, "status":"active"}],
+    });
+    actr_protocol::app_profile::sign_document(&mut document, "root", &root);
+    let publisher_profile: actr_protocol::PublisherProfile =
+        serde_json::from_value(document).unwrap();
+    let keys = publisher_profile.verify(PUBLISHER, now).unwrap();
+    let record = registry
+        .register_publisher(PUBLISHER, &publisher_profile, &keys)
+        .await
+        .unwrap();
+    // Use a fresh revision so these rejections cannot come from the replay check.
+    for mismatch in [
+        front.evidence(2, &front_archive, &keel, &rules, &[], &[]),
+        front.evidence(
+            2,
+            &front_archive,
+            &keel,
+            &rules,
+            &["service.call"],
+            &["Text"],
+        ),
+    ] {
+        rejected(
+            front
+                .post(STATE_PATH, front.wrap(STATE_PATH, mismatch))
+                .await,
+            StatusCode::BAD_REQUEST,
+            "EVIDENCE_INVALID",
+        )
+        .await;
+    }
+    front.submit(&evidence).await;
+    service.submit(&service_evidence).await;
+    let batch = async || -> GetApplicationAssuranceResponse {
+        let request = GetApplicationAssuranceRequest {
+            profile_sequence: profile.sequence,
+            policy_digest: rules.digest().to_vec().into(),
+            service_actr_id: Some(service.id()),
+            ..Default::default()
+        };
+        decode(
+            front
+                .post(APPLICATION_PATH, front.wrap(APPLICATION_PATH, request))
+                .await,
+        )
+        .await
+    };
+    let response = batch().await;
+    assert_eq!(response.actrs.len(), 2);
+    for row in response.actrs {
+        let Some(actr_assurance_item::Outcome::Assurance(node)) = row.outcome else {
+            panic!("missing assurance")
+        };
+        let claims = verify_actr_assurance(&config, &node, &row.actr_id, now_ms()).unwrap();
+        assert_eq!(
+            claims.result,
+            AssuranceResult::PrecheckControlled as i32,
+            "{claims:?}"
+        );
+    }
+
+    // A damaged blob must invalidate a cached pass even before another report.
+    let store = actr_pack::oci::delta::Store::new(harness.tmp.path().join("packages"));
+    let index = store
+        .index(&hex::encode(hash_bytes(&front_archive)))
+        .unwrap();
+    let path = store.blob_path(&index.segments[0].sha256).unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    let query = GetActrAssuranceRequest {
+        actr_id: front.id(),
+        policy_digest: rules.digest().to_vec().into(),
+        ..Default::default()
+    };
+    rejected(
+        front
+            .post(ASSURANCE_PATH, front.wrap(ASSURANCE_PATH, query))
+            .await,
+        StatusCode::CONFLICT,
+        "ASSURANCE_PENDING",
+    )
+    .await;
+    assert_unverified_package(&front.submit(&evidence).await);
+    bytes[0] ^= 1;
+    fs::write(path, bytes).unwrap();
+    assert_eq!(
+        front.submit(&evidence).await.claims.unwrap().result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+    registry.admin_revoke_active_key(record.id).await.unwrap();
+    let revoked = batch().await;
+    assert_eq!(revoked.actrs.len(), 2);
+    for row in revoked.actrs {
+        assert!(
+            matches!(row.outcome, Some(actr_assurance_item::Outcome::UnavailableCode(ref code)) if code == "ASSURANCE_PENDING")
+        );
+    }
+    assert_unverified_package(&service.submit(&service_evidence).await);
+}

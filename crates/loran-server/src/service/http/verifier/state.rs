@@ -107,14 +107,30 @@ pub(super) async fn submit(
         return Err(Error::Invalid);
     }
 
-    // Serialize the revision check and the pending write. Never hold the
-    // SQLite writer lock while waiting for the remote Signer.
+    let context = {
+        let mut conn = server.pool.acquire().await?;
+        server
+            .context(&mut conn, &caller, &evidence.policy_digest)
+            .await?
+    };
+    // Never hold a SQLite connection while reading archives or resolving keys.
+    let package_verified =
+        package::check(server, &context, &caller.claims.actr_type, &evidence).await?;
+    // No independent Host evidence exists yet, so a clean package check is
+    // only ever a PRECHECK_CONTROLLED (light green) conclusion.
+    let (result, findings) =
+        context
+            .policy
+            .evaluate(&evidence, package_verified, HOST_RUNTIME_VERIFIED);
+
+    // Recheck identity, selection and policy before serializing the revision.
     let mut tx = server.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let context = server
+    let latest = server
         .context(&mut tx, &caller, &evidence.policy_digest)
         .await?;
-    // Reject evidence that contradicts the signed package before registering it.
-    let package_verified = package::check(server, &context, &caller, &evidence)?;
+    if latest.config_digest != context.config_digest {
+        return Err(Error::Changed);
+    }
     let now = now_ms();
     let mut write_pending = true;
     if let Some(current) = load(&mut tx, &caller.id).await? {
@@ -128,13 +144,14 @@ pub(super) async fn submit(
                 if previous != state {
                     return Err(Error::Invalid);
                 }
-                if current.config_digest == context.config_digest {
+                // Store availability and Publisher trust can change without a new revision.
+                if let Ok(assurance) = current.assurance(&context, now)
+                    && let Some(claims) = &assurance.claims
+                    && claims.result == result as i32
+                    && claims.findings == findings
+                {
                     write_pending = false;
-                    if let Ok(assurance) = current.assurance(&context, now)
-                        && assurance.claims.as_ref().is_some_and(|claims| {
-                            claims.not_after_ms - now > (context.policy.ttl_ms / 3).min(60_000)
-                        })
-                    {
+                    if claims.not_after_ms - now > (context.policy.ttl_ms / 3).min(60_000) {
                         return Ok(response(assurance.clone()));
                     }
                 }
@@ -154,12 +171,6 @@ pub(super) async fn submit(
     }
     tx.commit().await?;
 
-    // No independent Host evidence exists yet, so a clean package check is
-    // only ever a PRECHECK_CONTROLLED (light green) conclusion.
-    let (result, findings) =
-        context
-            .policy
-            .evaluate(&evidence, package_verified, HOST_RUNTIME_VERIFIED);
     let issued = now_ms();
     let claims = AssuranceClaims {
         layout_version: LAYOUT_VERSION,
@@ -199,6 +210,11 @@ pub(super) async fn submit(
             .as_ref()
             .is_some_and(|claims| claims.issued_at_ms >= issued)
     {
+        if existing.claims.as_ref().map(|c| (c.result, &c.findings))
+            != assurance.claims.as_ref().map(|c| (c.result, &c.findings))
+        {
+            return Err(Error::Changed);
+        }
         return Ok(response(existing.clone()));
     }
     verify_actr_assurance(&context.config, &assurance, &state.actr_id, now)
