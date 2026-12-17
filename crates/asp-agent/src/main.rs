@@ -2171,6 +2171,53 @@ fn oci_configuration(
     Ok((template, config))
 }
 
+// Restrict the instance copy of the OCI template to the signed network scope.
+// Do not widen filesystem, IPC, data or resource permissions.
+fn configure_oci_network(
+    oci: &mut actr_config::OciRuntimeConfig,
+    egress: &actr_protocol::managed_egress::ManagedActrEgress,
+) {
+    use actr_config::OciHttpsGrant;
+    oci.allowed_capabilities
+        .retain(|cap| !matches!(cap.as_str(), "net.https" | "net.http"));
+    oci.https.clear();
+    for (alias, url) in &egress.public_https {
+        oci.https.push(OciHttpsGrant {
+            alias: alias.clone(),
+            url: url.clone(),
+            method: "GET".into(),
+            data_classes: vec!["public".into()],
+            allow_stream: false,
+            bearer_token_env: None,
+        });
+    }
+    for (alias, terminal) in &egress.http_terminals {
+        oci.https.push(OciHttpsGrant {
+            alias: alias.clone(),
+            url: terminal.url.clone(),
+            method: terminal.method.clone(),
+            data_classes: terminal.data_classes.clone(),
+            allow_stream: false,
+            bearer_token_env: None,
+        });
+    }
+    for (alias, stream) in &egress.streaming_https {
+        oci.https.push(OciHttpsGrant {
+            alias: alias.clone(),
+            url: stream.url.clone(),
+            method: stream.method.clone(),
+            data_classes: stream.data_classes.clone(),
+            allow_stream: true,
+            bearer_token_env: stream.bearer_token_env.clone(),
+        });
+    }
+    for (scheme, capability) in [("https://", "net.https"), ("http://", "net.http")] {
+        if oci.https.iter().any(|grant| grant.url.starts_with(scheme)) {
+            oci.allowed_capabilities.push(capability.into());
+        }
+    }
+}
+
 async fn workload(
     runtime_deployment: RuntimeDeployment<Deployment>,
     state: &Path,
@@ -2351,7 +2398,50 @@ async fn workload(
             config["verifier"] = serde_json::to_value(binding)?;
         }
     }
+    if matches!(
+        deployment.package.profile.as_str(),
+        "actr.component/1" | "actr.container/1"
+    ) {
+        // Only accept grants derived from this verified archive, including the
+        // generated credential variable names. Never trust arbitrary env names.
+        let digest = &deployment.package.service.sha256;
+        let grants = asp_protocol::artifact::network_grants(
+            &fs::File::open(&package_path)?,
+            &deployment.workload_config,
+            digest,
+        )?;
+        ensure!(
+            deployment.public_https == grants.public_https
+                && deployment.streaming_https == grants.streaming_https
+                && deployment.http_terminals == grants.http_terminals,
+            "managed network grants do not match the signed Service"
+        );
+        let egress = actr_protocol::managed_egress::ManagedActrEgress {
+            realm: deployment.realm,
+            source_sha256: digest.clone(),
+            dependencies: deployment.dependencies,
+            public_https: deployment.public_https,
+            streaming_https: deployment.streaming_https,
+            http_terminals: deployment.http_terminals,
+        };
+        if let Some((_, oci)) = &mut oci_settings {
+            configure_oci_network(oci, &egress);
+        }
+        config["hyper"]["egress"] = serde_json::to_value(egress)?;
+    } else {
+        ensure!(
+            deployment.public_https.is_empty()
+                && deployment.streaming_https.is_empty()
+                && deployment.http_terminals.is_empty(),
+            "managed network grants are not supported for native Workloads"
+        );
+    }
     if let Some((mut template, oci)) = oci_settings {
+        template.insert(
+            "allowed-capabilities".into(),
+            toml::Value::try_from(&oci.allowed_capabilities)?,
+        );
+        template.insert("https".into(), toml::Value::try_from(&oci.https)?);
         template.insert(
             "memory-limit-bytes".into(),
             oci.memory_limit_bytes
@@ -2391,27 +2481,6 @@ async fn workload(
         runtime
             .arg("--wasm-fuel-per-invocation")
             .arg(fuel.to_string());
-    }
-    if matches!(
-        deployment.package.profile.as_str(),
-        "actr.component/1" | "actr.container/1"
-    ) {
-        let egress = actr_protocol::managed_egress::ManagedActrEgress {
-            realm: deployment.realm,
-            source_sha256: deployment.package.service.sha256,
-            dependencies: deployment.dependencies,
-            public_https: deployment.public_https,
-            streaming_https: BTreeMap::new(),
-            http_terminals: deployment.http_terminals,
-        };
-        let path = state.join("managed-egress.json");
-        private_write(&path, &serde_json::to_vec(&egress)?)?;
-        runtime.arg("--managed-egress-file").arg(path);
-    } else {
-        ensure!(
-            deployment.public_https.is_empty(),
-            "public HTTPS egress grants are not supported for native Workloads"
-        );
     }
     let hyper = state.join("hyper");
     restore_private_key_permissions(&hyper.join("storage/actr-keys"))?;
@@ -2580,6 +2649,180 @@ mod tests {
             key_id: actr_pack::compute_key_id(&public_key),
         };
         (bytes, artifact)
+    }
+
+    #[tokio::test]
+    async fn signed_network_terminals_reach_the_runtime_without_an_egress_file() -> Result<()> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir()?;
+        let state = dir.path();
+        let mut manifest = actr_pack::ActrPackageManifest::from_toml(&format!(
+            "{}\n[workload.config]\nurl = {{type='string',required=true}}\n[workload.http.search]\nurl_param='url'",
+            include_str!("../tests/fixtures/registration-v2.toml")
+        ))?;
+        manifest.host.required_capabilities = vec!["net.https".into(), "net.http".into()];
+        let contract = r#"
+[privacy_contract]
+schema_version = 2
+release_id = "v2-publisher.example/echo@1.0.0"
+[[privacy_contract.actr_role]]
+role = "self"
+actr_type = "v2-publisher.example/echo@1.0.0"
+[[privacy_contract.terminal]]
+source = "self"
+alias = "weather"
+url = "https://api.example.com/weather"
+method = "GET"
+data_classes = ["public"]
+required = true
+[[privacy_contract.terminal]]
+source = "self"
+alias = "model"
+url = "https://api.example.com/events"
+method = "POST"
+data_classes = ["private"]
+required = true
+streaming = true
+bearer = true
+[[privacy_contract.terminal]]
+source = "self"
+alias = "search"
+scheme = "http"
+destination = "deployment"
+method = "POST"
+data_classes = ["public"]
+required = true
+"#;
+        let path = actr_pack::egress::PRIVACY_CONTRACT_PATH;
+        manifest.files.push(actr_pack::PackageFileEntry {
+            path: path.into(),
+            role: "contract".into(),
+            media_type: "application/toml".into(),
+            size: 0,
+            sha256: "0".repeat(64),
+        });
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let public = key.verifying_key().to_bytes();
+        let bytes = actr_pack::pack_actr_package(&actr_pack::ActrPackOptions {
+            payloads: [
+                (manifest.workload.entry.clone(), vec![]),
+                (path.into(), contract.as_bytes().to_vec()),
+            ]
+            .into(),
+            manifest,
+            signing_key: key,
+        })?;
+        let digest = hex::encode(Sha256::digest(&bytes));
+        fs::create_dir(state.join("packages"))?;
+        let file = state.join(format!("packages/{digest}.actr"));
+        fs::write(&file, &bytes)?;
+        let mut spec: Deployment = serde_json::from_value(json!({
+            "realm":"test@example.org", "profile_sequence":1,"open_join":true,
+            "package":{"name":"echo","profile":"actr.component/1","service":{
+                "sha256":digest,"actor_type":"v2-publisher.example/echo@1.0.0",
+                "key_id":actr_pack::compute_key_id(&public),"public_key":STANDARD.encode(public)
+            }},
+            "signaling":"wss://example.org/ws","issuer":"https://example.org/issuer","ice_urls":[],"service_href":"",
+            "workload_config":{"url":"http://api.example.com/query"},
+            "cpu_millis":500,"memory_bytes":536870912,"storage_bytes":1073741824,
+        }))?;
+        let grants = asp_protocol::artifact::network_grants(
+            &fs::File::open(&file)?,
+            &spec.workload_config,
+            &digest,
+        )?;
+        spec.public_https = grants.public_https;
+        spec.http_terminals = grants.http_terminals;
+        spec.streaming_https = grants.streaming_https;
+        let run = async |spec: &Deployment| -> Result<()> {
+            let task = serde_json::from_value(serde_json::to_value(spec)?)?;
+            workload(
+                task,
+                state,
+                &state.join("missing-actr"),
+                state,
+                false,
+                state.join("ready"),
+                WorkloadFuelArgs::default(),
+            )
+            .await
+        };
+        let mut tampered = spec.clone();
+        tampered
+            .streaming_https
+            .get_mut("model")
+            .unwrap()
+            .bearer_token_env = Some("UNRELATED".into());
+        assert!(
+            run(&tampered)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("managed network grants")
+        );
+        assert!(!state.join("actr.toml").exists());
+        let error = run(&spec).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().map(|e| e.kind()),
+            Some(std::io::ErrorKind::NotFound),
+            "{error:#}"
+        );
+        let raw = actr_config::RuntimeRawConfig::from_file(state.join("actr.toml"))?;
+        let grants = raw.hyper.unwrap().egress.unwrap();
+        assert_eq!(grants.source_sha256, digest);
+        assert_eq!(
+            grants.public_https["weather"],
+            "https://api.example.com/weather"
+        );
+        assert_eq!(
+            grants.http_terminals["search"].url,
+            "http://api.example.com/query"
+        );
+        let stream = &grants.streaming_https["model"];
+        assert_eq!(stream.method, "POST");
+        assert_eq!(stream.data_classes, ["private"]);
+        assert!(
+            stream
+                .bearer_token_env
+                .as_ref()
+                .unwrap()
+                .starts_with(&format!("ACTR_BEARER_{digest}_"))
+        );
+        let mut oci: actr_config::OciRuntimeConfig = toml::from_str(
+            r#"
+syd-oci = "syd-oci"
+umoci = "umoci"
+bubblewrap = "bwrap"
+supervisor = "supervisor"
+state-dir = "state"
+image-dir = "images"
+policy = "policy"
+cgroup-parent = "parent"
+package-sha256 = ""
+allowed-capabilities = ["actr.receive", "fs.data.read-only"]
+"#,
+        )?;
+        configure_oci_network(&mut oci, &grants);
+        assert_eq!(oci.https.len(), 3);
+        let streams: Vec<_> = oci.https.iter().filter(|rule| rule.allow_stream).collect();
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].alias, "model");
+        assert_eq!(streams[0].bearer_token_env, stream.bearer_token_env);
+        assert!(oci.allowed_capabilities.iter().any(|c| c == "net.http"));
+        assert!(oci.allowed_capabilities.iter().any(|c| c == "net.https"));
+        let mut none = grants;
+        none.public_https.clear();
+        none.streaming_https.clear();
+        none.http_terminals.clear();
+        configure_oci_network(&mut oci, &none);
+        assert!(oci.https.is_empty());
+        assert_eq!(
+            oci.allowed_capabilities,
+            ["actr.receive", "fs.data.read-only"]
+        );
+        assert!(!state.join("managed-egress.json").exists());
+        Ok(())
     }
 
     #[tokio::test]
@@ -3100,6 +3343,7 @@ mod tests {
                 generate_peer_acl: false,
                 dependencies: BTreeMap::new(),
                 public_https: BTreeMap::new(),
+                streaming_https: BTreeMap::new(),
                 http_terminals: Default::default(),
                 workload_config: Default::default(),
                 cpu_millis: 500,

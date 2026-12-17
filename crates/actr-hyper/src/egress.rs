@@ -130,15 +130,25 @@ impl EgressPolicy for actr_protocol::managed_egress::ManagedActrEgress {
             }
             EgressOperation::Https {
                 url,
-                method: "GET",
+                method,
                 streaming: false,
                 ..
-            } if request.data_classes == ["public"]
-                && self
-                    .public_https
-                    .get(request.alias)
-                    .is_some_and(|allowed| allowed == url) =>
-            {
+            } => {
+                let public_get = method == "GET"
+                    && request.data_classes == ["public"]
+                    && self
+                        .public_https
+                        .get(request.alias)
+                        .is_some_and(|allowed| allowed == url);
+                let fixed = self.http_terminals.get(request.alias).is_some_and(|grant| {
+                    !grant.bearer
+                        && grant.url == url
+                        && grant.method == method
+                        && grant.data_classes == request.data_classes
+                });
+                if !public_get && !fixed {
+                    return Err(deny("HTTPS terminal does not match the deployment grant"));
+                }
                 let parsed = url::Url::parse(url).map_err(|_| deny("invalid signed HTTPS URL"))?;
                 if parsed.scheme() != "https"
                     || !parsed.username().is_empty()
@@ -157,11 +167,6 @@ impl EgressPolicy for actr_protocol::managed_egress::ManagedActrEgress {
             } => {
                 managed_streaming_grant(self, request)?;
                 None
-            }
-            EgressOperation::Https { .. } => {
-                return Err(deny(
-                    "HTTPS terminal does not match a public managed deployment grant",
-                ));
             }
         };
         Ok(EgressPermit {
@@ -929,7 +934,7 @@ mod tests {
             caller_id: None,
             request_id: "request".into(),
         };
-        let policy = ManagedActrEgress {
+        let mut policy = ManagedActrEgress {
             realm: invocation.self_id.realm.to_string(),
             source_sha256: "package".into(),
             dependencies: Default::default(),
@@ -978,6 +983,40 @@ mod tests {
                 .authorize(request("unknown", "https://model.example.com/v1", true))
                 .is_err()
         );
+
+        let url = "https://model.example.com/v1";
+        let fixed = |alias, url, method| EgressRequest {
+            operation: EgressOperation::Https {
+                url,
+                method,
+                required: true,
+                streaming: false,
+            },
+            ..request(alias, url, false)
+        };
+        let post = fixed("model", url, "POST");
+        assert!(policy.authorize(post).is_err());
+        policy.http_terminals.get_mut("model").unwrap().bearer = false;
+        assert!(policy.authorize(post).is_ok());
+        assert!(policy.authorize(fixed("unknown", url, "POST")).is_err());
+        assert!(policy.authorize(fixed("model", url, "GET")).is_err());
+        assert!(
+            policy
+                .authorize(fixed("model", "https://model.example.com/v2", "POST"))
+                .is_err()
+        );
+        assert!(
+            policy
+                .authorize(EgressRequest {
+                    data_classes: &["private".into()],
+                    ..post
+                })
+                .is_err()
+        );
+        policy.http_terminals.clear();
+        policy.public_https.insert("model".into(), url.into());
+        assert!(policy.authorize(post).is_err());
+        assert!(policy.authorize(fixed("model", url, "GET")).is_ok());
     }
 
     #[tokio::test]

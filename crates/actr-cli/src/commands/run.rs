@@ -56,10 +56,6 @@ pub struct RunCommand {
     #[arg(long, requires = "managed_ready_file")]
     pub wasm_fuel_per_invocation: Option<NonZeroU64>,
 
-    /// Load operator-provided egress bindings for a foreground Service.
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["web", "detach"])]
-    pub managed_egress_file: Option<PathBuf>,
-
     /// Internal flag used when the detached child re-executes this command.
     #[arg(long = "internal-detached-child", hide = true)]
     pub internal_detached_child: bool,
@@ -177,6 +173,22 @@ impl RunCommand {
 
         // 4. Load runtime configuration
         let authorization = raw_config.service_authorization.take();
+        let egress = raw_config
+            .hyper
+            .as_mut()
+            .and_then(|hyper| hyper.egress.take());
+        if let Some(policy) = &egress {
+            if self.detach || self.internal_detached_child {
+                return Err(ActrCliError::command_error(
+                    "[hyper.egress] requires a foreground Service",
+                ));
+            }
+            if raw_config.deployment.realm.as_ref() != Some(&policy.realm) {
+                return Err(ActrCliError::command_error(
+                    "[hyper.egress] does not match the deployment Realm",
+                ));
+            }
+        }
         let wasm_max_fuel = raw_config
             .hyper
             .as_ref()
@@ -198,7 +210,13 @@ impl RunCommand {
         })?;
         let trust = self.build_trust_provider(&config, &package_path).await?;
         let hyper = self
-            .init_hyper(&config, &hyper_dir, trust.clone(), wasm_max_fuel)
+            .init_hyper(
+                &config,
+                &hyper_dir,
+                trust.clone(),
+                wasm_max_fuel,
+                egress.as_ref(),
+            )
             .await?;
         let verified_oci = if oci {
             let settings = config.oci.as_ref().ok_or_else(|| {
@@ -232,6 +250,14 @@ impl RunCommand {
             use sha2::Digest as _;
             sha2::Sha256::digest(package.as_ref().expect("non-OCI package bytes").bytes()).into()
         };
+        if egress
+            .as_ref()
+            .is_some_and(|policy| policy.source_sha256 != hex::encode(service_package_digest))
+        {
+            return Err(ActrCliError::command_error(
+                "[hyper.egress] does not match the Service package",
+            ));
+        }
         if self.open_join {
             let (profile, key_path) = super::realm_members::join_open_service(
                 &config.realm,
@@ -447,24 +473,13 @@ impl RunCommand {
         hyper_dir: &Path,
         trust: Arc<dyn actr_hyper::TrustProvider>,
         wasm_max_fuel: Option<NonZeroU64>,
+        egress: Option<&actr_protocol::managed_egress::ManagedActrEgress>,
     ) -> Result<actr_hyper::Hyper> {
         use actr_hyper::{Hyper, HyperConfig};
 
         // Honour `[hyper].storage_root` from the runtime config (already resolved
         // to an absolute path by the parser); otherwise HyperConfig defaults to
         // `<hyper_dir>/storage`.
-        let egress = self
-            .managed_egress_file
-            .as_ref()
-            .map(|path| {
-                let bytes = std::fs::read(path)?;
-                serde_json::from_slice::<actr_protocol::managed_egress::ManagedActrEgress>(&bytes)
-                    .map_err(std::io::Error::other)
-            })
-            .transpose()
-            .map_err(|error| {
-                ActrCliError::command_error(format!("Invalid managed egress grants: {error}"))
-            })?;
         #[cfg(not(any(
             feature = "wasm-engine",
             all(
@@ -489,7 +504,7 @@ impl RunCommand {
                 )
             ))]
             if let Some(policy) = egress {
-                cfg.egress_policy = Some(Arc::new(policy));
+                cfg.egress_policy = Some(Arc::new(policy.clone()));
             }
             if let Some(root) = &config.storage_root {
                 cfg = cfg.with_storage_root(root);
@@ -971,6 +986,15 @@ impl RunCommand {
         let config_content = tokio::fs::read_to_string(&config_path).await?;
         let raw_config: actr_config::RuntimeRawConfig = toml::from_str(&config_content)
             .map_err(|e| ActrCliError::command_error(format!("Failed to parse config: {}", e)))?;
+        if raw_config
+            .hyper
+            .as_ref()
+            .is_some_and(|hyper| hyper.egress.is_some())
+        {
+            return Err(ActrCliError::command_error(
+                "[hyper.egress] requires a foreground Service",
+            ));
+        }
         if raw_config.service_authorization.is_some() {
             return Err(ActrCliError::command_error(
                 "[service_authorization] requires a native packaged Service",
