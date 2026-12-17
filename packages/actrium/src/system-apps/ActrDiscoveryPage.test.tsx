@@ -60,6 +60,7 @@ const bridge = {
 
 const reactEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 reactEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+mock.module('react-native-svg', () => ({ default: 'Svg', Path: 'Path' }));
 // The macOS renderer process never becomes the active application.
 mock.module('react-native', () => ({
   Platform: { OS: 'macos' },
@@ -716,6 +717,24 @@ async function layeredSnapshot(width: number, replicas: number) {
   return snapshot;
 }
 
+test('aligned dependencies use one centered stroke and a filled arrow at the target', async () => {
+  downstream = [];
+  await showSnapshot(await bridge.discover('system', 'app-tab-a', 'binding-a', 1));
+  for (const zoom of [1, 0.8]) {
+    const height = 76 * zoom;
+    expect(screen!.root.findAllByType('Svg')).toHaveLength(2);
+    for (const [id, dashed] of [['edge-a-b', false], ['edge-b-c', true]] as const) {
+      const paths = button(id)!.findAllByType('Path');
+      expect(paths).toHaveLength(2);
+      expect(paths[0].props).toMatchObject({
+        d: `M10 0 V${height - 8}`, strokeWidth: 2, strokeDasharray: dashed ? [4, 4] : undefined,
+      });
+      expect(paths[1].props).toMatchObject({ d: `M10 ${height} l-6 -9 h12 Z`, fill: '#95a8c7' });
+    }
+    await press('−');
+  }
+});
+
 test('long dashed segments have bounded drawing cost on a 10 by 10 graph with 32 replicas per package', async () => {
   const snapshot = await layeredSnapshot(10, 32);
   const graph = topologyLayout(discoveredPackages(snapshot), snapshot.connection);
@@ -725,9 +744,7 @@ test('long dashed segments have bounded drawing cost on a 10 by 10 graph with 32
   await showSnapshot(snapshot);
   const canvas = screen!.root.findAllByType('View').find(n => n.props.testID === 'discovery-topology')!;
   await act(() => canvas.props.onLayout!({ nativeEvent: { layout: { width: 960, height: 720 } } }));
-  const strokes = screen!.root.findAllByType('View').length;
-  // Two stroke views per segment, one arrow per path, plus cards, groups and controls.
-  expect(strokes).toBeLessThanOrEqual(2 * segments.length + graph.paths.length + 642 + 64);
+  expect(screen!.root.findAllByType('Path')).toHaveLength(segments.length + graph.paths.length);
 });
 
 test('overlapping hit rectangles expose every dependency, including a fully occluded edge', async () => {
@@ -736,7 +753,7 @@ test('overlapping hit rectangles expose every dependency, including a fully occl
   for (const zoom of [0.65, 1, 1.8]) {
     const segments = edgeSegments(graph.paths, zoom);
     for (const { link, rect } of segments.filter(s => s.last && s.link.source.startsWith('P'))) {
-      const hits = linksAt(segments, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+      const hits = linksAt(segments, { x: rect.left + rect.width / 2, y: rect.top + rect.height - 19 * zoom });
       expect(hits).toHaveLength(2);
       expect(hits).toContainEqual({ kind: 'Link', source: link.source, target: link.target });
     }
@@ -744,7 +761,8 @@ test('overlapping hit rectangles expose every dependency, including a fully occl
   await showSnapshot(snapshot);
   const segments = edgeSegments(graph.paths, 1);
   const obscured = segments.find(s => s.last && s.link.source === 'P0' && s.link.target === 'W0')!;
-  const x = obscured.rect.left + 10, y = obscured.rect.top + 19;
+  const x = obscured.rect.left + 10, y = obscured.rect.top + obscured.rect.height - 19;
+  expect(linksAt(segments, { x, y: obscured.rect.top + obscured.rect.height / 2 })).toHaveLength(3);
   // Simulate native z-order: dispatch to the last rectangle covering the pointer.
   const top = [...segments].reverse().find(({ rect }) => x >= rect.left && x <= rect.left + rect.width
     && y >= rect.top && y <= rect.top + rect.height)!;
