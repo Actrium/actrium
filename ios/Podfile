@@ -42,7 +42,7 @@ target 'Actrium' do
 
   # Guest Markdown/diagram rendering (Supramark). Autolinking is disabled above,
   # so these renderer pods are linked explicitly, mirroring the macOS shell.
-  # The published @goaskaway packages (0.1.0-rc.6) ship iOS xcframeworks, so the
+  # The published @goaskaway packages (0.1.0-rc.7) ship iOS xcframeworks, so the
   # pods link straight from node_modules without any local staging step.
   ENV['REACT_NATIVE_NODE_MODULES_DIR'] ||= File.join(actrium_runtime_path, 'node_modules')
   pod 'GraphvizNative', :path => 'ActriumRuntime/node_modules/@goaskaway/graphviz-anywhere-rn'

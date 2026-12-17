@@ -1077,95 +1077,123 @@
   resolved "https://registry.yarnpkg.com/@eslint/js/-/js-8.57.1.tgz#de633db3ec2ef6a3c89e2f19038063e8a122e2c2"
   integrity sha512-d9zaMRSTIKDLhctzH12MtXvJKSSUhaHcjV+2Z+GK+EEY7XKpP5yR4x+N3TAcHTcu963nIr+TMcCb4DBCYX1z6Q==
 
-"@goaskaway/d2-little-web@0.7.1-0.rev.1.rc.6":
-  version "0.7.1-0.rev.1.rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/d2-little-web/-/d2-little-web-0.7.1-0.rev.1.rc.6.tgz#4495ccb6c4e16e9aaf5402105f13b3b61e9f7e9d"
-  integrity sha512-+AuFGH8VeDn2h+Oot+mo1GnMtNbUp8u+adkV6fAXSjLFk+Cr+AuGWWz1wYX9Fg6trIGNlBDGqPv4gqbuOEpSYg==
+"@goaskaway/d2-little-web@0.7.1-0.rev.1.rc.7":
+  version "0.7.1-0.rev.1.rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/d2-little-web/-/d2-little-web-0.7.1-0.rev.1.rc.7.tgz#588150fa9dc7e690082e6c5da7c3b2adfd1496e1"
+  integrity sha512-d72goa5BhyRVkXMBBz6MzPlbwW0g7zYFJ6CK9keKzPOWjcUv/1YxndKTpmGUDAuWqcnZIz9VdXd5XAcq8Sl1Gg==
 
-"@goaskaway/graphviz-anywhere-rn@0.2.1-rc.6":
-  version "0.2.1-rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/graphviz-anywhere-rn/-/graphviz-anywhere-rn-0.2.1-rc.6.tgz#51092cf397cc25f0bf148c4e30f1b7cd22806c2a"
-  integrity sha512-IOhBzXTrsWS6it726Sf4V2CfQ5O+gAMGpr1Wdy6AGX5v2DRwdUUjOuNG02D3gdaszyks3YUGj0wDKY9m0Inzpg==
+"@goaskaway/graphviz-anywhere-rn@0.2.1-rc.7":
+  version "0.2.1-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/graphviz-anywhere-rn/-/graphviz-anywhere-rn-0.2.1-rc.7.tgz#c58bda539bbd6b7598b9928be9aead42326bf03d"
+  integrity sha512-D9j9xcnD8bSk3c9UUvF2sEpL7Gy4lC6QlICeOLv/PmiXOPbG96Uy/7lGstdSks7bdGaQDh4n6GWMVMiub5G+tw==
 
-"@goaskaway/graphviz-anywhere-web@0.2.1-rc.6":
-  version "0.2.1-rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/graphviz-anywhere-web/-/graphviz-anywhere-web-0.2.1-rc.6.tgz#be9f8a6d555579fac6c9b96dfdf9addf28a81990"
-  integrity sha512-JzvGIlbIOVi/LAay5RTkBUFOYpTXXth5cFYPYeX+y7OuCHuattx1XnOCn/trb1vuY+qWHywzFn6/weNA5wi9vQ==
+"@goaskaway/graphviz-anywhere-web@0.2.1-rc.7":
+  version "0.2.1-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/graphviz-anywhere-web/-/graphviz-anywhere-web-0.2.1-rc.7.tgz#fa466140f7b2ed5da9bf18cdd9b3232a9bc4dddf"
+  integrity sha512-wTb3OhsO5sxb9GhJPejlF/S7OvnQ+pJs7zS/yfewd6ser2cZLwfYRnpOwgPPmYLU7ntqDaPejVDqU90ADTI1EA==
 
-"@goaskaway/mermaid-little-web@11.14.0-0.rev.1.rc.6":
-  version "11.14.0-0.rev.1.rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/mermaid-little-web/-/mermaid-little-web-11.14.0-0.rev.1.rc.6.tgz#7d9e8b8488c522c3ee3d0d8fb287ebe3f15a3a8c"
-  integrity sha512-nGuPYqvjNe4luvkoQ+1k73kKLMDtABDHE52YIHN/KwosfWm+3Yc2raVPxlJctKsm8lN1mB3VXqVZdcLGYYpvzA==
+"@goaskaway/mermaid-little-web@11.14.0-0.rev.1.rc.7":
+  version "11.14.0-0.rev.1.rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/mermaid-little-web/-/mermaid-little-web-11.14.0-0.rev.1.rc.7.tgz#fe3ba8201c0912a01d6acf7df9c1c038de51ab97"
+  integrity sha512-LaBf6WNgG71SimRMfKqmv3bkmAPbozf5s+A8JtQFLRMIEiy93wD7DMzKnTjwfkZ3a345tJ+WK1EqBGzFY7g0ug==
 
-"@goaskaway/plantuml-little-web@1.2026.2-0.rev.3.rc.6":
-  version "1.2026.2-0.rev.3.rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/plantuml-little-web/-/plantuml-little-web-1.2026.2-0.rev.3.rc.6.tgz#1116488524feaed3049dd995293d617d4779d943"
-  integrity sha512-WE3GoU0kfA6kIl/m0kvKHVGnowYz5h2+WNjItKAcR+q/414NuZABVQwk4f1qRn6B0a0Nt+bsLeTrjxEzYOHFXA==
+"@goaskaway/plantuml-little-web@1.2026.2-0.rev.3.rc.7":
+  version "1.2026.2-0.rev.3.rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/plantuml-little-web/-/plantuml-little-web-1.2026.2-0.rev.3.rc.7.tgz#5f132df1f4cda95344399b7bbd56fc863e8bcd1d"
+  integrity sha512-4ZsL++Oa8Ml9GNmgeueSkJzClr7s6/CWwxPDVSnw7sjLx4jTWHDHc9GKRzNAH9QAAqm5ruX9UTE0ltHK1NaNNw==
 
-"@goaskaway/supramark-core@0.1.0-rc.6":
-  version "0.1.0-rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-core/-/supramark-core-0.1.0-rc.6.tgz#7a2065e5c2466e6431d72791fb4a454731ffd042"
-  integrity sha512-8R59uSk7rJYcX0gjHR/55GCcQgDfqLeTW8eNJCOluzxhwb5oN+PUzF4SCLX3l+sgnT+HIlYH/vtnmuj61Bis+g==
+"@goaskaway/supramark-core@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-core/-/supramark-core-0.1.0-rc.7.tgz#a033190970d16542a672c1e1552b5d8db96434aa"
+  integrity sha512-wRob1361KDTWjm93v601ZdfHhvUq1qKvAC5+B1uaphKJvu9OIxMU9ZswWVcvjI/rZvTfCL3kmZ3dQuTC08ab1A==
   dependencies:
-    "@goaskaway/supramark-markdown-web" "0.1.0-rc.6"
+    "@goaskaway/supramark-markdown-web" "0.1.0-rc.7"
     katex "^0.16.9"
 
-"@goaskaway/supramark-d2-native-rn@0.1.0-rc.6":
-  version "0.1.0-rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-d2-native-rn/-/supramark-d2-native-rn-0.1.0-rc.6.tgz#57ef32905490b05e57920dd752302a98426f1eae"
-  integrity sha512-y+qyqvIlik03Hdt5D0j+NllsCq8bBvAniGh4hSvVPi9/qbMWrlOADC7V5yf42MEvuJD/AaWskK0ZCXfSX94fgA==
+"@goaskaway/supramark-d2-native-rn@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-d2-native-rn/-/supramark-d2-native-rn-0.1.0-rc.7.tgz#c6b89c1e11892cd00e8c6357487f6a1f5e663023"
+  integrity sha512-s+0Xv7Wc92JDQWlcUm5Hvkrv8JShVXHY3dwS/7/bcEqGe1BcMOp8TVzadpg6Cru56CQ9NB3yiNX/V06/36v2VQ==
 
-"@goaskaway/supramark-engines@0.1.0-rc.6":
-  version "0.1.0-rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-engines/-/supramark-engines-0.1.0-rc.6.tgz#0a622985d5ad444c121c2d698c7d1ecb5496c4ec"
-  integrity sha512-j0GqJ2hS1aoUc6fYjlZ6I3/c5E46KnzMcJsmJk3UGW2boVYMDhw0SU8W7PgnBSGN4u4aBe5KXxmeX+c7OW16Rg==
+"@goaskaway/supramark-engines@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-engines/-/supramark-engines-0.1.0-rc.7.tgz#4a2c93c990d9833e43fedc3726ee112aa41de463"
+  integrity sha512-TcybWDAuyIxIpl4cJitqM0+oo3Xy7O2SN5JBJVJADCTGHnfqvCVXEEmgKaK0uP84hGTkhet7Jc3cbVg+DswucA==
   dependencies:
-    "@goaskaway/d2-little-web" "0.7.1-0.rev.1.rc.6"
-    "@goaskaway/graphviz-anywhere-rn" "0.2.1-rc.6"
-    "@goaskaway/graphviz-anywhere-web" "0.2.1-rc.6"
-    "@goaskaway/mermaid-little-web" "11.14.0-0.rev.1.rc.6"
-    "@goaskaway/plantuml-little-web" "1.2026.2-0.rev.3.rc.6"
+    "@goaskaway/d2-little-web" "0.7.1-0.rev.1.rc.7"
+    "@goaskaway/graphviz-anywhere-rn" "0.2.1-rc.7"
+    "@goaskaway/graphviz-anywhere-web" "0.2.1-rc.7"
+    "@goaskaway/mermaid-little-web" "11.14.0-0.rev.1.rc.7"
+    "@goaskaway/plantuml-little-web" "1.2026.2-0.rev.3.rc.7"
+    "@ungap/structured-clone" "^1.3.0"
     echarts "^5"
     elkjs "0.8.2"
     mathjax-full "^3.2.2"
     vega "^5"
     vega-lite "^5"
 
-"@goaskaway/supramark-markdown-native-rn@0.1.0-rc.6":
-  version "0.1.0-rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-markdown-native-rn/-/supramark-markdown-native-rn-0.1.0-rc.6.tgz#e18f020306d5f4af7342dfd7119aef938c99a246"
-  integrity sha512-8rRHSTQ0VKmQiEWUtxgKGurygRTeDl/fn5aClXqzoE8Bq4hAlBOpQsHg9knivJVJk/TdAMm9zJIH7bNrxbHaDg==
-
-"@goaskaway/supramark-markdown-web@0.1.0-rc.6":
-  version "0.1.0-rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-markdown-web/-/supramark-markdown-web-0.1.0-rc.6.tgz#df1d40f1d5b8e9dd404f34dade1ee2d72f07e6cf"
-  integrity sha512-+GBP6sHxxvRloTrPfoaeQlzW22GQMCsHeINGE4PkE00Qgt9Z/PLn3OkmYAMdFWk4CptaMsJ7rCum+GavHTn5Gg==
-
-"@goaskaway/supramark-mermaid-native-rn@0.1.0-rc.6":
-  version "0.1.0-rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-mermaid-native-rn/-/supramark-mermaid-native-rn-0.1.0-rc.6.tgz#44ed5a76d63aa5118eaaa072f1728e9131db4767"
-  integrity sha512-PDgcjU+WdtKmJOMPnwSPr1UZGury1UsH4ynYoTTvWX7EDevC6su3BupTsFlWTkYgIbtxO05YyM2RtQ8Atr+bKA==
-
-"@goaskaway/supramark-plantuml-native-rn@0.1.0-rc.6":
-  version "0.1.0-rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-plantuml-native-rn/-/supramark-plantuml-native-rn-0.1.0-rc.6.tgz#dede59ad2803e7e8410ef3cbbd3b97ec0b17121a"
-  integrity sha512-/4xGbMYBjPoPGBNhEKp3t9o1MNZXG/Tc4NWC3AMrzsg8tRUkRn/Th0D8W/w0SD7b84vG/90BIZGXJ5dKc6TFpg==
-
-"@goaskaway/supramark-rn-selection@0.1.0-rc.6":
-  version "0.1.0-rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-rn-selection/-/supramark-rn-selection-0.1.0-rc.6.tgz#cc21b287b136ab3116b43e4fed98f8d0e2c6812e"
-  integrity sha512-Vx2KrIt04UqpAmIQXN0fPa4Oxh8o73m0w7cFYeWXIq2AVZlC31NMkLhecoidi1oNQ5OaCfN+4G+X8CE9kYw0JA==
+"@goaskaway/supramark-feature-card-vison@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-feature-card-vison/-/supramark-feature-card-vison-0.1.0-rc.7.tgz#7e3dfafd11ed1c1dd9767e92bf5ec4ba7d6c4158"
+  integrity sha512-p8VwbUfOKj74YUk0SbiU81GgfPnW1uZSLIj9mvSmszO75+3Ne49UCfPEJnjbY0+K7Kpb3GpzBF59D/s/Znvh2g==
   dependencies:
-    "@goaskaway/supramark-core" "0.1.0-rc.6"
+    "@goaskaway/vison-rn" "0.1.0-rc.7"
 
-"@goaskaway/supramark-rn@0.1.0-rc.6":
-  version "0.1.0-rc.6"
-  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-rn/-/supramark-rn-0.1.0-rc.6.tgz#6ff0bb11448adf56f1710ee88bff6e1dfea982d5"
-  integrity sha512-EO9bRbjtNzpJUUDWbMNERns68WJSlTF53spK2PPGYVuRM5kNROI0iuXtD4BjSCl3lt4NrTKPZg6/VyHY+ESTyA==
+"@goaskaway/supramark-feature-video@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-feature-video/-/supramark-feature-video-0.1.0-rc.7.tgz#3a3fca8f9ee82c7e7d4c2714e30187bd31983255"
+  integrity sha512-YJeAKNLcPYwywW5Csj2lUQw/yBc3p//AeQcfbNTReX2/KvdvQH5I3llUBHaUJZx5666fDeWycwAH5+E43Au7RQ==
+
+"@goaskaway/supramark-feature-weather@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-feature-weather/-/supramark-feature-weather-0.1.0-rc.7.tgz#892ed14f1b88f11d9d7dfd068eed7ca71b11c495"
+  integrity sha512-diahjuT/7RiyGhqD8C3g5S5rE8KmIIYksTVNKmm5gMycmkkpZ3iLBwFf4gZ63y4T0kFOI9ysHOG1D4sfL8Jieg==
+
+"@goaskaway/supramark-markdown-native-rn@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-markdown-native-rn/-/supramark-markdown-native-rn-0.1.0-rc.7.tgz#6f04bf8c1982c3e998aaa06a78c6bfcbc8403845"
+  integrity sha512-5poBCEmPTAwfLoUYXyp6utIVsCtzYOee0JQ7JlFzQkUPcv3RoB0G2npJdr0z74oZkcaAMObB228hpS7irssJ/w==
+
+"@goaskaway/supramark-markdown-web@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-markdown-web/-/supramark-markdown-web-0.1.0-rc.7.tgz#1319d389d88cdbe79c400f615dc15161854e59ac"
+  integrity sha512-R/Kg/wa8JcdsmCFtOBnZTKTJwtDDVPXbAFHfAHkMHY9bbNbqEff3JeGsAgz0UsIzLBMjXZYR9pAWjNc5Hz2v/Q==
+
+"@goaskaway/supramark-mermaid-native-rn@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-mermaid-native-rn/-/supramark-mermaid-native-rn-0.1.0-rc.7.tgz#eab5dd81e3014a1fb0564d8266811b015616d0b6"
+  integrity sha512-CPp3yo1z3xc7OnELDM0K7wJXtg+7t++wnkzBGCZKZdj8fddcBeXGWiGrXbJEgr7HzD5frO8DgD73tnMA67P6yw==
+
+"@goaskaway/supramark-plantuml-native-rn@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-plantuml-native-rn/-/supramark-plantuml-native-rn-0.1.0-rc.7.tgz#7552f72554a36a328fea0bfb4546f111c4e08d03"
+  integrity sha512-h1suL7TesJVKWMicZajX9/tWGd2860pg+kBy7rcRyEK6bpuKKxgTuVc1Buvvz8vu6c/MloRzBeOXYzOxD5YDPA==
+
+"@goaskaway/supramark-rn-selection@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-rn-selection/-/supramark-rn-selection-0.1.0-rc.7.tgz#035b794eead0a6a5f4391c6a0a1646f49ac686ae"
+  integrity sha512-Tp3EhX0is/6Ht/GcCLxcnGJb8rZIihdfySy62ms+7J6kCTvY5307zgpsLZfxPBJX3jX3Sv26qaFZvflGSnp4HA==
   dependencies:
-    "@goaskaway/supramark-core" "0.1.0-rc.6"
-    "@goaskaway/supramark-engines" "0.1.0-rc.6"
-    "@goaskaway/supramark-rn-selection" "0.1.0-rc.6"
+    "@goaskaway/supramark-core" "0.1.0-rc.7"
+
+"@goaskaway/supramark-rn@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/supramark-rn/-/supramark-rn-0.1.0-rc.7.tgz#f0946e3563048092bd0f38ed8303dd28699415ea"
+  integrity sha512-Vb1h28mM65IqctAKsSrzEEG2SQJsEVGtSTG4bhZXTlc/agsMjy67330YRp80k2pmyrP2NnK5TijLehSZ1vvuQA==
+  dependencies:
+    "@goaskaway/supramark-core" "0.1.0-rc.7"
+    "@goaskaway/supramark-engines" "0.1.0-rc.7"
+    "@goaskaway/supramark-feature-card-vison" "0.1.0-rc.7"
+    "@goaskaway/supramark-feature-video" "0.1.0-rc.7"
+    "@goaskaway/supramark-feature-weather" "0.1.0-rc.7"
+    "@goaskaway/supramark-rn-selection" "0.1.0-rc.7"
+
+"@goaskaway/vison-rn@0.1.0-rc.7":
+  version "0.1.0-rc.7"
+  resolved "https://registry.yarnpkg.com/@goaskaway/vison-rn/-/vison-rn-0.1.0-rc.7.tgz#3edfb97e403e203f59181384fbe1284dc2e4aae0"
+  integrity sha512-/3G1/2UMcG4yxJjwJ3TiobOrqNe2+TbKwF4aboqFqm7MM3mnsMR9/zK4MgEVECDASEUVBMC9bB+C5DZCHko9Wg==
+  dependencies:
+    react-native-markdown-display "^7.0.2"
 
 "@hapi/hoek@^9.0.0", "@hapi/hoek@^9.3.0":
   version "9.3.0"
@@ -2181,7 +2209,7 @@
     "@typescript-eslint/types" "7.18.0"
     eslint-visitor-keys "^3.4.3"
 
-"@ungap/structured-clone@^1.2.0":
+"@ungap/structured-clone@^1.2.0", "@ungap/structured-clone@^1.3.0":
   version "1.4.0"
   resolved "https://registry.yarnpkg.com/@ungap/structured-clone/-/structured-clone-1.4.0.tgz#5e2e1374c0a30b5a42e8b083523a225c6945f88a"
   integrity sha512-1mEZtMKPM09vDmQt5y7YvmN2+DFTP7Tg0EWXdic8/C6VRnpb33e4ghisCIE3WZjsE2N8mf+QV1Zqh7ZFYLWInQ==
@@ -2739,6 +2767,11 @@ camelcase@^6.2.0:
   resolved "https://registry.yarnpkg.com/camelcase/-/camelcase-6.3.0.tgz#5685b95eb209ac9c0c177467778c9c84df58ba9a"
   integrity sha512-Gmy6FhYlCY7uOElZUSbxo2UCDH8owEk996gkbrpsgGtrJLM3J7jGxl9Ic7Qwwj4ivOE5AWZWRMecDdF7hqGjFA==
 
+camelize@^1.0.0:
+  version "1.0.1"
+  resolved "https://registry.yarnpkg.com/camelize/-/camelize-1.0.1.tgz#89b7e16884056331a35d6b5ad064332c91daa6c3"
+  integrity sha512-dU+Tx2fsypxTgtLoE36npi3UqcjSSMNYfkqgmoEhtZrraP5VWq0K7FkWVTYa8eMPtnU/G2txVsfdCJTn9uzpuQ==
+
 caniuse-lite@^1.0.30001826:
   version "1.0.30001829"
   resolved "https://registry.yarnpkg.com/caniuse-lite/-/caniuse-lite-1.0.30001829.tgz#27657d53df825b26b71196e8fca5a00dbccd09aa"
@@ -3014,6 +3047,11 @@ cross-spawn@^7.0.2, cross-spawn@^7.0.3:
     shebang-command "^2.0.0"
     which "^2.0.1"
 
+css-color-keywords@^1.0.0:
+  version "1.0.0"
+  resolved "https://registry.yarnpkg.com/css-color-keywords/-/css-color-keywords-1.0.0.tgz#fea2616dc676b2962686b3af8dbdbe180b244e05"
+  integrity sha512-FyyrDHZKEjXDpNJYvVsV960FiqQyXc/LlYmsxl2BcdMb2WPx0OGRVgTg55rPSyLSNMqP52R9r8geSp7apN3Ofg==
+
 css-line-break@^2.1.0:
   version "2.1.0"
   resolved "https://registry.yarnpkg.com/css-line-break/-/css-line-break-2.1.0.tgz#bfef660dfa6f5397ea54116bb3cb4873edbc4fa0"
@@ -3031,6 +3069,15 @@ css-select@^5.1.0:
     domhandler "^5.0.2"
     domutils "^3.0.1"
     nth-check "^2.0.1"
+
+css-to-react-native@^3.0.0:
+  version "3.2.0"
+  resolved "https://registry.yarnpkg.com/css-to-react-native/-/css-to-react-native-3.2.0.tgz#cdd8099f71024e149e4f6fe17a7d46ecd55f1e32"
+  integrity sha512-e8RKaLXMOFii+02mOlqwjbD00KSEKqblnpO9e++1aXS1fPQOpS1YoqdVHBqPjHNoxeF2mimzVqawm2KCbEdtHQ==
+  dependencies:
+    camelize "^1.0.0"
+    css-color-keywords "^1.0.0"
+    postcss-value-parser "^4.0.2"
 
 css-tree@^1.1.3:
   version "1.1.3"
@@ -3446,6 +3493,11 @@ entities@^7.0.1:
   version "7.0.1"
   resolved "https://registry.yarnpkg.com/entities/-/entities-7.0.1.tgz#26e8a88889db63417dcb9a1e79a3f1bc92b5976b"
   integrity sha512-TWrgLOFUQTH994YUyl1yT4uyavY5nNB5muff+RtWaqNVCAK408b5ZnnbNAUEWLTCpum9w6arT70i1XdQ4UeOPA==
+
+entities@~2.0.0:
+  version "2.0.3"
+  resolved "https://registry.yarnpkg.com/entities/-/entities-2.0.3.tgz#5c487e5742ab93c15abb5da22759b8590ec03b7f"
+  integrity sha512-MyoZ0jgnLvB2X3Lg5HqpFmn1kybDiIfEQmKzTb5apr51Rb+T3KdmMiqa70T+bhGnyv7bQ6WMj2QMHpGMmlrUYQ==
 
 env-paths@^2.2.1:
   version "2.2.1"
@@ -5279,6 +5331,13 @@ lines-and-columns@^1.1.6:
   resolved "https://registry.yarnpkg.com/lines-and-columns/-/lines-and-columns-1.2.4.tgz#eca284f75d2965079309dc0ad9255abb2ebc1632"
   integrity sha512-7ylylesZQ/PV29jhEDl3Ufjo6ZX7gCqJr5F7PKrqc93v7fzSymt1BpwEU8nAUXs8qzzvqhbjhK5QZg6Mt/HkBg==
 
+linkify-it@^2.0.0:
+  version "2.2.0"
+  resolved "https://registry.yarnpkg.com/linkify-it/-/linkify-it-2.2.0.tgz#e3b54697e78bf915c70a38acd78fd09e0058b1cf"
+  integrity sha512-GnAl/knGn+i1U/wjBz3akz2stz+HrHLsxMwHQGofCDfPvlf+gDKN58UtfmUquTY4/MXeE2x7k19KQmeoZi94Iw==
+  dependencies:
+    uc.micro "^1.0.1"
+
 locate-path@^5.0.0:
   version "5.0.0"
   resolved "https://registry.yarnpkg.com/locate-path/-/locate-path-5.0.0.tgz#1afba396afd676a6d42504d0a67a3a7eb9f62aa0"
@@ -5358,6 +5417,17 @@ makeerror@1.0.12:
   dependencies:
     tmpl "1.0.5"
 
+markdown-it@^10.0.0:
+  version "10.0.0"
+  resolved "https://registry.yarnpkg.com/markdown-it/-/markdown-it-10.0.0.tgz#abfc64f141b1722d663402044e43927f1f50a8dc"
+  integrity sha512-YWOP1j7UbDNz+TumYP1kpwnP0aEa711cJjrAQrzd0UXlbJfc5aAq0F/PZHjiioqDC1NKgvIMX+o+9Bk7yuM2dg==
+  dependencies:
+    argparse "^1.0.7"
+    entities "~2.0.0"
+    linkify-it "^2.0.0"
+    mdurl "^1.0.1"
+    uc.micro "^1.0.5"
+
 marky@^1.2.2:
   version "1.3.0"
   resolved "https://registry.yarnpkg.com/marky/-/marky-1.3.0.tgz#422b63b0baf65022f02eda61a238eccdbbc14997"
@@ -5382,6 +5452,11 @@ mdn-data@2.0.14:
   version "2.0.14"
   resolved "https://registry.yarnpkg.com/mdn-data/-/mdn-data-2.0.14.tgz#7113fc4281917d63ce29b43446f701e68c25ba50"
   integrity sha512-dn6wd0uw5GsdswPFfsgMp5NSB0/aDe6fK94YJV/AJDYXL6HVLWBsxeq7js7Ad+mU2K9LAlwpk6kN2D5mwCPVow==
+
+mdurl@^1.0.1:
+  version "1.0.1"
+  resolved "https://registry.yarnpkg.com/mdurl/-/mdurl-1.0.1.tgz#fe85b2ec75a59037f2adfec100fd6c601761152e"
+  integrity sha512-/sKlQJCBYVY9Ers9hqzKou4H6V5UWc/M59TH2dvkt+84itfnq7uFOMLpOiOS4ujvHP4etln18fmIxA5R5fll0g==
 
 media-typer@0.3.0:
   version "0.3.0"
@@ -6050,6 +6125,11 @@ possible-typed-array-names@^1.0.0, possible-typed-array-names@^1.1.0:
   resolved "https://registry.yarnpkg.com/possible-typed-array-names/-/possible-typed-array-names-1.1.0.tgz#93e3582bc0e5426586d9d07b79ee40fc841de4ae"
   integrity sha512-/+5VFTchJDoVj3bhoqi6UeymcD00DAwb1nJwamzPvHEszJ4FpF6SNNbUbOS8yI56qHzdV8eK0qEfOSiodkTdxg==
 
+postcss-value-parser@^4.0.2:
+  version "4.2.0"
+  resolved "https://registry.yarnpkg.com/postcss-value-parser/-/postcss-value-parser-4.2.0.tgz#723c09920836ba6d3e5af019f92bc0971c02e514"
+  integrity sha512-1NNCs6uurfkVbeXG4S8JFT9t19m45ICnif8zWLd5oPSZ50QnwMfK+H3jv408d4jw/7Bttv5axS5IiHoLaVNHeQ==
+
 prelude-ls@^1.2.1:
   version "1.2.1"
   resolved "https://registry.yarnpkg.com/prelude-ls/-/prelude-ls-1.2.1.tgz#debc6489d7a6e6b0e7611888cec880337d316396"
@@ -6094,7 +6174,7 @@ prompts@^2.0.1, prompts@^2.4.2:
     kleur "^3.0.3"
     sisteransi "^1.0.5"
 
-prop-types@^15.8.1:
+prop-types@^15.5.10, prop-types@^15.7.2, prop-types@^15.8.1:
   version "15.8.1"
   resolved "https://registry.yarnpkg.com/prop-types/-/prop-types-15.8.1.tgz#67d87bf1a694f48435cf332c24af10214a3140b5"
   integrity sha512-oj87CgZICdulUohogVAR7AjlC0327U4el4L6eAvOqCeudMDVU0NThNaV+b9Df4dXgSP1gXMTnPdhfe/2qDH5cg==
@@ -6199,6 +6279,13 @@ react-native-device-info@^15.0.2:
   resolved "https://registry.yarnpkg.com/react-native-device-info/-/react-native-device-info-15.0.2.tgz#c7de1bb6baeb07e1bab70159ad540c5705cb8dc0"
   integrity sha512-dd71eXG2l3Cwp66IvKNadMTB8fhU3PEjyVddI97sYan+D4bgIAUmgGDhbSOFvHcGavksb2U17kiQYaDiK2WK2g==
 
+react-native-fit-image@^1.5.5:
+  version "1.5.5"
+  resolved "https://registry.yarnpkg.com/react-native-fit-image/-/react-native-fit-image-1.5.5.tgz#c660d1ad74b9dcaa1cba27a0d9c23837e000226c"
+  integrity sha512-Wl3Vq2DQzxgsWKuW4USfck9zS7YzhvLNPpkwUUCF90bL32e1a0zOVQ3WsJILJOwzmPdHfzZmWasiiAUNBkhNkg==
+  dependencies:
+    prop-types "^15.5.10"
+
 react-native-fs@^2.20.0:
   version "2.20.0"
   resolved "https://registry.yarnpkg.com/react-native-fs/-/react-native-fs-2.20.0.tgz#05a9362b473bfc0910772c0acbb73a78dbc810f6"
@@ -6262,6 +6349,16 @@ react-native-maps@1.20.1:
   integrity sha512-NZI3B5Z6kxAb8gzb2Wxzu/+P2SlFIg1waHGIpQmazDSCRkNoHNY4g96g+xS0QPSaG/9xRBbDNnd2f2/OW6t6LQ==
   dependencies:
     "@types/geojson" "^7946.0.13"
+
+react-native-markdown-display@^7.0.2:
+  version "7.0.2"
+  resolved "https://registry.yarnpkg.com/react-native-markdown-display/-/react-native-markdown-display-7.0.2.tgz#b6584cec8d6670c0141fb8780bc2f0710188a4c2"
+  integrity sha512-Mn4wotMvMfLAwbX/huMLt202W5DsdpMO/kblk+6eUs55S57VVNni1gzZCh5qpznYLjIQELNh50VIozEfY6fvaQ==
+  dependencies:
+    css-to-react-native "^3.0.0"
+    markdown-it "^10.0.0"
+    prop-types "^15.7.2"
+    react-native-fit-image "^1.5.5"
 
 react-native-permissions@^5.5.2:
   version "5.7.0"
@@ -7198,6 +7295,11 @@ typescript@^5.0.4:
   version "5.9.3"
   resolved "https://registry.yarnpkg.com/typescript/-/typescript-5.9.3.tgz#5b4f59e15310ab17a216f5d6cf53ee476ede670f"
   integrity sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==
+
+uc.micro@^1.0.1, uc.micro@^1.0.5:
+  version "1.0.6"
+  resolved "https://registry.yarnpkg.com/uc.micro/-/uc.micro-1.0.6.tgz#9c411a802a409a91fc6cf74081baba34b24499ac"
+  integrity sha512-8Y75pvTYkLJW2hWQHXxoqRgV7qb9B+9vFEtidML+7koHUFapnVJAZ6cKs+Qjz5Aw3aZWHMC6u0wJE3At+nSGwA==
 
 unbox-primitive@^1.1.0:
   version "1.1.0"
