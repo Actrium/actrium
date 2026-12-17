@@ -13,6 +13,14 @@ struct ActriumRendererModule {
     Transport::Get().SetContext(reactContext);
   }
 
+  REACT_SYNC_METHOD(regionalLocale)
+  std::string regionalLocale() noexcept {
+    wchar_t name[LOCALE_NAME_MAX_LENGTH];
+    if (!GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH))
+      return {};
+    return winrt::to_string(name);
+  }
+
   REACT_SYNC_METHOD(installSandbox)
   bool installSandbox() noexcept {
     try {
