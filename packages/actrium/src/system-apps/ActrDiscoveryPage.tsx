@@ -1,18 +1,20 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { NativeEventEmitter, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
-  assuranceError, assuranceReasons, effectiveHealth, useAssurance,
-  type AssuranceBridge, type AssuranceEvidence, type AssuranceScope, type Health, type NodeHealth,
+  effectiveHealth, useAssurance,
+  type AssuranceBridge, type AssuranceScope,
 } from './discovery-assurance';
 import {
   discoveredPackages, summarizeDiscovery,
-  type DiscoveredPackage, type DiscoveryConnection, type DiscoverySnapshot, type InstanceLookup,
+  type DiscoveryConnection, type DiscoverySnapshot, type Inspection, type InstanceLookup,
 } from './discovery-graph';
+import { DiscoveryTopology, Indicator } from './DiscoveryTopology';
+import { DiscoveryDetails } from './DiscoveryDetails';
 
-type RealmTab = { tabId: string; bindingId: string; title: string; realm: string };
+type ApplicationTab = { tabId: string; bindingId: string; title: string; realm: string };
 
 export type RealmDiscoveryBridge = {
-  listDiscoveryTabs: (tabId: string) => Promise<RealmTab[]>;
+  listDiscoveryTabs: (tabId: string) => Promise<ApplicationTab[]>;
   discover: (tabId: string, sourceTabId: string, sourceBindingId: string, requestId: number) => Promise<DiscoverySnapshot>;
   subscribeToProgress?: (listener: (event: DiscoveryProgressEvent) => void) => { remove(): void };
 } & AssuranceBridge;
@@ -30,7 +32,7 @@ type GraphContent = {
   error?: string;
 };
 type Content =
-  | { kind: 'tabs'; tabs: RealmTab[] }
+  | { kind: 'tabs'; tabs: ApplicationTab[] }
   | GraphContent;
 
 type State =
@@ -39,137 +41,6 @@ type State =
   | { status: 'error'; message: string };
 
 let nextDiscoveryRequestId = 0;
-
-function ActrNode({ id, connected, health, showDetails }: {
-  id: string; connected: boolean; health?: Health; showDetails?: () => void;
-}) {
-  return (
-    <View style={styles.node}>
-      <Text style={styles.listTitle}>{connected ? 'Authenticated endpoint' : 'Discovered by type'}</Text>
-      <Text selectable style={styles.actrId}>{id}</Text>
-      {health && (
-        <View style={styles.nodeHealth}>
-          <AssuranceBadge health={health} />
-          {showDetails && (
-            <Pressable accessibilityRole="button" accessibilityLabel={`Details for ${id}`} onPress={showDetails} style={styles.detailButton}>
-              <Text style={styles.refreshText}>Details</Text>
-            </Pressable>
-          )}
-        </View>
-      )}
-      {health?.unavailableCode && assuranceReasons[health.unavailableCode] && (
-        <Text style={styles.detailText}>{assuranceReasons[health.unavailableCode]}</Text>
-      )}
-    </View>
-  );
-}
-
-type GraphAssurance = { healthFor(id: string): Health | undefined; openDetails(id: string): (() => void) | undefined };
-
-function PackageList({ packages, connection, discovering, healthFor, openDetails }: GraphAssurance & {
-  packages: DiscoveredPackage[]; connection?: DiscoveryConnection; discovering: boolean;
-}) {
-  return (
-    <View style={styles.graph}>
-      {connection && (
-        <View style={styles.package}>
-          <Text accessibilityRole="header" style={styles.tabTitle}>Authenticated connection</Text>
-          <Text selectable style={styles.detailText}>{connection.frontId} → {connection.serviceId}</Text>
-          <Text style={styles.detailText}>{connection.kind === 'attach' ? 'Front → Service Attach' : 'Front → Service RPC channel'}</Text>
-        </View>
-      )}
-      {packages.map(item => (
-        <View key={item.reference} style={styles.package}>
-          <Text accessibilityRole="header" style={styles.tabTitle}>{item.reference}{item.role ? ' · ' + item.role : ''}</Text>
-          <Text selectable style={styles.actrType}>{item.actrType}</Text>
-          {item.dependencies.length > 0 && (
-            <View style={styles.declarations}>
-              <Text style={styles.listTitle}>Declared dependencies</Text>
-              {item.dependencies.map(dependency => (
-                <Text key={dependency.alias} selectable style={styles.detailText}>{dependency.alias} → {dependency.targetPackage}</Text>
-              ))}
-            </View>
-          )}
-          {item.instances.map(instance => (
-            <ActrNode
-              key={instance.id}
-              id={instance.id}
-              connected={instance.connected}
-              health={healthFor(instance.id)}
-              showDetails={openDetails(instance.id)}
-            />
-          ))}
-          {item.instances.length === 0 && (
-            <Text style={styles.detailText}>
-              {item.lookup ? (item.lookup.errorMessage ? 'Instance lookup failed' : 'No instances discovered')
-                : (discovering ? 'Discovering instances…' : 'Instances unchecked')}
-            </Text>
-          )}
-          {item.lookup?.errorMessage && <Text selectable style={styles.detailText}>{item.lookup.errorMessage}</Text>}
-          {item.lookup?.limitReached && <Text style={styles.detailText}>Instance lookup limit reached</Text>}
-        </View>
-      ))}
-    </View>
-  );
-}
-
-const assuranceAppearance = {
-  VERIFIED_GREEN: { label: 'Verified controlled', color: '#e6fff0', backgroundColor: '#145c38' },
-  PRECHECK_GREEN: { label: 'Package precheck passed (Host unverified)', color: '#b8ebc6', backgroundColor: '#263e35' },
-  PRECHECK_YELLOW: { label: 'Native workload', color: '#f2d98e', backgroundColor: '#493f28' },
-  PRECHECK_RED: { label: 'Permission precheck failed', color: '#ffc3be', backgroundColor: '#503035' },
-  UNVERIFIED: { label: 'Pending verification', color: '#c5cddb', backgroundColor: '#343b47' },
-};
-
-function AssuranceBadge({ health }: { health: Health }) {
-  const appearance = assuranceAppearance[health.status] ?? assuranceAppearance.UNVERIFIED;
-  const label = health.unavailableCode === 'MEMBERS_UNCONFIRMED' ? 'Members unconfirmed' : appearance.label;
-  return <Text style={[styles.badge, { color: appearance.color, backgroundColor: appearance.backgroundColor }]}>{label}</Text>;
-}
-
-type DetailSelection = { actrId: string; digest: string };
-type DetailResult = { evidence?: AssuranceEvidence; error?: string; loading?: boolean };
-
-function AssuranceDetails({
-  row, detail, close, query,
-}: { row: NodeHealth; detail: DetailResult; close(): void; query(): void }) {
-  const evidence = detail.evidence;
-  return (
-    <View style={styles.assuranceDetails}>
-      <Text accessibilityRole="header" style={styles.tabTitle}>Actr assurance</Text>
-      <Text selectable style={styles.actrId}>{row.actrId}</Text>
-      <AssuranceBadge health={row} />
-      {row.findings.map(finding => (
-        <Text selectable key={finding.code + ':' + (finding.capabilityId ?? '')} style={styles.detailText}>
-          {assuranceReasons[finding.code] ?? finding.code}{finding.capabilityId ? ' · ' + finding.capabilityId : ''}
-        </Text>
-      ))}
-      {evidence && (
-        <View style={styles.evidence}>
-          <Text selectable style={styles.detailText}>{evidence.workloadProfile}{evidence.workloadVersion ? ' · ' + evidence.workloadVersion : ''}</Text>
-          <Text selectable style={styles.detailText}>State digest {evidence.stateDigestHex}</Text>
-          <Text selectable style={styles.detailText}>Verifier {evidence.verifierUrl}</Text>
-          <Text selectable style={styles.detailText}>Valid until {new Date(evidence.expiresAtMs).toLocaleString()}</Text>
-          {evidence.requestedCapabilities.map(capability => (
-            <Text selectable key={capability.id} style={styles.detailText}>{capability.id}{capability.optional ? ' (optional)' : ''}</Text>
-          ))}
-          {evidence.components.length > 0 && <Text selectable style={styles.detailText}>Components {evidence.components.join(', ')}</Text>}
-        </View>
-      )}
-      {detail.error && <Text accessibilityRole="alert" style={styles.detailText}>{assuranceReasons[detail.error]}</Text>}
-      <View style={styles.nodeHealth}>
-        {!evidence && (
-          <Pressable accessibilityRole="button" onPress={query} disabled={detail.loading} style={styles.detailButton}>
-            <Text style={styles.refreshText}>{detail.loading ? 'Checking access…' : 'Show evidence'}</Text>
-          </Pressable>
-        )}
-        <Pressable accessibilityRole="button" onPress={close} style={styles.detailButton}>
-          <Text style={styles.refreshText}>Close</Text>
-        </Pressable>
-      </View>
-    </View>
-  );
-}
 
 function applyDiscoveryProgress(state: State, update: DiscoveryProgress): State {
   if (update.kind === 'profile' && state.status !== 'ready') {
@@ -217,7 +88,7 @@ function discoveryFailed(state: State, error: unknown): State {
 }
 
 function useDiscoveryContent(
-  tabId: string, source: RealmTab | null, service: Partial<RealmDiscoveryBridge> | undefined,
+  tabId: string, source: ApplicationTab | null, service: Partial<RealmDiscoveryBridge> | undefined,
 ) {
   const [state, setState] = useState<State>({ status: 'loading' });
   const [refresh, setRefresh] = useState(0);
@@ -261,32 +132,32 @@ function useDiscoveryContent(
   return { state, reload };
 }
 
-function RealmTabList({ tabs, onSelect }: { tabs: RealmTab[]; onSelect: (tab: RealmTab) => void }) {
+function ApplicationTabList({ tabs, onSelect }: { tabs: ApplicationTab[]; onSelect: (tab: ApplicationTab) => void }) {
   if (tabs.length === 0) {
-    return <Text style={styles.message}>Open a Realm Front tab to discover its ACTRs.</Text>;
+    return <Text style={styles.message}>Open an application in a tab to discover its ACTRs.</Text>;
   }
 
   return (
     <View style={styles.tabList}>
-      <Text style={styles.listTitle}>Choose a Realm tab</Text>
+      <Text style={styles.listTitle}>Choose an application tab</Text>
       {tabs.map(tab => (
         <Pressable key={tab.tabId} accessibilityRole="button" onPress={() => onSelect(tab)} style={styles.tabRow}>
           <Text style={styles.tabTitle}>{tab.title}</Text>
-          <Text style={styles.realm}>{tab.realm}</Text>
+          <Text style={styles.applicationId}>{tab.realm}</Text>
         </Pressable>
       ))}
     </View>
   );
 }
 
-function DiscoveryView({
-  tabId, source, onSelect, bridge,
-}: {
+type DiscoveryProps = {
   tabId: string;
-  source: RealmTab | null;
-  onSelect: (tab: RealmTab | null) => void;
+  source: ApplicationTab | null;
+  onSelect: (tab: ApplicationTab | null) => void;
   bridge?: Partial<RealmDiscoveryBridge>;
-}) {
+};
+
+function useGraph({ tabId, source, bridge }: DiscoveryProps) {
   const { state, reload } = useDiscoveryContent(tabId, source, bridge);
   const graph = state.status === 'ready' && state.content.kind === 'graph' ? state.content : undefined;
   const loading = state.status === 'loading' || graph?.discovering === true;
@@ -303,137 +174,80 @@ function DiscoveryView({
   const snapshot = graphInvalidated && graph
     ? { ...graph.snapshot, connection: undefined, instances: [] }
     : graph?.snapshot;
-  const packages = snapshot ? discoveredPackages(snapshot) : [];
+  const packages = useMemo(() => snapshot ? discoveredPackages(snapshot) : [], [snapshot]);
   const summary = summarizeDiscovery(packages, graphInvalidated ? [] : review?.rows ?? [], assurance.now);
-  const rows = new Map(review?.rows.map(row => [row.actrId, row]));
-  const scroll = useRef<ScrollView>(null);
-  const [selection, setSelection] = useState<DetailSelection>();
-  const [detail, setDetail] = useState<DetailResult>({});
-  const detailRequest = useRef(0);
-  const latestReview = useRef(review?.reviewId);
-  latestReview.current = review?.reviewId;
-  const rowFor = (id?: string) => id && !graphInvalidated ? rows.get(id) : undefined;
-  const isLive = (row?: NodeHealth): row is NodeHealth => !!row?.stateDigestHex
-    && (row.validUntilMs ?? 0) > Math.max(assurance.now, Date.now());
-  const selectedRow = rowFor(selection?.actrId);
-  const visibleDetail = isLive(selectedRow) && selectedRow.stateDigestHex === selection?.digest
-    ? selectedRow
-    : undefined;
-  const closeDetail = () => {
-    detailRequest.current += 1;
-    setSelection(undefined);
-    setDetail({});
+  return { state, reload, loading, error, scope, assurance, application, applicationReason,
+    graphInvalidated, snapshot, packages, summary };
+}
+
+function DiscoveryView(props: DiscoveryProps) {
+  const { source, onSelect, bridge } = props;
+  const model = useGraph(props);
+  const { state, reload, loading, error, snapshot, packages, scope, assurance, summary, graphInvalidated } = model;
+  const [narrow, setNarrow] = useState(false);
+  const [panel, setPanel] = useState<{ selection: Inspection; digest?: string }>();
+  const title = snapshot?.app?.displayName || source?.title || snapshot?.realm || 'ACTR Discovery';
+  const currentNode = (selection?: Inspection) => {
+    if (graphInvalidated || (selection?.kind !== 'Node' && selection?.kind !== 'Candidate') || !selection.id) return;
+    const row = assurance.review?.rows.find(entry => entry.actrId === selection.id);
+    return row?.stateDigestHex && (row.validUntilMs ?? 0) > Math.max(assurance.now, Date.now()) ? row : undefined;
   };
+  const inspect = (selection?: Inspection) => {
+    setPanel(selection ? { selection, digest: currentNode(selection)?.stateDigestHex ?? undefined } : undefined);
+  };
+  const row = currentNode(panel?.selection);
+  const expired = !!panel?.digest && panel.digest !== row?.stateDigestHex;
+  const invalid = expired || (graphInvalidated && panel?.selection.kind !== 'Overview');
   useEffect(() => {
-    if (!visibleDetail) closeDetail();
-  }, [visibleDetail?.actrId, visibleDetail?.stateDigestHex, discoveryId]);
-  const showEvidence = async () => {
-    if (!visibleDetail?.stateDigestHex || !scope || !review || !bridge?.queryActrAssuranceDetail) return;
-    const request = ++detailRequest.current;
-    const reviewId = review.reviewId;
-    setDetail({ loading: true });
-    try {
-      const response = await bridge.queryActrAssuranceDetail({
-        ...scope, reviewId, actrId: visibleDetail.actrId, expectedStateDigestHex: visibleDetail.stateDigestHex,
-      });
-      if (detailRequest.current === request && latestReview.current === reviewId) {
-        const evidence = response.evidence;
-        if (response.reviewId === reviewId && evidence.actrId === visibleDetail.actrId
-          && evidence.stateDigestHex === visibleDetail.stateDigestHex && evidence.expiresAtMs > Date.now()) {
-          setDetail({ evidence });
-        } else {
-          setDetail({ error: 'STATE_CHANGED' });
-        }
-      }
-    } catch (error) {
-      if (detailRequest.current === request && latestReview.current === reviewId) {
-        setDetail({ error: assuranceError(error) });
-      }
-    } finally {
-      if (detailRequest.current === request) setDetail(current => ({ ...current, loading: false }));
-    }
-  };
-  const graphAssurance: GraphAssurance = {
-    healthFor: id => scope ? effectiveHealth(rowFor(id), assurance.now) : undefined,
-    openDetails: id => {
-      const row = rowFor(id);
-      if (!isLive(row) || !row.stateDigestHex) return undefined;
-      const chosen = { actrId: row.actrId, digest: row.stateDigestHex };
-      return () => {
-        detailRequest.current += 1;
-        setDetail({});
-        setSelection(chosen);
-        scroll.current?.scrollTo({ y: 0, animated: true });
-      };
-    },
-  };
+    if (invalid) setPanel(undefined);
+  }, [invalid]);
+  const selected = invalid ? undefined : panel?.selection;
 
   return (
-    <ScrollView ref={scroll} style={styles.page} contentContainerStyle={styles.content}>
+    <View style={styles.page} onLayout={event => setNarrow(event.nativeEvent.layout.width < 740)}>
       <View style={styles.header}>
-        <View style={styles.heading}>
-          <Text accessibilityRole="header" style={styles.title}>ACTR Discovery</Text>
-          {source && <Text style={styles.realm}>{source.title} · {source.realm}</Text>}
-        </View>
-        {source && (
-          <Pressable accessibilityRole="button" onPress={() => onSelect(null)} style={styles.refresh}>
-            <Text style={styles.refreshText}>Realm Tabs</Text>
+        {snapshot ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={title + ', application details'}
+            testID="inspect-app" onPress={() => inspect({ kind: 'Overview' })} style={styles.heading}>
+            <Indicator id="application-status" health={summary.health} />
+            <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{title}</Text>
           </Pressable>
-        )}
-        <Pressable
-          accessibilityRole="button"
-          disabled={loading}
-          onPress={reload}
-          style={[styles.refresh, loading && styles.disabled]}
-        >
-          <Text style={styles.refreshText}>Refresh</Text>
+        ) : <Text accessibilityRole="header" style={styles.title}>ACTR Discovery</Text>}
+        {source && <Pressable accessibilityRole="button" onPress={() => onSelect(null)} style={styles.refresh}>
+          <Text style={styles.refreshText}>Application Tabs</Text>
+        </Pressable>}
+        <Pressable accessibilityRole="button" disabled={loading} onPress={() => { inspect(); reload(); }}
+          style={[styles.refresh, loading && styles.disabled]}>
+          <Text style={styles.refreshText}>{loading ? 'Loading…' : 'Refresh'}</Text>
         </Pressable>
       </View>
-      {state.status === 'loading' && (
-        <Text style={styles.message}>{source ? 'Loading App Profile…' : 'Loading open Realm tabs…'}</Text>
-      )}
-      {error && <Text accessibilityRole="alert" style={styles.message}>{error}</Text>}
-      {graph && (
-        <View style={styles.applicationHealth}>
-          <Text accessibilityRole="header" style={styles.tabTitle}>Application precheck</Text>
-          <AssuranceBadge health={summary.health} />
-          <Text style={styles.detailText}>
-            {summary.coveredPackages}/{packages.length} packages covered · {summary.currentConclusions}/{summary.totalInstances} instances with signed conclusions
-          </Text>
-          {summary.red.map(({ id, packageReference }) => (
-            <Pressable key={id} accessibilityRole="button" onPress={graphAssurance.openDetails(id)} style={styles.findingButton}>
-              <Text style={styles.refreshText}>View finding · {packageReference} · {id}</Text>
-            </Pressable>
-          ))}
-          {scope && (
-            <View style={styles.membership}>
-              <Text style={styles.listTitle}>Verifier application assurance</Text>
-              <AssuranceBadge health={application} />
-              {applicationReason && applicationReason !== 'MEMBERS_UNCONFIRMED' && (
-                <Text style={styles.detailText}>{assuranceReasons[applicationReason]}</Text>
-              )}
+      {error && !snapshot && <Text accessibilityRole="alert" style={styles.message}>{error}</Text>}
+      {snapshot && (
+        <View style={styles.main}>
+          <DiscoveryTopology packages={packages} connection={snapshot.connection} summary={summary} inspect={inspect} />
+          {selected && (
+            <View style={narrow ? styles.overlay : styles.side}>
+              <DiscoveryDetails key={JSON.stringify(selected)} selection={selected} title={title}
+                snapshot={snapshot} packages={packages} summary={summary} inspect={inspect}
+                application={model.application} reason={model.applicationReason} error={error}
+                discovering={loading} row={row} scope={scope} reviewId={assurance.review?.reviewId} bridge={bridge} />
             </View>
           )}
         </View>
       )}
-      {visibleDetail && <AssuranceDetails row={visibleDetail} detail={detail} close={closeDetail} query={showEvidence} />}
-      {graph && (
-        <PackageList
-          packages={packages} connection={snapshot?.connection} discovering={graph.discovering}
-          {...graphAssurance}
-        />
-      )}
       {state.status === 'ready' && state.content.kind === 'tabs' && (
-        <RealmTabList tabs={state.content.tabs} onSelect={onSelect} />
+        <ScrollView contentContainerStyle={styles.content}>
+          <ApplicationTabList tabs={state.content.tabs} onSelect={onSelect} />
+        </ScrollView>
       )}
-    </ScrollView>
+    </View>
   );
 }
 
 export function ActrDiscoveryPage({
   tabId, bridge = NativeModules.RealmService as Partial<RealmDiscoveryBridge> | undefined,
 }: { tabId: string; bridge?: Partial<RealmDiscoveryBridge> }) {
-  const [source, setSource] = useState<RealmTab | null>(null);
+  const [source, setSource] = useState<ApplicationTab | null>(null);
   return (
     <DiscoveryView key={source ? source.tabId + '/' + source.bindingId : 'list'}
       tabId={tabId} source={source} onSelect={setSource} bridge={bridge} />
@@ -441,33 +255,22 @@ export function ActrDiscoveryPage({
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: '#17191e' },
-  content: { paddingHorizontal: 28, paddingVertical: 28, alignItems: 'center' },
-  header: { width: '100%', maxWidth: 680, flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
-  heading: { flex: 1 },
-  title: { color: '#f2f4f8', fontSize: 23, fontWeight: '600' },
-  realm: { color: '#b0b9ca', fontSize: 13, marginTop: 5 },
-  refresh: { borderWidth: 1, borderColor: '#536176', borderRadius: 6, paddingHorizontal: 13, paddingVertical: 7 },
-  disabled: { opacity: 0.5 },
+  page: { flex: 1, backgroundColor: '#141923' },
+  main: { flex: 1, flexDirection: 'row' },
+  side: { flexDirection: 'row', width: 350 },
+  overlay: { position: 'absolute', top: 0, right: 0, bottom: 0, width: 350, maxWidth: '100%', flexDirection: 'row' },
+  content: { padding: 24, alignItems: 'center' },
+  header: { padding: 16, flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+    borderBottomWidth: 1, borderBottomColor: '#2e394a' },
+  heading: { flex: 1, minWidth: 100, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 },
+  title: { flex: 1, color: '#f2f4f8', fontSize: 20, fontWeight: '600' },
+  applicationId: { color: '#b0b9ca', fontSize: 13, marginTop: 5 },
+  refresh: { borderWidth: 1, borderColor: '#455268', borderRadius: 7, paddingHorizontal: 11, paddingVertical: 8 },
+  disabled: { opacity: 0.6 },
   refreshText: { color: '#dee7f5', fontSize: 13 },
-  message: { width: '100%', maxWidth: 680, color: '#b0b9ca', fontSize: 14, marginTop: 24 },
-  tabList: { width: '100%', maxWidth: 680, gap: 8, marginTop: 24 },
+  message: { color: '#ffaca7', fontSize: 14, padding: 24 },
+  tabList: { width: '100%', maxWidth: 780, gap: 8, marginTop: 16 },
   listTitle: { color: '#b0b9ca', fontSize: 13, marginBottom: 4 },
   tabRow: { backgroundColor: '#202735', borderColor: '#4e617e', borderWidth: 1, borderRadius: 8, padding: 14 },
   tabTitle: { color: '#f2f4f8', fontSize: 15, fontWeight: '600' },
-  applicationHealth: { width: '100%', maxWidth: 680, marginTop: 24, backgroundColor: '#202735', padding: 14, borderRadius: 8, gap: 8 },
-  membership: { borderTopWidth: 1, borderTopColor: '#344156', paddingTop: 10, marginTop: 4, gap: 6 },
-  findingButton: { alignSelf: 'flex-start', borderColor: '#745258', borderWidth: 1, borderRadius: 6, paddingHorizontal: 9, paddingVertical: 6 },
-  nodeHealth: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 8 },
-  badge: { alignSelf: 'flex-start', borderRadius: 4, paddingHorizontal: 8, paddingVertical: 4, fontSize: 12 },
-  detailButton: { borderColor: '#536176', borderWidth: 1, borderRadius: 6, paddingHorizontal: 9, paddingVertical: 5 },
-  assuranceDetails: { width: '100%', maxWidth: 680, padding: 16, borderRadius: 8, marginTop: 12, backgroundColor: '#202735', gap: 8 },
-  evidence: { gap: 5, marginVertical: 6 },
-  detailText: { color: '#c7d1e0', fontSize: 13 },
-  graph: { width: '100%', maxWidth: 680, gap: 12, paddingTop: 16, paddingBottom: 16 },
-  package: { padding: 14, borderRadius: 8, backgroundColor: '#202735', gap: 6 },
-  declarations: { borderLeftWidth: 1, borderColor: '#778ba9', paddingLeft: 10, marginVertical: 4, gap: 3 },
-  node: { padding: 10, borderRadius: 6, borderWidth: 1, borderColor: '#425472', backgroundColor: '#19202d', marginTop: 4 },
-  actrType: { color: '#f2f4f8', fontSize: 13 },
-  actrId: { color: '#aab5c8', fontSize: 12 },
 });

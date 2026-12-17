@@ -176,11 +176,11 @@ class RealmDiscoverySession(
     ): JSONObject {
         requireDiscoveryTab(discoveryTabId)
         val source = openSources().firstOrNull { it.tabId == sourceTabId }
-            ?: throw DiscoveryFailure(CODE_CHANGED, "The source Realm tab is no longer available.")
+            ?: throw DiscoveryFailure(CODE_CHANGED, "The source application tab is no longer available.")
         if (source.bindingId != sourceBindingId) {
             throw DiscoveryFailure(
                 CODE_CHANGED,
-                "The selected Realm Front changed. Return to Realm Tabs and select it again.",
+                "The application changed. Return to Application Tabs and select it again.",
             )
         }
         val state = State(source, requestId)
@@ -204,7 +204,7 @@ class RealmDiscoverySession(
         } catch (e: Exception) {
             throw DiscoveryFailure(
                 CODE_UNAVAILABLE,
-                e.message ?: "The Realm Service could not be reached.",
+                e.message ?: "Could not reach the application service.",
             )
         }
         val connection = Connection(endpoint.frontId, endpoint.serviceId, endpoint.kind)
@@ -384,14 +384,14 @@ class RealmDiscoverySession(
             throw DiscoveryFailure(CODE_CHANGED, "The ACTR Discovery tab is no longer available.")
         }
         val state = mutex.withLock { states[discoveryTabId] }
-            ?: throw DiscoveryFailure(CODE_CHANGED, "Refresh the graph to discover this Realm again.")
+            ?: throw DiscoveryFailure(CODE_CHANGED, "Refresh the graph to discover this application again.")
         val source = state.source
         if (state.requestId.toString() != scope.optString("discoveryId") ||
             source.tabId != scope.optString("sourceTabId") ||
             source.bindingId != scope.optString("sourceBindingId") ||
             !isSourceOpen(source)
         ) {
-            throw DiscoveryFailure(CODE_CHANGED, "The selected Realm tab or Discovery page is no longer available.")
+            throw DiscoveryFailure(CODE_CHANGED, "The selected application tab or Discovery page is no longer available.")
         }
         val endpoint = try {
             withContext(ioDispatcher) { connect(source) }
@@ -441,7 +441,13 @@ class RealmDiscoverySession(
         instances: List<Instances>,
         discoveryId: Long?,
     ): JSONObject {
+        val profile = JSONObject(source.profileJson)
+        val app = JSONObject()
+        for (field in listOf("displayName", "providerId", "profileSequence", "verifierUrl")) {
+            if (profile.has(field)) app.put(field, profile.getString(field))
+        }
         val snapshot = JSONObject()
+            .put("app", app)
             .put("realm", source.realm)
             .put("frontPackage", source.frontPackage)
             .put("primaryPackage", source.primaryPackage)
