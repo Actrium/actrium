@@ -795,7 +795,7 @@ class TabOverviewActivity : AppCompatActivity() {
 
             fun bind(tab: GuestTabStore.GuestTab) {
                 itemBinding.tvTitle.text = tab.title
-                itemBinding.bindSnapshot(tab.address)
+                itemBinding.bindSnapshot(tab.tabId)
             }
         }
     }
@@ -810,11 +810,10 @@ class TabOverviewActivity : AppCompatActivity() {
     }
 }
 
-/** Reuses a tab's live thumbnail when the card's address matches an open
- *  tab that has one; otherwise the dark placeholder card shows. */
-private fun ItemTabOverviewBinding.bindSnapshot(address: String) {
-    val tab = GuestTabStore.tabs().firstOrNull { it.address == address }
-    val snapshot = tab?.let { GuestTabStore.snapshot(it.tabId) }
+/** Shows the card's own live thumbnail. Two tabs may share an address (the
+ *  same Realm opened in a new tab), so the snapshot is keyed by tab id. */
+private fun ItemTabOverviewBinding.bindSnapshot(tabId: String) {
+    val snapshot = GuestTabStore.snapshot(tabId)
     if (snapshot != null) {
         ivSnapshot.setImageBitmap(snapshot)
         ivSnapshot.visibility = View.VISIBLE
