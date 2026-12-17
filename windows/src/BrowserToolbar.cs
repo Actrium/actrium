@@ -9,7 +9,8 @@ namespace Actrium.Windows;
 /// Compact browser header. Navigation and the address field occupy the
 /// selected tab, with window-level actions at the right of the strip.
 /// </summary>
-internal sealed class BrowserToolbar : UserControl
+// A UserControl forwards background clicks to a child, including the address box.
+internal sealed class BrowserToolbar : Panel
 {
     private readonly BrowserThemedButton newTabButton;
     private readonly BrowserThemedButton overviewButton;
@@ -43,7 +44,6 @@ internal sealed class BrowserToolbar : UserControl
 
     public BrowserToolbar()
     {
-        AutoScaleMode = AutoScaleMode.Dpi;
         Dock = DockStyle.Top;
 
         toolTip = new ToolTip();

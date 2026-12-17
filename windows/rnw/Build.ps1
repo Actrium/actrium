@@ -285,7 +285,9 @@ bool RootComponentView::RestoreFocus() noexcept {
 '@
     $gotFocus = '    winrt::get_self<winrt::Microsoft::ReactNative::implementation::ComponentView>(value)->onGotFocus(args);'
     $navigate = 'bool RootComponentView::NavigateFocus(const winrt::Microsoft::ReactNative::FocusNavigationRequest &request) noexcept {'
-    $reason = '    if (m_focusedComponent)'
+    $restore = '  if (request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Restore'
+    $originalRestore = "$restore) {`n    if (m_focusedComponent)`n      return true;`n  }"
+    $legacyRestore = "$restore && RestoreFocus()) {`n    return true;`n  }"
     $viewReason = '  auto view = (request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Last)'
     $declaration = '  winrt::Microsoft::ReactNative::ComponentView GetFocusedComponent() noexcept;'
     $member = '  winrt::Microsoft::ReactNative::ComponentView m_focusedComponent{nullptr};'
@@ -316,8 +318,8 @@ bool RootComponentView::RestoreFocus() noexcept {
             "$gotFocus`n  }" = "$gotFocus`n  } else {`n    m_focusedComponent = nullptr;`n  }"
             '    m_focusedComponent = value;' = "    m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(nullptr);`n    m_focusedComponent = value;"
             $navigate = "$resume`n$navigate"
-            "  if (request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Restore) {`n$reason`n      return true;`n  }" =
-                "  if (request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Restore && RestoreFocus()) {`n    return true;`n  }"
+            # Restore must not fall through to First when no control had focus.
+            $originalRestore = "$restore) {`n    return RestoreFocus();`n  }"
             $viewReason = "  const bool last = request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Last;`n  auto view = last"
             "        request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::First`n            ? winrt::Microsoft::ReactNative::FocusNavigationDirection::First`n            : winrt::Microsoft::ReactNative::FocusNavigationDirection::Last);" =
                 "        last ? winrt::Microsoft::ReactNative::FocusNavigationDirection::Last`n             : winrt::Microsoft::ReactNative::FocusNavigationDirection::First);"
@@ -343,6 +345,9 @@ bool RootComponentView::RestoreFocus() noexcept {
         $updated = $source
         $newline = if ($source.Contains("`r`n")) { "`r`n" } else { "`n" }
         $replacements = $changes[$file]
+        if ($file -eq 'RootComponentView.cpp') {
+            $updated = $updated.Replace(($legacyRestore -replace '\r?\n', $newline), ($originalRestore -replace '\r?\n', $newline))
+        }
         if ($file -eq 'ReactNativeIsland.cpp') {
             $lostFocus = ($handler -replace '\r?\n', $newline) + $newline + $anchor
             $legacy = $lostFocus.Replace('rootView->SuspendFocus();',
