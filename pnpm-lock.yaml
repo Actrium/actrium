@@ -302,6 +302,9 @@ importers:
       react:
         specifier: 19.0.0
         version: 19.0.0
+      react-macos:
+        specifier: npm:react@19.1.4
+        version: react@19.1.4
       react-native:
         specifier: 0.79.6
         version: 0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0)
@@ -4537,6 +4540,10 @@ packages:
 
   react@19.0.0:
     resolution: {integrity: sha512-V8AVnmPIICiWpGfm6GLzCR/W5FXLchHop40W4nXBmdlEceh16rCN8O8LNWm5bh5XUX91fh7KpA+W0TgMKmgTpQ==}
+    engines: {node: '>=0.10.0'}
+
+  react@19.1.4:
+    resolution: {integrity: sha512-DHINL3PAmPUiK1uszfbKiXqfE03eszdt5BpVSuEAHb5nfmNPwnsy7g39h2t8aXFc/Bv99GH81s+j8dobtD+jOw==}
     engines: {node: '>=0.10.0'}
 
   readable-stream@3.6.2:
@@ -11135,6 +11142,8 @@ snapshots:
       scheduler: 0.25.0
 
   react@19.0.0: {}
+
+  react@19.1.4: {}
 
   readable-stream@3.6.2:
     dependencies:

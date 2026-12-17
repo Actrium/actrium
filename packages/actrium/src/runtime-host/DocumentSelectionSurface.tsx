@@ -9,6 +9,11 @@ type DocumentSelectionValue = ReturnType<typeof createDocumentSelection> & {
 
 export const DocumentSelectionContext = createContext<DocumentSelectionValue | null>(null);
 
+export function useCopyCode() {
+  const writeText = React.useContext(DocumentSelectionContext)?.writeText;
+  return useMemo(() => writeText && ((code: string) => writeText(code)), [writeText]);
+}
+
 export function DocumentSelectionSurface({ tabId, writeText, toolbar = false, children }: {
   tabId: string;
   writeText(text: string): void;

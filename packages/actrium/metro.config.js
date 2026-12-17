@@ -133,10 +133,12 @@ const customConfig = {
         return { type: 'sourceFile', filePath: localModules[moduleName] };
       }
 
+      // The macOS and iOS renderers require different exact React versions.
+      const reactPackage = platform === 'macos' ? 'react-macos' : 'react';
       const singletonModules = {
-        react: 'react/index.js',
-        'react/jsx-runtime': 'react/jsx-runtime.js',
-        'react/jsx-dev-runtime': 'react/jsx-dev-runtime.js',
+        react: `${reactPackage}/index.js`,
+        'react/jsx-runtime': `${reactPackage}/jsx-runtime.js`,
+        'react/jsx-dev-runtime': `${reactPackage}/jsx-dev-runtime.js`,
         'react-reconciler': 'react-reconciler/index.js',
       };
       if (singletonModules[moduleName]) {
