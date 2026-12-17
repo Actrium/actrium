@@ -52,7 +52,6 @@ impl Command for StartCommand {
             open_join: entry.record.open_join,
             managed_ready_file: None,
             wasm_fuel_per_invocation: None,
-            managed_egress_file: None,
             internal_detached_child: false,
             internal_wid: Some(entry.record.wid.clone()),
             web: false,

@@ -1,6 +1,6 @@
 //! Validation and encryption of instance configuration held by ASP.
 
-use std::{collections::BTreeMap, fs::File, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use actr_protocol::managed_egress::ManagedHttpTerminal;
 use aes_gcm::{
@@ -136,52 +136,6 @@ pub(crate) fn normalize_grants(
         }
     }
     Ok(())
-}
-
-pub(crate) fn validate(
-    file: &File,
-    values: &WorkloadConfig,
-    grants: Option<&BTreeMap<String, ManagedHttpTerminal>>,
-) -> Result<BTreeMap<String, ManagedHttpTerminal>> {
-    let (manifest, privacy, _) = actr_pack::deployment::read_verified(file)?;
-    let ingress = values
-        .0
-        .iter()
-        .map(|(name, value)| {
-            let value = match value {
-                serde_json::Value::String(value) => toml::Value::String(value.clone()),
-                serde_json::Value::Number(value) => toml::Value::Integer(
-                    value
-                        .as_i64()
-                        .context("workload configuration number must be an integer")?,
-                ),
-                serde_json::Value::Bool(value) => toml::Value::Boolean(*value),
-                _ => anyhow::bail!(
-                    "workload configuration values must be strings, integers, or booleans"
-                ),
-            };
-            Ok((name.clone(), value))
-        })
-        .collect::<Result<BTreeMap<_, _>>>()?;
-    let rules = privacy.as_ref().map(|contract| &contract.egress);
-    let resolved = actr_pack::deployment::resolve(&manifest, rules, ingress)?;
-    resolved
-        .http
-        .into_iter()
-        .map(|(alias, binding)| {
-            let signed = &rules.expect("validated terminal").https[&alias];
-            let grant = grants
-                .and_then(|rules| rules.get(&alias))
-                .filter(|grant| {
-                    grant.url == binding.url
-                        && grant.method == signed.method
-                        && grant.data_classes == signed.data_classes
-                        && grant.bearer == signed.bearer
-                })
-                .with_context(|| format!("no exact resource pool grant for terminal `{alias}`"))?;
-            Ok((alias, grant.clone()))
-        })
-        .collect()
 }
 
 #[cfg(test)]
