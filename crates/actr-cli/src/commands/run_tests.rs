@@ -18,20 +18,10 @@ struct ManagedRunArgs {
 }
 
 #[test]
-fn foreground_egress_does_not_require_managed_registration() {
-    let args =
-        ManagedRunArgs::try_parse_from(["actr", "--managed-egress-file", "egress.json"]).unwrap();
-    assert_eq!(
-        args.run.managed_egress_file.as_deref(),
-        Some(std::path::Path::new("egress.json"))
+fn standalone_egress_file_is_not_a_cli_option() {
+    assert!(
+        ManagedRunArgs::try_parse_from(["actr", "--managed-egress-file", "egress.json"]).is_err()
     );
-    assert!(args.run.managed_ready_file.is_none());
-    for mode in ["--web", "--detach"] {
-        assert!(
-            ManagedRunArgs::try_parse_from(["actr", mode, "--managed-egress-file", "egress.json"])
-                .is_err()
-        );
-    }
 }
 
 #[test]

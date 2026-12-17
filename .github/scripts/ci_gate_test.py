@@ -1166,6 +1166,165 @@ def test_windows_release_matches_macos_triggers() -> None:
     assert "refs/heads/main" in reusable
 
 
+def test_android_release_and_verify_are_wired() -> None:
+    train = RELEASE_TRAIN_WORKFLOW.read_text(encoding="utf-8")
+    macos = _job(train, "publish-actrium-macos", "publish-actrium-windows")
+    android = _job(train, "publish-actrium-android", "publish-loran")
+    for key in ("needs", "if", "tag", "source_sha", "publish"):
+        pattern = rf"^ +{key}: (.+)$"
+        assert re.search(pattern, android, re.M)[1] == re.search(pattern, macos, re.M)[1], key
+
+    report_job = train[train.index("  collect-report:\n"):]
+    assert "- publish-actrium-android" in report_job
+    assert "ANDROID_RELEASE_JOB_RESULT:" in report_job
+
+    workflows = RELEASE_TRAIN_WORKFLOW.parent
+    manual = (workflows / "release-actrium-android.yml").read_text(encoding="utf-8")
+    manual_events = manual.split("on:\n", 1)[1].split("permissions:", 1)[0]
+    assert re.findall(r"^  (\w+):", manual_events, re.M) == ["workflow_dispatch"]
+    assert "publish: ${{ inputs.publish }}" in manual
+    assert "source_sha: ${{ github.sha }}" in manual
+    for secret in (
+        "ANDROID_KEYSTORE_BASE64",
+        "ANDROID_KEYSTORE_PASSWORD",
+        "ANDROID_KEY_ALIAS",
+        "ANDROID_KEY_PASSWORD",
+        "ANDROID_SIGNING_CERT_SHA256",
+    ):
+        assertion = f"{secret}: ${{{{ secrets.{secret} }}}}"
+        assert assertion in manual
+        assert assertion in android
+
+    # Reusable workflow jobs may only request permissions their caller grants.
+    assert "packages: read" in manual
+    assert "packages: read" in android
+
+    reusable = (workflows / "_actrium-android-release.yml").read_text(encoding="utf-8")
+    assert "if: inputs.publish && inputs.tag == ''" in reusable
+    assert "if: inputs.publish && inputs.tag != ''" in reusable
+    assert 'if: "!inputs.publish"' in reusable
+    assert "refs/heads/main" in reusable
+    assert "Actrium Android APK\\tpublish-actrium-android\\tandroid_apk" in reusable
+    assert "android-version-code.sh" in reusable
+    assert "ANDROID_SIGNING_CERT_SHA256" in reusable
+    assert "GITHUB_RUN_NUMBER" not in reusable
+    assert "12800" not in reusable
+    assert "android_apk" in RELEASE_TRAIN_SCRIPT.read_text(encoding="utf-8")
+
+    verify = (workflows / "android-verify.yml").read_text(encoding="utf-8")
+    assert "name: Android Verify" in verify
+    assert "  push:\n" in verify and "  pull_request:\n" in verify
+    assert "runs-on: ubuntu-24.04" in verify
+    assert "npm run verify:android" in verify
+    assert "package-android.sh --unsigned" in verify
+    assert "verify_android_apk.sh" in verify
+    assert "android-version-code.sh" in verify
+    assert "fetch-depth: 0" in verify
+    assert "GITHUB_RUN_NUMBER" not in verify
+    assert "12800" not in verify
+    verify_push = verify.split("  push:\n", 1)[1].split("  pull_request:\n", 1)[0]
+    verify_pr = verify.split("  pull_request:\n", 1)[1].split("  workflow_dispatch:", 1)[0]
+    for block in (verify_push, verify_pr):
+        assert '"package.json"' in block
+        assert '"pnpm-lock.yaml"' in block
+        assert '"crates/actr-protocol/**"' in block
+        assert '"crates/actr-hyper/**"' in block
+
+    job_env = reusable.split("    env:\n", 1)[1].split("    steps:\n", 1)[0]
+    assert "GITHUB_TOKEN" not in job_env
+    signed_step = reusable.split("      - name: Build the signed release APK\n", 1)[
+        1
+    ].split("\n      - ", 1)[0]
+    unsigned_step = reusable.split(
+        "      - name: Build the unsigned validation APK\n", 1
+    )[1].split("\n      - ", 1)[0]
+    assert "GITHUB_TOKEN: ${{ github.token }}" in signed_step
+    assert "GITHUB_TOKEN: ${{ github.token }}" in unsigned_step
+
+    package_script = (ROOT / "scripts/actrium/package-android.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "android-version-code.sh" in package_script
+    assert "12801" in package_script
+
+    verifier = (ROOT / ".github/scripts/verify_android_apk.sh").read_text(
+        encoding="utf-8"
+    )
+    assert 'require_entry "lib/arm64-v8a/libkeelsandbox.so"' in verifier
+    assert "has_apk_signing_block" in verifier
+    assert "carries signing data but does not verify" in verifier
+    assert "Negative verifier checks" in verify
+
+    build_gradle = (ROOT / "android/android/app/build.gradle").read_text(
+        encoding="utf-8"
+    )
+    assert "'actriumVersionCode') ?: '12801'" in build_gradle
+
+    metro = (ROOT / "android/metro.config.js").read_text(encoding="utf-8")
+    assert "keel-native-workers.stub.js" in metro
+
+
+def test_android_version_code_uses_shared_commit_order() -> None:
+    script = ROOT / "scripts/actrium/android-version-code.sh"
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+
+        def git(*args: str) -> None:
+            subprocess.run(
+                ["git", "-C", str(repo), *args],
+                check=True,
+                capture_output=True,
+                env=env,
+            )
+
+        def version_code(run_number: str) -> int:
+            return int(
+                subprocess.check_output(
+                    ["bash", str(script)],
+                    cwd=repo,
+                    text=True,
+                    env={**env, "GITHUB_RUN_NUMBER": run_number},
+                ).strip()
+            )
+
+        git("init", "-q")
+        git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "snapshot",
+        )
+        snapshot = version_code("50")
+        git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "official release",
+        )
+        official = version_code("12")
+
+        # The previous hand-maintained code was 12800; the shared scheme starts
+        # one above it, so existing developer installs can update in place.
+        assert snapshot == 12801
+        assert official == snapshot + 1
+        assert version_code("999") == official
+
+
 def test_windows_release_validates_formal_tag_with_windows_python() -> None:
     workflow = RELEASE_TRAIN_WORKFLOW.parent / "_actrium-windows-release.yml"
     step = workflow.read_text(encoding="utf-8").split(
@@ -1241,6 +1400,8 @@ if __name__ == "__main__":
     test_release_train_reuses_actrsharp_workflow()
     test_macos_delivery_requires_stable_signing()
     test_windows_release_matches_macos_triggers()
+    test_android_release_and_verify_are_wired()
+    test_android_version_code_uses_shared_commit_order()
     test_windows_release_validates_formal_tag_with_windows_python()
     test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix()
     test_release_train_forwards_release_context()

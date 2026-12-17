@@ -26,6 +26,19 @@ the script is used across multiple top-level areas.
   Rust host to build and copy the ActriumCore DLL used by the Windows shell. Heavy
   binary slices are intentionally ignored and should be regenerated locally or in
   CI.
+- `package-android.sh` builds the Android release APK, copies it to
+  `dist/android/Actrium_<TAG>_android-arm64[_unsigned].apk`, and writes its
+  SHA-256 checksum. Release packaging injects the workspace version through
+  `-PactriumVersionName` and uses the shared commit count from
+  `android-version-code.sh` (above the previous 12800 baseline) for
+  `-PactriumVersionCode`, so snapshot and release-train builds keep one
+  ordering. Without release signing variables, or with `--unsigned`, it
+  produces an unsigned validation APK for the `Release Actrium Android`
+  workflow.
+- `android-version-code.sh` prints the commit-count `versionCode` shared by the
+  snapshot and release-train Android builds; it is monotonic across the main
+  branch, independent of per-workflow run numbers, and stays above the previous
+  12800 developer-install baseline.
 - `PrepareAndroidBinaryAssets.java` is the JDK-only downloader used by Android
   Gradle `prepareAsrModels`. It reads the pinned Android asset lock, verifies
   archive SHA-256 values, safely extracts through a staging directory, and

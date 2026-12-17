@@ -48,9 +48,10 @@ import kotlin.math.abs
 
 /** Safari-style tab overview with tab groups.
  *
- *  - Bottom segment switches between tab groups. The default "No Tab Group"
- *    stays first, one group fills the segment, and two groups are shown at a
- *    time (scrollable when there are more). Long-pressing a group tab expands
+ *  - Bottom segment switches between tab groups. The default group stays
+ *    first and is labeled with its tab count ("3 Tabs"), one group fills the
+ *    segment, and two groups are shown at a time (scrollable when there are
+ *    more). Long-pressing a group tab expands
  *    it across the bar, hides the side actions, and lets a held drag scrub
  *    through the groups.
  *  - Top-right more menu provides group creation, bulk tab actions, and the
@@ -94,6 +95,8 @@ class TabOverviewActivity : AppCompatActivity() {
         binding.btnNewTab.setOnClickListener { onNewTab() }
         binding.btnSearch.setOnClickListener { expandSearch() }
         binding.btnMore.setOnClickListener { showMoreMenu(it) }
+        // Hardcoded like the iOS switcher's "No Results" literal.
+        binding.tvNoResults.text = "No Results"
         binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -235,6 +238,14 @@ class TabOverviewActivity : AppCompatActivity() {
             group.name
         }
 
+    /** The default group has no user-given name, so its pill shows how many
+     *  tabs it holds (Safari-style "2 Tabs") and stays live as tabs change. */
+    private fun groupPillLabel(group: GuestTabStore.TabGroup): String {
+        if (group.id != GuestTabStore.DEFAULT_GROUP_ID) return group.name
+        val count = GuestTabStore.tabsInGroup(group.id).size
+        return if (count == 1) "1 Tab" else "$count Tabs"
+    }
+
     private fun styleGroupPill(pill: TextView, selected: Boolean) {
         pill.setTextColor(if (selected) COLOR_SELECTED else COLOR_UNSELECTED)
         pill.setBackgroundResource(
@@ -248,7 +259,7 @@ class TabOverviewActivity : AppCompatActivity() {
         width: Int,
     ): TextView {
         val pill = TextView(this).apply {
-            text = groupTitle(group)
+            text = groupPillLabel(group)
             gravity = Gravity.CENTER
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -377,7 +388,7 @@ class TabOverviewActivity : AppCompatActivity() {
                     params.width = widths[i]
                     params.height = ViewGroup.LayoutParams.MATCH_PARENT
                     layoutParams = params
-                    text = groupTitle(group)
+                    text = groupPillLabel(group)
                 }
             } else {
                 createGroupPill(group, selected = false, width = widths[i]).apply {
@@ -473,6 +484,16 @@ class TabOverviewActivity : AppCompatActivity() {
             }
         }
         tabAdapter.submit(visibleTabs)
+        updateEmptyStates(tabsEmpty = tabs.isEmpty(), noResults = query.isNotEmpty() && visibleTabs.isEmpty())
+    }
+
+    /** The group has no tabs at all: mirror the iOS switcher's "Apps will show
+     *  here" page. A non-empty group with a query that matches nothing shows
+     *  the search pane instead. */
+    private fun updateEmptyStates(tabsEmpty: Boolean, noResults: Boolean) {
+        binding.svEmptyTabs.visibility = if (tabsEmpty) View.VISIBLE else View.GONE
+        binding.svNoResults.visibility =
+            if (!tabsEmpty && noResults) View.VISIBLE else View.GONE
     }
 
     private fun expandSearch() {
@@ -795,7 +816,7 @@ class TabOverviewActivity : AppCompatActivity() {
 
             fun bind(tab: GuestTabStore.GuestTab) {
                 itemBinding.tvTitle.text = tab.title
-                itemBinding.bindSnapshot(tab.address)
+                itemBinding.bindSnapshot(tab.tabId)
             }
         }
     }
@@ -810,11 +831,10 @@ class TabOverviewActivity : AppCompatActivity() {
     }
 }
 
-/** Reuses a tab's live thumbnail when the card's address matches an open
- *  tab that has one; otherwise the dark placeholder card shows. */
-private fun ItemTabOverviewBinding.bindSnapshot(address: String) {
-    val tab = GuestTabStore.tabs().firstOrNull { it.address == address }
-    val snapshot = tab?.let { GuestTabStore.snapshot(it.tabId) }
+/** Shows the card's own live thumbnail. Two tabs may share an address (the
+ *  same Realm opened in a new tab), so the snapshot is keyed by tab id. */
+private fun ItemTabOverviewBinding.bindSnapshot(tabId: String) {
+    val snapshot = GuestTabStore.snapshot(tabId)
     if (snapshot != null) {
         ivSnapshot.setImageBitmap(snapshot)
         ivSnapshot.visibility = View.VISIBLE
