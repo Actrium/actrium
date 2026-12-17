@@ -43,7 +43,7 @@ struct PhoneMainView: View {
                             viewModel.openHistoryEntry(url)
                         },
                         onOpenInNewTab: { url in
-                            viewModel.openHistoryEntry(url, inNewTab: true)
+                            viewModel.openHistoryEntry(url, inNewTab: true, groupId: tab.groupId)
                         },
                         onDeleteBookmark: { address in
                             _ = viewModel.deleteBookmark(address: address)

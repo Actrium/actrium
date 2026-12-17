@@ -23,8 +23,8 @@ struct PhoneTabListView: View {
     var onDone: () -> Void
 
     @State private var segment: Segment = .recentlyVisited
-    /// The tab group the grid is filtered to; nil is the default "Tabs"
-    /// entry, which shows every open tab.
+    /// The tab group the grid is filtered to; nil is the ungrouped entry,
+    /// which shows only tabs that do not belong to a group.
     @State private var selectedGroupId: UUID?
     /// The new-group alert's draft name.
     @State private var isNewGroupAlertPresented = false
@@ -43,20 +43,43 @@ struct PhoneTabListView: View {
 
     private let controlSize: CGFloat = 54
 
+    init(
+        viewModel: BrowserViewModel,
+        historyVM: HistoryViewModel,
+        animation: Namespace.ID,
+        onSelect: @escaping (Tab) -> Void,
+        onDone: @escaping () -> Void
+    ) {
+        self.viewModel = viewModel
+        self.historyVM = historyVM
+        self.animation = animation
+        self.onSelect = onSelect
+        self.onDone = onDone
+        _selectedGroupId = State(
+            initialValue: PhoneTabListFilter.initialGroupId(
+                for: viewModel.currentTab,
+                groups: viewModel.tabGroups
+            )
+        )
+    }
+
     /// Bookmarks are URL-keyed and live independently of open tabs, so a
     /// favorite stays in this list after its tab is closed.
     private var bookmarks: [AppleBrowserBookmarkItem] {
         viewModel.bookmarks
     }
 
+    private var hasSearchQuery: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var visibleTabs: [Tab] {
-        let tabs = PhoneTabListFilter.tabs(
+        PhoneTabListFilter.tabs(
             viewModel.tabs,
+            inGroup: selectedGroupId,
             query: searchText,
             displayTitle: viewModel.displayTitle(for:)
         )
-        guard let selectedGroupId else { return tabs }
-        return tabs.filter { $0.groupId == selectedGroupId }
     }
 
     private var visibleBookmarks: [AppleBrowserBookmarkItem] {
@@ -77,12 +100,20 @@ struct PhoneTabListView: View {
             }
         }
         .background(ActriumTheme.workspaceBackground)
+        .onChange(of: viewModel.tabGroups.map(\.id)) { _, groupIds in
+            if let selectedGroupId, !groupIds.contains(selectedGroupId) {
+                self.selectedGroupId = nil
+            }
+        }
         .alert("New Tab Group", isPresented: $isNewGroupAlertPresented) {
             TextField("Group name", text: $groupNameDraft)
             Button("Cancel", role: .cancel) {}
             Button("Create") {
                 let name = groupNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                _ = viewModel.createGroup(name: name)
+                let group = viewModel.createGroup(name: name)
+                withAnimation(.snappy(duration: 0.22)) {
+                    selectedGroupId = group.id
+                }
             }
         }
     }
@@ -184,10 +215,12 @@ struct PhoneTabListView: View {
     private var activeGrid: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                if viewModel.tabs.isEmpty {
-                    emptyState
-                } else if visibleTabs.isEmpty {
-                    noResultsState
+                if visibleTabs.isEmpty {
+                    if hasSearchQuery {
+                        noResultsState
+                    } else {
+                        emptyState
+                    }
                 } else {
                     LazyVGrid(columns: columns, spacing: 22) {
                         ForEach(visibleTabs) { tab in
@@ -243,7 +276,10 @@ struct PhoneTabListView: View {
                         BookmarkRow(
                             bookmark: bookmark,
                             onOpen: {
-                                guard let tab = viewModel.openBookmark(bookmark) else { return }
+                                guard let tab = viewModel.openBookmark(
+                                    bookmark,
+                                    groupId: selectedGroupId
+                                ) else { return }
                                 dismissSearch()
                                 onSelect(tab)
                             }
@@ -262,9 +298,10 @@ struct PhoneTabListView: View {
     // MARK: - Bottom bar
 
     private var allGroupEntries: [(id: UUID?, title: String)] {
-        // The unnamed entry shows every tab, so label it with the live tab
+        // The unnamed entry shows ungrouped tabs, so label it with their live
         // count instead of a group name (Safari-style "2 Tabs").
-        var entries: [(id: UUID?, title: String)] = [(nil, Self.tabCountTitle(for: viewModel.tabs.count))]
+        let ungroupedCount = PhoneTabListFilter.ungroupedCount(in: viewModel.tabs)
+        var entries: [(id: UUID?, title: String)] = [(nil, Self.tabCountTitle(for: ungroupedCount))]
         for group in viewModel.tabGroups {
             entries.append((group.id, group.name.isEmpty ? "Tab Group" : group.name))
         }
@@ -313,9 +350,9 @@ struct PhoneTabListView: View {
     }
 
     /// Tab-group switcher:
-    /// - The all-tabs entry is labelled with the tab count and fills the full
+    /// - The ungrouped entry is labelled with its tab count and fills the full
     ///   switcher width when no groups exist.
-    /// - 2+ entries: shows 2 pills by default (the tab-count pill always first).
+    /// - 2+ entries: shows 2 pills by default (the ungrouped tab-count pill always first).
     /// - Long-press: hides side buttons, expands to full width showing all
     ///   groups, and lets the user scrub horizontally to switch groups.
     private var groupSwitcher: some View {
@@ -463,7 +500,7 @@ struct PhoneTabListView: View {
     // MARK: - Actions
 
     private func addTab() {
-        let newTab = viewModel.addNewTab()
+        let newTab = viewModel.addNewTab(groupId: selectedGroupId)
         viewModel.switchToTab(id: newTab.id)
         onDone()
     }
@@ -551,7 +588,7 @@ struct PhoneTabCardView: View {
 
     private func openInNewTab() {
         guard let url = tab.url else { return }
-        viewModel.openHistoryEntry(url, inNewTab: true)
+        viewModel.openHistoryEntry(url, inNewTab: true, groupId: tab.groupId)
     }
 
     private func duplicateTab() {
@@ -932,6 +969,31 @@ enum PhoneTabListFilter {
             displayTitle(tab).localizedCaseInsensitiveContains(query)
                 || (tab.url?.absoluteString.localizedCaseInsensitiveContains(query) ?? false)
         }
+    }
+
+    static func tabs(
+        _ tabs: [Tab],
+        inGroup selectedGroupId: UUID?,
+        query: String,
+        displayTitle: (Tab) -> String
+    ) -> [Tab] {
+        let matched = Self.tabs(tabs, query: query, displayTitle: displayTitle)
+        guard let selectedGroupId else {
+            return matched.filter { $0.groupId == nil }
+        }
+        return matched.filter { $0.groupId == selectedGroupId }
+    }
+
+    static func ungroupedCount(in tabs: [Tab]) -> Int {
+        tabs.filter { $0.groupId == nil }.count
+    }
+
+    static func initialGroupId(for currentTab: Tab?, groups: [TabGroup]) -> UUID? {
+        guard let groupId = currentTab?.groupId,
+              groups.contains(where: { $0.id == groupId }) else {
+            return nil
+        }
+        return groupId
     }
 
     static func bookmarks(

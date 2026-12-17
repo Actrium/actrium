@@ -569,7 +569,7 @@ class BrowserViewModel: ObservableObject {
     /// a fresh tab. Browser entries compare by sync-canonical identity (path
     /// casing stays distinct); non-browser entries (`actr://`) compare exactly.
     @discardableResult
-    func openBookmark(_ bookmark: AppleBrowserBookmarkItem) -> Tab? {
+    func openBookmark(_ bookmark: AppleBrowserBookmarkItem, groupId: UUID? = nil) -> Tab? {
         guard let url = URL(string: bookmark.address) else { return nil }
         let key = BrowserDataRepository.canonicalAddress(url)
         if let existing = tabs.first(where: { tab in
@@ -587,7 +587,7 @@ class BrowserViewModel: ObservableObject {
             }
             return existing
         }
-        let tab = addNewTab()
+        let tab = addNewTab(groupId: groupId)
         // Go through the address bar funnel so this does not depend on the
         // web-renderer path being present.
         submitAddress(url.absoluteString)
@@ -820,8 +820,12 @@ class BrowserViewModel: ObservableObject {
     var pendingNewTab: Tab?
 
     @discardableResult
-    func addNewTab(focus: Bool = true, deferAppend: Bool = false) -> Tab {
+    func addNewTab(focus: Bool = true, deferAppend: Bool = false, groupId: UUID? = nil) -> Tab {
         logger.debug("🆕 Start New Tab...")
+
+        let resolvedGroupId = groupId.flatMap { id in
+            tabGroups.contains(where: { $0.id == id }) ? id : nil
+        }
 
         // Create Default RN Tab (same as when application started)
         let newTab = Tab(
@@ -832,6 +836,7 @@ class BrowserViewModel: ObservableObject {
                 ...
                 </html>
                 """,
+            groupId: resolvedGroupId,
             // 🟢 Trick: Give an empty script, force SwiftUI Think it's a... RN Tab
             // Even if it's like this. content Yes. HTMLIt'll be wrapped outside. RuntimeApp It's... RN Shells (Address Bar, etc.)
             unifiedScript: "/* welcome page shell */"
@@ -1483,9 +1488,11 @@ class BrowserViewModel: ObservableObject {
 
     /// Add a tab to a group
     func addTabToGroup(tabId: UUID, groupId: UUID) {
-        guard let tabIndex = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        guard let tabIndex = tabs.firstIndex(where: { $0.id == tabId }),
+              tabGroups.contains(where: { $0.id == groupId }) else { return }
         tabs[tabIndex].groupId = groupId
         logger.debug("📁 Tab \(tabId) Add Group \(groupId)")
+        saveTabs()
     }
 
     /// Remove a tab from its group
@@ -2483,15 +2490,15 @@ class BrowserViewModel: ObservableObject {
     /// Web and Realm entries can reuse the current start-page tab; local Guest
     /// loaders retain their existing new-tab behavior.
     @discardableResult
-    func openHistoryEntry(_ url: URL, inNewTab: Bool = false) -> HistoryEntryRoute? {
+    func openHistoryEntry(_ url: URL, inNewTab: Bool = false, groupId: UUID? = nil) -> HistoryEntryRoute? {
         guard let route = Self.historyEntryRoute(for: url) else { return nil }
         switch route {
         case .web(let url):
-            let tab = inNewTab ? addNewTab() : (currentTab ?? addNewTab())
+            let tab = inNewTab ? addNewTab(groupId: groupId) : (currentTab ?? addNewTab(groupId: groupId))
             navigateCurrentTabToWebURL(url, tabId: tab.id)
         case .realm(let route):
             if inNewTab {
-                addNewTab()
+                addNewTab(groupId: groupId)
             }
             openRealmRoute(route)
         case .localPackage(let url):
@@ -2511,13 +2518,11 @@ class BrowserViewModel: ObservableObject {
         }
         switch route {
         case .web(let webURL):
-            let newTab = addNewTab()
-            if let groupId { addTabToGroup(tabId: newTab.id, groupId: groupId) }
+            let newTab = addNewTab(groupId: groupId)
             navigateCurrentTabToWebURL(webURL, tabId: newTab.id)
             return newTab
         case .realm(let realmRoute):
-            let newTab = addNewTab()
-            if let groupId { addTabToGroup(tabId: newTab.id, groupId: groupId) }
+            let newTab = addNewTab(groupId: groupId)
             openRealmRoute(realmRoute)
             return newTab
         case .localPackage(let localURL):
