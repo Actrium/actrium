@@ -150,9 +150,16 @@ class TabOverviewActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            // Match HomeActivity's bottom bar placement: the bar's own bottom
-            // padding covers the gesture area, and only the IME lifts it.
+            // Keep IME lift on the root and pad the bottom bar by at least
+            // systemBars.bottom so 3-button navigation never clips the buttons
+            // while gesture navigation keeps the 24dp bottom inset.
             view.setPadding(systemBars.left, systemBars.top, systemBars.right, ime.bottom)
+            binding.llBottomBar.setPadding(
+                binding.llBottomBar.paddingLeft,
+                binding.llBottomBar.paddingTop,
+                binding.llBottomBar.paddingRight,
+                maxOf(dp(24), systemBars.bottom),
+            )
             insets
         }
     }
@@ -206,7 +213,20 @@ class TabOverviewActivity : AppCompatActivity() {
         }
         val barPadding = binding.llBottomBar.paddingLeft + binding.llBottomBar.paddingRight
         val segmentPadding = binding.hsvGroups.paddingLeft + binding.hsvGroups.paddingRight
-        val sideSpace = if (expanded) 0 else dp(44) * 2 + dp(12) * 2
+        val sideSpace = if (expanded) {
+            0
+        } else {
+            val leftWidth = binding.btnNewTab.width.takeIf { it > 0 }
+                ?: binding.btnNewTab.layoutParams.width.takeIf { it > 0 }
+                ?: dp(44)
+            val rightWidth = binding.btnDone.width.takeIf { it > 0 }
+                ?: binding.btnDone.layoutParams.width.takeIf { it > 0 }
+                ?: dp(44)
+            val switcherMargins = (binding.flGroupSwitcher.layoutParams as? ViewGroup.MarginLayoutParams)
+                ?.let { it.marginStart + it.marginEnd }
+                ?: (dp(12) * 2)
+            leftWidth + rightWidth + switcherMargins
+        }
         return (barWidth - barPadding - sideSpace - segmentPadding).coerceAtLeast(dp(44))
     }
 
@@ -460,6 +480,7 @@ class TabOverviewActivity : AppCompatActivity() {
     private fun expandSearch() {
         if (searchActive) return
         searchActive = true
+        updateVisibleTabs()
         binding.etSearch.visibility = View.VISIBLE
         binding.etSearch.alpha = 0f
         binding.etSearch.animate().alpha(1f).setDuration(180).start()
