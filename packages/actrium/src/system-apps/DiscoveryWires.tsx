@@ -5,7 +5,9 @@ import type { edgeSegments } from './discovery-graph';
 type Segments = ReturnType<typeof edgeSegments>;
 const wire = '#95a8c7';
 
-export function EdgeStroke({ vertical, connected }: { vertical: boolean; connected: boolean }) {
+export type EdgeStrokeProps = { vertical: boolean; connected: boolean };
+
+export function EdgeStroke({ vertical, connected }: EdgeStrokeProps) {
   // Clip one uniform native border to a single side.
   return <View pointerEvents="none" style={vertical ? styles.verticalStroke : styles.horizontalStroke}>
     <View style={[styles.stroke, connected ? styles.solid : styles.dashed]} />

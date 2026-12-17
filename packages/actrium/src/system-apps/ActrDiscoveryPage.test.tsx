@@ -7,6 +7,8 @@ import type {
 import type { DiscoverySnapshot } from './discovery-graph';
 
 type TestNode = {
+  type: unknown;
+  findAll(predicate: (node: TestNode) => boolean): TestNode[];
   children: (string | TestNode)[];
   findAllByType(type: string): TestNode[];
   props: {
@@ -734,6 +736,29 @@ test('the default renderer keeps native borders, arrows and both hit areas', asy
   expect(arrows).toEqual([{ left: 96, top: 165 }]);
   await tap('edge-a-b');
   expect(texts()).toContain('Attach');
+});
+
+test('Windows paints the overlay after both hit areas without drawing native borders', async () => {
+  // Bun resolves the default file. Substitute the same module Metro selects on Windows.
+  const defaults = { ...await import('./DiscoveryWires') };
+  const windows = await import('./DiscoveryWires.windows');
+  mock.module('./DiscoveryWires', () => windows);
+  try {
+    await showSnapshot(await bridge.discover('system', 'app-tab-a', 'binding-a', 1));
+    const layers = screen!.root.findAll(n => n.type === 'Svg' ||
+      (n.type === 'Pressable' && n.props.accessibilityLabel === 'Authenticated connection'));
+    expect(layers.map(n => n.type)).toEqual(['Pressable', 'Pressable', 'Svg', 'Svg']);
+    for (const hit of layers.slice(0, 2)) {
+      const strokes = hit.findAll(n => n.type === windows.EdgeStroke);
+      expect(strokes).toHaveLength(1);
+      expect(strokes[0].children).toHaveLength(0);
+    }
+    expect(layers[2].findAllByType('Path')[0].props).toMatchObject({ fill: 'none' });
+    await tap('edge-a-b');
+    expect(texts()).toContain('Attach');
+  } finally {
+    mock.module('./DiscoveryWires', () => defaults);
+  }
 });
 
 async function drawWindows(snapshot: DiscoverySnapshot, zoom: number) {

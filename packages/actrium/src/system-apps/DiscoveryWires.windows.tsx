@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import Svg, { Path } from 'react-native-svg';
+import type { EdgeStrokeProps } from './DiscoveryWires';
 import type { edgeSegments } from './discovery-graph';
 
 type Segments = ReturnType<typeof edgeSegments>;
@@ -10,7 +11,7 @@ const wire = '#95a8c7';
 const tileLength = 1024;
 
 // Keep the original Pressables for hit testing. Paint shared runs only once.
-export function EdgeStroke() {
+export function EdgeStroke(_props: EdgeStrokeProps) {
   return null;
 }
 
@@ -52,7 +53,7 @@ function tiles({ start, end, center, vertical, solid }: Run) {
       <Svg key={[vertical, solid, left, top].join('/')} pointerEvents="none"
         style={{ position: 'absolute', left, top }} width={vertical ? 2 : length} height={vertical ? length : 2}>
         <Path d={vertical ? `M1 0 V${length}` : `M0 1 H${length}`} stroke={wire}
-          strokeWidth={2} strokeDasharray={solid ? undefined : [4, 4]} />
+          fill="none" strokeWidth={2} strokeDasharray={solid ? undefined : [4, 4]} />
       </Svg>,
     );
   }
