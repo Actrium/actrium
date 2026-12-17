@@ -32,6 +32,15 @@ enum ActriumTheme {
         Color.themed(light: "#F6F8FA", dark: "#17181B")
     }
 
+    /// Background of the runtime-hosted ACTR Discovery page. Mirrors
+    /// `styles.page` in `packages/actrium/src/system-apps/ActrDiscoveryPage.tsx`;
+    /// its topology palette is designed for this dark surface in both modes, so
+    /// the phone chrome paints the same fixed colour behind the safe-area
+    /// strips. Keep both in sync.
+    static var discoveryPageBackground: Color {
+        Color(hex: "#17191E")
+    }
+
     /// Overview card background. macOS: `AppColors.overviewCardBackground`.
     static var cardBackground: Color {
         Color.themed(light: "#FFFFFF", dark: "#1E1E1E")

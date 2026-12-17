@@ -33,7 +33,6 @@ import androidx.recyclerview.widget.RecyclerView
 import io.actrium.app.R
 import io.actrium.app.core.log.AppLog
 import io.actrium.app.databinding.ActivityTabOverviewBinding
-import io.actrium.app.databinding.ItemTabOverviewAddBinding
 import io.actrium.app.databinding.ItemTabOverviewBinding
 
 /** Safari-style tab overview with tab groups.
@@ -63,7 +62,6 @@ class TabOverviewActivity : AppCompatActivity() {
             onSelectTab = ::onSelectTab,
             onCloseTab = ::onCloseTab,
             onLongPressTab = ::showTabContextMenu,
-            onNewTab = ::onNewTab,
         )
         binding.rvTabs.layoutManager = GridLayoutManager(this, SPAN_COUNT)
         binding.rvTabs.adapter = tabAdapter
@@ -365,19 +363,18 @@ class TabOverviewActivity : AppCompatActivity() {
         refreshGroupsAndTabs()
     }
 
-    /** The trailing "+" card and the bottom button both start a fresh tab:
-     *  a null active tab tells HomeActivity to show a blank content area. */
+    /** The bottom "+" button starts a fresh tab: a null active tab tells
+     *  HomeActivity to show a blank content area. */
     private fun onNewTab() {
         GuestTabStore.setActive(null)
         finish()
     }
 
-    /** Items are the open tabs in the active group plus one trailing add card. */
+    /** Items are the open tabs in the active group. */
     private class TabOverviewAdapter(
         private val onSelectTab: (String) -> Unit,
         private val onCloseTab: (String) -> Unit,
         private val onLongPressTab: (GuestTabStore.GuestTab, View) -> Unit,
-        private val onNewTab: () -> Unit,
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
         private val tabs = mutableListOf<GuestTabStore.GuestTab>()
@@ -388,23 +385,16 @@ class TabOverviewActivity : AppCompatActivity() {
             notifyDataSetChanged()
         }
 
-        override fun getItemViewType(position: Int): Int =
-            if (position < tabs.size) VIEW_TYPE_TAB else VIEW_TYPE_ADD
-
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val inflater = LayoutInflater.from(parent.context)
-            return if (viewType == VIEW_TYPE_ADD) {
-                AddViewHolder(ItemTabOverviewAddBinding.inflate(inflater, parent, false))
-            } else {
-                TabViewHolder(ItemTabOverviewBinding.inflate(inflater, parent, false))
-            }
+            return TabViewHolder(ItemTabOverviewBinding.inflate(inflater, parent, false))
         }
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             if (holder is TabViewHolder) holder.bind(tabs[position])
         }
 
-        override fun getItemCount(): Int = tabs.size + 1
+        override fun getItemCount(): Int = tabs.size
 
         inner class TabViewHolder(
             private val itemBinding: ItemTabOverviewBinding,
@@ -432,22 +422,11 @@ class TabOverviewActivity : AppCompatActivity() {
                 itemBinding.bindSnapshot(tab.address)
             }
         }
-
-        inner class AddViewHolder(
-            itemBinding: ItemTabOverviewAddBinding,
-        ) : RecyclerView.ViewHolder(itemBinding.root) {
-
-            init {
-                itemBinding.root.setOnClickListener { onNewTab() }
-            }
-        }
     }
 
     private companion object {
         const val TAG = "TabOverviewActivity"
         const val SPAN_COUNT = 2
-        const val VIEW_TYPE_TAB = 0
-        const val VIEW_TYPE_ADD = 1
         const val COLOR_SELECTED = 0xFF1C1C1E.toInt()
         const val COLOR_UNSELECTED = 0xFF8E8E93.toInt()
         const val COLOR_DIVIDER = 0xFFE5E5EA.toInt()
