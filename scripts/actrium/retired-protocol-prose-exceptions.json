@@ -78,5 +78,10 @@
     "source": "commit 7aa949394df57e142467ada07fce044b3e6e36f1 (fix(android): record actr Realm addresses in start page history (#803))",
     "line_sha256": "65ba18085f64f6763632b63c208173d7c075522a1377b0e9a340da255969f0ca",
     "reason": "Squash-merge commit body retained in main's history; the flagged word is a verb in the reviewed PR description, not a package protocol identifier."
+  },
+  {
+    "source": "commit 9db919966c987a7e8e548b1ee6cf34865dadb8b6 (fix(android): present a tapped page frame without further input (#817))",
+    "line_sha256": "b5be5b6f4646547a5c99096f342eed1d686e59231d9d29d8abbca96d75bda5ca",
+    "reason": "The reviewed Android commit message uses an English verb to describe the surface recovery call."
   }
 ]
