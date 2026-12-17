@@ -552,9 +552,17 @@ class HomeActivity : AppCompatActivity() {
             )
             .toString()
         val previousActive = GuestTabStore.activeTab()
+        // A blank state means the user asked for a new tab, so the Realm gets
+        // a fresh id instead of replacing its already-open canonical tab.
+        val targetTabId = RealmTabTargetPolicy.targetTabId(
+            active = previousActive,
+            realmName = resolved.realmName,
+            address = resolved.address,
+            freshTabId = { UUID.randomUUID().toString() },
+        )
         val previousRegistration = previousActive?.let { frontRevisionRegistry.registration(it.tabId) }
         val previousWebTabId = currentWebTabId
-        val existingTab = GuestTabStore.tabs().firstOrNull { it.tabId == resolved.realmName }
+        val existingTab = GuestTabStore.tabs().firstOrNull { it.tabId == targetTabId }
         val restoredScrollOffsets = GuestTabRestore.offsetsForLoad(
             existingAddress = existingTab?.address,
             existingIsLoaded = existingTab?.isLoaded ?: true,
@@ -566,7 +574,7 @@ class HomeActivity : AppCompatActivity() {
         // Commit the tab only after its renderer attaches. A full process pool
         // must leave the previous active tab intact.
         val tab = GuestTabStore.GuestTab(
-            tabId = resolved.realmName,
+            tabId = targetTabId,
             title = resolved.displayName,
             address = resolved.address,
             fingerprint = resolved.publisherDomain,
@@ -591,8 +599,8 @@ class HomeActivity : AppCompatActivity() {
             beforeCommit = {
                 // The old root and its Service operations remain active while
                 // the replacement is staged. Switch ownership only at commit.
-                closeGuestSessions(setOf(resolved.realmName))
-                frontRevisionRegistry.activate(resolved.realmName, frontRevision, attachmentId)
+                closeGuestSessions(setOf(targetTabId))
+                frontRevisionRegistry.activate(targetTabId, frontRevision, attachmentId)
             },
         ) { result, errorMessage, embedded ->
             if (result != RendererAttachResult.ATTACHED &&
