@@ -627,7 +627,14 @@ class LocalArchiveRedactionTests(unittest.TestCase):
             log_file = root / "app.log"
             log_file.write_text(
                 "2026-12-17T03:00:00Z DEBUG actr_hyper::http: Cookie: theme=dark; session=SYNTH_COOKIE_756\n"
-                "2026-12-17T03:00:01Z DEBUG actr_hyper::http: Set-Cookie: sid=SYNTH_SET_COOKIE_756; HttpOnly; Path=/\n",
+                "2026-12-17T03:00:01Z DEBUG actr_hyper::http: Set-Cookie: sid=SYNTH_SET_COOKIE_756; HttpOnly; Path=/\n"
+                "2026-12-17T03:00:02Z DEBUG actr_hyper::http: Cookie: prefs=[dark]; session=SYNTH_PREF_756\n"
+                "2026-12-17T03:00:03Z INFO actr_hyper::http: cookie=theme=dark; session=SYNTH_EQ_756\n",
+                encoding="utf-8",
+            )
+            config_file = root / "config.toml"
+            config_file.write_text(
+                '[custom]\nkey = "SYNTH_KEY_756"\nvalue = "example"\n',
                 encoding="utf-8",
             )
             spans_file = root / "s.ndjson"
@@ -646,6 +653,19 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                             {
                                 "key": "http.request.header.cookie",
                                 "value": {"stringValue": "theme=dark; session=SYNTH_SPAN_COOKIE_756"},
+                            },
+                            {
+                                "key": "http.headers",
+                                "value": {
+                                    "kvlistValue": {
+                                        "values": [
+                                            {
+                                                "key": "authorization",
+                                                "value": {"stringValue": "Bearer SYNTH_NESTED_AUTH_756"},
+                                            }
+                                        ]
+                                    }
+                                },
                             },
                             {
                                 "key": "http.method",
@@ -668,6 +688,8 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                     str(log_file),
                     "--spans",
                     str(spans_file),
+                    "--config",
+                    str(config_file),
                     "--zip",
                 ],
                 capture_output=True,
@@ -685,10 +707,17 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                     for marker in (
                         "SYNTH_COOKIE_756",
                         "SYNTH_SET_COOKIE_756",
+                        "SYNTH_PREF_756",
+                        "SYNTH_EQ_756",
+                        "SYNTH_KEY_756",
                         "SYNTH_AUTH_756",
                         "SYNTH_SPAN_COOKIE_756",
+                        "SYNTH_NESTED_AUTH_756",
                     ):
                         self.assertNotIn(marker, content, msg=f"Marker {marker} leaked in {member}")
+                config_redacted = json.loads(zf.read("out/raw/config-redacted.json").decode("utf-8"))
+                self.assertEqual(config_redacted["custom"]["key"], "[REDACTED:FIELD]")
+                self.assertEqual(config_redacted["custom"]["value"], "example")
                 spans_lines = [
                     json.loads(line)
                     for line in zf.read("out/spans.ndjson").decode("utf-8").splitlines()
@@ -698,6 +727,10 @@ class LocalArchiveRedactionTests(unittest.TestCase):
                 attrs_by_key = {a["key"]: a["value"] for a in spans_lines[0]["attributes"]}
                 self.assertEqual(attrs_by_key["authorization"], "[REDACTED:FIELD]")
                 self.assertEqual(attrs_by_key["http.request.header.cookie"], "[REDACTED:FIELD]")
+                self.assertEqual(
+                    attrs_by_key["http.headers"]["kvlistValue"]["values"][0]["value"],
+                    "[REDACTED:FIELD]",
+                )
                 self.assertEqual(attrs_by_key["http.method"], {"stringValue": "POST"})
 
 

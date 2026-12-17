@@ -52,7 +52,7 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
         r"\1\2[REDACTED:COOKIE]\2",
     ),
     (
-        re.compile(r"(?i)(\b(?:set-cookie|cookie)\s*:\s*)([^\r\n}\]]+)"),
+        re.compile(r"(?i)(\b(?:set-cookie|cookie)\s*[:=]\s*)([^\r\n]+)"),
         r"\1[REDACTED:COOKIE]",
     ),
     # JSON / TOML / key=value secrets
@@ -159,7 +159,12 @@ def redact_log_text(raw_text: str) -> Tuple[str, int]:
     return "\n".join(out_lines) + trailing, total
 
 
-def redact_obj(obj: Any) -> Tuple[Any, int]:
+def redact_obj(
+    obj: Any,
+    *,
+    allow_otlp_attributes: bool = True,
+    _in_otlp_attr_list: bool = False,
+) -> Tuple[Any, int]:
     """Recursively redact sensitive keys and string values in a JSON-like object."""
     if isinstance(obj, str):
         return redact_text(obj)
@@ -167,20 +172,36 @@ def redact_obj(obj: Any) -> Tuple[Any, int]:
         total = 0
         out_list = []
         for item in obj:
-            redacted, cnt = redact_obj(item)
+            redacted, cnt = redact_obj(
+                item,
+                allow_otlp_attributes=allow_otlp_attributes,
+                _in_otlp_attr_list=_in_otlp_attr_list,
+            )
             out_list.append(redacted)
             total += cnt
         return out_list, total
     if isinstance(obj, dict):
-        # OTLP KeyValue attributes: {"key": "<attr_name>", "value": <AnyValue>}
-        if len(obj) == 2 and isinstance(obj.get("key"), str) and "value" in obj:
+        # OTLP KeyValue attributes only within attribute list contexts:
+        # {"attributes": [{"key": "<attr_name>", "value": <AnyValue>}, ...]}
+        # and {"kvlistValue": {"values": [{"key": ..., "value": ...}, ...]}}
+        if (
+            allow_otlp_attributes
+            and _in_otlp_attr_list
+            and len(obj) == 2
+            and isinstance(obj.get("key"), str)
+            and "value" in obj
+        ):
             attr_name, name_cnt = redact_text(obj["key"])
             attr_val = obj["value"]
             if _is_sensitive_key(obj["key"]):
                 if attr_val not in (None, "", [], {}):
                     return {"key": attr_name, "value": "[REDACTED:FIELD]"}, name_cnt + 1
                 return {"key": attr_name, "value": attr_val}, name_cnt
-            redacted_val, val_cnt = redact_obj(attr_val)
+            redacted_val, val_cnt = redact_obj(
+                attr_val,
+                allow_otlp_attributes=allow_otlp_attributes,
+                _in_otlp_attr_list=False,
+            )
             return {"key": attr_name, "value": redacted_val}, name_cnt + val_cnt
         total = 0
         out_dict = {}
@@ -191,8 +212,45 @@ def redact_obj(obj: Any) -> Tuple[Any, int]:
                     total += 1
                 else:
                     out_dict[k] = v
+            elif allow_otlp_attributes and k == "attributes" and isinstance(v, list):
+                redacted, cnt = redact_obj(
+                    v,
+                    allow_otlp_attributes=allow_otlp_attributes,
+                    _in_otlp_attr_list=True,
+                )
+                out_dict[k] = redacted
+                total += cnt
+            elif (
+                allow_otlp_attributes
+                and k == "kvlistValue"
+                and isinstance(v, dict)
+                and isinstance(v.get("values"), list)
+            ):
+                kv_out = {}
+                kv_total = 0
+                for sub_k, sub_v in v.items():
+                    if sub_k == "values" and isinstance(sub_v, list):
+                        redacted_sub, cnt = redact_obj(
+                            sub_v,
+                            allow_otlp_attributes=allow_otlp_attributes,
+                            _in_otlp_attr_list=True,
+                        )
+                    else:
+                        redacted_sub, cnt = redact_obj(
+                            sub_v,
+                            allow_otlp_attributes=allow_otlp_attributes,
+                            _in_otlp_attr_list=False,
+                        )
+                    kv_out[sub_k] = redacted_sub
+                    kv_total += cnt
+                out_dict[k] = kv_out
+                total += kv_total
             else:
-                redacted, cnt = redact_obj(v)
+                redacted, cnt = redact_obj(
+                    v,
+                    allow_otlp_attributes=allow_otlp_attributes,
+                    _in_otlp_attr_list=False,
+                )
                 out_dict[k] = redacted
                 total += cnt
         return out_dict, total
@@ -259,7 +317,7 @@ def redact_toml_file(src: Path, dst: Path) -> dict[str, int]:
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"Malformed TOML config in '{src}': {exc}") from exc
 
-    clean, redaction_total = redact_obj(parsed)
+    clean, redaction_total = redact_obj(parsed, allow_otlp_attributes=False)
 
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(dst.name + ".tmp")
