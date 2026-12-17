@@ -45,9 +45,6 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha }}
       RELEASE_TAG: ${{ inputs.tag }}
       PUBLISH: ${{ inputs.publish }}
-      # The maven.pkg.github.com repository in android/android/build.gradle reads
-      # this token even when every module resolves from the checkout.
-      GITHUB_TOKEN: ${{ github.token }}
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
     steps:
@@ -174,6 +171,9 @@ jobs:
       - name: Build the signed release APK
         if: inputs.publish
         env:
+          # The maven.pkg.github.com repository in android/android/build.gradle
+          # reads this token; keep it scoped to the Gradle build.
+          GITHUB_TOKEN: ${{ github.token }}
           KEYSTORE_PATH: ${{ runner.temp }}/actrium-release.jks
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -182,6 +182,8 @@ jobs:
 
       - name: Build the unsigned validation APK
         if: "!inputs.publish"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: bash scripts/actrium/package-android.sh --unsigned
 
       - name: Verify the APK contents and signature

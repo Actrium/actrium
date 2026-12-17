@@ -32,6 +32,8 @@ on:
       - "scripts/actrium/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "package.json"
+      - "pnpm-lock.yaml"
       - ".github/scripts/verify_android_apk.sh"
       - ".github/workflows/android-verify.yml"
   pull_request:
@@ -48,6 +50,8 @@ on:
       - "scripts/actrium/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "package.json"
+      - "pnpm-lock.yaml"
       - ".github/scripts/verify_android_apk.sh"
       - ".github/workflows/android-verify.yml"
   workflow_dispatch:

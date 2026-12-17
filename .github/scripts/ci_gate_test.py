@@ -1222,6 +1222,22 @@ def test_android_release_and_verify_are_wired() -> None:
     assert "fetch-depth: 0" in verify
     assert "GITHUB_RUN_NUMBER" not in verify
     assert "12800" not in verify
+    verify_push = verify.split("  push:\n", 1)[1].split("  pull_request:\n", 1)[0]
+    verify_pr = verify.split("  pull_request:\n", 1)[1].split("  workflow_dispatch:", 1)[0]
+    for block in (verify_push, verify_pr):
+        assert '"package.json"' in block
+        assert '"pnpm-lock.yaml"' in block
+
+    job_env = reusable.split("    env:\n", 1)[1].split("    steps:\n", 1)[0]
+    assert "GITHUB_TOKEN" not in job_env
+    signed_step = reusable.split("      - name: Build the signed release APK\n", 1)[
+        1
+    ].split("\n      - ", 1)[0]
+    unsigned_step = reusable.split(
+        "      - name: Build the unsigned validation APK\n", 1
+    )[1].split("\n      - ", 1)[0]
+    assert "GITHUB_TOKEN: ${{ github.token }}" in signed_step
+    assert "GITHUB_TOKEN: ${{ github.token }}" in unsigned_step
 
     package_script = (ROOT / "scripts/actrium/package-android.sh").read_text(
         encoding="utf-8"
