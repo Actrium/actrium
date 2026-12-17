@@ -143,9 +143,11 @@ jobs:
           app_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"].split("-")[0].split("+")[0])')
           IFS=. read -r major minor patch <<< "$app_version"
           version_code=$((10#$major * 10000 + 10#$minor * 100 + 10#$patch))
+          package_id=$(sed -n 's/.*applicationId[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' android/android/app/build.gradle | head -n1)
+          test -n "$package_id"
           bash .github/scripts/verify_android_apk.sh \
             "dist/android/$ANDROID_APK_ASSET" \
-            --version-name "$app_version" --version-code "$version_code" --unsigned
+            --version-name "$app_version" --version-code "$version_code" --package "$package_id" --unsigned
 
       - name: Upload Android APKs
         uses: actions/upload-artifact@v4

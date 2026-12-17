@@ -187,7 +187,9 @@ jobs:
         id: verify
         run: |
           apk="dist/android/$ANDROID_APK_ASSET"
-          args=(--version-name "$APP_VERSION" --version-code "$ANDROID_VERSION_CODE")
+          package_id=$(sed -n 's/.*applicationId[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' android/android/app/build.gradle | head -n1)
+          test -n "$package_id"
+          args=(--version-name "$APP_VERSION" --version-code "$ANDROID_VERSION_CODE" --package "$package_id")
           if [[ "$PUBLISH" == true ]]; then
             args+=(--signed)
           else

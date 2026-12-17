@@ -8,12 +8,12 @@
 #
 # Usage:
 #   verify_android_apk.sh <apk> --version-name <X.Y.Z> --version-code <N> \
-#     (--signed | --unsigned) [--package <applicationId>]
+#     (--signed | --unsigned) --package <applicationId>
 set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: verify_android_apk.sh <apk> --version-name <X.Y.Z> --version-code <N> (--signed|--unsigned) [--package <id>]
+Usage: verify_android_apk.sh <apk> --version-name <X.Y.Z> --version-code <N> (--signed|--unsigned) --package <id>
 USAGE
 }
 
@@ -22,7 +22,7 @@ version_name=""
 version_code=""
 expect_signed=false
 expect_unsigned=false
-package_id="io.actrium.actro"
+package_id=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -71,8 +71,8 @@ if [[ -z "$apk" || ! -f "$apk" ]]; then
     echo "error: APK not found: ${apk:-<missing>}" >&2
     exit 1
 fi
-if [[ -z "$version_name" || -z "$version_code" ]]; then
-    echo "error: --version-name and --version-code are required" >&2
+if [[ -z "$version_name" || -z "$version_code" || -z "$package_id" ]]; then
+    echo "error: --version-name, --version-code and --package are required" >&2
     exit 2
 fi
 if [[ "$expect_signed" == "$expect_unsigned" ]]; then
