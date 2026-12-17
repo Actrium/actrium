@@ -1154,7 +1154,12 @@ internal sealed partial class BrowserStorageDatabase
 
     private static bool HasCurrentStorageVersion(SqliteConnection connection)
     {
-        // A restored older database can have the same SQLite DDL counter.
+        // A restored older database can have the same SQLite DDL counter but no metadata table.
+        using var table = connection.CreateCommand();
+        table.CommandText = "SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = 'browser_schema_meta'";
+        if (table.ExecuteScalar() is null)
+            return false;
+
         using var command = CreateCommand(connection, null,
             "SELECT 1 FROM browser_schema_meta WHERE key = 'browser_storage_schema_version' AND value = ?",
             SchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture));
