@@ -699,15 +699,27 @@ impl Server {
         })
     }
 
-    pub async fn verified_service_archive(
+    pub async fn external_service_profile(
         &self,
-        service_digest: &str,
-        publisher_id: Option<Uuid>,
-    ) -> Api<std::path::PathBuf> {
-        let package = self
-            .resolve_service_package(service_digest, publisher_id)
+        digest: &str,
+        publisher_id: Uuid,
+    ) -> Api<(std::path::PathBuf, Vec<u8>)> {
+        let publisher = store_blocking({
+            let state = self.state.clone();
+            move || state.store.publisher(publisher_id)
+        })
+        .await?;
+        let profile = self
+            .state
+            .publishers
+            .package_profile(&publisher, digest)
             .await?;
-        Ok(self.state.catalog.path(&package.service.sha256)?)
+        let package = self
+            .state
+            .publishers
+            .prepare(&publisher, digest, None, &self.state.catalog)
+            .await?;
+        Ok((self.state.catalog.path(&package.service.sha256)?, profile))
     }
 
     // Prepare verifies the package independently of the UI's signed form projection.

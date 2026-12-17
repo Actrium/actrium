@@ -243,6 +243,21 @@ impl ConsolePublishers {
         Ok(releases)
     }
 
+    pub(crate) async fn package_profile(
+        &self,
+        publisher: &Publisher,
+        digest: &str,
+    ) -> Result<Vec<u8>> {
+        validate_digest(digest)?;
+        let url = publisher
+            .summary
+            .url
+            .join(&format!("actr/publisher/v1/packages/{digest}/profile"))?;
+        let client = self.pinned_client(&url, Duration::from_secs(12)).await?;
+        let response = client.get(url).send().await?.error_for_status()?;
+        read_bounded(response, MAX_CATALOG_BYTES).await
+    }
+
     pub async fn prepare(
         &self,
         publisher: &Publisher,

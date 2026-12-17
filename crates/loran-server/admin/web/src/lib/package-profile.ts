@@ -11,7 +11,7 @@ export interface PackageProfileField {
 
 export interface PackageProfile {
   kind: "actr.package.profile";
-  schema_version: 1;
+  schema_version: 2;
   package: { sha256: string; actr_type: string; workload_profile: string };
   manifest_sha256: string;
   fields: PackageProfileField[];
@@ -42,17 +42,23 @@ function decode(value: string): Uint8Array<ArrayBuffer> {
 export async function verifyPackageProfile(
   document: PackageProfile,
   digest: string,
-  keys: PackageProfileKey[],
+  actrType: string,
+  runtime: string,
+  trusted: PackageProfileKey,
 ): Promise<PackageProfileField[]> {
   const { signature, ...payload } = document;
-  if (payload.kind !== "actr.package.profile" || payload.schema_version !== 1
+  if (payload.kind !== "actr.package.profile" || payload.schema_version !== 2
+      || payload.package.actr_type !== actrType || payload.package.workload_profile !== runtime
       || payload.package.sha256 !== digest || signature.algorithm !== "ed25519") {
     throw new Error("Package Profile does not match the selected release.");
   }
-  const trusted = keys.find((key) => key.key_id === signature.key_id);
-  if (!trusted) throw new Error("Package Profile signing key is not trusted.");
-  const key = await crypto.subtle.importKey("raw", decode(trusted.public_key), "Ed25519", false, ["verify"]);
-  if (!await crypto.subtle.verify("Ed25519", key, decode(signature.value), new TextEncoder().encode(canonical(payload)))) {
+  if (trusted.key_id !== signature.key_id || !/^actr-pub-[0-9a-f]{16}$/.test(signature.key_id)) throw new Error("Package Profile signing key is not trusted.");
+  const raw = Uint8Array.from(atob(trusted.public_key), (c) => c.charCodeAt(0));
+  const fingerprint = new Uint8Array(await crypto.subtle.digest("SHA-256", raw));
+  const id = Array.from(fingerprint.slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
+  if (trusted.key_id !== "actr-pub-" + id) throw new Error("Publisher key ID mismatch.");
+  const key = await crypto.subtle.importKey("raw", raw, "Ed25519", false, ["verify"]);
+  if (!await crypto.subtle.verify("Ed25519", key, decode(signature.value), new TextEncoder().encode("actr.package.profile/v2\0" + canonical(payload)))) {
     throw new Error("Invalid Package Profile signature.");
   }
   return payload.fields;

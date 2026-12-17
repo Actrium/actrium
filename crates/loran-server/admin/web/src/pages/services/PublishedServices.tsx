@@ -85,9 +85,11 @@ export function PublishedServices({
   const selection = `${source}/${release}`;
   const fields = formProfile?.selection === selection ? formProfile.fields : null;
   const attempt = useRef<{ fingerprint: string; id: string } | null>(null);
-  const selectedProfile = source === "local"
-    ? localReleases.find((item) => item.sha256 === release)?.runtime
-    : externalReleases.find((item) => item.sha256 === release)?.profile;
+  const local = source === "local" ? localReleases.find((item) => item.sha256 === release) : undefined;
+  const external = source !== "local" ? externalReleases.find((item) => item.sha256 === release) : undefined;
+  const selectedProfile = local?.runtime ?? external?.profile;
+  const selectedType = local?.actr_type ?? external?.type;
+  const selectedKey = local?.signing_key_id ?? external?.signing_key_id;
   const availablePools = (inventory?.pools ?? []).filter((pool) => pool.online && pool.enabled && (pool.backend !== "kubernetes" || pool.storage_class) && !!selectedProfile && pool.profiles.includes(selectedProfile));
   const selectedPool = availablePools.find((pool) => pool.id === poolId);
 
@@ -129,28 +131,18 @@ export function PublishedServices({
   useEffect(() => {
     if (!dialog || !release) return;
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     setFormProfile(null);
     setProfileError("");
     attempt.current = null;
 
     async function load() {
-      const { keys } = await api.aspProfileKeys(controller.signal);
-      if (!keys.length) {
-        if (!controller.signal.aborted) setFormProfile({ selection, fields: [] });
-        return;
-      }
-      async function fetchProfile() {
-        const document = await api.aspPackageProfile(release, source, controller.signal);
-        if (controller.signal.aborted) return;
-        if (!document) {
-          timer = setTimeout(() => void fetchProfile().catch(failed), 1000);
-          return;
-        }
-        const fields = await verifyPackageProfile(document, release, keys);
-        if (!controller.signal.aborted) setFormProfile({ selection, fields });
-      }
-      await fetchProfile();
+      if (!selectedType || !selectedProfile) return;
+      const document = await api.aspPackageProfile(release, source, controller.signal);
+      const publisher = selectedType.split("/")[0];
+      if (!selectedKey || selectedKey !== document.signature.key_id) throw new Error("Release and Package Profile signing keys differ.");
+      const key = await api.publisherKey(publisher, selectedKey, controller.signal);
+      const fields = await verifyPackageProfile(document, release, selectedType, selectedProfile, key);
+      if (!controller.signal.aborted) setFormProfile({ selection, fields });
     }
 
     function failed(error: unknown) {
@@ -161,9 +153,8 @@ export function PublishedServices({
     void load().catch(failed);
     return () => {
       controller.abort();
-      clearTimeout(timer);
     };
-  }, [dialog, release, source, selection, profileRetry]);
+  }, [dialog, release, source, selection, profileRetry, selectedType, selectedProfile, selectedKey]);
 
   async function prepare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

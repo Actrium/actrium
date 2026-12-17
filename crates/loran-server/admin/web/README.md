@@ -45,8 +45,10 @@ The signed archive goes into Loran's Package Store and appears in the
 Application Templates package picker. **Download .actr** retrieves the same
 archive. Packages sent to Loran with `actr pkg publish` appear in the same picker.
 
-Configure each Publisher's dedicated Ed25519 key ID in the Signer used by the
-Issuer. The matching public key must be active in Publisher Registry.
+Configure each Publisher's Ed25519 release key ID in the Signer used by the
+Issuer. The matching public key must be active in Publisher Registry. The same
+key signs the archive manifest and its [public Package Profile](../../../../docs/architecture/workload-package-profile.md).
+Remove the old `services.packages.package_profile_signer` setting before upgrading.
 
 ```toml
 [services.packages.release_signers]

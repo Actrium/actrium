@@ -19,6 +19,9 @@ pub(super) struct Entry {
     pub(super) size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) signing_key_id: Option<String>,
+    /// Set only when this archive was published together with a release-key profile.
+    #[serde(default)]
+    pub(super) has_profile: bool,
 }
 
 impl Entry {
@@ -28,6 +31,7 @@ impl Entry {
             runtime: manifest.workload.profile.clone(),
             size: Some(size),
             signing_key_id: Some(manifest.signature.key_id.clone()),
+            has_profile: false,
         }
     }
 }

@@ -153,33 +153,19 @@ pub(super) struct ProfileQuery {
     publisher_id: Option<Uuid>,
 }
 
-pub(super) async fn profile_keys(
-    State(state): State<Arc<AdminApiState>>,
-) -> Result<Json<Value>, ApiError> {
-    match &state.package_uploads {
-        Some(store) => Ok(Json(store.profile_keys().await?)),
-        None => Ok(Json(json!({ "keys": [] }))),
-    }
-}
-
 pub(super) async fn package_profile(
     State(state): State<Arc<AdminApiState>>,
     axum::extract::Query(query): axum::extract::Query<ProfileQuery>,
 ) -> Result<Response, ApiError> {
     let uploads = package_store(&state)?;
-    let asp = hosted_asp(&state)?.clone();
-    match uploads
-        .package_profile(asp, query.service_digest, query.publisher_id)
-        .await?
-    {
-        Some(profile) => Ok(Json(profile).into_response()),
-        None => Ok((
-            StatusCode::ACCEPTED,
-            [(header::RETRY_AFTER, "1")],
-            Json(json!({"status":"preparing"})),
+    let profile = uploads
+        .package_profile(
+            hosted_asp(&state)?,
+            query.service_digest,
+            query.publisher_id,
         )
-            .into_response()),
-    }
+        .await?;
+    Ok(Json(profile).into_response())
 }
 
 pub(super) async fn prepare(

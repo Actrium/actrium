@@ -32,6 +32,7 @@ export interface Publisher {
 }
 
 export interface PublisherRelease {
+  signing_key_id: string;
   type: string;
   sha256: string;
   profile: string;
