@@ -524,6 +524,8 @@ class HomeActivity : AppCompatActivity() {
             .put("frontPackage", resolved.profile.frontPackage)
             .put("primaryPackage", resolved.profile.primaryPackage)
             .put("verifierConfigured", resolved.profile.verifier != null)
+            .put("profileSequence", resolved.profile.sequence.toString())
+            .put("verifierUrl", resolved.profile.verifier?.url)
             .put(
                 "packages",
                 JSONArray().apply {

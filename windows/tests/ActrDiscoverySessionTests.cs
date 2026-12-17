@@ -30,6 +30,8 @@ internal static class ActrDiscoverySessionTests
         Equal("discovery_service_changed", ErrorCode(await Send("discovery.list", new { tabId = Guid.NewGuid() })));
 
         var graph = await Send("discovery.graph", new { tabId = page, sourceTabId = tab, sourceBindingId = source.BindingId, requestId = 41 });
+        Equal("Sample", graph.GetProperty("app").GetProperty("displayName").GetString());
+        Equal("9007199254740993", graph.GetProperty("app").GetProperty("profileSequence").GetString());
         Equal("front", graph.GetProperty("connection").GetProperty("frontId").GetString());
         Equal("rpc", graph.GetProperty("connection").GetProperty("kind").GetString());
         Equal("worker", graph.GetProperty("packages")[1].GetProperty("dependencies")[0].GetProperty("targetPackage").GetString());
@@ -122,7 +124,8 @@ internal static class ActrDiscoverySessionTests
                 new("service", "service-type", [new("search", "worker")]),
                 new("worker", "worker-type", []),
             ];
-            var snapshot = new ActrDiscoverySnapshot(RealmName, "front", "service", packages, []);
+            var snapshot = new ActrDiscoverySnapshot(RealmName, "front", "service", packages, [],
+                App: new ActrDiscoveryApp("Sample", "example.test", "9007199254740993", null));
             await publish(new { kind = "profile", snapshot });
             return snapshot with
             {

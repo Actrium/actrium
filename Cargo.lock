@@ -242,6 +242,7 @@ dependencies = [
  "num_cpus",
  "opentelemetry",
  "opentelemetry-appender-tracing",
+ "opentelemetry-http",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "prost",
@@ -3992,6 +3993,8 @@ dependencies = [
  "urlencoding",
  "uuid",
  "webpki-roots 1.0.12",
+ "wit-component 0.254.2",
+ "wit-parser 0.254.2",
  "zip",
 ]
 
@@ -7523,6 +7526,7 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "tracing",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -9553,6 +9557,7 @@ dependencies = [
  "wasm-encoder 0.254.2",
  "wasm-metadata 0.254.2",
  "wasmparser 0.254.2",
+ "wat",
  "wit-parser 0.254.2",
 ]
 
