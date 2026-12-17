@@ -89,6 +89,15 @@ mock.module('react-native', () => ({
   Pressable: 'Pressable',
 }));
 const { discoveredPackages, summarizeDiscovery, topologyLayout, edgeSegments, linksAt } = await import('./discovery-graph');
+// Capture the original components before mocking. The page can keep these
+// wrappers for its whole lifetime, even when imports are bound only once.
+const defaultWires = { ...await import('./DiscoveryWires') };
+const windowsWires = await import('./DiscoveryWires.windows');
+let activeWires: typeof defaultWires | typeof windowsWires = defaultWires;
+mock.module('./DiscoveryWires', () => ({
+  EdgeStroke: (props: Parameters<typeof defaultWires.EdgeStroke>[0]) => <activeWires.EdgeStroke {...props} />,
+  EdgeOverlay: (props: Parameters<typeof defaultWires.EdgeOverlay>[0]) => <activeWires.EdgeOverlay {...props} />,
+}));
 const { ActrDiscoveryPage } = await import('./ActrDiscoveryPage');
 
 let screen: TestScreen | undefined;
@@ -131,6 +140,7 @@ afterEach(async () => {
   try {
     if (screen) await act(async () => screen?.unmount());
   } finally {
+    activeWires = defaultWires;
     screen = undefined;
     downstream = undefined;
     jest.useRealTimers();
@@ -724,6 +734,22 @@ async function layeredSnapshot(width: number, replicas: number) {
   return snapshot;
 }
 
+test('Windows paints the overlay after both hit areas without drawing native borders', async () => {
+  activeWires = windowsWires;
+  await showSnapshot(await bridge.discover('system', 'app-tab-a', 'binding-a', 1));
+  const layers = screen!.root.findAll(n => n.type === 'Svg' ||
+    (n.type === 'Pressable' && n.props.accessibilityLabel === 'Authenticated connection'));
+  expect(layers.map(n => n.type)).toEqual(['Pressable', 'Pressable', 'Svg', 'Svg']);
+  for (const hit of layers.slice(0, 2)) {
+    const strokes = hit.findAll(n => n.type === windowsWires.EdgeStroke);
+    expect(strokes).toHaveLength(1);
+    expect(strokes[0].children).toHaveLength(0);
+  }
+  expect(layers[2].findAllByType('Path')[0].props).toMatchObject({ fill: 'none' });
+  await tap('edge-a-b');
+  expect(texts()).toContain('Attach');
+});
+
 test('the default renderer keeps native borders, arrows and both hit areas', async () => {
   await showSnapshot(await bridge.discover('system', 'app-tab-a', 'binding-a', 1));
   expect(screen!.root.findAllByType('Svg')).toHaveLength(0);
@@ -738,34 +764,10 @@ test('the default renderer keeps native borders, arrows and both hit areas', asy
   expect(texts()).toContain('Attach');
 });
 
-test('Windows paints the overlay after both hit areas without drawing native borders', async () => {
-  // Bun resolves the default file. Substitute the same module Metro selects on Windows.
-  const defaults = { ...await import('./DiscoveryWires') };
-  const windows = await import('./DiscoveryWires.windows');
-  mock.module('./DiscoveryWires', () => windows);
-  try {
-    await showSnapshot(await bridge.discover('system', 'app-tab-a', 'binding-a', 1));
-    const layers = screen!.root.findAll(n => n.type === 'Svg' ||
-      (n.type === 'Pressable' && n.props.accessibilityLabel === 'Authenticated connection'));
-    expect(layers.map(n => n.type)).toEqual(['Pressable', 'Pressable', 'Svg', 'Svg']);
-    for (const hit of layers.slice(0, 2)) {
-      const strokes = hit.findAll(n => n.type === windows.EdgeStroke);
-      expect(strokes).toHaveLength(1);
-      expect(strokes[0].children).toHaveLength(0);
-    }
-    expect(layers[2].findAllByType('Path')[0].props).toMatchObject({ fill: 'none' });
-    await tap('edge-a-b');
-    expect(texts()).toContain('Attach');
-  } finally {
-    mock.module('./DiscoveryWires', () => defaults);
-  }
-});
-
 async function drawWindows(snapshot: DiscoverySnapshot, zoom: number) {
-  const { EdgeOverlay } = await import('./DiscoveryWires.windows');
   const graph = topologyLayout(discoveredPackages(snapshot), snapshot.connection);
   const segments = edgeSegments(graph.paths, zoom);
-  await act(() => { screen = create(<EdgeOverlay segments={segments} />); });
+  await act(() => { screen = create(<windowsWires.EdgeOverlay segments={segments} />); });
   return screen!.root.findAllByType('Svg');
 }
 
