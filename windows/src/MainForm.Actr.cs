@@ -21,8 +21,8 @@ internal sealed partial class MainForm
         // Keep the WebView2 controller attached as tabs come in and out of view.
         if (tab.WebView.Parent != webViewHost)
             webViewHost.Controls.Add(tab.WebView);
-        tab.WebView.BringToFront();
         tab.WebView.Show();
+        tab.WebView.BringToFront();
     }
 
     private void ShowWebContent(BrowserTab tab)

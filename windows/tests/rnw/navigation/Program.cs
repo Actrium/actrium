@@ -30,7 +30,7 @@ internal static partial class Program
         var optionsType = assembly.GetType("Actrium.Windows.WindowsStartupOptions", throwOnError: true)!;
         var firstPage = WritePage(args[0], "initial.html");
         var nextPage = WritePage(args[0], "next.html");
-        var options = optionsType.GetMethod("FromArgs")!.Invoke(null, [new[] { "--url", firstPage }]);
+        var options = optionsType.GetMethod("FromArgs")!.Invoke(null, [new[] { "--url", firstPage, "--url", nextPage }]);
         var formType = assembly.GetType("Actrium.Windows.MainForm", throwOnError: true)!;
         using var form = (Form)Activator.CreateInstance(formType, options)!;
         var result = 1;
@@ -38,6 +38,7 @@ internal static partial class Program
         {
             try
             {
+                await VerifyWebTabSwitchAsync(form, firstPage, nextPage);
                 await SelectedFileCapabilityProbe.RunAsync(form, args[0]);
                 await VerifyNavigationAsync(form, new Uri(args[1]).AbsoluteUri, firstPage, nextPage);
                 Console.WriteLine("[ok] Guest keeps the same active tab and address while the old WebView attempts navigation or opens a popup");
@@ -54,6 +55,40 @@ internal static partial class Program
         };
         Application.Run(form);
         return result;
+    }
+
+    private static async Task VerifyWebTabSwitchAsync(Form form, string firstPage, string nextPage)
+    {
+        var type = form.GetType();
+        var tabs = (IList)type.GetField("tabs", PrivateInstance)!.GetValue(form)!;
+        WebView2 View(int index) => (WebView2)Value(tabs[index], "WebView")!;
+        await WaitForAsync(() => tabs.Count == 2 && View(0).Visible && !View(1).Visible
+            && View(0).Source?.AbsoluteUri == firstPage && View(1).Source?.AbsoluteUri == nextPage,
+            "The two web tabs did not finish opening.");
+
+        var activate = type.GetMethod("ActivateTab", PrivateInstance)!;
+        foreach (var index in new[] { 1, 0 })
+        {
+            var outgoing = View(1 - index);
+            var incoming = View(index);
+            var covered = false;
+            void OnVisibilityChanged(object? sender, EventArgs args) =>
+                covered = !outgoing.Visible && incoming.Visible && incoming.Parent!.Controls.GetChildIndex(incoming) == 0;
+
+            outgoing.VisibleChanged += OnVisibilityChanged;
+            try
+            {
+                activate.Invoke(form, [Value(tabs[index], "Id")]);
+            }
+            finally
+            {
+                outgoing.VisibleChanged -= OnVisibilityChanged;
+            }
+            if (!covered || outgoing.Visible || !incoming.Visible)
+                throw new InvalidOperationException("The incoming WebView must cover the host before the old view hides.");
+        }
+        await (Task)type.GetMethod("CloseTabAsync", PrivateInstance)!.Invoke(form, [Value(tabs[1], "Id")])!;
+        Console.WriteLine("[ok] Web tab switches keep the host covered in both directions");
     }
 
     private static async Task VerifyNavigationAsync(Form form, string guest, string firstPage, string nextPage)
