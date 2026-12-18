@@ -90,7 +90,29 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+// The Verifier identifies a Host by the digest of this generated catalog, so
+// the Android package ships the same JSON the macOS and Windows bundles do.
+def hostCatalogDir = layout.buildDirectory.dir("generated/hostCatalog/assets")
+def generateHostCatalog = tasks.register("generateHostCatalog", Exec) {
+    def runtime = rootProject.file("../../packages/actrium")
+    def script = new File(runtime, "scripts/generate-host-capability-catalog.cjs")
+    def catalog = hostCatalogDir.get().file("host-capability-catalog.json").asFile
+    def catalogBytes = new java.io.ByteArrayOutputStream()
+    inputs.file(script)
+    inputs.dir(new File(runtime, "src/runtime-host"))
+    outputs.file(catalog)
+    commandLine(localProperties.getProperty("reactNative.nodeExecutableAndArgs") ?: "node", script)
+    standardOutput = catalogBytes
+    doLast {
+        catalog.parentFile.mkdirs()
+        catalog.bytes = catalogBytes.toByteArray()
+    }
+}
+
+tasks.named("preBuild").configure { dependsOn(generateHostCatalog) }
+
 android {
+    sourceSets.main.assets.srcDir(hostCatalogDir)
     ndkVersion = rootProject.ext.ndkVersion
     buildToolsVersion = rootProject.ext.buildToolsVersion
     compileSdk = rootProject.ext.compileSdkVersion
