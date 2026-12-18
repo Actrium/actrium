@@ -16,7 +16,11 @@ export function GuestSelectionSurface({ children, writeText }) {
   const pendingPointerFocus = useRef(null);
   const focus = useMemo(() => ({ keyboard, pendingPointerFocus }), [keyboard]);
   const available = useRef(false);
-  const selection = useMemo(() => createDocumentSelection(selected => { available.current = selected; }), []);
+  const [copyFocus, setCopyFocus] = useState(false);
+  const selection = useMemo(() => createDocumentSelection(selected => {
+    available.current = selected;
+    if (!selected) setCopyFocus(false);
+  }), []);
   const context = useMemo(() => ({ ...selection, writeText, toolbar: false }), [selection, writeText]);
 
   function onKeyDown(event) {
@@ -36,13 +40,21 @@ export function GuestSelectionSurface({ children, writeText }) {
   }
 
   function focusSelection(event) {
-    if (!available.current || !primaryMouse(event)) return;
-    const tag = findNodeHandle(view.current);
-    if (tag != null) UIManager.dispatchViewManagerCommand(tag, 'focus', []);
+    if (available.current && primaryMouse(event)) setCopyFocus(true);
   }
 
+  // An always-focusable wrapper would consume the first Tab before any Guest control.
+  useLayoutEffect(() => {
+    if (!copyFocus || !available.current) return;
+    const tag = findNodeHandle(view.current);
+    if (tag != null) UIManager.dispatchViewManagerCommand(tag, 'focus', []);
+  }, [copyFocus]);
+
   return <DocumentSelectionContext.Provider value={context}>
-    <View ref={view} collapsable={false} focusable enableFocusRing={false} style={{ flex: 1 }} onKeyDown={onKeyDown}
+    <View ref={view} collapsable={false} focusable={copyFocus} enableFocusRing={false} style={{ flex: 1 }} onKeyDown={onKeyDown}
+      onBlur={event => {
+        if (event.target === event.currentTarget) setCopyFocus(false);
+      }}
       onFocusCapture={(event) => {
         // RNW can deliver focus after pointer-up. Consume the request only once.
         setKeyboard(!pointerDown.current && event.target !== pendingPointerFocus.current);

@@ -22,6 +22,9 @@ internal sealed class BrowserToolbar : Panel
     private readonly BrowserThemedButton menuButton;
     private readonly BrowserThemedBorderPanel addressPanel;
     private readonly TextBox addressBox;
+    private readonly BrowserAddressEditState addressEdit = new();
+    private BrowserAddressFocus? overviewAddressFocus;
+    private bool writingAddress;
     private readonly ToolTip toolTip;
     private BrowserTheme theme = BrowserTheme.Light;
     private Rectangle actionCapsuleBounds;
@@ -62,7 +65,7 @@ internal sealed class BrowserToolbar : Panel
         menuButton = CreateGlyphButton(BrowserGlyphs.AppMenu, "toolbar.tooltip.menu");
         menuButton.Visible = false;
 
-        addressBox = new TextBox
+        addressBox = new AddressTextBox(this)
         {
             BorderStyle = BorderStyle.None,
             AccessibleName = BrowserStrings.Get("toolbar.address"),
@@ -93,8 +96,20 @@ internal sealed class BrowserToolbar : Panel
         reloadStopButton.Click += (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty);
         bookmarkButton.Click += (_, _) => BookmarkRequested?.Invoke(this, EventArgs.Empty);
         addressBox.KeyDown += OnAddressKeyDown;
-        addressBox.GotFocus += (_, _) => TabStrip.SetAddressEditing(true);
-        addressBox.LostFocus += (_, _) => TabStrip.SetAddressEditing(false);
+        addressBox.GotFocus += (_, _) => TabStrip.SetAddressFocused(true);
+        addressBox.TextChanged += (_, _) =>
+        {
+            if (!writingAddress && AddressFocused)
+                addressEdit.Edit(addressBox.Text);
+        };
+        addressBox.LostFocus += (_, _) =>
+        {
+            TabStrip.SetAddressFocused(false);
+            // A deactivated window retains its active control, draft and selection.
+            if (FindForm()?.ContainsFocus == true)
+                CommitAddressEdit();
+        };
+        overviewButton.LostFocus += (_, _) => overviewAddressFocus = null;
 
         ApplyTheme(BrowserTheme.Light);
         SetNavigationState(canGoBack: false, canGoForward: false, isLoading: false);
@@ -137,11 +152,91 @@ internal sealed class BrowserToolbar : Panel
         LayoutHeader();
     }
 
-    public void SetAddress(string address, bool replaceInput = false)
+    public bool AddressFocused => addressBox.Focused;
+    public bool OverviewButtonFocused => overviewButton.Focused || FindForm()?.ActiveControl == overviewButton;
+    public bool IsComposing => addressEdit.IsComposing;
+
+    public void SetAddress(Guid? tabId, string address)
     {
-        if (replaceInput || !addressBox.Focused)
+        addressEdit.Bind(tabId, address);
+        RenderAddress();
+    }
+
+    public void CommitAddressEdit()
+    {
+        addressEdit.EndEdit();
+        RenderAddress();
+    }
+
+    public bool CancelAddressEdit()
+    {
+        if (!AddressFocused || !addressEdit.IsEditing || IsComposing)
+            return false;
+        CommitAddressEdit();
+        addressBox.SelectAll();
+        return true;
+    }
+
+    public BrowserAddressFocus? CaptureAddressFocus() =>
+        AddressFocused ? AddressSelection() : overviewAddressFocus;
+
+    private BrowserAddressFocus? AddressSelection() =>
+        addressEdit.Capture(addressBox.SelectionStart, addressBox.SelectionLength);
+
+    public bool RestoreAddressFocus(BrowserAddressFocus saved)
+    {
+        if (!addressEdit.TryRestore(saved))
+            return false;
+        TabStrip.RevealActiveTab();
+        if (!addressBox.Focus())
         {
-            addressBox.Text = address;
+            CommitAddressEdit();
+            return false;
+        }
+        RenderAddress();
+        if (saved.SelectAll)
+            addressBox.SelectAll();
+        else
+            addressBox.Select(saved.Start, saved.Length);
+        return true;
+    }
+
+    private void RenderAddress()
+    {
+        if (IsComposing || addressBox.Text == addressEdit.Text)
+            return;
+        var selectAll = AddressFocused && addressBox.TextLength > 0 &&
+            addressBox.SelectionLength == addressBox.TextLength;
+        writingAddress = true;
+        try
+        {
+            addressBox.Text = addressEdit.Text;
+            if (selectAll)
+                addressBox.SelectAll();
+        }
+        finally
+        {
+            writingAddress = false;
+        }
+    }
+
+    private sealed class AddressTextBox(BrowserToolbar toolbar) : TextBox
+    {
+        protected override void WndProc(ref Message message)
+        {
+            const int WmKillFocus = 0x0008, WmImeStartComposition = 0x010D, WmImeEndComposition = 0x010E;
+            if (message.Msg == WmImeStartComposition)
+                toolbar.addressEdit.BeginComposition(Text);
+            // A mouse press transfers focus to the button before its Click opens the overview.
+            if (message.Msg == WmKillFocus && FromHandle(message.WParam) == toolbar.overviewButton)
+                toolbar.overviewAddressFocus = toolbar.AddressSelection();
+
+            base.WndProc(ref message);
+            if (message.Msg == WmImeEndComposition)
+            {
+                toolbar.addressEdit.EndComposition(Text);
+                toolbar.RenderAddress();
+            }
         }
     }
 
@@ -403,7 +498,7 @@ internal sealed class BrowserToolbar : Panel
 
     private void OnAddressKeyDown(object? sender, KeyEventArgs args)
     {
-        if (args.KeyCode != Keys.Enter)
+        if (args.KeyCode != Keys.Enter || IsComposing)
         {
             return;
         }

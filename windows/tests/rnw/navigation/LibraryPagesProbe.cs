@@ -171,7 +171,7 @@ internal static partial class Program
             form.GetType().GetMethod("ShowTabOverview", PrivateInstance)!.Invoke(form, null);
             CheckLibrary(!content.ContainsFocus, "Overview did not take focus from history.");
             form.GetType().GetMethod("HideTabOverview", PrivateInstance)!.Invoke(form, null);
-            await WaitForAsync(() => content.ContainsFocus, "History did not regain keyboard input.");
+            await WaitForAsync(() => content.ContainsFocus && !content.Focused, "History did not regain keyboard input.");
         }
 
         var initial = await FrameAsync();
@@ -195,6 +195,22 @@ internal static partial class Program
         CheckLibrary(!first.SequenceEqual(tabbed) && !initial.SequenceEqual(tabbed), "Tab did not advance in history.");
         await RoundTripAsync();
         CheckLibrary(tabbed.SequenceEqual(await FrameAsync()), "Overview lost keyboard focus.");
+        VerifyRendererShortcut(form, renderer, content);
+    }
+
+    private static void VerifyRendererShortcut(Form form, object renderer, Control content)
+    {
+        var message = (int)renderer.GetType().GetField("ShortcutMessage",
+            BindingFlags.NonPublic | BindingFlags.Static)!.GetRawConstantValue()!;
+        var toolbar = form.GetType().GetField("toolbar", PrivateInstance)!.GetValue(form)!;
+        var address = (TextBox)toolbar.GetType().GetField("addressBox", PrivateInstance)!.GetValue(toolbar)!;
+        var focusAddress = (int)(Keys.Control | Keys.L);
+        SendMessage(form.Handle, (uint)message, focusAddress, 0);
+        CheckLibrary(content.ContainsFocus, "A shortcut from a detached renderer took focus.");
+        SendMessage(form.Handle, (uint)message, focusAddress, content.Handle);
+        CheckLibrary(address.Focused && address.SelectedText == HistoryAddress, "Renderer Ctrl+L did not select the address.");
+        SendMessage(form.Handle, (uint)message, (int)(Keys.Control | Keys.Shift | Keys.A), content.Handle);
+        CheckLibrary(address.Focused, "A late shortcut took focus back from the address field.");
     }
 
     private static async Task VerifyLateThumbnailAsync(Form form, object tab)

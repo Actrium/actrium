@@ -17,6 +17,7 @@
 #include <winrt/Windows.Graphics.h>
 #include <winrt/Windows.Security.Cryptography.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <Microsoft.UI.Input.InputPreTranslateSource.Interop.h>
 
 #pragma comment(lib, "d3d11.lib")
 
@@ -25,6 +26,7 @@ namespace composition = winrt::Microsoft::UI::Composition;
 namespace content = winrt::Microsoft::UI::Content;
 namespace dispatch = winrt::Microsoft::UI::Dispatching;
 namespace input = winrt::Microsoft::UI::Input;
+namespace inputAbi = ABI::Microsoft::UI::Input;
 
 namespace {
 constexpr wchar_t ViewClass[] = L"Actrium.Rnw.View";
@@ -99,6 +101,41 @@ json::JsonObject ReadSnapshot(ID3D11Device* device, composition::ICompositionSur
   return result;
 }
 
+// Resolve browser accelerators before the focused RichEdit can consume them.
+// Ordinary typing, IME, editing keys and Tab traversal stay inside the island.
+struct FocusShortcuts : winrt::implements<FocusShortcuts, inputAbi::IInputPreTranslateKeyboardSourceHandler> {
+  FocusShortcuts(HWND panel, json::JsonArray const& shortcuts) : parent(panel) {
+    for (auto const& key : shortcuts)
+      allowed.push_back(static_cast<int>(key.GetNumber()));
+  }
+
+  HRESULT __stdcall OnDirectMessage(inputAbi::IInputPreTranslateKeyboardSourceInterop*, MSG const* msg,
+                                    UINT modifiers, bool* handled) noexcept override {
+    if (*handled || msg->message != WM_KEYDOWN || (modifiers & FALT) ||
+        GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0)
+      return S_OK;
+    // Match the Shift and Control bits of the WinForms Keys sent by the Host.
+    const int keys = static_cast<int>(msg->wParam) | ((modifiers & FSHIFT) ? 1 << 16 : 0) |
+        ((modifiers & FCONTROL) ? 1 << 17 : 0);
+    if (std::find(allowed.begin(), allowed.end(), keys) == allowed.end())
+      return S_OK;
+    constexpr UINT shortcutMessage = WM_APP + 0x41;
+    const auto root = GetAncestor(parent, GA_ROOT);
+    if (root && root == GetForegroundWindow() && IsChild(parent, GetFocus()))
+      *handled = PostMessageW(root, shortcutMessage, keys, reinterpret_cast<LPARAM>(parent)) != FALSE;
+    return S_OK;
+  }
+
+  HRESULT __stdcall OnTreeMessage(inputAbi::IInputPreTranslateKeyboardSourceInterop*, MSG const*, UINT,
+                                  bool*) noexcept override {
+    return S_OK;
+  }
+
+ private:
+  HWND parent;
+  std::vector<int> allowed;
+};
+
 class View {
  public:
   ~View() {
@@ -122,7 +159,8 @@ class View {
       winrt::throw_last_error();
   }
 
-  void Attach(HWND parent, rn::IReactViewHost const& viewHost, composition::Compositor const& compositor) {
+  void Attach(HWND parent, rn::IReactViewHost const& viewHost, composition::Compositor const& compositor,
+              json::JsonArray const& shortcuts) {
     RECT client{};
     if (!GetClientRect(parent, &client))
       winrt::throw_last_error();
@@ -134,6 +172,9 @@ class View {
     bridge = content::DesktopChildSiteBridge::Create(
         compositor, winrt::Microsoft::UI::GetWindowIdFromWindow(window));
     bridge.Connect(island.Island());
+    keyboardSource = input::InputPreTranslateKeyboardSource::GetForIsland(island.Island());
+    auto handler = winrt::make_self<FocusShortcuts>(parent, shortcuts);
+    winrt::check_hresult(keyboardSource.as<inputAbi::IInputPreTranslateKeyboardSourceInterop>()->SetPreTranslateHandler(handler.get()));
     bridge.ResizePolicy(content::ContentSizePolicy::ResizeContentToParentWindow);
     // Transfer keyboard focus before RNW selects the clicked control.
     pointerSource = input::InputPointerSource::GetForIsland(island.Island());
@@ -167,8 +208,16 @@ class View {
   }
 
   void RestoreFocus() const {
+    // A newer click or tab switch can supersede a queued Host request.
+    // NavigateFocus can itself take focus, so validate the handoff first.
+    const auto parent = GetParent(window);
+    const auto root = GetAncestor(window, GA_ROOT);
+    if (!parent || !root || GetFocus() != parent || root != GetForegroundWindow() ||
+        !IsWindowEnabled(root) || !IsWindowEnabled(parent) || !IsWindowVisible(window))
+      return;
     (void)island.NavigateFocus(rn::FocusNavigationRequest(rn::FocusNavigationReason::Restore));
-    Focus();
+    if (GetFocus() == parent)
+      Focus();
   }
 
   HWND Handle() const { return window; }
@@ -212,6 +261,7 @@ class View {
   rn::ReactNativeIsland island{nullptr};
   content::DesktopChildSiteBridge bridge{nullptr};
   input::InputPointerSource pointerSource{nullptr};
+  input::InputPreTranslateKeyboardSource keyboardSource{nullptr};
   winrt::event_token pointerPressed{};
 };
 
@@ -291,7 +341,7 @@ class Renderer {
       if (!owner || owner != static_cast<DWORD>(data.GetNamedNumber(L"owner")))
         throw std::runtime_error("The ACTR view parent does not belong to the Host.");
       auto surface = std::make_unique<View>();
-      surface->Attach(parent, found->second.host, compositor);
+      surface->Attach(parent, found->second.host, compositor, data.GetNamedArray(L"focusShortcuts", json::JsonArray{}));
       Put(result, L"hwnd", winrt::hstring(std::to_wstring(reinterpret_cast<uintptr_t>(surface->Handle()))));
       found->second.surface = std::move(surface);
     } else if (type == L"detach") {

@@ -42,6 +42,7 @@
     <Compile Include="..\src\ActrRendererProtocol.cs" Link="ActrRendererProtocol.cs" />
     <Compile Include="..\src\ActrGuestPermissions.cs" Link="ActrGuestPermissions.cs" />
     <Compile Include="..\src\ActrFileReferences.cs" Link="ActrFileReferences.cs" />
+    <Compile Include="..\src\BrowserAddressEditState.cs" Link="BrowserAddressEditState.cs" />
     <Compile Include="..\src\BrowserAddressInputPolicy.cs" Link="BrowserAddressInputPolicy.cs" />
     <Compile Include="..\src\BrowserBrowsingDataPolicy.cs" Link="BrowserBrowsingDataPolicy.cs" />
     <Compile Include="..\src\BrowserClosedTabStack.cs" Link="BrowserClosedTabStack.cs" />
@@ -50,6 +51,7 @@
     <Compile Include="..\src\BrowserDocumentStylePolicy.cs" Link="BrowserDocumentStylePolicy.cs" />
     <Compile Include="..\src\BrowserDownloadPolicy.cs" Link="BrowserDownloadPolicy.cs" />
     <Compile Include="..\src\BrowserEscapePolicy.cs" Link="BrowserEscapePolicy.cs" />
+    <Compile Include="..\src\BrowserFocusPolicy.cs" Link="BrowserFocusPolicy.cs" />
     <Compile Include="..\src\BrowserExternalProtocolPolicy.cs" Link="BrowserExternalProtocolPolicy.cs" />
     <Compile Include="..\src\BrowserFindPolicy.cs" Link="BrowserFindPolicy.cs" />
     <Compile Include="..\src\BrowserGlyphs.cs" Link="BrowserGlyphs.cs" />

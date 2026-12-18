@@ -2,17 +2,20 @@ import { expect, test, mock, afterEach } from 'bun:test';
 import React from 'react';
 import { act, create } from 'react-test-renderer';
 
+const command = mock();
 mock.module('react-native', () => ({
   Platform: { OS: 'windows' },
   PlatformColor: name => name,
   View: 'view',
-  DeviceEventEmitter: {}, NativeModules: {}, UIManager: {}, findNodeHandle: () => null,
+  DeviceEventEmitter: {}, NativeModules: {},
+  UIManager: { dispatchViewManagerCommand: command }, findNodeHandle: () => 7,
   Pressable: ({ children, ...props }) => (
     <pressable {...props}>{typeof children === 'function' ? children({ pressed: false }) : children}</pressable>
   ),
 }));
 const { GuestPressable } = await import('./GuestPressable');
 const { GuestSelectionSurface } = await import('../../../../windows/rnw/GuestSelection');
+const { DocumentSelectionContext } = await import('./DocumentSelectionSurface');
 
 const previous = globalThis.IS_REACT_ACT_ENVIRONMENT;
 let renderer;
@@ -32,7 +35,7 @@ async function renderGuest() {
       </GuestSelectionSurface>
     );
   });
-  const surface = renderer.root.findByProps({ focusable: true });
+  const surface = renderer.root.findByProps({ collapsable: false });
   const [file, search] = renderer.root.findAllByType('pressable');
   const indicators = () => renderer.root.findAllByProps({ pointerEvents: 'none' });
   const pointer = { target: 3, nativeEvent: { pointerType: 'mouse', button: 0 } };
@@ -55,6 +58,34 @@ async function renderGuest() {
     tab: () => surface.props.onKeyDown({ nativeEvent: { key: 'Tab', shiftKey: true } }),
   };
 }
+
+test('the Guest wrapper only takes focus to copy a mouse selection', async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const write = mock();
+  let selection;
+  function Document() {
+    selection = React.useContext(DocumentSelectionContext);
+    return null;
+  }
+  await act(async () => {
+    renderer = create(<GuestSelectionSurface writeText={write}><Document /></GuestSelectionSurface>);
+  });
+  const root = renderer.root.findByType('view');
+  expect(root.props.focusable).toBe(false);
+  const handle = { getSelectedText: () => 'note', clearSelection: mock() };
+  const pointer = { nativeEvent: { pointerType: 'mouse', button: 0 } };
+  await act(async () => {
+    selection.update(handle, true);
+    root.props.onPointerUp(pointer);
+  });
+  expect(root.props.focusable).toBe(true);
+  expect(command).toHaveBeenCalledWith(7, 'focus', []);
+  root.props.onKeyDown({ nativeEvent: { key: 'c', ctrlKey: true } });
+  expect(write).toHaveBeenCalledWith('note');
+  await act(async () => root.props.onPointerDownCapture(pointer));
+  expect(root.props.focusable).toBe(false);
+  expect(handle.clearSelection).toHaveBeenCalledTimes(1);
+});
 
 test.each(['before', 'after'])('clicking an icon focuses its button %s pointer-up without an outline', async order => {
   const { file, indicators, down, up, press, focus, blur } = await renderGuest();
