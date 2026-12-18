@@ -89,4 +89,14 @@ Hyper submits state evidence to `POST /verifier/v1/actr-state`. Actrium Discover
 
 Assurance validation allows a signed issue time to be up to one second ahead of the local clock. The signed expiry is enforced without a grace period.
 
-The Verifier returns `MEMBERS_UNCONFIRMED` for the application. Actrium verifies each signed node conclusion and summarizes the observed packages locally. An authenticated connection identifies its endpoints. The rest of the graph shows Profile declarations and discovered candidates. Missing instances, incomplete discovery or missing conclusions prevent a complete local precheck. Package verification requires a fixed digest in the signed App Profile. The Verifier checks `services.packages.artifacts` first. For Keel, WASM and OCI it can also verify a published archive in the local package store against a trusted Publisher Registry key. An upload key alone does not establish trust.
+The Verifier returns `MEMBERS_UNCONFIRMED` for the application. Actrium verifies each signed node conclusion and summarizes the observed packages locally. An authenticated connection identifies its endpoints. The rest of the graph shows Profile declarations and discovered candidates. Missing instances, incomplete discovery or missing conclusions prevent a complete local precheck. Package verification requires a fixed digest in the signed App Profile. The Verifier checks `services.packages.artifacts` first. For Keel, WASM and OCI it can also check a published package in the local store.
+
+After successful publication, Loran records the verified manifest, Keel components
+and exact signing public key in SQLite under the archive SHA-256. Reports and
+queries check the published index, segment presence and sizes, the current
+Publisher Registry key and the reported permissions. An upload key alone cannot
+establish trust. A missing record requires full verification before first use,
+including for archives published before this change.
+
+Routine prechecks skip payload reads. They cannot detect same-size corruption
+of stored bytes. Downloads and runtime loading still verify package contents.

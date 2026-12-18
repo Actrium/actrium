@@ -1141,6 +1141,19 @@ async fn check_published_service(
             .unwrap();
         json_response(response, StatusCode::OK).await;
     }
+    let db = Database::new(&harness.data_dir).await.unwrap();
+    let service_digest = hex::encode(hash_bytes(&service_archive));
+    let recorded = async || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM verified_package_manifest WHERE archive_sha256 = ?",
+        )
+        .bind(&service_digest)
+        .fetch_one(db.get_pool())
+        .await
+        .unwrap()
+    };
+    // Publication persists facts even before the first evidence submission.
+    assert_eq!(recorded().await, 1);
     let mut body = package_selection(&base, &front_archive, &service_archive);
     body["app_id"] = json!(REALM);
     body["application_template_id"] = json!("precheck");
@@ -1191,7 +1204,6 @@ async fn check_published_service(
     );
     // An operator-supplied upload key by itself must never earn a passing verdict.
     assert_unverified_package(&front.submit(&evidence).await);
-    let db = Database::new(&harness.data_dir).await.unwrap();
     let registry = loran_publisher_registry::PublisherRegistryManager::new(db.get_pool().clone());
     let root = SigningKey::from_bytes(&[42; 32]);
     let now = chrono::Utc::now();
@@ -1274,15 +1286,99 @@ async fn check_published_service(
         );
     }
 
-    // A damaged blob must invalidate a cached pass even before another report.
+    // Prechecks assess published permissions. A same-size payload change is
+    // detected on download, without assembly on reports or assurance queries.
     let store = actr_pack::oci::delta::Store::new(harness.tmp.path().join("packages"));
-    let index = store
-        .index(&hex::encode(hash_bytes(&front_archive)))
-        .unwrap();
+    let index = store.index(&service_digest).unwrap();
     let path = store.blob_path(&index.segments[0].sha256).unwrap();
     let mut bytes = fs::read(&path).unwrap();
     bytes[0] ^= 1;
     fs::write(&path, &bytes).unwrap();
+    assert_eq!(
+        service
+            .submit(&service_evidence)
+            .await
+            .claims
+            .unwrap()
+            .result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+    assert!(
+        batch()
+            .await
+            .actrs
+            .iter()
+            .any(|row| row.actr_id == service.id()
+                && matches!(
+                    row.outcome,
+                    Some(actr_assurance_item::Outcome::Assurance(_))
+                ))
+    );
+    let download = client
+        .get(format!(
+            "{base}/actr/packages/artifact?sha256={service_digest}"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Legacy entries cannot be backfilled from the catalog or damaged blobs.
+    sqlx::query("DELETE FROM verified_package_manifest WHERE archive_sha256 = ?")
+        .bind(&service_digest)
+        .execute(db.get_pool())
+        .await
+        .unwrap();
+    assert_unverified_package(&service.submit(&service_evidence).await);
+    assert_eq!(recorded().await, 0);
+    bytes[0] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(
+        service
+            .submit(&service_evidence)
+            .await
+            .claims
+            .unwrap()
+            .result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+    assert_eq!(recorded().await, 1);
+
+    // A record cannot authorize a withdrawn publication or a different key.
+    fs::remove_file(store.indexes_dir().join(format!("{service_digest}.json"))).unwrap();
+    assert_unverified_package(&service.submit(&service_evidence).await);
+    store.publish(&index).unwrap();
+    let set_key = async |public_key: &str| {
+        sqlx::query(
+            "UPDATE verified_package_manifest SET signing_public_key = ? WHERE archive_sha256 = ?",
+        )
+        .bind(public_key)
+        .bind(&service_digest)
+        .execute(db.get_pool())
+        .await
+        .unwrap();
+    };
+    set_key(&base64::engine::general_purpose::STANDARD.encode(root.verifying_key().as_bytes()))
+        .await;
+    assert_unverified_package(&service.submit(&service_evidence).await);
+    set_key(&key).await;
+    assert_eq!(
+        service
+            .submit(&service_evidence)
+            .await
+            .claims
+            .unwrap()
+            .result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+
+    // A missing or truncated segment still invalidates a passing verdict.
+    let index = store
+        .index(&hex::encode(hash_bytes(&front_archive)))
+        .unwrap();
+    let path = store.blob_path(&index.segments[0].sha256).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    fs::write(&path, &bytes[1..]).unwrap();
     let query = GetActrAssuranceRequest {
         actr_id: front.id(),
         policy_digest: rules.digest().to_vec().into(),
@@ -1297,7 +1393,6 @@ async fn check_published_service(
     )
     .await;
     assert_unverified_package(&front.submit(&evidence).await);
-    bytes[0] ^= 1;
     fs::write(path, bytes).unwrap();
     assert_eq!(
         front.submit(&evidence).await.claims.unwrap().result,

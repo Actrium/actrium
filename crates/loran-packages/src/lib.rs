@@ -129,24 +129,23 @@ fn verify_snapshot(
 ) -> Option<(ActrPackageManifest, Option<Vec<String>>)> {
     let verified =
         verify_actr_package_file(snapshot, key, actr_pack::archive::addressable_limit()).ok()?;
-    // Read from the same verified snapshot, never from the original file.
-    let components = (verified.manifest.workload.profile == KEEL_PROFILE)
-        .then(|| {
-            let path = verified
-                .manifest
-                .workload
-                .keel
-                .as_ref()?
-                .capabilities
-                .as_deref()?;
-            let raw = verified
-                .manifest
-                .read_declared_file_from(snapshot, path, KEEL_CAPABILITIES_MAX_BYTES)
-                .ok()?;
-            parse_keel_components(&raw)
-        })
-        .flatten();
+    let components = verified_keel_components(snapshot, &verified.manifest);
     Some((verified.manifest, components))
+}
+
+/// Read the component list only from the same snapshot that was verified.
+pub fn verified_keel_components(
+    snapshot: &File,
+    manifest: &ActrPackageManifest,
+) -> Option<Vec<String>> {
+    if manifest.workload.profile != KEEL_PROFILE {
+        return None;
+    }
+    let path = manifest.workload.keel.as_ref()?.capabilities.as_deref()?;
+    let raw = manifest
+        .read_declared_file_from(snapshot, path, KEEL_CAPABILITIES_MAX_BYTES)
+        .ok()?;
+    parse_keel_components(&raw)
 }
 
 #[derive(Debug)]
@@ -254,6 +253,22 @@ impl PackageDistributor {
         self.artifacts
             .get(sha256)
             .map(|artifact| (artifact.manifest.as_ref(), artifact.components.as_deref()))
+    }
+
+    /// Check the publication marker and segment availability without reading payloads.
+    pub async fn published_size(&self, sha256: &str) -> Option<u64> {
+        let (store, index) = lookup_index(self, sha256).await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            for segment in &index.segments {
+                let metadata = store.blob_path(&segment.sha256).ok()?.metadata().ok()?;
+                if !metadata.is_file() || metadata.len() != segment.length {
+                    return None;
+                }
+            }
+            Some(index.archive_size)
+        })
+        .await
+        .ok()?
     }
 
     /// Verify a published Keel, WASM or OCI archive against a currently trusted

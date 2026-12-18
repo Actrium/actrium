@@ -1,7 +1,86 @@
 //! Cross-check of reported Actr evidence against the signed `.actr` package.
 use super::*;
+use actr_pack::ActrPackageManifest;
 use loran_publisher_registry::{PublisherRegistryManager, manager::PackageSigningKey};
 use std::collections::BTreeMap;
+
+type PackageFacts = (ActrPackageManifest, Option<Vec<String>>);
+
+/// Bind the full archive digest to the verified facts and the exact key used
+/// to authenticate them. Catalog entries alone can come from unsigned reads.
+pub(in crate::service::http) async fn record_publication(
+    pool: &SqlitePool,
+    digest: &str,
+    size: u64,
+    public_key: &str,
+    manifest: &ActrPackageManifest,
+    components: Option<&[String]>,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO verified_package_manifest
+         (archive_sha256, archive_size, signing_public_key, metadata) VALUES (?, ?, ?, ?)",
+    )
+    .bind(digest)
+    .bind(i64::try_from(size)?)
+    .bind(public_key)
+    .bind(serde_json::to_vec(&(manifest, components))?)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn published_facts(
+    packages: &PackageDistributor,
+    pool: &SqlitePool,
+    digest: &str,
+) -> Result<Option<PackageFacts>> {
+    let Some(size) = packages.published_size(digest).await else {
+        return Ok(None);
+    };
+    let registry = PublisherRegistryManager::new(pool.clone());
+    let record = sqlx::query_as::<_, (i64, String, Vec<u8>)>(
+        "SELECT archive_size, signing_public_key, metadata
+         FROM verified_package_manifest WHERE archive_sha256 = ?",
+    )
+    .bind(digest)
+    .fetch_optional(pool)
+    .await?;
+    if let Some((stored_size, key, metadata)) = record {
+        if u64::try_from(stored_size).ok() != Some(size) {
+            return Ok(None);
+        }
+        let facts: PackageFacts = serde_json::from_slice(&metadata).map_err(unavailable)?;
+        let manifest = &facts.0;
+        return match registry
+            .package_signing_key(&manifest.actr.publisher, &manifest.signature.key_id)
+            .await
+        {
+            Ok(PackageSigningKey::Trusted(info)) if info.public_key == key => Ok(Some(facts)),
+            _ => Ok(None),
+        };
+    }
+
+    // Legacy publication: only a complete check may populate a missing record.
+    let mut verified_key = None;
+    let key = &mut verified_key;
+    let facts = packages
+        .verified_published_package(digest, move |publisher, key_id| async move {
+            match registry.package_signing_key(&publisher, &key_id).await {
+                Ok(PackageSigningKey::Trusted(info)) => {
+                    *key = Some(info.public_key.clone());
+                    Some(info.public_key)
+                }
+                _ => None,
+            }
+        })
+        .await;
+    if let (Some((manifest, components)), Some(key)) = (&facts, verified_key) {
+        record_publication(pool, digest, size, &key, manifest, components.as_deref())
+            .await
+            .map_err(unavailable)?;
+    }
+    Ok(facts)
+}
 
 fn pinned_digest<'a>(context: &'a Context, actr_type: &str) -> Option<&'a str> {
     context
@@ -51,16 +130,7 @@ pub(super) async fn check(
     let (manifest, components) = if let Some(record) = packages.verified_package(&reported_digest) {
         record
     } else if pinned {
-        let registry = PublisherRegistryManager::new(server.pool.clone());
-        let Some(record) = packages
-            .verified_published_package(&reported_digest, |publisher, key_id| async move {
-                match registry.package_signing_key(&publisher, &key_id).await {
-                    Ok(PackageSigningKey::Trusted(info)) => Some(info.public_key),
-                    _ => None,
-                }
-            })
-            .await
-        else {
+        let Some(record) = published_facts(packages, &server.pool, &reported_digest).await? else {
             return Ok(false);
         };
         published = record;
