@@ -36,16 +36,18 @@ impl Snapshot {
             aliases: BTreeMap::new(),
             components: Vec::new(),
         };
-        let mut implicit_wasm = Vec::new();
+        let mut implicit = Vec::new();
         if profile == WASM_PROFILE {
             // Both scoped and unscoped WASM currently forward DataStream
             // (`SendDataChunk` / `RegisterStream`, see TODO(#486)). Unscoped
             // WASM additionally exposes the legacy RPC bridge and guest logs.
-            implicit_wasm.push(WASM_DATA_STREAM_CAPABILITY);
+            implicit.push(WASM_DATA_STREAM_CAPABILITY);
             if !scoped_egress {
-                implicit_wasm.push(WASM_LEGACY_RPC_CAPABILITY);
-                implicit_wasm.push(WASM_GUEST_LOG_CAPABILITY);
+                implicit.push(WASM_LEGACY_RPC_CAPABILITY);
+                implicit.push(WASM_GUEST_LOG_CAPABILITY);
             }
+        } else if profile == OCI_PROFILE {
+            implicit.push(OCI_GUEST_LOG_CAPABILITY);
         }
         snapshot.capabilities.requested_capabilities = expand_capabilities(
             host.map_or(&empty, |host| &host.catalog),
@@ -54,7 +56,7 @@ impl Snapshot {
                 .required_capabilities
                 .iter()
                 .map(String::as_str)
-                .chain(implicit_wasm),
+                .chain(implicit),
             manifest
                 .host
                 .optional_capabilities
@@ -208,14 +210,16 @@ pub fn wasm_catalog() -> HostCapabilityCatalog {
 }
 
 pub fn oci_catalog() -> HostCapabilityCatalog {
-    service_catalog(
-        actr_pack::oci::OCI_HOST_CAPABILITIES,
-        cfg!(all(
-            feature = "oci-engine",
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )),
-    )
+    let supported = cfg!(all(
+        feature = "oci-engine",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    let mut catalog = service_catalog(actr_pack::oci::OCI_HOST_CAPABILITIES, supported);
+    catalog
+        .capabilities
+        .insert(OCI_GUEST_LOG_CAPABILITY.into(), supported);
+    catalog
 }
 
 fn service_host_manifest(
@@ -341,7 +345,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oci_snapshot_only_reports_package_permissions() {
+    fn oci_snapshot_includes_implicit_guest_logging() {
         let dir = tempfile::tempdir().unwrap();
         let mut manifest = actr_pack::oci::image_fixture(
             dir.path(),
@@ -362,8 +366,22 @@ mod tests {
             .collect();
         assert_eq!(
             requested,
-            [("actr.stream.send", false), ("fs.data.read-only", false)]
+            [
+                ("actr.stream.send", false),
+                ("fs.data.read-only", false),
+                (OCI_GUEST_LOG_CAPABILITY, false)
+            ]
         );
+        let catalog = oci_catalog();
+        assert_eq!(
+            catalog.capabilities[OCI_GUEST_LOG_CAPABILITY],
+            catalog.capabilities[actr_pack::oci::ACTR_RECEIVE]
+        );
+        manifest
+            .host
+            .required_capabilities
+            .push(OCI_GUEST_LOG_CAPABILITY.into());
+        assert!(manifest.validate().is_err());
     }
 
     #[test]

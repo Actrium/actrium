@@ -1054,7 +1054,8 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
         &publisher,
         publishable_service(&publisher),
         wasm,
-        &["actr.receive", WASM_DATA_STREAM_CAPABILITY],
+        WASM_DATA_STREAM_CAPABILITY,
+        Some(CapabilityClass::NoEgress),
     )
     .await;
 }
@@ -1087,15 +1088,32 @@ async fn verifier_checks_published_oci_permissions_and_rechecks_trust() {
     )
     .unwrap()
     .into_inner();
-    let oci = host(OCI_PROFILE, &[(ACTR_RECEIVE, true)]);
-    check_published_service(&publisher, archive, oci, &[ACTR_RECEIVE]).await;
+    let oci = host(
+        OCI_PROFILE,
+        &[(ACTR_RECEIVE, true), (OCI_GUEST_LOG_CAPABILITY, true)],
+    );
+    for class in [
+        None,
+        Some(CapabilityClass::PossibleEgress),
+        Some(CapabilityClass::NoEgress),
+    ] {
+        check_published_service(
+            &publisher,
+            archive.clone(),
+            oci.clone(),
+            OCI_GUEST_LOG_CAPABILITY,
+            class,
+        )
+        .await;
+    }
 }
 
 async fn check_published_service(
     publisher: &SigningKey,
     service_archive: Vec<u8>,
     mut service_host: HostManifest,
-    capabilities: &[&str],
+    implicit: &str,
+    class: Option<CapabilityClass>,
 ) {
     let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], publisher);
     let mut keel = host(KEEL_PROFILE, &[("service.call", true)]);
@@ -1111,7 +1129,14 @@ async fn check_published_service(
                     .catalog
                     .capabilities
                     .keys()
-                    .map(|name| (name.clone(), CapabilityClass::NoEgress))
+                    .filter_map(|name| {
+                        let risk = if name == implicit {
+                            class?
+                        } else {
+                            CapabilityClass::NoEgress
+                        };
+                        Some((name.clone(), risk))
+                    })
                     .collect(),
             })
             .collect(),
@@ -1199,7 +1224,7 @@ async fn check_published_service(
         &service_archive,
         &service_host,
         &rules,
-        capabilities,
+        &["actr.receive", implicit],
         &[],
     );
     // An operator-supplied upload key by itself must never earn a passing verdict.
@@ -1247,7 +1272,15 @@ async fn check_published_service(
         )
         .await;
     }
-    let omitted = service.evidence(2, &service_archive, &service_host, &rules, &[], &[]);
+    // Report every signed permission while omitting only the implicit Host output.
+    let omitted = service.evidence(
+        2,
+        &service_archive,
+        &service_host,
+        &rules,
+        &["actr.receive"],
+        &[],
+    );
     rejected(
         service
             .post(STATE_PATH, service.wrap(STATE_PATH, omitted))
@@ -1257,7 +1290,21 @@ async fn check_published_service(
     )
     .await;
     front.submit(&evidence).await;
-    service.submit(&service_evidence).await;
+    let assurance = service.submit(&service_evidence).await;
+    if class != Some(CapabilityClass::NoEgress) {
+        let claims = verify_actr_assurance(&config, &assurance, &service.id(), now_ms()).unwrap();
+        let (result, code) = if class.is_none() {
+            (AssuranceResult::Unknown, "UNCLASSIFIED_CAPABILITY")
+        } else {
+            (AssuranceResult::Uncontrolled, "POSSIBLE_EGRESS")
+        };
+        assert_eq!(claims.result, result as i32);
+        assert!(
+            claims.findings.iter().any(|finding| finding.code == code
+                && finding.capability_id.as_deref() == Some(implicit))
+        );
+        return;
+    }
     let batch = async || -> GetApplicationAssuranceResponse {
         let request = GetApplicationAssuranceRequest {
             profile_sequence: profile.sequence,

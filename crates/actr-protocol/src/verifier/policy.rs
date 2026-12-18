@@ -22,6 +22,8 @@ pub fn supports_precheck(profile: &str) -> bool {
 pub const WASM_LEGACY_RPC_CAPABILITY: &str = "host:wasm.legacy-rpc";
 /// Guest-authored tracing log import available when scoped egress is inactive.
 pub const WASM_GUEST_LOG_CAPABILITY: &str = "host:wasm.guest-log";
+/// OCI Guest stdout and stderr captured by the Host supervisor.
+pub const OCI_GUEST_LOG_CAPABILITY: &str = "host:oci.guest-log";
 /// DataStream (`SendDataChunk` / `RegisterStream`) host path forwarded in both
 /// scoped and unscoped WASM modes until `#486` gates it behind a scoped grant.
 pub const WASM_DATA_STREAM_CAPABILITY: &str = "host:wasm.data-stream";

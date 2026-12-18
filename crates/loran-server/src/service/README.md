@@ -35,8 +35,11 @@ Generate the WASM capability catalog next to the deployed executable. Use the de
 For OCI, run the export on the deployed Linux `actr` built with `oci-engine`.
 Keep the OCI catalog next to the executable, separate from the WASM catalog.
 Add `oci-host.json` to `host_manifest_files` and a matching `actr.container/1` entry to the
-new policy's `host_catalogs`. Classify signed permissions individually. For example, an
-inbound-only service can qualify with `actr.receive` classified as `NO_EGRESS`.
+new policy's `host_catalogs`. The supervisor captures Guest stdout and stderr, so
+Hyper also reports `host:oci.guest-log` for every OCI Guest. Do not declare it in
+the package. Even an inbound-only service needs a policy classification for
+both `actr.receive` and `host:oci.guest-log` to pass. Regenerate the OCI catalog
+and manifest and update the policy digest when upgrading from an older catalog.
 Review outbound permissions such as `actr.call`, `actr.stream.send`, `net.http` and
 `net.https` for `POSSIBLE_EGRESS`. Unclassified permissions prevent a passing result.
 A clean precheck covers the package declarations. It does not attest the running
