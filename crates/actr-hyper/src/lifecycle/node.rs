@@ -2126,6 +2126,10 @@ fn spawn_workload_stop_task(
         let mailbox_batch_admission = node.mailbox_batch_admission.clone();
         let scheduler = node.dispatch_scheduler.clone();
         let runner = node.workload_dispatch.clone();
+        #[cfg(feature = "wasm-engine")]
+        if let Some(recovery) = runner.wasm_recovery() {
+            recovery.stopping.cancel();
+        }
         let runner_for_stop = runner.clone();
         let quiesce_ingress = async move {
             // `dequeue()` marks a complete batch Inflight. Wait until every
@@ -2728,6 +2732,23 @@ impl Inner {
                 );
                 return ready_continuation(cached);
             }
+        }
+
+        // Once recovery has failed, queued fresh requests must receive the
+        // admission failure even when EXPLICIT replies saturated the lane.
+        // Cached and in-flight duplicates above keep their original outcomes.
+        #[cfg(feature = "wasm-engine")]
+        if self
+            .workload_dispatch
+            .wasm_recovery()
+            .is_some_and(|recovery| recovery.failed.is_cancelled())
+        {
+            let error = ActrError::Unavailable("WASM guest recovery failed".into());
+            self.dedup_state
+                .lock()
+                .await
+                .complete(&dedup_key, Err(error.clone()));
+            return ready_continuation(Err(error));
         }
 
         // 1. Create Context with caller_id from transport layer
@@ -4643,20 +4664,22 @@ impl Inner {
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         let oci = node_ref.workload_dispatch.oci_admission();
+        #[cfg(feature = "wasm-engine")]
+        let wasm_recovery_failed = node_ref
+            .workload_dispatch
+            .wasm_recovery()
+            .map(|recovery| recovery.failed.clone());
+        let drain_guest_replies = false;
         #[cfg(all(
             feature = "oci-engine",
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        let drain_oci_replies = oci.is_some();
-        #[cfg(not(all(
-            feature = "oci-engine",
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )))]
-        let drain_oci_replies = false;
+        let drain_guest_replies = drain_guest_replies || oci.is_some();
+        #[cfg(feature = "wasm-engine")]
+        let drain_guest_replies = drain_guest_replies || wasm_recovery_failed.is_some();
 
-        // A dead OCI Guest stops RPC intake first. Keep the Node's transports
+        // A failed Guest stops RPC intake first. Keep the Node's transports
         // alive until the request pumps have sent their admitted replies.
         let rpc_intake = shutdown_token.child_token();
         let (inproc_request_done, inproc_requests_drained) = tokio::sync::oneshot::channel::<()>();
@@ -4749,7 +4772,7 @@ impl Inner {
                             biased;
                             _ = shutdown.cancelled(), if !draining => {
                                 tracing::info!("📭 Guest receive loop (Shell → Guest) received shutdown signal");
-                                if drain_oci_replies && !lifetime.is_cancelled() {
+                                if drain_guest_replies && !lifetime.is_cancelled() {
                                     // Return the admission failure to requests already
                                     // queued locally, and reject further submissions.
                                     request_transport.close_reliable_receive().await;
@@ -4764,10 +4787,12 @@ impl Inner {
                             // Accept a new request only while under the in-flight
                             // cap (back-pressure). With the gate off `inflight` is
                             // always empty so the guard is always true. RFC-0323
-                            // §7: also gate on outstanding EXPLICIT replies.
+                            // §7: also gate on outstanding EXPLICIT replies
+                            // until fail-closed drain begins. The failed backend
+                            // rejects fresh admissions without new reply tokens.
                             envelope_result = request_rx_lane.recv_envelope(),
                                 if inflight.len() < INPROC_INFLIGHT_CAP
-                                    && outstanding_replies.len() < max_pending_replies => {
+                                    && (draining || outstanding_replies.len() < max_pending_replies) => {
                                 match envelope_result {
                                     Ok(mut envelope) => {
                                         let request_id = envelope.request_id.clone();
@@ -4934,7 +4959,7 @@ impl Inner {
                 let shell_receive_handle = tokio::spawn(async move {
                     let _done = inproc_response_done;
                     let stop = async {
-                        if drain_oci_replies {
+                        if drain_guest_replies {
                             let _ = inproc_requests_drained.await;
                         } else {
                             shutdown.cancelled().await;
@@ -4945,7 +4970,7 @@ impl Inner {
                     loop {
                         tokio::select! {
                             _ = &mut stop, if !draining => {
-                                if !drain_oci_replies {
+                                if !drain_guest_replies {
                                     break;
                                 }
                                 response_transport.close_reliable_receive().await;
@@ -5584,11 +5609,6 @@ impl Inner {
             crate::timer::TimerDefinition,
             futures_util::future::BoxFuture<'static, Option<&'static str>>,
         )> = None;
-        #[cfg(feature = "wasm-engine")]
-        let wasm_recovery_failed = node_ref
-            .workload_dispatch
-            .wasm_recovery()
-            .map(|recovery| recovery.failed.clone());
         #[cfg(feature = "wasm-engine")]
         let failure = wasm_recovery_failed
             .clone()

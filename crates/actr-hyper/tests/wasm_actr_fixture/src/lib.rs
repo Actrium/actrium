@@ -496,6 +496,13 @@ impl Workload for DoubleActr {
     }
 
     async fn on_stop<C: Context>(&self, ctx: &C) -> ActrResult<()> {
+        if ctx.request_id() == "test:stop-trap" {
+            panic!("fixture: intentional on_stop trap");
+        }
+        if ctx.request_id() == "test:stop-pending" {
+            ctx.call_raw(ctx.self_id(), "test/stop", Bytes::new(), 30_000)
+                .await?;
+        }
         record_hook(ctx, "on_stop").await;
         Ok(())
     }

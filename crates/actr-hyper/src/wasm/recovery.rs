@@ -18,9 +18,17 @@ pub(crate) type LifecycleContextFactory =
 pub(crate) struct WasmRecovery {
     context: Mutex<Option<LifecycleContextFactory>>,
     pub(crate) failed: CancellationToken,
+    pub(crate) stopping: CancellationToken,
 }
 
 impl WasmRecovery {
+    pub(super) fn attempt(self: &Arc<Self>) -> RecoveryAttempt {
+        RecoveryAttempt {
+            recovery: self.clone(),
+            armed: true,
+        }
+    }
+
     pub(crate) fn set_context_factory(&self, factory: LifecycleContextFactory) {
         *self.context.lock().expect("WASM recovery context poisoned") = Some(factory);
     }
@@ -42,6 +50,27 @@ impl WasmRecovery {
             // supply their own lifecycle bridge. Retain only lifecycle calls.
             original.0.caller_id = None;
             Ok(original)
+        }
+    }
+}
+
+/// An abandoned replacement is unusable. Ordered teardown is terminal without
+/// converting a deliberate stop into a backend failure.
+pub(super) struct RecoveryAttempt {
+    recovery: Arc<WasmRecovery>,
+    armed: bool,
+}
+
+impl RecoveryAttempt {
+    pub(super) fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RecoveryAttempt {
+    fn drop(&mut self) {
+        if self.armed && !self.recovery.stopping.is_cancelled() {
+            self.recovery.failed.cancel();
         }
     }
 }

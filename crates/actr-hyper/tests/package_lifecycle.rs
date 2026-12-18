@@ -280,6 +280,61 @@ async fn signed_wasm_start_fits_default_budget_but_respects_lower_ceiling() {
     server.shutdown().await;
 }
 
+#[cfg(all(feature = "wasm-engine", actr_wasm_fixture_available))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wasm_recovery_failure_drains_replies_before_node_shutdown() {
+    use actr_hyper::test_support::{signal_wasm_recovery_failure, timer_observation};
+
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = build_package(
+        wasm_actr_fixture::WASM_ACTR_FIXTURE,
+        "RecoveryDrainWasm",
+        "wasm32-wasip2",
+        "bin/actr.wasm".into(),
+        &signing_key,
+        None,
+        Default::default(),
+    );
+    let mut server = TestSignalingServer::start().await.unwrap();
+    let dir = TempDir::new().unwrap();
+    let hyper = Hyper::new(dev_config_with_key(&dir, &signing_key.verifying_key()))
+        .await
+        .unwrap();
+    let mut runtime = test_runtime_config(&dir, &server, "RecoveryDrainWasm");
+    runtime.realm = "fuel-budget@example.com".into();
+    let reference = Node::from_hyper(hyper, runtime)
+        .attach(&package)
+        .await
+        .unwrap()
+        .register(&issuer_endpoint(&server))
+        .await
+        .unwrap()
+        .start()
+        .await
+        .unwrap();
+
+    let before = timer_observation("wasm.node.recovery_reply_drain");
+    signal_wasm_recovery_failure(&reference);
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        reference.wait_for_ctrl_c_and_shutdown(),
+    )
+    .await
+    .expect("recovery failure must trigger Node shutdown")
+    .unwrap_err();
+    assert!(
+        matches!(error, actr_protocol::ActrError::Unavailable(message) if message == "WASM guest recovery failed")
+    );
+    let after = timer_observation("wasm.node.recovery_reply_drain");
+    assert_eq!(after.armed, before.armed + 1);
+    assert_eq!(after.finished, before.finished + 1);
+    assert_eq!(
+        after.expired, before.expired,
+        "reply pumps must drain without the 5s fallback"
+    );
+    server.shutdown().await;
+}
+
 #[cfg(feature = "dynclib-engine")]
 fn fixture_so_path() -> PathBuf {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));

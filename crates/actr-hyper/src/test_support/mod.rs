@@ -195,6 +195,17 @@ pub fn timer_observation(id: &str) -> TimerObservation {
     }
 }
 
+/// Trigger the same Node failure watcher that a failed WASM reinitialization uses.
+#[cfg(feature = "wasm-engine")]
+pub fn signal_wasm_recovery_failure(reference: &crate::ActrRef) {
+    reference
+        .shared
+        .wasm_recovery_failed
+        .as_ref()
+        .expect("WASM recovery failure signal")
+        .cancel();
+}
+
 /// Drive one already-admitted reply/ack tail while a real SQLite mailbox is
 /// empty, through the same idle select used by the production node loop.
 pub async fn drive_mailbox_tail_while_storage_idle<F>(tail: F) -> bool
@@ -933,6 +944,21 @@ pub fn hold_wasm_instantiate_quota(
 ) -> Result<TestWasmInstantiateQuotaPermit, crate::wasm::WasmError> {
     Ok(TestWasmInstantiateQuotaPermit {
         _permit: crate::wasm::test_acquire_instantiate_quota(limits)?,
+    })
+}
+
+/// Test-owned reservation of one process-wide WASM invocation slot.
+#[cfg(feature = "wasm-engine")]
+pub struct TestWasmInvocationQuotaPermit {
+    _permit: crate::wasm::TestWasmQuotaPermit,
+}
+
+#[cfg(feature = "wasm-engine")]
+pub fn hold_wasm_invocation_quota(
+    limits: &crate::config::WasmRuntimeLimits,
+) -> Result<TestWasmInvocationQuotaPermit, crate::wasm::WasmError> {
+    Ok(TestWasmInvocationQuotaPermit {
+        _permit: crate::wasm::test_acquire_invocation_quota(limits)?,
     })
 }
 

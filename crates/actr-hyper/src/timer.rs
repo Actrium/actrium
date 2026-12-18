@@ -521,6 +521,18 @@ timer_inventory! {
         success: "wire connect future completes", interrupt: "pool close",
         expiry: "classify attempt as failed and continue policy", reset: "new physical attempt only", external: false
     },
+    WASM_RECOVERY_INITIALIZATION => {
+        id: "wasm.recovery.initialization", owner: "wasm_host", category: FailureDeadline,
+        duration: "4 * WasmRuntimeLimits.invocation_timeout", arm: "Runner begins replacement Store recovery",
+        success: "replacement Guest is serviceable", interrupt: "ordered workload stop",
+        expiry: "discard the replacement and report unavailable", reset: "next recovery attempt", external: false
+    },
+    WASM_RECOVERY_QUOTA_WAIT => {
+        id: "wasm.recovery.quota_wait", owner: "wasm_host", category: FailureDeadline,
+        duration: "WasmRuntimeLimits.invocation_timeout", arm: "replacement Store awaits process admission",
+        success: "a quota permit is acquired", interrupt: "ordered workload stop",
+        expiry: "reject this recovery attempt with a retryable quota error", reset: "next recovery attempt", external: false
+    },
     WASM_INSTANTIATION => {
         id: "wasm.instantiation", owner: "wasm_host", category: FailureDeadline,
         duration: "WasmRuntimeLimits.invocation_timeout", arm: "component instantiation starts",
