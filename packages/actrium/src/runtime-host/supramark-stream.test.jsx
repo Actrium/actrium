@@ -5,6 +5,7 @@ import { createMarkdownParseScheduler } from './markdown-parse-scheduler.mjs';
 
 // Exercise the patched renderer and scheduler with only the platform and parser stubbed.
 mock.module('react-native', () => ({
+  UIManager: {}, findNodeHandle: () => null,
   Text: 'text', View: 'view', Pressable: 'pressable', Image: 'image', ScrollView: 'scroll',
   ActivityIndicator: 'spinner', TouchableOpacity: 'touchable', Linking: { openURL: mock(async () => {}) }, Dimensions: {},
   StyleSheet: { create: styles => styles, flatten: style => style },
@@ -32,6 +33,9 @@ mock.module('./DocumentSelectionSurface', () => ({
 }));
 const { Supramark: GuestMarkdown } = await import('./guest-markdown-renderer.supramark');
 
+const { Supramark: WindowsMarkdown } = await import('../../../../windows/rnw/GuestSupramark');
+const hosts = [['shared', GuestMarkdown], ['windows', WindowsMarkdown]];
+
 let tree;
 let previousDev;
 let schedule;
@@ -54,13 +58,13 @@ afterEach(async () => {
 
 const doc = value => ({ type: 'root', children: [{ type: 'paragraph', children: [{ type: 'text', value }] }] });
 
-test('publishes streaming prefixes, coalesces updates and clears replaced text', async () => {
+test.each(hosts)('%s publishes streaming prefixes, coalesces updates and clears replaced text', async (_, Host) => {
   const first = Promise.withResolvers();
   const last = Promise.withResolvers();
   const replacement = Promise.withResolvers();
   parse.mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise).mockReturnValueOnce(replacement.promise);
   const update = markdown => act(async () => {
-    const view = <GuestMarkdown markdown={markdown} />;
+    const view = <Host markdown={markdown} />;
     if (tree) tree.update(view);
     else tree = create(view);
   });
@@ -178,29 +182,35 @@ test.each(['First recovered', 'Replacement'])('scopes errors and pending snapsho
   expect(onPreviewError.mock.calls).toEqual([[failure]]);
 });
 
-test('a replaced stream cannot publish a prefix into a later stream with matching text', async () => {
+test.each(hosts)('%s discards a replaced stream even when its prefix matches again', async (platform, Host) => {
   const first = Promise.withResolvers();
   const last = Promise.withResolvers();
-  parse.mockReturnValueOnce(first.promise).mockResolvedValueOnce(doc('Middle')).mockReturnValueOnce(last.promise);
-  await act(async () => { tree = create(<GuestMarkdown markdown="A" />); });
-  await act(async () => tree.update(<GuestMarkdown markdown="B" />));
-  await act(async () => tree.update(<GuestMarkdown markdown="A again" />));
+  parse.mockImplementation(async text => {
+    if (text === 'A') return first.promise;
+    if (text === 'B') return doc('Middle');
+    return last.promise;
+  });
+  await act(async () => { tree = create(<Host markdown="A" />); });
+  await act(async () => tree.update(<Host markdown="B" />));
+  await act(async () => tree.update(<Host markdown="A again" />));
   await act(async () => first.resolve(doc('Obsolete prefix')));
-  expect(JSON.stringify(tree.toJSON())).not.toContain('Obsolete prefix');
+  const waiting = JSON.stringify(tree.toJSON());
   await act(async () => last.resolve(doc('Latest')));
+  expect(parse.mock.calls.map(([text]) => text)).toEqual(
+    platform === 'windows' ? ['A', 'A again'] : ['A', 'B', 'A again']
+  );
+  expect(waiting).not.toContain('Obsolete prefix');
+  expect(waiting).not.toContain('Middle');
   expect(JSON.stringify(tree.toJSON())).toContain('Latest');
 });
 
 test('the Windows queue still serializes native parses across mounted messages', async () => {
-  const newMessage = createMarkdownParseScheduler();
-  const first = newMessage();
-  const second = newMessage();
   const slow = Promise.withResolvers();
   parse.mockReturnValueOnce(slow.promise).mockResolvedValueOnce(doc('Second parsed'));
   await act(async () => {
     tree = create(<>
-      <Supramark markdown="First" scheduleDocumentParse={first} />
-      <Supramark markdown="Second" scheduleDocumentParse={second} />
+      <WindowsMarkdown markdown="First" />
+      <WindowsMarkdown markdown="Second" />
     </>);
   });
   expect(parse.mock.calls.map(([text]) => text)).toEqual(['First']);
