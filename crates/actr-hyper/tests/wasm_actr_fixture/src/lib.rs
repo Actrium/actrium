@@ -472,8 +472,8 @@ impl Workload for DoubleActr {
             return Ok(());
         }
         if ctx.self_id().realm == "fuel-budget@example.com" {
-            // A bounded checksum needs more than the default 1M fuel and fits
-            // within the integration test's raised ceiling.
+            // A bounded checksum exceeds the integration test's explicit 1M
+            // ceiling and fits within the default Host fuel budget.
             let mut checksum = 0u32;
             for sample in 0..400_000 {
                 checksum = std::hint::black_box(checksum.rotate_left(5) ^ sample);

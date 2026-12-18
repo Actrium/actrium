@@ -419,23 +419,29 @@ async fn start_stateful_guest(
 
 #[tokio::test(flavor = "current_thread")]
 async fn fuel_slices_preserve_store_and_execution_state() {
-    let limits = WasmRuntimeLimits {
-        fuel_per_invocation: 10_000_000_000,
-        fuel_async_yield_interval: Some(1_000_000),
-        ..Default::default()
-    };
-    let host = WasmHost::compile_with_limits(fixture_component_bytes(), &limits).unwrap();
-    let mut workload = instantiate_wasm_workload(&host).await.unwrap();
-    start_stateful_guest(&mut workload, "test:start", &lifecycle_bridge()).await;
-    let request = make_envelope("test/compute", vec![]);
-    for turn in [1u32, 2] {
-        let result = workload
-            .handle(&request, test_ctx(), &unreachable_bridge())
-            .await
-            .unwrap();
-        assert_eq!(result, turn.to_le_bytes());
-        assert!(limits.fuel_per_invocation - workload.remaining_fuel() > 1_000_000);
-        assert_eq!(workload.rebuild_count(), 0);
+    let default_limits = WasmRuntimeLimits::default();
+    assert_eq!(default_limits.fuel_per_invocation, 100_000_000);
+    assert_eq!(default_limits.fuel_async_yield_interval, Some(1_000_000));
+    for limits in [
+        default_limits,
+        WasmRuntimeLimits {
+            fuel_per_invocation: 10_000_000_000,
+            ..default_limits
+        },
+    ] {
+        let host = WasmHost::compile_with_limits(fixture_component_bytes(), &limits).unwrap();
+        let mut workload = instantiate_wasm_workload(&host).await.unwrap();
+        start_stateful_guest(&mut workload, "test:start", &lifecycle_bridge()).await;
+        let request = make_envelope("test/compute", vec![]);
+        for turn in [1u32, 2] {
+            let result = workload
+                .handle(&request, test_ctx(), &unreachable_bridge())
+                .await
+                .unwrap();
+            assert_eq!(result, turn.to_le_bytes());
+            assert!(limits.fuel_per_invocation - workload.remaining_fuel() > 1_000_000);
+            assert_eq!(workload.rebuild_count(), 0);
+        }
     }
 }
 

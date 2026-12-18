@@ -254,11 +254,11 @@ fuel-per-invocation = 100_000_000
 
 该值必须为正整数（不超过 TOML 有符号 64 位整数上限 `i64::MAX`），属于签名的 Package 内容。
 Host 必须在验签之后读取该值，并将其限制在 Host 配置的上限内。Hyper 默认上限为
-1,000,000，部署者可在 `actr.toml` 中设置 `[hyper].wasm_max_fuel_per_invocation`，
+100,000,000，部署者可在 `actr.toml` 中设置 `[hyper].wasm_max_fuel_per_invocation`，
 或为托管 Workload 配置固定的 fuel 预算。省略请求时使用 Host 的默认预算，且受上限约束。
 Fuel 是运行时的执行计量，并发执行可能共享 Store 级别的计量。
-Host 可配置 `[hyper].wasm_fuel_yield_interval`，使 Wasmtime 以指定 fuel 消耗量为间隔
-让出执行权。恢复执行时继续使用原来的剩余预算，累计上限和调用截止时间保持有效。
+Wasmtime 默认每消耗 1,000,000 fuel 让出执行权。Host 可配置
+`[hyper].wasm_fuel_yield_interval` 调整该间隔。恢复执行时继续使用原来的剩余预算，累计上限和调用截止时间保持有效。
 其他 Workload Profile 不能声明 `[workload.wasm]`。
 
 `actr.component/1` 可通过 `workload.rpc-contract` 指定对外发布的自包含 RPC Proto。

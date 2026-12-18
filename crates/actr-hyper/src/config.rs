@@ -212,7 +212,7 @@ pub enum WasmFuelPolicy {
 /// interrupt runaway compute, a store-local resource limiter caps linear memory /
 /// tables / instances, and the aggregate knobs (compile/instantiate/store
 /// semaphores) bound process-wide resource use. The default Host caps a
-/// verified Component's requested fuel at 1,000,000. Set
+/// verified Component's requested fuel at 100,000,000. Set
 /// [`HyperConfig::wasm_fuel_policy`] to change how the Host applies the request.
 ///
 /// This complements [`DispatchConcurrency::dispatch_timeout`]: on the V2
@@ -230,7 +230,7 @@ pub struct WasmRuntimeLimits {
     /// high-water mark; the high-water mark resets once the Store is quiescent.
     /// This prevents short-call admission churn from repeatedly refilling a
     /// long-lived sibling while retaining same-instance interleaving.
-    /// Default `1_000_000` (a few ms of Cranelift-compiled compute).
+    /// Default `100_000_000`.
     pub fuel_per_invocation: u64,
     /// Period at which a background task calls `Engine::increment_epoch`; each
     /// entry sets a deadline of a few ticks. Default `50ms`.
@@ -256,7 +256,8 @@ pub struct WasmRuntimeLimits {
     pub async_stack_size: usize,
     /// If set, Wasmtime cooperatively yields every n fuel, using the
     /// remainder of its original budget when rescheduled. The total budget
-    /// still traps on exhaustion. None (default) disables fuel-based yields.
+    /// still traps on exhaustion. The default interval is 1,000,000 fuel.
+    /// None disables fuel-based yields.
     pub fuel_async_yield_interval: Option<u64>,
     /// Maximum WASM executable size accepted by the loader. Signed resources
     /// are verified separately under the archive budget.
@@ -282,7 +283,7 @@ pub struct WasmRuntimeLimits {
 impl Default for WasmRuntimeLimits {
     fn default() -> Self {
         WasmRuntimeLimits {
-            fuel_per_invocation: 1_000_000,
+            fuel_per_invocation: 100_000_000,
             epoch_tick: Duration::from_millis(50),
             invocation_timeout: Duration::from_secs(5),
             max_linear_memory: 64 * 1024 * 1024,
@@ -292,7 +293,7 @@ impl Default for WasmRuntimeLimits {
             max_instances: 256,
             max_wasm_stack: 2 * 1024 * 1024,
             async_stack_size: 3 * 1024 * 1024,
-            fuel_async_yield_interval: None,
+            fuel_async_yield_interval: Some(1_000_000),
             max_component_bytes: 64 * 1024 * 1024,
             max_concurrent_compiles: 4,
             max_concurrent_instantiates: 16,

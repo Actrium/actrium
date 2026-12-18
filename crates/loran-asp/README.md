@@ -233,13 +233,13 @@ account, so use this pool only for Services trusted to run alongside one
 another.
 
 A Component can request a fuel budget in its signed Package manifest. The Host
-caps the request at 1,000,000 by default. To raise the ceiling for a single VM
+caps the request at 100,000,000 by default. To raise the ceiling for a single VM
 Workload, add a drop-in to `asp-workload@<service-id>.service`.
 
 ```ini
 [Service]
 ExecStart=
-ExecStart=/usr/local/bin/asp-agent workload --deployment %d/deployment.json --state /var/lib/asp-workloads/%i --systemd-notify --wasm-max-fuel-per-invocation 100000000
+ExecStart=/usr/local/bin/asp-agent workload --deployment %d/deployment.json --state /var/lib/asp-workloads/%i --systemd-notify --wasm-max-fuel-per-invocation 1000000000
 ```
 
 Reload systemd and restart that Workload to apply the change. Workloads without
@@ -254,7 +254,8 @@ on the Workload command. The first option sets a total budget of 10 billion
 fuel per guest entry. The second schedules cooperative yields at one million
 fuel. A yield keeps the same Store and does not extend its deadline or grant
 extra budget. The yield interval also works with a signed Package budget and
-a Host ceiling. The default total budget remains 1,000,000.
+a Host ceiling. The default total budget is 100,000,000 fuel and the default
+cooperative yield interval is 1,000,000 fuel.
 
 When replacing the earlier user units, stop and disable those units first.
 To retain an enrolled pool, move its Agent key, enrollment and journal to

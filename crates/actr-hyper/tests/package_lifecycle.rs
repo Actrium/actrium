@@ -227,7 +227,7 @@ async fn signed_wasm_fuel_controls_workload_instantiation() {
 
 #[cfg(all(feature = "wasm-engine", actr_wasm_fixture_available))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn signed_wasm_start_exceeds_default_ceiling_but_succeeds_with_higher_ceiling() {
+async fn signed_wasm_start_fits_default_budget_but_respects_lower_ceiling() {
     use actr_hyper::WasmFuelPolicy::PackageCapped;
     use std::num::NonZeroU64;
 
@@ -245,7 +245,8 @@ async fn signed_wasm_start_exceeds_default_ceiling_but_succeeds_with_higher_ceil
     );
     let mut server = TestSignalingServer::start().await.unwrap();
 
-    for policy in [None, Some(PackageCapped(requested_fuel))] {
+    let lower_ceiling = NonZeroU64::new(1_000_000).unwrap();
+    for (policy, succeeds) in [(None, true), (Some(PackageCapped(lower_ceiling)), false)] {
         let dir = TempDir::new().unwrap();
         let config = dev_config_with_key(&dir, &verifying_key).with_wasm_fuel_policy(policy);
         let hyper = Hyper::new(config).await.unwrap();
@@ -258,18 +259,18 @@ async fn signed_wasm_start_exceeds_default_ceiling_but_succeeds_with_higher_ceil
         let registered = attached.register(&issuer_endpoint(&server)).await.unwrap();
         let started = registered.start().await;
 
-        match (policy, started) {
-            (None, Err(error)) => {
+        match (succeeds, started) {
+            (false, Err(error)) => {
                 assert!(
                     error
                         .to_string()
                         .contains("WASM invocation exceeded fuel budget"),
-                    "default ceiling should fail in on_start with fuel exhaustion, got: {error}"
+                    "lower ceiling should fail in on_start with fuel exhaustion, got: {error}"
                 );
             }
-            (None, Ok(_)) => panic!("default ceiling should exhaust fuel during on_start"),
-            (Some(_), Err(error)) => panic!("raised ceiling should let on_start finish: {error}"),
-            (Some(_), Ok(reference)) => {
+            (false, Ok(_)) => panic!("lower ceiling should exhaust fuel during on_start"),
+            (true, Err(error)) => panic!("default ceiling should let on_start finish: {error}"),
+            (true, Ok(reference)) => {
                 reference.shutdown();
                 reference.wait_for_shutdown().await;
             }
