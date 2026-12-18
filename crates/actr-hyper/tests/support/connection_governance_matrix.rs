@@ -276,12 +276,17 @@ async fn natural_budget(role: TestRtcRole) {
     // Do not call close/force/connect or advance protocol clocks. Natural
     // Controller budget expiration must close the actual Session and retire
     // the existing transport while there is no business traffic.
+    // Cleanup can publish Closed before a latest-value watch observes
+    // RecoveryExhausted. Match the ordered hook history after this attempt
+    // became ready so a previous attempt cannot satisfy the assertion.
     let terminal = pair
         .harness()
         .peer(serials.0)
-        .rtc
+        .hooks
         .wait_state(&b, Duration::from_secs(68), |s| {
-            s.unavailable_reason == Some(actr_framework::WebRtcUnavailableReason::RecoveryExhausted)
+            s.revision > original.a_to_b.revision
+                && s.unavailable_reason
+                    == Some(actr_framework::WebRtcUnavailableReason::RecoveryExhausted)
         })
         .await;
     let elapsed = start.elapsed();
@@ -303,6 +308,7 @@ async fn natural_budget(role: TestRtcRole) {
     }
     pair.shutdown().await;
     let terminal = terminal.expect("natural budget must terminate the existing attempt");
+    assert_eq!(terminal.status, actr_framework::WebRtcPeerStatus::Idle);
     assert!(!terminal.sendable);
     assert_eq!(terminal.pc_generation, 0);
     assert!(

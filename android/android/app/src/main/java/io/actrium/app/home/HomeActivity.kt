@@ -532,6 +532,14 @@ class HomeActivity : AppCompatActivity() {
             .put("verifierConfigured", resolved.profile.verifier != null)
             .put("profileSequence", resolved.profile.sequence.toString())
             .put("verifierUrl", resolved.profile.verifier?.url)
+            // The accepted Verifier itself: the runtime config and
+            // `verifierConfigured` must read one source, not re-parse the body.
+            .put("verifier", resolved.profile.verifier?.let { verifier ->
+                JSONObject()
+                    .put("url", verifier.url)
+                    .put("publicKey", verifier.publicKey)
+                    .put("policyDigest", verifier.policyDigest)
+            })
             .put(
                 "packages",
                 JSONArray().apply {

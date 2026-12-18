@@ -816,6 +816,66 @@ async fn redeem_invite(
     }))
 }
 
+/// Proof of possession for the first device of a new managed Open Realm.
+/// The Realm includes the operation UUID and the provider. The same proof
+/// remains valid for a replay with resolved Service IDs.
+pub struct OpenOwner {
+    realm: String,
+    key: [u8; 32],
+}
+
+impl OpenOwner {
+    pub fn verify(
+        realm: &str,
+        template: &str,
+        public_key: &[u8; 32],
+        signature: &str,
+    ) -> Result<Self, MembershipError> {
+        use ed25519_dalek::{Signature, VerifyingKey};
+
+        let invalid = || MembershipError::new(Code::InvalidRequest, "invalid Open Owner proof");
+        let key = VerifyingKey::from_bytes(public_key).map_err(|_| invalid())?;
+        let bytes = BASE64.decode(signature).map_err(|_| invalid())?;
+        let signature = Signature::from_slice(&bytes).map_err(|_| invalid())?;
+        let payload = format!("actr.open-owner/v1\n{realm}\n{template}");
+        key.verify_strict(payload.as_bytes(), &signature)
+            .map_err(|_| invalid())?;
+        Ok(Self {
+            realm: realm.to_owned(),
+            key: *public_key,
+        })
+    }
+
+    /// Only called in the transaction that inserted this Realm. Never
+    /// elevate an existing Viewer or replace a previously registered key.
+    pub(super) async fn register_in(
+        self,
+        tx: &mut Transaction<'_, Sqlite>,
+        realm: &Realm,
+        limits: Limits,
+        now: i64,
+    ) -> Result<(), MembershipError> {
+        if self.realm != realm.name || realm.policy.membership != MembershipMode::Open {
+            return fail(
+                Code::InvalidRequest,
+                "Open Owner proof does not match the Realm",
+            );
+        }
+        let limit = realm.policy.member_limit(limits.max_members);
+        let member = insert_member(tx, &realm.name, Role::Owner, now, limit).await?;
+        insert_client(
+            tx,
+            &realm.name,
+            &member,
+            &self.key,
+            "AskAway Console",
+            now,
+            limits,
+        )
+        .await
+    }
+}
+
 /// Admit a signed device under the policy in force in the same write transaction.
 pub async fn join_open(
     realm: &str,
