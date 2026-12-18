@@ -425,7 +425,7 @@ pub(super) async fn create_application(
                 name: request.name,
                 service_id: Uuid::nil(),
                 dependency_services: Default::default(),
-                open: false,
+                open: request.open,
                 owner_device_public_key: Some(request.owner_device_public_key),
                 use_afp_owner: false,
                 connection_overrides: request.connection_overrides,
@@ -449,12 +449,10 @@ pub(super) async fn create_application(
     let guard = CREATE_APPLICATION.lock().await;
     let existing = stored_application_plan(db, &operation).await?;
     let realm = format!("app-{}@{}", input.request_id.simple(), asp.provider());
-    if (input.open || input.use_afp_owner) && input.owner_device_public_key.is_some()
-        || input.open && input.use_afp_owner
-    {
+    if input.use_afp_owner && (input.open || input.owner_device_public_key.is_some()) {
         return Err(error(
             StatusCode::BAD_REQUEST,
-            "Select one creating Owner for an invite-only application.",
+            "AFP Owner bootstrap requires an invite-only application without a device key.",
         ));
     }
     if existing.is_none()
@@ -467,9 +465,13 @@ pub(super) async fn create_application(
             "Invite-only hosting requires the creating Owner device or AFP Owner bootstrap.",
         ));
     }
-    let agent_redeems_invite = existing
-        .as_ref()
-        .map_or(!input.open, |plan| plan.managed_owner);
+    // A Console-created open application still has a bound Owner. Only its
+    // Services use Open Join. Preserve legacy prepared dispatches on replay.
+    let managed_owner = existing.as_ref().map_or(
+        input.owner_device_public_key.is_some() || input.use_afp_owner,
+        |plan| plan.managed_owner,
+    );
+    let agent_redeems_invite = managed_owner && !input.open;
     let (dispatch, selection, creation_endpoints, signed_profile) = match existing {
         Some(saved) => {
             if let Some((_, _, hash)) = inline {
@@ -514,7 +516,7 @@ pub(super) async fn create_application(
             let inline_hash = inline.as_ref().map(|(_, _, hash)| hash.clone());
             let mut prepared_reserved = false;
             let result: Result<_, ApiError> = async {
-                let owner_key = if agent_redeems_invite {
+                let owner_key = if managed_owner {
                     Some(
                         managed_owner::public_key(
                             &state,
@@ -729,7 +731,7 @@ pub(super) async fn create_application(
                         credential: dummy_credential(),
                         expires_at: 0,
                     };
-                    let outcome = if agent_redeems_invite {
+                    let outcome = if managed_owner {
                         state
                             .service
                             .create_realm_for_owner_bootstrap(request, profile)
@@ -824,7 +826,7 @@ pub(super) async fn create_application(
             };
             let body = serde_json::to_string(&dispatch)
                 .map_err(|_| unavailable("Could not serialize Application dispatch."))?;
-            let statement = if agent_redeems_invite {
+            let statement = if managed_owner {
                 "UPDATE asp_application_owner SET staged_dispatch=?2 WHERE operation_id=?1"
             } else {
                 "UPDATE asp_application_dispatch SET dispatch=?2 WHERE operation_id=?1"
@@ -838,7 +840,7 @@ pub(super) async fn create_application(
             dispatch
         }
     };
-    let dispatch = if agent_redeems_invite {
+    let dispatch = if managed_owner {
         let receipt = managed_owner::creation_receipt(&state, input.request_id)
             .await
             .map_err(owner_error)?;
@@ -1091,10 +1093,10 @@ async fn send_dispatch(
     let _guard = lock.lock().await;
     let db = get_database().get_pool();
     let operation = dispatch.operation_id.to_string();
-    let (queued, active, canceled, authorized): (bool, bool, bool, bool) = sqlx::query_as(
+    let (queued, active, canceled, authorized): (bool, bool, bool, Option<bool>) = sqlx::query_as(
         "SELECT d.queued, EXISTS(
              SELECT 1 FROM realm r WHERE r.name=d.realm AND r.status='active'
-         ), COALESCE(p.canceled, 0), COALESCE(o.authorized, 0)
+         ), COALESCE(p.canceled, 0), o.authorized
          FROM asp_application_dispatch d
          LEFT JOIN asp_application_plan p ON p.operation_id=d.operation_id
          LEFT JOIN asp_application_owner o ON o.operation_id=d.operation_id
@@ -1119,7 +1121,8 @@ async fn send_dispatch(
     if !active {
         return Err(error(StatusCode::CONFLICT, "The App is not active."));
     }
-    if dispatch.agent_redeems_invite && !authorized {
+    let requires_owner = dispatch.agent_redeems_invite || authorized.is_some();
+    if requires_owner && authorized != Some(true) {
         return Err(error(
             StatusCode::CONFLICT,
             "Application is awaiting Owner authorization.",
@@ -1474,6 +1477,19 @@ mod tests {
         };
         assert_eq!(parsed.services["chat"].publisher_id, Some(publisher));
         assert_eq!(parsed.services["worker"].publisher_id, None);
+        assert!(!parsed.open);
+        let legacy = serde_json::to_value(&parsed).unwrap();
+        assert!(legacy.get("open").is_none());
+        request["open"] = json!(false);
+        let explicit: InlineApplication = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(explicit).unwrap(), legacy);
+        request["open"] = json!(true);
+        let ApplicationRequest::Inline(open) = serde_json::from_value(request.clone()).unwrap()
+        else {
+            panic!("expected inline services");
+        };
+        assert!(open.open);
+        assert_eq!(serde_json::to_value(open).unwrap()["open"], true);
         request["services"]["worker"]["publisher_url"] = json!("https://other.example");
         assert!(serde_json::from_value::<ApplicationRequest>(request).is_err());
     }

@@ -75,13 +75,27 @@ fn redeem_proof(task: &Task, package: &str, seed: u8, code: String) -> Membershi
 }
 
 #[tokio::test]
-async fn owner_bootstraps_once_then_two_actrs_redeem_their_own_invitations() {
+async fn owner_bootstraps_once_for_open_and_invite_only_deployments() {
     let directory = tempfile::tempdir().unwrap();
     set_db_path(directory.path()).await.unwrap();
+    exercise_owner_bootstrap(MembershipMode::InviteOnly).await;
+    exercise_owner_bootstrap(MembershipMode::Open).await;
+}
+
+async fn exercise_owner_bootstrap(mode: MembershipMode) {
     let db = get_database().get_pool();
     let operation = Uuid::new_v4();
     let realm = format!("app-{}@provider.example", operation.simple());
     Realm::create(realm.clone()).await.unwrap();
+    Realm::set_unsigned_policy(
+        &realm,
+        platform::realm::RealmPolicy {
+            membership: mode,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let config = LoranConfig::default();
     let delivery = delivery_encryptor(&config).unwrap();
     let authority = ManagedInvites::new(&config, "provider.example".into()).unwrap();
@@ -98,7 +112,7 @@ async fn owner_bootstraps_once_then_two_actrs_redeem_their_own_invitations() {
     let profile: Value = json!({
         "schema":"actr.app/v1","sequence":1,
         "app":{"name":realm,"display_name":"Managed","application_template_id":"managed","status":"active"},
-        "policy":{"membership":"invite-only"},
+        "policy":{"membership":mode},
         "issuer":{"url":"https://provider.example/issuer","keys":[]},
         "provider":{"id":"provider.example","signaling":[],"ice":[]},
         "issued_at":"2026-12-03T00:00:00Z",
@@ -117,7 +131,7 @@ async fn owner_bootstraps_once_then_two_actrs_redeem_their_own_invitations() {
         dependency_services: BTreeMap::from([("dependency".into(), dependency)]),
         placements: BTreeMap::from([(primary, pool_a), (dependency, pool_b)]),
         realm_profile: profile.clone(),
-        agent_redeems_invite: true,
+        agent_redeems_invite: mode == MembershipMode::InviteOnly,
     })
     .unwrap();
     sqlx::query("INSERT INTO realm_profile(realm,sequence,digest,document,accepted_at) VALUES (?1,1,'fixture',?2,1)")
@@ -150,7 +164,9 @@ async fn owner_bootstraps_once_then_two_actrs_redeem_their_own_invitations() {
         .unwrap();
     assert_eq!(recovered.owner_invite.as_deref(), Some(invite.as_str()));
     let mut plan = creation.managed_plan;
-    plan.service_invites = owner_codes([primary.to_string(), dependency.to_string()]);
+    if mode == MembershipMode::InviteOnly {
+        plan.service_invites = owner_codes([primary.to_string(), dependency.to_string()]);
+    }
     let proof = || {
         signed(
             MembershipOp::AuthorizeManagedServices,
@@ -193,6 +209,25 @@ async fn owner_bootstraps_once_then_two_actrs_redeem_their_own_invitations() {
             .owner_invite
             .is_none()
     );
+    let wrong_mode = signed(
+        MembershipOp::AuthorizeManagedServices,
+        &realm,
+        &owner,
+        |request| {
+            let mut other = plan.clone();
+            other.service_invites = if mode == MembershipMode::Open {
+                owner_codes([primary.to_string(), dependency.to_string()])
+            } else {
+                BTreeMap::new()
+            };
+            request.managed_plan = Some(other);
+        },
+    );
+    assert!(
+        authorize_with_delivery("provider.example", &delivery, operation, wrong_mode)
+            .await
+            .is_err()
+    );
     authorize_with_delivery("provider.example", &delivery, operation, proof())
         .await
         .unwrap();
@@ -204,6 +239,40 @@ async fn owner_bootstraps_once_then_two_actrs_redeem_their_own_invitations() {
             .await
             .unwrap()
     );
+
+    if mode == MembershipMode::Open {
+        let replay = authorize_with_delivery("provider.example", &delivery, operation, proof())
+            .await
+            .unwrap();
+        assert!(!replay.agent_redeems_invite);
+        let saved: String = sqlx::query_scalar(
+            "SELECT dispatch FROM asp_application_dispatch WHERE operation_id=?1",
+        )
+        .bind(operation.to_string())
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(saved, dispatch);
+        let invites: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM asp_service_invite WHERE application_operation=?1",
+        )
+        .bind(operation.to_string())
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(invites, 0);
+        let guest = SigningKey::from_bytes(&[40; 32]).verifying_key().to_bytes();
+        let viewer = membership::join_open(
+            &realm,
+            &guest,
+            "Guest",
+            membership::Limits::from(&config.realm),
+        )
+        .await
+        .unwrap();
+        assert_eq!(viewer["role"], "viewer");
+        return;
+    }
 
     let task_a = task(primary, pool_a, kind_a, &digest_a, &realm, &profile);
     let task_b = task(dependency, pool_b, kind_b, &digest_b, &realm, &profile);

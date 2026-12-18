@@ -297,11 +297,19 @@ the original source IDs.
 In Loran Admin, open **Services → ASP** and click **Prepare Service** for
 each Service in the application template. Choose a supported online pool and
 resource budget for each Service. Preparation verifies and caches the release
-and reserves that pool's ASP budget. In **Applications**, choose **Create with
-prepared Service**, select the template, and match each Service package to a
+and reserves that pool's ASP budget. In **Applications**, choose **Create app**,
+select the template and match each Service package to a
 prepared Service. Each Service runs in its own selected pool; multiple Services
-may use different pools. Applications with multiple managed Services require
-an Open Realm.
+may use different pools. Both join policies support multiple Services.
+
+When `/admin/api/capabilities` advertises `managed_application_open_join`,
+Console can request `open: true` with its `owner_device_public_key` during
+inline creation and when replaying the resolved Service IDs. Omission on
+inline creation keeps the application invite-only. In both modes the Owner
+claims its device and signs the frozen deployment plan. For Open Join,
+the Owner submits an empty `service_invites` map. Services use Open Join
+against the signed App Profile. Visitors can join as Viewers using the
+application address without an invitation.
 
 Creating an Application atomically claims the selected prepared Services
 before publishing the Realm, without reserving their budgets a second time.

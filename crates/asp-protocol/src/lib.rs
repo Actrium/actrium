@@ -177,6 +177,10 @@ pub struct InlineApplication {
     pub snapshot_id: Option<String>,
     pub services: BTreeMap<String, InlineService>,
     pub owner_device_public_key: String,
+    /// Open Join still requires the creating Owner to authorize the deployment.
+    /// Omit false so pre-existing inline request fingerprints remain valid.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
     #[serde(default)]
     pub connection_overrides: Option<actr_protocol::app_profile::ConnectionOverrides>,
 }
