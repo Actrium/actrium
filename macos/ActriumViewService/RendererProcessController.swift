@@ -310,7 +310,7 @@ final class RendererProcessController {
 
     private let arguments: Arguments
     private let connection: IPCHelperConnection
-    private var serviceCalls: [UUID: (RealmServiceReply) -> Void] = [:]
+    private let serviceCalls = RealmServicePendingCalls()
     private lazy var realmDiscovery = RealmDiscoveryClient(connection: connection)
     private lazy var localStorage = GuestLocalStorageClient(connection: connection)
 
@@ -454,16 +454,15 @@ final class RendererProcessController {
         let request = call.withOpenDeadline(openDeadline)
         do {
             try controller.sendRealmServiceCall(request, tabId: tabId)
-            controller.serviceCalls[request.id] = reply
-            let deadline = request.upload?.action == .open
-                ? openDeadline : .now() + .milliseconds(request.timeoutMs)
-            DispatchQueue.main.asyncAfter(deadline: deadline) { [weak controller] in
-                guard let controller, let pending = controller.serviceCalls.removeValue(forKey: request.id) else {
-                    return
+            controller.serviceCalls.register(
+                request: request,
+                openDeadline: openDeadline,
+                reply: reply,
+                onTimeout: { [weak controller] in
+                    controller?.realmServiceTimeout(request, tabId: tabId)
+                        ?? RealmServiceFailure(code: "realm_service_timeout", message: "The Service call timed out.")
                 }
-                let failure = controller.realmServiceTimeout(request, tabId: tabId)
-                pending(RealmServiceReply(id: request.id, failure: failure))
-            }
+            )
         } catch {
             reply(RealmServiceReply(id: call.id, failure: RealmServiceFailure(error: error)))
         }
@@ -674,7 +673,7 @@ final class RendererProcessController {
                 guard let response = try? JSONDecoder().decode(RealmServiceReply.self, from: Data(json.utf8)) else {
                     return
                 }
-                self.serviceCalls.removeValue(forKey: response.id)?(response)
+                self.serviceCalls.complete(with: response)
                 return
             }
             if name == RealmServiceEventSubscription.responseEvent,

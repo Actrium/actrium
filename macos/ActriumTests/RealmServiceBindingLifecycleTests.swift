@@ -933,4 +933,147 @@ struct RealmServiceBindingLifecycleTests {
         #expect(sentTimeout > 0)
         #expect(sentTimeout < 200)
     }
+
+    @Test func rendererPendingCallsDeliversHostSetupErrorArrivingJustAfterOriginalDeadline() async throws {
+        let pending = RealmServicePendingCalls()
+        let ordinaryCall = RealmServiceCall(
+            id: UUID(),
+            route: "CreateResponse",
+            payload: Data("hi".utf8),
+            timeoutMs: 60
+        )
+        let uploadOpenCall = RealmServiceCall(
+            id: UUID(),
+            route: "UploadOpen",
+            payload: Data(),
+            timeoutMs: 60,
+            upload: .init(action: .open, reloadKey: 1, id: nil, streamId: nil, chunkSize: nil)
+        )
+        // Ordinary RPCs get bounded Renderer reply grace without altering the Host timeout;
+        // upload open keeps its exact deadline.
+        #expect(ordinaryCall.timeoutMs == 60)
+        #expect(ordinaryCall.rendererReplyTimeoutMilliseconds() == 60 + RealmServiceCall.ordinaryReplyGraceMs)
+        #expect(uploadOpenCall.rendererReplyTimeoutMilliseconds() == 60)
+
+        let deliveredReply: RealmServiceReply = await withCheckedContinuation { continuation in
+            let openDeadline = DispatchTime.now() + .milliseconds(ordinaryCall.timeoutMs)
+            pending.register(
+                request: ordinaryCall,
+                openDeadline: openDeadline,
+                ordinaryReplyGraceMs: 250,
+                reply: { reply in
+                    continuation.resume(returning: reply)
+                },
+                onTimeout: {
+                    RealmServiceFailure(code: "realm_service_timeout", message: "The Service call timed out.")
+                }
+            )
+
+            // Simulate Host receiving the IPC slightly later and running its own 60 ms
+            // RealmServiceCallDeadline, so its detailed setup error arrives just after
+            // the Renderer's original 60 ms mark (~85 ms).
+            Task {
+                try? await Task.sleep(for: .milliseconds(25))
+                let hostDeadline = RealmServiceCallDeadline(timeoutMs: ordinaryCall.timeoutMs)
+                do {
+                    _ = try await hostDeadline.waitForConnection(
+                        operation: {
+                            try await Task.sleep(for: .seconds(5))
+                            return "never-ready"
+                        },
+                        lastFailure: {
+                            ActrBindings.ActrError.Unavailable(msg: "Peer has no usable RPC channel")
+                        }
+                    )
+                } catch {
+                    let failure = RealmServiceFailure(serviceError: error)
+                    let completed = pending.complete(with: RealmServiceReply(id: ordinaryCall.id, failure: failure))
+                    #expect(completed)
+                }
+            }
+        }
+
+        let failure = try #require(deliveredReply.failure)
+        #expect(failure.code != "realm_service_timeout")
+        #expect(failure.message.contains("60 ms"))
+        #expect(failure.message.contains("Peer has no usable RPC channel"))
+
+        // If the Host never replies, the Renderer still enforces its bounded grace timeout.
+        let silentCall = RealmServiceCall(
+            id: UUID(),
+            route: "CreateResponse",
+            payload: Data(),
+            timeoutMs: 30
+        )
+        let timedOutReply: RealmServiceReply = await withCheckedContinuation { continuation in
+            pending.register(
+                request: silentCall,
+                openDeadline: DispatchTime.now() + .milliseconds(silentCall.timeoutMs),
+                ordinaryReplyGraceMs: 40,
+                reply: { reply in
+                    continuation.resume(returning: reply)
+                },
+                onTimeout: {
+                    RealmServiceFailure(code: "realm_service_timeout", message: "The Service call timed out.")
+                }
+            )
+        }
+        #expect(timedOutReply.failure?.code == "realm_service_timeout")
+        #expect(!pending.complete(with: RealmServiceReply(id: silentCall.id, payload: Data())))
+    }
+
+    @Test func freshStartupClearsPreviousAttemptFailureWhileJoinersSeeCurrentAttemptFailure() async throws {
+        actor SetupTrackerBox {
+            var tracker = RealmServiceSetupFailureTracker()
+
+            func begin(_ id: UUID) { tracker.beginAttempt(id) }
+            func record(_ error: Error, for id: UUID) { tracker.record(error, for: id) }
+            func current() -> Error? { tracker.currentError }
+        }
+
+        let box = SetupTrackerBox()
+        let firstAttempt = UUID()
+        let firstError = ActrBindings.ActrError.Unavailable(msg: "Peer has no usable RPC channel (attempt 1)")
+
+        // Attempt 1 records a peer preparation failure; a caller joining Attempt 1
+        // observes that failure if its deadline expires.
+        await box.begin(firstAttempt)
+        await box.record(firstError, for: firstAttempt)
+        let joinedDeadline = RealmServiceCallDeadline(timeoutMs: 40)
+        do {
+            _ = try await joinedDeadline.waitForConnection(
+                operation: {
+                    try await Task.sleep(for: .seconds(5))
+                    return "attempt-1"
+                },
+                lastFailure: { await box.current() }
+            )
+            Issue.record("Caller joining attempt 1 must time out.")
+        } catch let error as RealmServiceError {
+            #expect(error.message.contains("attempt 1"))
+        }
+
+        // Attempt 2 starts fresh and times out during node startup or first discovery
+        // before recording any failure; it must not surface Attempt 1's stale error.
+        let secondAttempt = UUID()
+        await box.begin(secondAttempt)
+        // Even a late callback tagged with Attempt 1 must not overwrite Attempt 2.
+        await box.record(firstError, for: firstAttempt)
+
+        let secondDeadline = RealmServiceCallDeadline(timeoutMs: 40)
+        do {
+            _ = try await secondDeadline.waitForConnection(
+                operation: {
+                    try await Task.sleep(for: .seconds(5))
+                    return "attempt-2"
+                },
+                lastFailure: { await box.current() }
+            )
+            Issue.record("Attempt 2 must time out when node startup stalls.")
+        } catch let error as RealmServiceError {
+            #expect(error.message == "The Realm's selected Service did not become ready within 40 ms.")
+            #expect(!error.message.contains("attempt 1"))
+            #expect(!error.message.contains("Peer has no usable RPC channel"))
+        }
+    }
 }

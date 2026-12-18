@@ -11,6 +11,42 @@ struct RealmServiceError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// Scopes the last setup failure to the active startup attempt so callers
+/// joining the same startup share its error while a fresh startup never
+/// reports a stale failure from an earlier attempt.
+nonisolated struct RealmServiceSetupFailureTracker: Sendable {
+    private var currentAttemptID: UUID?
+    private var lastFailure: (attemptID: UUID, error: Error)?
+
+    var currentError: Error? {
+        guard let currentAttemptID, lastFailure?.attemptID == currentAttemptID else {
+            return nil
+        }
+        return lastFailure?.error
+    }
+
+    mutating func beginAttempt(_ id: UUID) {
+        currentAttemptID = id
+        lastFailure = nil
+    }
+
+    mutating func record(_ error: Error, for attemptID: UUID) {
+        guard currentAttemptID == attemptID else { return }
+        lastFailure = (attemptID, error)
+    }
+
+    mutating func clear(for attemptID: UUID? = nil) {
+        if let attemptID {
+            if lastFailure?.attemptID == attemptID {
+                lastFailure = nil
+            }
+        } else {
+            currentAttemptID = nil
+            lastFailure = nil
+        }
+    }
+}
+
 /// Enforces one monotonic deadline across connection setup and RPC dispatch
 /// so an expired call surfaces the last setup failure promptly and never
 /// dispatches a late request.
@@ -1035,7 +1071,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private let eventPeers = RealmServiceEventPeerController()
     private var startup: (id: UUID, task: Task<RuntimeConnection, Error>)?
     private var recovery: (id: UUID, task: Task<RuntimeConnection, Error>, discoversTarget: Bool)?
-    private var lastSetupFailure: Error?
+    private var setupFailures = RealmServiceSetupFailureTracker()
     private nonisolated let publishedRuntimeID = OSAllocatedUnfairLock<UUID?>(initialState: nil)
     /// The detached old session retained while a verified Local Front
     /// replacement attaches. Ordinary calls stay blocked until commit/rollback.
@@ -1181,7 +1217,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let eventGeneration = await eventPeers.activeGeneration()
         let connection = try await deadline.waitForConnection(
             operation: { try await self.selectReplyConnection(eventGeneration: eventGeneration) },
-            lastFailure: { await self.lastSetupFailure }
+            lastFailure: { await self.setupFailures.currentError }
         )
         guard !stopped else { throw CancellationError() }
         do {
@@ -1252,7 +1288,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             let setupDeadline = RealmServiceCallDeadline(timeoutMs: Int(clamping: initialRemaining))
             let peer = try await setupDeadline.waitForConnection(
                 operation: { try await self.selectReplyConnection(eventGeneration: generation) },
-                lastFailure: { await self.lastSetupFailure }
+                lastFailure: { await self.setupFailures.currentError }
             )
             guard let remaining = request.remainingOpenMilliseconds() else { throw ActrBindings.ActrError.TimedOut }
             guard publishedRuntimeID.withLock({ $0 == peer.id }) else {
@@ -1976,6 +2012,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         guard !stopped else { throw CancellationError() }
         if let startup { return try await startup.task.value }
         let id = UUID()
+        setupFailures.beginAttempt(id)
         let task = Task {
             let membership = try RealmIdentityStore().membership(
                 realm: connection.realm, providerId: connection.providerId, issuer: connection.issuerURL
@@ -2000,7 +2037,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             }
             let reference = try await configured.start()
             do {
-                let connection = try await openConnection(using: reference)
+                let connection = try await openConnection(using: reference, attemptID: id)
                 do {
                     try Task.checkCancellation()
                 } catch {
@@ -2029,13 +2066,13 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         }
     }
 
-    private func recordSetupFailure(_ error: Error, phase: String) {
-        lastSetupFailure = error
+    private func recordSetupFailure(_ error: Error, phase: String, attemptID: UUID) {
+        setupFailures.record(error, for: attemptID)
         AppLogger.reactNative.warning("Realm Service \(phase) failed: \(error.localizedDescription)")
     }
 
-    private func clearSetupFailure() {
-        lastSetupFailure = nil
+    private func clearSetupFailure(attemptID: UUID) {
+        setupFailures.clear(for: attemptID)
     }
 
     private static func isRetryableDiscoveryError(_ error: Error) -> Bool {
@@ -2209,21 +2246,31 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     /// Allow the selected Service time to become discoverable after startup,
     /// then prepare the discovered peer separately.
-    private func openConnection(using reference: ActrRefWrapper) async throws -> RuntimeConnection {
-        try await Self.openConnection(
+    private func openConnection(
+        using reference: ActrRefWrapper,
+        attemptID: UUID? = nil
+    ) async throws -> RuntimeConnection {
+        let activeAttemptID: UUID
+        if let attemptID {
+            activeAttemptID = attemptID
+        } else {
+            activeAttemptID = UUID()
+            setupFailures.beginAttempt(activeAttemptID)
+        }
+        return try await Self.openConnection(
             isStopped: { await self.stopped },
             discover: { try await self.findService(using: reference) },
             prepare: { target, timeoutMs in
                 try await self.openConnection(using: reference, target: target, timeoutMs: timeoutMs)
             },
             onDiscoveryFailure: { error in
-                await self.recordSetupFailure(error, phase: "discovery")
+                await self.recordSetupFailure(error, phase: "discovery", attemptID: activeAttemptID)
             },
             onPreparationFailure: { error in
-                await self.recordSetupFailure(error, phase: "peer preparation")
+                await self.recordSetupFailure(error, phase: "peer preparation", attemptID: activeAttemptID)
             },
             onClearFailure: {
-                await self.clearSetupFailure()
+                await self.clearSetupFailure(attemptID: activeAttemptID)
             }
         )
     }
@@ -2262,7 +2309,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     func stop() async {
         stopped = true
-        lastSetupFailure = nil
+        setupFailures.clear()
         uploads.removeAll()
         publishedRuntimeID.withLock { $0 = nil }
         replyPeerMonitor?.cancel()
