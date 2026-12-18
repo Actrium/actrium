@@ -1,6 +1,7 @@
 import ActrBindings
 import ActriumIPC
 import Foundation
+import os
 import Testing
 @testable import Actrium
 
@@ -763,5 +764,173 @@ struct RealmServiceBindingLifecycleTests {
         #expect(reference.peer == originalTarget)
         let selectedPeer = await controller.peer
         #expect(selectedPeer == originalTarget)
+    }
+
+    @Test func openConnectionFailsPromptlyWhenPeerPreparationIsUnavailable() async throws {
+        let counts = OSAllocatedUnfairLock(initialState: (discoveries: 0, preparations: 0, discoveryFailures: 0, preparationFailures: 0))
+        let underlying = ActrBindings.ActrError.Unavailable(msg: "Peer has no usable RPC channel (WebRTC: PeerConnectionBuildFailed)")
+
+        do {
+            _ = try await RealmServiceBinding.openConnection(
+                timeout: .seconds(5),
+                retryDelay: .milliseconds(50),
+                discover: {
+                    counts.withLock { $0.discoveries += 1 }
+                    return "service-peer"
+                },
+                prepare: { _, _ in
+                    counts.withLock { $0.preparations += 1 }
+                    throw underlying
+                },
+                onDiscoveryFailure: { _ in
+                    counts.withLock { $0.discoveryFailures += 1 }
+                },
+                onPreparationFailure: { _ in
+                    counts.withLock { $0.preparationFailures += 1 }
+                }
+            )
+            Issue.record("Unavailable peer preparation must fail promptly.")
+        } catch let error as ActrBindings.ActrError {
+            guard case .Unavailable(let message) = error else {
+                Issue.record("Expected Unavailable error, got \(error).")
+                return
+            }
+            #expect(message.contains("PeerConnectionBuildFailed"))
+        }
+
+        let recorded = counts.withLock { $0 }
+        #expect(recorded.discoveries == 1)
+        #expect(recorded.preparations == 1)
+        #expect(recorded.discoveryFailures == 0)
+        #expect(recorded.preparationFailures == 1)
+    }
+
+    @Test func openConnectionRetriesDiscoveryAndTransientPreparationSeparately() async throws {
+        let counts = OSAllocatedUnfairLock(initialState: (discoveries: 0, preparations: 0, discoveryFailures: 0, preparationFailures: 0))
+
+        let connected = try await RealmServiceBinding.openConnection(
+            timeout: .seconds(5),
+            retryDelay: .milliseconds(10),
+            discover: {
+                let attempt = counts.withLock { state -> Int in
+                    state.discoveries += 1
+                    return state.discoveries
+                }
+                if attempt < 3 {
+                    throw ActrBindings.ActrError.NotFound(msg: "Service not registered yet")
+                }
+                return "service-peer"
+            },
+            prepare: { target, _ in
+                let attempt = counts.withLock { state -> Int in
+                    state.preparations += 1
+                    return state.preparations
+                }
+                if attempt == 1 {
+                    throw ActrBindings.ActrError.TimedOut
+                }
+                return "connected:\(target)"
+            },
+            onDiscoveryFailure: { _ in
+                counts.withLock { $0.discoveryFailures += 1 }
+            },
+            onPreparationFailure: { _ in
+                counts.withLock { $0.preparationFailures += 1 }
+            }
+        )
+
+        #expect(connected == "connected:service-peer")
+        let recorded = counts.withLock { $0 }
+        #expect(recorded.discoveries == 3)
+        #expect(recorded.preparations == 2)
+        #expect(recorded.discoveryFailures == 2)
+        #expect(recorded.preparationFailures == 1)
+    }
+
+    @Test func openConnectionStopsAfterBoundedTransientPreparationRetriesWithoutRediscovering() async throws {
+        let counts = OSAllocatedUnfairLock(initialState: (discoveries: 0, preparations: 0, preparationFailures: 0))
+
+        do {
+            _ = try await RealmServiceBinding.openConnection(
+                timeout: .seconds(5),
+                retryDelay: .milliseconds(10),
+                discover: {
+                    counts.withLock { $0.discoveries += 1 }
+                    return "service-peer"
+                },
+                prepare: { _, _ in
+                    counts.withLock { $0.preparations += 1 }
+                    throw ActrBindings.ActrError.TimedOut
+                },
+                onPreparationFailure: { _ in
+                    counts.withLock { $0.preparationFailures += 1 }
+                }
+            )
+            Issue.record("Repeated peer preparation timeouts must fail after bounded retries.")
+        } catch ActrBindings.ActrError.TimedOut {
+            // Expected.
+        }
+
+        let recorded = counts.withLock { $0 }
+        #expect(recorded.discoveries == 1)
+        #expect(recorded.preparations == 2)
+        #expect(recorded.preparationFailures == 2)
+    }
+
+    @Test func callDeadlineSurfacesSetupFailureWithoutCancellingSharedStartupOrDispatchingLateRpc() async throws {
+        let sharedStartupFinished = OSAllocatedUnfairLock(initialState: false)
+        let dispatched = OSAllocatedUnfairLock(initialState: false)
+        let sharedStartup = Task<String, Error> {
+            try await Task.sleep(for: .milliseconds(250))
+            sharedStartupFinished.withLock { $0 = true }
+            return "shared-connection"
+        }
+
+        let deadline = RealmServiceCallDeadline(timeoutMs: 60)
+        do {
+            _ = try await deadline.waitForConnection(
+                operation: { try await sharedStartup.value },
+                lastFailure: {
+                    ActrBindings.ActrError.Unavailable(msg: "Peer has no usable RPC channel")
+                }
+            )
+            Issue.record("Call waiting past its deadline must time out.")
+        } catch let error as RealmServiceError {
+            #expect(error.message.contains("60 ms"))
+            #expect(error.message.contains("Peer has no usable RPC channel"))
+        }
+
+        // An expired deadline must never dispatch a late RPC.
+        do {
+            _ = try await deadline.dispatch { _ in
+                dispatched.withLock { $0 = true }
+                return Data()
+            }
+            Issue.record("Expired deadline must refuse late RPC dispatch.")
+        } catch ActrBindings.ActrError.TimedOut {
+            // Expected.
+        }
+        #expect(!dispatched.withLock { $0 })
+
+        // The caller's timeout must not cancel the shared startup task.
+        let connection = try await sharedStartup.value
+        #expect(connection == "shared-connection")
+        #expect(sharedStartupFinished.withLock { $0 })
+    }
+
+    @Test func callDeadlinePassesRemainingBudgetToDispatch() async throws {
+        let deadline = RealmServiceCallDeadline(timeoutMs: 200)
+        _ = try await deadline.waitForConnection(
+            operation: {
+                try await Task.sleep(for: .milliseconds(60))
+                return "ready"
+            },
+            lastFailure: { nil }
+        )
+        let sentTimeout = try await deadline.dispatch { remainingMs in
+            remainingMs
+        }
+        #expect(sentTimeout > 0)
+        #expect(sentTimeout < 200)
     }
 }
