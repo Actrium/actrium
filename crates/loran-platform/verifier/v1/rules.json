@@ -87,6 +87,7 @@
       "capability_classes": {
         "actr.call": "POSSIBLE_EGRESS",
         "actr.receive": "NO_EGRESS",
+        "host:wasm.data-stream": "POSSIBLE_EGRESS",
         "net.http": "POSSIBLE_EGRESS",
         "net.https": "POSSIBLE_EGRESS",
         "wasi.data.read-only": "NO_EGRESS",
@@ -102,6 +103,7 @@
         "actr.stream.send": "POSSIBLE_EGRESS",
         "fs.data.read-only": "NO_EGRESS",
         "fs.data.read-write": "POSSIBLE_EGRESS",
+        "host:oci.guest-log": "POSSIBLE_EGRESS",
         "net.http": "POSSIBLE_EGRESS",
         "net.https": "POSSIBLE_EGRESS"
       }
