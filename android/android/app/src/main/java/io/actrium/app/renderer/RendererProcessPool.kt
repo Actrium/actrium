@@ -1,5 +1,7 @@
 package io.actrium.app.renderer
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -31,7 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - fixed slots (`:renderer0..3`); a free slot is used first, otherwise an
  *    idle slot (no tabs) is evicted;
  *  - process death is surfaced through the ServiceConnection and reported to
- *    [onRendererCrashed] so the shell can offer a reload.
+ *    [onRendererExited] so the shell can reload or explain it.
  */
 data class RendererTabAttachment(
     val tabId: String,
@@ -47,9 +49,24 @@ enum class RendererAttachResult {
     INVALIDATED,
 }
 
+/** How a renderer process stopped serving its tabs. */
+enum class RendererExitKind {
+    /** The OS reclaimed a cached process (LMKD, MIUI memory service). The
+     *  live guest state is lost, but the renderer did not fail; the shell
+     *  should reload the tab silently instead of showing a crash. */
+    RECLAIMED,
+
+    /** The process crashed, ANR'd, or failed to start. Surface the failure. */
+    CRASHED,
+}
+
 class RendererProcessPool(
     private val context: Context,
-    private val onRendererCrashed: (fingerprint: String, attachments: Set<RendererTabAttachment>) -> Unit,
+    private val onRendererExited: (
+        fingerprint: String,
+        attachments: Set<RendererTabAttachment>,
+        kind: RendererExitKind,
+    ) -> Unit,
     private val capabilityHandler: KeelCapabilityHandler,
     private val onTabClosed: (tabId: String) -> Unit = {},
     private val onTabInvalidated: (owner: RendererTabAttachment) -> Unit = {},
@@ -88,6 +105,10 @@ class RendererProcessPool(
 
         @Volatile
         var fingerprint: String? = null
+        /** Wall-clock mark of the current binding, used to match this slot's
+         *  exit record in ActivityManager history. */
+        @Volatile
+        var boundAtWallClockMs: Long = 0L
         val tabIds = ConcurrentHashMap.newKeySet<String>()
         val tabProfiles = ConcurrentHashMap<String, String>()
         val tabPackages = ConcurrentHashMap<String, ByteArray>()
@@ -1048,6 +1069,7 @@ class RendererProcessPool(
                     service.registerHost(hostCallback(slot, service))
                     slot.service = service
                     slot.fingerprint = fingerprint
+                    slot.boundAtWallClockMs = System.currentTimeMillis()
                 } catch (e: Exception) {
                     AppLog.e(TAG, e) { "failed to initialize renderer callback ${slot.serviceClass.simpleName}" }
                     synchronized(slot) { slot.service = null }
@@ -1168,6 +1190,7 @@ class RendererProcessPool(
         execute {
             if (slot.connection !== connection) return@execute
             val fingerprint = slot.fingerprint ?: return@execute
+            val boundAtWallClockMs = slot.boundAtWallClockMs
             // Capture cleanup targets in the same lock that clears the slot.
             // Publication either wins and is included here, or observes the
             // cleared slot and cannot publish after process death.
@@ -1181,6 +1204,7 @@ class RendererProcessPool(
                 slot.connection = null
                 slot.service = null
                 slot.fingerprint = null
+                slot.boundAtWallClockMs = 0L
                 slot.tabIds.clear()
                 slot.tabProfiles.clear()
                 slot.tabPackages.clear()
@@ -1191,14 +1215,55 @@ class RendererProcessPool(
                 slot.adoptionPublicationTrackers.clear()
                 Pair(affectedTabs, pendingAdoptions)
             }
+            val exitKind = classifyRendererExit(readRendererExitInfo(slot, boundAtWallClockMs))
             AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=${affectedTabs.map { it.tabId }}" }
             runCatching { appContext.unbindService(connection) }
             pendingAdoptions.forEach {
                 it.terminate("The renderer disconnected during adoption", true)
             }
-            mainHandler.post { onRendererCrashed(fingerprint, affectedTabs) }
+            mainHandler.post { onRendererExited(fingerprint, affectedTabs, exitKind) }
         }
     }
+
+    /** Finds the OS exit record for this renderer process, written after the
+     *  process died. It distinguishes a real crash from an LMKD/MIUI reclaim. */
+    private fun readRendererExitInfo(slot: Slot, sinceWallClockMs: Long): ApplicationExitInfo? {
+        val manager = appContext.getSystemService(ActivityManager::class.java) ?: return null
+        val processName = rendererProcessName(slot)
+        return runCatching {
+            manager.getHistoricalProcessExitReasons(appContext.packageName, 0, 10)
+        }.getOrDefault(emptyList()).firstOrNull {
+            it.processName == processName && it.timestamp >= sinceWallClockMs
+        }
+    }
+
+    /** A system reclaim is not a renderer failure: the process was cached and
+     *  the platform needed the memory back, so the shell reloads silently.
+     *  Crashes and ANRs keep the crash surface; a missing reason is treated
+     *  as a reclaim because it is not evidence of a renderer bug. */
+    private fun classifyRendererExit(entry: ApplicationExitInfo?): RendererExitKind {
+        if (entry == null || entry.reason == ApplicationExitInfo.REASON_UNKNOWN) {
+            // MIUI sometimes records the exit before filling in the reason.
+            return RendererExitKind.RECLAIMED
+        }
+        return when (entry.reason) {
+            ApplicationExitInfo.REASON_LOW_MEMORY,
+            ApplicationExitInfo.REASON_SIGNALED,
+            -> RendererExitKind.RECLAIMED
+
+            ApplicationExitInfo.REASON_OTHER ->
+                if (entry.importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE) {
+                    RendererExitKind.RECLAIMED
+                } else {
+                    RendererExitKind.CRASHED
+                }
+
+            else -> RendererExitKind.CRASHED
+        }
+    }
+
+    private fun rendererProcessName(slot: Slot): String =
+        "${appContext.packageName}:renderer${slot.serviceClass.simpleName.takeLast(1)}"
 
     companion object {
         private const val TAG = "RendererProcessPool"

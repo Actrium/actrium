@@ -52,6 +52,7 @@ import io.actrium.app.data.repository.BrowserDataRepository
 import io.actrium.app.data.sync.BrowserSyncStack
 import io.actrium.app.databinding.ActivityHomeBinding
 import io.actrium.app.renderer.RendererAttachResult
+import io.actrium.app.renderer.RendererExitKind
 import io.actrium.app.renderer.RendererProcessPool
 import io.actrium.app.renderer.RendererTabAttachment
 import io.actrium.app.renderer.KeelCapabilityResult
@@ -152,13 +153,26 @@ class HomeActivity : AppCompatActivity() {
     private val rendererPool: RendererProcessPool by lazy {
         RendererProcessPool(
             context = applicationContext,
-            onRendererCrashed = { fingerprint, attachments ->
+            onRendererExited = { fingerprint, attachments, exitKind ->
+                val affectedTabIds = attachments.map { it.tabId }
+                val displayedBeforeExit = displayedContentTabId
                 attachments.forEach(::closeInvalidatedGuestSession)
-                presentError(
-                    "Renderer Crashed",
-                    "The renderer process for $fingerprint exited unexpectedly " +
-                        "(tabs: ${attachments.joinToString { it.tabId }}). Reload the address to retry.",
-                )
+                when (exitKind) {
+                    // A system reclaim is not a renderer failure: reload the
+                    // affected tabs silently, on resume if the app is hidden.
+                    RendererExitKind.RECLAIMED -> {
+                        reclaimedTabIds += affectedTabIds
+                        if (displayedBeforeExit != null && displayedBeforeExit in affectedTabIds) {
+                            reclaimedDisplayedTabId = displayedBeforeExit
+                        }
+                        resumeReclaimedTabs()
+                    }
+                    RendererExitKind.CRASHED -> presentError(
+                        "Renderer Crashed",
+                        "The renderer process for $fingerprint exited unexpectedly " +
+                            "(tabs: ${attachments.joinToString { it.tabId }}). Reload the address to retry.",
+                    )
+                }
             },
             capabilityHandler = capabilityBroker,
             onTabClosed = { tabId -> closeGuestSessions(setOf(tabId)) },
@@ -236,6 +250,11 @@ class HomeActivity : AppCompatActivity() {
     private var inviteDialog: AlertDialog? = null
     private var errorDialog: AlertDialog? = null
     private var latestGuestAttachRevision: String? = null
+    /** Tabs whose renderer the OS reclaimed. The visible one reattaches on
+     *  resume; the others restore lazily when the user selects them. */
+    private val reclaimedTabIds = mutableSetOf<String>()
+    /** The tab that owned the content area when its renderer was reclaimed. */
+    private var reclaimedDisplayedTabId: String? = null
     private var awaitingOverviewResult = false
     private var overviewSelectionVersion = 0L
     private lateinit var startPageView: StartPageView
@@ -465,6 +484,63 @@ class HomeActivity : AppCompatActivity() {
             // Refresh Forward once the attach publishes the tab.
             onComplete = { _, _, _ -> updateNavButtons() },
         )
+    }
+
+    /**
+     * Silently restores the visible guest after the OS reclaimed its renderer
+     * process. Runs on resume: respawning a renderer while the app is hidden
+     * would only invite another reclaim. Other evicted tabs stay loaded in
+     * [GuestTabStore] and reattach lazily when the user selects them.
+     */
+    private fun resumeReclaimedTabs(
+        isResumed: Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+    ) {
+        if (reclaimedTabIds.isEmpty()) return
+        if (!isResumed) return
+        val tabId = reclaimedDisplayedTabId?.takeIf { it in reclaimedTabIds }
+            ?: GuestTabStore.activeTabId?.takeIf { it in reclaimedTabIds }
+            ?: run {
+                reclaimedTabIds.clear()
+                reclaimedDisplayedTabId = null
+                return
+            }
+        if (currentWebTabId != null) {
+            // The content area shows a web tab; the evicted guest is not
+            // visible and restores when the user selects it again.
+            reclaimedTabIds.clear()
+            reclaimedDisplayedTabId = null
+            return
+        }
+        val tab = GuestTabStore.tabs().firstOrNull { it.tabId == tabId } ?: run {
+            reclaimedTabIds.clear()
+            reclaimedDisplayedTabId = null
+            return
+        }
+        val showing = guestSurfaceController.showingTabId
+        if (showing != null && showing != tab.tabId) {
+            // A different, healthy guest owns the content area; the reclaimed
+            // tab restores when the user selects it again.
+            reclaimedTabIds.clear()
+            reclaimedDisplayedTabId = null
+            return
+        }
+        AppLog.i(TAG) { "reloading reclaimed renderer tab ${tab.tabId} (${tab.address})" }
+        reclaimedTabIds.clear()
+        reclaimedDisplayedTabId = null
+        // The dead renderer's surface owner (or an attach that can never
+        // complete) must not block the new attachment.
+        if (showing == tab.tabId || guestSurfaceController.hasPendingGuest) {
+            guestSurfaceController.showBlank()
+        }
+        if (!tab.isLoaded) {
+            // A tab restored from disk has no verified package: resolve its
+            // address through the normal navigation path.
+            submitNavigation(tab.address)
+            return
+        }
+        reattachLoadedGuest(tab)
+        viewModel.displayAddress(tab.address)
+        syncCurrentEntry(tab.tabId, tab.address)
     }
 
     /**
@@ -1199,6 +1275,14 @@ class HomeActivity : AppCompatActivity() {
             awaitingOverviewResult = false
             applyOverviewChanges()
         }
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        // The lifecycle registry reaches RESUMED only after onResume has
+        // returned, so the silent renderer reload belongs here, where the
+        // activity is definitely resumed.
+        resumeReclaimedTabs(isResumed = true)
     }
 
     /** Applies what the tab overview changed while this activity was stopped:
