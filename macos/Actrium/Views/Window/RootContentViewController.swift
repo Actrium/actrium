@@ -2305,7 +2305,8 @@ struct MainWindowTabsView: View {
                     }
                     tabToolbarButton(
                         isBookmarked ? "star.fill" : "star",
-                        help: isBookmarked ? "Remove Bookmark" : "Add Bookmark"
+                        help: isBookmarked ? "Remove Bookmark" : "Add Bookmark",
+                        disabled: viewModel.bookmarkableTab == nil
                     ) {
                         toggleBookmark()
                     }
@@ -2477,7 +2478,7 @@ struct MainWindowTabsView: View {
     }
 
     private func toggleBookmark() {
-        guard let tab = viewModel.currentTab else { return }
+        guard let tab = viewModel.bookmarkableTab else { return }
 
         if isBookmarked {
             if let url = tab.url,

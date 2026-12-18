@@ -101,6 +101,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// Current tab loading progress (0.0 to 1.0)
     @Published var loadingProgress: Double = 0
 
+    @Published var bookmarkToEdit: Bookmark?
+
     // MARK: - Package Direct-Link Download (15-B B1)
     // Confirm-before-connect flow: confirm → download (size cap) → SHA-256 → import.
 
