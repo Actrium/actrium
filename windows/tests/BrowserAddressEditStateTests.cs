@@ -2,6 +2,8 @@ using Actrium.Windows;
 
 internal static class BrowserAddressEditStateTests
 {
+    private const string ComposedDraft = "prefix\u4e2d\u6587";
+
     public static Task RunAsync()
     {
         var tab = Guid.NewGuid();
@@ -37,11 +39,11 @@ internal static class BrowserAddressEditStateTests
         edit.Edit("prefix");
         edit.BeginComposition(edit.Text);
         edit.Bind(tab, "https://last/");
-        edit.EndComposition("prefix中文");
-        Check(edit.IsEditing && edit.Text == "prefix中文", "An IME result must survive an incoming URL.");
+        edit.EndComposition(ComposedDraft);
+        Check(edit.IsEditing && edit.Text == ComposedDraft, "An IME result must survive an incoming URL.");
         edit.BeginComposition(edit.Text);
-        edit.EndComposition("prefix中文");
-        Check(edit.Text == "prefix中文", "Cancelling a later composition must retain the existing draft.");
+        edit.EndComposition(ComposedDraft);
+        Check(edit.Text == ComposedDraft, "Cancelling a later composition must retain the existing draft.");
     }
 
     private static void CheckOverlay(BrowserAddressEditState edit, Guid tab)
@@ -49,7 +51,7 @@ internal static class BrowserAddressEditStateTests
         var draft = edit.Capture(1, 3)!;
         edit.EndEdit();
         edit.Bind(tab, "https://new/");
-        Check(edit.TryRestore(draft) && edit.Text == "prefix中文", "The same tab must recover its draft.");
+        Check(edit.TryRestore(draft) && edit.Text == ComposedDraft, "The same tab must recover its draft.");
         Check(draft.Start == 1 && draft.Length == 3, "An overlay must preserve the selection.");
         edit.EndEdit();
         var selected = edit.Capture(0, edit.Text.Length)!;
