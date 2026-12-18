@@ -29,8 +29,11 @@ struct PhoneTabListView: View {
     /// The new-group alert's draft name.
     @State private var isNewGroupAlertPresented = false
     @State private var groupNameDraft = ""
+    @State private var isTabGroupManagerPresented = false
     @State private var isSearchActive = false
     @State private var searchText = ""
+    @State private var isScrubbingGroups = false
+    @State private var groupBarWidth: CGFloat = 1
     @FocusState private var isSearchFieldFocused: Bool
     @Namespace private var segmentNamespace
 
@@ -106,6 +109,14 @@ struct PhoneTabListView: View {
                     }
                 }
             }
+            .sheet(isPresented: $isTabGroupManagerPresented) {
+                PhoneTabGroupManagerSheet(
+                    viewModel: viewModel,
+                    selectedGroupId: $selectedGroupId
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.hidden)
+            }
     }
 
     // MARK: - Top bar
@@ -125,10 +136,9 @@ struct PhoneTabListView: View {
 
                     Menu {
                         Button {
-                            groupNameDraft = ""
-                            isNewGroupAlertPresented = true
+                            isTabGroupManagerPresented = true
                         } label: {
-                            Label("New Tab Group", systemImage: "folder.badge.plus")
+                            Label("Manage Tab Groups", systemImage: "square.on.square")
                         }
 
                         Divider()
@@ -341,6 +351,7 @@ struct PhoneTabListView: View {
                 .accessibilityLabel("Done")
             }
         }
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isScrubbingGroups)
         .padding(.horizontal, 20)
         .padding(.top, 6)
         .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
@@ -413,6 +424,7 @@ struct PhoneTabListView: View {
     ) -> some View {
         let isSelected = selectedGroupId == id
         return Button {
+            guard !isScrubbingGroups else { return }
             withAnimation(.snappy(duration: 0.22)) {
                 selectedGroupId = id
             }
@@ -1010,5 +1022,249 @@ enum PhoneTabListFilter {
             bookmark.title.localizedCaseInsensitiveContains(query)
                 || bookmark.address.localizedCaseInsensitiveContains(query)
         }
+    }
+}
+
+private struct PhoneTabGroupManagerSheet: View {
+    @ObservedObject var viewModel: BrowserViewModel
+    @Binding var selectedGroupId: UUID?
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isEditing = false
+    @State private var isNewGroupAlertPresented = false
+    @State private var newGroupName = ""
+    @State private var renamingGroup: TabGroup?
+    @State private var renameDraft = ""
+
+    var body: some View {
+        VStack(spacing: 14) {
+            // Header: Edit pill | "Tab Groups" | Blue checkmark circle
+            ZStack {
+                Text("Tab Groups")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(ActriumTheme.label)
+
+                HStack {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(ActriumTheme.label)
+                            .frame(width: 36, height: 36)
+                            .background(
+                                Circle()
+                                    .fill(Color(.systemBackground))
+                                    .overlay(
+                                        Circle()
+                                            .stroke(Color(.separator).opacity(0.45), lineWidth: 1)
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+
+                    Spacer()
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(Color.accentColor))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Done")
+                }
+            }
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    // First default group: cannot be deleted or renamed
+                    defaultGroupRow
+
+                    ForEach(viewModel.tabGroups) { group in
+                        Divider()
+                            .padding(.leading, 52)
+                        customGroupRow(group)
+                    }
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color(.secondarySystemGroupedBackground))
+                )
+            }
+
+            // Bottom pill: "+ New Empty Tab Group"
+            Button {
+                newGroupName = ""
+                isNewGroupAlertPresented = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 24)
+
+                    Text("New Empty Tab Group")
+                        .font(.system(size: 16))
+                        .foregroundStyle(ActriumTheme.label)
+
+                    Spacer()
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .background(
+                    Capsule()
+                        .fill(Color(.secondarySystemGroupedBackground))
+                )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 20)
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .alert("New Tab Group", isPresented: $isNewGroupAlertPresented) {
+            TextField("Group name", text: $newGroupName)
+            Button("Cancel", role: .cancel) {}
+            Button("Add") {
+                let name = newGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { return }
+                let group = viewModel.createGroup(name: name)
+                selectedGroupId = group.id
+            }
+        }
+        .alert(
+            "Rename Tab Group",
+            isPresented: Binding(
+                get: { renamingGroup != nil },
+                set: { if !$0 { renamingGroup = nil } }
+            )
+        ) {
+            TextField("Group name", text: $renameDraft)
+            Button("Cancel", role: .cancel) {
+                renamingGroup = nil
+            }
+            Button("Save") {
+                if let group = renamingGroup {
+                    let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        viewModel.updateGroup(groupId: group.id, name: trimmed)
+                    }
+                }
+                renamingGroup = nil
+            }
+        }
+    }
+
+    private var defaultGroupRow: some View {
+        Button {
+            guard !isEditing else { return }
+            selectedGroupId = nil
+            dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "iphone")
+                    .font(.system(size: 17))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 24)
+
+                Text("No Tab Group")
+                    .font(.system(size: 16))
+                    .foregroundStyle(ActriumTheme.label)
+                    .lineLimit(1)
+
+                Spacer()
+
+                if selectedGroupId == nil {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func customGroupRow(_ group: TabGroup) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "square.on.square")
+                .font(.system(size: 17))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 24)
+
+            Text(group.name.isEmpty ? "Untitled" : group.name)
+                .font(.system(size: 16))
+                .foregroundStyle(ActriumTheme.label)
+                .lineLimit(1)
+
+            Spacer()
+
+            if isEditing {
+                Button {
+                    renameDraft = group.name
+                    renamingGroup = group
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Rename")
+
+                Button(role: .destructive) {
+                    deleteGroup(group)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Delete")
+            } else if selectedGroupId == group.id {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard !isEditing else { return }
+            selectedGroupId = group.id
+            dismiss()
+        }
+        .contextMenu {
+            Button {
+                renameDraft = group.name
+                renamingGroup = group
+            } label: {
+                Label("Rename", systemImage: "pencil")
+            }
+
+            Button(role: .destructive) {
+                deleteGroup(group)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    private func deleteGroup(_ group: TabGroup) {
+        if selectedGroupId == group.id {
+            selectedGroupId = nil
+        }
+        viewModel.deleteGroup(groupId: group.id)
     }
 }

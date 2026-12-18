@@ -23,7 +23,7 @@ If you do not agree, you will not be able to use the features of this applicatio
 "blackTab" = "New Tab";
 
 /* Long Press Menu */
-"bookmark" = "Bookmark";
+"bookmark" = "Add Bookmark";
 "unbookmark" = "Unbookmark";
 "closeTab" = "Close Tab";
 "closeOtherTabs" = "Close Other Tabs";
