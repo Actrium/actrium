@@ -177,6 +177,9 @@ pub struct InlineApplication {
     pub snapshot_id: Option<String>,
     pub services: BTreeMap<String, InlineService>,
     pub owner_device_public_key: String,
+    /// Base64 Ed25519 proof of possession for a directly registered Open Owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_device_signature: Option<String>,
     /// Open Join still requires the creating Owner to authorize the deployment.
     /// Omit false so pre-existing inline request fingerprints remain valid.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -203,6 +206,8 @@ pub struct CreatePublishedApplication {
     pub open: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_device_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_device_signature: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub use_afp_owner: bool,
     #[serde(default, skip_serializing_if = "no_connection_overrides")]

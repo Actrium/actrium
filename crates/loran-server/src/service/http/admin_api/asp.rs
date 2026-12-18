@@ -427,6 +427,7 @@ pub(super) async fn create_application(
                 dependency_services: Default::default(),
                 open: request.open,
                 owner_device_public_key: Some(request.owner_device_public_key),
+                owner_device_signature: request.owner_device_signature,
                 use_afp_owner: false,
                 connection_overrides: request.connection_overrides,
             };
@@ -472,6 +473,40 @@ pub(super) async fn create_application(
         |plan| plan.managed_owner,
     );
     let agent_redeems_invite = managed_owner && !input.open;
+    // Validate the device before reserving anything. Only Console's Open
+    // path registers directly. Prepared Open apps without a device and
+    // invite-only deployments retain their respective bootstrap flows.
+    let owner_key = if managed_owner
+        && (existing.is_none() || (input.open && input.owner_device_public_key.is_some()))
+    {
+        Some(
+            managed_owner::public_key(&state, &realm, input.owner_device_public_key.as_deref())
+                .await
+                .map_err(owner_error)?,
+        )
+    } else {
+        None
+    };
+    let direct_owner = match (
+        input.open,
+        owner_key.as_ref(),
+        input.owner_device_signature.as_deref(),
+    ) {
+        (true, Some(key), Some(proof)) => Some(
+            platform::realm::membership::OpenOwner::verify(&realm, &input.template_id, key, proof)
+                .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid Open Owner proof."))?,
+        ),
+        (true, Some(_), None) => {
+            return Err(error(StatusCode::BAD_REQUEST, "Missing Open Owner proof."));
+        }
+        (_, _, Some(_)) => {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "Unexpected Open Owner proof.",
+            ));
+        }
+        _ => None,
+    };
     let (dispatch, selection, creation_endpoints, signed_profile) = match existing {
         Some(saved) => {
             if let Some((_, _, hash)) = inline {
@@ -516,19 +551,6 @@ pub(super) async fn create_application(
             let inline_hash = inline.as_ref().map(|(_, _, hash)| hash.clone());
             let mut prepared_reserved = false;
             let result: Result<_, ApiError> = async {
-                let owner_key = if managed_owner {
-                    Some(
-                        managed_owner::public_key(
-                            &state,
-                            &realm,
-                            input.owner_device_public_key.as_deref(),
-                        )
-                        .await
-                        .map_err(owner_error)?,
-                    )
-                } else {
-                    None
-                };
                 let endpoints = state
                     .creation_endpoints
                     .clone()
@@ -731,7 +753,12 @@ pub(super) async fn create_application(
                         credential: dummy_credential(),
                         expires_at: 0,
                     };
-                    let outcome = if managed_owner {
+                    let outcome = if let Some(owner) = direct_owner {
+                        state
+                            .service
+                            .create_open_realm_with_owner(request, profile, owner)
+                            .await
+                    } else if managed_owner {
                         state
                             .service
                             .create_realm_for_owner_bootstrap(request, profile)
@@ -1044,9 +1071,17 @@ pub(super) async fn cancel_application(
     spawn_asp(move || asp.cancel_application(operation_id))
         .await
         .map_err(|cause| error(StatusCode::CONFLICT, cause.to_string()))?;
+    record_application_cancellation(db, &operation).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn record_application_cancellation(
+    db: &sqlx::SqlitePool,
+    operation: &str,
+) -> Result<(), ApiError> {
     let mut tx = db.begin().await.map_err(storage_error)?;
     sqlx::query("UPDATE asp_application_dispatch SET retryable=0 WHERE operation_id=?1")
-        .bind(&operation)
+        .bind(operation)
         .execute(&mut *tx)
         .await
         .map_err(storage_error)?;
@@ -1054,14 +1089,14 @@ pub(super) async fn cancel_application(
         "INSERT INTO asp_application_plan(operation_id, canceled) VALUES (?1, 1)
          ON CONFLICT(operation_id) DO UPDATE SET canceled=1, dispatch_error=NULL",
     )
-    .bind(&operation)
+    .bind(operation)
     .execute(&mut *tx)
     .await
     .map_err(storage_error)?;
     sqlx::query(
         "UPDATE asp_service_invite SET revoked=1,code_delivery=NULL WHERE application_operation=?1",
     )
-    .bind(&operation)
+    .bind(operation)
     .execute(&mut *tx)
     .await
     .map_err(storage_error)?;
@@ -1072,17 +1107,17 @@ pub(super) async fn cancel_application(
              JOIN asp_application_dispatch d USING(operation_id) WHERE o.operation_id=?1
          )",
     )
-    .bind(&operation)
+    .bind(operation)
     .execute(&mut *tx)
     .await
     .map_err(storage_error)?;
     sqlx::query("UPDATE asp_application_owner SET invite_delivery=NULL WHERE operation_id=?1")
-        .bind(&operation)
+        .bind(operation)
         .execute(&mut *tx)
         .await
         .map_err(storage_error)?;
     tx.commit().await.map_err(storage_error)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 async fn send_dispatch(

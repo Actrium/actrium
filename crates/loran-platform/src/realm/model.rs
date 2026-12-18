@@ -9,6 +9,7 @@ use std::str::FromStr;
 use strum::{Display, EnumString};
 
 use super::changes;
+use super::membership::{Limits, OpenOwner};
 use super::{VerifierPolicyBinding, error::RealmError};
 use crate::config::RealmConfig;
 use crate::storage::db::get_database;
@@ -129,7 +130,25 @@ impl Realm {
         max_realms: Option<u32>,
         verifier: Option<&VerifierPolicyBinding>,
     ) -> Result<Self, RealmError> {
-        self.insert_within(max_realms, None, None, verifier).await
+        self.insert_within(max_realms, None, None, verifier, None)
+            .await
+    }
+
+    /// Commit the Owner with the Realm, before its first Profile can go live.
+    pub async fn insert_with_open_owner(
+        self,
+        config: &RealmConfig,
+        verifier: Option<&VerifierPolicyBinding>,
+        owner: OpenOwner,
+    ) -> Result<Self, RealmError> {
+        self.insert_within(
+            config.max_realms,
+            None,
+            None,
+            verifier,
+            Some((owner, Limits::from(config))),
+        )
+        .await
     }
 
     /// Insert this realm as a pending Realm asked for by a Realm management
@@ -155,6 +174,7 @@ impl Realm {
             )),
             selection,
             verifier,
+            None,
         )
         .await
     }
@@ -165,6 +185,7 @@ impl Realm {
         per_domain: Option<(Option<u32>, u32)>,
         selection: Option<&AppPackageSelection>,
         verifier: Option<&VerifierPolicyBinding>,
+        open_owner: Option<(OpenOwner, Limits)>,
     ) -> Result<Self, RealmError> {
         validate_name(&self.name)?;
         if self.status == RealmStatus::Retired {
@@ -226,6 +247,9 @@ impl Realm {
             }
             Ok(_) => {
                 Self::store_policy(&mut tx, &self.name, self.policy).await?;
+                if let Some((owner, limits)) = open_owner {
+                    owner.register_in(&mut tx, &self, limits, now).await?;
+                }
                 if let Some(verifier) = verifier {
                     verifier.insert(&mut tx, &self.name).await?;
                 }
