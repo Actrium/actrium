@@ -55,13 +55,14 @@ import kotlin.math.abs
  *
  *  - Bottom segment switches between tab groups. The default group stays
  *    first and is labeled with its tab count ("3 Tabs"), one group fills the
- *    segment, and two groups are shown at a time (scrollable when there are
- *    more). Long-pressing a group tab expands
- *    it across the bar, hides the side actions, and lets a held drag scrub
- *    through the groups.
- *  - Top-right more menu provides group creation, bulk tab actions, and the
- *    system app settings page. The top-left search control expands into an
- *    inline input that filters the visible tabs by title or address.
+ *    segment, and two groups are shown at a time; groups beyond the second
+ *    are reached by scrubbing or from the manager dialog. Long-pressing or
+ *    horizontally swiping a group tab expands the switcher across the bar,
+ *    hides the side actions, shows up to three groups, and lets the held
+ *    drag scrub through the groups.
+ *  - Top-right more menu provides tab group management, bulk tab actions, and
+ *    the system app settings page. The top-left search control expands into
+ *    an inline input that filters the visible tabs by title or address.
  *  - Long-pressing a tab card opens a context menu for link/tab actions and
  *    moving the tab into a new or existing group.
  *
@@ -760,7 +761,6 @@ class TabOverviewActivity : AppCompatActivity() {
             .setPositiveButton("Done", null)
             .create()
         val actionsColor = resolveThemeColor(androidx.appcompat.R.attr.colorControlNormal)
-        val rowBackground = resolveSelectableItemBackground(android.R.attr.selectableItemBackground)
 
         lateinit var rebuildList: () -> Unit
         rebuildList = {
@@ -772,7 +772,9 @@ class TabOverviewActivity : AppCompatActivity() {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     minimumHeight = dp(48)
-                    background = rowBackground
+                    background = resolveSelectableItemBackground(
+                        android.R.attr.selectableItemBackground,
+                    )
                 }
                 val radio = RadioButton(this).apply {
                     text = groupTitle(group)
@@ -838,16 +840,30 @@ class TabOverviewActivity : AppCompatActivity() {
                     true
                 }
                 GROUP_ACTION_DELETE -> {
-                    if (GuestTabStore.deleteGroup(group.id)) {
-                        refreshGroupsAndTabs()
-                        onChanged()
-                    }
+                    confirmDeleteGroup(group, onChanged)
                     true
                 }
                 else -> false
             }
         }
         popup.show()
+    }
+
+    private fun confirmDeleteGroup(group: GuestTabStore.TabGroup, onDeleted: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete Tab Group?")
+            .setMessage(
+                "Tabs in \"${groupTitle(group)}\" will move to " +
+                    "${getString(R.string.tab_overview_no_group)}.",
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                if (GuestTabStore.deleteGroup(group.id)) {
+                    refreshGroupsAndTabs()
+                    onDeleted()
+                }
+            }
+            .show()
     }
 
     private fun resolveThemeColor(attrRes: Int): Int {
