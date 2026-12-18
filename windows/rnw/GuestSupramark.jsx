@@ -1,3 +1,4 @@
+import '../../packages/actrium/src/runtime-host/supramark-runtime';
 import React from 'react';
 import { Text } from 'react-native';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
@@ -6,7 +7,7 @@ import { useCopyCode } from '../../packages/actrium/src/runtime-host/DocumentSel
 import { renderHtmlCard, useHtmlPageHandler } from '../../packages/actrium/src/runtime-host/guest-html-page';
 import { renderWeatherCard } from '../../packages/actrium/src/runtime-host/guest-weather-card';
 import { useGuestSelection } from './GuestSelection';
-import { createMarkdownParseScheduler } from './markdown-parse-scheduler.mjs';
+import { createMarkdownParseScheduler } from '../../packages/actrium/src/runtime-host/markdown-parse-scheduler.mjs';
 
 const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
 const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };

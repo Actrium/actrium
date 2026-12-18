@@ -1,48 +1,19 @@
-import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import './supramark-runtime';
+import React, { useContext, useLayoutEffect, useMemo } from 'react';
 import { Text } from 'react-native';
-import '@goaskaway/supramark-d2-native-rn';
-import '@goaskaway/supramark-markdown-native-rn';
-import '@goaskaway/supramark-mermaid-native-rn';
-import '@goaskaway/supramark-plantuml-native-rn';
-import { parse } from '@goaskaway/supramark-core/rn';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
-import structuredClone from '@ungap/structured-clone';
+import { createMarkdownParseScheduler } from './markdown-parse-scheduler.mjs';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext, useCopyCode } from './DocumentSelectionSurface';
-import { canRenderGuestDiagram } from './guest-diagram-policy.mjs';
 import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
-
-// Vega-Lite requires structuredClone when its module is first loaded.
-globalThis.structuredClone ??= structuredClone;
 
 const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
 const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 
-function displayNodes(node, allowHtml) {
-  const children = node.children?.flatMap((child) => displayNodes(child, allowHtml));
-  switch (node.type) {
-    case 'link':
-      return children ?? [];
-    case 'container':
-      return node.name === 'weather' || (allowHtml && node.name === 'html') ? [node] : children ?? [];
-    case 'image':
-      return [{ type: 'text', value: node.alt ?? '' }];
-    case 'diagram':
-      return canRenderGuestDiagram(node) ? [node] : [{ type: 'code', value: node.code }];
-    default:
-      return [children ? { ...node, children } : node];
-  }
-}
+const createMessageScheduler = createMarkdownParseScheduler();
 
-function errorDocument(text) {
-  return {
-    type: 'root', ast_version: 2, diagnostics: [],
-    children: [{ type: 'paragraph', children: [{ type: 'text', value: text }] }],
-  };
-}
-
-function useMarkdownSelection(rendererKey) {
+function useMarkdownSelection() {
   const surface = useContext(DocumentSelectionContext);
   // Appended revisions share a mounted renderer and its selection handle.
   const selection = useMemo(() => {
@@ -64,84 +35,23 @@ function useMarkdownSelection(rendererKey) {
         ));
       },
     };
-  }, [surface, rendererKey]);
+  }, [surface]);
   useLayoutEffect(() => () => selection.onHandleReady(null), [selection]);
   return selection;
 }
 
-async function parseMarkdownRevisions(worker, setResult) {
-  worker.running = true;
-  for (let markdown = worker.latest; markdown !== null; markdown = worker.latest) {
-    try {
-      const ast = await parse(markdown, { config });
-      if (worker.latest?.startsWith(markdown)) {
-        setResult({ document: { markdown, ast }, failedMarkdown: null });
-      }
-    } catch {
-      if (worker.latest === markdown) {
-        setResult((previous) => ({ ...previous, failedMarkdown: markdown }));
-      }
-    }
-    if (worker.latest === markdown) break;
-  }
-  worker.running = false;
-}
-
-function useParsedMarkdown(markdown, error) {
-  const [result, setResult] = useState({ document: null, failedMarkdown: null });
-  const ref = useRef(null);
-  useEffect(() => () => {
-    if (ref.current) ref.current.latest = null;
-    ref.current = null;
-  }, []);
-  useEffect(() => {
-    if (error) return;
-    let worker = ref.current;
-    if (!worker || (worker.running && !markdown.startsWith(worker.latest))) {
-      // A replacement has no usable prefix in the old job. Start it immediately.
-      if (worker) worker.latest = null;
-      worker = { latest: null, running: false };
-      ref.current = worker;
-    }
-    worker.latest = markdown;
-    // An in-flight prefix can still be shown as new text arrives. Skip queued
-    // intermediate inputs and parse the latest revision when it finishes.
-    if (!worker.running) void parseMarkdownRevisions(worker, setResult);
-  }, [error, markdown]);
-  return result;
-}
-
-function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, variant, onOpenHtmlPage, onPreviewError }) {
-  const error = variant === 'error';
-  const result = useParsedMarkdown(markdown, error);
-  const literalKey = error ? markdown : undefined;
+function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, onOpenHtmlPage, onPreviewError }) {
+  const selection = useMarkdownSelection();
+  const onCopyCode = useCopyCode();
+  const openPage = useHtmlPageHandler(onOpenHtmlPage);
+  const scheduleDocumentParse = useMemo(createMessageScheduler, []);
   const styles = useMemo(() => (
     paddingHorizontal === undefined ? undefined : { root: { paddingHorizontal } }
   ), [paddingHorizontal]);
-  const literal = useMemo(() => error ? errorDocument(markdown) : null, [error, markdown]);
-  const parsed = result.document;
-  const openPage = useHtmlPageHandler(onOpenHtmlPage);
-  const allowHtml = !!openPage;
-  const ast = useMemo(() => parsed && displayNodes(parsed.ast, allowHtml)[0], [parsed, allowHtml]);
-  const matchingDocument = parsed && markdown.startsWith(parsed.markdown) ? { markdown: parsed.markdown, ast } : null;
-  const document = literal ? { markdown, ast: literal } : matchingDocument;
-  const failed = !literal && result.failedMarkdown === markdown;
-  const selection = useMarkdownSelection(!failed && document ? literalKey : null);
-  const onCopyCode = useCopyCode();
-
-  useEffect(() => {
-    if (failed && typeof onPreviewError === 'function') onPreviewError();
-  }, [failed, onPreviewError]);
-  if (failed) {
-    return <InitialScrollContent><Text style={styles?.root}>Could not parse Markdown.</Text></InitialScrollContent>;
-  }
-  // The renderer registers its selection handle on mount, so each literal revision needs a new mount.
-  return <InitialScrollContent>
-    {document ? <SupramarkRenderer key={literalKey} markdown={document.markdown} ast={document.ast}
-      sourceState={document.markdown === markdown ? sourceState : 'streaming'}
-      config={config} theme={theme} selection={selection} styles={styles} onCopyCode={onCopyCode}
-      onOpenHtmlPage={openPage} onError={onPreviewError} containerRenderers={containerRenderers} /> : null}
-  </InitialScrollContent>;
+  return <SupramarkRenderer markdown={markdown} sourceState={sourceState}
+    scheduleDocumentParse={scheduleDocumentParse} config={config} theme={theme}
+    selection={selection} styles={styles} onCopyCode={onCopyCode}
+    onOpenHtmlPage={openPage} onError={onPreviewError} containerRenderers={containerRenderers} />;
 }
 
 export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant, onOpenHtmlPage, onPreviewError }) {
@@ -157,7 +67,14 @@ export function Supramark({ markdown, sourceState = 'streaming', theme, paddingH
   if (variant !== undefined && variant !== 'error') {
     return <Text>Invalid Markdown variant.</Text>;
   }
-  return <MarkdownDocument key={variant} markdown={markdown} sourceState={sourceState}
-    theme={theme === 'dark' ? 'dark' : 'light'} paddingHorizontal={paddingHorizontal} variant={variant}
-    onOpenHtmlPage={onOpenHtmlPage} onPreviewError={onPreviewError} />;
+  const dark = theme === 'dark';
+  return <InitialScrollContent>
+    {variant === 'error' ? (
+      <Text selectable style={{ paddingHorizontal, color: dark ? '#f5f5f5' : '#191a1d' }}>{markdown}</Text>
+    ) : (
+      <MarkdownDocument markdown={markdown} sourceState={sourceState}
+        theme={dark ? 'dark' : 'light'} paddingHorizontal={paddingHorizontal}
+        onOpenHtmlPage={onOpenHtmlPage} onPreviewError={onPreviewError} />
+    )}
+  </InitialScrollContent>;
 }
