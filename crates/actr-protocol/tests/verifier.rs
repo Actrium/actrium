@@ -54,7 +54,7 @@ fn precheck_digests_match_the_wire_vectors() {
     let digest = policy.digest();
     assert_eq!(
         hex::encode(digest),
-        "32cc5b1aeac18435733d776a71fe6ac9c0c0883cfec051cdf4c32fb82f5696b9"
+        "ca46f2ea4d74d97e9d58b3ca81f60f780c42d426c0f6d9cc690f8f4023778006"
     );
     policy.host_catalogs.reverse();
     assert_eq!(policy.digest(), digest);
@@ -344,13 +344,6 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
 fn check_package_policy(profile: &str, isolation: &str) {
     let manifest = HostManifest {
         workload_profile: profile.into(),
-        artifacts: [(
-            "actr".into(),
-            HostArtifact::File {
-                sha256: "11".repeat(32),
-            },
-        )]
-        .into(),
         catalog: HostCapabilityCatalog {
             capabilities: [("actr.receive".into(), true), ("net.https".into(), true)].into(),
             aliases: Default::default(),
@@ -361,7 +354,6 @@ fn check_package_policy(profile: &str, isolation: &str) {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: vec![HostPolicy {
             workload_profile: profile.into(),
-            host_build_digest: hex::encode(manifest.build_digest()),
             catalog_digest: hex::encode(manifest.catalog_digest()),
             capability_classes: [
                 ("actr.receive".into(), CapabilityClass::NoEgress),
@@ -387,7 +379,7 @@ fn check_package_policy(profile: &str, isolation: &str) {
             components: vec![],
         }),
         host: Some(HostFacts {
-            host_build_digest: Some(manifest.build_digest().to_vec().into()),
+            host_build_digest: None,
             isolation_profile: isolation.into(),
             debug_enabled: None,
         }),
@@ -439,91 +431,55 @@ fn check_package_policy(profile: &str, isolation: &str) {
             .any(|f| f.code == "UNVERIFIED_PACKAGE_ARTIFACT")
     );
 
-    // Only the reported build changes. Strict rules must still reject it.
-    let mut rebuilt = clean.clone();
-    let build = [0x42; 32];
-    let catalog = manifest.catalog_digest();
-    rebuilt.host.as_mut().unwrap().host_build_digest = Some(build.to_vec().into());
-    assert!(loaded.catalog(profile, &build, &catalog).is_none());
+    // V1 clients can still sign the legacy field. It does not select a policy.
+    let mut legacy = clean.clone();
+    legacy.host.as_mut().unwrap().host_build_digest = Some(vec![0x42; 32].into());
     assert_eq!(
-        loaded.evaluate(&rebuilt, true, true).0,
-        AssuranceResult::Unknown
-    );
-
-    let mut wildcard = policy.clone();
-    wildcard.host_catalogs[0].host_build_digest = "*".into();
-    let wildcard = PrecheckPolicy::parse(&serde_json::to_vec(&wildcard).unwrap()).unwrap();
-    assert_ne!(wildcard.digest(), policy.digest());
-    let any = LoadedPolicy::new(&wildcard, vec![manifest.clone()]).unwrap();
-    assert!(any.catalog(profile, &build, &catalog).is_some());
-    assert!(any.catalog(profile, &[], &catalog).is_none());
-    assert!(any.catalog(NATIVE_PROFILE, &build, &catalog).is_none());
-    assert_eq!(
-        any.evaluate(&rebuilt, true, true).0,
+        loaded.evaluate(&legacy, true, false).0,
         AssuranceResult::PrecheckControlled
     );
-    assert_eq!(
-        any.evaluate(&rebuilt, false, false).0,
-        AssuranceResult::Unknown
+    assert!(
+        loaded
+            .catalog(profile, &manifest.catalog_digest())
+            .is_some()
     );
-    assert_eq!(
-        any.evaluate(&red, true, false).0,
-        AssuranceResult::Uncontrolled
+    assert!(
+        loaded
+            .catalog(NATIVE_PROFILE, &manifest.catalog_digest())
+            .is_none()
     );
 
-    rebuilt.capabilities.as_mut().unwrap().catalog_digest = Some(vec![0; 32].into());
-    assert!(any.catalog(profile, &build, &[0; 32]).is_none());
-    assert_eq!(
-        any.evaluate(&rebuilt, true, false).0,
-        AssuranceResult::Unknown
-    );
+    for digest in [None, Some(vec![0; 32].into())] {
+        legacy.capabilities.as_mut().unwrap().catalog_digest = digest;
+        assert_eq!(
+            loaded.evaluate(&legacy, true, false).0,
+            AssuranceResult::Unknown
+        );
+    }
     let mut changed = manifest.clone();
     changed.catalog.capabilities.insert("new".into(), true);
-    assert!(LoadedPolicy::new(&wildcard, vec![changed]).is_err());
-
-    let mut mixed = wildcard;
-    mixed.host_catalogs.push(policy.host_catalogs[0].clone());
-    for _ in 0..2 {
-        assert!(PrecheckPolicy::parse(&serde_json::to_vec(&mixed).unwrap()).is_err());
-        assert!(LoadedPolicy::new(&mixed, vec![manifest.clone()]).is_err());
-        mixed.host_catalogs.reverse();
-    }
-    mixed.host_catalogs[0].host_build_digest = hex::encode(build);
-    assert!(PrecheckPolicy::parse(&serde_json::to_vec(&mixed).unwrap()).is_ok());
-    mixed.host_catalogs[0].host_build_digest = "*".into();
-    mixed.host_catalogs[0].catalog_digest = "99".repeat(32);
-    assert!(PrecheckPolicy::parse(&serde_json::to_vec(&mixed).unwrap()).is_ok());
+    assert!(LoadedPolicy::new(&policy, vec![changed]).is_err());
+    let mut duplicate = policy.clone();
+    duplicate
+        .host_catalogs
+        .push(policy.host_catalogs[0].clone());
+    assert!(LoadedPolicy::new(&duplicate, vec![manifest]).is_err());
 }
 
 #[test]
-fn wildcard_is_only_valid_as_the_entire_build_selector() {
+fn obsolete_build_rules_are_rejected_instead_of_silently_relaxed() {
     let mut policy: Value =
         serde_json::from_str(include_str!("fixtures/verifier-policy-v1.json")).unwrap();
-    policy["host_catalogs"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("host_build_digest");
-    assert!(PrecheckPolicy::parse(&serde_json::to_vec(&policy).unwrap()).is_err());
-    for invalid in ["", "**", " *", "abc*", "* "] {
-        policy["host_catalogs"][0]["host_build_digest"] = invalid.into();
+    for selector in ["*".to_owned(), "11".repeat(32)] {
+        policy["host_catalogs"][0]["host_build_digest"] = selector.into();
         assert!(PrecheckPolicy::parse(&serde_json::to_vec(&policy).unwrap()).is_err());
     }
-    policy["host_catalogs"][0]["host_build_digest"] = "*".into();
-    policy["host_catalogs"][0]["catalog_digest"] = "*".into();
-    assert!(PrecheckPolicy::parse(&serde_json::to_vec(&policy).unwrap()).is_err());
 }
 
 #[test]
 fn keel_components_must_match_the_reported_host_catalog() {
     let manifest = HostManifest {
         workload_profile: KEEL_PROFILE.into(),
-        artifacts: [(
-            "Actrium".into(),
-            HostArtifact::File {
-                sha256: "11".repeat(32),
-            },
-        )]
-        .into(),
         catalog: HostCapabilityCatalog {
             capabilities: [
                 ("service.call".into(), true),
@@ -538,7 +494,6 @@ fn keel_components_must_match_the_reported_host_catalog() {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: vec![HostPolicy {
             workload_profile: KEEL_PROFILE.into(),
-            host_build_digest: hex::encode(manifest.build_digest()),
             catalog_digest: hex::encode(manifest.catalog_digest()),
             capability_classes: [
                 ("service.call".into(), CapabilityClass::NoEgress),
@@ -551,7 +506,7 @@ fn keel_components_must_match_the_reported_host_catalog() {
         }],
     };
     let loaded = LoadedPolicy::new(&policy, vec![manifest.clone()]).unwrap();
-    // Supply valid Host digests even for components Hyper would normally reject.
+    // Supply a valid catalog digest even for components Hyper would normally reject.
     let evaluate = |components: &[&str], capability: &str| {
         let evidence = SubmitActrStateEvidenceRequest {
             workload: Some(WorkloadFacts {
@@ -559,7 +514,7 @@ fn keel_components_must_match_the_reported_host_catalog() {
                 ..Default::default()
             }),
             host: Some(HostFacts {
-                host_build_digest: Some(manifest.build_digest().to_vec().into()),
+                host_build_digest: None,
                 ..Default::default()
             }),
             capabilities: Some(CapabilityFacts {

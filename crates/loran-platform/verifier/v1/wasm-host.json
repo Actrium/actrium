@@ -1,0 +1,18 @@
+{
+  "workload_profile": "actr.component/1",
+  "catalog": {
+    "capabilities": {
+      "actr.call": true,
+      "actr.receive": true,
+      "host:wasm.data-stream": true,
+      "host:wasm.guest-log": true,
+      "host:wasm.legacy-rpc": true,
+      "net.http": true,
+      "net.https": true,
+      "wasi.data.read-only": true,
+      "wasi.data.read-write": true
+    },
+    "aliases": {},
+    "components": []
+  }
+}

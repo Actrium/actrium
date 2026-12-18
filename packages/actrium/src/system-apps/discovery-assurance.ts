@@ -45,7 +45,7 @@ export type AssuranceBridge = {
 export const assuranceReasons: Record<string, string> = {
   NATIVE_RUNTIME: 'Native workload',
   UNKNOWN_PROFILE: 'Unknown workload profile',
-  UNKNOWN_HOST_CAPABILITY_CATALOG: 'Host build or capability catalog could not be verified',
+  UNKNOWN_HOST_CAPABILITY_CATALOG: 'Host capability catalog could not be verified',
   UNIMPLEMENTED_HOST_CAPABILITY: 'Host capability is not implemented',
   POSSIBLE_EGRESS: 'Capability may send data outside the Actr system',
   UI_OUTPUT: 'Keel declares interface output',
