@@ -53,9 +53,11 @@ async function renderGuest() {
     up: () => dispatch(file, 'onPointerUp', pointer),
     press: () => dispatch(file, 'onPress', { ...pointer, nativeEvent: { changedTouches: [pointer] } }),
     cancel: () => dispatch(file, 'onPointerCancel', pointer),
-    focus: button => dispatch(button, 'onFocus'),
+    focus: (button, focusVisible = false) => dispatch(button, 'onFocus', {
+      target: button === file ? 1 : 2, nativeEvent: { focusVisible },
+    }),
     blur: button => dispatch(button, 'onBlur'),
-    tab: () => surface.props.onKeyDown({ nativeEvent: { key: 'Tab', shiftKey: true } }),
+    key: (key, modifiers = {}) => surface.props.onKeyDown({ nativeEvent: { key, ...modifiers } }),
   };
 }
 
@@ -95,18 +97,40 @@ test.each(['before', 'after'])('clicking an icon focuses its button %s pointer-u
   if (order === 'after') await act(async () => focus(file));
   expect(indicators()).toHaveLength(0);
   await act(async () => blur(file));
-  // Tab from the shell sends no keydown to the Guest.
+  // A pointer-focused button restored by the host remains a pointer focus.
   await act(async () => focus(file));
+  expect(indicators()).toHaveLength(0);
+  await act(async () => blur(file));
+  // Tab from the shell sends no keydown to the Guest.
+  await act(async () => focus(file, true));
   expect(indicators()).toHaveLength(1);
+});
+
+test('programmatic focus after a submit has no outline even after keyboard navigation', async () => {
+  const { file, search, focus, blur, indicators } = await renderGuest();
+  await act(async () => focus(search, true));
+  expect(indicators()).toHaveLength(1);
+  await act(async () => { blur(search); focus(file); });
+  expect(indicators()).toHaveLength(0);
+});
+
+test('restoring keyboard focus keeps the outline across repeated blur and focus', async () => {
+  const { file, focus, blur, indicators } = await renderGuest();
+  for (let i = 0; i < 3; i++) {
+    await act(async () => focus(file, true));
+    expect(indicators()).toHaveLength(1);
+    await act(async () => blur(file));
+    expect(indicators()).toHaveLength(0);
+  }
 });
 
 test('clicking an already focused button does not suppress the next keyboard entry', async () => {
   const { file, indicators, down, up, press, focus, blur } = await renderGuest();
-  await act(async () => focus(file));
+  await act(async () => focus(file, true));
   await act(async () => { down(); up(); press(); });
   expect(indicators()).toHaveLength(0);
   await act(async () => blur(file));
-  await act(async () => focus(file));
+  await act(async () => focus(file, true));
   expect(indicators()).toHaveLength(1);
 });
 
@@ -114,25 +138,33 @@ test('release outside the button does not claim a later Tab from the shell', asy
   const { file, indicators, down, up, focus } = await renderGuest();
   // RNW sends pointer-up to the original target but does not activate the button.
   await act(async () => { down(); up(); });
-  await act(async () => focus(file));
+  await act(async () => focus(file, true));
   expect(indicators()).toHaveLength(1);
 });
 
 test('pointer cancellation ends the gesture before keyboard entry', async () => {
   const { file, indicators, down, cancel, focus } = await renderGuest();
-  await act(async () => { down(); cancel(); focus(file); });
+  await act(async () => { down(); cancel(); focus(file, true); });
   expect(indicators()).toHaveLength(1);
 });
 
-test('Shift+Tab overrides an outstanding pointer focus request', async () => {
-  const { file, search, indicators, down, up, press, tab, focus, blur } = await renderGuest();
-  await act(async () => focus(search));
-  await act(async () => { down(); up(); press(); tab(); blur(search); focus(file); });
+test('Shift+Tab advances from a pointer activation to another button', async () => {
+  const { file, search, indicators, down, up, press, key, focus, blur } = await renderGuest();
+  await act(async () => focus(search, true));
+  await act(async () => { down(); up(); press(); key('Tab', { shiftKey: true }); blur(search); focus(file, true); });
   expect(indicators()[0].props.style).toMatchObject({ left: 2, right: 2, top: 2, bottom: 2 });
+});
+
+test('Enter and tab switching do not reveal an outline, local Tab on the same button does', async () => {
+  const { file, down, up, focus, key, indicators } = await renderGuest();
+  await act(async () => { down(); up(); focus(file); key('Enter'); key('Tab', { ctrlKey: true }); });
+  expect(indicators()).toHaveLength(0);
+  await act(async () => key('Tab'));
+  expect(indicators()).toHaveLength(1);
 });
 
 test('a pointer activation only claims focus for its own button', async () => {
   const { search, indicators, down, up, press, focus } = await renderGuest();
-  await act(async () => { down(); up(); press(); focus(search); });
+  await act(async () => { down(); up(); press(); focus(search, true); });
   expect(indicators()).toHaveLength(1);
 });

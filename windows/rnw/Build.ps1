@@ -123,9 +123,9 @@ function Update-TextSelection([string] $workspace) {
         "--directory=$($workspace.Replace('\','/'))")
     foreach ($file in 'react-native-windows-selection.patch', 'react-native-windows-pointer-events.patch',
         'react-native-windows-selection-drag.patch', 'react-native-windows-paragraph-insets.patch',
-        'react-native-windows-text-input-layout.patch') {
+        'react-native-windows-text-input-layout.patch', 'react-native-windows-focus.patch') {
         $patch = Join-Path $PSScriptRoot "patches/$file"
-        & git @arguments --reverse --check $patch 2>$null
+        & git @arguments --reverse --check --quiet $patch
         if ($LASTEXITCODE -ne 0) { Invoke-Checked git ($arguments + @($patch)) }
     }
 }
@@ -278,7 +278,7 @@ bool RootComponentView::RestoreFocus() noexcept {
   if (!previous || previous.Tag() != previousTag) return false;
   const auto component = winrt::get_self<winrt::Microsoft::ReactNative::implementation::ComponentView>(previous);
   if (!component->isMounted() || !component->focusable() || component->rootComponentView() != this) return false;
-  TrySetFocusedComponent(previous, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);
+  TrySetFocusedComponent(previous, winrt::Microsoft::ReactNative::FocusNavigationDirection::None, m_focusVisible);
   return m_focusedComponent != nullptr;
 }
 
@@ -346,6 +346,9 @@ bool RootComponentView::RestoreFocus() noexcept {
         $newline = if ($source.Contains("`r`n")) { "`r`n" } else { "`n" }
         $replacements = $changes[$file]
         if ($file -eq 'RootComponentView.cpp') {
+            # Upgrade an existing island patch without injecting a second RestoreFocus.
+            $oldResume = $resume.Replace(', m_focusVisible);', ');')
+            $updated = $updated.Replace(($oldResume -replace '\r?\n', $newline), ($resume -replace '\r?\n', $newline))
             $updated = $updated.Replace(($legacyRestore -replace '\r?\n', $newline), ($originalRestore -replace '\r?\n', $newline))
         }
         if ($file -eq 'ReactNativeIsland.cpp') {

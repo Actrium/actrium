@@ -11,10 +11,7 @@ function primaryMouse(event) {
 
 export function GuestSelectionSurface({ children, writeText }) {
   const view = useRef(null);
-  const [keyboard, setKeyboard] = useState(true);
-  const pointerDown = useRef(false);
-  const pendingPointerFocus = useRef(null);
-  const focus = useMemo(() => ({ keyboard, pendingPointerFocus }), [keyboard]);
+  const [focusVisible, setFocusVisible] = useState(false);
   const available = useRef(false);
   const [copyFocus, setCopyFocus] = useState(false);
   const selection = useMemo(() => createDocumentSelection(selected => {
@@ -26,17 +23,12 @@ export function GuestSelectionSurface({ children, writeText }) {
   function onKeyDown(event) {
     const { key, ctrlKey, altKey, shiftKey, metaKey } = event.nativeEvent;
     if (key === 'Tab' && !ctrlKey && !altKey && !metaKey) {
-      clearPointerFocus();
-      setKeyboard(true);
+      // Tabbing around a single control need not dispatch another focus event.
+      setFocusVisible(true);
     }
     if (available.current && ctrlKey && !altKey && !shiftKey && !metaKey && key?.toLowerCase() === 'c') {
       selection.copy(writeText);
     }
-  }
-
-  function clearPointerFocus() {
-    pointerDown.current = false;
-    pendingPointerFocus.current = null;
   }
 
   function focusSelection(event) {
@@ -55,21 +47,13 @@ export function GuestSelectionSurface({ children, writeText }) {
       onBlur={event => {
         if (event.target === event.currentTarget) setCopyFocus(false);
       }}
-      onFocusCapture={(event) => {
-        // RNW can deliver focus after pointer-up. Consume the request only once.
-        setKeyboard(!pointerDown.current && event.target !== pendingPointerFocus.current);
-        pendingPointerFocus.current = null;
-      }}
+      onFocusCapture={event => setFocusVisible(event.nativeEvent?.focusVisible === true)}
       onPointerDownCapture={(event) => {
-        pointerDown.current = true;
-        pendingPointerFocus.current = null;
-        setKeyboard(false);
+        setFocusVisible(false);
         if (primaryMouse(event)) selection.clear();
       }}
-      onPointerUpCapture={() => { pointerDown.current = false; }}
-      onPointerCancelCapture={clearPointerFocus}
       onPointerUp={focusSelection}>
-      <GuestFocusContext.Provider value={focus}>{children}</GuestFocusContext.Provider>
+      <GuestFocusContext.Provider value={focusVisible}>{children}</GuestFocusContext.Provider>
     </View>
   </DocumentSelectionContext.Provider>;
 }
