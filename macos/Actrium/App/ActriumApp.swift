@@ -329,10 +329,11 @@ struct ActriumApp: App {
 
             // Bookmarks menu
             CommandMenu("Bookmarks") {
-                Button("Add Bookmark...") {
-                    // TODO: Show bookmark sheet for current tab
+                if let vm = focusedViewModel {
+                    AddBookmarkButton(browser: vm, bookmarkVM: bookmarkVM)
+                } else {
+                    Button("Add Bookmark...") {}.disabled(true)
                 }
-                .keyboardShortcut("d", modifiers: .command)
 
                 Button("Show All Bookmarks") {
                     focusedViewModel?.openSystemTab(.bookmarks)
@@ -341,16 +342,7 @@ struct ActriumApp: App {
 
                 Divider()
 
-                if bookmarkVM.bookmarks.isEmpty {
-                    Text("No Bookmarks")
-                        .foregroundColor(.secondary)
-                } else {
-                    ForEach(bookmarkVM.bookmarks.prefix(10)) { bookmark in
-                        Button(bookmark.title) {
-                            openBookmark(bookmark)
-                        }
-                    }
-                }
+                BookmarkMenuItems(bookmarkVM: bookmarkVM, open: openBookmark)
             }
 
             // Window menu additions
@@ -559,16 +551,9 @@ struct ActriumApp: App {
     }
 
     private func openBookmark(_ bookmark: Bookmark) {
-        guard let vm = focusedViewModel else { return }
-        if let url = bookmark.appURL {
-            // Unified by navigateCurrentTab Process
-            vm.navigateCurrentTab(to: url.path)
-            bookmarkVM.markAsUsed(bookmark)
-            // Also record in history
-            if let tab = vm.currentTab {
-                historyVM.recordVisit(tab: tab)
-            }
-        }
+        guard let vm = focusedViewModel, let url = bookmark.appURL else { return }
+        vm.navigateCurrentTab(to: url.isFileURL ? url.path : url.absoluteString)
+        bookmarkVM.markAsUsed(bookmark)
     }
 
     // MARK: - DevTools
@@ -644,5 +629,40 @@ struct ActriumApp: App {
 
     private func toggleFullScreen() {
         appDelegate.toggleNativeFullScreenForKeyWindow()
+    }
+}
+
+private struct AddBookmarkButton: View {
+    @ObservedObject var browser: BrowserViewModel
+    let bookmarkVM: BookmarkViewModel
+
+    var body: some View {
+        Button("Add Bookmark...") {
+            guard let tab = browser.currentTab, tab.url != nil else { return }
+            if let bookmark = bookmarkVM.getBookmark(for: tab) {
+                browser.bookmarkToEdit = bookmark
+            } else {
+                bookmarkVM.addBookmark(from: tab)
+                browser.bookmarkToEdit = bookmarkVM.getBookmark(for: tab)
+            }
+        }
+        .keyboardShortcut("d", modifiers: .command)
+        .disabled(browser.currentTab?.url == nil)
+    }
+}
+
+private struct BookmarkMenuItems: View {
+    @ObservedObject var bookmarkVM: BookmarkViewModel
+    let open: (Bookmark) -> Void
+
+    var body: some View {
+        if bookmarkVM.bookmarks.isEmpty {
+            Text("No Bookmarks")
+                .foregroundColor(.secondary)
+        } else {
+            ForEach(bookmarkVM.bookmarks.prefix(10)) { bookmark in
+                Button(bookmark.title) { open(bookmark) }
+            }
+        }
     }
 }
