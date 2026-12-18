@@ -35,6 +35,15 @@ class GuestSurfaceController(
     /** The tab that owns the displayed surface, not a pending replacement. */
     val showingTabId: String? get() = displayed?.tabId
 
+    /** Attachment currently embedded on screen, null while blank/pending. */
+    val displayedAttachmentId: String? get() = displayed?.attachmentId
+
+    /** The tab whose attach is still in flight, null when no attach is pending. */
+    val pendingTabId: String? get() = pendingGuest?.tabId
+
+    /** Attachment whose attach is still in flight, null when none is pending. */
+    val pendingAttachmentId: String? get() = pendingGuest?.attachmentId
+
     private var surfaceReady = false
     private var pendingSurfaceAttach: (() -> Unit)? = null
     private var displayed: DisplayedGuest? = null

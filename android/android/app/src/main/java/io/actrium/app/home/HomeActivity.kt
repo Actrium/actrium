@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
@@ -154,23 +155,31 @@ class HomeActivity : AppCompatActivity() {
         RendererProcessPool(
             context = applicationContext,
             onRendererExited = { fingerprint, attachments, exitKind ->
-                val affectedTabIds = attachments.map { it.tabId }
-                val displayedBeforeExit = displayedContentTabId
                 attachments.forEach(::closeInvalidatedGuestSession)
-                when (exitKind) {
-                    // A system reclaim is not a renderer failure: reload the
-                    // affected tabs silently, on resume if the app is hidden.
-                    RendererExitKind.RECLAIMED -> {
-                        reclaimedTabIds += affectedTabIds
-                        if (displayedBeforeExit != null && displayedBeforeExit in affectedTabIds) {
-                            reclaimedDisplayedTabId = displayedBeforeExit
-                        }
-                        resumeReclaimedTabs()
+                val now = SystemClock.elapsedRealtime()
+                lastSilentReloadAtMs.entries.removeIf { now - it.value >= SILENT_RELOAD_WINDOW_MS }
+                // One silent reload per tab per window: a guest that crashes
+                // (or is reclaimed) again immediately shows the crash dialog
+                // instead of reloading forever.
+                val silentAttachments = if (exitKind == RendererExitKind.RECLAIMED) {
+                    attachments.filterNot { hadRecentSilentReload(it.tabId, now) }
+                } else {
+                    emptyList()
+                }
+                if (silentAttachments.isNotEmpty()) {
+                    silentAttachments.forEach { attachment ->
+                        lastSilentReloadAtMs[attachment.tabId] = now
+                        reclaimedTabs[attachment.tabId] = attachment.attachmentId
                     }
-                    RendererExitKind.CRASHED -> presentError(
+                    resumeReclaimedTabs()
+                }
+                val silentTabIds = silentAttachments.map { it.tabId }.toSet()
+                val crashedTabIds = attachments.map { it.tabId }.filterNot { it in silentTabIds }
+                if (crashedTabIds.isNotEmpty()) {
+                    presentError(
                         "Renderer Crashed",
                         "The renderer process for $fingerprint exited unexpectedly " +
-                            "(tabs: ${attachments.joinToString { it.tabId }}). Reload the address to retry.",
+                            "(tabs: ${crashedTabIds.joinToString()}). Reload the address to retry.",
                     )
                 }
             },
@@ -250,11 +259,11 @@ class HomeActivity : AppCompatActivity() {
     private var inviteDialog: AlertDialog? = null
     private var errorDialog: AlertDialog? = null
     private var latestGuestAttachRevision: String? = null
-    /** Tabs whose renderer the OS reclaimed. The visible one reattaches on
-     *  resume; the others restore lazily when the user selects them. */
-    private val reclaimedTabIds = mutableSetOf<String>()
-    /** The tab that owned the content area when its renderer was reclaimed. */
-    private var reclaimedDisplayedTabId: String? = null
+    /** Reclaimed tabs mapped to the attachment whose renderer died. The
+     *  active one reattaches on resume; the others restore lazily. */
+    private val reclaimedTabs = mutableMapOf<String, String>()
+    /** Last silent reload per tab, to stop a crash loop from reloading forever. */
+    private val lastSilentReloadAtMs = mutableMapOf<String, Long>()
     private var awaitingOverviewResult = false
     private var overviewSelectionVersion = 0L
     private lateinit var startPageView: StartPageView
@@ -495,41 +504,66 @@ class HomeActivity : AppCompatActivity() {
     private fun resumeReclaimedTabs(
         isResumed: Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
     ) {
-        if (reclaimedTabIds.isEmpty()) return
+        if (reclaimedTabs.isEmpty()) return
         if (!isResumed) return
-        val tabId = reclaimedDisplayedTabId?.takeIf { it in reclaimedTabIds }
-            ?: GuestTabStore.activeTabId?.takeIf { it in reclaimedTabIds }
-            ?: run {
-                reclaimedTabIds.clear()
-                reclaimedDisplayedTabId = null
-                return
-            }
+        // Only the user's current selection may be restored automatically. A
+        // tab the user has since switched away from stays lazy: selecting it
+        // reattaches from the loaded package through the normal path.
+        val tabId = GuestTabStore.activeTabId?.takeIf { it in reclaimedTabs } ?: run {
+            reclaimedTabs.clear()
+            return
+        }
         if (currentWebTabId != null) {
             // The content area shows a web tab; the evicted guest is not
             // visible and restores when the user selects it again.
-            reclaimedTabIds.clear()
-            reclaimedDisplayedTabId = null
+            reclaimedTabs.clear()
+            return
+        }
+        if (startPageView.visibility == View.VISIBLE) {
+            // The user asked for the start page; the tab restores on selection.
+            reclaimedTabs.clear()
+            return
+        }
+        if (viewModel.state.value.loading) {
+            // A navigation is in flight and owns the content area.
+            reclaimedTabs.clear()
             return
         }
         val tab = GuestTabStore.tabs().firstOrNull { it.tabId == tabId } ?: run {
-            reclaimedTabIds.clear()
-            reclaimedDisplayedTabId = null
+            reclaimedTabs.clear()
             return
         }
-        val showing = guestSurfaceController.showingTabId
-        if (showing != null && showing != tab.tabId) {
+        val deadAttachmentId = reclaimedTabs[tab.tabId]
+        val pendingTabId = guestSurfaceController.pendingTabId
+        if (pendingTabId != null) {
+            val pendingIsDeadOwner = pendingTabId == tab.tabId &&
+                deadAttachmentId != null &&
+                guestSurfaceController.pendingAttachmentId == deadAttachmentId
+            if (!pendingIsDeadOwner) {
+                // A newer attach owns the content area; never cancel it.
+                if (pendingTabId == tab.tabId) reclaimedTabs.remove(tab.tabId)
+                return
+            }
+        }
+        val showingTabId = guestSurfaceController.showingTabId
+        if (showingTabId != null && showingTabId != tab.tabId) {
             // A different, healthy guest owns the content area; the reclaimed
             // tab restores when the user selects it again.
-            reclaimedTabIds.clear()
-            reclaimedDisplayedTabId = null
+            reclaimedTabs.clear()
+            return
+        }
+        if (showingTabId == tab.tabId &&
+            guestSurfaceController.displayedAttachmentId != deadAttachmentId
+        ) {
+            // A newer attach already restored this tab.
+            reclaimedTabs.remove(tab.tabId)
             return
         }
         AppLog.i(TAG) { "reloading reclaimed renderer tab ${tab.tabId} (${tab.address})" }
-        reclaimedTabIds.clear()
-        reclaimedDisplayedTabId = null
-        // The dead renderer's surface owner (or an attach that can never
-        // complete) must not block the new attachment.
-        if (showing == tab.tabId || guestSurfaceController.hasPendingGuest) {
+        reclaimedTabs.clear()
+        if (showingTabId == tab.tabId || pendingTabId != null) {
+            // Drop only this tab's dead owner (or its own attach that can
+            // never complete) before the new attachment.
             guestSurfaceController.showBlank()
         }
         if (!tab.isLoaded) {
@@ -541,6 +575,11 @@ class HomeActivity : AppCompatActivity() {
         reattachLoadedGuest(tab)
         viewModel.displayAddress(tab.address)
         syncCurrentEntry(tab.tabId, tab.address)
+    }
+
+    private fun hadRecentSilentReload(tabId: String, now: Long): Boolean {
+        val last = lastSilentReloadAtMs[tabId] ?: return false
+        return now - last < SILENT_RELOAD_WINDOW_MS
     }
 
     /**
@@ -1431,6 +1470,8 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         latestGuestAttachRevision = null
+        reclaimedTabs.clear()
+        lastSilentReloadAtMs.clear()
         binding.flGuestContent.removeView(webView)
         webView.destroy()
         guestFileExporter.close()
@@ -1519,6 +1560,7 @@ class HomeActivity : AppCompatActivity() {
         realmDiscovery.closeTabs(tabIds)
         frontRevisionRegistry.closeTabs(tabIds)
         tabIds.forEach { tabId ->
+            reclaimedTabs.remove(tabId)
             guestFileExporter.closeTab(tabId)
             guestFileImporter.closeTab(tabId)
             guestSpeech.closeTab(tabId)
@@ -2176,6 +2218,9 @@ class HomeActivity : AppCompatActivity() {
         private const val SNAPSHOT_TIMEOUT_MS = 1000L
         private const val HISTORY_PAGE_SIZE = 200
         private const val HISTORY_FETCH_LIMIT = 500
+        /** One silent reload per tab within this window; a second exit shows
+         *  the crash dialog instead of reloading a crash loop forever. */
+        private const val SILENT_RELOAD_WINDOW_MS = 30_000L
 
         /** Fresh tabs opened from the blank state get this prefix. A web
          *  address submitted inside an existing tab converts that tab in

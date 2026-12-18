@@ -109,6 +109,9 @@ class RendererProcessPool(
          *  exit record in ActivityManager history. */
         @Volatile
         var boundAtWallClockMs: Long = 0L
+        /** Manifest-declared process name, resolved once from PackageManager. */
+        @Volatile
+        var processName: String? = null
         val tabIds = ConcurrentHashMap.newKeySet<String>()
         val tabProfiles = ConcurrentHashMap<String, String>()
         val tabPackages = ConcurrentHashMap<String, ByteArray>()
@@ -1215,7 +1218,7 @@ class RendererProcessPool(
                 slot.adoptionPublicationTrackers.clear()
                 Pair(affectedTabs, pendingAdoptions)
             }
-            val exitKind = classifyRendererExit(readRendererExitInfo(slot, boundAtWallClockMs))
+            val exitKind = exitKindFor(readRendererExitInfo(slot, boundAtWallClockMs))
             AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=${affectedTabs.map { it.tabId }}" }
             runCatching { appContext.unbindService(connection) }
             pendingAdoptions.forEach {
@@ -1225,45 +1228,42 @@ class RendererProcessPool(
         }
     }
 
-    /** Finds the OS exit record for this renderer process, written after the
-     *  process died. It distinguishes a real crash from an LMKD/MIUI reclaim. */
+    /** Retries briefly: the platform records the exit asynchronously, so the
+     *  first read can race the write and return nothing or REASON_UNKNOWN. */
     private fun readRendererExitInfo(slot: Slot, sinceWallClockMs: Long): ApplicationExitInfo? {
         val manager = appContext.getSystemService(ActivityManager::class.java) ?: return null
         val processName = rendererProcessName(slot)
-        return runCatching {
-            manager.getHistoricalProcessExitReasons(appContext.packageName, 0, 10)
-        }.getOrDefault(emptyList()).firstOrNull {
-            it.processName == processName && it.timestamp >= sinceWallClockMs
-        }
-    }
-
-    /** A system reclaim is not a renderer failure: the process was cached and
-     *  the platform needed the memory back, so the shell reloads silently.
-     *  Crashes and ANRs keep the crash surface; a missing reason is treated
-     *  as a reclaim because it is not evidence of a renderer bug. */
-    private fun classifyRendererExit(entry: ApplicationExitInfo?): RendererExitKind {
-        if (entry == null || entry.reason == ApplicationExitInfo.REASON_UNKNOWN) {
-            // MIUI sometimes records the exit before filling in the reason.
-            return RendererExitKind.RECLAIMED
-        }
-        return when (entry.reason) {
-            ApplicationExitInfo.REASON_LOW_MEMORY,
-            ApplicationExitInfo.REASON_SIGNALED,
-            -> RendererExitKind.RECLAIMED
-
-            ApplicationExitInfo.REASON_OTHER ->
-                if (entry.importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE) {
-                    RendererExitKind.RECLAIMED
-                } else {
-                    RendererExitKind.CRASHED
+        var unknown: ApplicationExitInfo? = null
+        repeat(EXIT_INFO_LOOKUP_ATTEMPTS) { attempt ->
+            val entry = runCatching {
+                manager.getHistoricalProcessExitReasons(appContext.packageName, 0, 10)
+            }.getOrDefault(emptyList()).firstOrNull {
+                it.processName == processName && it.timestamp >= sinceWallClockMs
+            }
+            if (entry != null && entry.reason != ApplicationExitInfo.REASON_UNKNOWN) return entry
+            if (entry != null) unknown = entry
+            if (attempt < EXIT_INFO_LOOKUP_ATTEMPTS - 1) {
+                try {
+                    Thread.sleep(EXIT_INFO_LOOKUP_DELAY_MS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return unknown
                 }
-
-            else -> RendererExitKind.CRASHED
+            }
         }
+        return unknown
     }
+
+    private fun exitKindFor(entry: ApplicationExitInfo?): RendererExitKind =
+        classifyRendererExit(entry?.reason, entry?.status ?: 0, entry?.importance ?: 0)
 
     private fun rendererProcessName(slot: Slot): String =
-        "${appContext.packageName}:renderer${slot.serviceClass.simpleName.takeLast(1)}"
+        slot.processName ?: runCatching {
+            appContext.packageManager
+                .getServiceInfo(ComponentName(appContext, slot.serviceClass), 0)
+                .processName
+        }.getOrNull()?.also { slot.processName = it }
+            ?: "${appContext.packageName}:renderer${slot.serviceClass.simpleName.takeLast(1)}"
 
     companion object {
         private const val TAG = "RendererProcessPool"
@@ -1274,5 +1274,9 @@ class RendererProcessPool(
         // Give the cancellation transaction time to reach the renderer before
         // invalidating the uncertain tab and completing the pending attach.
         private const val ADOPTION_FINAL_TIMEOUT_SECONDS = COMMIT_TIMEOUT_SECONDS + 5L
+        // The exit record is written asynchronously; retry briefly so a
+        // missing record is not mistaken for a reclaim.
+        private const val EXIT_INFO_LOOKUP_ATTEMPTS = 5
+        private const val EXIT_INFO_LOOKUP_DELAY_MS = 100L
     }
 }
