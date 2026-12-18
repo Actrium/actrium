@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   '@goaskaway/supramark-rn@0.1.0-rc.7':
-    hash: eo5lvrmvb52zs4pmt2g7mbbgae
+    hash: ugj76yb7dylbcthy5qllwbebky
     path: patches/@goaskaway__supramark-rn@0.1.0-rc.7.patch
 
 importers:
@@ -47,7 +47,7 @@ importers:
         version: 0.1.0-rc.7(@goaskaway/supramark-engines@0.1.0-rc.7(react-native-macos@0.81.1(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@react-native/metro-config@0.79.6(@babel/core@7.29.7))(@types/react@19.0.0)(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
       '@goaskaway/supramark-rn':
         specifier: 0.1.0-rc.7
-        version: 0.1.0-rc.7(patch_hash=eo5lvrmvb52zs4pmt2g7mbbgae)(qzhvktmwoyig3jpz7qvhwn2z7a)
+        version: 0.1.0-rc.7(patch_hash=ugj76yb7dylbcthy5qllwbebky)(qzhvktmwoyig3jpz7qvhwn2z7a)
       '@goaskaway/supramark-rn-selection':
         specifier: 0.1.0-rc.7
         version: 0.1.0-rc.7(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
@@ -295,7 +295,7 @@ importers:
         version: 0.1.0-rc.7(@goaskaway/supramark-engines@0.1.0-rc.7(react-native-macos@0.81.1(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@react-native/metro-config@0.81.5(@babel/core@7.29.7))(@types/react@19.0.0)(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
       '@goaskaway/supramark-rn':
         specifier: 0.1.0-rc.7
-        version: 0.1.0-rc.7(patch_hash=eo5lvrmvb52zs4pmt2g7mbbgae)(64mdsd7lynn7rhjg4noipnpqka)
+        version: 0.1.0-rc.7(patch_hash=ugj76yb7dylbcthy5qllwbebky)(64mdsd7lynn7rhjg4noipnpqka)
       '@goaskaway/supramark-rn-selection':
         specifier: 0.1.0-rc.7
         version: 0.1.0-rc.7(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
@@ -6611,20 +6611,20 @@ snapshots:
       react: 19.0.0
       react-native: 0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0)
 
-  '@goaskaway/supramark-feature-video@0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)(@goaskaway/supramark-rn@0.1.0-rc.7(patch_hash=eo5lvrmvb52zs4pmt2g7mbbgae)(64mdsd7lynn7rhjg4noipnpqka))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)':
+  '@goaskaway/supramark-feature-video@0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)(@goaskaway/supramark-rn@0.1.0-rc.7(patch_hash=ugj76yb7dylbcthy5qllwbebky)(64mdsd7lynn7rhjg4noipnpqka))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)':
     dependencies:
       '@goaskaway/supramark-core': 0.1.0-rc.7
       react: 19.0.0
     optionalDependencies:
-      '@goaskaway/supramark-rn': 0.1.0-rc.7(patch_hash=eo5lvrmvb52zs4pmt2g7mbbgae)(64mdsd7lynn7rhjg4noipnpqka)
+      '@goaskaway/supramark-rn': 0.1.0-rc.7(patch_hash=ugj76yb7dylbcthy5qllwbebky)(64mdsd7lynn7rhjg4noipnpqka)
       react-native: 0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0)
 
-  '@goaskaway/supramark-feature-video@0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)(@goaskaway/supramark-rn@0.1.0-rc.7(patch_hash=eo5lvrmvb52zs4pmt2g7mbbgae)(qzhvktmwoyig3jpz7qvhwn2z7a))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)':
+  '@goaskaway/supramark-feature-video@0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)(@goaskaway/supramark-rn@0.1.0-rc.7(patch_hash=ugj76yb7dylbcthy5qllwbebky)(qzhvktmwoyig3jpz7qvhwn2z7a))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)':
     dependencies:
       '@goaskaway/supramark-core': 0.1.0-rc.7
       react: 19.0.0
     optionalDependencies:
-      '@goaskaway/supramark-rn': 0.1.0-rc.7(patch_hash=eo5lvrmvb52zs4pmt2g7mbbgae)(qzhvktmwoyig3jpz7qvhwn2z7a)
+      '@goaskaway/supramark-rn': 0.1.0-rc.7(patch_hash=ugj76yb7dylbcthy5qllwbebky)(qzhvktmwoyig3jpz7qvhwn2z7a)
       react-native: 0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0)
 
   '@goaskaway/supramark-feature-weather@0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)':
@@ -6683,12 +6683,12 @@ snapshots:
       react: 19.0.0
       react-native: 0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0)
 
-  '@goaskaway/supramark-rn@0.1.0-rc.7(patch_hash=eo5lvrmvb52zs4pmt2g7mbbgae)(64mdsd7lynn7rhjg4noipnpqka)':
+  '@goaskaway/supramark-rn@0.1.0-rc.7(patch_hash=ugj76yb7dylbcthy5qllwbebky)(64mdsd7lynn7rhjg4noipnpqka)':
     dependencies:
       '@goaskaway/supramark-core': 0.1.0-rc.7
       '@goaskaway/supramark-engines': 0.1.0-rc.7(react-native-macos@0.81.1(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@react-native/metro-config@0.81.5(@babel/core@7.29.7))(@types/react@19.0.0)(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
       '@goaskaway/supramark-feature-card-vison': 0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
-      '@goaskaway/supramark-feature-video': 0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)(@goaskaway/supramark-rn@0.1.0-rc.7(patch_hash=eo5lvrmvb52zs4pmt2g7mbbgae)(64mdsd7lynn7rhjg4noipnpqka))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
+      '@goaskaway/supramark-feature-video': 0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)(@goaskaway/supramark-rn@0.1.0-rc.7(patch_hash=ugj76yb7dylbcthy5qllwbebky)(64mdsd7lynn7rhjg4noipnpqka))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
       '@goaskaway/supramark-feature-weather': 0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)
       '@goaskaway/supramark-rn-selection': 0.1.0-rc.7(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
     optionalDependencies:
@@ -6701,12 +6701,12 @@ snapshots:
       - react-native-macos
       - react-native-windows
 
-  '@goaskaway/supramark-rn@0.1.0-rc.7(patch_hash=eo5lvrmvb52zs4pmt2g7mbbgae)(qzhvktmwoyig3jpz7qvhwn2z7a)':
+  '@goaskaway/supramark-rn@0.1.0-rc.7(patch_hash=ugj76yb7dylbcthy5qllwbebky)(qzhvktmwoyig3jpz7qvhwn2z7a)':
     dependencies:
       '@goaskaway/supramark-core': 0.1.0-rc.7
       '@goaskaway/supramark-engines': 0.1.0-rc.7(react-native-macos@0.81.1(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@react-native/metro-config@0.79.6(@babel/core@7.29.7))(@types/react@19.0.0)(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
       '@goaskaway/supramark-feature-card-vison': 0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
-      '@goaskaway/supramark-feature-video': 0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)(@goaskaway/supramark-rn@0.1.0-rc.7(patch_hash=eo5lvrmvb52zs4pmt2g7mbbgae)(qzhvktmwoyig3jpz7qvhwn2z7a))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
+      '@goaskaway/supramark-feature-video': 0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)(@goaskaway/supramark-rn@0.1.0-rc.7(patch_hash=ugj76yb7dylbcthy5qllwbebky)(qzhvktmwoyig3jpz7qvhwn2z7a))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
       '@goaskaway/supramark-feature-weather': 0.1.0-rc.7(@goaskaway/supramark-core@0.1.0-rc.7)
       '@goaskaway/supramark-rn-selection': 0.1.0-rc.7(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@18.0.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
     optionalDependencies:

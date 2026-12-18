@@ -42,3 +42,17 @@ export function createMarkdownParseScheduler() {
     });
   };
 }
+
+// Apple and Android can parse unrelated messages and replacements independently.
+// Windows shares one serial queue because each native parse starts a worker thread.
+export function createIndependentMessageScheduler() {
+  let previous = '';
+  let schedule = createMarkdownParseScheduler()();
+  return async (run, signal, markdown) => {
+    if (!markdown.startsWith(previous)) schedule = createMarkdownParseScheduler()();
+    previous = markdown;
+    const current = schedule;
+    const document = await current(run, signal);
+    return current === schedule ? document : undefined;
+  };
+}

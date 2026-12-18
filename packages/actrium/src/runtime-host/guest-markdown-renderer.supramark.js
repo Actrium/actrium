@@ -2,7 +2,7 @@ import './supramark-runtime';
 import React, { useContext, useLayoutEffect, useMemo } from 'react';
 import { Text } from 'react-native';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
-import { createMarkdownParseScheduler } from './markdown-parse-scheduler.mjs';
+import { createIndependentMessageScheduler } from './markdown-parse-scheduler.mjs';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext, useCopyCode } from './DocumentSelectionSurface';
 import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
@@ -10,8 +10,6 @@ import { renderWeatherCard } from './guest-weather-card';
 
 const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
 const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
-
-const createMessageScheduler = createMarkdownParseScheduler();
 
 function useMarkdownSelection() {
   const surface = useContext(DocumentSelectionContext);
@@ -44,7 +42,7 @@ function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, onO
   const selection = useMarkdownSelection();
   const onCopyCode = useCopyCode();
   const openPage = useHtmlPageHandler(onOpenHtmlPage);
-  const scheduleDocumentParse = useMemo(createMessageScheduler, []);
+  const scheduleDocumentParse = useMemo(createIndependentMessageScheduler, []);
   const styles = useMemo(() => (
     paddingHorizontal === undefined ? undefined : { root: { paddingHorizontal } }
   ), [paddingHorizontal]);

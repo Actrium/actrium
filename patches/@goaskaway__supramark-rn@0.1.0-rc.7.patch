@@ -18,7 +18,7 @@ diff --git a/src/Supramark.tsx b/src/Supramark.tsx
    /** Whether the Markdown source may still receive appended streaming content. */
    sourceState?: SupramarkSourceState;
 +  /** Schedule the component's own document build. Return undefined when superseded. */
-+  scheduleDocumentParse?: <T>(build: () => Promise<T>, signal: AbortSignal) => Promise<T | undefined>;
++  scheduleDocumentParse?: <T>(build: () => Promise<T>, signal: AbortSignal, markdown: string) => Promise<T | undefined>;
    /** Error callback (optional) */
    onError?: (error: Error, errorInfo?: React.ErrorInfo) => void;
 @@ -430,4 +433,5 @@
@@ -37,34 +37,47 @@ diff --git a/src/Supramark.tsx b/src/Supramark.tsx
 +          markdown,
            root: ast,
            highlighted: new Map(),
-@@ -474,4 +479,7 @@
+@@ -474,5 +479,14 @@
          : null
    );
+-  const [parseError, setParseError] = useState<ErrorInfo | null>(null);
 +  // Never display or select the previous message while its replacement is pending.
-+  const parsedDocument = snapshot && markdown.startsWith(snapshot.markdown) ? snapshot : null;
++  const [failure, setFailure] = useState<{
++    key: string;
++    sourceState: SupramarkSourceState;
++    error: ErrorInfo;
++  } | null>(null);
++  const parseError = failure?.key === documentCacheKey && failure.sourceState === sourceState
++    ? failure.error : null;
++  const parsedDocument = !parseError && snapshot && markdown.startsWith(snapshot.markdown) ? snapshot : null;
 +  const pendingSource = useRef<string | null>(null);
-   const [parseError, setParseError] = useState<ErrorInfo | null>(null);
 
-@@ -503,4 +511,6 @@
+   // Merge styles: theme -> customStyles -> defaultStyles
+@@ -503,4 +517,9 @@
      const config = parseConfigRef.current;
      let cancelled = false;
 +    pendingSource.current = markdown;
++    setFailure(null);
++    // Keep the last successful prefix for retries, but discard unrelated snapshots.
++    setParsedDocument(previous => previous && markdown.startsWith(previous.markdown) ? previous : null);
 +    const cancellation = scheduleDocumentParse ? new AbortController() : undefined;
      void (async () => {
        try {
-@@ -509,4 +519,5 @@
+@@ -509,6 +528,6 @@
          if (cached) {
            if (!cancelled) {
 +            pendingSource.current = null;
              setParsedDocument(cached);
-             setParseError(null);
-@@ -542,4 +553,5 @@
+-            setParseError(null);
+           }
+           return;
+@@ -542,4 +561,5 @@
            }
            return {
 +            markdown,
              root: parsed,
              highlighted: highlightedMap,
-@@ -548,7 +560,7 @@
+@@ -548,7 +568,7 @@
          };
 
 -        const nextDocument =
@@ -74,14 +87,14 @@ diff --git a/src/Supramark.tsx b/src/Supramark.tsx
 +            ? documentCache.getOrCreate(
                  documentCacheKey,
                  buildParsedDocument,
-@@ -563,6 +575,13 @@
+@@ -563,11 +583,17 @@
                    )
                )
 -            : await buildParsedDocument();
 -        if (!cancelled) {
 +            : buildParsedDocument();
 +        const nextDocument = scheduleDocumentParse && cancellation
-+          ? await scheduleDocumentParse(loadDocument, cancellation.signal)
++          ? await scheduleDocumentParse(loadDocument, cancellation.signal, markdown)
 +          : await loadDocument();
 +        // A finished streaming prefix remains useful while a longer revision waits.
 +        const prefix = scheduleDocumentParse && sourceState === 'streaming' &&
@@ -90,20 +103,28 @@ diff --git a/src/Supramark.tsx b/src/Supramark.tsx
 +          if (!cancelled) pendingSource.current = null;
            // The shared snapshot was frozen inside buildParsedDocument (dev) so
            // every consumer — first mount, virtual-list remount, or a concurrent
-@@ -580,4 +599,5 @@
+           // cache hit — sees the same read-only AST from the start.
+           setParsedDocument(nextDocument);
+-          setParseError(null);
+         }
+       } catch (error) {
+@@ -580,6 +606,6 @@
              stack: err.stack,
            };
+-          setParseError(errorInfo);
+-          setParsedDocument(null);
 +          pendingSource.current = null;
-           setParseError(errorInfo);
-           setParsedDocument(null);
-@@ -593,4 +613,6 @@
++          setFailure({ key: documentCacheKey, sourceState, error: errorInfo });
+
+           // Invoke the error callback
+@@ -593,4 +619,6 @@
      return () => {
        cancelled = true;
 +      pendingSource.current = null;
 +      cancellation?.abort();
      };
    }, [
-@@ -602,4 +624,5 @@
+@@ -602,4 +630,5 @@
      codeHighlightTheme,
      sourceState,
 +    scheduleDocumentParse,
