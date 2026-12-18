@@ -473,20 +473,11 @@ struct ActriumApp: App {
 
             // View menu - keep zoom shortcuts and route fullscreen toggle to active browser window.
             CommandGroup(replacing: .toolbar) {
-                Button("Zoom in.") {
-                    zoomIn()
+                if let focusedViewModel {
+                    ZoomMenuItems(viewModel: focusedViewModel)
+                } else {
+                    ZoomButtons(tabID: nil)
                 }
-                .keyboardShortcut("+", modifiers: .command)
-
-                Button("Zoom Out") {
-                    zoomOut()
-                }
-                .keyboardShortcut("-", modifiers: .command)
-
-                Button("Actual Size") {
-                    resetZoom()
-                }
-                .keyboardShortcut("0", modifiers: .command)
 
                 Divider()
 
@@ -608,41 +599,45 @@ struct ActriumApp: App {
         holder.print()
     }
 
-    // MARK: - Zoom
-
-    private func zoomIn() {
-        guard let vm = focusedViewModel,
-              let tab = vm.currentTab,
-              case .web = tab.contentType,
-              let holder = WebViewHolderManager.shared.existingHolder(for: tab.id) else {
-            return
-        }
-        holder.zoomIn()
-    }
-
-    private func zoomOut() {
-        guard let vm = focusedViewModel,
-              let tab = vm.currentTab,
-              case .web = tab.contentType,
-              let holder = WebViewHolderManager.shared.existingHolder(for: tab.id) else {
-            return
-        }
-        holder.zoomOut()
-    }
-
-    private func resetZoom() {
-        guard let vm = focusedViewModel,
-              let tab = vm.currentTab,
-              case .web = tab.contentType,
-              let holder = WebViewHolderManager.shared.existingHolder(for: tab.id) else {
-            return
-        }
-        holder.resetZoom()
-    }
-
     // MARK: - Fullscreen
 
     private func toggleFullScreen() {
         appDelegate.toggleNativeFullScreenForKeyWindow()
+    }
+}
+
+private func zoomTabID(for tab: Tab?) -> UUID? {
+    guard let tab, case .web = tab.contentType else { return nil }
+    return tab.id
+}
+
+private struct ZoomMenuItems: View {
+    @ObservedObject var viewModel: BrowserViewModel
+
+    var body: some View {
+        ZoomButtons(tabID: zoomTabID(for: viewModel.currentTab))
+    }
+}
+
+private struct ZoomButtons: View {
+    let tabID: UUID?
+
+    private var holder: WebViewHolder? {
+        guard let tabID else { return nil }
+        return WebViewHolderManager.shared.existingHolder(for: tabID)
+    }
+
+    var body: some View {
+        Group {
+            Button("Zoom in.") { holder?.zoomIn() }
+                .keyboardShortcut("+", modifiers: .command)
+
+            Button("Zoom Out") { holder?.zoomOut() }
+                .keyboardShortcut("-", modifiers: .command)
+
+            Button("Actual Size") { holder?.resetZoom() }
+                .keyboardShortcut("0", modifiers: .command)
+        }
+        .disabled(tabID == nil)
     }
 }
