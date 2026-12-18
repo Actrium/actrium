@@ -11,6 +11,14 @@ internal sealed partial class MainForm
     private bool CanDirectFocus => Visible && Enabled && !Disposing && !IsDisposed
         && (ActiveForm == this || ContainsFocus);
 
+    // Give focus back to the form before hiding or removing a focused surface.
+    // Otherwise WinForms picks the next tab stop before DirectFocus runs.
+    private void ReleaseSurfaceFocus(Control surface)
+    {
+        if (surface.ContainsFocus)
+            ActiveControl = null;
+    }
+
     private void HandleRendererShortcut(Message message)
     {
         if (message.WParam < 0 || message.WParam > int.MaxValue)

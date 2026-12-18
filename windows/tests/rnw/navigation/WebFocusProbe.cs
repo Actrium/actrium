@@ -90,6 +90,7 @@ internal static partial class Program
             Web.Focus();
             await WaitForAsync(() => Web.ContainsFocus, "The opener did not receive keyboard focus.");
             await VerifyPopupAsync("document.getElementById('link').click()", "link");
+            VerifyTabFocusHandoff();
             await VerifyPopupAsync("void window.open('/popup', '_blank')", "popup");
             await VerifyPopupAsync("void window.open('/jump', '_blank')", "final");
             await VerifyAddressAsync();
@@ -297,6 +298,48 @@ internal static partial class Program
             Shortcut(Keys.Control | Keys.W);
             if (Tab != last || !Web.ContainsFocus)
                 throw new InvalidOperationException("Closing the new tab did not restore the previous page.");
+        }
+
+        private void VerifyTabFocusHandoff()
+        {
+            var page = Web;
+            var start = (Control)Field(form, "startPage");
+            // A final-state check misses WinForms selecting the old URL while hiding the page.
+            var focusedAddresses = new List<string>();
+            void RecordFocus(object? sender, EventArgs args) => focusedAddresses.Add(Address.Text);
+            Address.GotFocus += RecordFocus;
+            try
+            {
+                Shortcut(Keys.Control | Keys.T);
+                if (!Address.Focused || focusedAddresses is not [""])
+                    throw new InvalidOperationException($"New tab focused the address with [{string.Join(", ", focusedAddresses)}].");
+                focusedAddresses.Clear();
+                Shortcut(Keys.Control | Keys.Shift | Keys.Tab);
+                if (!page.ContainsFocus)
+                    throw new InvalidOperationException("The original page did not regain focus.");
+                Shortcut(Keys.Control | Keys.Tab);
+                if (focusedAddresses.Count != 0 || !start.ContainsFocus)
+                    throw new InvalidOperationException("Switching to an existing start page routed focus through the address.");
+                Shortcut(Keys.Control | Keys.Shift | Keys.A);
+                Shortcut(Keys.Control | Keys.Shift | Keys.Tab);
+                if (!page.ContainsFocus || focusedAddresses.Count != 0)
+                    throw new InvalidOperationException("Leaving overview routed focus through the address.");
+                Shortcut(Keys.Control | Keys.F);
+                Shortcut(Keys.Escape);
+                if (!page.ContainsFocus || focusedAddresses.Count != 0)
+                    throw new InvalidOperationException("Closing Find routed focus through the address.");
+                // Close the popup, then the blank tab to return to the opener.
+                Shortcut(Keys.Control | Keys.W);
+                if (!start.ContainsFocus || focusedAddresses.Count != 0)
+                    throw new InvalidOperationException("Closing the active page routed focus through the address.");
+                Shortcut(Keys.Control | Keys.W);
+                if (!Web.ContainsFocus || Address.Text != origin || focusedAddresses.Count != 0)
+                    throw new InvalidOperationException("Closing the start page did not return directly to the opener.");
+            }
+            finally
+            {
+                Address.GotFocus -= RecordFocus;
+            }
         }
 
         private async Task VerifyEarlySubmitAsync()

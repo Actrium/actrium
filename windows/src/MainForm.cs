@@ -2017,6 +2017,7 @@ internal sealed partial class MainForm : Form
 
         if (wasActive)
         {
+            ReleaseSurfaceFocus(webViewHost);
             activeTab = null;
         }
         webViewHost.Controls.Remove(tab.WebView);
@@ -2068,6 +2069,7 @@ internal sealed partial class MainForm : Form
 
     private void SwitchTabContent(BrowserTab tab)
     {
+        ReleaseSurfaceFocus(webViewHost);
         // RNW can capture hidden visuals. Let the switch finish before requesting a frame.
         if (activeTab is BrowserTab outgoingTab)
         {
@@ -3072,6 +3074,7 @@ internal sealed partial class MainForm : Form
     {
         findOrigin = null;
         windowedFindBarVisible = false;
+        ReleaseSurfaceFocus(findBar);
         findBar.Hide();
     }
 
@@ -3747,6 +3750,7 @@ internal sealed partial class MainForm : Form
         if (!overviewPanel.Visible)
             return;
         overviewOrigin = null;
+        ReleaseSurfaceFocus(overviewPanel);
         overviewPanel.Visible = false;
         toolbar.SetOverviewActive(false);
     }
