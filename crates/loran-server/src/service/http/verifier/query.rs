@@ -107,9 +107,6 @@ pub(super) async fn actr(
         .context(&mut tx, &caller, &request.policy_digest)
         .await?;
     let selection = if target != caller.id {
-        if request.include_state_data && !context.owner {
-            return Err(Error::Forbidden);
-        }
         Some(selection_for_front(&context, &caller)?)
     } else {
         None
