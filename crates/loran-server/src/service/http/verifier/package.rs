@@ -190,10 +190,6 @@ pub(super) async fn check(
             )
         })
         .collect();
-    // The supervisor captures both streams even for an inbound-only Guest.
-    if workload.profile == OCI_PROFILE {
-        expected.insert(OCI_GUEST_LOG_CAPABILITY.into(), false);
-    }
     if workload.profile == WASM_PROFILE {
         let has_data_stream = catalog.capabilities.get(WASM_DATA_STREAM_CAPABILITY) == Some(&true);
         let has_unscoped_bridge = catalog.capabilities.get(WASM_LEGACY_RPC_CAPABILITY)

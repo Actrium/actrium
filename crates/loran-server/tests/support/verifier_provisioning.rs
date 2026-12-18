@@ -1182,7 +1182,8 @@ async fn verifier_checks_published_oci_permissions_and_rechecks_trust() {
     let mut manifest = image_fixture(dir.path(), diff_id);
     manifest.actr.publisher = PUBLISHER.into();
     manifest.actr.name = SERVICE.into();
-    manifest.host.required_capabilities = vec![ACTR_RECEIVE.into()];
+    manifest.host.required_capabilities =
+        vec![ACTR_RECEIVE.into(), OCI_GUEST_LOG_CAPABILITY.into()];
     let mut proto = manifest.files[0].clone();
     proto.path = "contracts/ping.proto".into();
     proto.role = "contract".into();
@@ -1377,7 +1378,7 @@ async fn check_published_service(
         )
         .await;
     }
-    // Report every signed permission while omitting only the implicit Host output.
+    // Report every signed permission while omitting the checked capability.
     let omitted = service.evidence(
         2,
         &service_archive,
