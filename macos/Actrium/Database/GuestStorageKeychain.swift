@@ -26,41 +26,124 @@ nonisolated protocol GuestStorageKeychain: Sendable {
 }
 
 nonisolated struct SystemGuestStorageKeychain: GuestStorageKeychain {
-    private func query(account: String) -> [String: Any] {
-        // The login Keychain grants the creating Host access through its code signature.
-        [
+    typealias CopyMatching = @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+    typealias AddItem = @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+
+    private let copyMatching: CopyMatching
+    private let addItem: AddItem
+
+    init(
+        copyMatching: @escaping CopyMatching = SecItemCopyMatching,
+        addItem: @escaping AddItem = SecItemAdd
+    ) {
+        self.copyMatching = copyMatching
+        self.addItem = addItem
+    }
+
+    private func query(account: String, useDataProtection: Bool) -> [String: Any] {
+        var attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "io.actrium.guest-storage",
             kSecAttrAccount as String: account,
         ]
+        if useDataProtection {
+            attributes[kSecUseDataProtectionKeychain as String] = true
+        }
+        return attributes
     }
 
-    func key(for account: String) throws -> Data? {
-        var attributes = query(account: account)
+    private func readKey(for account: String, useDataProtection: Bool) -> (OSStatus, Data?) {
+        var attributes = query(account: account, useDataProtection: useDataProtection)
         attributes[kSecReturnData as String] = true
         attributes[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(attributes as CFDictionary, &result)
+        let status = copyMatching(attributes as CFDictionary, &result)
+        return (status, result as? Data)
+    }
+
+    private func addKey(_ key: Data, for account: String, useDataProtection: Bool) -> OSStatus {
+        var attributes = query(account: account, useDataProtection: useDataProtection)
+        attributes[kSecValueData as String] = key
+        if useDataProtection {
+            attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
+        return addItem(attributes as CFDictionary, nil)
+    }
+
+    private func validateKey(_ data: Data?) throws -> Data {
+        guard let key = data, key.count == 32 else {
+            throw GuestStorageKeyError.unavailable(errSecDecode)
+        }
+        return key
+    }
+
+    func key(for account: String) throws -> Data? {
+        // Prefer the Data Protection Keychain so signed builds do not trigger
+        // Legacy Login Keychain password prompts when the code signature changes.
+        let (status, data) = readKey(for: account, useDataProtection: true)
         switch status {
         case errSecSuccess:
-            guard let key = result as? Data, key.count == 32 else {
-                throw GuestStorageKeyError.unavailable(errSecDecode)
-            }
-            return key
+            return try validateKey(data)
         case errSecItemNotFound:
-            return nil
+            // Migrate any pre-existing key from the Legacy Login Keychain so
+            // existing profiles keep access to their encrypted database.
+            let (legacyStatus, legacyData) = readKey(for: account, useDataProtection: false)
+            switch legacyStatus {
+            case errSecSuccess:
+                let key = try validateKey(legacyData)
+                let migrateStatus = addKey(key, for: account, useDataProtection: true)
+                switch migrateStatus {
+                case errSecSuccess:
+                    return key
+                case errSecDuplicateItem:
+                    let (rereadStatus, rereadData) = readKey(for: account, useDataProtection: true)
+                    guard rereadStatus == errSecSuccess else {
+                        throw GuestStorageKeyError.unavailable(rereadStatus)
+                    }
+                    let existingKey = try validateKey(rereadData)
+                    guard existingKey == key else {
+                        throw GuestStorageKeyError.unavailable(errSecDuplicateItem)
+                    }
+                    return existingKey
+                default:
+                    throw GuestStorageKeyError.unavailable(migrateStatus)
+                }
+            case errSecItemNotFound:
+                return nil
+            default:
+                throw GuestStorageKeyError.unavailable(legacyStatus)
+            }
+        case errSecMissingEntitlement:
+            // Unsigned / ad-hoc builds lack keychain-access-groups; fall back
+            // to the Legacy Login Keychain.
+            let (legacyStatus, legacyData) = readKey(for: account, useDataProtection: false)
+            switch legacyStatus {
+            case errSecSuccess:
+                return try validateKey(legacyData)
+            case errSecItemNotFound:
+                return nil
+            default:
+                throw GuestStorageKeyError.unavailable(legacyStatus)
+            }
         default:
             throw GuestStorageKeyError.unavailable(status)
         }
     }
 
     func add(_ key: Data, for account: String) throws -> Bool {
-        var attributes = query(account: account)
-        attributes[kSecValueData as String] = key
-        switch SecItemAdd(attributes as CFDictionary, nil) {
-        case errSecSuccess: return true
-        case errSecDuplicateItem: return false
-        case let status: throw GuestStorageKeyError.unavailable(status)
+        switch addKey(key, for: account, useDataProtection: true) {
+        case errSecSuccess:
+            return true
+        case errSecDuplicateItem:
+            return false
+        case errSecMissingEntitlement:
+            switch addKey(key, for: account, useDataProtection: false) {
+            case errSecSuccess: return true
+            case errSecDuplicateItem: return false
+            case let status: throw GuestStorageKeyError.unavailable(status)
+            }
+        case let status:
+            throw GuestStorageKeyError.unavailable(status)
         }
     }
 }
