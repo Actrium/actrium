@@ -1,22 +1,9 @@
 use super::*;
 
-#[derive(Serialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum ViewStatus {
-    VerifiedGreen,
-    PrecheckGreen,
-    PrecheckYellow,
-    PrecheckRed,
-    Unverified,
-}
-
-fn status(result: i32, native: bool) -> ViewStatus {
+fn result_name(result: i32) -> &'static str {
     match AssuranceResult::try_from(result) {
-        Ok(AssuranceResult::Controlled) => ViewStatus::VerifiedGreen,
-        Ok(AssuranceResult::PrecheckControlled) => ViewStatus::PrecheckGreen,
-        Ok(AssuranceResult::Uncontrolled) => ViewStatus::PrecheckRed,
-        Ok(AssuranceResult::Unknown) if native => ViewStatus::PrecheckYellow,
-        _ => ViewStatus::Unverified,
+        Ok(AssuranceResult::Unspecified) | Err(_) => AssuranceResult::Unknown.as_str_name(),
+        Ok(result) => result.as_str_name(),
     }
 }
 
@@ -35,9 +22,7 @@ fn findings(claims: &AssuranceClaims) -> Vec<FindingView> {
         .iter()
         .map(|finding| FindingView {
             code: finding.code.clone(),
-            result: AssuranceResult::try_from(finding.result)
-                .unwrap_or(AssuranceResult::Unknown)
-                .as_str_name(),
+            result: result_name(finding.result),
             capability_id: finding.capability_id.clone(),
         })
         .collect()
@@ -46,7 +31,7 @@ fn findings(claims: &AssuranceClaims) -> Vec<FindingView> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Health {
-    status: ViewStatus,
+    status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     unavailable_code: Option<&'static str>,
     valid_until_ms: Option<u64>,
@@ -55,15 +40,15 @@ struct Health {
 impl Health {
     fn unavailable(code: &'static str) -> Self {
         Self {
-            status: ViewStatus::Unverified,
+            status: AssuranceResult::Unknown.as_str_name(),
             unavailable_code: Some(code),
             valid_until_ms: None,
         }
     }
 
-    fn signed(status: ViewStatus, now: u64, until: u64) -> Self {
+    fn signed(result: i32, now: u64, until: u64) -> Self {
         Self {
-            status,
+            status: result_name(result),
             unavailable_code: None,
             valid_until_ms: Some(until.min(now.saturating_add(PRESENTATION_TTL_MS))),
         }
@@ -201,21 +186,13 @@ impl ActrRef {
                         client.check_current(subject, claims.issued_at_ms).is_ok()
                     });
                     if let Some((claims, subject)) = current {
-                        let native = claims
-                            .findings
-                            .iter()
-                            .any(|finding| finding.code == "NATIVE_RUNTIME");
                         rows.insert(
                             name.clone(),
                             ActrRow {
                                 actr_id: name.clone(),
                                 state_digest_hex: Some(hex::encode(&subject.actr_state_digest)),
                                 findings: findings(claims),
-                                health: Health::signed(
-                                    status(claims.result, native),
-                                    now,
-                                    claims.not_after_ms,
-                                ),
+                                health: Health::signed(claims.result, now, claims.not_after_ms),
                             },
                         );
                         nodes.insert(name, assurance);
@@ -250,22 +227,7 @@ impl ActrRef {
                         now,
                     )
                     .ok()?;
-                    let display = if claims.result == AssuranceResult::Unknown as i32
-                        && [&identity.id, service].iter().all(|id| {
-                            rows.get(*id).is_some_and(|row| {
-                                matches!(
-                                    row.health.status,
-                                    ViewStatus::VerifiedGreen
-                                        | ViewStatus::PrecheckGreen
-                                        | ViewStatus::PrecheckYellow
-                                )
-                            })
-                        }) {
-                        ViewStatus::PrecheckYellow
-                    } else {
-                        status(claims.result, false)
-                    };
-                    Some(Health::signed(display, now, claims.not_after_ms))
+                    Some(Health::signed(claims.result, now, claims.not_after_ms))
                 });
                 verified.unwrap_or_else(|| Health::unavailable(INVALID))
             }
@@ -354,5 +316,31 @@ impl ActrRef {
                 .collect(),
             components: capabilities.components,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_status_uses_protocol_names_and_preserves_missing_evidence() {
+        for result in [
+            AssuranceResult::Controlled,
+            AssuranceResult::PrecheckControlled,
+            AssuranceResult::Unknown,
+            AssuranceResult::Uncontrolled,
+        ] {
+            let signed = serde_json::to_value(Health::signed(result as i32, 1, 100)).unwrap();
+            assert_eq!(signed["status"], result.as_str_name());
+            assert_eq!(signed["validUntilMs"], 100);
+            assert!(signed.get("unavailableCode").is_none());
+        }
+        let missing = serde_json::to_value(Health::unavailable("ASSURANCE_PENDING")).unwrap();
+        assert_eq!(missing["status"], "UNKNOWN");
+        assert_eq!(missing["unavailableCode"], "ASSURANCE_PENDING");
+        assert!(missing["validUntilMs"].is_null());
+        assert_eq!(result_name(0), "UNKNOWN");
+        assert_eq!(result_name(-1), "UNKNOWN");
     }
 }
