@@ -981,24 +981,24 @@ private struct PhoneTabGroupManagerSheet: View {
                     .foregroundStyle(ActriumTheme.label)
 
                 HStack {
-                    Button(isEditing ? "Done" : "Edit") {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            isEditing.toggle()
-                        }
-                    }
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(ActriumTheme.label)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(
-                        Capsule()
-                            .fill(Color(.systemBackground))
-                            .overlay(
-                                Capsule()
-                                    .stroke(Color(.separator).opacity(0.45), lineWidth: 1)
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(ActriumTheme.label)
+                            .frame(width: 36, height: 36)
+                            .background(
+                                Circle()
+                                    .fill(Color(.systemBackground))
+                                    .overlay(
+                                        Circle()
+                                            .stroke(Color(.separator).opacity(0.45), lineWidth: 1)
+                                    )
                             )
-                    )
+                    }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
 
                     Spacer()
 
