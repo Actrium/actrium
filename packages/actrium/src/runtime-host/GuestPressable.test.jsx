@@ -61,6 +61,38 @@ async function renderGuest() {
   };
 }
 
+test('a standalone button keeps native focus feedback and its callbacks', async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const onFocus = mock();
+  const onBlur = mock();
+  const onPress = mock();
+  await act(async () => {
+    renderer = create(
+      <GuestPressable onFocus={onFocus} onBlur={onBlur} onPress={onPress}>
+        {() => 'Standalone'}
+      </GuestPressable>
+    );
+  });
+  const button = renderer.root.findByType('pressable');
+  expect(button.props.enableFocusRing).toBeUndefined();
+  const event = { currentTarget: 1, target: 1, nativeEvent: { focusVisible: true } };
+  await act(async () => button.props.onFocus(event));
+  expect(renderer.root.findAllByProps({ pointerEvents: 'none' })).toHaveLength(0);
+  expect(button.children).toEqual(['Standalone']);
+  await act(async () => { button.props.onPress(event); button.props.onBlur(event); });
+  for (const callback of [onFocus, onPress, onBlur]) expect(callback.mock.calls).toEqual([[event]]);
+});
+
+test('a managed button disables the native ring even when its inset outline is hidden', async () => {
+  const { file, indicators, focus, blur } = await renderGuest();
+  await act(async () => focus(file));
+  expect(file.props.enableFocusRing).toBe(false);
+  expect(indicators()).toHaveLength(0);
+  await act(async () => { blur(file); focus(file, true); });
+  expect(file.props.enableFocusRing).toBe(false);
+  expect(indicators()).toHaveLength(1);
+});
+
 test('the Guest wrapper only takes focus to copy a mouse selection', async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const write = mock();

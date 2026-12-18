@@ -1,7 +1,8 @@
 import React, { createContext, useContext, useState } from 'react';
 import { Platform, PlatformColor, Pressable, View } from 'react-native';
 
-export const GuestFocusContext = createContext(false);
+// null delegates focus feedback to RNW. Both boolean values are managed by the Guest surface.
+export const GuestFocusContext = createContext<boolean | null>(null);
 
 export const GuestPressable = React.forwardRef<
   React.ElementRef<typeof Pressable>,
@@ -9,7 +10,7 @@ export const GuestPressable = React.forwardRef<
 >((props, ref) => {
   const [focused, setFocused] = useState(false);
   const focusVisible = useContext(GuestFocusContext);
-  if (Platform.OS !== 'windows') return <Pressable {...props} ref={ref} />;
+  if (Platform.OS !== 'windows' || focusVisible === null) return <Pressable {...props} ref={ref} />;
 
   const { children, onFocus, onBlur, ...pressableProps } = props;
   const windowsProps = { enableFocusRing: false };

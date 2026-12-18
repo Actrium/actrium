@@ -16,7 +16,12 @@ $fixture = @'
 struct RootComponentView;
 struct ComponentView;
 namespace winrt::Microsoft::ReactNative {
-enum class FocusNavigationDirection { None };
+enum class FocusNavigationDirection { None, First, Last };
+enum class FocusNavigationReason { Restore, First, Last };
+struct FocusNavigationRequest {
+  FocusNavigationReason reason;
+  FocusNavigationReason Reason() const { return reason; }
+};
 namespace implementation { using ComponentView = ::ComponentView; }
 struct ComponentView {
   ::ComponentView* ptr{};
@@ -32,6 +37,7 @@ template<class T> T* get_self(Microsoft::ReactNative::ComponentView view) { retu
 }
 using Handle = winrt::Microsoft::ReactNative::ComponentView;
 using Direction = winrt::Microsoft::ReactNative::FocusNavigationDirection;
+using Request = winrt::Microsoft::ReactNative::FocusNavigationRequest;
 namespace Microsoft::ReactNative {
 struct ReactTaggedView {
   Handle value;
@@ -50,44 +56,61 @@ struct ComponentView {
   void parent(const Handle&) noexcept;
 };
 struct RootComponentView {
-  Handle m_focusedComponent, sibling;
+  Handle m_focusedComponent, first, last;
+  Direction direction{Direction::None};
   Microsoft::ReactNative::ReactTaggedView m_suspendedFocus;
   bool m_focusVisible{};
   Handle GetFocusedComponent() { return m_focusedComponent; }
   void SetFocusedComponent(Handle target, Direction) { m_focusedComponent = target; }
-  void TrySetFocusedComponent(Handle target, Direction, bool visible = false) {
-    m_focusedComponent = target.ptr && target.ptr->m_parent ? target : sibling;
+  void TrySetFocusedComponent(Handle target, Direction move, bool visible = false) {
+    direction = move;
+    m_focusedComponent = target.ptr && target.ptr->m_parent ? target : first;
     m_focusVisible = visible;
   }
   void SuspendFocus() noexcept;
   bool RestoreFocus() noexcept;
+  bool NavigateFocus(const Request&) noexcept;
 };
+namespace FocusManager {
+Handle FindFirstFocusableElement(RootComponentView& root) { return root.first; }
+Handle FindLastFocusableElement(RootComponentView& root) { return root.last; }
+}
 @PARENT@
 @SUSPEND@
 @RESTORE@
+@NAVIGATE@
 int main() {
+  using Reason = winrt::Microsoft::ReactNative::FocusNavigationReason;
   RootComponentView root{};
   ComponentView group{&root}, button{&root, {&group}}, field{&root, {&group}};
-  root.sibling = {&button};
-  root.m_focusedComponent = {&field};
+  root.first = {&button};
+  root.last = {&field};
+  if (root.NavigateFocus({Reason::Restore}) || root.m_focusedComponent) return 5;
+  if (!root.NavigateFocus({Reason::First}) || !(root.m_focusedComponent == button) ||
+      root.direction != Direction::First) return 6;
+  root.SetFocusedComponent(nullptr, Direction::None);
+  if (!root.NavigateFocus({Reason::Last}) || !(root.m_focusedComponent == field) ||
+      root.direction != Direction::Last) return 7;
   for (bool keyboard : {false, true}) {
     root.m_focusVisible = keyboard;
     root.SuspendFocus();
     if (root.m_focusedComponent) return 1;
-    if (!root.RestoreFocus() || !(root.m_focusedComponent == field) || root.m_focusVisible != keyboard) return 2;
+    if (!root.NavigateFocus({Reason::Restore}) || !(root.m_focusedComponent == field) ||
+        root.direction != Direction::None || root.m_focusVisible != keyboard) return 2;
   }
   field.parent({});
   if (root.m_focusedComponent) return 3;
   root.m_focusedComponent = {&button};
   root.SuspendFocus();
   button.parent({});
-  if (root.RestoreFocus() || root.m_focusedComponent) return 4;
+  if (root.NavigateFocus({Reason::Restore}) || root.m_focusedComponent) return 4;
 }
 '@
 $fixture = $fixture.Replace('@PARENT@', (Read-FocusMethod 'ComponentView.cpp' 'void ComponentView::parent'))
 $root = 'Composition/RootComponentView.cpp'
 $fixture = $fixture.Replace('@SUSPEND@', (Read-FocusMethod $root 'void RootComponentView::SuspendFocus'))
 $fixture = $fixture.Replace('@RESTORE@', (Read-FocusMethod $root 'bool RootComponentView::RestoreFocus'))
+$fixture = $fixture.Replace('@NAVIGATE@', (Read-FocusMethod $root 'bool RootComponentView::NavigateFocus'))
 $work = New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot '../../../target/windows-component-focus')
 Push-Location $work.FullName
 try {
@@ -96,6 +119,6 @@ try {
     if ($LASTEXITCODE) { throw "Focus test compilation failed ($LASTEXITCODE)." }
     & .\Focus.exe
     if ($LASTEXITCODE) { throw "Focus test failed ($LASTEXITCODE)." }
-    Write-Output 'RNW component removal and focus visibility restoration passed.'
+    Write-Output 'RNW component removal, focus restoration and forward/backward entry passed.'
 }
 finally { Pop-Location }
