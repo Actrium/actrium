@@ -479,20 +479,20 @@ pub(crate) fn hash_and_copy(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::io::Cursor;
-
+#[cfg(any(test, feature = "legacy-test-fixtures"))]
+pub(super) mod fixtures {
+    use super::*;
     use serde_json::json;
 
-    use super::*;
-    use crate::RegistrationManifest;
-
-    fn image_fixture(folder: &Path, diff_id: String) -> ActrPackageManifest {
+    pub fn image_fixture(folder: &Path, diff_id: String) -> ActrPackageManifest {
         image_with_layer(folder, diff_id, &[0; 1024])
     }
 
-    fn image_with_layer(folder: &Path, diff_id: String, layer_bytes: &[u8]) -> ActrPackageManifest {
+    pub(super) fn image_with_layer(
+        folder: &Path,
+        diff_id: String,
+        layer_bytes: &[u8],
+    ) -> ActrPackageManifest {
         const IMAGE_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
         const IMAGE_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
         const LAYER: &str = "application/vnd.oci.image.layer.v1.tar";
@@ -563,12 +563,23 @@ sha256 = "{zero_hash}"
         .unwrap()
     }
 
-    fn append(tar: &mut tar::Builder<File>, name: &str, bytes: &[u8]) {
+    pub(super) fn append(tar: &mut tar::Builder<File>, name: &str, bytes: &[u8]) {
         let mut header = tar::Header::new_ustar();
         header.set_size(bytes.len() as u64);
         header.set_mode(0o644);
         tar.append_data(&mut header, name, bytes).unwrap();
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use serde_json::json;
+
+    use super::fixtures::*;
+    use super::*;
+    use crate::RegistrationManifest;
 
     #[test]
     fn deployment_may_reduce_but_not_expand_archive_limits() {

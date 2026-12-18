@@ -332,8 +332,18 @@ fn weaker_result_orders_deep_green_light_green_unknown_and_red() {
 
 #[test]
 fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverified_package() {
+    for (profile, isolation) in [
+        (WASM_PROFILE, "wasm"),
+        (KEEL_PROFILE, "keel-guest"),
+        (OCI_PROFILE, "oci"),
+    ] {
+        check_package_policy(profile, isolation);
+    }
+}
+
+fn check_package_policy(profile: &str, isolation: &str) {
     let manifest = HostManifest {
-        workload_profile: WASM_PROFILE.into(),
+        workload_profile: profile.into(),
         artifacts: [(
             "actr".into(),
             HostArtifact::File {
@@ -350,7 +360,7 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
     let policy = PrecheckPolicy {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: vec![HostPolicy {
-            workload_profile: WASM_PROFILE.into(),
+            workload_profile: profile.into(),
             host_build_digest: hex::encode(manifest.build_digest()),
             catalog_digest: hex::encode(manifest.catalog_digest()),
             capability_classes: [
@@ -364,7 +374,7 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
     let make_evidence = |capability: &str| SubmitActrStateEvidenceRequest {
         layout_version: LAYOUT_VERSION,
         workload: Some(WorkloadFacts {
-            profile: WASM_PROFILE.into(),
+            profile: profile.into(),
             artifact_digest: vec![7; 32].into(),
             ..Default::default()
         }),
@@ -378,7 +388,7 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
         }),
         host: Some(HostFacts {
             host_build_digest: Some(manifest.build_digest().to_vec().into()),
-            isolation_profile: "wasm".into(),
+            isolation_profile: isolation.into(),
             debug_enabled: None,
         }),
         ..Default::default()
@@ -411,6 +421,13 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
         );
     }
 
+    let (result, findings) = loaded.evaluate(&make_evidence("net.https"), true, false);
+    assert_eq!(result, AssuranceResult::Uncontrolled);
+    assert_eq!(findings[0].code, "POSSIBLE_EGRESS");
+    let (result, findings) = loaded.evaluate(&make_evidence("actr.stream.send"), true, false);
+    assert_eq!(result, AssuranceResult::Unknown);
+    assert_eq!(findings[0].code, "UNCLASSIFIED_CAPABILITY");
+
     // Unverified package + red capability => UNCONTROLLED (red still wins)
     let red = make_evidence("net.https");
     let (result, findings) = loaded.evaluate(&red, false, false);
@@ -421,6 +438,79 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
             .iter()
             .any(|f| f.code == "UNVERIFIED_PACKAGE_ARTIFACT")
     );
+
+    // Only the reported build changes. Strict rules must still reject it.
+    let mut rebuilt = clean.clone();
+    let build = [0x42; 32];
+    let catalog = manifest.catalog_digest();
+    rebuilt.host.as_mut().unwrap().host_build_digest = Some(build.to_vec().into());
+    assert!(loaded.catalog(profile, &build, &catalog).is_none());
+    assert_eq!(
+        loaded.evaluate(&rebuilt, true, true).0,
+        AssuranceResult::Unknown
+    );
+
+    let mut wildcard = policy.clone();
+    wildcard.host_catalogs[0].host_build_digest = "*".into();
+    let wildcard = PrecheckPolicy::parse(&serde_json::to_vec(&wildcard).unwrap()).unwrap();
+    assert_ne!(wildcard.digest(), policy.digest());
+    let any = LoadedPolicy::new(&wildcard, vec![manifest.clone()]).unwrap();
+    assert!(any.catalog(profile, &build, &catalog).is_some());
+    assert!(any.catalog(profile, &[], &catalog).is_none());
+    assert!(any.catalog(NATIVE_PROFILE, &build, &catalog).is_none());
+    assert_eq!(
+        any.evaluate(&rebuilt, true, true).0,
+        AssuranceResult::PrecheckControlled
+    );
+    assert_eq!(
+        any.evaluate(&rebuilt, false, false).0,
+        AssuranceResult::Unknown
+    );
+    assert_eq!(
+        any.evaluate(&red, true, false).0,
+        AssuranceResult::Uncontrolled
+    );
+
+    rebuilt.capabilities.as_mut().unwrap().catalog_digest = Some(vec![0; 32].into());
+    assert!(any.catalog(profile, &build, &[0; 32]).is_none());
+    assert_eq!(
+        any.evaluate(&rebuilt, true, false).0,
+        AssuranceResult::Unknown
+    );
+    let mut changed = manifest.clone();
+    changed.catalog.capabilities.insert("new".into(), true);
+    assert!(LoadedPolicy::new(&wildcard, vec![changed]).is_err());
+
+    let mut mixed = wildcard;
+    mixed.host_catalogs.push(policy.host_catalogs[0].clone());
+    for _ in 0..2 {
+        assert!(PrecheckPolicy::parse(&serde_json::to_vec(&mixed).unwrap()).is_err());
+        assert!(LoadedPolicy::new(&mixed, vec![manifest.clone()]).is_err());
+        mixed.host_catalogs.reverse();
+    }
+    mixed.host_catalogs[0].host_build_digest = hex::encode(build);
+    assert!(PrecheckPolicy::parse(&serde_json::to_vec(&mixed).unwrap()).is_ok());
+    mixed.host_catalogs[0].host_build_digest = "*".into();
+    mixed.host_catalogs[0].catalog_digest = "99".repeat(32);
+    assert!(PrecheckPolicy::parse(&serde_json::to_vec(&mixed).unwrap()).is_ok());
+}
+
+#[test]
+fn wildcard_is_only_valid_as_the_entire_build_selector() {
+    let mut policy: Value =
+        serde_json::from_str(include_str!("fixtures/verifier-policy-v1.json")).unwrap();
+    policy["host_catalogs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("host_build_digest");
+    assert!(PrecheckPolicy::parse(&serde_json::to_vec(&policy).unwrap()).is_err());
+    for invalid in ["", "**", " *", "abc*", "* "] {
+        policy["host_catalogs"][0]["host_build_digest"] = invalid.into();
+        assert!(PrecheckPolicy::parse(&serde_json::to_vec(&policy).unwrap()).is_err());
+    }
+    policy["host_catalogs"][0]["host_build_digest"] = "*".into();
+    policy["host_catalogs"][0]["catalog_digest"] = "*".into();
+    assert!(PrecheckPolicy::parse(&serde_json::to_vec(&policy).unwrap()).is_err());
 }
 
 #[test]
