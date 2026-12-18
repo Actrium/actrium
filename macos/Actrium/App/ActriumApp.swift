@@ -471,21 +471,12 @@ struct ActriumApp: App {
                 .keyboardShortcut("p", modifiers: .command)
             }
 
-            // View menu - keep zoom shortcuts and route fullscreen toggle to active browser window.
             CommandGroup(replacing: .toolbar) {
-                if let focusedViewModel {
-                    ZoomMenuItems(viewModel: focusedViewModel)
-                } else {
-                    ZoomButtons(tabID: nil)
-                }
-
-                Divider()
-
-                Button("Toggle Full Screen") {
+                Button(Self.fullScreenTitle) {
                     toggleFullScreen()
                 }
                 .keyboardShortcut("f", modifiers: [.command, .control])
-                            }
+            }
 
             // Tab switching shortcuts
             CommandGroup(after: .sidebar) {
@@ -601,43 +592,50 @@ struct ActriumApp: App {
 
     // MARK: - Fullscreen
 
+    static let fullScreenTitle = String(localized: "Toggle Full Screen")
+
     private func toggleFullScreen() {
         appDelegate.toggleNativeFullScreenForKeyWindow()
     }
 }
 
-private func zoomTabID(for tab: Tab?) -> UUID? {
-    guard let tab, case .web = tab.contentType else { return nil }
-    return tab.id
-}
-
-private struct ZoomMenuItems: View {
-    @ObservedObject var viewModel: BrowserViewModel
-
-    var body: some View {
-        ZoomButtons(tabID: zoomTabID(for: viewModel.currentTab))
-    }
-}
-
-private struct ZoomButtons: View {
-    let tabID: UUID?
+// SwiftUI builds the command group before the first browser window exists.
+// AppKit validates these actions against the key window at dispatch time.
+@MainActor
+final class ZoomMenu: NSObject, NSMenuItemValidation {
+    private(set) weak var delegate: AppDelegate?
 
     private var holder: WebViewHolder? {
-        guard let tabID else { return nil }
-        return WebViewHolderManager.shared.existingHolder(for: tabID)
+        guard let tab = delegate?.focusedViewModel?.currentTab,
+              case .web = tab.contentType else { return nil }
+        return WebViewHolderManager.shared.existingHolder(for: tab.id)
     }
 
-    var body: some View {
-        Group {
-            Button("Zoom in.") { holder?.zoomIn() }
-                .keyboardShortcut("+", modifiers: .command)
-
-            Button("Zoom Out") { holder?.zoomOut() }
-                .keyboardShortcut("-", modifiers: .command)
-
-            Button("Actual Size") { holder?.resetZoom() }
-                .keyboardShortcut("0", modifiers: .command)
+    func install(delegate: AppDelegate) {
+        self.delegate = delegate
+        guard let anchor = NSApp.mainMenu?.items.compactMap({
+            $0.submenu?.item(withTitle: ActriumApp.fullScreenTitle)
+        }).first, let menu = anchor.menu else {
+            logger.error("Cannot install zoom commands: missing full-screen menu item")
+            return
         }
-        .disabled(tabID == nil)
+
+        let commands = [
+            ("Zoom in.", #selector(zoomIn), "+"),
+            ("Zoom Out", #selector(zoomOut), "-"),
+            ("Actual Size", #selector(resetZoom), "0")
+        ]
+        for (title, action, key) in commands {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = self
+            menu.insertItem(item, at: menu.index(of: anchor))
+        }
+        menu.insertItem(.separator(), at: menu.index(of: anchor))
     }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { holder != nil }
+
+    @objc private func zoomIn() { holder?.zoomIn() }
+    @objc private func zoomOut() { holder?.zoomOut() }
+    @objc private func resetZoom() { holder?.resetZoom() }
 }
