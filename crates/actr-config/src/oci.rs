@@ -61,6 +61,8 @@ pub struct OciHttpsGrant {
     pub allow_stream: bool,
     #[serde(default)]
     pub bearer_token_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_binding: Option<actr_protocol::managed_egress::StreamBinding>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

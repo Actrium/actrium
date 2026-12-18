@@ -8,7 +8,7 @@ use actr_framework::HttpsStreamBatch;
 use actr_pack::egress::HttpsPermission;
 use actr_protocol::{ActrError, ActrId, ActrResult};
 use bytes::Bytes;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
+use reqwest::header::{CONTENT_TYPE, HeaderMap};
 use tokio::sync::{
     Semaphore,
     mpsc::{self, Receiver, Sender, error::TryRecvError},
@@ -584,20 +584,11 @@ fn headers_with(
             "HTTPS credential binding does not match the signed terminal",
         ));
     }
-    let mut headers = HeaderMap::new();
-    headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    if let Some(name) = bearer_token_env {
-        let token = read_env(name).map_err(|_| denied("HTTPS bearer credential is unavailable"))?;
-        if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
-            return Err(denied("HTTPS bearer credential is invalid"));
-        }
-        let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| denied("HTTPS bearer credential is invalid"))?;
-        value.set_sensitive(true);
-        headers.insert(AUTHORIZATION, value);
-    }
-    Ok(headers)
+    let token = bearer_token_env
+        .map(read_env)
+        .transpose()
+        .map_err(|_| denied("HTTPS bearer credential is unavailable"))?;
+    crate::egress::http_headers(rule, true, token.as_deref())
 }
 
 async fn transfer(
@@ -615,7 +606,7 @@ async fn transfer(
             &rule,
             body,
             |may_have_side_effects| access.prepare_dispatch(may_have_side_effects),
-            Some(headers),
+            headers,
             #[cfg(test)]
             fixture,
         ),
