@@ -1866,7 +1866,7 @@ class HomeActivity : AppCompatActivity() {
         // System pages (`about:`) and other non-addressable targets cannot be
         // bookmarked, so they never offer an action that would do nothing.
         if (FavoriteStore.canBookmark(favoriteAddress)) {
-            menu.addView(menuRow(if (favorited) "Remove Bookmark" else "Bookmark") {
+            menu.addView(menuRow(if (favorited) "Remove Bookmark" else "Add Bookmark") {
                 popup?.dismiss()
                 if (favorited) {
                     FavoriteStore.remove(favoriteAddress)

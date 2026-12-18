@@ -109,7 +109,7 @@
                 android:importantForAutofill="no"
                 android:includeFontPadding="false"
                 android:singleLine="true"
-                android:textColor="#FFFFFF"
+                android:textColor="#1D1D1F"
                 android:textColorHint="#8E8E93"
                 android:textSize="15sp" />
 
