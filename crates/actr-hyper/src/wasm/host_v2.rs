@@ -420,10 +420,19 @@ impl HostWithStore<HostState> for HostState {
                         "HTTPS stream request exceeds its limit".into(),
                     ));
                 }
-                let rule = broker.streaming_rule(&alias)?;
-                let permit = broker.authorize_https(&entry.ctx, &alias, rule, true)?;
-                let headers = broker.stream_headers(&entry.ctx, &alias, rule)?;
-                let handle = streams.open(&entry.ctx, rule.clone(), headers, permit, body)?;
+                let prepared = broker.prepare_http_request(
+                    &entry.ctx,
+                    &alias,
+                    &body,
+                    crate::egress::HttpMode::Streaming { local: None },
+                )?;
+                let handle = streams.open(
+                    &entry.ctx,
+                    prepared.rule,
+                    prepared.headers,
+                    prepared.permit,
+                    body,
+                )?;
                 if let Err(error) = check_https_stream_scope(entry) {
                     let _ = streams.close(&entry.ctx, &handle);
                     return Err(error);

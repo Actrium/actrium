@@ -2189,6 +2189,7 @@ fn configure_oci_network(
             data_classes: vec!["public".into()],
             allow_stream: false,
             bearer_token_env: None,
+            stream_binding: None,
         });
     }
     for (alias, terminal) in &egress.http_terminals {
@@ -2199,6 +2200,7 @@ fn configure_oci_network(
             data_classes: terminal.data_classes.clone(),
             allow_stream: false,
             bearer_token_env: None,
+            stream_binding: None,
         });
     }
     for (alias, stream) in &egress.streaming_https {
@@ -2209,6 +2211,7 @@ fn configure_oci_network(
             data_classes: stream.data_classes.clone(),
             allow_stream: true,
             bearer_token_env: stream.bearer_token_env.clone(),
+            stream_binding: stream.stream_binding,
         });
     }
     for (scheme, capability) in [("https://", "net.https"), ("http://", "net.http")] {
@@ -2658,7 +2661,16 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let state = dir.path();
         let mut manifest = actr_pack::ActrPackageManifest::from_toml(&format!(
-            "{}\n[workload.config]\nurl = {{type='string',required=true}}\n[workload.http.search]\nurl_param='url'",
+            r#"{}
+[workload.config]
+url = {{type="string", required=true}}
+endpoint = {{type="string", required=true}}
+api_key = {{type="string", required=true, sensitive=true}}
+[workload.http.search]
+url_param = "url"
+[workload.http.chat]
+url_param = "endpoint"
+credential_param = "api_key""#,
             include_str!("../tests/fixtures/registration-v2.toml")
         ))?;
         manifest.host.required_capabilities = vec!["net.https".into(), "net.http".into()];
@@ -2680,6 +2692,16 @@ required = true
 source = "self"
 alias = "model"
 url = "https://api.example.com/events"
+method = "POST"
+data_classes = ["private"]
+required = true
+streaming = true
+bearer = true
+[[privacy_contract.terminal]]
+source = "self"
+alias = "chat"
+scheme = "https"
+destination = "deployment"
 method = "POST"
 data_classes = ["private"]
 required = true
@@ -2724,7 +2746,11 @@ required = true
                 "key_id":actr_pack::compute_key_id(&public),"public_key":STANDARD.encode(public)
             }},
             "signaling":"wss://example.org/ws","issuer":"https://example.org/issuer","ice_urls":[],"service_href":"",
-            "workload_config":{"url":"http://api.example.com/query"},
+            "workload_config":{
+                "url":"http://api.example.com/query",
+                "endpoint":"https://chat.example.com/responses",
+                "api_key":"fixture-credential"
+            },
             "cpu_millis":500,"memory_bytes":536870912,"storage_bytes":1073741824,
         }))?;
         let grants = asp_protocol::artifact::network_grants(
@@ -2748,6 +2774,19 @@ required = true
             )
             .await
         };
+        let mut downgraded = spec.clone();
+        downgraded
+            .streaming_https
+            .get_mut("chat")
+            .unwrap()
+            .stream_binding = None;
+        assert!(
+            run(&downgraded)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("managed network grants")
+        );
         let mut tampered = spec.clone();
         tampered
             .streaming_https
@@ -2779,7 +2818,19 @@ required = true
             grants.http_terminals["search"].url,
             "http://api.example.com/query"
         );
+        use actr_protocol::managed_egress::StreamBinding;
+        let bound = &grants.streaming_https["chat"];
+        assert_eq!(bound.url, "https://chat.example.com/responses");
+        assert_eq!(bound.stream_binding, Some(StreamBinding::UrlAndBearer));
+        assert!(bound.bearer_token_env.is_none());
+        assert!(!grants.http_terminals.contains_key("chat"));
+        assert!(!serde_json::to_string(&grants)?.contains("fixture-credential"));
         let stream = &grants.streaming_https["model"];
+        assert!(
+            serde_json::to_value(stream)?
+                .get("stream_binding")
+                .is_none()
+        );
         assert_eq!(stream.method, "POST");
         assert_eq!(stream.data_classes, ["private"]);
         assert!(
@@ -2804,11 +2855,14 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
 "#,
         )?;
         configure_oci_network(&mut oci, &grants);
-        assert_eq!(oci.https.len(), 3);
+        assert_eq!(oci.https.len(), 4);
         let streams: Vec<_> = oci.https.iter().filter(|rule| rule.allow_stream).collect();
-        assert_eq!(streams.len(), 1);
-        assert_eq!(streams[0].alias, "model");
-        assert_eq!(streams[0].bearer_token_env, stream.bearer_token_env);
+        assert_eq!(streams.len(), 2);
+        let model = streams.iter().find(|s| s.alias == "model").unwrap();
+        assert_eq!(model.bearer_token_env, stream.bearer_token_env);
+        let chat = streams.iter().find(|s| s.alias == "chat").unwrap();
+        assert_eq!(chat.stream_binding, bound.stream_binding);
+        assert!(chat.bearer_token_env.is_none());
         assert!(oci.allowed_capabilities.iter().any(|c| c == "net.http"));
         assert!(oci.allowed_capabilities.iter().any(|c| c == "net.https"));
         let mut none = grants;

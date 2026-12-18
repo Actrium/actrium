@@ -385,13 +385,18 @@ fn valid_data_classes(classes: &[String]) -> bool {
 }
 
 fn validate_https(alias: &str, rule: &HttpsPermission) -> Result<(), PackError> {
+    if rule.streaming && rule.http_scheme() != HttpScheme::Https {
+        return Err(invalid(format!(
+            "streaming terminal {alias} requires HTTPS"
+        )));
+    }
     if !valid_alias(alias)
         || !valid_data_classes(&rule.data_classes)
         || !matches!(
             rule.method.as_str(),
             "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
         )
-        || (rule.http_scheme() == HttpScheme::Http && (rule.bearer || rule.streaming))
+        || (rule.http_scheme() == HttpScheme::Http && rule.bearer)
     {
         return Err(invalid(format!("invalid HTTP terminal {alias}")));
     }

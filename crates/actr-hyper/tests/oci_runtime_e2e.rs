@@ -488,6 +488,7 @@ data_classes = ["public"]
     host.https.push(actr_config::OciHttpsGrant {
         allow_stream: true,
         bearer_token_env: None,
+        stream_binding: None,
         alias: "events".into(),
         url: "https://example.org/events".into(),
         method: "POST".into(),
@@ -497,6 +498,7 @@ data_classes = ["public"]
         host.https.push(actr_config::OciHttpsGrant {
             allow_stream: false,
             bearer_token_env: None,
+            stream_binding: None,
             alias: "health".into(),
             url: url.clone(),
             method: "HEAD".into(),

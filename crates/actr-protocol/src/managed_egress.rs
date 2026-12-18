@@ -12,6 +12,24 @@ pub struct ManagedActrBinding {
     pub actr_type: String,
 }
 
+/// The signed stream is bound to instance values. The grant carries no secret.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamBinding {
+    UrlOnly,
+    UrlAndBearer,
+}
+
+impl StreamBinding {
+    pub fn for_terminal(bearer: bool) -> Self {
+        if bearer {
+            Self::UrlAndBearer
+        } else {
+            Self::UrlOnly
+        }
+    }
+}
+
 /// Operator-approved streaming HTTPS endpoint for a scoped Service.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +39,9 @@ pub struct ManagedHttpsStream {
     pub data_classes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bearer_token_env: Option<String>,
+    /// Absent for legacy fixed endpoints, including environment-backed Bearer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_binding: Option<StreamBinding>,
 }
 
 /// Host grants supplied by the deployment operator for one Service instance.
