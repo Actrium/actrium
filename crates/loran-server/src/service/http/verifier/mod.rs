@@ -26,6 +26,7 @@ use sqlx::{SqliteConnection, SqlitePool};
 use std::{path::Path, sync::Arc, time::Duration};
 
 mod package;
+pub(super) use package::record_publication;
 mod query;
 mod state;
 

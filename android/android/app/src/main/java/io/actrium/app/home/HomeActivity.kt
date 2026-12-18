@@ -532,6 +532,14 @@ class HomeActivity : AppCompatActivity() {
             .put("verifierConfigured", resolved.profile.verifier != null)
             .put("profileSequence", resolved.profile.sequence.toString())
             .put("verifierUrl", resolved.profile.verifier?.url)
+            // The accepted Verifier itself: the runtime config and
+            // `verifierConfigured` must read one source, not re-parse the body.
+            .put("verifier", resolved.profile.verifier?.let { verifier ->
+                JSONObject()
+                    .put("url", verifier.url)
+                    .put("publicKey", verifier.publicKey)
+                    .put("policyDigest", verifier.policyDigest)
+            })
             .put(
                 "packages",
                 JSONArray().apply {
@@ -1697,8 +1705,8 @@ class HomeActivity : AppCompatActivity() {
         if (editing) {
             binding.ivAddressLeading.visibility = View.GONE
             binding.ivAddressTrailing.visibility = View.GONE
-            // The clear button belongs to the focused field only; the white
-            // circle matches the address text, the glyph the pill behind it.
+            // The clear button belongs to the focused field only; it draws
+            // the dark glyph directly inside the white capsule.
             binding.ivClear.visibility =
                 if (binding.etAddress.hasFocus() && binding.etAddress.text.isNotEmpty()) {
                     View.VISIBLE
@@ -1866,7 +1874,7 @@ class HomeActivity : AppCompatActivity() {
         // System pages (`about:`) and other non-addressable targets cannot be
         // bookmarked, so they never offer an action that would do nothing.
         if (FavoriteStore.canBookmark(favoriteAddress)) {
-            menu.addView(menuRow(if (favorited) "Remove Bookmark" else "Bookmark") {
+            menu.addView(menuRow(if (favorited) "Remove Bookmark" else "Add Bookmark") {
                 popup?.dismiss()
                 if (favorited) {
                     FavoriteStore.remove(favoriteAddress)

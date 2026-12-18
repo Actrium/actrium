@@ -10,6 +10,7 @@ use std::{
 };
 
 pub const CATALOG_FILE: &str = "host-capability-catalog.json";
+const OCI_CATALOG_FILE: &str = "oci-host-capability-catalog.json";
 
 #[derive(Clone)]
 pub(crate) struct Snapshot {
@@ -35,16 +36,18 @@ impl Snapshot {
             aliases: BTreeMap::new(),
             components: Vec::new(),
         };
-        let mut implicit_wasm = Vec::new();
+        let mut implicit = Vec::new();
         if profile == WASM_PROFILE {
             // Both scoped and unscoped WASM currently forward DataStream
             // (`SendDataChunk` / `RegisterStream`, see TODO(#486)). Unscoped
             // WASM additionally exposes the legacy RPC bridge and guest logs.
-            implicit_wasm.push(WASM_DATA_STREAM_CAPABILITY);
+            implicit.push(WASM_DATA_STREAM_CAPABILITY);
             if !scoped_egress {
-                implicit_wasm.push(WASM_LEGACY_RPC_CAPABILITY);
-                implicit_wasm.push(WASM_GUEST_LOG_CAPABILITY);
+                implicit.push(WASM_LEGACY_RPC_CAPABILITY);
+                implicit.push(WASM_GUEST_LOG_CAPABILITY);
             }
+        } else if profile == OCI_PROFILE {
+            implicit.push(OCI_GUEST_LOG_CAPABILITY);
         }
         snapshot.capabilities.requested_capabilities = expand_capabilities(
             host.map_or(&empty, |host| &host.catalog),
@@ -53,7 +56,7 @@ impl Snapshot {
                 .required_capabilities
                 .iter()
                 .map(String::as_str)
-                .chain(implicit_wasm),
+                .chain(implicit),
             manifest
                 .host
                 .optional_capabilities
@@ -86,6 +89,7 @@ impl Snapshot {
     fn base(profile: &str, archive_digest: [u8; 32]) -> Self {
         let isolation_profile = match profile {
             WASM_PROFILE => "wasm",
+            OCI_PROFILE => "oci",
             KEEL_PROFILE => "keel-guest",
             NATIVE_PROFILE => "native-dynamic",
             LINKED_PROFILE => "native-linked",
@@ -110,19 +114,18 @@ impl Snapshot {
 
 fn installed_host(profile: &str) -> Option<&'static HostManifest> {
     static WASM: OnceLock<Option<HostManifest>> = OnceLock::new();
+    static OCI: OnceLock<Option<HostManifest>> = OnceLock::new();
     static KEEL: OnceLock<Option<HostManifest>> = OnceLock::new();
     let (slot, load): (_, fn() -> anyhow::Result<HostManifest>) = match profile {
         WASM_PROFILE => (&WASM, || {
-            let exe = std::env::current_exe()?;
-            let companion = exe.with_file_name(CATALOG_FILE);
-            let catalog = parse_catalog(&fs::read(companion)?).map_err(anyhow::Error::msg)?;
-            anyhow::ensure!(
-                catalog.capabilities == wasm_catalog().capabilities
-                    && catalog.aliases.is_empty()
-                    && catalog.components.is_empty(),
-                "installed WASM capability catalog does not match the running Host"
-            );
-            wasm_host_manifest(&exe)
+            installed_service_host(&std::env::current_exe()?, CATALOG_FILE, wasm_host_manifest)
+        }),
+        OCI_PROFILE => (&OCI, || {
+            installed_service_host(
+                &std::env::current_exe()?,
+                OCI_CATALOG_FILE,
+                oci_host_manifest,
+            )
         }),
         KEEL_PROFILE => (&KEEL, installed_keel_host_manifest),
         _ => return None,
@@ -135,6 +138,24 @@ fn installed_host(profile: &str) -> Option<&'static HostManifest> {
         }
     })
     .as_ref()
+}
+
+fn installed_service_host(
+    exe: &Path,
+    filename: &str,
+    export: fn(&Path) -> anyhow::Result<HostManifest>,
+) -> anyhow::Result<HostManifest> {
+    let catalog =
+        parse_catalog(&fs::read(exe.with_file_name(filename))?).map_err(anyhow::Error::msg)?;
+    let manifest = export(exe)?;
+    anyhow::ensure!(
+        catalog.capabilities == manifest.catalog.capabilities
+            && catalog.aliases.is_empty()
+            && catalog.components.is_empty(),
+        "installed capability catalog does not match the running {} Host",
+        manifest.workload_profile
+    );
+    Ok(manifest)
 }
 
 #[cfg(not(windows))]
@@ -170,23 +191,55 @@ fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
     keel_windows_host_manifest(directory)
 }
 
-pub fn wasm_catalog() -> HostCapabilityCatalog {
+fn service_catalog(names: &[&str], supported: bool) -> HostCapabilityCatalog {
     HostCapabilityCatalog {
-        capabilities: crate::package_runtime::COMPONENT_HOST_CAPABILITIES
+        capabilities: names
             .iter()
-            .map(|name| ((*name).into(), cfg!(feature = "wasm-engine")))
+            .map(|name| ((*name).into(), supported))
             .collect(),
         aliases: BTreeMap::new(),
         components: Vec::new(),
     }
 }
 
-pub fn wasm_host_manifest(exe: &Path) -> anyhow::Result<HostManifest> {
+pub fn wasm_catalog() -> HostCapabilityCatalog {
+    service_catalog(
+        crate::package_runtime::COMPONENT_HOST_CAPABILITIES,
+        cfg!(feature = "wasm-engine"),
+    )
+}
+
+pub fn oci_catalog() -> HostCapabilityCatalog {
+    let supported = cfg!(all(
+        feature = "oci-engine",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    let mut catalog = service_catalog(actr_pack::oci::OCI_HOST_CAPABILITIES, supported);
+    catalog
+        .capabilities
+        .insert(OCI_GUEST_LOG_CAPABILITY.into(), supported);
+    catalog
+}
+
+fn service_host_manifest(
+    exe: &Path,
+    profile: &str,
+    catalog: HostCapabilityCatalog,
+) -> anyhow::Result<HostManifest> {
     Ok(HostManifest {
-        workload_profile: WASM_PROFILE.into(),
+        workload_profile: profile.into(),
         artifacts: BTreeMap::from([("actr".into(), file_record(exe)?)]),
-        catalog: wasm_catalog(),
+        catalog,
     })
+}
+
+pub fn wasm_host_manifest(exe: &Path) -> anyhow::Result<HostManifest> {
+    service_host_manifest(exe, WASM_PROFILE, wasm_catalog())
+}
+
+pub fn oci_host_manifest(exe: &Path) -> anyhow::Result<HostManifest> {
+    service_host_manifest(exe, OCI_PROFILE, oci_catalog())
 }
 
 pub fn keel_host_manifest(app: &Path) -> anyhow::Result<HostManifest> {
@@ -290,6 +343,66 @@ pub(crate) fn keel_components(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oci_snapshot_includes_implicit_guest_logging() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = actr_pack::oci::image_fixture(
+            dir.path(),
+            format!("sha256:{}", hex::encode(hash_bytes(&[0; 1024]))),
+        );
+        manifest.host.required_capabilities =
+            vec!["actr.stream.send".into(), "fs.data.read-only".into()];
+        manifest.validate().unwrap();
+        let facts = Snapshot::package(&manifest, [7; 32], None, false);
+        assert_eq!(facts.workload.profile, OCI_PROFILE);
+        assert_eq!(facts.workload.artifact_digest.as_ref(), &[7; 32]);
+        assert_eq!(facts.host.isolation_profile, "oci");
+        let requested: Vec<_> = facts
+            .capabilities
+            .requested_capabilities
+            .iter()
+            .map(|cap| (cap.capability_id.as_str(), cap.optional_request))
+            .collect();
+        assert_eq!(
+            requested,
+            [
+                ("actr.stream.send", false),
+                ("fs.data.read-only", false),
+                (OCI_GUEST_LOG_CAPABILITY, false)
+            ]
+        );
+        let catalog = oci_catalog();
+        assert_eq!(
+            catalog.capabilities[OCI_GUEST_LOG_CAPABILITY],
+            catalog.capabilities[actr_pack::oci::ACTR_RECEIVE]
+        );
+        manifest
+            .host
+            .required_capabilities
+            .push(OCI_GUEST_LOG_CAPABILITY.into());
+        assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn oci_host_requires_its_matching_catalog_and_hashes_only_actr() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("actr");
+        fs::write(&exe, b"actr").unwrap();
+        let load = || installed_service_host(&exe, OCI_CATALOG_FILE, oci_host_manifest);
+        assert!(load().is_err());
+        let path = dir.path().join(OCI_CATALOG_FILE);
+        fs::write(&path, serde_json::to_vec(&wasm_catalog()).unwrap()).unwrap();
+        assert!(load().is_err());
+        fs::write(path, serde_json::to_vec(&oci_catalog()).unwrap()).unwrap();
+        let host = load().unwrap();
+        host.validate().unwrap();
+        assert_eq!(host.workload_profile, OCI_PROFILE);
+        assert_eq!(
+            host.build_digest(),
+            oci_host_manifest(&exe).unwrap().build_digest()
+        );
+    }
 
     #[test]
     fn windows_keel_manifest_tracks_the_application_and_renderer() {

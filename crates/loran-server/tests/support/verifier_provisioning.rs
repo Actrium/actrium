@@ -1046,26 +1046,97 @@ fn publishable_service(publisher: &SigningKey) -> Vec<u8> {
 #[serial]
 async fn verifier_checks_published_packages_and_rechecks_trust_without_restart() {
     let publisher = SigningKey::from_bytes(&[91; 32]);
-    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &publisher);
-    let service_archive = publishable_service(&publisher);
-    let keel = host(KEEL_PROFILE, &[("service.call", true)]);
     let wasm = host(
         WASM_PROFILE,
         &[("actr.receive", true), (WASM_DATA_STREAM_CAPABILITY, true)],
     );
+    check_published_service(
+        &publisher,
+        publishable_service(&publisher),
+        wasm,
+        WASM_DATA_STREAM_CAPABILITY,
+        Some(CapabilityClass::NoEgress),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn verifier_checks_published_oci_permissions_and_rechecks_trust() {
+    use actr_pack::oci::{ACTR_RECEIVE, image_fixture, pack_oci_package};
+    let publisher = SigningKey::from_bytes(&[91; 32]);
+    let dir = tempfile::tempdir().unwrap();
+    let diff_id = format!("sha256:{}", hex::encode(hash_bytes(&[0; 1024])));
+    let mut manifest = image_fixture(dir.path(), diff_id);
+    manifest.actr.publisher = PUBLISHER.into();
+    manifest.actr.name = SERVICE.into();
+    manifest.host.required_capabilities = vec![ACTR_RECEIVE.into()];
+    let mut proto = manifest.files[0].clone();
+    proto.path = "contracts/ping.proto".into();
+    proto.role = "contract".into();
+    proto.media_type = "text/x-protobuf".into();
+    manifest.workload.rpc_contract = Some(proto.path.clone());
+    fs::create_dir(dir.path().join("contracts")).unwrap();
+    fs::write(dir.path().join(&proto.path), PING_PROTO).unwrap();
+    manifest.files.push(proto);
+    let archive = pack_oci_package(
+        manifest,
+        dir.path(),
+        &publisher,
+        std::io::Cursor::new(Vec::new()),
+        Default::default(),
+    )
+    .unwrap()
+    .into_inner();
+    let oci = host(
+        OCI_PROFILE,
+        &[(ACTR_RECEIVE, true), (OCI_GUEST_LOG_CAPABILITY, true)],
+    );
+    for class in [
+        None,
+        Some(CapabilityClass::PossibleEgress),
+        Some(CapabilityClass::NoEgress),
+    ] {
+        check_published_service(
+            &publisher,
+            archive.clone(),
+            oci.clone(),
+            OCI_GUEST_LOG_CAPABILITY,
+            class,
+        )
+        .await;
+    }
+}
+
+async fn check_published_service(
+    publisher: &SigningKey,
+    service_archive: Vec<u8>,
+    mut service_host: HostManifest,
+    implicit: &str,
+    class: Option<CapabilityClass>,
+) {
+    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], publisher);
+    let mut keel = host(KEEL_PROFILE, &[("service.call", true)]);
     let rules = PrecheckPolicy {
         assurance_ttl_ms: "30000".into(),
-        host_catalogs: [&keel, &wasm]
+        host_catalogs: [&keel, &service_host]
             .into_iter()
             .map(|host| HostPolicy {
                 workload_profile: host.workload_profile.clone(),
-                host_build_digest: hex::encode(host.build_digest()),
+                host_build_digest: "*".into(),
                 catalog_digest: hex::encode(host.catalog_digest()),
                 capability_classes: host
                     .catalog
                     .capabilities
                     .keys()
-                    .map(|name| (name.clone(), CapabilityClass::NoEgress))
+                    .filter_map(|name| {
+                        let risk = if name == implicit {
+                            class?
+                        } else {
+                            CapabilityClass::NoEgress
+                        };
+                        Some((name.clone(), risk))
+                    })
                     .collect(),
             })
             .collect(),
@@ -1073,9 +1144,9 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
     let harness = LoranHarness::start_configured(DEFAULT_TOKEN_TTL, None, false, true, true, None, |dir, config, _| {
         fs::write(dir.join("rules.json"), serde_json::to_vec(&rules).unwrap()).unwrap();
         fs::write(dir.join("keel.json"), serde_json::to_vec(&keel).unwrap()).unwrap();
-        fs::write(dir.join("wasm.json"), serde_json::to_vec(&wasm).unwrap()).unwrap();
+        fs::write(dir.join("service.json"), serde_json::to_vec(&service_host).unwrap()).unwrap();
         let mut file = fs::OpenOptions::new().append(true).open(config).unwrap();
-        writeln!(file, "\n[services.verifier.realms.\"{REALM}\"]\nrules_file = \"rules.json\"\nhost_manifest_files = [\"keel.json\", \"wasm.json\"]").unwrap();
+        writeln!(file, "\n[services.verifier.realms.\"{REALM}\"]\nrules_file = \"rules.json\"\nhost_manifest_files = [\"keel.json\", \"service.json\"]").unwrap();
     }).await;
     let base = harness.base_url();
     let client = test_http_client();
@@ -1095,6 +1166,19 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
             .unwrap();
         json_response(response, StatusCode::OK).await;
     }
+    let db = Database::new(&harness.data_dir).await.unwrap();
+    let service_digest = hex::encode(hash_bytes(&service_archive));
+    let recorded = async || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM verified_package_manifest WHERE archive_sha256 = ?",
+        )
+        .bind(&service_digest)
+        .fetch_one(db.get_pool())
+        .await
+        .unwrap()
+    };
+    // Publication persists facts even before the first evidence submission.
+    assert_eq!(recorded().await, 1);
     let mut body = package_selection(&base, &front_archive, &service_archive);
     body["app_id"] = json!(REALM);
     body["application_template_id"] = json!("precheck");
@@ -1111,12 +1195,12 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
         .0,
         StatusCode::OK
     );
-    let front = Reporter::register(&harness, REALM, &front_archive, &publisher, label).await;
+    let front = Reporter::register(&harness, REALM, &front_archive, publisher, label).await;
     let service = Reporter::register_with_access(
         &harness,
         REALM,
         &service_archive,
-        &publisher,
+        publisher,
         label,
         Some(FRONT),
     )
@@ -1128,18 +1212,23 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
     )
     .unwrap();
     let config = profile.verifier.unwrap();
+    // Both nodes have been rebuilt since deployment, with unchanged catalogs.
+    for host in [&mut keel, &mut service_host] {
+        *host.artifacts.values_mut().next().unwrap() = HostArtifact::File {
+            sha256: "42".repeat(32),
+        };
+    }
     let evidence = front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
     let service_evidence = service.evidence(
         1,
         &service_archive,
-        &wasm,
+        &service_host,
         &rules,
-        &["actr.receive", WASM_DATA_STREAM_CAPABILITY],
+        &["actr.receive", implicit],
         &[],
     );
     // An operator-supplied upload key by itself must never earn a passing verdict.
     assert_unverified_package(&front.submit(&evidence).await);
-    let db = Database::new(&harness.data_dir).await.unwrap();
     let registry = loran_publisher_registry::PublisherRegistryManager::new(db.get_pool().clone());
     let root = SigningKey::from_bytes(&[42; 32]);
     let now = chrono::Utc::now();
@@ -1183,8 +1272,39 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
         )
         .await;
     }
+    // Report every signed permission while omitting only the implicit Host output.
+    let omitted = service.evidence(
+        2,
+        &service_archive,
+        &service_host,
+        &rules,
+        &["actr.receive"],
+        &[],
+    );
+    rejected(
+        service
+            .post(STATE_PATH, service.wrap(STATE_PATH, omitted))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
+    )
+    .await;
     front.submit(&evidence).await;
-    service.submit(&service_evidence).await;
+    let assurance = service.submit(&service_evidence).await;
+    if class != Some(CapabilityClass::NoEgress) {
+        let claims = verify_actr_assurance(&config, &assurance, &service.id(), now_ms()).unwrap();
+        let (result, code) = if class.is_none() {
+            (AssuranceResult::Unknown, "UNCLASSIFIED_CAPABILITY")
+        } else {
+            (AssuranceResult::Uncontrolled, "POSSIBLE_EGRESS")
+        };
+        assert_eq!(claims.result, result as i32);
+        assert!(
+            claims.findings.iter().any(|finding| finding.code == code
+                && finding.capability_id.as_deref() == Some(implicit))
+        );
+        return;
+    }
     let batch = async || -> GetApplicationAssuranceResponse {
         let request = GetApplicationAssuranceRequest {
             profile_sequence: profile.sequence,
@@ -1213,15 +1333,99 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
         );
     }
 
-    // A damaged blob must invalidate a cached pass even before another report.
+    // Prechecks assess published permissions. A same-size payload change is
+    // detected on download, without assembly on reports or assurance queries.
     let store = actr_pack::oci::delta::Store::new(harness.tmp.path().join("packages"));
-    let index = store
-        .index(&hex::encode(hash_bytes(&front_archive)))
-        .unwrap();
+    let index = store.index(&service_digest).unwrap();
     let path = store.blob_path(&index.segments[0].sha256).unwrap();
     let mut bytes = fs::read(&path).unwrap();
     bytes[0] ^= 1;
     fs::write(&path, &bytes).unwrap();
+    assert_eq!(
+        service
+            .submit(&service_evidence)
+            .await
+            .claims
+            .unwrap()
+            .result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+    assert!(
+        batch()
+            .await
+            .actrs
+            .iter()
+            .any(|row| row.actr_id == service.id()
+                && matches!(
+                    row.outcome,
+                    Some(actr_assurance_item::Outcome::Assurance(_))
+                ))
+    );
+    let download = client
+        .get(format!(
+            "{base}/actr/packages/artifact?sha256={service_digest}"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Legacy entries cannot be backfilled from the catalog or damaged blobs.
+    sqlx::query("DELETE FROM verified_package_manifest WHERE archive_sha256 = ?")
+        .bind(&service_digest)
+        .execute(db.get_pool())
+        .await
+        .unwrap();
+    assert_unverified_package(&service.submit(&service_evidence).await);
+    assert_eq!(recorded().await, 0);
+    bytes[0] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(
+        service
+            .submit(&service_evidence)
+            .await
+            .claims
+            .unwrap()
+            .result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+    assert_eq!(recorded().await, 1);
+
+    // A record cannot authorize a withdrawn publication or a different key.
+    fs::remove_file(store.indexes_dir().join(format!("{service_digest}.json"))).unwrap();
+    assert_unverified_package(&service.submit(&service_evidence).await);
+    store.publish(&index).unwrap();
+    let set_key = async |public_key: &str| {
+        sqlx::query(
+            "UPDATE verified_package_manifest SET signing_public_key = ? WHERE archive_sha256 = ?",
+        )
+        .bind(public_key)
+        .bind(&service_digest)
+        .execute(db.get_pool())
+        .await
+        .unwrap();
+    };
+    set_key(&base64::engine::general_purpose::STANDARD.encode(root.verifying_key().as_bytes()))
+        .await;
+    assert_unverified_package(&service.submit(&service_evidence).await);
+    set_key(&key).await;
+    assert_eq!(
+        service
+            .submit(&service_evidence)
+            .await
+            .claims
+            .unwrap()
+            .result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+
+    // A missing or truncated segment still invalidates a passing verdict.
+    let index = store
+        .index(&hex::encode(hash_bytes(&front_archive)))
+        .unwrap();
+    let path = store.blob_path(&index.segments[0].sha256).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    fs::write(&path, &bytes[1..]).unwrap();
     let query = GetActrAssuranceRequest {
         actr_id: front.id(),
         policy_digest: rules.digest().to_vec().into(),
@@ -1236,7 +1440,6 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
     )
     .await;
     assert_unverified_package(&front.submit(&evidence).await);
-    bytes[0] ^= 1;
     fs::write(path, bytes).unwrap();
     assert_eq!(
         front.submit(&evidence).await.claims.unwrap().result,
