@@ -66,16 +66,15 @@ class BrowserViewModel: ObservableObject {
     /// Every window shares one `HistoryViewModel`, so read the table once and
     /// then nudge each window that is showing the page.
     static func reloadVisibleHistorySystemTabs() {
-        let visible = liveInstances.allObjects.filter { viewModel in
-            guard let historyTab = viewModel.tabs.first(where: { $0.systemTabType == .history }) else {
-                return false
-            }
-            return viewModel.currentTabId == historyTab.id
-        }
+        let visible = liveInstances.allObjects.filter { $0.currentTab?.systemTabType == .history }
         guard !visible.isEmpty else { return }
         visible.lazy.compactMap(\.historyVM).first?.loadAll()
         for viewModel in visible {
-            viewModel.reloadSystemTabs(of: .history)
+            if let index = viewModel.tabs.firstIndex(where: {
+                $0.id == viewModel.currentTabId && $0.systemTabType == .history
+            }) {
+                viewModel.tabs[index].reloadNonce &+= 1
+            }
         }
     }
 
@@ -934,8 +933,11 @@ class BrowserViewModel: ObservableObject {
         if type.isTabBacked {
             refreshSystemTabData(type)
             currentSystemTabType = nil
+            let targetGroupId = resolvedGroupId(currentTab?.groupId)
 
-            if let existingTabIndex = tabs.firstIndex(where: { $0.systemTabType == type }) {
+            if let existingTabIndex = tabs.firstIndex(where: {
+                $0.systemTabType == type && resolvedGroupId($0.groupId) == targetGroupId
+            }) {
                 var existingTab = tabs[existingTabIndex]
                 if replaceAdditionalProps {
                     existingTab.additionalProps = additionalProps
@@ -961,6 +963,7 @@ class BrowserViewModel: ObservableObject {
                 title: type.title,
                 url: type.aboutURL,
                 systemTabType: type,
+                groupId: targetGroupId,
                 backgroundColor: "#1e1e1e",
                 additionalProps: additionalProps
             )
@@ -1035,12 +1038,12 @@ class BrowserViewModel: ObservableObject {
     /// Reload system tab by incrementing reloadNonce
     func reloadSystemTab(_ type: SystemTabType) {
         if type.isTabBacked {
-            guard let index = tabs.firstIndex(where: { $0.systemTabType == type }) else {
+            guard tabs.contains(where: { $0.systemTabType == type }) else {
                 logger.warning("⚠️ [reloadSystemTab] System tab does not exist: \(type.title)")
                 return
             }
             refreshSystemTabData(type)
-            tabs[index].reloadNonce &+= 1
+            reloadSystemTabs(of: type)
             objectWillChange.send()
             return
         }
@@ -3182,10 +3185,15 @@ extension BrowserViewModel {
     func openBookmarkFromLibrary(tabId: UUID, bookmarkId: String) {
         // The RN Library page renders the merged list, so resolve through it
         // instead of the shared-only store (Realm bookmarks live locally).
-        guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .bookmarks }),
+        guard let sourceTab = tabs.first(where: { $0.id == tabId && $0.systemTabType == .bookmarks }),
               let bookmark = bookmarks.first(where: { $0.id == bookmarkId }),
               let url = URL(string: bookmark.address) else { return }
-        openHistoryEntry(url, inNewTab: true)
+        openHistoryEntry(url, inNewTab: true, groupId: sourceTab.groupId)
+    }
+
+    func openHistoryItemFromLibrary(tabId: UUID, url: URL) {
+        let groupId = tabs.first(where: { $0.id == tabId })?.groupId
+        openHistoryEntry(url, inNewTab: true, groupId: groupId)
     }
 
     func deleteBookmarkFromLibrary(tabId: UUID, bookmarkId: String) {

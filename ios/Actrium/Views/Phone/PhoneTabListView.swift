@@ -29,6 +29,7 @@ struct PhoneTabListView: View {
     /// The new-group alert's draft name.
     @State private var isNewGroupAlertPresented = false
     @State private var groupNameDraft = ""
+    @State private var isTabGroupManagerPresented = false
     @State private var isSearchActive = false
     @State private var searchText = ""
     @State private var isScrubbingGroups = false
@@ -41,7 +42,7 @@ struct PhoneTabListView: View {
         GridItem(.flexible(), spacing: 18)
     ]
 
-    private let controlSize: CGFloat = 54
+    private let controlSize: CGFloat = ActriumTheme.Metrics.iosControlHeight
 
     init(
         viewModel: BrowserViewModel,
@@ -87,99 +88,100 @@ struct PhoneTabListView: View {
     }
 
     var body: some View {
-        ZStack {
-            ActriumTheme.workspaceBackground.ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                topBar
-
-                activeGrid
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                bottomBar
-            }
-        }
-        .background(ActriumTheme.workspaceBackground)
-        .onChange(of: viewModel.tabGroups.map(\.id)) { _, groupIds in
-            if let selectedGroupId, !groupIds.contains(selectedGroupId) {
-                self.selectedGroupId = nil
-            }
-        }
-        .alert("New Tab Group", isPresented: $isNewGroupAlertPresented) {
-            TextField("Group name", text: $groupNameDraft)
-            Button("Cancel", role: .cancel) {}
-            Button("Create") {
-                let name = groupNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                let group = viewModel.createGroup(name: name)
-                withAnimation(.snappy(duration: 0.22)) {
-                    selectedGroupId = group.id
+        // The grid fills the full screen so cards scroll underneath the
+        // floating Liquid Glass top and bottom controls like iOS Safari.
+        activeGrid
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(ActriumTheme.workspaceBackground.ignoresSafeArea())
+            .onChange(of: viewModel.tabGroups.map(\.id)) { _, groupIds in
+                if let selectedGroupId, !groupIds.contains(selectedGroupId) {
+                    self.selectedGroupId = nil
                 }
             }
-        }
+            .alert("New Tab Group", isPresented: $isNewGroupAlertPresented) {
+                TextField("Group name", text: $groupNameDraft)
+                Button("Cancel", role: .cancel) {}
+                Button("Create") {
+                    let name = groupNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let group = viewModel.createGroup(name: name)
+                    withAnimation(.snappy(duration: 0.22)) {
+                        selectedGroupId = group.id
+                    }
+                }
+            }
+            .sheet(isPresented: $isTabGroupManagerPresented) {
+                PhoneTabGroupManagerSheet(
+                    viewModel: viewModel,
+                    selectedGroupId: $selectedGroupId
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.hidden)
+            }
     }
 
     // MARK: - Top bar
 
     private var topBar: some View {
-        HStack(spacing: 12) {
-            if isSearchActive {
-                searchField
-                    .frame(maxWidth: .infinity)
+        GlassEffectContainer(spacing: ActriumTheme.Metrics.iosControlSpacing) {
+            HStack(spacing: ActriumTheme.Metrics.iosControlSpacing) {
+                if isSearchActive {
+                    searchField
+                        .frame(maxWidth: .infinity)
 
-                Button("Cancel", action: dismissSearch)
-                    .font(.system(size: 16))
-                    .foregroundStyle(ActriumTheme.label)
-            } else {
-                circleControl("magnifyingglass", accessibility: TM.active.search(), action: openSearch)
+                    circleControl("xmark", accessibility: "Cancel", action: dismissSearch)
+                } else {
+                    circleControl("magnifyingglass", accessibility: TM.active.search(), action: openSearch)
 
-                Spacer()
+                    Spacer(minLength: 0)
 
-                Menu {
-                    Button {
-                        groupNameDraft = ""
-                        isNewGroupAlertPresented = true
+                    Menu {
+                        Button {
+                            isTabGroupManagerPresented = true
+                        } label: {
+                            Label("Manage Tab Groups", systemImage: "square.on.square")
+                        }
+
+                        Divider()
+
+                        Button {
+                            copyAllTabURLs()
+                        } label: {
+                            Label("Copy All URLs", systemImage: "doc.on.doc")
+                        }
+                        Button {
+                            bookmarkAllTabs()
+                        } label: {
+                            Label("Bookmark All Tabs", systemImage: "star")
+                        }
+
+                        Divider()
+
+                        Button {
+                            openSystemSettings()
+                        } label: {
+                            Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
+                        }
                     } label: {
-                        Label("New Tab Group", systemImage: "folder.badge.plus")
+                        circleGlyph("ellipsis")
                     }
-
-                    Divider()
-
-                    Button {
-                        copyAllTabURLs()
-                    } label: {
-                        Label("Copy All URLs", systemImage: "doc.on.doc")
-                    }
-                    Button {
-                        bookmarkAllTabs()
-                    } label: {
-                        Label("Bookmark All Tabs", systemImage: "star")
-                    }
-
-                    Divider()
-
-                    Button {
-                        openSystemSettings()
-                    } label: {
-                        Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
-                    }
-                } label: {
-                    circleControlLabel("ellipsis")
+                    .asGlassEffect(in: Circle(), interactive: true)
                 }
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
     }
 
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 16))
+                .font(ActriumTheme.Typography.iosControlGlyph)
                 .foregroundStyle(ActriumTheme.secondaryLabel)
 
             TextField("Search", text: $searchText)
                 .textFieldStyle(.plain)
-                .font(.system(size: 16))
+                .font(ActriumTheme.Typography.iosAddressEditing)
                 .foregroundStyle(ActriumTheme.label)
                 .focused($isSearchFieldFocused)
                 .autocorrectionDisabled()
@@ -192,7 +194,7 @@ struct PhoneTabListView: View {
                     searchText = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 16))
+                        .font(ActriumTheme.Typography.iosControlGlyph)
                         .foregroundStyle(ActriumTheme.secondaryLabel)
                 }
                 .buttonStyle(.plain)
@@ -201,13 +203,7 @@ struct PhoneTabListView: View {
         }
         .padding(.horizontal, 14)
         .frame(height: controlSize)
-        .background(Capsule().fill(Color.primary.opacity(0.06)))
-        .overlay {
-            Capsule()
-                .strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 2)
-                .opacity(isSearchFieldFocused ? 1 : 0)
-                .animation(.easeOut(duration: 0.12), value: isSearchFieldFocused)
-        }
+        .asGlassEffect(in: Capsule(), interactive: true)
     }
 
     // MARK: - Active grid
@@ -248,10 +244,17 @@ struct PhoneTabListView: View {
                         }
                     }
                     .padding(.horizontal, 20)
-                    Color.clear.frame(height: 24).id("bottomSpacer")
+                    .padding(.top, 10)
+                    Color.clear.frame(height: 16).id("bottomSpacer")
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                topBar
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomBar
+            }
             .onChange(of: viewModel.tabs.count) { oldCount, newCount in
                 if newCount > oldCount {
                     withAnimation {
@@ -297,13 +300,31 @@ struct PhoneTabListView: View {
 
     // MARK: - Bottom bar
 
-    private var allGroupEntries: [(id: UUID?, title: String)] {
+    private struct GroupEntry {
+        let id: UUID?
+        let title: String
+
+        var scrollID: String {
+            PhoneTabListView.groupScrollID(id)
+        }
+    }
+
+    private static func groupScrollID(_ id: UUID?) -> String {
+        id?.uuidString ?? "ungrouped"
+    }
+
+    private var allGroupEntries: [GroupEntry] {
         // The unnamed entry shows ungrouped tabs, so label it with their live
         // count instead of a group name (Safari-style "2 Tabs").
         let ungroupedCount = PhoneTabListFilter.ungroupedCount(in: viewModel.tabs)
-        var entries: [(id: UUID?, title: String)] = [(nil, Self.tabCountTitle(for: ungroupedCount))]
+        var entries = [GroupEntry(id: nil, title: Self.tabCountTitle(for: ungroupedCount))]
         for group in viewModel.tabGroups {
-            entries.append((group.id, group.name.isEmpty ? "Tab Group" : group.name))
+            entries.append(
+                GroupEntry(
+                    id: group.id,
+                    title: group.name.isEmpty ? "Tab Group" : group.name
+                )
+            )
         }
         return entries
     }
@@ -312,112 +333,95 @@ struct PhoneTabListView: View {
         count == 1 ? "1 Tab" : "\(count) Tabs"
     }
 
-    private var displayedGroupEntries: [(id: UUID?, title: String)] {
-        let all = allGroupEntries
-        if isScrubbingGroups || all.count <= 2 {
-            return all
-        }
-        let second = all.first(where: { $0.id == selectedGroupId && $0.id != nil }) ?? all[1]
-        return [all[0], second]
-    }
-
     private var bottomBar: some View {
-        HStack(spacing: 8) {
-            if !isScrubbingGroups {
+        GlassEffectContainer(spacing: ActriumTheme.Metrics.iosControlSpacing) {
+            HStack(spacing: ActriumTheme.Metrics.iosControlSpacing) {
                 circleControl("plus", accessibility: "New Tab", action: addTab)
-                    .transition(.scale.combined(with: .opacity))
-            }
 
-            groupSwitcher
-                .frame(maxWidth: .infinity)
+                groupSwitcher
+                    .frame(maxWidth: .infinity)
 
-            if !isScrubbingGroups {
                 Button(action: onDone) {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 20, weight: .semibold))
+                        .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: controlSize, height: controlSize)
-                        .background(Circle().fill(Color.accentColor))
                 }
+                .asGlassEffect(in: Circle(), tint: .accentColor, interactive: true)
                 .accessibilityLabel("Done")
-                .transition(.scale.combined(with: .opacity))
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isScrubbingGroups)
         .padding(.horizontal, 20)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
+        .padding(.top, 6)
+        .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
     }
 
-    /// Tab-group switcher:
-    /// - The ungrouped entry is labelled with its tab count and fills the full
-    ///   switcher width when no groups exist.
-    /// - 2+ entries: shows 2 pills by default (the ungrouped tab-count pill always first).
-    /// - Long-press: hides side buttons, expands to full width showing all
-    ///   groups, and lets the user scrub horizontally to switch groups.
+    /// Safari-style floating Liquid Glass tab-group switcher:
+    /// - 1 entry (no groups): fills the capsule width without an inner plate.
+    /// - 2 entries: splits the capsule evenly with a high-contrast active pill.
+    /// - 3+ entries: renders every group in a horizontal scroll row (3 short
+    ///   groups fit side-by-side; additional or longer groups scroll smoothly
+    ///   and auto-center on selection).
     private var groupSwitcher: some View {
-        let entries = displayedGroupEntries
-        let scrubGesture = LongPressGesture(minimumDuration: 0.25)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("groupSwitcherBar")))
-            .onChanged { value in
-                switch value {
-                case .second(true, nil):
-                    if !isScrubbingGroups {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            isScrubbingGroups = true
-                        }
-                    }
-                case .second(true, let drag?):
-                    if !isScrubbingGroups {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            isScrubbingGroups = true
-                        }
-                    }
-                    let all = allGroupEntries
-                    guard !all.isEmpty, groupBarWidth > 0 else { return }
-                    let ratio = min(max(drag.location.x / groupBarWidth, 0), 0.9999)
-                    let idx = Int(ratio * CGFloat(all.count))
-                    let targetId = all[idx].id
-                    if selectedGroupId != targetId {
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        withAnimation(.snappy(duration: 0.16)) {
-                            selectedGroupId = targetId
-                        }
-                    }
-                default:
-                    break
-                }
-            }
-            .onEnded { _ in
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                    isScrubbingGroups = false
-                }
-            }
+        let entries = allGroupEntries
+        let showsSelectionPlate = entries.count > 1
 
-        return HStack(spacing: 4) {
-            ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
-                groupOption(id: entry.id, title: entry.title)
+        return GeometryReader { geo in
+            let innerWidth = max(0, geo.size.width - 8)
+            if entries.count <= 2 {
+                HStack(spacing: 4) {
+                    ForEach(entries, id: \.scrollID) { entry in
+                        groupOption(
+                            id: entry.id,
+                            title: entry.title,
+                            showsSelectionPlate: showsSelectionPlate
+                        )
+                    }
+                }
+                .padding(4)
+                .frame(width: geo.size.width, height: geo.size.height)
+            } else {
+                let minItemWidth = max(64, floor((innerWidth - 8) / 3))
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(entries, id: \.scrollID) { entry in
+                                groupOption(
+                                    id: entry.id,
+                                    title: entry.title,
+                                    showsSelectionPlate: true,
+                                    minWidth: minItemWidth
+                                )
+                                .id(entry.scrollID)
+                            }
+                        }
+                        .padding(4)
+                    }
+                    .onAppear {
+                        proxy.scrollTo(Self.groupScrollID(selectedGroupId), anchor: .center)
+                    }
+                    .onChange(of: selectedGroupId) { _, newId in
+                        withAnimation(.snappy(duration: 0.22)) {
+                            proxy.scrollTo(Self.groupScrollID(newId), anchor: .center)
+                        }
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipShape(Capsule())
             }
         }
-        .padding(3)
         .frame(maxWidth: .infinity)
-        .background(
-            GeometryReader { geo in
-                Capsule()
-                    .fill(Color.primary.opacity(0.06))
-                    .onAppear { groupBarWidth = geo.size.width }
-                    .onChange(of: geo.size.width) { _, newWidth in
-                        groupBarWidth = newWidth
-                    }
-            }
-        )
-        .coordinateSpace(name: "groupSwitcherBar")
-        .simultaneousGesture(scrubGesture)
+        .frame(height: controlSize)
+        .asGlassEffect(in: Capsule(), interactive: true)
     }
 
-    private func groupOption(id: UUID?, title: String) -> some View {
+    private func groupOption(
+        id: UUID?,
+        title: String,
+        showsSelectionPlate: Bool,
+        minWidth: CGFloat? = nil
+    ) -> some View {
         let isSelected = selectedGroupId == id
         return Button {
             guard !isScrubbingGroups else { return }
@@ -426,16 +430,28 @@ struct PhoneTabListView: View {
             }
         } label: {
             Text(title)
-                .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
                 .foregroundStyle(isSelected ? ActriumTheme.label : ActriumTheme.secondaryLabel)
                 .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity)
-                .frame(height: controlSize - 6)
+                .minimumScaleFactor(minWidth == nil ? 0.8 : 0.9)
+                .padding(.horizontal, 12)
+                .frame(
+                    minWidth: minWidth,
+                    maxWidth: minWidth == nil ? .infinity : 148
+                )
+                .frame(height: controlSize - 8)
                 .background {
-                    if isSelected {
-                        Capsule().fill(ActriumTheme.activeTabPlate)
+                    if isSelected && showsSelectionPlate {
+                        Capsule()
+                            .fill(Color.themed(light: "#00000024", dark: "#FFFFFF3D"))
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(
+                                        Color.themed(light: "#00000014", dark: "#FFFFFF29"),
+                                        lineWidth: 0.5
+                                    )
+                            }
+                            .matchedGeometryEffect(id: "selectedGroupPill", in: segmentNamespace)
                     }
                 }
                 .contentShape(Capsule())
@@ -484,17 +500,17 @@ struct PhoneTabListView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            circleControlLabel(symbol)
+            circleGlyph(symbol)
         }
+        .asGlassEffect(in: Circle(), interactive: true)
         .accessibilityLabel(accessibility)
     }
 
-    private func circleControlLabel(_ symbol: String) -> some View {
+    private func circleGlyph(_ symbol: String) -> some View {
         Image(systemName: symbol)
-            .font(.system(size: 20, weight: .medium))
+            .font(ActriumTheme.Typography.iosControlGlyph)
             .foregroundStyle(ActriumTheme.label)
             .frame(width: controlSize, height: controlSize)
-            .asGlassEffect(in: Circle(), interactive: true)
     }
 
     // MARK: - Actions
@@ -520,18 +536,18 @@ struct PhoneTabListView: View {
         }
     }
 
-    /// Copies every Tab's address, one per line.
+    /// Copies every visible Tab's address in the selected group, one per line.
     private func copyAllTabURLs() {
-        let urls = viewModel.tabs.compactMap { $0.url?.absoluteString }
+        let urls = visibleTabs.compactMap { $0.url?.absoluteString }
         guard !urls.isEmpty else { return }
         UIPasteboard.general.string = urls.joined(separator: "\n")
     }
 
-    /// Bookmarks every tab that supports it. The write helpers skip addresses
-    /// that are already bookmarked, so the bulk action never rewrites an
-    /// existing bookmark's title or other metadata.
+    /// Bookmarks every visible tab in the selected group that supports it. The
+    /// write helpers skip addresses that are already bookmarked, so the bulk
+    /// action never rewrites an existing bookmark's title or other metadata.
     private func bookmarkAllTabs() {
-        for tab in viewModel.tabs where tab.supportsBookmark {
+        for tab in visibleTabs where tab.supportsBookmark {
             _ = viewModel.addBookmarkQuietly(for: tab)
         }
         viewModel.refreshBookmarks()
@@ -546,7 +562,7 @@ struct PhoneTabListView: View {
 
     private func closeAllTabs() {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-            for tab in viewModel.tabs where tab.id != viewModel.currentTabId {
+            for tab in visibleTabs where tab.id != viewModel.currentTabId {
                 viewModel.closeTab(id: tab.id)
             }
         }
@@ -1006,5 +1022,249 @@ enum PhoneTabListFilter {
             bookmark.title.localizedCaseInsensitiveContains(query)
                 || bookmark.address.localizedCaseInsensitiveContains(query)
         }
+    }
+}
+
+private struct PhoneTabGroupManagerSheet: View {
+    @ObservedObject var viewModel: BrowserViewModel
+    @Binding var selectedGroupId: UUID?
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isEditing = false
+    @State private var isNewGroupAlertPresented = false
+    @State private var newGroupName = ""
+    @State private var renamingGroup: TabGroup?
+    @State private var renameDraft = ""
+
+    var body: some View {
+        VStack(spacing: 14) {
+            // Header: Edit pill | "Tab Groups" | Blue checkmark circle
+            ZStack {
+                Text("Tab Groups")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(ActriumTheme.label)
+
+                HStack {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(ActriumTheme.label)
+                            .frame(width: 36, height: 36)
+                            .background(
+                                Circle()
+                                    .fill(Color(.systemBackground))
+                                    .overlay(
+                                        Circle()
+                                            .stroke(Color(.separator).opacity(0.45), lineWidth: 1)
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+
+                    Spacer()
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(Color.accentColor))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Done")
+                }
+            }
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    // First default group: cannot be deleted or renamed
+                    defaultGroupRow
+
+                    ForEach(viewModel.tabGroups) { group in
+                        Divider()
+                            .padding(.leading, 52)
+                        customGroupRow(group)
+                    }
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color(.secondarySystemGroupedBackground))
+                )
+            }
+
+            // Bottom pill: "+ New Empty Tab Group"
+            Button {
+                newGroupName = ""
+                isNewGroupAlertPresented = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 24)
+
+                    Text("New Empty Tab Group")
+                        .font(.system(size: 16))
+                        .foregroundStyle(ActriumTheme.label)
+
+                    Spacer()
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .background(
+                    Capsule()
+                        .fill(Color(.secondarySystemGroupedBackground))
+                )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 20)
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .alert("New Tab Group", isPresented: $isNewGroupAlertPresented) {
+            TextField("Group name", text: $newGroupName)
+            Button("Cancel", role: .cancel) {}
+            Button("Add") {
+                let name = newGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { return }
+                let group = viewModel.createGroup(name: name)
+                selectedGroupId = group.id
+            }
+        }
+        .alert(
+            "Rename Tab Group",
+            isPresented: Binding(
+                get: { renamingGroup != nil },
+                set: { if !$0 { renamingGroup = nil } }
+            )
+        ) {
+            TextField("Group name", text: $renameDraft)
+            Button("Cancel", role: .cancel) {
+                renamingGroup = nil
+            }
+            Button("Save") {
+                if let group = renamingGroup {
+                    let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        viewModel.updateGroup(groupId: group.id, name: trimmed)
+                    }
+                }
+                renamingGroup = nil
+            }
+        }
+    }
+
+    private var defaultGroupRow: some View {
+        Button {
+            guard !isEditing else { return }
+            selectedGroupId = nil
+            dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "iphone")
+                    .font(.system(size: 17))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 24)
+
+                Text("No Tab Group")
+                    .font(.system(size: 16))
+                    .foregroundStyle(ActriumTheme.label)
+                    .lineLimit(1)
+
+                Spacer()
+
+                if selectedGroupId == nil {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func customGroupRow(_ group: TabGroup) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "square.on.square")
+                .font(.system(size: 17))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 24)
+
+            Text(group.name.isEmpty ? "Untitled" : group.name)
+                .font(.system(size: 16))
+                .foregroundStyle(ActriumTheme.label)
+                .lineLimit(1)
+
+            Spacer()
+
+            if isEditing {
+                Button {
+                    renameDraft = group.name
+                    renamingGroup = group
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Rename")
+
+                Button(role: .destructive) {
+                    deleteGroup(group)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Delete")
+            } else if selectedGroupId == group.id {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard !isEditing else { return }
+            selectedGroupId = group.id
+            dismiss()
+        }
+        .contextMenu {
+            Button {
+                renameDraft = group.name
+                renamingGroup = group
+            } label: {
+                Label("Rename", systemImage: "pencil")
+            }
+
+            Button(role: .destructive) {
+                deleteGroup(group)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    private func deleteGroup(_ group: TabGroup) {
+        if selectedGroupId == group.id {
+            selectedGroupId = nil
+        }
+        viewModel.deleteGroup(groupId: group.id)
     }
 }

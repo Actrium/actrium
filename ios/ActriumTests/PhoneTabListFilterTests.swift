@@ -391,4 +391,89 @@ final class PhoneTabListFilterTests: XCTestCase {
         )
         return (root, directoryURL, archiveURL)
     }
+
+    @MainActor
+    func testOpeningItemsFromAboutHistoryAndBookmarksKeepsSourceTabGroup() throws {
+        let defaults = UserDefaults.standard
+        let originalTabs = defaults.data(forKey: "persistedTabs")
+        let originalGroups = defaults.data(forKey: "persistedTabGroups")
+        let bookmarkAddress = "https://grouped-library-\(UUID().uuidString.lowercased()).example/bookmarked"
+        defer {
+            _ = BrowserDataRepository.shared.deleteBookmark(address: bookmarkAddress)
+            BrowserViewModel.refreshBookmarksInAllWindows()
+            defaults.set(originalTabs, forKey: "persistedTabs")
+            defaults.set(originalGroups, forKey: "persistedTabGroups")
+        }
+
+        let viewModel = BrowserViewModel()
+        let ungroupedBefore = PhoneTabListFilter.ungroupedCount(in: viewModel.tabs)
+        let groupA = viewModel.createGroup(name: "Study")
+        let groupB = viewModel.createGroup(name: "Work")
+
+        // 1. Navigate a group-A tab to about:history and open a history entry.
+        let historySourceTab = viewModel.addNewTab(groupId: groupA.id)
+        viewModel.submitAddress("about:history")
+        XCTAssertEqual(viewModel.currentTab?.id, historySourceTab.id)
+        XCTAssertEqual(viewModel.currentTab?.groupId, groupA.id)
+
+        let historyURL = URL(string: "https://example.com/from-history")!
+        viewModel.openHistoryItemFromLibrary(tabId: historySourceTab.id, url: historyURL)
+
+        let openedFromHistory = try XCTUnwrap(viewModel.currentTab)
+        XCTAssertNotEqual(openedFromHistory.id, historySourceTab.id)
+        XCTAssertEqual(openedFromHistory.url, historyURL)
+        XCTAssertEqual(openedFromHistory.groupId, groupA.id)
+
+        // 2. Opening History via openSystemTab from group B must not cross over
+        //    into group A's about:history tab.
+        _ = viewModel.addNewTab(groupId: groupB.id)
+        let groupBHistoryTab = viewModel.openSystemTab(.history)
+        XCTAssertNotEqual(groupBHistoryTab.id, historySourceTab.id)
+        XCTAssertEqual(groupBHistoryTab.groupId, groupB.id)
+        XCTAssertEqual(viewModel.openSystemTab(.history).id, groupBHistoryTab.id)
+
+        // When group B's History tab (the second History tab in `tabs`) is the
+        // visible tab, `reloadVisibleHistorySystemTabs` must still detect the
+        // window and reload only the visible History tab.
+        let groupAHistoryNonce = try XCTUnwrap(
+            viewModel.tabs.first(where: { $0.id == historySourceTab.id })?.reloadNonce
+        )
+        let groupBHistoryNonce = try XCTUnwrap(
+            viewModel.tabs.first(where: { $0.id == groupBHistoryTab.id })?.reloadNonce
+        )
+        BrowserViewModel.reloadVisibleHistorySystemTabs()
+        XCTAssertEqual(
+            viewModel.tabs.first(where: { $0.id == groupBHistoryTab.id })?.reloadNonce,
+            groupBHistoryNonce &+ 1
+        )
+        XCTAssertEqual(
+            viewModel.tabs.first(where: { $0.id == historySourceTab.id })?.reloadNonce,
+            groupAHistoryNonce
+        )
+
+        let groupBHistoryURL = URL(string: "https://example.com/from-group-b-history")!
+        viewModel.openHistoryItemFromLibrary(tabId: groupBHistoryTab.id, url: groupBHistoryURL)
+        XCTAssertEqual(viewModel.currentTab?.groupId, groupB.id)
+
+        // 3. Navigate a group-A tab to about:bookmarks and open a bookmark entry.
+        let bookmarkSourceTab = viewModel.addNewTab(groupId: groupA.id)
+        viewModel.submitAddress("about:bookmarks")
+        XCTAssertTrue(
+            viewModel.setBookmark(
+                title: "Grouped Bookmark",
+                address: bookmarkAddress,
+                favicon: nil,
+                bookmarked: true
+            )
+        )
+        let bookmark = try XCTUnwrap(viewModel.bookmarks.first(where: { $0.address == bookmarkAddress }))
+
+        viewModel.openBookmarkFromLibrary(tabId: bookmarkSourceTab.id, bookmarkId: bookmark.id)
+
+        let openedFromBookmark = try XCTUnwrap(viewModel.currentTab)
+        XCTAssertNotEqual(openedFromBookmark.id, bookmarkSourceTab.id)
+        XCTAssertEqual(openedFromBookmark.url?.absoluteString, bookmarkAddress)
+        XCTAssertEqual(openedFromBookmark.groupId, groupA.id)
+        XCTAssertEqual(PhoneTabListFilter.ungroupedCount(in: viewModel.tabs), ungroupedBefore)
+    }
 }
