@@ -773,7 +773,8 @@ struct WorkspaceMainView: View {
                 // Local monitors see key events for every window; only the
                 // window that owns the event may handle the mode toggle.
                 guard event.window === hostingWindow else { return event }
-                // The menu can still hold its launch-time disabled item until first opened.
+                // The menu can stay disabled until first opened. Handling Command-D here
+                // bypasses menu validation, so the shared action checks eligibility.
                 if hostingWindow != nil,
                    viewModel.handleBookmarkShortcut(event, in: bookmarkVM) { return nil }
                 let cmdShift: NSEvent.ModifierFlags = [.command, .shift]

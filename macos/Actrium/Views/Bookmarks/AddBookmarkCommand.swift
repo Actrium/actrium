@@ -33,25 +33,26 @@ private struct AddBookmarkButton: View {
 }
 
 extension BrowserViewModel {
-    fileprivate var bookmarkableTab: Tab? {
+    var bookmarkableTab: Tab? {
         guard let tab = currentTab, tab.systemTabType == nil, tab.url != nil else { return nil }
         return tab
     }
 
-    fileprivate func editCurrentBookmark(in store: BookmarkViewModel) {
-        guard let tab = bookmarkableTab else { return }
+    @discardableResult
+    fileprivate func editCurrentBookmark(in store: BookmarkViewModel) -> Bool {
+        guard let tab = bookmarkableTab else { return false }
         if let bookmark = store.getBookmark(for: tab) {
             bookmarkToEdit = bookmark
         } else {
             store.addBookmark(from: tab)
             bookmarkToEdit = store.getBookmark(for: tab)
         }
+        return true
     }
 
     func handleBookmarkShortcut(_ event: NSEvent, in store: BookmarkViewModel) -> Bool {
         guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-              event.charactersIgnoringModifiers == "d", bookmarkableTab != nil else { return false }
-        editCurrentBookmark(in: store)
-        return true
+              event.charactersIgnoringModifiers == "d" else { return false }
+        return editCurrentBookmark(in: store)
     }
 }

@@ -61,7 +61,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         menu.performActionForItem(at: menu.index(of: item))
     }
 
+    private func checkBookmarkEligibility() {
+        let browser = BrowserViewModel()
+        precondition(browser.bookmarkableTab == nil)
+        browser.currentTab = Tab(url: nil)
+        precondition(browser.bookmarkableTab == nil)
+        for page in ["history", "bookmarks", "debug", "actrDiscovery", "startPage"] {
+            browser.currentTab = Tab(url: URL(string: "about:\(page)"), systemTabType: page)
+            precondition(browser.bookmarkableTab == nil)
+        }
+        for address in ["https://a.example", "actr://realm.example/b"] {
+            browser.currentTab = Tab(url: URL(string: address))
+            precondition(browser.bookmarkableTab?.url?.absoluteString == address)
+        }
+    }
+
     private func checkMenu() async {
+        checkBookmarkEligibility()
         let a = BrowserViewModel()
         let b = BrowserViewModel()
         a.currentTab = Tab(url: URL(string: "https://a.example"))
