@@ -147,3 +147,69 @@ impl<'a> Injector for RpcEnvelopeInjector<'a> {
         }
     }
 }
+
+// ========== HTTP / WebSocket header propagation ==========
+
+#[cfg(feature = "opentelemetry")]
+struct VecHeaderInjector(Vec<(String, String)>);
+
+#[cfg(feature = "opentelemetry")]
+impl Injector for VecHeaderInjector {
+    fn set(&mut self, key: &str, value: String) {
+        self.0.push((key.to_string(), value));
+    }
+}
+
+/// Extract W3C trace propagation headers (`traceparent` / `tracestate`) from
+/// the given `tracing::Span`. Returns an empty `Vec` when the `opentelemetry`
+/// feature is disabled or the span has no active OTel context.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn span_trace_headers(span: &tracing::Span) -> Vec<(String, String)> {
+    #[cfg(feature = "opentelemetry")]
+    {
+        let context = span.context();
+        let span_ref = context.span();
+        if !span_ref.span_context().is_valid() {
+            return Vec::new();
+        }
+        let mut injector = VecHeaderInjector(Vec::with_capacity(2));
+        opentelemetry::global::get_text_map_propagator(|propagator| {
+            propagator.inject_context(&context, &mut injector)
+        });
+        injector.0
+    }
+    #[cfg(not(feature = "opentelemetry"))]
+    {
+        let _ = span;
+        Vec::new()
+    }
+}
+
+/// Inject W3C trace propagation headers from `span` into a `reqwest::RequestBuilder`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn inject_span_context_to_reqwest(
+    span: &tracing::Span,
+    mut request: reqwest::RequestBuilder,
+) -> reqwest::RequestBuilder {
+    for (name, value) in span_trace_headers(span) {
+        request = request.header(name, value);
+    }
+    request
+}
+
+/// Inject W3C trace propagation headers from `span` into a WebSocket upgrade HTTP request.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn inject_span_context_to_ws_request(
+    span: &tracing::Span,
+    request: &mut tokio_tungstenite::tungstenite::http::Request<()>,
+) {
+    use tokio_tungstenite::tungstenite::http::header::{HeaderName, HeaderValue};
+    for (name, value) in span_trace_headers(span) {
+        if let (Ok(header_name), Ok(header_value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&value),
+        ) {
+            request.headers_mut().insert(header_name, header_value);
+        }
+    }
+}

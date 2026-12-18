@@ -167,7 +167,7 @@ final class RealmService: RCTEventEmitter {
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         guard let source = UUID(uuidString: sourceTabId), let binding = UUID(uuidString: sourceBindingId) else {
-            reject("invalid_discovery_source", "The selected Realm tab or Front ID is invalid.", nil)
+            reject("invalid_discovery_source", "The selected application tab or Front ID is invalid.", nil)
             return
         }
         requestDiscovery(

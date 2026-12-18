@@ -57,6 +57,8 @@ class GuestSelectedFile private constructor(
         }
     }
 
+    fun isOriginal(uri: Uri): Boolean = documentUri == uri
+
     fun previewUri(context: Context): Uri {
         val uri = documentUri ?: FileProvider.getUriForFile(
             context, "${context.packageName}.fileprovider", checkNotNull(temporaryCopy), name,

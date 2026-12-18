@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "actr-config"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "actr-protocol",
  "chrono",
@@ -18,7 +18,7 @@ dependencies = [
 
 [[package]]
 name = "actr-framework"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "actr-hyper"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "actr-pack"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "actr-config",
  "actr-protocol",
@@ -107,6 +107,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "hex",
+ "memmap2",
  "semver",
  "serde",
  "serde_json",
@@ -122,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "actr-platform-traits"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "hex",
@@ -131,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "actr-protocol"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -156,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "actr-relay-security"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -173,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "actr-runtime"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "actr-framework",
  "actr-protocol",
@@ -185,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "actr-runtime-mailbox"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -202,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "actr-service-compat"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -221,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "actr-ts"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -240,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "actrium-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "actr-config",
  "actr-pack",
@@ -261,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "actrium-runtime"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "actrium-core",
  "async-trait",
@@ -2004,7 +2005,7 @@ checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
 name = "loran-relay-protocol"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "bytes",
  "serde",
@@ -2053,6 +2054,15 @@ name = "memchr"
 version = "2.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88904434abc2901f197fe8cc55f0445e7ded921dba5911dad2e2b39b48e663c4"
+
+[[package]]
+name = "memmap2"
+version = "0.9.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "714098028fe011992e1c3962653c96b2d578c4b4bce9036e15ff220319b1e0e3"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "memoffset"

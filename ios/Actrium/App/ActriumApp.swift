@@ -64,9 +64,9 @@ struct BrowserWindowView: View {
             }
             // Handle history item open from RN
             .onReceive(NotificationCenter.default.publisher(for: .openHistoryItemFromRN)) { notification in
-                guard let (targetViewModel, _) = owningViewModel(for: notification),
+                guard let (targetViewModel, tabId) = owningViewModel(for: notification),
                       let url = notification.userInfo?["url"] as? URL else { return }
-                targetViewModel.openHistoryEntry(url, inNewTab: true)
+                targetViewModel.openHistoryItemFromLibrary(tabId: tabId, url: url)
             }
             // Handle history item delete from RN
             .onReceive(NotificationCenter.default.publisher(for: .deleteHistoryItemFromRN)) { notification in
@@ -83,7 +83,7 @@ struct BrowserWindowView: View {
             // Handle clear history from RN
             .onReceive(NotificationCenter.default.publisher(for: .clearHistoryFromRN)) { _ in
                 historyVM.clearHistory()
-                BrowserViewModel.reloadHistorySystemTabsInAllWindows()
+                BrowserViewModel.reloadVisibleHistorySystemTabs()
             }
             // Handle open system tab from RN
             .onReceive(NotificationCenter.default.publisher(for: .openTabFromRN)) { notification in
@@ -309,7 +309,7 @@ struct ActriumApp: App {
             CommandGroup(after: .newItem) {
                 Button("New Tab") {
                     withAnimation {
-                        _ = focusedViewModel?.addNewTab()
+                        _ = focusedViewModel?.addNewTab(groupId: focusedViewModel?.currentTab?.groupId)
                     }
                 }
                 .keyboardShortcut("t", modifiers: .command)
@@ -381,7 +381,7 @@ struct ActriumApp: App {
         guard let vm = focusedViewModel else { return }
         guard let url = item.appURL else { return }
 
-        guard let route = vm.openHistoryEntry(url, inNewTab: true) else { return }
+        guard let route = vm.openHistoryEntry(url, inNewTab: true, groupId: vm.currentTab?.groupId) else { return }
         if case .web = route {
             historyVM.recordVisit(item: item)
         }

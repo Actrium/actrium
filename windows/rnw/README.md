@@ -37,6 +37,20 @@ when the Helper's UI thread is suspended. A signed Keel V1 fixture has
 rendered a first frame through the WinForms startup file route.
 [Child-window test](../tests/rnw/hwnd/README.md)
 
+## Hermes date formatting
+
+When updating Hermes, run the strict-mode regression with the x64 CLI from
+the same Microsoft.JavaScript.Hermes NuGet package as the Helper.
+
+```powershell
+./windows/tests/rnw/Test-Intl.ps1 -Hermes '<package-root>/tools/native/release/x64/hermes.exe'
+```
+
+The test stubs the native renderer. Also start the rebuilt Helper and check
+both deadlines in Discovery (node details and Show evidence). Verify that
+`Host.tsx` loads `intl-runtime` first and that `regionalLocale()` returns the
+Windows regional format.
+
 ## Portable Windows build
 
 Run `windows/packaging/package-rnw.ps1` from an x64 developer PowerShell

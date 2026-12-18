@@ -6,13 +6,16 @@ final class SystemAboutPageTests: XCTestCase {
 
     private var savedPersistedTabs: Data?
     private var savedCurrentTabId: String?
+    private var savedRedeemedRealms: [String]?
 
     override func setUp() {
         super.setUp()
         savedPersistedTabs = UserDefaults.standard.data(forKey: "persistedTabs")
         savedCurrentTabId = UserDefaults.standard.string(forKey: "currentTabId")
+        savedRedeemedRealms = UserDefaults.standard.stringArray(forKey: "actr.redeemedRealms")
         UserDefaults.standard.removeObject(forKey: "persistedTabs")
         UserDefaults.standard.removeObject(forKey: "currentTabId")
+        UserDefaults.standard.removeObject(forKey: "actr.redeemedRealms")
         HistoryRepository().clearAll()
         _ = BrowserDataRepository.shared.clearHistory()
     }
@@ -27,6 +30,11 @@ final class SystemAboutPageTests: XCTestCase {
             UserDefaults.standard.set(savedCurrentTabId, forKey: "currentTabId")
         } else {
             UserDefaults.standard.removeObject(forKey: "currentTabId")
+        }
+        if let savedRedeemedRealms {
+            UserDefaults.standard.set(savedRedeemedRealms, forKey: "actr.redeemedRealms")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "actr.redeemedRealms")
         }
         HistoryRepository().clearAll()
         _ = BrowserDataRepository.shared.clearHistory()
@@ -266,6 +274,9 @@ final class SystemAboutPageTests: XCTestCase {
         historyVM.loadAll()
         XCTAssertTrue(historyVM.allItems.contains { $0.id == historyItem.id })
 
+        // Deletions come from the visible History page, so make it current
+        // before capturing the nonce the delete is expected to bump.
+        viewModel.switchToTab(id: historyTab.id)
         let nonce = viewModel.tabs.first(where: { $0.id == historyTab.id })?.reloadNonce ?? 0
         viewModel.deleteHistoryItemFromLibrary(tabId: bookmarksTab.id, itemId: historyItem.id.uuidString)
         XCTAssertTrue(historyVM.allItems.contains { $0.id == historyItem.id })
@@ -274,6 +285,32 @@ final class SystemAboutPageTests: XCTestCase {
         XCTAssertFalse(historyVM.allItems.contains { $0.id == historyItem.id })
         XCTAssertFalse(HistoryRepository().getAll().contains { $0.id == historyItem.id })
         XCTAssertEqual(viewModel.tabs.first(where: { $0.id == historyTab.id })?.reloadNonce, nonce &+ 1)
+    }
+
+    func testDeleteHistoryItemFromLibraryDoesNotReloadHiddenHistoryTab() {
+        let historyVM = HistoryViewModel()
+        let viewModel = BrowserViewModel(historyVM: historyVM)
+        let historyTab = viewModel.openSystemTab(.history)
+        let bookmarksTab = viewModel.openSystemTab(.bookmarks)
+
+        let historyItem = HistoryItem(
+            id: UUID(),
+            title: "Hidden delete",
+            appURL: URL(string: "https://history-hidden-\(UUID().uuidString.lowercased()).example"),
+            visitTime: Date()
+        )
+        HistoryRepository().addVisit(id: historyItem.id, title: historyItem.title, appURL: historyItem.appURL, appId: nil)
+        historyVM.loadAll()
+
+        // Another tab is current: a hidden History page cannot observe this
+        // mutation, so it is refreshed on entry instead of reloaded here.
+        viewModel.switchToTab(id: bookmarksTab.id)
+        let nonce = viewModel.tabs.first(where: { $0.id == historyTab.id })?.reloadNonce ?? 0
+        viewModel.deleteHistoryItemFromLibrary(tabId: historyTab.id, itemId: historyItem.id.uuidString)
+
+        XCTAssertFalse(historyVM.allItems.contains { $0.id == historyItem.id })
+        XCTAssertFalse(HistoryRepository().getAll().contains { $0.id == historyItem.id })
+        XCTAssertEqual(viewModel.tabs.first(where: { $0.id == historyTab.id })?.reloadNonce, nonce)
     }
 
     func testLoadPersistedTabsSkipsAboutTabs() {
@@ -299,6 +336,205 @@ final class SystemAboutPageTests: XCTestCase {
         XCTAssertEqual(viewModel.tabs.count, 1)
         XCTAssertEqual(viewModel.tabs.first?.id, webId)
         XCTAssertEqual(viewModel.tabs.first?.url?.absoluteString, "https://persisted.example")
+    }
+
+    func testLoadPersistedTabsRestoresPlaceholderAsPhoneStartPage() {
+        // A phone "new tab" persists no address and no content. Restoring that
+        // row must still render the start page instead of an RN shell stuck on
+        // "Waiting for tab config...".
+        let placeholderId = UUID()
+        let persisted = [
+            PersistedTab(
+                id: placeholderId,
+                title: "New Tab",
+                icon: nil,
+                appUrl: nil
+            )
+        ]
+        let data = try? JSONEncoder().encode(persisted)
+        UserDefaults.standard.set(data, forKey: "persistedTabs")
+
+        let viewModel = BrowserViewModel()
+
+        XCTAssertEqual(viewModel.tabs.count, 1)
+        XCTAssertEqual(viewModel.tabs.first?.id, placeholderId)
+        XCTAssertEqual(viewModel.tabs.first?.isPhoneStartPage, true)
+    }
+
+    func testLoadPersistedTabsRestoresRedeemedRealmTabs() throws {
+        // A Realm this installation was admitted to can re-acquire its Front
+        // after a restart, so its tab shell is restored for the switcher. The
+        // web tab comes first so restoring does not kick off a network
+        // discovery for the current tab.
+        UserDefaults.standard.set(["k7m2q9xh@acme.com"], forKey: "actr.redeemedRealms")
+        let webId = UUID()
+        let realmId = UUID()
+        let realmAddress = try XCTUnwrap(URL(string: "actr://acme.com/k7m2q9xh"))
+        let persisted = [
+            PersistedTab(
+                id: webId,
+                title: "Web",
+                icon: nil,
+                appUrl: URL(string: "https://persisted.example")!
+            ),
+            PersistedTab(
+                id: realmId,
+                title: "Realm",
+                icon: nil,
+                appUrl: realmAddress
+            )
+        ]
+        UserDefaults.standard.set(try JSONEncoder().encode(persisted), forKey: "persistedTabs")
+
+        let viewModel = BrowserViewModel()
+
+        XCTAssertEqual(viewModel.tabs.map(\.id), [webId, realmId])
+        XCTAssertEqual(viewModel.tabs.last?.title, "Realm")
+        XCTAssertEqual(viewModel.tabs.last?.url, realmAddress)
+        XCTAssertEqual(viewModel.currentTabId, webId)
+    }
+
+    func testLoadPersistedTabsSkipsUnredeemedRealmTabs() throws {
+        // No admission for this Realm: restoring the shell would only show a
+        // dead tab, so it is dropped like before.
+        let webId = UUID()
+        let persisted = [
+            PersistedTab(
+                id: webId,
+                title: "Web",
+                icon: nil,
+                appUrl: URL(string: "https://persisted.example")!
+            ),
+            PersistedTab(
+                id: UUID(),
+                title: "Realm",
+                icon: nil,
+                appUrl: URL(string: "actr://acme.com/k7m2q9xh")!
+            )
+        ]
+        UserDefaults.standard.set(try JSONEncoder().encode(persisted), forKey: "persistedTabs")
+
+        let viewModel = BrowserViewModel()
+
+        XCTAssertEqual(viewModel.tabs.map(\.id), [webId])
+    }
+
+    func testReloadImportedRealmTabRestartsFrontWithoutFileLookup() throws {
+        // A loaded Realm tab keeps the actr:// address, not a package path, so
+        // reload must restart the imported Front through the reload nonce
+        // instead of looking for a file at the address.
+        let realmAddress = try XCTUnwrap(URL(string: "actr://acme.com/k7m2q9xh"))
+        let realmTab = Tab(
+            title: "Realm",
+            url: realmAddress,
+            appId: "realm.acme",
+            unifiedScript: "console.log('front')",
+            guestExtractedPath: "/tmp/actr-front"
+        )
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [realmTab]
+        viewModel.currentTabId = realmTab.id
+
+        viewModel.reloadCurrentTab()
+
+        XCTAssertEqual(viewModel.tabs[0].reloadNonce, realmTab.reloadNonce + 1)
+    }
+
+    func testRealmDiscoveryKeepsWebTabOnItsPage() throws {
+        // Submitting an actr:// address must not rewrite the web tab's URL or
+        // flip its renderer while discovery runs; only the pending address is
+        // recorded, so the page and Back survive a pending or failed open.
+        let webURL = try XCTUnwrap(URL(string: "https://example.com/article"))
+        let webTab = Tab(title: "Article", url: webURL)
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [webTab]
+        viewModel.currentTabId = webTab.id
+
+        viewModel.submitAddress("actr://realm.example/echo")
+        defer { viewModel.cancelRealmNavigationsForTesting(webTab.id) }
+
+        XCTAssertTrue(viewModel.tabs[0].isWebPage)
+        XCTAssertEqual(viewModel.tabs[0].url, webURL)
+        XCTAssertEqual(
+            viewModel.pendingRealmAddressesForTesting[webTab.id]?.absoluteString,
+            "actr://realm.example/echo"
+        )
+        XCTAssertNotNil(viewModel.realmNavigationsForTesting[webTab.id])
+    }
+
+    func testRealmDiscoveryKeepsStartPage() {
+        // A start-page tab stays a start page until the Front imports.
+        let viewModel = BrowserViewModel()
+        let shellTab = Tab(title: "Start", htmlContent: "<!DOCTYPE html>", unifiedScript: "/* shell */")
+        viewModel.tabs = [shellTab]
+        viewModel.currentTabId = shellTab.id
+
+        viewModel.submitAddress("actr://realm.example/echo")
+        defer { viewModel.cancelRealmNavigationsForTesting(shellTab.id) }
+
+        XCTAssertTrue(viewModel.tabs[0].isPhoneStartPage)
+        XCTAssertNil(viewModel.tabs[0].url)
+        XCTAssertNotNil(viewModel.pendingRealmAddressesForTesting[shellTab.id])
+    }
+
+    func testReloadRetriesPendingRealmDiscovery() throws {
+        // After discovery fails, the pending address stays; reload retries the
+        // funnel rather than reloading the web page.
+        let realmAddress = try XCTUnwrap(URL(string: "actr://realm.example/echo"))
+        let webURL = try XCTUnwrap(URL(string: "https://example.com/article"))
+        let webTab = Tab(title: "Article", url: webURL)
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [webTab]
+        viewModel.currentTabId = webTab.id
+        viewModel.pendingRealmAddressesForTesting = [webTab.id: realmAddress]
+
+        viewModel.reloadCurrentTab()
+        defer { viewModel.cancelRealmNavigationsForTesting(webTab.id) }
+
+        XCTAssertNotNil(viewModel.realmNavigationsForTesting[webTab.id])
+        XCTAssertTrue(viewModel.tabs[0].isWebPage)
+        XCTAssertEqual(viewModel.tabs[0].url, webURL)
+    }
+
+    func testWebNavigationClearsPendingRealmAddress() throws {
+        // A committed web navigation (link, Back/Forward) supersedes the pending
+        // Realm open, so reload reloads the page instead of starting discovery.
+        let realmAddress = try XCTUnwrap(URL(string: "actr://realm.example/echo"))
+        let startURL = try XCTUnwrap(URL(string: "https://example.com/a"))
+        let nextURL = try XCTUnwrap(URL(string: "https://example.com/b"))
+        let webTab = Tab(title: "A", url: startURL)
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [webTab]
+        viewModel.currentTabId = webTab.id
+        viewModel.pendingRealmAddressesForTesting = [webTab.id: realmAddress]
+
+        viewModel.handleWebNavigationFinished(tabId: webTab.id, url: nextURL, title: "B")
+
+        XCTAssertNil(viewModel.pendingRealmAddressesForTesting[webTab.id])
+        viewModel.reloadCurrentTab()
+        XCTAssertNil(viewModel.realmNavigationsForTesting[webTab.id])
+        XCTAssertTrue(viewModel.tabs[0].isWebPage)
+        XCTAssertEqual(viewModel.tabs[0].url, nextURL)
+    }
+
+    func testExplicitRealmNavigationClearsDeferredRestore() throws {
+        // A restored Realm tab keeps its address in `deferredRealmAddresses` so
+        // selecting it retries discovery. An explicit navigation must supersede
+        // that restore; otherwise switching away cancels the explicit load and
+        // switching back silently reopens the previous Realm.
+        let realmAddress = try XCTUnwrap(URL(string: "actr://acme.com/k7m2q9xh"))
+        let realmTab = Tab(title: "Realm", url: realmAddress)
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [realmTab]
+        viewModel.currentTabId = realmTab.id
+        viewModel.deferredRealmAddressesForTesting = [realmTab.id: realmAddress]
+        XCTAssertEqual(viewModel.deferredRealmAddressesForTesting[realmTab.id], realmAddress)
+
+        // A malformed address keeps discovery off the network; the deferred
+        // entry is cleared before the address is validated.
+        viewModel.openRealmRoute(.address("not-an-actr-uri"))
+
+        XCTAssertNil(viewModel.deferredRealmAddressesForTesting[realmTab.id])
     }
 
     func testSubmitAddressOverlaySystemPagesKeepCurrentTab() {
@@ -426,7 +662,7 @@ final class SystemAboutPageTests: XCTestCase {
             visitTime: Date()
         )
         HistoryRepository().addVisit(id: historyItem.id, title: historyItem.title, appURL: historyItem.appURL, appId: nil)
-        BrowserViewModel.reloadHistorySystemTabsInAllWindows()
+        BrowserViewModel.reloadVisibleHistorySystemTabs()
 
         let firstBookmarksNonce = firstWindow.tabs.first(where: { $0.id == firstBookmarks.id })?.reloadNonce ?? 0
         let secondBookmarksNonce = secondWindow.tabs.first(where: { $0.id == secondBookmarks.id })?.reloadNonce ?? 0

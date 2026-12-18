@@ -506,7 +506,7 @@ fn validate_recording_sink_field(field: &str, value: &Option<String>, errors: &m
                 ));
             }
         }
-        "otlp+http" | "otlp+grpc" => {
+        "otlp+http" | "otlp+https" | "otlp+grpc" | "otlp+grpcs" => {
             if parsed.host_str().is_none() {
                 errors.push(format!(
                     "Invalid OTLP URI in {field}: {uri} (host is required)"
@@ -515,7 +515,7 @@ fn validate_recording_sink_field(field: &str, value: &Option<String>, errors: &m
         }
         _ => {
             errors.push(format!(
-                "Invalid URI scheme in {field}: expected file://, otlp+http:// or otlp+grpc://, got {}",
+                "Invalid URI scheme in {field}: expected file://, otlp+http(s):// or otlp+grpc(s)://, got {}",
                 parsed.scheme()
             ));
         }

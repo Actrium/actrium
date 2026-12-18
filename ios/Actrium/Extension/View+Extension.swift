@@ -85,6 +85,8 @@ extension View {
     ) -> some View {
         if #available(iOS 26.0, *) {
             self.glassEffect(Self.actriumGlass(tint: tint, interactive: interactive), in: shape)
+        } else if let tint {
+            self.background(tint, in: shape)
         } else {
             self.background(.ultraThinMaterial, in: shape)
         }

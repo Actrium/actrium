@@ -18,6 +18,21 @@ pub fn sign_request_payload(key_id: u32, message: &[u8]) -> String {
     )
 }
 
+pub const NAMED_KEY_BATCH_LIMIT: usize = 128;
+
+/// Bind the lookup proof to the ordered list, including name boundaries.
+pub fn lookup_named_keys_payload(names: &[String]) -> String {
+    let mut digest = Sha256::new();
+    for name in names {
+        digest.update((name.len() as u64).to_be_bytes());
+        digest.update(name.as_bytes());
+    }
+    format!(
+        "{SIGN_REQUEST_AUTH_VERSION}:lookup_named_keys:sha256:{}",
+        hex::encode(digest.finalize())
+    )
+}
+
 /// Build the nonce-auth payload for an EnsureNamedKey request.
 pub fn ensure_named_key_payload(name: &str) -> String {
     format!("{SIGN_REQUEST_AUTH_VERSION}:ensure_named_key:{name}")

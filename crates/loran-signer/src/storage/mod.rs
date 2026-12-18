@@ -95,6 +95,15 @@ impl KeyStorage {
         }
     }
 
+    /// Read active public keys without creating missing names.
+    pub async fn lookup_named_keys(&self, names: &[String]) -> SignerResult<Vec<(String, String)>> {
+        match self {
+            Self::Sqlite(b) => b.lookup_named_keys(names).await,
+            #[cfg(feature = "backend-postgres")]
+            Self::Postgres(b) => b.lookup_named_keys(names).await,
+        }
+    }
+
     /// Return the key named `name`, generating it if missing
     pub async fn ensure_named_key(&self, name: &str) -> SignerResult<KeyPair> {
         match self {

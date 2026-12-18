@@ -164,13 +164,44 @@ final class HistoryVisitAlignmentTests: XCTestCase {
         try Data("package".utf8).write(to: packageFile)
         let viewModel = HistoryRoutingBrowserViewModel()
 
+        let group = viewModel.createGroup(name: "Packages")
+
         XCTAssertEqual(
-            viewModel.openHistoryEntry(packageFile),
+            viewModel.openHistoryEntry(packageFile, inNewTab: true, groupId: group.id),
             .localPackage(packageFile.standardizedFileURL)
         )
 
         XCTAssertEqual(viewModel.importedPackageURLs, [packageFile.standardizedFileURL])
+        XCTAssertEqual(viewModel.importedPackageGroupIds, [group.id])
         XCTAssertTrue(viewModel.openedRealmRoutes.isEmpty)
+    }
+
+    func testRecordingVisitRefreshesOpenHistoryPage() throws {
+        let historyVM = HistoryViewModel()
+        let viewModel = BrowserViewModel(historyVM: historyVM)
+        let historyTab = Tab(
+            title: SystemTabType.history.title,
+            url: SystemTabType.history.aboutURL,
+            systemTabType: .history
+        )
+        viewModel.tabs = [historyTab]
+        viewModel.currentTabId = historyTab.id
+
+        let url = URL(string: "https://history-refresh-\(UUID().uuidString.lowercased()).example/page")!
+        defer {
+            if let item = historyVM.allItems.first(where: { $0.appURL?.host == url.host }) {
+                historyVM.deleteItem(item)
+            }
+        }
+        let reloadNonceBefore = try XCTUnwrap(viewModel.tabs.first).reloadNonce
+
+        historyVM.recordVisit(tab: Tab(title: "Refresh", url: url))
+
+        // The visit lands in the merged list the History page renders…
+        XCTAssertEqual(historyVM.allItems.filter { $0.appURL?.host == url.host }.count, 1)
+        // …and the open page is told to re-read its props instead of showing
+        // the snapshot captured before the (asynchronous Realm) visit.
+        XCTAssertGreaterThan(try XCTUnwrap(viewModel.tabs.first).reloadNonce, reloadNonceBefore)
     }
 
     func testReopeningHistoryItemUsesCurrentSharedVisitTime() throws {
@@ -208,12 +239,14 @@ final class HistoryVisitAlignmentTests: XCTestCase {
 private final class HistoryRoutingBrowserViewModel: BrowserViewModel {
     private(set) var openedRealmRoutes: [RealmRoute] = []
     private(set) var importedPackageURLs: [URL] = []
+    private(set) var importedPackageGroupIds: [UUID?] = []
 
     override func openRealmRoute(_ route: RealmRoute) {
         openedRealmRoutes.append(route)
     }
 
-    override func importACTRPackage(from fileURL: URL) {
+    override func importACTRPackage(from fileURL: URL, groupId: UUID? = nil) {
         importedPackageURLs.append(fileURL.standardizedFileURL)
+        importedPackageGroupIds.append(groupId)
     }
 }

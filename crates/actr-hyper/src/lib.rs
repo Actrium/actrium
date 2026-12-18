@@ -644,10 +644,9 @@ impl WorkloadPackage {
 
     /// Load a `.actr` package from the filesystem in one call.
     pub fn from_path(path: impl AsRef<std::path::Path>) -> std::io::Result<Self> {
-        let bytes = std::fs::read(path)?;
-        Ok(Self {
-            bytes: bytes.into(),
-        })
+        Ok(Self::new(bytes::Bytes::from_owner(
+            actr_pack::archive::Snapshot::open(path)?,
+        )))
     }
 
     /// Raw `.actr` bytes.
@@ -991,6 +990,7 @@ impl Node<Init> {
     /// Register a Front with a host-side business-event route. Services publish
     /// an event as a reliable Tell whose route is the declared event name and
     /// whose payload is the unmodified business payload.
+    #[tracing::instrument(name = "hyper.attach_front", skip_all)]
     pub async fn attach_front_with_events(
         self,
         front: &WorkloadPackage,
@@ -1121,7 +1121,9 @@ impl Node<Init> {
     /// binary (WASM or dynclib), and advances the node to
     /// `Node<Attached>`.
     /// Attach a packaged workload (`wasm` / `dyn lib`) to this node.
+    #[tracing::instrument(name = "hyper.attach", skip_all)]
     pub async fn attach(self, package: &WorkloadPackage) -> HyperResult<Node<Attached>> {
+        let started = tokio::time::Instant::now();
         let runtime_config = self
             .pending_runtime_config
             .as_ref()
@@ -1130,13 +1132,23 @@ impl Node<Init> {
             runtime_config.wasi_data_dir.as_deref(),
             runtime_config.wasi_data_access,
         );
-        let loaded = load_workload_package_inner(
+        let loaded = match load_workload_package_inner(
             &self.hyper,
             package,
             wasi_data_dir,
             runtime_config.workload_config.clone(),
         )
-        .await?;
+        .await
+        {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                crate::observability::record_attach_duration(
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    "error",
+                );
+                return Err(err);
+            }
+        };
         let precheck = runtime_config.verifier.as_ref().map(|_| {
             let RuntimePackageManifest::V2(manifest) = &loaded.verified.manifest;
             verifier::Snapshot::package(
@@ -1146,10 +1158,16 @@ impl Node<Init> {
                 loaded.scoped_egress,
             )
         });
-        self.finish_package_attach(loaded, precheck).await
+        let result = self.finish_package_attach(loaded, precheck).await;
+        crate::observability::record_attach_duration(
+            started.elapsed().as_secs_f64() * 1000.0,
+            if result.is_ok() { "ok" } else { "error" },
+        );
+        result
     }
 
     /// Verify a local OCI package and attach it to this Node.
+    #[tracing::instrument(name = "hyper.attach_oci", skip_all)]
     pub async fn attach_oci(
         self,
         path: impl AsRef<std::path::Path>,
@@ -1228,6 +1246,11 @@ impl Node<Init> {
             .ok_or_else(|| HyperError::Config("OCI requires [hyper.oci] host configuration".into()))
     }
 
+    #[tracing::instrument(
+        name = "hyper.finish_attach",
+        skip_all,
+        fields(actr_type = %loaded.verified.manifest.actr_type().to_program_identity())
+    )]
     async fn finish_package_attach(
         self,
         loaded: LoadedWorkload,
@@ -2226,11 +2249,12 @@ fn resolve_storage_path_for(
 /// so a malicious or buggy provider cannot smuggle an unsafe identity into
 /// binary detection / workload loading / storage derivation (CWE-22 / CWE-73).
 #[cfg(not(target_arch = "wasm32"))]
+#[tracing::instrument(name = "hyper.verify_package", skip_all)]
 async fn verify_package_for_hyper(
     inner: &HyperInner,
     bytes: &[u8],
 ) -> HyperResult<VerifiedRuntimePackage> {
-    let max_entry_bytes = inner.config.resolved_wasm_limits().max_component_bytes;
+    let max_entry_bytes = actr_pack::archive::addressable_limit();
     let verified = inner
         .config
         .trust_provider
@@ -2301,6 +2325,7 @@ async fn load_oci_workload(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[tracing::instrument(name = "hyper.load_package", skip_all)]
 pub(crate) async fn load_workload_package_inner(
     inner: &HyperInner,
     package: &WorkloadPackage,
@@ -2355,16 +2380,19 @@ pub(crate) async fn load_workload_package_inner(
         };
         let packaged_lock = package_runtime::read_v2_lock(bytes, manifest, max_bytes)?;
         let service_spec = service_spec::calculate_v2_service_spec(bytes, manifest, max_bytes)?;
-        let binary = manifest
-            .read_declared_file(bytes, &manifest.workload.entry, max_bytes)
-            .map_err(|e| HyperError::InvalidManifest(e.to_string()))?;
         let actr_type = manifest.actr_type();
         let (binary_kind, workload) = if native {
+            let binary = actr_pack::archive::stored_workload(bytes, manifest)
+                .map_err(|e| HyperError::InvalidManifest(e.to_string()))?;
             (
                 BinaryKind::DynClib,
-                load_v2_dynclib(inner, &binary, actr_type, configured.guest)?,
+                load_v2_dynclib(inner, binary, actr_type, configured.guest)?,
             )
         } else {
+            // Keep the configured engine quota separate from the archive budget.
+            let binary = manifest
+                .read_declared_file(bytes, &manifest.workload.entry, max_bytes)
+                .map_err(|e| HyperError::InvalidManifest(e.to_string()))?;
             #[cfg(feature = "wasm-engine")]
             let egress = privacy_contract
                 .filter(|contract| inbound || !contract.egress.is_empty())
@@ -2550,6 +2578,15 @@ struct CredentialBootstrapRequest<'a> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[tracing::instrument(
+    name = "auth.bootstrap_credential",
+    skip_all,
+    fields(
+        realm = %request.realm,
+        issuer_endpoint = %request.issuer_endpoint,
+        actr_type = %verified.manifest.actr_type().to_program_identity()
+    )
+)]
 async fn bootstrap_credential_inner(
     inner: &HyperInner,
     verified: &VerifiedRuntimePackage,

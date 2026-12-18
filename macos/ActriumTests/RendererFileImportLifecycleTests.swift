@@ -10,6 +10,29 @@ import Testing
 
 @MainActor
 struct RendererFileImportLifecycleTests {
+    @Test func exportRecoversAfterFocusLossAndIgnoresLateAbort() async throws {
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let exporter = RendererFileExport()
+        let tab = UUID()
+        defer { exporter.cancel(tabId: tab) }
+        func request(_ json: String, focused: Bool = true) async throws -> String? {
+            let call = try GuestFileExportCall(reloadKey: 1, request: json)
+            let reply = await exporter.reply(to: call, tabId: tab, selectedFile: { _ in
+                throw RendererLocalFile.Failure.unavailable
+            }, authorizedWindow: { _ in focused ? window : nil })
+            return reply.error
+        }
+        let first = #"{"action":"write","transfer":1,"offset":0,"base64":"YQ=="}"#
+        let second = #"{"action":"write","transfer":1,"offset":1,"base64":"Yg=="}"#
+        let abort = #"{"action":"abort","transfer":1}"#
+        #expect(try await request(first) == nil)
+        #expect(try await request(second, focused: false) != nil)
+        #expect(try await request(second) != nil)
+        #expect(try await request(#"{"action":"write","transfer":2,"offset":0,"base64":"Yw=="}"#) == nil)
+        #expect(try await request(abort, focused: false) == nil)
+        #expect(try await request(#"{"action":"write","transfer":2,"offset":1,"base64":"ZA=="}"#) == nil)
+    }
+
     @Test func referencesCarryMetadataOnlyAndExpireOnReload() async throws {
         let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

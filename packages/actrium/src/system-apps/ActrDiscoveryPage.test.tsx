@@ -7,9 +7,22 @@ import type {
 import type { DiscoverySnapshot } from './discovery-graph';
 
 type TestNode = {
+  type: unknown;
+  findAll(predicate: (node: TestNode) => boolean): TestNode[];
   children: (string | TestNode)[];
   findAllByType(type: string): TestNode[];
-  props: { onPress?: () => void | Promise<void> };
+  props: {
+    testID?: string;
+    accessibilityLabel?: string;
+    width?: number;
+    height?: number;
+    pointerEvents?: string;
+    strokeDasharray?: number[];
+    accessibilityRole?: string;
+    style?: { backgroundColor?: string; left?: number; top?: number };
+    onPress?: (event?: { nativeEvent: { locationX: number; locationY: number } }) => void | Promise<void>;
+    onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+  };
 };
 type TestScreen = { root: TestNode; unmount(): void };
 const { act, create } = require('react-test-renderer') as {
@@ -30,6 +43,7 @@ const bridge = {
   discover: async (_tab: string, sourceTabId: string, _binding: string, request: number): Promise<DiscoverySnapshot> => ({
     discoveryId: 'discovery-' + request,
     realm: sources.find(source => source.tabId === sourceTabId)!.realm,
+    app: { displayName: 'Echo Chat', providerId: 'provider.example', profileSequence: '42' },
     frontPackage: 'a',
     primaryPackage: 'b',
     connection: { frontId: 'front-' + sourceTabId, serviceId: 'service-' + sourceTabId, kind: 'attach' },
@@ -53,9 +67,17 @@ const bridge = {
 
 const reactEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 reactEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+mock.module('react-native-svg', () => ({ default: 'Svg', Path: 'Path' }));
 // The macOS renderer process never becomes the active application.
 mock.module('react-native', () => ({
+  Platform: { OS: 'macos' },
   AppState: { currentState: 'unknown', addEventListener: () => ({ remove() {} }) },
+  Animated: {
+    Value: class {},
+    View: 'AnimatedView',
+    timing: () => ({}),
+    loop: () => ({ start() {}, stop() {} }),
+  },
   NativeModules: { RealmService: bridge },
   NativeEventEmitter: class {
     addListener() { return { remove() {} }; }
@@ -66,12 +88,38 @@ mock.module('react-native', () => ({
   ScrollView: 'ScrollView',
   Pressable: 'Pressable',
 }));
-const { discoveredPackages, summarizeDiscovery } = await import('./discovery-graph');
+const { discoveredPackages, summarizeDiscovery, topologyLayout, edgeSegments, linksAt } = await import('./discovery-graph');
+// Capture the original components before mocking. The page can keep these
+// wrappers for its whole lifetime, even when imports are bound only once.
+const defaultWires = { ...await import('./DiscoveryWires') };
+const windowsWires = await import('./DiscoveryWires.windows');
+let activeWires: typeof defaultWires | typeof windowsWires = defaultWires;
+mock.module('./DiscoveryWires', () => ({
+  EdgeStroke: (props: Parameters<typeof defaultWires.EdgeStroke>[0]) => <activeWires.EdgeStroke {...props} />,
+  EdgeOverlay: (props: Parameters<typeof defaultWires.EdgeOverlay>[0]) => <activeWires.EdgeOverlay {...props} />,
+}));
 const { ActrDiscoveryPage } = await import('./ActrDiscoveryPage');
 
 let screen: TestScreen | undefined;
 function texts(node = screen!.root) {
   return node.findAllByType('Text').map(text => text.children.join(''));
+}
+
+const line = (id: string) => screen!.root.findAllByType('View')
+  .find(node => node.props.testID === id)?.props.style?.backgroundColor;
+
+const red = '#ff837a';
+const light = '#adf2b9';
+const deep = '#17ad70';
+const node = (id: string) => line('status-' + id);
+const front = 'front-app-tab-a';
+const service = 'service-app-tab-a';
+const appColor = () => line('application-status');
+const button = (id: string) => screen!.root.findAllByType('Pressable').find(n => n.props.testID === id);
+async function tap(id: string) {
+  const target = button(id);
+  expect(target?.props.onPress).toBeFunction();
+  await act(async () => target!.props.onPress!());
 }
 
 async function show(queryFn: AssuranceBridge['getApplicationAssurance']) {
@@ -92,6 +140,7 @@ afterEach(async () => {
   try {
     if (screen) await act(async () => screen?.unmount());
   } finally {
+    activeWires = defaultWires;
     screen = undefined;
     downstream = undefined;
     jest.useRealTimers();
@@ -114,16 +163,41 @@ function review(scope: AssuranceScope, status: AssuranceStatus, ttl = 5_000): As
   };
 }
 
-test('an independent macOS renderer can discover a Realm without a Verifier', async () => {
+test('discovery uses application terminology without changing the underlying identifier', async () => {
+  await show(async scope => graphReview(scope, []));
+  expect(texts()).toContain('Choose an application tab');
+  expect(texts()).toContain('first@localhost');
+  await press('First app');
+  await tap('inspect-app');
+  expect(texts()).toContain('Application ID');
+  expect(texts()).toContain('first@localhost');
+  expect(texts().some(label => /\bRealm\b/i.test(label))).toBe(false);
+  await press('Application Tabs');
+  expect(texts()).toContain('Choose an application tab');
+});
+
+test('the empty discovery page explains how to open an application', async () => {
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{ ...bridge, listDiscoveryTabs: async () => [] }} />);
+  });
+  expect(texts()).toContain('Open an application in a tab to discover its ACTRs.');
+});
+
+test('an independent macOS renderer can discover an application without a Verifier', async () => {
   await show(async scope => ({
     ...review(scope, 'UNVERIFIED'),
     rows: [],
     application: { status: 'UNVERIFIED', unavailableCode: 'VERIFIER_NOT_CONFIGURED' },
   }));
   await press('First app');
-  expect(texts()).toContain('a · Front Actr');
-  expect(texts()).toContain('Echo');
-  expect(texts()).toContain('This Realm does not configure a Verifier');
+  expect(appColor()).toBe(red);
+  expect(node(front)).toBe(red);
+  expect(node(service)).toBe(red);
+  expect(texts()).not.toContain('Verifier application assurance');
+  await tap('inspect-app');
+  expect(texts()).toContain('This application has no Verifier to check package permissions.');
+  await tap('edge-a-b');
+  expect(texts()).toContain('Attach');
   expect(queryCount).toBe(1);
 });
 
@@ -159,16 +233,18 @@ test('the Windows bridge supplies the whole graph and distinguishes the RPC conn
     }} />);
   });
   await press('First app');
-  expect(texts()).toContain('a · Front Actr');
-  expect(texts()).toContain('Authenticated connection');
-  expect(texts()).toContain('Discovered by type');
-  expect(texts()).toContain('worker-one');
-  expect(texts()).toContain('worker-two');
-  expect(texts()).not.toContain('Verifier application assurance');
+  expect(node('worker-one')).toBe(red);
+  expect(node('worker-two')).toBe(red);
+  expect(texts()).not.toContain('worker-one');
+  await tap('edge-a-b');
+  expect(texts()).toContain('RPC');
   await act(async () => finish?.());
+  await tap('node-worker-two');
+  expect(texts()).toContain('Discovered by type');
+  await tap('inspect-app');
   expect(texts()).toContain('1/3 packages covered · 1/4 instances with signed conclusions');
   expect(texts()).toContain('Verifier application assurance');
-  expect(texts()).toContain('Members unconfirmed');
+  expect(texts()).toContain('Application members are unconfirmed');
 });
 
 test('a late round from another source cannot color the current nodes', async () => {
@@ -182,10 +258,11 @@ test('a late round from another source cannot color the current nodes', async ()
     return Promise.resolve(review(scope, 'PRECHECK_RED'));
   });
   await press('First app');
-  await press('Realm Tabs');
+  await press('Application Tabs');
   await press('Second app');
   await act(async () => resolveOld());
-  expect(texts()).not.toContain('Package precheck passed (Host unverified)');
+  expect(node('front-app-tab-b')).toBe(red);
+  await tap('node-front-app-tab-b');
   expect(texts()).toContain('Permission precheck failed');
 });
 
@@ -193,13 +270,15 @@ test('expiry retracts color and closes open node details', async () => {
   jest.useFakeTimers();
   await show(async scope => review(scope, 'PRECHECK_GREEN', 1_000));
   await press('First app');
-  await press('Details');
-  expect(texts()).toContain('Actr assurance');
+  await tap('node-' + front);
+  expect(texts()).toContain('Node details');
   await act(async () => {
     jest.advanceTimersByTime(1_000);
   });
   expect(texts()).not.toContain('Package precheck passed (Host unverified)');
-  expect(texts()).not.toContain('Actr assurance');
+  expect(texts()).not.toContain('Node details');
+  expect(node(front)).toBe(red);
+  await tap('node-' + front);
   expect(texts()).toContain('The signed conclusion has expired');
 });
 
@@ -209,7 +288,7 @@ test('signed findings stay visible after raw evidence is denied', async () => {
   };
   await show(async scope => review(scope, 'PRECHECK_RED'));
   await press('First app');
-  await press('Details');
+  await tap('node-' + front);
   await press('Show evidence');
   expect(texts()).toContain('Capability may send data outside the Actr system · net.https');
   expect(texts()).toContain('You do not have access to this evidence');
@@ -222,14 +301,16 @@ test('a reconnection invalidates colors and details on the next poll', async () 
     throw Object.assign(new Error('Reconnected'), { code: 'discovery_service_changed' });
   });
   await press('First app');
-  await press('Details');
-  expect(texts()).toContain('Actr assurance');
+  await tap('node-' + front);
+  expect(texts()).toContain('Node details');
   await act(async () => {
     jest.advanceTimersByTime(10_000);
   });
   expect(queryCount).toBe(2);
   expect(texts()).not.toContain('Package precheck passed (Host unverified)');
-  expect(texts()).not.toContain('Actr assurance');
+  expect(texts()).not.toContain('Node details');
+  expect(appColor()).toBe(red);
+  await tap('inspect-app');
   expect(texts()).toContain('The Service connection changed. Refresh the graph.');
 });
 
@@ -259,9 +340,10 @@ test('distinguishes verified green from package precheck green and explains unve
     };
   });
   await press('First app');
-  expect(texts()).toContain('Package precheck passed (Host unverified)');
-  expect(texts()).toContain('Verified controlled');
-  await press('Details');
+  expect(node(front)).toBe(light);
+  expect(node(service)).toBe(deep);
+  expect(appColor()).toBe(light);
+  await tap('node-' + front);
   expect(texts()).toContain('Package declarations passed precheck; Host runtime was not independently verified');
 });
 
@@ -296,14 +378,18 @@ test('renders a complete local precheck while the Verifier leaves membership unc
     };
   });
   await press('First app');
-  expect(texts()).toContain('Members unconfirmed');
+  expect(appColor()).toBe(light);
+  await tap('inspect-app');
+  expect(texts()).toContain('Application members are unconfirmed');
   expect(texts()).toContain('2/2 packages covered · 2/2 instances with signed conclusions');
   expect(texts()).toContain('Package precheck passed (Host unverified)');
 
   // Switching to another source tab invalidates the previous coverage.
-  await press('Realm Tabs');
+  await press('Application Tabs');
   await press('Second app');
   expect(texts()).not.toContain('2/2 packages covered · 2/2 instances with signed conclusions');
+  expect(appColor()).toBe(red);
+  await tap('inspect-app');
   expect(texts()).toContain('The Service connection changed. Refresh the graph.');
 });
 
@@ -332,12 +418,10 @@ test('a red transitive node colors the application and links to its signed findi
   downstream = ['worker-one'];
   await show(async scope => graphReview(scope, [['worker-one', 'PRECHECK_RED']]));
   await press('First app');
-  expect(texts()).toContain('service → b');
-  expect(texts()).toContain('worker → c');
-  expect(texts()).toContain('Front → Service Attach');
-  expect(texts()).toContain('Discovered by type');
+  expect(appColor()).toBe(red);
+  expect(node('worker-one')).toBe(red);
+  await tap('inspect-app');
   expect(texts()).toContain('3/3 packages covered · 3/3 instances with signed conclusions');
-  expect(texts().filter(text => text === 'Permission precheck failed')).toHaveLength(2);
   await press('View finding · c · worker-one');
   expect(texts()).toContain('Capability may send data outside the Actr system · net.https');
 });
@@ -347,21 +431,30 @@ test('an undiscovered package stays in the graph and leaves the application pend
   await show(async scope => graphReview(scope, []));
   await press('First app');
   expect(texts()).toContain('Worker');
+  expect(appColor()).toBe(red);
+  expect(node('missing-c')).toBe(red);
+  await tap('node-missing-c');
   expect(texts()).toContain('No instances discovered');
+  await tap('inspect-app');
   expect(texts()).toContain('2/3 packages covered · 2/2 instances with signed conclusions');
-  expect(texts()).toContain('Pending verification');
-  expect(texts().filter(text => text === 'Package precheck passed (Host unverified)')).toHaveLength(2);
+  expect(texts()).toContain('Unverified');
+  expect(node(front)).toBe(light);
+  expect(node(service)).toBe(light);
 });
 
 test('two instances of the same package have distinct IDs and either can color the application', async () => {
   downstream = ['worker-one', 'worker-two', 'worker-two'];
   await show(async scope => graphReview(scope, [['worker-one', 'PRECHECK_GREEN'], ['worker-two', 'PRECHECK_RED']]));
   await press('First app');
-  expect(texts()).toContain('worker-one');
-  expect(texts().filter(text => text === 'worker-two')).toHaveLength(1);
+  expect(node('worker-one')).toBe(light);
+  expect(node('worker-two')).toBe(red);
+  expect(texts()).toContain('Worker · 1');
+  expect(texts()).toContain('Worker · 2');
+  expect(appColor()).toBe(red);
+  await tap('inspect-app');
   expect(texts()).toContain('3/3 packages covered · 4/4 instances with signed conclusions');
-  expect(texts().filter(text => text === 'Permission precheck failed')).toHaveLength(2);
-  await press('View finding · c · worker-two');
+  await tap('node-worker-two');
+  expect(texts()).toContain('worker-two');
   expect(texts()).toContain('Capability may send data outside the Actr system · net.https');
 });
 
@@ -382,4 +475,471 @@ test('a red unpinned candidate, expired claim, or limited lookup cannot count as
   expect(summarizeDiscovery(discoveredPackages(snapshot), result.rows, now).health.status).toBe('UNVERIFIED');
   snapshot.instances[2].limitReached = false;
   expect(summarizeDiscovery(packages, result.rows, now + 5_000).health.status).toBe('UNVERIFIED');
+});
+
+test('precheck and connection have independent colors and inspectable targets', async () => {
+  downstream = ['worker-one'];
+  await show(async scope => graphReview(scope, [['worker-one', 'PRECHECK_RED']]));
+  await press('First app');
+  expect(node(front)).toBe(light);
+  expect(node('worker-one')).toBe(red);
+  await tap('edge-a-b');
+  expect(texts()).toContain(front);
+  expect(texts()).toContain(service);
+  expect(texts()).toContain('Attach');
+  await tap('edge-b-c');
+  expect(texts()).toContain('b → c');
+  expect(texts()).toContain('Declared by the Application Profile. No live connection has been confirmed.');
+  await tap('node-worker-one');
+  expect(texts()).toContain('worker-one');
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes('"kind": "attach"'))).toBe(true);
+  await press('Application Tabs');
+  await press('Second app');
+  expect(texts()).not.toContain(front);
+  expect(texts()).not.toContain('worker-one');
+});
+
+test('a profile without a connection keeps cycles and never authenticates candidates', async () => {
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      listDiscoveryTabs: bridge.listDiscoveryTabs,
+      discover: async (...args) => {
+        const snapshot = await bridge.discover(...args);
+        snapshot.packages[1].dependencies.push({ alias: 'back', targetPackage: 'a' });
+        snapshot.instances[1].actrIds.push('candidate');
+        return { ...snapshot, connection: undefined, discoveryId: undefined };
+      },
+    }} />);
+  });
+  await press('First app');
+  await tap('node-candidate');
+  expect(texts()).toContain('Discovered by type');
+  await tap('edge-b-a');
+  expect(texts()).toContain('b → a');
+  expect(texts()).toContain('back');
+  expect(texts()).not.toContain('Authenticated channel');
+  await tap('node-candidate');
+  expect(texts()).toContain('Primary Service');
+  await tap('inspect-app');
+  expect(texts()).toContain('Application details');
+});
+
+test('unconfirmed package membership stays unverified and refresh closes inspection', async () => {
+  downstream = ['worker'];
+  await show(async scope => {
+    const result = graphReview(scope, [['worker', 'PRECHECK_GREEN']]);
+    result.rows[2].findings.push({ code: 'UNVERIFIED_PACKAGE_ARTIFACT', result: 'UNKNOWN' });
+    return result;
+  });
+  await press('First app');
+  expect(node('worker')).toBe(red);
+  expect(appColor()).toBe(red);
+  await tap('edge-a-b');
+  await press('Raw JSON');
+  await press('Refresh');
+  expect(texts()).not.toContain('Hide JSON');
+  expect(texts()).not.toContain(front);
+});
+
+test('discovery progress and lookup failure never imply an RPC error', async () => {
+  let progress: ((event: DiscoveryProgressEvent) => void) | undefined;
+  let finish!: () => void;
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      listDiscoveryTabs: bridge.listDiscoveryTabs,
+      subscribeToProgress: listener => {
+        progress = listener;
+        return { remove() { progress = undefined; } };
+      },
+      discover: async (...args) => {
+        const snapshot = await bridge.discover(...args);
+        progress?.({ requestId: args[3], update: {
+          kind: 'profile', snapshot: { ...snapshot, instances: [], connection: undefined, discoveryId: undefined },
+        } });
+        await new Promise<void>(resolve => { finish = resolve; });
+        snapshot.instances[1].errorMessage = 'Lookup timed out';
+        return { ...snapshot, discoveryId: undefined };
+      },
+    }} />);
+  });
+  await press('First app');
+  expect(node('missing-a')).toBe(red);
+  await tap('node-missing-a');
+  expect(texts()).toContain('Discovering instances…');
+  await act(async () => finish());
+  expect(appColor()).toBe(red);
+  await tap('node-' + service);
+  expect(texts()).toContain('Lookup timed out');
+  expect(texts()).toContain('Authenticated endpoint');
+});
+
+test('a missing Verifier does not imply that a channel was authenticated', async () => {
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      discover: async (...args) => ({ ...await bridge.discover(...args), connection: undefined }),
+      getApplicationAssurance: async () => { throw Object.assign(new Error(), { code: 'VERIFIER_NOT_CONFIGURED' }); },
+    }} />);
+  });
+  await press('First app');
+  expect(appColor()).toBe(red);
+  await tap('inspect-app');
+  expect(texts()).toContain('This application has no Verifier to check package permissions.');
+  await tap('edge-a-b');
+  expect(texts()).not.toContain('Authenticated channel');
+});
+
+test('the outer view shows only names, colors and controls, with metadata in the drawer', async () => {
+  await show(async scope => graphReview(scope, []));
+  await press('First app');
+  expect(texts()).toContain('Echo Chat');
+  for (const field of [front, service, 'first@localhost', 'provider.example', 'Raw JSON', 'Application details']) {
+    expect(texts()).not.toContain(field);
+  }
+  await tap('inspect-app');
+  expect(texts()).toContain('first@localhost');
+  expect(texts()).toContain('provider.example');
+  expect(texts()).toContain('42');
+  await press('Close');
+  expect(texts()).not.toContain('Application details');
+  await press('−');
+  await press('Fit');
+  await press('+');
+  expect(appColor()).toBe(light);
+});
+
+test('native conclusions are yellow, while all verified nodes give a dark green summary', async () => {
+  let native = true;
+  await show(async scope => {
+    const result = graphReview(scope, []);
+    result.rows[0].status = 'VERIFIED_GREEN';
+    result.rows[1].status = native ? 'PRECHECK_YELLOW' : 'VERIFIED_GREEN';
+    return result;
+  });
+  await press('First app');
+  expect(node(service)).toBe('#ffd36c');
+  expect(appColor()).toBe('#ffd36c');
+  native = false;
+  await press('Refresh');
+  expect(appColor()).toBe(deep);
+});
+
+test('layers follow dependencies independent of profile order and keep shared and cyclic links', async () => {
+  downstream = ['worker'];
+  const snapshot = await bridge.discover('system', 'app-tab-a', 'binding-a', 1);
+  snapshot.packages.unshift({ reference: 'd', actrType: 'Leaf', dependencies: [{ alias: 'back', targetPackage: 'b' }] });
+  snapshot.packages.push({ reference: 'e', actrType: 'Cache', dependencies: [{ alias: 'leaf', targetPackage: 'd' }] });
+  snapshot.packages.find(p => p.reference === 'b')!.dependencies.push({ alias: 'cache', targetPackage: 'e' });
+  snapshot.packages.find(p => p.reference === 'c')!.dependencies.push({ alias: 'leaf', targetPackage: 'd' });
+  const { groups, paths } = topologyLayout(discoveredPackages(snapshot), snapshot.connection);
+  const y = (name: string) => groups.find(g => g.item.reference === name)!.y;
+  expect(y('a')).toBeLessThan(y('b'));
+  expect(y('b')).toBeLessThan(y('c'));
+  expect(y('c')).toBe(y('e'));
+  expect(y('c')).toBeLessThan(y('d'));
+  expect(paths.filter(p => p.link.target === 'd')).toHaveLength(2);
+  expect(paths.filter(p => p.link.connected)).toHaveLength(1);
+  expect(paths.some(p => p.link.source === 'd' && p.link.target === 'b')).toBe(true);
+});
+
+test('raw evidence is requested only on demand and a stale response cannot follow selection', async () => {
+  let resolve!: () => void;
+  let calls = 0;
+  detail = async input => {
+    calls++;
+    await new Promise<void>(finish => { resolve = finish; });
+    return { reviewId: input.reviewId, evidence: {
+      actrId: front, stateDigestHex: input.expectedStateDigestHex, verifierUrl: 'https://example.test',
+      expiresAtMs: Date.now() + 10_000, workloadProfile: 'keel', findings: [], requestedCapabilities: [], components: [],
+    } };
+  };
+  await show(async scope => graphReview(scope, []));
+  await press('First app');
+  await tap('node-' + front);
+  expect(calls).toBe(0);
+  const showButton = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Show evidence'));
+  await act(() => { void showButton!.props.onPress!(); });
+  expect(calls).toBe(1);
+  await tap('node-' + service);
+  await act(async () => resolve());
+  expect(texts()).not.toContain('keel');
+  expect(texts()).toContain(service);
+});
+
+test('a shared type never duplicates an ActrId or replaces its connected package', async () => {
+  const snapshot = await bridge.discover('system', 'app-tab-a', 'binding-a', 1);
+  snapshot.packages[1].actrType = 'Front';
+  snapshot.instances = [{ actrType: 'Front', actrIds: [front, service, 'third'], limitReached: false }];
+  const items = discoveredPackages(snapshot);
+  expect(items.flatMap(item => item.instances.map(i => i.id))).toEqual([front, service]);
+  const summary = summarizeDiscovery(items, [], Date.now());
+  expect(summary.shared).toEqual([{ references: ['a', 'b'], ids: ['third'] }]);
+  expect(summary.totalInstances).toBe(3);
+  expect(items[1].instances[0]).toEqual({ id: service, connected: true });
+});
+
+async function showSnapshot(snapshot: DiscoverySnapshot, rows: [string, AssuranceStatus][] = []) {
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge, discover: async () => snapshot,
+      getApplicationAssurance: async scope => graphReview(scope, rows),
+    }} />);
+  });
+  await press('First app');
+}
+
+test('two downstream references share a lookup without claiming candidates in profile order', async () => {
+  downstream = ['worker1', 'worker2', 'worker1'];
+  const snapshot = await bridge.discover('system', 'app-tab-a', 'binding-a', 1);
+  snapshot.packages.push({ ...snapshot.packages[2], reference: 'other' });
+  snapshot.packages[1].dependencies.push({ alias: 'other', targetPackage: 'other' });
+  const rows: [string, AssuranceStatus][] = [['worker1', 'PRECHECK_GREEN'], ['worker2', 'PRECHECK_GREEN']];
+  const review = graphReview({ tabId: 'system', sourceTabId: 'app-tab-a', sourceBindingId: 'binding-a', discoveryId: '1' }, rows);
+  for (const packages of [snapshot.packages, [...snapshot.packages].reverse()]) {
+    const items = discoveredPackages({ ...snapshot, packages });
+    const summary = summarizeDiscovery(items, review.rows, Date.now());
+    expect(summary.totalInstances).toBe(4);
+    expect(summary.currentConclusions).toBe(4);
+    expect(summary.coveredPackages).toBe(2);
+    expect(summary.health.status).toBe('UNVERIFIED');
+    expect(summary.shared).toEqual([{ references: ['c', 'other'], ids: ['worker1', 'worker2'] }]);
+    for (const item of items.slice(2)) {
+      expect(item.shared).toBe(summary.shared[0]);
+      expect(item.instances).toHaveLength(0);
+    }
+  }
+  await showSnapshot(snapshot, rows);
+  expect(appColor()).toBe(red);
+  expect(screen!.root.findAllByType('Pressable').filter(n => n.props.testID === 'node-worker1')).toHaveLength(1);
+  for (const reference of ['c', 'other']) {
+    await tap('node-missing-' + reference);
+    expect(texts()).toContain('Shared candidates · membership unconfirmed');
+    expect(texts()).not.toContain('No instances discovered');
+    await press('Shared candidate · worker1');
+    expect(texts()).toContain('c, other');
+  }
+});
+
+async function layeredSnapshot(width: number, replicas: number) {
+  const snapshot = await bridge.discover('system', 'app-tab-a', 'binding-a', 1);
+  const names = (prefix: string) => Array.from({ length: width }, (_, i) => prefix + i);
+  const deps = (prefix: string) => names(prefix).map(alias => ({ alias, targetPackage: alias }));
+  snapshot.packages[1].dependencies = deps('P');
+  for (const reference of [...names('P'), ...names('W')]) {
+    snapshot.packages.push({ reference, actrType: reference, dependencies: reference.startsWith('P') ? deps('W') : [] });
+    snapshot.instances.push({ actrType: reference, limitReached: false,
+      actrIds: Array.from({ length: replicas }, (_, i) => reference + '-' + i) });
+  }
+  return snapshot;
+}
+
+test('Windows paints the overlay after both hit areas without drawing native borders', async () => {
+  activeWires = windowsWires;
+  await showSnapshot(await bridge.discover('system', 'app-tab-a', 'binding-a', 1));
+  const layers = screen!.root.findAll(n => n.type === 'Svg' ||
+    (n.type === 'Pressable' && n.props.accessibilityLabel === 'Authenticated connection'));
+  expect(layers.map(n => n.type)).toEqual(['Pressable', 'Pressable', 'Svg', 'Svg']);
+  for (const hit of layers.slice(0, 2)) {
+    const strokes = hit.findAll(n => n.type === windowsWires.EdgeStroke);
+    expect(strokes).toHaveLength(1);
+    expect(strokes[0].children).toHaveLength(0);
+  }
+  expect(layers[2].findAllByType('Path')[0].props).toMatchObject({ fill: 'none' });
+  await tap('edge-a-b');
+  expect(texts()).toContain('Attach');
+});
+
+test('the default renderer keeps native borders, arrows and both hit areas', async () => {
+  await showSnapshot(await bridge.discover('system', 'app-tab-a', 'binding-a', 1));
+  expect(screen!.root.findAllByType('Svg')).toHaveLength(0);
+  expect(button('edge-a-b')!.findAllByType('View')).toHaveLength(2);
+  const hits = screen!.root.findAllByType('Pressable').filter(n =>
+    n.props.accessibilityLabel === 'Authenticated connection');
+  expect(hits).toHaveLength(2);
+  const arrows = screen!.root.findAllByType('View').flatMap(({ props: { style } }) =>
+    Array.isArray(style) && style[0]?.borderTopWidth === 7 ? [style[1]] : []);
+  expect(arrows).toEqual([{ left: 96, top: 165 }]);
+  await tap('edge-a-b');
+  expect(texts()).toContain('Attach');
+});
+
+async function drawWindows(snapshot: DiscoverySnapshot, zoom: number) {
+  const graph = topologyLayout(discoveredPackages(snapshot), snapshot.connection);
+  const segments = edgeSegments(graph.paths, zoom);
+  await act(() => { screen = create(<windowsWires.EdgeOverlay segments={segments} />); });
+  return screen!.root.findAllByType('Svg');
+}
+
+test('Windows joins aligned strokes and draws one centered arrow per target', async () => {
+  downstream = [];
+  const snapshot = await bridge.discover('system', 'app-tab-a', 'binding-a', 1);
+  const surfaces = await drawWindows(snapshot, 0.8);
+  expect(surfaces).toHaveLength(4);
+  const strokes = surfaces.filter(n => n.props.width === 2);
+  expect(strokes).toHaveLength(2);
+  expect(strokes.map(n => n.findAllByType('Path')[0].props.strokeDasharray)).toEqual([undefined, [4, 4]]);
+  const arrows = surfaces.filter(n => n.props.width === 12);
+  expect(arrows).toHaveLength(2);
+  expect(arrows[0].props.style).toMatchObject({ left: 101 * 0.8 - 6, top: 172 * 0.8 - 9 });
+  expect(arrows[0].findAllByType('Path')[0].props).toMatchObject({ d: 'M6 9 L0 0 H12 Z', fill: '#95a8c7' });
+});
+
+test('Windows bounds native surfaces and shares overlapping wires on a large graph', async () => {
+  const surfaces = await drawWindows(await layeredSnapshot(10, 32), 1.8);
+  expect(surfaces.length).toBeLessThan(320);
+  expect(surfaces.filter(n => n.props.width === 12 && n.props.height === 9)).toHaveLength(21);
+  for (const { props } of surfaces) {
+    expect(Math.max(props.width!, props.height!)).toBeLessThanOrEqual(1024);
+    expect(props.pointerEvents).toBe('none');
+  }
+  const horizontal = surfaces.filter(n => n.props.height === 2);
+  // The ten groups in each row span nine gaps between group centers.
+  const span = 9 * (32 * (186 + 16) + 24) * 1.8;
+  const rows = new Set(horizontal.map(n => n.props.style!.top));
+  expect(rows.size).toBe(2);
+  for (const top of rows) {
+    const row = horizontal.filter(n => n.props.style!.top === top);
+    expect(row.reduce((sum, n) => sum + n.props.width!, 0)).toBe(Math.ceil(span));
+    for (const [index, tile] of row.entries()) {
+      expect(tile.props.style!.left).toBeCloseTo(row[0].props.style!.left! + index * 1024);
+    }
+  }
+});
+
+test('long dashed segments have bounded drawing cost on a 10 by 10 graph with 32 replicas per package', async () => {
+  const snapshot = await layeredSnapshot(10, 32);
+  const graph = topologyLayout(discoveredPackages(snapshot), snapshot.connection);
+  expect(graph.paths).toHaveLength(111);
+  const segments = edgeSegments(graph.paths, 0.65);
+  expect(segments.some(s => s.rect.width > 30_000)).toBe(true);
+  await showSnapshot(snapshot);
+  const canvas = screen!.root.findAllByType('View').find(n => n.props.testID === 'discovery-topology')!;
+  await act(() => canvas.props.onLayout!({ nativeEvent: { layout: { width: 960, height: 720 } } }));
+  const strokes = screen!.root.findAllByType('View').length;
+  // Two stroke views per segment, one arrow per path, plus cards, groups and controls.
+  expect(strokes).toBeLessThanOrEqual(2 * segments.length + graph.paths.length + 642 + 64);
+});
+
+test('overlapping hit rectangles expose every dependency, including a fully occluded edge', async () => {
+  const snapshot = await layeredSnapshot(2, 1);
+  const graph = topologyLayout(discoveredPackages(snapshot), snapshot.connection);
+  for (const zoom of [0.65, 1, 1.8]) {
+    const segments = edgeSegments(graph.paths, zoom);
+    for (const { link, rect } of segments.filter(s => s.last && s.link.source.startsWith('P'))) {
+      const hits = linksAt(segments, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+      expect(hits).toHaveLength(2);
+      expect(hits).toContainEqual({ kind: 'Link', source: link.source, target: link.target });
+    }
+  }
+  await showSnapshot(snapshot);
+  const segments = edgeSegments(graph.paths, 1);
+  const obscured = segments.find(s => s.last && s.link.source === 'P0' && s.link.target === 'W0')!;
+  const x = obscured.rect.left + 10, y = obscured.rect.top + 19;
+  // Simulate native z-order: dispatch to the last rectangle covering the pointer.
+  const top = [...segments].reverse().find(({ rect }) => x >= rect.left && x <= rect.left + rect.width
+    && y >= rect.top && y <= rect.top + rect.height)!;
+  expect(top.link.source).toBe('P1');
+  const onPress = button('edge-' + top.link.source + '-' + top.link.target)!.props.onPress!;
+  await act(() => { onPress({ nativeEvent: { locationX: x - top.rect.left, locationY: y - top.rect.top } }); });
+  expect(texts()).toContain('Choose a connection');
+  await press('P0 → W0');
+  expect(texts()).toContain('P0 → W0');
+  expect(texts()).not.toContain('Choose a connection');
+});
+
+test('an open dependency inspector follows authentication during discovery', async () => {
+  let publish!: (event: DiscoveryProgressEvent) => void;
+  let finish!: () => void;
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge, subscribeToProgress: listener => { publish = listener; return { remove() {} }; },
+      discover: async (...args) => {
+        const snapshot = await bridge.discover(...args);
+        publish({ requestId: args[3], update: { kind: 'profile', snapshot: {
+          ...snapshot, discoveryId: undefined, connection: undefined, instances: [],
+        } } });
+        await new Promise<void>(resolve => { finish = resolve; });
+        return snapshot;
+      },
+      getApplicationAssurance: async scope => graphReview(scope, []),
+    }} />);
+  });
+  await press('First app');
+  await tap('edge-a-b');
+  expect(texts().some(text => text.includes('No live connection'))).toBe(true);
+  await act(async () => finish());
+  expect(texts()).toContain('Attach');
+  expect(texts()).toContain(front);
+  expect(texts()).toContain(service);
+  expect(texts().some(text => text.includes('No live connection'))).toBe(false);
+});
+
+function polledReview(scope: AssuranceScope) {
+  return { ...review(scope, 'PRECHECK_GREEN', 40_000), reviewId: 'round-' + queryCount };
+}
+
+const validEvidence: typeof detail = async input => ({
+  reviewId: input.reviewId,
+  evidence: { actrId: input.actrId, stateDigestHex: input.expectedStateDigestHex,
+    verifierUrl: 'https://example.test', expiresAtMs: Date.now() + 30_000,
+    workloadProfile: 'keel', findings: [], requestedCapabilities: [], components: [] },
+});
+
+test('accepted evidence survives new review IDs but expires at its own deadline', async () => {
+  jest.useFakeTimers();
+  detail = validEvidence;
+  await show(async scope => polledReview(scope));
+  await press('First app');
+  await tap('node-' + front);
+  await press('Show evidence');
+  for (const count of [2, 3]) {
+    await act(async () => { jest.advanceTimersByTime(10_000); });
+    expect(queryCount).toBe(count);
+    expect(texts()).toContain('keel');
+    expect(texts()).not.toContain('Show evidence');
+  }
+  await act(async () => { jest.advanceTimersByTime(10_000); });
+  expect(texts()).not.toContain('keel');
+  expect(texts()).toContain('Show evidence');
+});
+
+test('a late evidence response from a prior review cannot replace a newer request', async () => {
+  jest.useFakeTimers();
+  let release!: () => void;
+  detail = async input => {
+    if (input.reviewId === 'round-1') await new Promise<void>(resolve => { release = resolve; });
+    const result = await validEvidence(input);
+    result.evidence.workloadProfile = input.reviewId;
+    return result;
+  };
+  await show(async scope => polledReview(scope));
+  await press('First app');
+  await tap('node-' + front);
+  const first = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Show evidence'))!;
+  await act(() => { void first.props.onPress!(); });
+  await act(async () => { jest.advanceTimersByTime(10_000); });
+  await press('Show evidence');
+  await act(async () => release());
+  expect(texts()).toContain('round-2');
+  expect(texts()).not.toContain('round-1');
+});
+
+test('a changed digest closes the inspector even with unexpired evidence', async () => {
+  jest.useFakeTimers();
+  detail = validEvidence;
+  await show(async scope => {
+    const result = polledReview(scope);
+    if (queryCount > 1) result.rows[0].stateDigestHex = 'new-state';
+    return result;
+  });
+  await press('First app');
+  await tap('node-' + front);
+  await press('Show evidence');
+  expect(texts()).toContain('keel');
+  await act(async () => { jest.advanceTimersByTime(10_000); });
+  expect(texts()).not.toContain('Node details');
+  await tap('node-' + front);
+  expect(texts()).toContain('Show evidence');
+  expect(texts()).not.toContain('keel');
 });

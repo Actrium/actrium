@@ -14,14 +14,18 @@ def git(*args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--windows", action="store_true", help="Use the Windows snapshot tag namespace")
+    parser.add_argument("--android", action="store_true", help="Use the Android snapshot tag namespace")
     args = parser.parse_args()
+    if args.windows and args.android:
+        raise SystemExit("Choose only one snapshot tag namespace")
     with Path("Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["workspace"]["package"]["version"]
     match = re.fullmatch(r"(\d+\.\d+\.\d+)(?:[-+][0-9A-Za-z.+-]+)?", version)
     if not match:
         raise SystemExit(f"Invalid workspace version: {version}")
     base = match[1]
-    prefix = f"{'windows-' if args.windows else ''}{base}-alpha."
+    namespace = "windows-" if args.windows else "android-" if args.android else ""
+    prefix = f"{namespace}{base}-alpha."
     commit = git("rev-parse", "HEAD")
     highest = 0
     reuse = []

@@ -16,6 +16,7 @@ enum SystemTabType: String, Codable {
     case login
     case settings
     case globalSearch
+    case actrDiscovery
 
     var title: String {
         switch self {
@@ -24,6 +25,7 @@ enum SystemTabType: String, Codable {
         case .login: return "Login"
         case .settings: return "Settings"
         case .globalSearch: return "Search"
+        case .actrDiscovery: return "ACTR Discovery"
         }
     }
 
@@ -34,6 +36,7 @@ enum SystemTabType: String, Codable {
         case .login: return "lock"
         case .settings: return "gearshape"
         case .globalSearch: return "magnifyingglass"
+        case .actrDiscovery: return "point.3.connected.trianglepath.dotted"
         }
     }
 
@@ -45,6 +48,7 @@ enum SystemTabType: String, Codable {
         case .login: path = "login"
         case .settings: path = "settings"
         case .globalSearch: path = "globalSearch"
+        case .actrDiscovery: path = "actr-discovery"
         }
         return URL(string: "about:\(path)")!
     }
@@ -53,7 +57,7 @@ enum SystemTabType: String, Codable {
     /// URL (like macOS). Settings and global search stay on the iPad overlay path.
     var isTabBacked: Bool {
         switch self {
-        case .history, .bookmarks, .login: return true
+        case .history, .bookmarks, .login, .actrDiscovery: return true
         case .settings, .globalSearch: return false
         }
     }
@@ -86,6 +90,7 @@ enum SystemTabType: String, Codable {
         case "login": return .login
         case "settings": return .settings
         case "globalsearch": return .globalSearch
+        case "actr-discovery": return .actrDiscovery
         default: return nil
         }
     }
@@ -180,12 +185,13 @@ struct Tab: Identifiable {
     /// Tab bookmark status (managed by RN side)
     var isBookmarked: Bool
 
-    /// Bookmarks are URL-keyed http(s) entries. Tabs with another scheme
-    /// (`actr://`, `about:blank`, no address) have nothing to bookmark, so the
-    /// star affordance is hidden and writes are rejected.
+    /// Any content tab whose address the Favorites/Library tables can open
+    /// again. `http(s)` entries go to the shared browser-storage store, while
+    /// `actr://` and local files stay in the app-local bookmark table (matching
+    /// the macOS shell). System pages (`about:`) and unsupported schemes have
+    /// no reopen route, so they cannot be bookmarked.
     var supportsBookmark: Bool {
-        guard let scheme = url?.scheme?.lowercased() else { return false }
-        return scheme == "http" || scheme == "https"
+        systemTabType == nil && Bookmark.canBookmark(url)
     }
 
     /// Tab status: alive or dead

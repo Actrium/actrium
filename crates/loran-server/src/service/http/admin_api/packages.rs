@@ -440,7 +440,7 @@ async fn complete_package(
     }
     let package_digest = index.archive_sha256.clone();
     let package_size = index.archive_size;
-    store.publish_signed(file, index).await?;
+    store.publish_signed(catalog, file, index).await?;
 
     let stored = sqlx::query(
         "UPDATE publisher_signing_artifact
@@ -465,34 +465,47 @@ async fn sign_manifest(
     catalog: &PackageCatalog,
     request: &SigningRequest,
 ) -> Result<[u8; 64], ApiError> {
-    let (Some(signer), Some(&key_id)) = (
-        &catalog.signer,
-        catalog.release_signers.get(&request.publisher),
-    ) else {
+    sign_release_bytes(
+        catalog,
+        &request.publisher,
+        &request.signing_key_id,
+        &request.manifest,
+    )
+    .await
+}
+
+impl PackageCatalog {
+    pub(super) fn signs(&self, publisher: &str) -> bool {
+        self.release_signers.contains_key(publisher)
+    }
+}
+
+/// Only sign a verified TOML manifest or a server-constructed v1 JSON package profile.
+/// Recheck the exact key on both sides of the RPC, including across a rotation.
+pub(super) async fn sign_release_bytes(
+    catalog: &PackageCatalog,
+    publisher: &str,
+    expected_key_id: &str,
+    message: &[u8],
+) -> Result<[u8; 64], ApiError> {
+    let (Some(signer), Some(&key_id)) = (&catalog.signer, catalog.release_signers.get(publisher))
+    else {
         return Err(error(
             StatusCode::SERVICE_UNAVAILABLE,
             "Configure a package-signing key for this Publisher.",
         ));
     };
-    let (key_name, key) = trusted_signing_key(&request.publisher, key_id, signer).await?;
-    if key_name != request.signing_key_id {
+    let (key_name, key) = trusted_signing_key(publisher, key_id, signer).await?;
+    if key_name != expected_key_id {
         return Err(error(
             StatusCode::CONFLICT,
             "manifest.toml must identify the configured Publisher signing key.",
         ));
     }
-    let signature = signer
-        .sign(key_id, &request.manifest)
-        .await
-        .map_err(internal)?;
+    let signature = signer.sign(key_id, message).await.map_err(internal)?;
     let signature = Signature::from_slice(&signature).map_err(internal)?;
-    key.verify_strict(&request.manifest, &signature)
-        .map_err(internal)?;
-    if trusted_signing_key(&request.publisher, key_id, signer)
-        .await?
-        .0
-        != key_name
-    {
+    key.verify_strict(message, &signature).map_err(internal)?;
+    if trusted_signing_key(publisher, key_id, signer).await?.0 != key_name {
         return Err(error(
             StatusCode::CONFLICT,
             "The Publisher key changed while signing. Try again.",
@@ -636,6 +649,8 @@ pub(super) async fn list_local_published(
             PublishedPackage {
                 actr_type,
                 runtime,
+                signing_key_id: None,
+                profile_href: None,
                 sha256,
                 href,
                 source_id: Some("local".to_owned()),
@@ -726,13 +741,15 @@ impl<S: futures::Stream + Unpin> futures::Stream for PermitStream<S> {
 }
 
 #[derive(Serialize)]
-struct PublicRelease {
+pub(super) struct PublicRelease {
     #[serde(rename = "type")]
-    actor_type: String,
-    sha256: String,
-    profile: String,
-    size: u64,
-    signing_key_id: String,
+    pub(super) actor_type: String,
+    pub(super) sha256: String,
+    pub(super) profile: String,
+    pub(super) size: u64,
+    pub(super) signing_key_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) profile_href: Option<String>,
 }
 
 async fn public_inventory(
@@ -750,19 +767,8 @@ async fn public_inventory(
         })?;
     let mut releases = BTreeMap::new();
     if let Some(store_dir) = &state.store_dir {
-        for (actor_type, sha256, profile, size, signing_key_id) in
-            PackageUploads::list_public_releases(store_dir.clone()).await?
-        {
-            releases.insert(
-                sha256.clone(),
-                PublicRelease {
-                    actor_type,
-                    sha256,
-                    profile,
-                    size,
-                    signing_key_id,
-                },
-            );
+        for release in PackageUploads::list_public_releases(store_dir.clone()).await? {
+            releases.insert(release.sha256.clone(), release);
         }
     }
     let legacy = sqlx::query_as::<_, (String, String, String, i64)>(
@@ -794,6 +800,7 @@ async fn public_inventory(
                     profile,
                     size,
                     signing_key_id,
+                    profile_href: None,
                 },
             );
             continue;
@@ -827,6 +834,7 @@ async fn public_inventory(
                     profile,
                     size,
                     signing_key_id: manifest.signature.key_id,
+                    profile_href: None,
                 },
             );
         }
@@ -838,6 +846,22 @@ async fn public_inventory(
             .then(a.sha256.cmp(&b.sha256))
     });
     Ok(Json(releases))
+}
+
+async fn public_profile(
+    State(state): State<PublicDistribution>,
+    RoutePath(digest): RoutePath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let directory = state.store_dir.ok_or_else(missing)?;
+    let _permit = state.inventory_permits.try_acquire_owned().map_err(|_| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Package profiles are busy.",
+        )
+    })?;
+    PackageUploads::published_profile(directory, digest)
+        .await
+        .map(Json)
 }
 
 async fn public_download(
@@ -916,6 +940,19 @@ pub(in crate::service::http) fn distribution_router(config: &LoranConfig) -> Rou
             Router::new()
                 .route("/actr/publisher/v1/packages", get(public_inventory))
                 .route("/actr/publisher/v1/packages/{digest}", get(public_download))
+                .route(
+                    "/actr/publisher/v1/packages/{digest}/profile",
+                    get(public_profile),
+                )
+                .layer(axum::middleware::map_response(
+                    |mut response: Response| async move {
+                        response.headers_mut().insert(
+                            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                            header::HeaderValue::from_static("*"),
+                        );
+                        response
+                    },
+                ))
                 .with_state(public),
         )
 }
@@ -926,7 +963,7 @@ pub(super) fn routes() -> Router<Arc<AdminApiState>> {
             "/admin/api/publisher-signing-requests",
             get(list)
                 .post(submit)
-                .layer(DefaultBodyLimit::max(upload::MAX_REQUEST_BYTES)),
+                .layer(DefaultBodyLimit::max(upload::max_request_bytes())),
         )
         .route(
             "/admin/api/publisher-signing-requests/check-manifest",

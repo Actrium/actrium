@@ -1,0 +1,39 @@
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/TextInput/WindowsTextInputShadowNode.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/TextInput/WindowsTextInputShadowNode.cpp
+@@ -36,9 +36,9 @@
+     attributedString = getPlaceholderAttributedString(layoutContext);
+   }
+
+-  // BaseTextShadowNode only gets children. We must detect and prepend text
+-  // value attributes manually.
+-  if (!getConcreteProps().text.empty()) {
++  // The current string already contains the text. Repeating it counts line breaks
++  // twice in growing editors. Keep RNW's existing single-line width calculation.
++  if (!getConcreteProps().multiline && !getConcreteProps().text.empty()) {
+     auto textAttributes = TextAttributes::defaultTextAttributes();
+     textAttributes.apply(getConcreteProps().textAttributes);
+     auto fragment = AttributedString::Fragment{};
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/TextInput/WindowsTextInputComponentView.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/TextInput/WindowsTextInputComponentView.cpp
+@@ -1642,6 +1642,21 @@
+     auto rc = getClientRect();
+     winrt::check_hresult(m_textServices->OnTxInPlaceActivate(&rc));
+
++    // RichEdit can scroll to the caret before Fabric expands a multiline input.
++    // Keep valid user scroll positions and only trim excess below the last line.
++    if (m_multiline) {
++      LONG minimum, maximum, position, page;
++      BOOL enabled;
++      winrt::check_hresult(m_textServices->TxGetVScroll(&minimum, &maximum, &position, &page, &enabled));
++      const LONG bottom = (std::max)(minimum, maximum - page);
++      if (position > bottom) {
++        POINT scroll{};
++        winrt::check_hresult(m_textServices->TxSendMessage(EM_GETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&scroll), nullptr));
++        scroll.y = bottom;
++        winrt::check_hresult(m_textServices->TxSendMessage(EM_SETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&scroll), nullptr));
++      }
++    }
++
+     LRESULT lresult;
+     winrt::check_hresult(
+         m_textServices->TxSendMessage(EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_SELCHANGE | ENM_ENDCOMPOSITION, &lresult));

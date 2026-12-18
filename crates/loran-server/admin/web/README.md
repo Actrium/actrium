@@ -45,13 +45,22 @@ The signed archive goes into Loran's Package Store and appears in the
 Application Templates package picker. **Download .actr** retrieves the same
 archive. Packages sent to Loran with `actr pkg publish` appear in the same picker.
 
-Configure each Publisher's dedicated Ed25519 key ID in the Signer used by the
-Issuer. The matching public key must be active in Publisher Registry.
+Configure each Publisher's Ed25519 release key ID in the Signer used by the
+Issuer. The matching public key must be active in Publisher Registry. The same
+key signs the archive manifest and its [public Package Profile](../../../../docs/architecture/workload-package-profile.md).
+Remove the old `services.packages.package_profile_signer` setting before upgrading.
 
 ```toml
 [services.packages.release_signers]
 "publisher.example" = 42
 ```
+
+**Prepare actr** requires a release-key-signed Package Profile, including
+for Services with no parameters. Republish download-only releases and
+releases using the old profile key, then refresh the list. For an external
+Publisher, ask its operator to publish the profile and advertise
+`profile_href`. An external preview uses the registered source without
+requiring a local package store.
 
 Use `services.packages.store` to set the Package Store location. When Publisher
 signing is configured, the default is `package-store` under `sqlite_path`.
@@ -69,9 +78,9 @@ against its Publisher pins before signing an updated Profile.
 
 | Stage | Limit |
 | --- | --- |
-| Local packaging | `actr pkg pack` limits the combined non-container payloads to 64 MiB. Container packaging uses the OCI package and image limits. |
-| Publication and Realm verification | Loran hosts and the Realm verifier downloads signed archives up to 1 GiB for every Workload Profile. Allow space for the download, the private verification snapshot, and any staged OCI payload. |
-| Runtime loading | Each runtime applies its own package and resource limits. For example, Hyper defaults to a 64 MiB signed payload budget for WebAssembly components. |
+| Local packaging | `actr pkg pack` allows a 128 GiB signed archive including ZIP metadata. The unpacked budget is 256 GiB. |
+| Publication and Realm verification | Loran hosts and the Realm verifier downloads signed archives up to 128 GiB for every Workload Profile. Allow space for the download, the private verification snapshot, and any staged OCI payload. |
+| Runtime loading | Each runtime applies its own package and resource limits. For example, Hyper defaults to a 64 MiB limit on the WebAssembly component itself. |
 
 To enable Service cutovers, also set `LORAN_ADMIN_READINESS_DIR` to a directory
 managed by the deployment operator. Create one subdirectory per full App ID
@@ -103,3 +112,12 @@ the resource budget, then click **Prepare Service**. In **Applications**,
 choose **Create with prepared Service**, select a template and a prepared
 Service for each package. Services in one Application may use different pools.
 Open the resulting Application to see the bindings and launch Actrium.
+
+### Check the development proxy and Package Profile form
+
+Run `node scripts/test-package-profile.mjs` for Web Crypto verification.
+With Playwright and Chromium installed, run `node scripts/e2e-package-profile.mjs`
+from this directory. The test starts Vite with a temporary backend and
+checks the local and external forms, including tampered and missing profiles.
+Set `PLAYWRIGHT_MODULE` and `CHROMIUM_EXECUTABLE` to override the default
+installation paths.

@@ -3,6 +3,23 @@ import XCTest
 @testable import ActriumIPC
 
 final class RealmServiceReplyTests: XCTestCase {
+    func testDiscoverySnapshotPreservesPublicAppFieldsAndSupportsOlderSnapshots() throws {
+        let app = RealmDiscoveryApp(
+            displayName: "Sample", providerId: "example.test", profileSequence: "9007199254740993",
+            verifierUrl: "https://example.test/verifier/v1"
+        )
+        let snapshot = RealmDiscoverySnapshot(
+            realm: "sample@example.test", frontPackage: "front", primaryPackage: "service", packages: [], app: app
+        )
+        let data = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(RealmDiscoverySnapshot.self, from: data)
+        XCTAssertEqual(decoded.app, app)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object.removeValue(forKey: "app")
+        let legacy = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertNil(try JSONDecoder().decode(RealmDiscoverySnapshot.self, from: legacy).app)
+    }
+
     func testFailurePreservesUpstreamCodeAndDetailsAcrossIPC() throws {
         let id = UUID()
         let failure = RealmServiceFailure(

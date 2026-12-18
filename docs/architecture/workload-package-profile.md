@@ -1,15 +1,55 @@
 # ACTR package profiles and managed workload configuration
 
-An ACTR package profile is a small signed JSON document that the Admin UI
-uses to render the Prepare Service form. It identifies the final .actr by
-archive SHA-256 and records the manifest SHA-256. The browser verifies the Loran
-Ed25519 signature and compares the package digest with the selected release.
+A Package Profile describes the deployment fields of one published archive.
+The Publisher signs the manifest and the profile with the same Ed25519
+release key. The manifest covers the files by digest. After verifying the
+final archive, Loran projects its manifest and privacy contract into a
+profile containing the archive SHA-256, manifest SHA-256, Actr type, Workload
+Profile and field definitions. Deployment values stay private to ASP.
 
-Loran generates the profile after verifying the final archive. Publisher
-signing and signed archive uploads use the same publishing step. ASP uses
-its existing Publisher origin and key verification to generate a profile
-for an external release. The first request can prepare the profile in the
-background. ASP verifies the selected archive before accepting instance values.
+## Reading a release
+
+Use these anonymous GET requests against the configured HTTPS origin.
+They support browser clients without cookies or an Admin token.
+
+1. Read `/actr/publisher/v1/packages`. A signed profile is advertised as
+   `profile_href`, a relative path. The `profile` field remains the runtime.
+2. Read `/actr/publisher/v1/packages/{sha256}/profile` with the lowercase
+   archive digest. The endpoint only serves committed profiles. A missing,
+   untrusted or revoked profile returns 404. This request cannot fetch an
+   archive or start a signing job.
+3. Match `package.sha256`, `package.actr_type`, `package.workload_profile`
+   and `signature.key_id` to the selected release. Resolve that exact key at
+   `/registry/publishers/{publisher}/verifying-key?key_id={signing_key_id}`
+   using the Publisher domain of the selected type. Its `public_key` uses
+   standard Base64. Allow rotation by key ID and reject failed lookups.
+4. Require `kind = "actr.package.profile"`, `schema_version = 1` and
+   `signature.algorithm = "ed25519"`. Remove the entire `signature` member.
+   Verify the unpadded Base64url `signature.value` over the UTF-8 JCS
+   encoding of the remaining object. The signed `kind` identifies the
+   profile. The archive signature still covers its original TOML manifest.
+
+## Preparing a Service
+
+Every new Service preparation requires a Package Profile signed by the
+release key, including a Service with `fields: []`. A release without a
+`profile_href` remains available for download. Admin disables it in the
+Prepare picker. A link advertises a profile, and successful verification
+enables the form. A missing document, invalid signature or revoked key
+blocks preparation.
+
+For an external source, Admin passes the registered `publisher_id` to the
+authenticated ASP adapter. ASP reads the inventory and profile from that
+origin, resolves the release key through the Registry and checks the
+signature, digest, Actr type and runtime. This preview requires neither a
+local Loran Package Store nor a download of the archive.
+
+At Prepare, ASP independently verifies the current signed profile and the
+archive, including cached archives. It derives the expected document from
+the verified manifest and privacy contract. The entire unsigned document
+and signing key ID must match. ASP validates the submitted values and
+resource pool grants before reserving the Service. Inline application
+creation performs the same checks for each new Service.
 
 ## Publisher declarations
 
@@ -60,9 +100,21 @@ deployments use the original ID-based request.
 
 ## Loran and ASP configuration
 
-Set `services.packages.package_profile_signer` to a dedicated Ed25519 key
-ID in the configured Loran Signer. The authenticated Admin interface
-supplies the corresponding public key to the browser.
+Before upgrading, remove `services.packages.package_profile_signer` and set
+`services.packages.release_signers` per Publisher. Each numeric Signer ID
+must correspond to an active package key registered for that domain.
+App and Publisher identity signing keys retain their separate roles.
+The former authenticated `profile-keys` endpoint is superseded by the
+Publisher Registry. The v1 JSON signing format is unchanged.
+
+For existing archives and profiles signed with the former separate key,
+configure the Publisher's active release signer and republish the Service.
+Check that the inventory advertises `profile_href` for the new release and
+refresh the Admin release list. For a named built-in Service, publish its
+exact archive digest on the configured Loran origin. External Publishers
+must upgrade their own inventory and publish matching signed profiles.
+An archive-only store can still distribute signed packages without
+configuration fields. Public reads never generate missing profiles.
 
 Set `services.asp.workload_config_key_file` to a private file containing a
 32-byte key encoded as hex. Keep the key available for prepared and running

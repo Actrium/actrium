@@ -335,10 +335,10 @@ final class RealmServiceBindings {
             discoveryRequests[tabId] = requestID
             assuranceSources.removeValue(forKey: tabId)
             guard tabs.contains(where: { $0.id == sourceTabId }), let binding = binding(for: sourceTabId) else {
-                throw RealmServiceError(message: "The source Realm tab is no longer available.")
+                throw RealmServiceError(message: "The source application tab is no longer available.")
             }
             guard binding.id == sourceBindingId else {
-                throw RealmServiceError(message: "The selected Realm Front changed. Return to Realm Tabs and select it again.")
+                throw RealmServiceError(message: "The application changed. Return to Application Tabs and select it again.")
             }
             let result = try await binding.discover { @MainActor update, validate in
                 try self.validateDiscoverySource(binding, sourceTabId: sourceTabId, discoveryTabId: tabId)
@@ -349,7 +349,8 @@ final class RealmServiceBindings {
             let graph = result.snapshot
             let snapshot = RealmDiscoverySnapshot(
                 realm: graph.realm, frontPackage: graph.frontPackage, primaryPackage: graph.primaryPackage,
-                packages: graph.packages, connection: graph.connection, instances: graph.instances, discoveryId: requestID
+                packages: graph.packages, connection: graph.connection, instances: graph.instances,
+                discoveryId: requestID, app: graph.app
             )
             let scope = RealmDiscoveryAssuranceScope(
                 tabId: tabId, sourceTabId: sourceTabId, sourceBindingId: sourceBindingId, discoveryId: requestID
@@ -435,7 +436,7 @@ final class RealmServiceBindings {
         guard tabs.contains(where: { $0.id == discoveryTabId && $0.systemTabType == .actrDiscovery }),
               tabs.contains(where: { $0.id == sourceTabId }),
               self.binding(for: sourceTabId) === binding else {
-            throw RealmServiceError(message: "The selected Realm tab or Discovery page is no longer available.")
+            throw RealmServiceError(message: "The selected application tab or Discovery page is no longer available.")
         }
     }
 
@@ -1271,9 +1272,13 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                 dependencies: package.dependencies.map { .init(alias: $0.alias, targetPackage: $0.targetPackage) }
             )
         }
+        let app = RealmDiscoveryApp(
+            displayName: profile.displayName, providerId: profile.providerId,
+            profileSequence: String(profile.sequence), verifierUrl: profile.verifier?.url
+        )
         try await publish(.profile(RealmDiscoverySnapshot(
             realm: profile.realmName, frontPackage: profile.frontPackage, primaryPackage: profile.primaryPackage,
-            packages: packages
+            packages: packages, app: app
         )), {})
         let connection = try await connect()
         try await connection.prepareService(connection.service)
@@ -1288,7 +1293,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         try connection.validate()
         let snapshot = RealmDiscoverySnapshot(
             realm: profile.realmName, frontPackage: profile.frontPackage, primaryPackage: profile.primaryPackage,
-            packages: packages, connection: peers, instances: instances
+            packages: packages, connection: peers, instances: instances, app: app
         )
         return DiscoveryResult(snapshot: snapshot, validate: connection.validate)
     }

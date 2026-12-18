@@ -62,6 +62,32 @@ async fn current(
     Ok(current)
 }
 
+// Revalidate a passing verdict after releasing the query transaction. A
+// published package can disappear or lose its signing key during its TTL.
+async fn checked_assurance(
+    server: &Verifier,
+    context: &Context,
+    kind: &ActrType,
+    current: &state::Current,
+) -> Result<ActrAssurance> {
+    let assurance = current.assurance(context, now_ms())?;
+    if matches!(
+        assurance.claims.as_ref().map(|c| c.result()),
+        Some(AssuranceResult::Controlled | AssuranceResult::PrecheckControlled)
+    ) && !package::check(server, context, kind, &current.evidence).await?
+    {
+        return Err(Error::Pending);
+    }
+    if assurance
+        .claims
+        .as_ref()
+        .is_some_and(|c| now_ms() >= c.not_after_ms)
+    {
+        return Err(Error::Expired);
+    }
+    Ok(assurance.clone())
+}
+
 pub(super) async fn actr(
     server: &Verifier,
     caller: Caller,
@@ -98,8 +124,8 @@ pub(super) async fn actr(
     {
         return Err(Error::Changed);
     }
-    let assurance = Some(current.assurance(&context, now_ms())?.clone());
     tx.commit().await?;
+    let assurance = Some(checked_assurance(server, &context, &registration.kind, &current).await?);
     Ok(if request.include_state_data {
         GetActrAssuranceResponse {
             assurance,
@@ -147,8 +173,7 @@ pub(super) async fn application(
     if request.service_actr_id.as_deref() == Some(front_id.as_str()) {
         return Err(Error::Invalid);
     }
-    let now = now_ms();
-    let mut rows = Vec::new();
+    let mut targets = Vec::new();
     for (name, id) in ids {
         let is_front = id == caller.id;
         let is_service = !is_front && request.service_actr_id.as_deref() == Some(&name);
@@ -158,12 +183,19 @@ pub(super) async fn application(
                 authorize_target(&mut tx, selection, &caller, &id, &registration, is_service)
                     .await?;
             }
-            current(&mut tx, &id, &registration)
-                .await?
-                .assurance(&context, now)
-                .cloned()
+            let current = current(&mut tx, &id, &registration).await?;
+            Ok((registration.kind, current))
         }
         .await;
+        targets.push((name, item));
+    }
+    tx.commit().await?;
+    let mut rows = Vec::new();
+    for (name, target) in targets {
+        let item = match target {
+            Ok((kind, current)) => checked_assurance(server, &context, &kind, &current).await,
+            Err(error) => Err(error),
+        };
         rows.push(ActrAssuranceItem {
             actr_id: name,
             outcome: Some(match item {
@@ -172,7 +204,6 @@ pub(super) async fn application(
             }),
         });
     }
-    tx.commit().await?;
     // V1 does not yet carry a live Front-Service Attach binding proof or validate
     // the cross-member Principal relationship, so the Verifier leaves server-side
     // application membership unconfirmed and returns eligible per-node conclusions

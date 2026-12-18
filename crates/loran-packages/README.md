@@ -35,12 +35,13 @@ See the [Actr App Profile specification](../../actr/protocols/app-profile.md).
 ## Publish a package
 
 Publication and Realm download verification require signed `actr-package/2`
-archives and support up to 1 GiB for every Workload Profile. Local `actr pkg pack` caps the
-sum of non-container payloads at 64 MiB. Each runtime applies its own loading
-limits.
+archives up to 128 GiB including ZIP64 headers for every Workload Profile.
+The unpacked limit is 256 GiB. Budget disk space for the original archive,
+private snapshots, assembled segments and unpacked layers. Large workloads
+require a 64-bit process. Existing engine, metadata and deployment quotas still apply.
 
 Loran stops an upload or download after 30 seconds without progress or
-30 minutes total and releases its transfer slot.
+6 hours total and releases its transfer slot.
 
 Set `[services.packages].store` to an absolute operator-managed directory.
 Give the Loran service account write access to the store and enable the Loran
@@ -61,9 +62,9 @@ key by default or an operator-selected hexadecimal Ed25519 public key in
 `X-Actr-Publisher-Key`. Loran verifies the complete archive before promoting
 its segments and publishing the index. Downloads can reuse verified content.
 
-Uncommitted segments expire after an hour. Loran reclaims expired segments
+Uncommitted segments expire after 24 hours. Loran reclaims expired segments
 every five minutes and evicts the oldest pending segments as needed to stay
-within 2 GiB and 8,192 segments. A retry can reuse pending segments that are
+within 256 GiB and 8,192 segments. A retry can reuse pending segments that are
 still available. Loran also reclaims pending segments under disk pressure
 before reserving space for incoming data. After a restart, Loran checks any
 interrupted publication and reclaims its unreferenced promoted segments.

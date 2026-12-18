@@ -17,7 +17,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("persists Guest permission decisions within the verified package and Realm scope", ActrGuestPermissionTests.RunAsync),
     ("compresses the top tab strip before overflowing it", () =>
     {
-        AssertEqual(1166, BrowserToolbarLayoutPolicy.TabStripWidth(1296, 96));
+        AssertEqual(1204, BrowserToolbarLayoutPolicy.TabStripWidth(1296, 96));
         AssertEqual(0, BrowserToolbarLayoutPolicy.TabStripWidth(100, 192));
         AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 700, 96).SequenceEqual([150, 230, 150]));
         var compact = BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 410, 96);
@@ -487,7 +487,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("Favorite <site>", page.Favorites.Single().Title);
         AssertEqual("https://favorite.example/?x=1&y=2", page.Favorites.Single().Address);
         AssertEqual(3, page.Recent.Count);
-        AssertEqual("recent.example", page.Recent[0].Label);
+        AssertEqual("Recently opened", page.Recent[0].Label);
         AssertEqual("file:///C:/fixture/Guest.actr", page.Recent[1].Address);
         AssertEqual("actr://realm.example/echo", page.Recent[2].Address);
         return Task.CompletedTask;
@@ -1629,6 +1629,92 @@ var tests = new (string Name, Func<Task> Run)[]
         store.Clear();
         AssertEqual(0, store.Load().Items.Count);
         DeleteBrowserStoreFiles(filePath);
+        return Task.CompletedTask;
+    }),
+    ("keeps repeated start page reads free of database writes", () =>
+    {
+        var path = CreateTempDatabasePath();
+        try
+        {
+            var bookmarks = new BrowserBookmarkStore(new BrowserStorageDatabase(path), path + ".bookmarks.json");
+            var history = new BrowserHistoryStore(new BrowserStorageDatabase(path), path + ".history.json");
+            AssertTrue(bookmarks.AddOrUpdate("Example", "https://example.com/", DateTimeOffset.UtcNow));
+            AssertTrue(history.AddVisit("Recent", "https://recent.example.com/", DateTimeOffset.UtcNow));
+            // Finish the one-time legacy import checks before observing repeated reads.
+            bookmarks.Load();
+            history.Load();
+            using var observer = OpenSqlite(path);
+            using var version = observer.CreateCommand();
+            version.CommandText = "PRAGMA data_version";
+            var before = version.ExecuteScalar();
+            for (var i = 0; i < 2; i++)
+            {
+                var page = BrowserStartPagePolicy.Create(bookmarks.Load().Items, history.Load().Items);
+                AssertEqual("https://example.com/", page.Favorites.Single().Address);
+                AssertEqual("https://recent.example.com/", page.Recent.Single().Address);
+            }
+            AssertEqual(before, version.ExecuteScalar());
+        }
+        finally
+        {
+            DeleteDatabaseFiles(path);
+        }
+        return Task.CompletedTask;
+    }),
+    ("enforces history foreign keys on a fresh connection with a warm schema cache", () =>
+    {
+        var path = CreateTempDatabasePath();
+        try
+        {
+            var database = new BrowserStorageDatabase(path);
+            database.LoadHistoryItems(10);
+            // A reused connection could still have foreign keys enabled by the initial schema SQL.
+            SqliteConnection.ClearAllPools();
+            try
+            {
+                database.InsertHistoryVisit(new BrowserHistoryItemSnapshot("Orphan", "https://example.com/", 100, 1));
+                throw new InvalidOperationException("Accepted a visit without a history page.");
+            }
+            catch (SqliteException error) when (error.SqliteExtendedErrorCode == 787) // SQLITE_CONSTRAINT_FOREIGNKEY
+            {
+                AssertEqual("0", QueryScalarString(path, "SELECT COUNT(*) FROM browser_history_visits"));
+            }
+        }
+        finally
+        {
+            DeleteDatabaseFiles(path);
+        }
+        return Task.CompletedTask;
+    }),
+    ("migrates a replacement database even when its SQLite schema counter matches", () =>
+    {
+        foreach (var missingMetadata in new[] { false, true })
+        {
+            var path = CreateTempDatabasePath();
+            try
+            {
+                var database = new BrowserStorageDatabase(path);
+                database.LoadHistoryItems(10);
+                var counter = QueryScalarString(path, "PRAGMA schema_version");
+                DeleteDatabaseFiles(path);
+                CreateLegacyBrowserStorageDatabase(path, 1);
+                // Simulate two independent files with the same number of schema changes.
+                using (var replacement = OpenSqlite(path))
+                {
+                    if (missingMetadata)
+                        ExecuteSql(replacement, "DROP TABLE browser_schema_meta");
+                    ExecuteSql(replacement, $"PRAGMA schema_version = {counter}");
+                }
+                AssertEqual(counter, QueryScalarString(path, "PRAGMA schema_version"));
+                AssertEqual("https://example.com/history-v1", database.LoadHistoryItems(10).Single().Address);
+                AssertEqual(BrowserStorageDatabase.SchemaVersion.ToString(), QueryScalarString(path,
+                    "SELECT value FROM browser_schema_meta WHERE key = 'browser_storage_schema_version'"));
+            }
+            finally
+            {
+                DeleteDatabaseFiles(path);
+            }
+        }
         return Task.CompletedTask;
     }),
     ("migrates browser storage sqlite v1 v2 v3 to v6", () =>
@@ -4262,7 +4348,7 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         var lightColors = BrowserTheme.Light.Colors;
         var darkColors = BrowserTheme.Dark.Colors;
-        AssertEqual(16, lightColors.Count);
+        AssertEqual(17, lightColors.Count);
         AssertEqual(lightColors.Count, darkColors.Count);
         foreach (var (role, lightColor) in lightColors)
         {
@@ -4382,7 +4468,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertTrue(css.Contains(":root {", StringComparison.Ordinal));
         AssertTrue(css.Contains("@media (prefers-color-scheme: dark)", StringComparison.Ordinal));
         AssertTrue(css.Contains("#165dff", StringComparison.Ordinal));
-        AssertEqual("#f6f7f9", BrowserDocumentStylePolicy.FormatColor(BrowserTheme.Light.WindowBackground));
+        AssertEqual("#eceef2", BrowserDocumentStylePolicy.FormatColor(BrowserTheme.Light.WindowBackground));
         AssertTrue(css.Contains(
             BrowserDocumentStylePolicy.FormatColor(BrowserTheme.Light.WindowBackground),
             StringComparison.Ordinal));
@@ -4687,15 +4773,20 @@ var tests = new (string Name, Func<Task> Run)[]
     }),
     ("computes overview card grid columns and rectangles", () =>
     {
-        // Four cells or fewer collapse to a fixed 2x2 grid.
-        AssertEqual(2, BrowserTabOverviewPolicy.Columns(1280, 800, 4, 96));
-        var four = BrowserTabOverviewPolicy.CardRects(1280, 800, 4, 96);
-        AssertEqual(4, four.Count);
-        AssertEqual(four[0].Y, four[1].Y);          // first row shares a top edge
-        AssertTrue(four[0].X < four[1].X);          // second card sits to the right
-        AssertEqual(four[0].X, four[2].X);          // second row stays in the left column
-        AssertTrue(four[2].Y > four[0].Y);          // second row sits lower
-        AssertEqual(2, BrowserTabOverviewPolicy.Columns(1280, 800, 2, 96));
+        // Column count adapts to viewport width: 1280px fits 4 columns, 600px fits 2, 400px fits 1.
+        AssertEqual(4, BrowserTabOverviewPolicy.Columns(1280, 800, 4, 96));
+        var five = BrowserTabOverviewPolicy.CardRects(1280, 800, 5, 96);
+        AssertEqual(5, five.Count);
+        AssertEqual(five[0].Y, five[1].Y);          // first row shares a top edge
+        AssertTrue(five[0].X < five[1].X);          // second card sits to the right
+        AssertEqual(five[0].X, five[4].X);          // fifth card wraps to the left column of row 2
+        AssertTrue(five[4].Y > five[0].Y);          // second row sits lower
+        AssertEqual(4, BrowserTabOverviewPolicy.Columns(1280, 800, 2, 96));
+        AssertEqual(2, BrowserTabOverviewPolicy.Columns(600, 800, 4, 96));
+        var twoCol = BrowserTabOverviewPolicy.CardRects(600, 800, 4, 96);
+        AssertEqual(twoCol[0].X, twoCol[2].X);      // third card wraps to left column in 2-col layout
+        AssertTrue(twoCol[2].Y > twoCol[0].Y);
+        AssertEqual(1, BrowserTabOverviewPolicy.Columns(400, 800, 4, 96));
 
         // Over four cells the grid opens up columns; every cell is placed.
         AssertTrue(BrowserTabOverviewPolicy.Columns(1280, 800, 8, 96) >= 1);

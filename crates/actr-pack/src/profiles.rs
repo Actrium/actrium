@@ -21,17 +21,17 @@ struct KeelCapabilityManifest {
     imports: Vec<String>,
 }
 
-pub(crate) fn validate_workload(
+pub(crate) fn validate_workload<B: AsRef<[u8]>>(
     manifest: &ActrPackageManifest,
-    read: impl Fn(&str) -> Result<Vec<u8>, PackError>,
+    read: impl Fn(&str) -> Result<B, PackError>,
 ) -> Result<(), PackError> {
     let workload = &manifest.workload;
     match workload.profile.as_str() {
         COMPONENT_PROFILE_V1 => {
             if let Some(path) = manifest.component_rpc_contract()? {
-                validate_rpc_proto(path, &read(path)?)?;
+                validate_rpc_proto(path, read(path)?.as_ref())?;
             }
-            validate_component(&read(&workload.entry)?)
+            validate_component(read(&workload.entry)?.as_ref())
         }
         KEEL_GUEST_PROFILE_V1 => {
             let keel = workload.keel.as_ref().ok_or_else(|| {
@@ -62,15 +62,15 @@ fn validate_single_entry(manifest: &ActrPackageManifest) -> Result<(), PackError
     )
 }
 
-fn validate_js_guest(
+fn validate_js_guest<B: AsRef<[u8]>>(
     manifest: &ActrPackageManifest,
     keel: &KeelGuestDescriptor,
-    read: impl Fn(&str) -> Result<Vec<u8>, PackError>,
+    read: impl Fn(&str) -> Result<B, PackError>,
 ) -> Result<(), PackError> {
     let entry = &manifest.workload.entry;
     let guest = read(entry)?;
     require(
-        std::str::from_utf8(&guest).is_ok_and(|js| !js.trim().is_empty()),
+        std::str::from_utf8(guest.as_ref()).is_ok_and(|js| !js.trim().is_empty()),
         "the Keel Guest must be a nonempty UTF-8 bundle",
     )?;
     if let Some(dependency) = manifest.dependencies.get("service") {
@@ -87,12 +87,12 @@ fn validate_js_guest(
         )?;
         VersionReq::parse(&dependency.version)
             .map_err(|error| invalid("dependencies.service.version", error))?;
-        validate_rpc_proto(contract_path, &read(contract_path)?)?;
+        validate_rpc_proto(contract_path, read(contract_path)?.as_ref())?;
     }
     let Some(path) = &keel.capabilities else {
         return Ok(());
     };
-    let capabilities: KeelCapabilityManifest = serde_json::from_slice(&read(path)?)
+    let capabilities: KeelCapabilityManifest = serde_json::from_slice(read(path)?.as_ref())
         .map_err(|error| invalid("Keel capability manifest", error))?;
     require(
         capabilities.schema_version == 1 && capabilities.guest_entry == *entry,

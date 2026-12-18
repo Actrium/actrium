@@ -50,7 +50,9 @@ pub fn verify_realm_archive(
     }
     let verified = inspect_actr_package_bounded(bytes, limit, limit)?;
     verify_realm_signature(reference, &verified, keys)?;
-    verified.manifest.read_privacy_contract(bytes, limit)?;
+    verified
+        .manifest
+        .read_privacy_contract(bytes, limit.min(crate::DEFAULT_MAX_VERIFIED_ENTRY_BYTES))?;
     verify_archive_actr(reference, &verified.manifest)?;
     Ok(verified)
 }
@@ -86,6 +88,7 @@ pub fn verify_realm_archive_file(
     limit: usize,
     staging_parent: &Path,
 ) -> Result<VerifiedRealmArchive, PackError> {
+    let limit = limit.min(crate::archive::addressable_limit());
     let mut file = tempfile::tempfile_in(staging_parent)?;
     let (digest, _) = hash_and_copy(source, &mut file, limit as u64)?;
     let digest = hex::encode(digest);

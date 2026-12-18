@@ -612,8 +612,14 @@ fn log_hook_event(event: &HookEvent) {
         HookEvent::SignalingConnectStart { attempt } => {
             tracing::debug!(attempt = *attempt, "signaling connecting");
         }
-        HookEvent::SignalingConnected => tracing::info!("signaling connected"),
-        HookEvent::SignalingDisconnected => tracing::warn!("signaling disconnected"),
+        HookEvent::SignalingConnected => {
+            tracing::info!("signaling connected");
+            crate::observability::record_signaling_connect("connected");
+        }
+        HookEvent::SignalingDisconnected => {
+            tracing::warn!("signaling disconnected");
+            crate::observability::record_signaling_connect("disconnected");
+        }
         HookEvent::WebRtcConnectStart { peer_id } => {
             tracing::debug!(peer = %peer_id, "webrtc connecting");
         }

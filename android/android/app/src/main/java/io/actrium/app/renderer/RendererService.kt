@@ -53,6 +53,14 @@ open class RendererService : Service() {
         currentTab = { tabs[it] },
     )
 
+    /** Trailing-edge debounce for tap-triggered presentation; a burst of taps
+     *  on one tab presents the last commit instead of a stale one. */
+    private val tapPresentation = TapPresentation(
+        postDelayed = { call, delayMs -> mainHandler.postDelayed(call, delayMs) },
+        removeCallbacks = { call -> mainHandler.removeCallbacks(call) },
+        present = { tabId -> surfaceRecovery.forceFrame(tabId) },
+    )
+
     @Volatile
     private var host: IRendererHost? = null
 
@@ -132,7 +140,9 @@ open class RendererService : Service() {
             val view = existing?.view
             if (view != null) existing?.container?.removeView(view)
             existing?.scvh?.release()
-            val container = GuestSurfaceContainer.create(displayContext, view)
+            val container = GuestSurfaceContainer.create(displayContext, view) {
+                tapPresentation.request(tabId)
+            }
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
             // ViewRootImpl installs a SurfaceControlViewHost root only once.
             // Keep this container stable and swap its child on adoption.
@@ -459,6 +469,7 @@ open class RendererService : Service() {
     /** Runs on the renderer main thread so React can execute JS cleanup before
      *  the embedded surface and its native resources are released. */
     private fun releaseTabSurface(tabId: String, tab: TabSurface) {
+        tapPresentation.release(tabId)
         tab.view?.let { view ->
             RendererGuestMenus.unregister(tabId, view)
             view.unmountReactApplication()
