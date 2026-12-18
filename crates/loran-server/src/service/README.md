@@ -60,7 +60,8 @@ host_manifest_files = ["verifier/v1/wasm-host.json", "verifier/v1/keel-host.json
 For internal testing, set `"host_build_digest": "*"` in a `host_catalogs` rule
 to reuse its deployed manifest across rebuilds. The workload profile and
 `catalog_digest` must still match exactly. Hosts still report their build
-SHA-256, and an exact build rule takes precedence over a wildcard. A wildcard
+SHA-256. For each profile and catalog, configure either one wildcard or one
+or more exact build digests. Mixing the two fails policy validation. A wildcard
 accepts unlisted builds and caps the result at `PRECHECK_CONTROLLED`.
 Keep a concrete SHA-256 to require an approved build.
 

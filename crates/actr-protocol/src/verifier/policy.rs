@@ -171,6 +171,7 @@ impl PrecheckPolicy {
     fn validate(&self) -> Result<(), String> {
         self.ttl()?;
         let mut seen = BTreeSet::new();
+        let mut selectors = BTreeMap::new();
         for host in &self.host_catalogs {
             if !supports_precheck(&host.workload_profile)
                 || (!host.any_build() && decode_digest(&host.host_build_digest).is_none())
@@ -179,6 +180,16 @@ impl PrecheckPolicy {
                 || !host.capability_classes.keys().all(|name| nonempty(name))
             {
                 return Err("invalid or duplicate Host policy".into());
+            }
+            let catalog = (&host.workload_profile, &host.catalog_digest);
+            if selectors
+                .insert(catalog, host.any_build())
+                .is_some_and(|wildcard| wildcard != host.any_build())
+            {
+                return Err(
+                    "cannot mix wildcard and pinned builds for the same Host profile and catalog"
+                        .into(),
+                );
             }
         }
         Ok(())
@@ -294,9 +305,7 @@ impl LoadedPolicy {
         let (build, catalog) = (hex::encode(build_digest), hex::encode(catalog_digest));
         self.hosts
             .iter()
-            .filter(|(_, policy)| policy.matches(profile, &build, &catalog))
-            // Never let a wildcard shadow a build-specific rule.
-            .min_by_key(|(_, policy)| policy.any_build())
+            .find(|(_, policy)| policy.matches(profile, &build, &catalog))
     }
 
     /// The Host capability catalog matching a reported Host build, if deployed.

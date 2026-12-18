@@ -481,18 +481,18 @@ fn check_package_policy(profile: &str, isolation: &str) {
     changed.catalog.capabilities.insert("new".into(), true);
     assert!(LoadedPolicy::new(&wildcard, vec![changed]).is_err());
 
-    // Parsing sorts '*' first. A stricter exact rule must still win.
     let mut mixed = wildcard;
-    let mut exact = policy.host_catalogs[0].clone();
-    exact
-        .capability_classes
-        .insert("actr.receive".into(), CapabilityClass::PossibleEgress);
-    mixed.host_catalogs.push(exact);
-    let mixed = LoadedPolicy::new(&mixed, vec![manifest]).unwrap();
-    assert_eq!(
-        mixed.evaluate(&clean, true, true).0,
-        AssuranceResult::Uncontrolled
-    );
+    mixed.host_catalogs.push(policy.host_catalogs[0].clone());
+    for _ in 0..2 {
+        assert!(PrecheckPolicy::parse(&serde_json::to_vec(&mixed).unwrap()).is_err());
+        assert!(LoadedPolicy::new(&mixed, vec![manifest.clone()]).is_err());
+        mixed.host_catalogs.reverse();
+    }
+    mixed.host_catalogs[0].host_build_digest = hex::encode(build);
+    assert!(PrecheckPolicy::parse(&serde_json::to_vec(&mixed).unwrap()).is_ok());
+    mixed.host_catalogs[0].host_build_digest = "*".into();
+    mixed.host_catalogs[0].catalog_digest = "99".repeat(32);
+    assert!(PrecheckPolicy::parse(&serde_json::to_vec(&mixed).unwrap()).is_ok());
 }
 
 #[test]
