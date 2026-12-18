@@ -71,19 +71,24 @@ HELPER_APP="${APP_PATH}/Contents/Helpers/ActriumRenderer.app"
 validate_executable "${APP_PATH}"
 [ -d "${HELPER_APP}" ] || die "missing renderer helper: ${HELPER_APP}"
 validate_executable "${HELPER_APP}"
+signing_dir=$(mktemp -d)
+trap 'rm -rf "$signing_dir"' EXIT
 if [ -n "${APP_PROVISIONING_PROFILE}" ] || [ -n "${RENDERER_PROVISIONING_PROFILE}" ]; then
   if [ ! -s "${APP_PROVISIONING_PROFILE}" ] || [ ! -s "${RENDERER_PROVISIONING_PROFILE}" ]; then
     die "provide both APP_PROVISIONING_PROFILE and RENDERER_PROVISIONING_PROFILE."
   fi
   [ -n "${TEAM_ID:-}" ] || die "TEAM_ID is required for distribution provisioning profiles."
-  signing_dir=$(mktemp -d)
-  trap 'rm -rf "$signing_dir"' EXIT
   /usr/bin/python3 "${PROFILE_TOOL}" "${APP_PATH}" "${TEAM_ID}" \
     --prepare "${APP_PROVISIONING_PROFILE}" "${APP_ENTITLEMENTS}" > "$signing_dir/host.entitlements"
   /usr/bin/python3 "${PROFILE_TOOL}" "${HELPER_APP}" "${TEAM_ID}" \
     --prepare "${RENDERER_PROVISIONING_PROFILE}" "${RENDERER_ENTITLEMENTS}" > "$signing_dir/renderer.entitlements"
   install -m 0644 "${APP_PROVISIONING_PROFILE}" "${APP_PATH}/Contents/embedded.provisionprofile"
   install -m 0644 "${RENDERER_PROVISIONING_PROFILE}" "${HELPER_APP}/Contents/embedded.provisionprofile"
+  APP_ENTITLEMENTS="$signing_dir/host.entitlements"
+  RENDERER_ENTITLEMENTS="$signing_dir/renderer.entitlements"
+else
+  /usr/bin/python3 "${PROFILE_TOOL}" --strip-unprovisioned "${APP_ENTITLEMENTS}" > "$signing_dir/host.entitlements"
+  /usr/bin/python3 "${PROFILE_TOOL}" --strip-unprovisioned "${RENDERER_ENTITLEMENTS}" > "$signing_dir/renderer.entitlements"
   APP_ENTITLEMENTS="$signing_dir/host.entitlements"
   RENDERER_ENTITLEMENTS="$signing_dir/renderer.entitlements"
 fi

@@ -20,7 +20,14 @@ BUILD_APP = MACOS / "scripts/build-app.sh"
 PACKAGE_DMG = MACOS / "scripts/package-dmg.sh"
 VERIFY_DMG = MACOS.parent / ".github/scripts/verify_macos_dmg.sh"
 sys.path.insert(0, str(MACOS / "scripts"))
-from macos_distribution_profile import APP_GROUP, APP_GROUPS, APP_ID, TEAM_ID, provisioned_entitlements
+from macos_distribution_profile import (
+    APP_GROUP,
+    APP_GROUPS,
+    APP_ID,
+    KEYCHAIN_GROUPS,
+    TEAM_ID,
+    provisioned_entitlements,
+)
 
 
 class DistributionProfileTests(unittest.TestCase):
@@ -76,6 +83,18 @@ class DistributionProfileTests(unittest.TestCase):
     def test_rejects_a_profile_limited_to_registered_devices(self) -> None:
         self.profile.pop("ProvisionsAllDevices")
         with self.assertRaisesRegex(ValueError, "Developer ID distribution profile"):
+            self.prepare()
+
+    def test_resolves_app_identifier_prefix_in_keychain_access_groups(self) -> None:
+        self.claims[KEYCHAIN_GROUPS] = [f"$(AppIdentifierPrefix){self.bundle}"]
+        self.profile["Entitlements"][KEYCHAIN_GROUPS] = [f"{self.team}.*"]
+        prepared = self.prepare()
+        self.assertEqual(prepared[KEYCHAIN_GROUPS], [f"{self.team}.{self.bundle}"])
+
+    def test_rejects_unauthorized_keychain_access_group(self) -> None:
+        self.claims[KEYCHAIN_GROUPS] = ["OTHERTEAM.io.actrium.other"]
+        self.profile["Entitlements"][KEYCHAIN_GROUPS] = [f"{self.team}.*"]
+        with self.assertRaisesRegex(ValueError, "Keychain Access Groups"):
             self.prepare()
 
 
@@ -186,6 +205,7 @@ class SigningTests(unittest.TestCase):
                 entitlements = plistlib.loads(result.stdout)
                 self.assertEqual(entitlements["com.apple.security.app-sandbox"], sandbox)
                 self.assertTrue(entitlements["com.apple.security.cs.allow-jit"])
+                self.assertNotIn(KEYCHAIN_GROUPS, entitlements)
 
     def test_seals_nested_resources_and_can_resign_an_updated_build(self) -> None:
         self.sign_fixture()

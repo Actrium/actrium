@@ -140,6 +140,84 @@ struct GuestStorageKeychainTests {
         #expect(try keychain.key(for: account) == key)
     }
 
+    @Test func systemKeychainMigrationSurfacesWriteFailures() {
+        let account = "migrate-fail-profile"
+        let legacyKey = Data(repeating: 13, count: 32)
+        let stores = MockKeychainStores(legacy: [account: legacyKey])
+
+        let keychain = SystemGuestStorageKeychain(
+            copyMatching: { query, result in
+                let dict = query as NSDictionary
+                let useDP = (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true
+                let acc = dict[kSecAttrAccount as String] as? String ?? ""
+                if let value = stores.read(account: acc, dataProtection: useDP) {
+                    result?.pointee = value as CFData
+                    return errSecSuccess
+                }
+                return errSecItemNotFound
+            },
+            addItem: { _, _ in
+                errSecInteractionNotAllowed
+            }
+        )
+
+        #expect(throws: GuestStorageKeyError.unavailable(errSecInteractionNotAllowed)) {
+            _ = try keychain.key(for: account)
+        }
+    }
+
+    @Test func systemKeychainMigrationHandlesDuplicateAndRejectsConflict() throws {
+        let account = "duplicate-profile"
+        let legacyKey = Data(repeating: 15, count: 32)
+        let conflictingKey = Data(repeating: 16, count: 32)
+
+        // Duplicate with identical key succeeds after re-read.
+        let matchingStores = MockKeychainStores(legacy: [account: legacyKey])
+        let matchingKeychain = SystemGuestStorageKeychain(
+            copyMatching: { query, result in
+                let dict = query as NSDictionary
+                let useDP = (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true
+                let acc = dict[kSecAttrAccount as String] as? String ?? ""
+                if let value = matchingStores.read(account: acc, dataProtection: useDP) {
+                    result?.pointee = value as CFData
+                    return errSecSuccess
+                }
+                return errSecItemNotFound
+            },
+            addItem: { query, _ in
+                let dict = query as NSDictionary
+                let acc = dict[kSecAttrAccount as String] as? String ?? ""
+                _ = matchingStores.add(legacyKey, account: acc, dataProtection: true)
+                return errSecDuplicateItem
+            }
+        )
+        #expect(try matchingKeychain.key(for: account) == legacyKey)
+
+        // Duplicate with a different key in Data Protection Keychain throws.
+        let conflictStores = MockKeychainStores(legacy: [account: legacyKey])
+        let conflictKeychain = SystemGuestStorageKeychain(
+            copyMatching: { query, result in
+                let dict = query as NSDictionary
+                let useDP = (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true
+                let acc = dict[kSecAttrAccount as String] as? String ?? ""
+                if let value = conflictStores.read(account: acc, dataProtection: useDP) {
+                    result?.pointee = value as CFData
+                    return errSecSuccess
+                }
+                return errSecItemNotFound
+            },
+            addItem: { query, _ in
+                let dict = query as NSDictionary
+                let acc = dict[kSecAttrAccount as String] as? String ?? ""
+                _ = conflictStores.add(conflictingKey, account: acc, dataProtection: true)
+                return errSecDuplicateItem
+            }
+        )
+        #expect(throws: GuestStorageKeyError.unavailable(errSecDuplicateItem)) {
+            _ = try conflictKeychain.key(for: account)
+        }
+    }
+
     private func temporaryProfile() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

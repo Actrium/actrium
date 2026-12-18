@@ -91,8 +91,23 @@ nonisolated struct SystemGuestStorageKeychain: GuestStorageKeychain {
             switch legacyStatus {
             case errSecSuccess:
                 let key = try validateKey(legacyData)
-                _ = addKey(key, for: account, useDataProtection: true)
-                return key
+                let migrateStatus = addKey(key, for: account, useDataProtection: true)
+                switch migrateStatus {
+                case errSecSuccess:
+                    return key
+                case errSecDuplicateItem:
+                    let (rereadStatus, rereadData) = readKey(for: account, useDataProtection: true)
+                    guard rereadStatus == errSecSuccess else {
+                        throw GuestStorageKeyError.unavailable(rereadStatus)
+                    }
+                    let existingKey = try validateKey(rereadData)
+                    guard existingKey == key else {
+                        throw GuestStorageKeyError.unavailable(errSecDuplicateItem)
+                    }
+                    return existingKey
+                default:
+                    throw GuestStorageKeyError.unavailable(migrateStatus)
+                }
             case errSecItemNotFound:
                 return nil
             default:
