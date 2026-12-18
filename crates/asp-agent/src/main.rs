@@ -87,6 +87,9 @@ struct WorkloadFuelArgs {
     /// Cap the fuel budget requested by this Workload's signed Package.
     #[arg(long, conflicts_with = "wasm_fuel_per_invocation", value_parser = clap::value_parser!(i64).range(1..))]
     wasm_max_fuel_per_invocation: Option<i64>,
+    /// Yield to the runtime every N fuel, within the existing total budget.
+    #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
+    wasm_fuel_yield_interval: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -2463,6 +2466,9 @@ async fn workload(
     if let Some(ceiling) = fuel.wasm_max_fuel_per_invocation {
         config["hyper"]["wasm_max_fuel_per_invocation"] = json!(ceiling);
     }
+    if let Some(interval) = fuel.wasm_fuel_yield_interval {
+        config["hyper"]["wasm_fuel_yield_interval"] = json!(interval);
+    }
     if !deployment.workload_config.is_empty() {
         config["hyper"]["workload_config"] = serde_json::to_value(&deployment.workload_config)?;
     }
@@ -2578,6 +2584,44 @@ mod tests {
                 "0",
             ])
             .is_err()
+        );
+    }
+
+    #[test]
+    fn workload_accepts_fuel_yields_independently_of_total_budget() {
+        let base = [
+            "asp-agent",
+            "workload",
+            "--deployment",
+            "deployment.json",
+            "--state",
+            "state",
+        ];
+        for flag in [
+            "--wasm-fuel-per-invocation",
+            "--wasm-max-fuel-per-invocation",
+        ] {
+            let cli = Cli::try_parse_from(base.into_iter().chain([
+                flag,
+                "10000000000",
+                "--wasm-fuel-yield-interval",
+                "1000000",
+            ]))
+            .unwrap();
+            assert!(matches!(
+                cli.command,
+                Mode::Workload {
+                    fuel: WorkloadFuelArgs {
+                        wasm_fuel_yield_interval: Some(1_000_000),
+                        ..
+                    },
+                    ..
+                }
+            ));
+        }
+        assert!(
+            Cli::try_parse_from(base.into_iter().chain(["--wasm-fuel-yield-interval", "0"]))
+                .is_err()
         );
     }
 

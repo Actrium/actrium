@@ -173,6 +173,9 @@ async fn record_peer_hook<C: Context>(
 pub struct DoubleActr {
     in_flight: AtomicU32,
     max_seen: AtomicU32,
+    start_count: AtomicU32,
+    ready_count: AtomicU32,
+    turns: AtomicU32,
     #[cfg(target_arch = "wasm32")]
     wasi_writes: AtomicU32,
 }
@@ -182,6 +185,9 @@ impl Default for DoubleActr {
         Self {
             in_flight: AtomicU32::new(0),
             max_seen: AtomicU32::new(0),
+            start_count: AtomicU32::new(0),
+            ready_count: AtomicU32::new(0),
+            turns: AtomicU32::new(0),
             #[cfg(target_arch = "wasm32")]
             wasi_writes: AtomicU32::new(0),
         }
@@ -210,6 +216,27 @@ impl MessageDispatcher for DoubleDispatcher {
     ) -> ActrResult<Bytes> {
         match envelope.route_key.as_str() {
             "test/echo" => Ok(Bytes::from(envelope.payload.unwrap_or_default().to_vec())),
+            "test/stateful" | "test/compute" => {
+                if workload.start_count.load(Ordering::SeqCst) != 1
+                    || workload.ready_count.load(Ordering::SeqCst) != 1
+                {
+                    return Err(ActrError::Unavailable(
+                        "fixture needs both startup hooks".into(),
+                    ));
+                }
+                if envelope.route_key == "test/compute" {
+                    // A bounded calculation consumes multiple 1M fuel slices.
+                    let mut checksum = 0u32;
+                    for n in 0..500_000 {
+                        checksum = std::hint::black_box(checksum.rotate_left(5) ^ n);
+                    }
+                    std::hint::black_box(checksum);
+                    workload.turns.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(Bytes::copy_from_slice(
+                    &workload.turns.load(Ordering::SeqCst).to_le_bytes(),
+                ))
+            }
             "test/scoped-expire" => {
                 let _ = ctx
                     .call_dependency("index", "notes.Index.GetTask", Bytes::new())
@@ -430,6 +457,11 @@ impl Workload for DoubleActr {
     type Dispatcher = DoubleDispatcher;
 
     async fn on_start<C: Context>(&self, ctx: &C) -> ActrResult<()> {
+        self.start_count.fetch_add(1, Ordering::SeqCst);
+        if ctx.request_id() == "test:recovery-init" {
+            ctx.call_raw(ctx.self_id(), "test/init", Bytes::new(), 30_000)
+                .await?;
+        }
         if ctx.request_id() == "fixture-workload-config" {
             let values = ctx.workload_config().await?;
             if values.as_ref() != br#"{"enabled":false,"max_tokens":1024}"# {
@@ -440,8 +472,8 @@ impl Workload for DoubleActr {
             return Ok(());
         }
         if ctx.self_id().realm == "fuel-budget@example.com" {
-            // A bounded checksum needs more than the default 1M fuel and fits
-            // within the integration test's raised ceiling.
+            // A bounded checksum exceeds the integration test's explicit 1M
+            // ceiling and fits within the default Host fuel budget.
             let mut checksum = 0u32;
             for sample in 0..400_000 {
                 checksum = std::hint::black_box(checksum.rotate_left(5) ^ sample);
@@ -458,11 +490,19 @@ impl Workload for DoubleActr {
     }
 
     async fn on_ready<C: Context>(&self, ctx: &C) -> ActrResult<()> {
+        self.ready_count.fetch_add(1, Ordering::SeqCst);
         record_hook(ctx, "on_ready").await;
         Ok(())
     }
 
     async fn on_stop<C: Context>(&self, ctx: &C) -> ActrResult<()> {
+        if ctx.request_id() == "test:stop-trap" {
+            panic!("fixture: intentional on_stop trap");
+        }
+        if ctx.request_id() == "test:stop-pending" {
+            ctx.call_raw(ctx.self_id(), "test/stop", Bytes::new(), 30_000)
+                .await?;
+        }
         record_hook(ctx, "on_stop").await;
         Ok(())
     }

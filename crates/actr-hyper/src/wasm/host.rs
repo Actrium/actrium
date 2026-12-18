@@ -91,8 +91,8 @@ fn build_engine(limits: &WasmRuntimeLimits) -> WasmResult<Engine> {
     // infinite loop never awaits a host import, so DispatchConcurrency's
     // dispatch_timeout cannot interrupt it — fuel/epoch insert check points
     // into the compiled wasm). Stack caps guard against stack-overflow
-    // recursion. `fuel_async_yield_interval = None` traps on exhaustion; the
-    // instance is rebuilt on the next entry (`WasmWorkloadV2::ensure_instance`).
+    // recursion. Fuel-based yields may suspend execution before the hard
+    // budget is exhausted. A trap still requires a fresh, initialized Store.
     config.consume_fuel(true);
     config.epoch_interruption(true);
     config.max_wasm_stack(limits.max_wasm_stack);

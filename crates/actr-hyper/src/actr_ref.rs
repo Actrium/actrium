@@ -61,6 +61,8 @@ pub(crate) struct ActrRefShared {
     pub(crate) session_state: Option<SessionState>,
     /// Shutdown signal
     pub(crate) shutdown_token: CancellationToken,
+    #[cfg(feature = "wasm-engine")]
+    pub(crate) wasm_recovery_failed: Option<CancellationToken>,
     #[cfg(all(
         feature = "oci-engine",
         target_os = "linux",
@@ -343,14 +345,26 @@ impl ActrRef {
 
         #[cfg(not(unix))]
         {
-            tokio::signal::ctrl_c()
-                .await
-                .map_err(|e| ActrError::Unavailable(format!("Ctrl+C signal error: {e}")))?;
-            tracing::info!("📡 Received Ctrl+C signal");
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => {
+                    result.map_err(|e| ActrError::Unavailable(format!("Ctrl+C signal error: {e}")))?;
+                    tracing::info!("📡 Received Ctrl+C signal");
+                }
+                _ = self.shared.shutdown_token.cancelled() => {}
+            }
         }
 
         self.shutdown();
         self.wait_for_shutdown().await;
+        #[cfg(feature = "wasm-engine")]
+        if self
+            .shared
+            .wasm_recovery_failed
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(ActrError::Unavailable("WASM guest recovery failed".into()));
+        }
         #[cfg(all(
             feature = "oci-engine",
             target_os = "linux",
