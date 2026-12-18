@@ -16,6 +16,7 @@ APP_ID = "com.apple.application-identifier"
 TEAM_ID = "com.apple.developer.team-identifier"
 KEYCHAIN_GROUPS = "keychain-access-groups"
 APP_ID_PREFIX_VAR = "$(AppIdentifierPrefix)"
+BUNDLE_ID_VAR = "$(PRODUCT_BUNDLE_IDENTIFIER)"
 
 
 def _keychain_group_authorized(group: str, allowed_groups: list[str], app_id: str) -> bool:
@@ -68,7 +69,10 @@ def provisioned_entitlements(
             isinstance(item, str) for item in raw_keychain_groups
         ):
             raise ValueError("the app entitlements contain invalid Keychain Access Groups")
-        expanded = [item.replace(APP_ID_PREFIX_VAR, f"{prefix}.") for item in raw_keychain_groups]
+        expanded = [
+            item.replace(APP_ID_PREFIX_VAR, f"{prefix}.").replace(BUNDLE_ID_VAR, bundle_id)
+            for item in raw_keychain_groups
+        ]
         allowed_keychain = allowed.get(KEYCHAIN_GROUPS, [])
         if not all(_keychain_group_authorized(item, allowed_keychain, app_id) for item in expanded):
             raise ValueError("the provisioning profile does not authorize the claimed Keychain Access Groups")
