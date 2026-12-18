@@ -8,6 +8,12 @@
 		<string>group.io.actrium.actro</string>
 	</array>
 
+	<!-- Data Protection Keychain access group (avoids Legacy Login Keychain password prompts) -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)io.actrium.actro</string>
+	</array>
+
 	<!-- App Sandbox (disabled for development) -->
 	<key>com.apple.security.app-sandbox</key>
 	<false/>
