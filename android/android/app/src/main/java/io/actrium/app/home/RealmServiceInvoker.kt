@@ -713,43 +713,18 @@ class RealmServiceInvoker(
         serviceType: ActrType,
         profile: JSONObject,
     ): String {
-        // TOML basic-string quoting. JSONObject.quote must not be used here:
-        // it emits JSON escapes such as "\/" for forward slashes, which are
-        // invalid TOML and make the runtime config unparseable.
-        fun literal(value: String): String {
-            val out = StringBuilder(value.length + 2)
-            out.append('"')
-            for (c in value) {
-                when (c) {
-                    '\\' -> out.append("\\\\")
-                    '"' -> out.append("\\\"")
-                    '\b' -> out.append("\\b")
-                    '\t' -> out.append("\\t")
-                    '\n' -> out.append("\\n")
-                    '\u000C' -> out.append("\\f")
-                    '\r' -> out.append("\\r")
-                    else -> if (c < ' ' || c == '\u007F') {
-                        out.append(String.format("\\u%04X", c.code))
-                    } else {
-                        out.append(c)
-                    }
-                }
-            }
-            out.append('"')
-            return out.toString()
-        }
-        fun array(values: List<String>) = values.joinToString(", ", "[", "]") { literal(it) }
+        fun array(values: List<String>) = values.joinToString(", ", "[", "]") { tomlLiteral(it) }
         val type = "${serviceType.publisher}/${serviceType.name}@${serviceType.version}"
-        return """
+        val base = """
             edition = 1
             [signaling]
-            url = ${literal(connection.signalingUrl)}
+            url = ${tomlLiteral(connection.signalingUrl)}
             [issuer_endpoint]
-            url = ${literal(connection.issuerUrl)}
+            url = ${tomlLiteral(connection.issuerUrl)}
             [deployment]
-            realm = ${literal(connection.realm)}
+            realm = ${tomlLiteral(connection.realm)}
             [hyper]
-            data_dir = ${literal(directory.path)}
+            data_dir = ${tomlLiteral(directory.path)}
             [discovery]
             visible = false
             [webrtc]
@@ -757,12 +732,14 @@ class RealmServiceInvoker(
             turn_urls = ${array(connection.turnUrls)}
             [[acl.rules]]
             permission = "allow"
-            type = ${literal(type)}
+            type = ${tomlLiteral(type)}
             realm = "self"
             [[trust]]
             kind = "static"
-            pubkey_b64 = ${literal(profile.getString("trustedFrontKeyBase64"))}
+            pubkey_b64 = ${tomlLiteral(profile.getString("trustedFrontKeyBase64"))}
         """.trimIndent()
+        val verifier = verifierToml(profile)
+        return if (verifier == null) base else base + "\n\n" + verifier
     }
 
     private fun actrType(value: String): ActrType {
@@ -874,4 +851,58 @@ class RealmServiceInvoker(
 private fun JSONArray?.stringSet(): Set<String> {
     if (this == null) return emptySet()
     return (0 until length()).map { getString(it) }.toSet()
+}
+
+/**
+ * TOML basic-string quoting. [JSONObject.quote] must not be used here:
+ * it emits JSON escapes such as "\/" for forward slashes, which are
+ * invalid TOML and make the runtime config unparseable.
+ */
+private fun tomlLiteral(value: String): String {
+    val out = StringBuilder(value.length + 2)
+    out.append('"')
+    for (c in value) {
+        when (c) {
+            '\\' -> out.append("\\\\")
+            '"' -> out.append("\\\"")
+            '\b' -> out.append("\\b")
+            '\t' -> out.append("\\t")
+            '\n' -> out.append("\\n")
+            '\u000C' -> out.append("\\f")
+            '\r' -> out.append("\\r")
+            else -> if (c < ' ' || c == '\u007F') {
+                out.append(String.format("\\u%04X", c.code))
+            } else {
+                out.append(c)
+            }
+        }
+    }
+    out.append('"')
+    return out.toString()
+}
+
+/**
+ * The `[verifier]` table for the Front runtime, mirroring the macOS
+ * `RealmServiceBinding.configuration`. The signed App Profile carries the
+ * Verifier; without this table `shared.verifier` stays unset and every
+ * assurance query returns `VERIFIER_NOT_CONFIGURED`.
+ */
+internal fun verifierToml(profile: JSONObject): String? {
+    val body = runCatching { JSONObject(profile.getString("verifiedProfileBody")) }.getOrNull()
+        ?: return null
+    val verifier = body.optJSONObject("verifier") ?: return null
+    val url = verifier.optString("url")
+    val publicKey = verifier.optString("public_key")
+    val policyDigest = verifier.optString("policy_digest")
+    if (url.isEmpty() || publicKey.isEmpty() || policyDigest.isEmpty()) return null
+    val sequence = body.optLong("sequence", 0).takeIf { it > 0 }
+        ?: profile.optString("profileSequence").toLongOrNull()?.takeIf { it > 0 }
+        ?: return null
+    return """
+        [verifier]
+        url = ${tomlLiteral(url)}
+        public_key = ${tomlLiteral(publicKey)}
+        policy_digest = ${tomlLiteral(policyDigest)}
+        profile_sequence = $sequence
+    """.trimIndent()
 }
