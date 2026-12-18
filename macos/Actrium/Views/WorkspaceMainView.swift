@@ -773,6 +773,9 @@ struct WorkspaceMainView: View {
                 // Local monitors see key events for every window; only the
                 // window that owns the event may handle the mode toggle.
                 guard event.window === hostingWindow else { return event }
+                // The menu can still hold its launch-time disabled item until first opened.
+                if hostingWindow != nil,
+                   viewModel.handleBookmarkShortcut(event, in: bookmarkVM) { return nil }
                 let cmdShift: NSEvent.ModifierFlags = [.command, .shift]
                 if event.keyCode == 42 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(cmdShift) {
                     // Send a notification, use the same code path as the original toolbar button

@@ -329,11 +329,7 @@ struct ActriumApp: App {
 
             // Bookmarks menu
             CommandMenu("Bookmarks") {
-                if let vm = focusedViewModel {
-                    AddBookmarkButton(browser: vm, bookmarkVM: bookmarkVM)
-                } else {
-                    Button("Add Bookmark...") {}.disabled(true)
-                }
+                AddBookmarkCommand(appDelegate: appDelegate)
 
                 Button("Show All Bookmarks") {
                     focusedViewModel?.openSystemTab(.bookmarks)
@@ -629,25 +625,6 @@ struct ActriumApp: App {
 
     private func toggleFullScreen() {
         appDelegate.toggleNativeFullScreenForKeyWindow()
-    }
-}
-
-private struct AddBookmarkButton: View {
-    @ObservedObject var browser: BrowserViewModel
-    let bookmarkVM: BookmarkViewModel
-
-    var body: some View {
-        Button("Add Bookmark...") {
-            guard let tab = browser.currentTab, tab.url != nil else { return }
-            if let bookmark = bookmarkVM.getBookmark(for: tab) {
-                browser.bookmarkToEdit = bookmark
-            } else {
-                bookmarkVM.addBookmark(from: tab)
-                browser.bookmarkToEdit = bookmarkVM.getBookmark(for: tab)
-            }
-        }
-        .keyboardShortcut("d", modifiers: .command)
-        .disabled(browser.currentTab?.url == nil)
     }
 }
 
