@@ -810,6 +810,22 @@ impl TestWasmWorkload {
         self.inner.call_on_start(ctx, &host_abi).await
     }
 
+    pub async fn call_on_start_with_context(
+        &mut self,
+        ctx: InvocationContext,
+        host_abi: &HostAbiFn,
+    ) -> Result<(), crate::wasm::WasmError> {
+        self.inner.call_on_start(ctx, host_abi).await
+    }
+
+    pub fn remaining_fuel(&self) -> u64 {
+        self.inner.remaining_fuel()
+    }
+
+    pub fn recovery_failed(&self) -> bool {
+        self.inner.recovery().failed.is_cancelled()
+    }
+
     pub async fn call_on_ready(
         &mut self,
         ctx: InvocationContext,
@@ -1063,6 +1079,17 @@ impl TestWorkloadRunner {
     ) -> actr_protocol::ActrResult<()> {
         self.handle
             .on_start(Self::scratch_ctx(), invocation, host_abi)
+            .await
+    }
+
+    /// Drive the on_ready lifecycle barrier through the runner.
+    pub async fn on_ready(
+        &self,
+        invocation: InvocationContext,
+        host_abi: &HostAbiFn,
+    ) -> actr_protocol::ActrResult<()> {
+        self.handle
+            .on_ready(Self::scratch_ctx(), invocation, host_abi)
             .await
     }
 

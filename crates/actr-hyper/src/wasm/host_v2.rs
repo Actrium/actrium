@@ -51,6 +51,7 @@ use super::error::{WasmError, WasmResult};
 use super::host::{
     ActiveEgress, CallerRuntimeFuture, EgressIds, HostState, InvocationEntry, epoch_deadline_ticks,
 };
+use super::recovery::{StartupHooks, WasmRecovery};
 use super::runtime_limits::{
     EpochTicker, QuotaPermit, StorePermit, acquire_instantiate, acquire_invocation, acquire_store,
     quota_release_snapshot, record_instantiate_failure, record_timeout,
@@ -1262,6 +1263,8 @@ pub(crate) struct WasmWorkloadV2 {
     /// bytes must continue through the normal pump return path.
     uses_explicit_reply_boundary: bool,
     poisoned: bool,
+    startup_hooks: StartupHooks,
+    recovery: Arc<WasmRecovery>,
     rebuilds: u64,
     serial_wait_since: Option<tokio::time::Instant>,
 }
@@ -1337,7 +1340,11 @@ impl WasmWorkloadV2 {
             HostState::with_guest(limits, guest.clone(), https_streams.clone()),
         )
         .await?;
-        tracing::info!("wasm Component instantiated (v2 async world)");
+        tracing::info!(
+            fuel_per_invocation = limits.fuel_per_invocation,
+            fuel_yield_interval = ?limits.fuel_async_yield_interval,
+            "wasm Component instantiated (v2 async world)"
+        );
         Ok(Self {
             engine: engine.clone(),
             component: component.clone(),
@@ -1353,6 +1360,8 @@ impl WasmWorkloadV2 {
             _store_permit: store_permit,
             uses_explicit_reply_boundary,
             poisoned: false,
+            startup_hooks: StartupHooks::default(),
+            recovery: Arc::new(WasmRecovery::default()),
             rebuilds: 0,
             serial_wait_since: None,
         })
@@ -1372,6 +1381,15 @@ impl WasmWorkloadV2 {
     #[cfg(feature = "test-utils")]
     pub(crate) fn rebuild_count(&self) -> u64 {
         self.rebuilds
+    }
+
+    #[cfg(feature = "test-utils")]
+    pub(crate) fn remaining_fuel(&self) -> u64 {
+        self.store
+            .as_ref()
+            .expect("test Store")
+            .get_fuel()
+            .expect("test fuel")
     }
 
     /// Whether this guest opted into the v0.6 explicit host reply boundary.
@@ -1397,22 +1415,31 @@ impl WasmWorkloadV2 {
         Ok(())
     }
 
-    /// Rebuild a poisoned store (fresh Store + re-instantiate), discarding
-    /// the guest's in-memory state. No-op if not poisoned.
+    pub(crate) fn recovery(&self) -> &Arc<WasmRecovery> {
+        &self.recovery
+    }
+
+    /// A fresh Store is admitted only after its recorded startup hooks succeed.
+    /// The serial runner owns the Store exclusively during this transition.
     async fn ensure_instance(&mut self) -> WasmResult<()> {
+        if self.recovery.failed.is_cancelled() {
+            self.discard_store();
+            return Err(recovery_unavailable());
+        }
         if !self.poisoned {
             return Ok(());
         }
         tracing::warn!(
             rebuild_attempt = self.rebuilds + 1,
-            "rebuilding poisoned wasm store (v2) after a prior guest trap; \
-             guest in-memory state is discarded (lifecycle/queue not replayed)"
+            "rebuilding poisoned wasm store; guest in-memory state is discarded"
         );
-        // Keep the poisoned Store intact when quota denial must be retried.
-        let _instantiate_permit = acquire_instantiate(&self.limits)?;
+        let instantiate_permit = acquire_instantiate(&self.limits)?;
+        // If recovery is abandoned while a guest export is running, the
+        // partially initialized Store must never become serviceable.
+        let failure_guard = self.recovery.failed.clone().drop_guard();
         let deadline = tokio::time::Instant::now() + self.limits.invocation_timeout;
         drop(self.store.take());
-        match instantiate_parts_v2(
+        let result = instantiate_parts_v2(
             &self.engine,
             &self.component,
             &self.limits,
@@ -1428,24 +1455,52 @@ impl WasmWorkloadV2 {
                 self.https_streams.clone(),
             ),
         )
-        .await
-        {
+        .await;
+        drop(instantiate_permit);
+        match result {
             Ok((store, bindings)) => {
                 self.store = Some(store);
                 self.bindings = bindings;
                 self.poisoned = false;
-                self.rebuilds += 1;
-                tracing::info!(
-                    rebuilds = self.rebuilds,
-                    "wasm store rebuilt (v2); serviceable"
-                );
-                Ok(())
             }
-            Err(e @ WasmError::ResourceLimitExceeded(_)) => Err(e),
-            Err(e) => Err(WasmError::LoadFailed(format!(
-                "failed to rebuild poisoned wasm store (v2): {e}"
-            ))),
+            Err(error @ WasmError::ResourceLimitExceeded(_)) => {
+                // No initialization ran. Quota denial can be retried safely.
+                let _ = failure_guard.disarm();
+                return Err(error);
+            }
+            Err(error) => {
+                tracing::error!(%error, "failed to instantiate replacement wasm store");
+                return Err(recovery_unavailable());
+            }
         }
+
+        let hooks: Vec<_> = self.startup_hooks.calls().collect();
+        for (phase, original) in hooks {
+            let result = match self.recovery.context(phase, original).await {
+                Ok((invocation, host_abi)) => {
+                    self.invoke_lifecycle(phase, invocation, &host_abi).await
+                }
+                Err(error) => Err(WasmError::DispatchFailed(error)),
+            };
+            if let Err(error) = result {
+                self.discard_store();
+                tracing::error!(
+                    phase = phase.panic_label(),
+                    %error,
+                    "replacement wasm guest initialization failed"
+                );
+                // The failure guard signals the supervisor. Do not repeat
+                // partially executed startup hooks on this runner.
+                return Err(recovery_unavailable());
+            }
+        }
+        self.rebuilds += 1;
+        let _ = failure_guard.disarm();
+        tracing::info!(
+            rebuilds = self.rebuilds,
+            "wasm store rebuilt and initialized; serviceable"
+        );
+        Ok(())
     }
 
     /// Mark the store poisoned after a trap and clear the whole invocation
@@ -1855,49 +1910,10 @@ impl WasmWorkloadV2 {
         host_abi: &HostAbiFn,
     ) -> WasmResult<()> {
         self.ensure_instance().await?;
-        let _invocation_permit = acquire_invocation(&self.limits)?;
-        // Arm the Store before installing invocation state so every early
-        // error path leaves the per-call table empty.
-        self.reseed_fuel()?;
-        let token = self
-            .store
-            .as_mut()
-            .expect("serviceable wasm instance must have a Store")
-            .data_mut()
-            .alloc_invocation(ctx.clone(), host_abi.clone());
-        let inv = invocation_ctx_to_wit(&ctx, token, false, false);
-        // issue #346: re-seed fuel + epoch deadline before the guest entry,
-        // then bound the whole run_concurrent region with the wall-clock
-        // timeout. fuel/epoch preempt non-yielding compute; the timeout bounds
-        // a guest that awaits a host import indefinitely.
-        let wasi_runtime = self.wasi_runtime.clone();
-        let bindings = &self.bindings;
-        let region_fut = self
-            .store
-            .as_mut()
-            .expect("serviceable wasm instance must have a Store")
-            .run_concurrent(async move |accessor| {
-                run_serial_export(
-                    accessor,
-                    token,
-                    false,
-                    bindings
-                        .actr_workload_workload()
-                        .call_on_start(accessor, inv),
-                )
-                .await
-            });
-        let region = match crate::timer::timeout(
-            crate::timer::ids::WASM_GUEST_INVOCATION,
-            self.limits.invocation_timeout,
-            with_wasi_runtime(wasi_runtime, region_fut),
-        )
-        .await
-        {
-            Ok(region) => region,
-            Err(_) => return Err(self.timeout_poison()),
-        };
-        self.finish_lifecycle("on_start", token, region)
+        self.startup_hooks
+            .remember(LifecyclePhase::OnStart, &ctx, host_abi);
+        self.invoke_lifecycle(LifecyclePhase::OnStart, ctx, host_abi)
+            .await
     }
 
     pub(crate) async fn call_on_ready(
@@ -1906,43 +1922,10 @@ impl WasmWorkloadV2 {
         host_abi: &HostAbiFn,
     ) -> WasmResult<()> {
         self.ensure_instance().await?;
-        let _invocation_permit = acquire_invocation(&self.limits)?;
-        self.reseed_fuel()?;
-        let token = self
-            .store
-            .as_mut()
-            .expect("serviceable wasm instance must have a Store")
-            .data_mut()
-            .alloc_invocation(ctx.clone(), host_abi.clone());
-        let inv = invocation_ctx_to_wit(&ctx, token, false, false);
-        let wasi_runtime = self.wasi_runtime.clone();
-        let bindings = &self.bindings;
-        let region_fut = self
-            .store
-            .as_mut()
-            .expect("serviceable wasm instance must have a Store")
-            .run_concurrent(async move |accessor| {
-                run_serial_export(
-                    accessor,
-                    token,
-                    false,
-                    bindings
-                        .actr_workload_workload()
-                        .call_on_ready(accessor, inv),
-                )
-                .await
-            });
-        let region = match crate::timer::timeout(
-            crate::timer::ids::WASM_GUEST_INVOCATION,
-            self.limits.invocation_timeout,
-            with_wasi_runtime(wasi_runtime, region_fut),
-        )
-        .await
-        {
-            Ok(region) => region,
-            Err(_) => return Err(self.timeout_poison()),
-        };
-        self.finish_lifecycle("on_ready", token, region)
+        self.startup_hooks
+            .remember(LifecyclePhase::OnReady, &ctx, host_abi);
+        self.invoke_lifecycle(LifecyclePhase::OnReady, ctx, host_abi)
+            .await
     }
 
     pub(crate) async fn call_on_stop(
@@ -1950,7 +1933,23 @@ impl WasmWorkloadV2 {
         ctx: InvocationContext,
         host_abi: &HostAbiFn,
     ) -> WasmResult<()> {
-        self.ensure_instance().await?;
+        // Teardown must not instantiate a guest merely to stop it.
+        if self.poisoned || self.recovery.failed.is_cancelled() {
+            self.discard_store();
+            return Ok(());
+        }
+        self.invoke_lifecycle(LifecyclePhase::OnStop, ctx, host_abi)
+            .await
+    }
+
+    /// Run one lifecycle export on the current Store. Recovery invokes this
+    /// directly, without entering ensure_instance recursively.
+    async fn invoke_lifecycle(
+        &mut self,
+        phase: LifecyclePhase,
+        ctx: InvocationContext,
+        host_abi: &HostAbiFn,
+    ) -> WasmResult<()> {
         let _invocation_permit = acquire_invocation(&self.limits)?;
         self.reseed_fuel()?;
         let token = self
@@ -1971,9 +1970,7 @@ impl WasmWorkloadV2 {
                     accessor,
                     token,
                     false,
-                    bindings
-                        .actr_workload_workload()
-                        .call_on_stop(accessor, inv),
+                    run_lifecycle_region(accessor, bindings, phase, inv),
                 )
                 .await
             });
@@ -1987,7 +1984,7 @@ impl WasmWorkloadV2 {
             Ok(region) => region,
             Err(_) => return Err(self.timeout_poison()),
         };
-        self.finish_lifecycle("on_stop", token, region)
+        self.finish_lifecycle(phase.panic_label(), token, region)
     }
 
     /// Retire the token and classify a fallible-hook region outcome: outer
@@ -2257,6 +2254,7 @@ impl WasmWorkloadV2 {
             let deadline_tx_region = deadline_tx.clone();
             let cmd_rx_ref = &mut cmd_rx;
             let limits = self.limits;
+            let startup_hooks = &mut self.startup_hooks;
             region_generation = region_generation.wrapping_add(1);
             let generation = region_generation;
 
@@ -2278,6 +2276,7 @@ impl WasmWorkloadV2 {
                                 generation,
                                 dispatch_timeout,
                                 limits,
+                                startup_hooks,
                             ),
                         )
                         .await
@@ -2446,6 +2445,10 @@ impl WasmWorkloadV2 {
 // ─────────────────────────────────────────────────────────────────────────────
 // Resident-region internals (M5)
 // ─────────────────────────────────────────────────────────────────────────────
+
+fn recovery_unavailable() -> WasmError {
+    WasmError::DispatchFailed(ActrError::Unavailable("WASM guest recovery failed".into()))
+}
 
 /// One live invocation's reply sender, parked in the region-external ledger.
 /// `Dispatch` replies carry `Bytes`; every barrier reply is unit.
@@ -2698,6 +2701,7 @@ async fn resident_region(
     generation: u64,
     dispatch_timeout: Option<Duration>,
     limits: WasmRuntimeLimits,
+    startup_hooks: &mut StartupHooks,
 ) -> RegionExit {
     // One long-lived workload proxy for the whole region: each in-flight
     // `call_dispatch` future borrows it, so it must outlive the
@@ -2738,6 +2742,7 @@ async fn resident_region(
                 barrier,
                 limits,
                 &mut fuel_budget,
+                startup_hooks,
             )
             .await
             {
@@ -3068,6 +3073,7 @@ async fn run_barrier(
     cmd: ActrCmd,
     limits: WasmRuntimeLimits,
     fuel_budget: &mut RegionFuelBudget,
+    startup_hooks: &mut StartupHooks,
 ) -> BarrierNext {
     match cmd {
         ActrCmd::Lifecycle {
@@ -3089,6 +3095,7 @@ async fn run_barrier(
                     return BarrierNext::Continue;
                 }
             };
+            startup_hooks.remember(phase, &invocation, &host_abi);
             let (token, live) = accessor.with(|mut a| {
                 let state = a.get();
                 let token = state.alloc_invocation(invocation.clone(), host_abi);

@@ -184,6 +184,8 @@ impl ActrCmd {
 pub(crate) struct ActrHandle {
     #[cfg(feature = "wasm-engine")]
     egress_broker: Option<Arc<crate::egress::EgressBroker>>,
+    #[cfg(feature = "wasm-engine")]
+    wasm_recovery: Option<Arc<crate::wasm::WasmRecovery>>,
     #[cfg(all(
         feature = "oci-engine",
         target_os = "linux",
@@ -262,6 +264,11 @@ impl ActrHandle {
     #[cfg(feature = "wasm-engine")]
     pub(crate) fn egress_broker(&self) -> Option<&Arc<crate::egress::EgressBroker>> {
         self.egress_broker.as_ref()
+    }
+
+    #[cfg(feature = "wasm-engine")]
+    pub(crate) fn wasm_recovery(&self) -> Option<&Arc<crate::wasm::WasmRecovery>> {
+        self.wasm_recovery.as_ref()
     }
 
     async fn await_reply<T>(rx: oneshot::Receiver<ActrResult<T>>) -> ActrResult<T> {
@@ -585,6 +592,11 @@ pub(crate) fn spawn_runner_with_mode(
         Workload::Wasm(v2) => v2.egress_broker().cloned(),
         _ => None,
     };
+    #[cfg(feature = "wasm-engine")]
+    let wasm_recovery = match &workload {
+        Workload::Wasm(workload) => Some(workload.recovery().clone()),
+        _ => None,
+    };
     let join = match (mode, workload) {
         (RunnerMode::Interleaved, Workload::Linked(handle)) => {
             tokio::spawn(run_loop_interleaved(handle, rx, dispatch_timeout))
@@ -599,6 +611,8 @@ pub(crate) fn spawn_runner_with_mode(
     ActrHandle {
         #[cfg(feature = "wasm-engine")]
         egress_broker,
+        #[cfg(feature = "wasm-engine")]
+        wasm_recovery,
         #[cfg(all(
             feature = "oci-engine",
             target_os = "linux",

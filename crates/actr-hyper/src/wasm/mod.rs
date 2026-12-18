@@ -8,11 +8,13 @@ pub(crate) mod component_bindings_v2;
 mod error;
 mod host;
 mod host_v2;
+mod recovery;
 mod runtime_limits;
 
 pub use error::WasmError;
 pub use host::WasmHost;
 pub(crate) use host_v2::WasmWorkloadV2;
+pub(crate) use recovery::WasmRecovery;
 #[cfg(feature = "test-utils")]
 pub(crate) use runtime_limits::{
     QuotaPermit as TestWasmQuotaPermit, acquire_instantiate as test_acquire_instantiate_quota,

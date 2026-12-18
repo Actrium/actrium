@@ -254,10 +254,9 @@ pub struct WasmRuntimeLimits {
     pub max_wasm_stack: usize,
     /// Async support stack size (wasmtime fibers). Default 3 MiB.
     pub async_stack_size: usize,
-    /// If set, wasmtime cooperatively yields the guest back to the host every
-    /// `n` fuel instead of trapping on exhaustion — enabling fair interleaving
-    /// under `run_concurrent`. `None` (default) = trap on exhaustion; the
-    /// instance is rebuilt on the next entry (`WasmWorkloadV2::ensure_instance`).
+    /// If set, Wasmtime cooperatively yields every n fuel, using the
+    /// remainder of its original budget when rescheduled. The total budget
+    /// still traps on exhaustion. None (default) disables fuel-based yields.
     pub fuel_async_yield_interval: Option<u64>,
     /// Maximum WASM executable size accepted by the loader. Signed resources
     /// are verified separately under the archive budget.
@@ -540,6 +539,10 @@ pub(crate) async fn node_from_config_file_with_package(
         .hyper
         .as_ref()
         .and_then(|hyper| hyper.wasm_max_fuel_per_invocation);
+    let wasm_yield_interval = raw_runtime
+        .hyper
+        .as_ref()
+        .and_then(|hyper| hyper.wasm_fuel_yield_interval);
     let runtime_config = actr_config::ConfigParser::parse_runtime(raw_runtime, path, package_info)
         .map_err(|e| HyperError::Config(format!("failed to parse runtime config: {e}")))?;
 
@@ -644,6 +647,9 @@ pub(crate) async fn node_from_config_file_with_package(
     // Build HyperConfig with the resolved values.
     let mut hyper_config = HyperConfig::new(&data_dir, trust)
         .with_wasm_fuel_policy(wasm_max_fuel.map(WasmFuelPolicy::PackageCapped));
+    if let Some(interval) = wasm_yield_interval {
+        hyper_config = hyper_config.with_wasm_fuel_yield_interval(interval);
+    }
     if let Some(root) = &hyper_section.storage_root {
         // A relative `storage_root` resolves against the config file's directory,
         // never the process CWD at open time. `base_dir` is absolute (and any
@@ -886,6 +892,14 @@ impl HyperConfig {
     /// Configure the Host's fuel policy independently of its other WASM limits.
     pub fn with_wasm_fuel_policy(mut self, policy: Option<WasmFuelPolicy>) -> Self {
         self.wasm_fuel_policy = policy;
+        self
+    }
+
+    /// Schedule cooperative WASM yields independently of the total fuel policy.
+    pub fn with_wasm_fuel_yield_interval(mut self, interval: NonZeroU64) -> Self {
+        self.wasm_limits
+            .get_or_insert_with(WasmRuntimeLimits::default)
+            .fuel_async_yield_interval = Some(interval.get());
         self
     }
 

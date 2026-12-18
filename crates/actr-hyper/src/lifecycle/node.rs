@@ -1658,6 +1658,50 @@ pub(crate) fn lifecycle_host_abi(
     })
 }
 
+#[cfg(feature = "wasm-engine")]
+fn set_wasm_recovery_context(
+    workload: &Arc<crate::executor::ActrHandle>,
+    builder: BootstrapContextBuilder,
+    credential_state: &CredentialState,
+    session_state: Option<SessionState>,
+    actr_id: &ActrId,
+) {
+    let Some(recovery) = workload.wasm_recovery() else {
+        return;
+    };
+    let workload = Arc::downgrade(workload);
+    let credential_state = credential_state.clone();
+    let actr_id = actr_id.clone();
+    recovery.set_context_factory(Arc::new(move |phase| {
+        let workload = workload.clone();
+        let builder = builder.clone();
+        let credential_state = credential_state.clone();
+        let session_state = session_state.clone();
+        let actr_id = actr_id.clone();
+        Box::pin(async move {
+            let workload = workload
+                .upgrade()
+                .ok_or_else(|| ActrError::Unavailable("actr runner terminated".into()))?;
+            let (actr_id, credential) = if let Some(session) = session_state {
+                let current = session.snapshot().await;
+                (current.actr_id, current.credential)
+            } else {
+                (actr_id, credential_state.credential().await)
+            };
+            let ctx = builder.build_bootstrap(&actr_id, &credential);
+            let request_id = match phase {
+                crate::executor::LifecyclePhase::OnStart => "lifecycle:on_start",
+                crate::executor::LifecyclePhase::OnReady => "lifecycle:on_ready",
+                crate::executor::LifecyclePhase::OnStop => "lifecycle:on_stop",
+            };
+            Ok((
+                lifecycle_invocation(&actr_id, request_id),
+                lifecycle_host_abi(ctx, workload),
+            ))
+        })
+    }));
+}
+
 async fn scoped_actr_call(
     ctx: &crate::context::RuntimeContext,
     request: actr_framework::guest::dynclib_abi::HostCallRawV1,
@@ -4265,9 +4309,17 @@ impl Inner {
             // gates, before starting request-accepting/background loops. Its
             // Err/panic aborts Node::start.
             {
-                let startup_ctx = self
-                    .bootstrap_ctx_builder()
-                    .build_bootstrap(&actr_id, &credential_state.credential().await);
+                let builder = self.bootstrap_ctx_builder();
+                #[cfg(feature = "wasm-engine")]
+                set_wasm_recovery_context(
+                    &self.workload_dispatch,
+                    builder.clone(),
+                    &credential_state,
+                    self.session_state.clone(),
+                    &actr_id,
+                );
+                let startup_ctx =
+                    builder.build_bootstrap(&actr_id, &credential_state.credential().await);
                 let invocation = lifecycle_invocation(&actr_id, "lifecycle:on_start");
                 let call_executor =
                     lifecycle_host_abi(startup_ctx.clone(), self.workload_dispatch.clone());
@@ -5492,6 +5544,14 @@ impl Inner {
         );
 
         {
+            #[cfg(feature = "wasm-engine")]
+            set_wasm_recovery_context(
+                &node_ref.workload_dispatch,
+                bootstrap_ctx_builder.clone(),
+                &credential_state,
+                Some(session_state.clone()),
+                &actr_id,
+            );
             let ready_ctx = bootstrap_ctx_builder
                 .build_bootstrap(&actr_id, &credential_state.credential().await);
             let invocation = lifecycle_invocation(&actr_id, "lifecycle:on_ready");
@@ -5518,43 +5578,75 @@ impl Inner {
             }
         }
 
+        // Fail-closed backends stop admitting RPCs before transport teardown.
+        // At most one backend is present on this Node.
+        let failure: Option<(
+            crate::timer::TimerDefinition,
+            futures_util::future::BoxFuture<'static, Option<&'static str>>,
+        )> = None;
+        #[cfg(feature = "wasm-engine")]
+        let wasm_recovery_failed = node_ref
+            .workload_dispatch
+            .wasm_recovery()
+            .map(|recovery| recovery.failed.clone());
+        #[cfg(feature = "wasm-engine")]
+        let failure = wasm_recovery_failed
+            .clone()
+            .map(|failed| {
+                (
+                    crate::timer::ids::WASM_RECOVERY_REPLY_DRAIN,
+                    Box::pin(async move {
+                        failed.cancelled().await;
+                        Some("WASM Guest recovery failed")
+                    })
+                        as futures_util::future::BoxFuture<'static, Option<&'static str>>,
+                )
+            })
+            .or(failure);
         #[cfg(all(
             feature = "oci-engine",
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        if let Some(oci) = oci {
-            let mut status = oci.status();
+        let failure = oci
+            .map(|oci| {
+                let mut status = oci.status();
+                (
+                    crate::timer::ids::OCI_REPLY_DRAIN,
+                    Box::pin(async move {
+                        status
+                            .wait_for(|phase| *phase == crate::oci::Status::Failed)
+                            .await
+                            .ok()
+                            .map(|_| "OCI Guest failed")
+                    })
+                        as futures_util::future::BoxFuture<'static, Option<&'static str>>,
+                )
+            })
+            .or(failure);
+        if let Some((drain_timer, failed)) = failure {
             let lifetime = shutdown_token.clone();
             let rtc = node_ref.rtc_manager.clone();
             task_handles.push(tokio::spawn(async move {
-                tokio::select! {
+                let reason = tokio::select! {
                     _ = lifetime.cancelled() => return,
-                    failed = status.wait_for(|phase| *phase == crate::oci::Status::Failed) => {
-                        if failed.is_err() {
-                            return;
-                        }
-                    }
-                }
-                tracing::error!("OCI Guest failed, draining its Node's RPC replies");
+                    reason = failed => reason,
+                };
+                let Some(reason) = reason else { return };
+                tracing::error!(reason, "Guest failed, draining its Node's RPC replies");
                 rpc_intake.cancel();
                 let drain = async {
                     let _ = tokio::join!(_inproc_responses_drained, _mailbox_drained);
-                    // Sending on a reliable RTC lane queues data for SCTP.
-                    // Keep the connections alive until those sends drain.
+                    // Keep the connections alive until reliable RPC sends drain.
                     if let Some(rtc) = rtc {
                         rtc.drain_rpc_sends().await;
                     }
                 };
-                if crate::timer::timeout(
-                    crate::timer::ids::OCI_REPLY_DRAIN,
-                    Duration::from_secs(5),
-                    drain,
-                )
-                .await
-                .is_err()
+                if crate::timer::timeout(drain_timer, Duration::from_secs(5), drain)
+                    .await
+                    .is_err()
                 {
-                    tracing::warn!("OCI reply drain exceeded its shutdown deadline");
+                    tracing::warn!("Guest reply drain exceeded its shutdown deadline");
                 }
                 lifetime.cancel();
             }));
@@ -5576,6 +5668,8 @@ impl Inner {
             credential_state,
             session_state: Some(session_state),
             shutdown_token,
+            #[cfg(feature = "wasm-engine")]
+            wasm_recovery_failed,
             #[cfg(all(
                 feature = "oci-engine",
                 target_os = "linux",

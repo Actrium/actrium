@@ -1339,6 +1339,8 @@ files = []
         .unwrap();
         let limits = crate::config::WasmRuntimeLimits {
             invocation_timeout: Duration::from_secs(2),
+            fuel_per_invocation: 100_000_000,
+            fuel_async_yield_interval: Some(1_000_000),
             ..Default::default()
         };
         let host = crate::wasm::WasmHost::compile_with_limits(
@@ -1358,8 +1360,12 @@ files = []
             )
             .await
             .unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_for_bridge = calls.clone();
         let bridge: HostAbiFn = Arc::new(move |operation| {
+            let calls = calls_for_bridge.clone();
             Box::pin(async move {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let HostOperation::ScopedActrCall { dispatch_id, .. } = operation else {
                     panic!("unexpected operation")
                 };
@@ -1381,11 +1387,25 @@ files = []
             caller_id: None,
             request_id: "approved".into(),
         };
+        let lifecycle = InvocationContext {
+            request_id: "test:start".into(),
+            ..invocation.clone()
+        };
+        let lifecycle_bridge: HostAbiFn =
+            Arc::new(|_| Box::pin(async { HostOperationResult::Done }));
+        workload
+            .call_on_start(lifecycle.clone(), &lifecycle_bridge)
+            .await
+            .unwrap();
+        workload
+            .call_on_ready(lifecycle, &lifecycle_bridge)
+            .await
+            .unwrap();
         let scope = RequestScope::root_at(Instant::now() + Duration::from_secs(10));
         let error = workload
             .handle_with_reply(
                 &request,
-                invocation,
+                invocation.clone(),
                 &bridge,
                 None,
                 true,
@@ -1398,6 +1418,15 @@ files = []
         assert!(
             matches!(error, crate::wasm::WasmError::DispatchFailed(ActrError::DeliveryUncertain { operation_id, .. }) if operation_id == "completed-before-timeout")
         );
+        let next = actr_protocol::RpcEnvelope {
+            route_key: "test/stateful".into(),
+            request_id: "approved".into(),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let result = workload.handle(&next, invocation, &bridge).await.unwrap();
+        assert_eq!(result, 0u32.to_le_bytes());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
 

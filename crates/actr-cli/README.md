@@ -416,5 +416,23 @@ can set the fuel policy with `HyperConfig::with_wasm_fuel_policy` independently
 of other WASM limits. Hyper logs when it caps or replaces a Package request.
 Concurrent guest entries share Store-level fuel accounting.
 
+To enable cooperative execution slices, set `wasm_fuel_yield_interval` in
+the Host configuration. The following deployment allows a signed request
+up to 10 billion fuel and schedules a yield every million fuel.
+
+```toml
+[hyper]
+wasm_max_fuel_per_invocation = 10_000_000_000
+wasm_fuel_yield_interval = 1_000_000
+```
+
+The yield interval is independent of the total budget. Wasmtime resumes the
+same Store using the unused part of that budget, while the original invocation
+deadline, cancellation and memory limits remain active. Omitting the interval
+preserves the existing scheduling behavior. An exhausted budget or a fatal
+Guest trap still discards the Store. Before the replacement accepts work,
+Hyper runs its startup lifecycle again. Failure of replacement initialization
+triggers runtime shutdown for restart by the supervisor.
+
 Rebuild source projects that still produce an unversioned
 package before loading or distributing their archives.

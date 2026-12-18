@@ -248,6 +248,14 @@ ceiling. Use `--wasm-fuel-per-invocation` in place of the ceiling flag to set
 a fixed budget. Hyper logs when it caps or replaces a Package request. Size
 the pool for the ceilings and fixed budgets you grant to concurrent Workloads.
 
+For example, on a development VM, use
+`--wasm-fuel-per-invocation 10000000000 --wasm-fuel-yield-interval 1000000`
+on the Workload command. The first option sets a total budget of 10 billion
+fuel per guest entry. The second schedules cooperative yields at one million
+fuel. A yield keeps the same Store and does not extend its deadline or grant
+extra budget. The yield interval also works with a signed Package budget and
+a Host ceiling. The default total budget remains 1,000,000.
+
 When replacing the earlier user units, stop and disable those units first.
 To retain an enrolled pool, move its Agent key, enrollment and journal to
 the new private Agent directory. Move each retained Service's runtime state

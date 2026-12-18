@@ -29,6 +29,7 @@ fn signed_package_fuel_obeys_host_policy_independently_of_other_limits() {
 
     let mut host_limits = default_limits;
     host_limits.max_linear_memory /= 2;
+    host_limits.fuel_async_yield_interval = Some(1_000_000);
     let mut expected = host_limits;
     expected.fuel_per_invocation = requested.get();
     let config = config
@@ -116,7 +117,7 @@ async fn node_from_config_file_dev_only_succeeds() {
         &path,
         format!(
             "{BASE_CONFIG_TOML}[hyper]\ndata_dir = \"{data_dir}\"\n\
-                 wasm_max_fuel_per_invocation = 100_000_000\n                 [hyper.trust]\nkind = \"dev_only\"\n"
+                 wasm_max_fuel_per_invocation = 100_000_000\nwasm_fuel_yield_interval = 1_000_000\n                 [hyper.trust]\nkind = \"dev_only\"\n"
         ),
     )
     .unwrap();
@@ -126,6 +127,17 @@ async fn node_from_config_file_dev_only_succeeds() {
     assert_eq!(
         node.hyper.config.wasm_fuel_policy,
         NonZeroU64::new(100_000_000).map(WasmFuelPolicy::PackageCapped)
+    );
+    assert_eq!(
+        node.hyper
+            .config
+            .resolved_wasm_limits()
+            .fuel_async_yield_interval,
+        Some(1_000_000)
+    );
+    assert_eq!(
+        node.hyper.config.resolved_wasm_limits().fuel_per_invocation,
+        1_000_000
     );
 }
 
