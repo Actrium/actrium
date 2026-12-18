@@ -279,6 +279,10 @@ pub struct RawHyperConfig {
     #[serde(default)]
     pub wasm_max_fuel_per_invocation: Option<NonZeroU64>,
 
+    /// Fuel spent between cooperative WASM yields within the total invocation budget.
+    #[serde(default)]
+    pub wasm_fuel_yield_interval: Option<NonZeroU64>,
+
     /// OCI execution settings supplied by the deployment.
     #[serde(default)]
     pub oci: Option<crate::OciRuntimeConfig>,

@@ -209,6 +209,12 @@ timer_inventory! {
         success: "matching shutdown acknowledgement", interrupt: "Guest exit or teardown cancellation",
         expiry: "return a shutdown timeout", reset: "next operation only", external: false
     },
+    WASM_RECOVERY_REPLY_DRAIN => {
+        id: "wasm.node.recovery_reply_drain", owner: "node", category: FailureDeadline,
+        duration: "5s", arm: "replacement Guest initialization fails and request intake closes",
+        success: "queued replies and SCTP sends drain", interrupt: "node shutdown",
+        expiry: "finish node teardown", reset: "next operation only", external: false
+    },
     OCI_REPLY_DRAIN => {
         id: "oci.node.reply_drain", owner: "node", category: FailureDeadline,
         duration: "5s", arm: "Guest fails and request intake closes",
@@ -514,6 +520,18 @@ timer_inventory! {
         duration: "WIRE_CONNECT_ATTEMPT_TIMEOUT", arm: "one physical wire connect starts",
         success: "wire connect future completes", interrupt: "pool close",
         expiry: "classify attempt as failed and continue policy", reset: "new physical attempt only", external: false
+    },
+    WASM_RECOVERY_INITIALIZATION => {
+        id: "wasm.recovery.initialization", owner: "wasm_host", category: FailureDeadline,
+        duration: "4 * WasmRuntimeLimits.invocation_timeout", arm: "Runner begins replacement Store recovery",
+        success: "replacement Guest is serviceable", interrupt: "ordered workload stop",
+        expiry: "discard the replacement and report unavailable", reset: "next recovery attempt", external: false
+    },
+    WASM_RECOVERY_QUOTA_WAIT => {
+        id: "wasm.recovery.quota_wait", owner: "wasm_host", category: FailureDeadline,
+        duration: "WasmRuntimeLimits.invocation_timeout", arm: "replacement Store awaits process admission",
+        success: "a quota permit is acquired", interrupt: "ordered workload stop",
+        expiry: "reject this recovery attempt with a retryable quota error", reset: "next recovery attempt", external: false
     },
     WASM_INSTANTIATION => {
         id: "wasm.instantiation", owner: "wasm_host", category: FailureDeadline,
