@@ -1046,16 +1046,62 @@ fn publishable_service(publisher: &SigningKey) -> Vec<u8> {
 #[serial]
 async fn verifier_checks_published_packages_and_rechecks_trust_without_restart() {
     let publisher = SigningKey::from_bytes(&[91; 32]);
-    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &publisher);
-    let service_archive = publishable_service(&publisher);
-    let keel = host(KEEL_PROFILE, &[("service.call", true)]);
     let wasm = host(
         WASM_PROFILE,
         &[("actr.receive", true), (WASM_DATA_STREAM_CAPABILITY, true)],
     );
+    check_published_service(
+        &publisher,
+        publishable_service(&publisher),
+        wasm,
+        &["actr.receive", WASM_DATA_STREAM_CAPABILITY],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn verifier_checks_published_oci_permissions_and_rechecks_trust() {
+    use actr_pack::oci::{ACTR_RECEIVE, image_fixture, pack_oci_package};
+    let publisher = SigningKey::from_bytes(&[91; 32]);
+    let dir = tempfile::tempdir().unwrap();
+    let diff_id = format!("sha256:{}", hex::encode(hash_bytes(&[0; 1024])));
+    let mut manifest = image_fixture(dir.path(), diff_id);
+    manifest.actr.publisher = PUBLISHER.into();
+    manifest.actr.name = SERVICE.into();
+    manifest.host.required_capabilities = vec![ACTR_RECEIVE.into()];
+    let mut proto = manifest.files[0].clone();
+    proto.path = "contracts/ping.proto".into();
+    proto.role = "contract".into();
+    proto.media_type = "text/x-protobuf".into();
+    manifest.workload.rpc_contract = Some(proto.path.clone());
+    fs::create_dir(dir.path().join("contracts")).unwrap();
+    fs::write(dir.path().join(&proto.path), PING_PROTO).unwrap();
+    manifest.files.push(proto);
+    let archive = pack_oci_package(
+        manifest,
+        dir.path(),
+        &publisher,
+        std::io::Cursor::new(Vec::new()),
+        Default::default(),
+    )
+    .unwrap()
+    .into_inner();
+    let oci = host(OCI_PROFILE, &[(ACTR_RECEIVE, true)]);
+    check_published_service(&publisher, archive, oci, &[ACTR_RECEIVE]).await;
+}
+
+async fn check_published_service(
+    publisher: &SigningKey,
+    service_archive: Vec<u8>,
+    service_host: HostManifest,
+    capabilities: &[&str],
+) {
+    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], publisher);
+    let keel = host(KEEL_PROFILE, &[("service.call", true)]);
     let rules = PrecheckPolicy {
         assurance_ttl_ms: "30000".into(),
-        host_catalogs: [&keel, &wasm]
+        host_catalogs: [&keel, &service_host]
             .into_iter()
             .map(|host| HostPolicy {
                 workload_profile: host.workload_profile.clone(),
@@ -1073,9 +1119,9 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
     let harness = LoranHarness::start_configured(DEFAULT_TOKEN_TTL, None, false, true, true, None, |dir, config, _| {
         fs::write(dir.join("rules.json"), serde_json::to_vec(&rules).unwrap()).unwrap();
         fs::write(dir.join("keel.json"), serde_json::to_vec(&keel).unwrap()).unwrap();
-        fs::write(dir.join("wasm.json"), serde_json::to_vec(&wasm).unwrap()).unwrap();
+        fs::write(dir.join("service.json"), serde_json::to_vec(&service_host).unwrap()).unwrap();
         let mut file = fs::OpenOptions::new().append(true).open(config).unwrap();
-        writeln!(file, "\n[services.verifier.realms.\"{REALM}\"]\nrules_file = \"rules.json\"\nhost_manifest_files = [\"keel.json\", \"wasm.json\"]").unwrap();
+        writeln!(file, "\n[services.verifier.realms.\"{REALM}\"]\nrules_file = \"rules.json\"\nhost_manifest_files = [\"keel.json\", \"service.json\"]").unwrap();
     }).await;
     let base = harness.base_url();
     let client = test_http_client();
@@ -1111,12 +1157,12 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
         .0,
         StatusCode::OK
     );
-    let front = Reporter::register(&harness, REALM, &front_archive, &publisher, label).await;
+    let front = Reporter::register(&harness, REALM, &front_archive, publisher, label).await;
     let service = Reporter::register_with_access(
         &harness,
         REALM,
         &service_archive,
-        &publisher,
+        publisher,
         label,
         Some(FRONT),
     )
@@ -1132,9 +1178,9 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
     let service_evidence = service.evidence(
         1,
         &service_archive,
-        &wasm,
+        &service_host,
         &rules,
-        &["actr.receive", WASM_DATA_STREAM_CAPABILITY],
+        capabilities,
         &[],
     );
     // An operator-supplied upload key by itself must never earn a passing verdict.
@@ -1183,6 +1229,15 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
         )
         .await;
     }
+    let omitted = service.evidence(2, &service_archive, &service_host, &rules, &[], &[]);
+    rejected(
+        service
+            .post(STATE_PATH, service.wrap(STATE_PATH, omitted))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
+    )
+    .await;
     front.submit(&evidence).await;
     service.submit(&service_evidence).await;
     let batch = async || -> GetApplicationAssuranceResponse {

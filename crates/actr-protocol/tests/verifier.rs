@@ -332,8 +332,14 @@ fn weaker_result_orders_deep_green_light_green_unknown_and_red() {
 
 #[test]
 fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverified_package() {
+    for (profile, isolation) in [(WASM_PROFILE, "wasm"), (OCI_PROFILE, "oci")] {
+        check_package_policy(profile, isolation);
+    }
+}
+
+fn check_package_policy(profile: &str, isolation: &str) {
     let manifest = HostManifest {
-        workload_profile: WASM_PROFILE.into(),
+        workload_profile: profile.into(),
         artifacts: [(
             "actr".into(),
             HostArtifact::File {
@@ -350,7 +356,7 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
     let policy = PrecheckPolicy {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: vec![HostPolicy {
-            workload_profile: WASM_PROFILE.into(),
+            workload_profile: profile.into(),
             host_build_digest: hex::encode(manifest.build_digest()),
             catalog_digest: hex::encode(manifest.catalog_digest()),
             capability_classes: [
@@ -364,7 +370,7 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
     let make_evidence = |capability: &str| SubmitActrStateEvidenceRequest {
         layout_version: LAYOUT_VERSION,
         workload: Some(WorkloadFacts {
-            profile: WASM_PROFILE.into(),
+            profile: profile.into(),
             artifact_digest: vec![7; 32].into(),
             ..Default::default()
         }),
@@ -378,7 +384,7 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
         }),
         host: Some(HostFacts {
             host_build_digest: Some(manifest.build_digest().to_vec().into()),
-            isolation_profile: "wasm".into(),
+            isolation_profile: isolation.into(),
             debug_enabled: None,
         }),
         ..Default::default()
@@ -410,6 +416,13 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
                 .any(|f| f.code == "UNVERIFIED_PACKAGE_ARTIFACT")
         );
     }
+
+    let (result, findings) = loaded.evaluate(&make_evidence("net.https"), true, false);
+    assert_eq!(result, AssuranceResult::Uncontrolled);
+    assert_eq!(findings[0].code, "POSSIBLE_EGRESS");
+    let (result, findings) = loaded.evaluate(&make_evidence("actr.stream.send"), true, false);
+    assert_eq!(result, AssuranceResult::Unknown);
+    assert_eq!(findings[0].code, "UNCLASSIFIED_CAPABILITY");
 
     // Unverified package + red capability => UNCONTROLLED (red still wins)
     let red = make_evidence("net.https");

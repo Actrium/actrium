@@ -36,7 +36,7 @@ pub(super) async fn check(
     else {
         return Err(Error::Invalid);
     };
-    if !matches!(workload.profile.as_str(), WASM_PROFILE | KEEL_PROFILE) {
+    if !supports_precheck(&workload.profile) {
         return Ok(false);
     }
     let reported_digest = hex::encode(&workload.artifact_digest);
@@ -75,8 +75,7 @@ pub(super) async fn check(
     {
         return Err(Error::Invalid);
     }
-    // Components come from the signed capability list of a Keel Guest. A WASM
-    // package has none.
+    // Only Keel Guests have a signed component list.
     let reported: Vec<&str> = capabilities.components.iter().map(String::as_str).collect();
     let mut verified = match (workload.profile.as_str(), components) {
         (KEEL_PROFILE, Some(components)) => components.iter().map(String::as_str).collect(),

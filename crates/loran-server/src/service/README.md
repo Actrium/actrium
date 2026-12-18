@@ -25,10 +25,22 @@ Generate the WASM capability catalog next to the deployed executable. Use the de
 ```sh
 /path/to/actr verifier host-catalog > /path/to/host-capability-catalog.json
 /path/to/actr verifier host-manifest > wasm-host.json
+/path/to/actr verifier host-catalog --oci > /path/to/oci-host-capability-catalog.json
+/path/to/actr verifier host-manifest --oci > oci-host.json
 /path/to/actr verifier host-manifest --actrium-app /path/to/Actrium.app > keel-host.json
 /path/to/actr verifier host-manifest --actrium-windows-dir /path/to/windows-payload > keel-windows-host.json
 /path/to/actr verifier policy-digest rules.json
 ```
+
+For OCI, run the export on the deployed Linux `actr` built with `oci-engine`.
+Keep the OCI catalog next to the executable, separate from the WASM catalog.
+Add `oci-host.json` to `host_manifest_files` and a matching `actr.container/1` entry to the
+new policy's `host_catalogs`. Classify signed permissions individually. For example, an
+inbound-only service can qualify with `actr.receive` classified as `NO_EGRESS`.
+Review outbound permissions such as `actr.call`, `actr.stream.send`, `net.http` and
+`net.https` for `POSSIBLE_EGRESS`. Unclassified permissions prevent a passing result.
+A clean precheck covers the package declarations. It does not attest the running
+container, supervisor or external runtime tools.
 
 Generate the Windows manifest from the final installer payload or installed directory. It includes
 the Windows capability catalog, application binaries, and RNW renderer and bundle. Use the actual
@@ -65,4 +77,4 @@ Hyper submits state evidence to `POST /verifier/v1/actr-state`. Actrium Discover
 
 Assurance validation allows a signed issue time to be up to one second ahead of the local clock. The signed expiry is enforced without a grace period.
 
-The Verifier returns `MEMBERS_UNCONFIRMED` for the application. Actrium verifies each signed node conclusion and summarizes the observed packages locally. An authenticated connection identifies its endpoints. The rest of the graph shows Profile declarations and discovered candidates. Missing instances, incomplete discovery or missing conclusions prevent a complete local precheck. Package verification requires a fixed digest in the signed App Profile. The Verifier checks `services.packages.artifacts` first. For Keel and WASM it can also verify a published archive in the local package store against a trusted Publisher Registry key. An upload key alone does not establish trust.
+The Verifier returns `MEMBERS_UNCONFIRMED` for the application. Actrium verifies each signed node conclusion and summarizes the observed packages locally. An authenticated connection identifies its endpoints. The rest of the graph shows Profile declarations and discovered candidates. Missing instances, incomplete discovery or missing conclusions prevent a complete local precheck. Package verification requires a fixed digest in the signed App Profile. The Verifier checks `services.packages.artifacts` first. For Keel, WASM and OCI it can also verify a published archive in the local package store against a trusted Publisher Registry key. An upload key alone does not establish trust.

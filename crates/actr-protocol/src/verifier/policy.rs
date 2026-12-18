@@ -7,9 +7,15 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const WASM_PROFILE: &str = "actr.component/1";
+pub const OCI_PROFILE: &str = "actr.container/1";
 pub const KEEL_PROFILE: &str = "keel.guest/1";
 pub const NATIVE_PROFILE: &str = "actr.native/1";
 pub const LINKED_PROFILE: &str = "actr.linked/1";
+
+/// Workloads with signed package permissions understood by the Verifier.
+pub fn supports_precheck(profile: &str) -> bool {
+    matches!(profile, WASM_PROFILE | OCI_PROFILE | KEEL_PROFILE)
+}
 
 /// Legacy WASM RPC / Tell / Discover host bridge available when scoped egress
 /// is inactive.
@@ -70,9 +76,9 @@ pub struct HostManifest {
 impl HostManifest {
     pub fn validate(&self) -> Result<(), String> {
         self.catalog.validate()?;
-        if !matches!(self.workload_profile.as_str(), WASM_PROFILE | KEEL_PROFILE)
+        if !supports_precheck(&self.workload_profile)
             || self.artifacts.is_empty()
-            || (self.workload_profile == WASM_PROFILE
+            || (matches!(self.workload_profile.as_str(), WASM_PROFILE | OCI_PROFILE)
                 && (self.artifacts.len() != 1
                     || !matches!(self.artifacts.get("actr"), Some(HostArtifact::File { .. }))
                     || !self.catalog.components.is_empty()))
@@ -153,7 +159,7 @@ impl PrecheckPolicy {
         self.ttl()?;
         let mut seen = BTreeSet::new();
         for host in &self.host_catalogs {
-            if !matches!(host.workload_profile.as_str(), WASM_PROFILE | KEEL_PROFILE)
+            if !supports_precheck(&host.workload_profile)
                 || decode_digest(&host.host_build_digest).is_none()
                 || decode_digest(&host.catalog_digest).is_none()
                 || !seen.insert(host_key(host))
@@ -297,7 +303,7 @@ impl LoadedPolicy {
         };
         match workload.profile.as_str() {
             NATIVE_PROFILE | LINKED_PROFILE => return unknown("NATIVE_RUNTIME"),
-            WASM_PROFILE | KEEL_PROFILE => {}
+            profile if supports_precheck(profile) => {}
             _ => return unknown("UNKNOWN_PROFILE"),
         }
         let (Some(build), Some(catalog)) = (&host.host_build_digest, &capabilities.catalog_digest)
