@@ -712,35 +712,17 @@ class RealmServiceInvoker(
         connection: Connection,
         serviceType: ActrType,
         profile: JSONObject,
-    ): String {
-        fun array(values: List<String>) = values.joinToString(", ", "[", "]") { tomlLiteral(it) }
-        val type = "${serviceType.publisher}/${serviceType.name}@${serviceType.version}"
-        val base = """
-            edition = 1
-            [signaling]
-            url = ${tomlLiteral(connection.signalingUrl)}
-            [issuer_endpoint]
-            url = ${tomlLiteral(connection.issuerUrl)}
-            [deployment]
-            realm = ${tomlLiteral(connection.realm)}
-            [hyper]
-            data_dir = ${tomlLiteral(directory.path)}
-            [discovery]
-            visible = false
-            [webrtc]
-            stun_urls = ${array(connection.stunUrls)}
-            turn_urls = ${array(connection.turnUrls)}
-            [[acl.rules]]
-            permission = "allow"
-            type = ${tomlLiteral(type)}
-            realm = "self"
-            [[trust]]
-            kind = "static"
-            pubkey_b64 = ${tomlLiteral(profile.getString("trustedFrontKeyBase64"))}
-        """.trimIndent()
-        val verifier = verifierToml(profile)
-        return if (verifier == null) base else base + "\n\n" + verifier
-    }
+    ): String = runtimeConfig(
+        signalingUrl = connection.signalingUrl,
+        issuerUrl = connection.issuerUrl,
+        realm = connection.realm,
+        dataDir = directory.path,
+        serviceType = "${serviceType.publisher}/${serviceType.name}@${serviceType.version}",
+        stunUrls = connection.stunUrls,
+        turnUrls = connection.turnUrls,
+        trustedKeyBase64 = profile.getString("trustedFrontKeyBase64"),
+        verifier = verifierConfig(profile),
+    )
 
     private fun actrType(value: String): ActrType {
         val publisher = value.substringBefore('/')
@@ -881,28 +863,78 @@ private fun tomlLiteral(value: String): String {
     return out.toString()
 }
 
+/** The Verifier the core accepted with the App Profile. */
+internal data class VerifierConfig(
+    val url: String,
+    val publicKey: String,
+    val policyDigest: String,
+    val profileSequence: ULong,
+)
+
 /**
- * The `[verifier]` table for the Front runtime, mirroring the macOS
- * `RealmServiceBinding.configuration`. The signed App Profile carries the
- * Verifier; without this table `shared.verifier` stays unset and every
- * assurance query returns `VERIFIER_NOT_CONFIGURED`.
+ * Reads the Verifier copied from the core-accepted `AppProfileInfo` into the
+ * profile JSON. An incomplete object throws: starting the runtime without a
+ * Verifier would silently turn every assurance query into
+ * `VERIFIER_NOT_CONFIGURED`.
  */
-internal fun verifierToml(profile: JSONObject): String? {
-    val body = runCatching { JSONObject(profile.getString("verifiedProfileBody")) }.getOrNull()
-        ?: return null
-    val verifier = body.optJSONObject("verifier") ?: return null
-    val url = verifier.optString("url")
-    val publicKey = verifier.optString("public_key")
-    val policyDigest = verifier.optString("policy_digest")
-    if (url.isEmpty() || publicKey.isEmpty() || policyDigest.isEmpty()) return null
-    val sequence = body.optLong("sequence", 0).takeIf { it > 0 }
-        ?: profile.optString("profileSequence").toLongOrNull()?.takeIf { it > 0 }
-        ?: return null
-    return """
+internal fun verifierConfig(profile: JSONObject): VerifierConfig? {
+    val verifier = profile.optJSONObject("verifier") ?: return null
+    val sequence = profile.getString("profileSequence").toULongOrNull()
+        ?: throw IllegalArgumentException("profileSequence is not an unsigned integer")
+    return VerifierConfig(
+        url = verifier.getString("url"),
+        publicKey = verifier.getString("publicKey"),
+        policyDigest = verifier.getString("policyDigest"),
+        profileSequence = sequence,
+    )
+}
+
+/**
+ * The Service runtime's actr.toml. `[verifier]` mirrors the macOS
+ * `RealmServiceBinding.configuration` so assurance queries can reach the
+ * Verifier; without it `shared.verifier` stays unset.
+ */
+internal fun runtimeConfig(
+    signalingUrl: String,
+    issuerUrl: String,
+    realm: String,
+    dataDir: String,
+    serviceType: String,
+    stunUrls: List<String>,
+    turnUrls: List<String>,
+    trustedKeyBase64: String,
+    verifier: VerifierConfig?,
+): String {
+    fun array(values: List<String>) = values.joinToString(", ", "[", "]") { tomlLiteral(it) }
+    val base = """
+        edition = 1
+        [signaling]
+        url = ${tomlLiteral(signalingUrl)}
+        [issuer_endpoint]
+        url = ${tomlLiteral(issuerUrl)}
+        [deployment]
+        realm = ${tomlLiteral(realm)}
+        [hyper]
+        data_dir = ${tomlLiteral(dataDir)}
+        [discovery]
+        visible = false
+        [webrtc]
+        stun_urls = ${array(stunUrls)}
+        turn_urls = ${array(turnUrls)}
+        [[acl.rules]]
+        permission = "allow"
+        type = ${tomlLiteral(serviceType)}
+        realm = "self"
+        [[trust]]
+        kind = "static"
+        pubkey_b64 = ${tomlLiteral(trustedKeyBase64)}
+    """.trimIndent()
+    if (verifier == null) return base
+    return base + "\n\n" + """
         [verifier]
-        url = ${tomlLiteral(url)}
-        public_key = ${tomlLiteral(publicKey)}
-        policy_digest = ${tomlLiteral(policyDigest)}
-        profile_sequence = $sequence
+        url = ${tomlLiteral(verifier.url)}
+        public_key = ${tomlLiteral(verifier.publicKey)}
+        policy_digest = ${tomlLiteral(verifier.policyDigest)}
+        profile_sequence = ${verifier.profileSequence}
     """.trimIndent()
 }
