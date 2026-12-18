@@ -18,6 +18,7 @@ const UNSCOPED_SERVICE: &str = "precheck-unscoped-service";
 const HTTPS_SERVICE: &str = "precheck-https-service";
 const UI_FRONT: &str = "precheck-ui-front";
 const PUBLISHER: &str = "example.test";
+const PING_PROTO: &[u8] = b"syntax = \"proto3\"; package check; message Ping { string text = 1; } service Echo { rpc Ping(Ping) returns (Ping); }";
 
 fn signed_front_archive(
     program: &str,
@@ -64,10 +65,7 @@ fn signed_front_archive(
         },
     );
     let mut payloads = std::collections::BTreeMap::new();
-    payloads.insert(
-        "contracts/ping.proto".into(),
-        b"syntax = \"proto3\"; package check; message Ping { string text = 1; } service Echo { rpc Ping(Ping) returns (Ping); }".to_vec(),
-    );
+    payloads.insert("contracts/ping.proto".into(), PING_PROTO.to_vec());
     payloads.insert(
         "workload/capabilities.json".into(),
         serde_json::to_vec(&json!({
@@ -153,7 +151,7 @@ actr_type = {actr_type:?}
 }
 
 fn host(profile: &str, names: &[(&str, bool)]) -> HostManifest {
-    let name = if profile == WASM_PROFILE {
+    let name = if matches!(profile, WASM_PROFILE | OCI_PROFILE) {
         "actr"
     } else {
         "Contents/MacOS/Actrium"
@@ -205,7 +203,12 @@ impl Reporter {
         label: &str,
         allowed_from: Option<&str>,
     ) -> Self {
-        let package = actr_pack::inspect_actr_package(archive).unwrap();
+        let package = actr_pack::inspect_actr_package(archive).unwrap_or_else(|_| {
+            actr_pack::oci::OciArchive::snapshot(archive, Default::default())
+                .unwrap()
+                .metadata()
+                .clone()
+        });
         let kind = ActrType::from_program_identity(&package.manifest.actr_type()).unwrap();
         let key = actr_key(&format!("{}/{}", kind.publisher, kind.name));
         let mut request = RegisterRequest {
@@ -317,7 +320,11 @@ impl Reporter {
                 profile: host.workload_profile.clone(),
                 version: Some("1.0.0".into()),
                 artifact_digest: hash_bytes(archive).to_vec().into(),
-                host_api: Some("^1.0.0".into()),
+                host_api: Some(if host.workload_profile == OCI_PROFILE {
+                    "1.0.0".into()
+                } else {
+                    "^1.0.0".into()
+                }),
             }),
             capabilities: Some(CapabilityFacts {
                 catalog_digest: Some(host.catalog_digest().to_vec().into()),
@@ -332,7 +339,11 @@ impl Reporter {
             }),
             host: Some(HostFacts {
                 host_build_digest: Some(host.build_digest().to_vec().into()),
-                isolation_profile: host.workload_profile.clone(),
+                isolation_profile: if host.workload_profile == OCI_PROFILE {
+                    "oci".into()
+                } else {
+                    host.workload_profile.clone()
+                },
                 debug_enabled: None,
             }),
         };

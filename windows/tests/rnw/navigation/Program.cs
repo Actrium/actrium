@@ -13,14 +13,17 @@ internal static partial class Program
     {
         var privateClose = args is ["--private-close"];
         var libraryPages = args is ["--library-pages", _, _];
+        var webFocus = args is ["--web-focus", _];
         var webTabsOnly = args is ["--web-tabs"];
-        if (!privateClose && !webTabsOnly && args.Length != 3)
+        if (!privateClose && !webFocus && !webTabsOnly && args.Length != 3)
             throw new ArgumentException("Expected a trusted profile, a signed Guest and the portable Helper path.");
         var assembly = Assembly.Load("Actrium");
         var pathsType = assembly.GetType("Actrium.Windows.WindowsAppPaths", throwOnError: true)!;
         var profileVariable = (string)pathsType.GetField("UserDataRootEnvironmentVariable")!.GetRawConstantValue()!;
         if (privateClose)
             return PrivateWindowStorageProbe.Run(assembly, profileVariable);
+        if (webFocus)
+            return RunWebFocusProbe(assembly, profileVariable, args[1]);
         if (libraryPages)
             return RunLibraryPagesProbe(assembly, profileVariable, args[1], args[2]);
 
@@ -30,10 +33,24 @@ internal static partial class Program
             Environment.SetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER", args[2]);
         ApplicationConfiguration.Initialize();
 
-        var optionsType = assembly.GetType("Actrium.Windows.WindowsStartupOptions", throwOnError: true)!;
         var firstPage = WritePage(profile, "initial.html");
         var nextPage = WritePage(profile, "next.html");
-        var options = optionsType.GetMethod("FromArgs")!.Invoke(null, [new[] { "--url", firstPage, "--url", nextPage }]);
+        return RunNavigationProbe(assembly, firstPage, async form =>
+        {
+            await VerifyWebTabSwitchAsync(form, firstPage, nextPage);
+            if (webTabsOnly)
+                return;
+            await SelectedFileCapabilityProbe.RunAsync(form, profile);
+            await VerifyNavigationAsync(form, new Uri(args[1]).AbsoluteUri, firstPage, nextPage);
+            Console.WriteLine("[ok] Guest keeps the same active tab and address while the old WebView attempts navigation or opens a popup");
+        }, nextPage);
+    }
+
+    private static int RunNavigationProbe(Assembly assembly, string firstPage, Func<Form, Task> verify, string? secondPage = null)
+    {
+        var optionsType = assembly.GetType("Actrium.Windows.WindowsStartupOptions", throwOnError: true)!;
+        string[] urls = secondPage is null ? ["--url", firstPage] : ["--url", firstPage, "--url", secondPage];
+        var options = optionsType.GetMethod("FromArgs")!.Invoke(null, [urls]);
         var formType = assembly.GetType("Actrium.Windows.MainForm", throwOnError: true)!;
         using var form = (Form)Activator.CreateInstance(formType, options)!;
         var result = 1;
@@ -41,13 +58,7 @@ internal static partial class Program
         {
             try
             {
-                await VerifyWebTabSwitchAsync(form, firstPage, nextPage);
-                if (!webTabsOnly)
-                {
-                    await SelectedFileCapabilityProbe.RunAsync(form, profile);
-                    await VerifyNavigationAsync(form, new Uri(args[1]).AbsoluteUri, firstPage, nextPage);
-                    Console.WriteLine("[ok] Guest keeps the same active tab and address while the old WebView attempts navigation or opens a popup");
-                }
+                await verify(form);
                 result = 0;
             }
             catch (Exception error)
@@ -118,11 +129,18 @@ internal static partial class Program
         }, "The initial web page did not open.");
         var tab = activeTab.GetValue(form)!;
         var browser = webView!.CoreWebView2;
+        var find = (Control)formType.GetField("findBar", PrivateInstance)!.GetValue(form)!;
+        formType.GetMethod("OpenFindBar", PrivateInstance)!.Invoke(form, null);
+        if (!find.Visible)
+            throw new InvalidOperationException("Find did not open on the initial web page.");
+        toolbar.GetType().GetMethod("FocusAddress")!.Invoke(toolbar, null);
         Navigate(guest);
         await WaitForAsync(() => Value(tab, "ActrContent") is not null || Value(tab, "ActrOpenError") is not null,
             "The signed Guest did not take over the tab.");
         if (Value(tab, "ActrOpenError") is string guestError)
             throw new InvalidOperationException($"The signed Guest failed to open: {guestError}.");
+        if (find.Visible)
+            throw new InvalidOperationException("Find remained attached to the hidden WebView after Guest activation.");
 
         await VerifyThumbnailAsync(tab);
         await VerifyBlockedPopupAsync(form, browser, nextPage);

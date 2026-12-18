@@ -78,6 +78,7 @@ internal static partial class Program
         SeedLibrary(assembly, page);
         await (Task)form.GetType().GetMethod("RefreshLibraryAsync", PrivateInstance)!.Invoke(form, [history, historySession])!;
         CheckLibrary(LibraryItems(historySession).Length == 200, "History should have 200 visits on its first page.");
+        await VerifyOverviewFocusAsync(form, history);
         await LibraryRequestAsync(form, history, "library.page", new { index = 1 });
         var older = LibraryItems(historySession).Single();
         CheckLibrary((string?)Value(older, "Title") == "Visit 0", "The second page should contain the oldest visit.");
@@ -125,6 +126,91 @@ internal static partial class Program
         CheckLibrary(!helper.HasExited, "The shared Helper should remain available to the history tab.");
         await CloseLibraryProbeTabAsync(form, history);
         await WaitForAsync(() => helper.HasExited, "The shared Helper should exit after both system tabs close.");
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint GetFocus();
+
+    private static void VerifyToolbarGap(Form form, Control content)
+    {
+        const int WmLeftButtonDown = 0x0201, WmLeftButtonUp = 0x0202;
+        Control Field(Control owner, string name) =>
+            (Control)owner.GetType().GetField(name, PrivateInstance)!.GetValue(owner)!;
+        var toolbar = Field(form, "toolbar");
+        var add = Field(toolbar, "newTabButton");
+        var overview = Field(toolbar, "overviewButton");
+        var gap = ((add.Right + overview.Left) / 2) | (toolbar.Height / 2 << 16);
+        var focused = GetFocus();
+        CheckLibrary(content.ContainsFocus, "History must have focus before clicking the toolbar gap.");
+        SendMessage(toolbar.Handle, WmLeftButtonDown, 1, gap);
+        SendMessage(toolbar.Handle, WmLeftButtonUp, 0, gap);
+        CheckLibrary(GetFocus() == focused, "The gap between New Tab and Overview stole focus.");
+    }
+
+    private static async Task VerifyOverviewFocusAsync(Form form, object history)
+    {
+        const int WmKeyDown = 0x0100, WmKeyUp = 0x0101;
+        var renderer = Value(history, "RendererPresentation")!;
+        var content = (Control)Value(renderer, "Content")!;
+        var capture = renderer.GetType().GetMethod("CaptureSnapshotAsync")!;
+        async Task<byte[]> FrameAsync()
+        {
+            // The native focus ring is drawn asynchronously in the Helper process.
+            await Task.Delay(500);
+            using var frame = await (Task<Bitmap>)capture.Invoke(renderer, null)!;
+            using var stream = new MemoryStream();
+            frame.Save(stream, System.Drawing.Imaging.ImageFormat.Bmp);
+            return stream.ToArray();
+        }
+
+        async Task RoundTripAsync()
+        {
+            form.GetType().GetMethod("ShowTabOverview", PrivateInstance)!.Invoke(form, null);
+            CheckLibrary(!content.ContainsFocus, "Overview did not take focus from history.");
+            form.GetType().GetMethod("HideTabOverview", PrivateInstance)!.Invoke(form, null);
+            await WaitForAsync(() => content.ContainsFocus && !content.Focused, "History did not regain keyboard input.");
+        }
+
+        var initial = await FrameAsync();
+        await RoundTripAsync();
+        CheckLibrary(initial.SequenceEqual(await FrameAsync()), "Overview selected a history control.");
+
+        void PressTab()
+        {
+            var window = GetFocus();
+            SendMessage(window, WmKeyDown, (int)Keys.Tab, 1);
+            SendMessage(window, WmKeyUp, (int)Keys.Tab, 1);
+        }
+
+        VerifyToolbarGap(form, content);
+        PressTab();
+        var first = await FrameAsync();
+        CheckLibrary(!initial.SequenceEqual(first), "Tab should move focus into history.");
+        // Restoring the first control could mask a fallback to first-control navigation.
+        PressTab();
+        var tabbed = await FrameAsync();
+        CheckLibrary(!first.SequenceEqual(tabbed) && !initial.SequenceEqual(tabbed), "Tab did not advance in history.");
+        await RoundTripAsync();
+        CheckLibrary(tabbed.SequenceEqual(await FrameAsync()), "Overview lost keyboard focus.");
+        VerifyRendererShortcut(form, renderer, content);
+    }
+
+    private static void VerifyRendererShortcut(Form form, object renderer, Control content)
+    {
+        var message = (int)renderer.GetType().GetField("ShortcutMessage",
+            BindingFlags.NonPublic | BindingFlags.Static)!.GetRawConstantValue()!;
+        var toolbar = form.GetType().GetField("toolbar", PrivateInstance)!.GetValue(form)!;
+        var address = (TextBox)toolbar.GetType().GetField("addressBox", PrivateInstance)!.GetValue(toolbar)!;
+        var focusAddress = (int)(Keys.Control | Keys.L);
+        SendMessage(form.Handle, (uint)message, focusAddress, 0);
+        CheckLibrary(content.ContainsFocus, "A shortcut from a detached renderer took focus.");
+        SendMessage(form.Handle, (uint)message, focusAddress, content.Handle);
+        CheckLibrary(address.Focused && address.SelectedText == HistoryAddress, "Renderer Ctrl+L did not select the address.");
+        SendMessage(form.Handle, (uint)message, (int)(Keys.Control | Keys.Shift | Keys.A), content.Handle);
+        CheckLibrary(address.Focused, "A late shortcut took focus back from the address field.");
     }
 
     private static async Task VerifyLateThumbnailAsync(Form form, object tab)

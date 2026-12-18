@@ -602,9 +602,10 @@ async fn publish(
         publisher_key(&manifest, &headers).await?
     };
     let validated = Arc::clone(&uploads);
-    let (mut file, index, manifest) = spawn_blocking(move || {
+    let (mut file, index, manifest, components) = spawn_blocking(move || {
         verify(&mut file, &manifest, &key, &index, &validated.directory)?;
-        Ok::<_, PackError>((file, index, manifest))
+        let components = loran_packages::verified_keel_components(&file, &manifest);
+        Ok::<_, PackError>((file, index, manifest, components))
     })
     .await
     .map_err(internal)?
@@ -626,15 +627,31 @@ async fn publish(
         ));
     }
 
-    spawn_blocking(move || {
+    let (index, receipt) = spawn_blocking(move || {
         let _permit = permit;
         catalog::register(&uploads.directory, &index.archive_sha256, &entry)?;
         uploads.pending.publish(&uploads.store, &index, &mut file)?;
-        Ok::<_, PackError>(uploads.receipt(&index))
+        let receipt = uploads.receipt(&index);
+        Ok::<_, PackError>((index, receipt))
     })
     .await
     .map_err(internal)?
-    .map_err(invalid_package)
+    .map_err(invalid_package)?;
+    // The index has already committed. On a failed write the Verifier will
+    // fully verify this archive on first use, just like an older publication.
+    if let Err(error) = super::super::verifier::record_publication(
+        get_database().get_pool(),
+        &index.archive_sha256,
+        index.archive_size,
+        &STANDARD.encode(key.as_bytes()),
+        &manifest,
+        components.as_deref(),
+    )
+    .await
+    {
+        tracing::warn!(%error, digest = %index.archive_sha256, "Could not persist verified package metadata");
+    }
+    Ok(receipt)
 }
 
 async fn upload(

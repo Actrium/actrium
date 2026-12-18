@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     /// Currently focused browser view model
     @Published var focusedViewModel: BrowserViewModel?
 
+    private let zoomMenu = ZoomMenu()
     private var cancellables = Set<AnyCancellable>()
     private var pendingCapabilityPrompts: [UUID: Set<String>] = [:]
 
@@ -43,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         // Setup notification listeners before creating windows
         setupNotifications()
+        zoomMenu.install(delegate: self)
 
         // Create initial window
         createNewWindow()

@@ -389,7 +389,7 @@ if ! rg -q 'BrowserTabOverviewPolicy' windows/tests/Program.cs; then
   print_failure "Windows tests do not exercise tab overview policy"
 fi
 
-for tab_lifecycle_call in CreateAndActivateTabAsync CloseTabAsync ReopenClosedTab DuplicateActiveTab RequestNewWindow BrowserClosedTabStack ActivateTab SyncTabStrip ActivateNextTab ActivatePreviousTab ActivateTabAtIndex; do
+for tab_lifecycle_call in CreateTabAsync CloseTabAsync ReopenClosedTab DuplicateActiveTab RequestNewWindow BrowserClosedTabStack ActivateTab SyncTabStrip ActivateNextTab ActivatePreviousTab ActivateTabAtIndex; do
   if ! rg -q "$tab_lifecycle_call" windows/src/MainForm.cs; then
     print_failure "Windows shell is missing tab lifecycle behavior: $tab_lifecycle_call"
   fi
@@ -607,7 +607,8 @@ if ! rg -q 'CoreWebView2Environment.CreateAsync' windows/src/MainForm.cs; then
   print_failure "Windows shell does not create an explicit WebView2 environment"
 fi
 
-if ! rg -q 'EnsureCoreWebView2Async\(await GetWebViewEnvironmentAsync\(\)\)' windows/src/MainForm.cs; then
+if ! rg -q 'var environment = await GetWebViewEnvironmentAsync\(\)' windows/src/MainForm.cs ||
+   ! rg -q 'EnsureCoreWebView2Async\(environment\)' windows/src/MainForm.cs; then
   print_failure "Windows shell does not initialize WebView2 tabs with the shared profile environment"
 fi
 
