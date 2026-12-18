@@ -202,10 +202,10 @@ async fn check_external(configured: bool) -> Result<()> {
     let package = prepare().await?;
     assert_eq!(package.service.sha256, digest);
     let values = crate::protocol::WorkloadConfig::default();
-    let check = crate::workload_config::validate(
+    let check = asp_protocol::artifact::network_grants(
         &std::fs::File::open(catalog.path(&digest)?)?,
         &values,
-        None,
+        &digest,
     );
     assert_eq!(check.is_err(), configured);
     task.abort();
