@@ -163,6 +163,7 @@ impl ActrCmd {
         }
     }
 
+    #[cfg(feature = "wasm-engine")]
     pub(crate) fn reject(self, error: ActrError) {
         match self {
             Self::Dispatch { reply, .. } => {
