@@ -1,5 +1,4 @@
 import React, { useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { GuestFocusContext } from '../../packages/actrium/src/runtime-host/GuestPressable';
 import { UIManager, View, findNodeHandle } from 'react-native';
 import { DocumentSelectionContext } from '../../packages/actrium/src/runtime-host/DocumentSelectionSurface';
 import { createDocumentSelection } from '../../packages/actrium/src/runtime-host/document-selection';
@@ -11,7 +10,6 @@ function primaryMouse(event) {
 
 export function GuestSelectionSurface({ children, writeText }) {
   const view = useRef(null);
-  const [focusVisible, setFocusVisible] = useState(false);
   const available = useRef(false);
   const [copyFocus, setCopyFocus] = useState(false);
   const selection = useMemo(() => createDocumentSelection(selected => {
@@ -22,10 +20,6 @@ export function GuestSelectionSurface({ children, writeText }) {
 
   function onKeyDown(event) {
     const { key, ctrlKey, altKey, shiftKey, metaKey } = event.nativeEvent;
-    if (key === 'Tab' && !ctrlKey && !altKey && !metaKey) {
-      // Tabbing around a single control need not dispatch another focus event.
-      setFocusVisible(true);
-    }
     if (available.current && ctrlKey && !altKey && !shiftKey && !metaKey && key?.toLowerCase() === 'c') {
       selection.copy(writeText);
     }
@@ -47,13 +41,11 @@ export function GuestSelectionSurface({ children, writeText }) {
       onBlur={event => {
         if (event.target === event.currentTarget) setCopyFocus(false);
       }}
-      onFocusCapture={event => setFocusVisible(event.nativeEvent?.focusVisible === true)}
       onPointerDownCapture={(event) => {
-        setFocusVisible(false);
         if (primaryMouse(event)) selection.clear();
       }}
       onPointerUp={focusSelection}>
-      <GuestFocusContext.Provider value={focusVisible}>{children}</GuestFocusContext.Provider>
+      {children}
     </View>
   </DocumentSelectionContext.Provider>;
 }

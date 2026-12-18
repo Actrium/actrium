@@ -117,16 +117,60 @@ function Build-RendererLibrary([string] $project, [string] $library) {
     Copy-Item -LiteralPath $built -Destination (Join-Path $out $library) -Force
 }
 
-function Update-TextSelection([string] $workspace) {
+# When a generated workspace contains an older patch, rebuild its inputs from
+# the locked package. Never stack a new diff on top of a previous implementation.
+function Update-CachedRnwPatch([string] $workspace, [string] $patch, [string[]] $patches) {
+    $package = "react-native-windows"
+    $entry = & node -p "JSON.stringify(require(process.argv[1]).packages['node_modules/$package'])" "$workspace/package-lock.json" |
+        ConvertFrom-Json
+    if ($entry.version -ne $rnwVersion -or !$entry.integrity) { throw "Missing locked $package@$rnwVersion." }
+
+    $stage = (New-Item -ItemType Directory -Force "$workspace/patch-source").FullName.Replace('\','/')
+    Invoke-Checked npm @('pack', "$package@$rnwVersion", '--prefer-offline', '--ignore-scripts', '--silent', '--pack-destination', $stage)
+    $archive = "$stage/$package-$rnwVersion.tgz"
+    $hash = [Security.Cryptography.SHA512]::Create()
+    try { $integrity = 'sha512-' + [Convert]::ToBase64String($hash.ComputeHash([IO.File]::ReadAllBytes($archive))) }
+    finally { $hash.Dispose() }
+    if ($integrity -cne $entry.integrity) { throw "Integrity mismatch for $archive." }
+
+    $files = & git -C $repo apply --numstat $patch | ForEach-Object { ($_ -split "\t")[2] }
+    if ($LASTEXITCODE -or !$files) { throw "Cannot list patch inputs for $patch." }
+    $inputs = foreach ($file in $files) {
+        if ($file -notlike "node_modules/$package/*" -or $file.Contains('..')) { throw "Invalid patch input $file." }
+        $file.Replace("node_modules/$package/", "package/")
+    }
+    $destination = (New-Item -ItemType Directory -Force "$stage/node_modules/$package").FullName
+    Invoke-Checked tar.exe (@('-xzf', $archive, '-C', $destination, '--strip-components=1') + $inputs)
+
+    # Replay overlapping hunks (notably text selection) in the normal patch order.
+    $include = @($files | ForEach-Object { "--include=$stage/$_" })
+    Invoke-Checked git (@('-C', $repo, '-c', 'core.autocrlf=false', 'apply', '--unsafe-paths', '--ignore-space-change',
+        "--directory=$stage") + $include + $patches)
+    foreach ($file in $files) {
+        if ((Get-FileHash "$stage/$file").Hash -ne (Get-FileHash "$workspace/$file").Hash) {
+            Copy-Item -LiteralPath "$stage/$file" -Destination "$workspace/$file" -Force
+        }
+    }
+}
+
+function Update-RendererPatches([string] $workspace) {
     # The caller can put the Helper workspace outside the repository.
     $arguments = @('-C', $repo, '-c', 'core.autocrlf=false', 'apply', '--unsafe-paths', '--ignore-space-change',
         "--directory=$($workspace.Replace('\','/'))")
-    foreach ($file in 'react-native-windows-selection.patch', 'react-native-windows-pointer-events.patch',
+    $patches = @('react-native-windows-selection.patch', 'react-native-windows-pointer-events.patch',
         'react-native-windows-selection-drag.patch', 'react-native-windows-paragraph-insets.patch',
-        'react-native-windows-text-input-layout.patch', 'react-native-windows-focus.patch') {
-        $patch = Join-Path $PSScriptRoot "patches/$file"
+        'react-native-windows-text-input-layout.patch', 'react-native-windows-focus.patch') |
+        ForEach-Object { Join-Path $PSScriptRoot "patches/$_" }
+    foreach ($patch in $patches) {
         & git @arguments --reverse --check --quiet $patch
-        if ($LASTEXITCODE -ne 0) { Invoke-Checked git ($arguments + @($patch)) }
+        if ($LASTEXITCODE -eq 0) { continue }
+        & git @arguments --check --quiet $patch
+        if ($LASTEXITCODE -ne 0 -and $patch.EndsWith('react-native-windows-focus.patch')) {
+            Update-CachedRnwPatch $workspace $patch $patches
+            Invoke-Checked git ($arguments + @('--reverse', '--check', $patch))
+        } else {
+            Invoke-Checked git ($arguments + @($patch))
+        }
     }
 }
 
@@ -261,117 +305,6 @@ function Update-TextInputSubmit([string] $sourceRoot) {
     if ($updated -cne $source) { [IO.File]::WriteAllText($sourcePath, $updated) }
 }
 
-function Update-IslandFocus([string] $sourceRoot) {
-    $composition = Join-Path $sourceRoot 'Microsoft.ReactNative/Fabric/Composition'
-    $resume = @'
-void RootComponentView::SuspendFocus() noexcept {
-  if (!m_focusedComponent) return;
-  m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(m_focusedComponent);
-  SetFocusedComponent(nullptr, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);
-}
-
-bool RootComponentView::RestoreFocus() noexcept {
-  if (m_focusedComponent) return true;
-  const auto previous = m_suspendedFocus.view();
-  const auto previousTag = m_suspendedFocus.Tag();
-  m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(nullptr);
-  if (!previous || previous.Tag() != previousTag) return false;
-  const auto component = winrt::get_self<winrt::Microsoft::ReactNative::implementation::ComponentView>(previous);
-  if (!component->isMounted() || !component->focusable() || component->rootComponentView() != this) return false;
-  TrySetFocusedComponent(previous, winrt::Microsoft::ReactNative::FocusNavigationDirection::None, m_focusVisible);
-  return m_focusedComponent != nullptr;
-}
-
-'@
-    $gotFocus = '    winrt::get_self<winrt::Microsoft::ReactNative::implementation::ComponentView>(value)->onGotFocus(args);'
-    $navigate = 'bool RootComponentView::NavigateFocus(const winrt::Microsoft::ReactNative::FocusNavigationRequest &request) noexcept {'
-    $restore = '  if (request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Restore'
-    $originalRestore = "$restore) {`n    if (m_focusedComponent)`n      return true;`n  }"
-    $legacyRestore = "$restore && RestoreFocus()) {`n    return true;`n  }"
-    $viewReason = '  auto view = (request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Last)'
-    $declaration = '  winrt::Microsoft::ReactNative::ComponentView GetFocusedComponent() noexcept;'
-    $member = '  winrt::Microsoft::ReactNative::ComponentView m_focusedComponent{nullptr};'
-    $request = @'
-              args.Result(
-                  rootView->NavigateFocus(winrt::Microsoft::ReactNative::FocusNavigationRequest(
-                      winrt::Microsoft::ReactNative::FocusNavigationReason::First))
-'@
-    $routeRequest = @'
-              using NativeReason = winrt::Microsoft::UI::Input::FocusNavigationReason;
-              using ReactReason = winrt::Microsoft::ReactNative::FocusNavigationReason;
-              const auto nativeReason = args.Request().Reason();
-              auto reason = ReactReason::First;
-              if (nativeReason == NativeReason::Restore || nativeReason == NativeReason::Programmatic) {
-                reason = ReactReason::Restore;
-              } else if (nativeReason == NativeReason::Last) {
-                reason = ReactReason::Last;
-              }
-              args.Result(
-                  rootView->NavigateFocus(winrt::Microsoft::ReactNative::FocusNavigationRequest(reason))
-'@
-    $changes = [ordered]@{
-        'RootComponentView.h' = [ordered]@{
-            $declaration = "$declaration`n  void SuspendFocus() noexcept;"
-            $member = "  bool RestoreFocus() noexcept;`n`n$member`n  ::Microsoft::ReactNative::ReactTaggedView m_suspendedFocus{nullptr};"
-        }
-        'RootComponentView.cpp' = [ordered]@{
-            "$gotFocus`n  }" = "$gotFocus`n  } else {`n    m_focusedComponent = nullptr;`n  }"
-            '    m_focusedComponent = value;' = "    m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(nullptr);`n    m_focusedComponent = value;"
-            $navigate = "$resume`n$navigate"
-            # Restore must not fall through to First when no control had focus.
-            $originalRestore = "$restore) {`n    return RestoreFocus();`n  }"
-            $viewReason = "  const bool last = request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Last;`n  auto view = last"
-            "        request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::First`n            ? winrt::Microsoft::ReactNative::FocusNavigationDirection::First`n            : winrt::Microsoft::ReactNative::FocusNavigationDirection::Last);" =
-                "        last ? winrt::Microsoft::ReactNative::FocusNavigationDirection::Last`n             : winrt::Microsoft::ReactNative::FocusNavigationDirection::First);"
-            "void RootComponentView::stop() noexcept {`n  SetFocusedComponent" =
-                "void RootComponentView::stop() noexcept {`n  m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(nullptr);`n  SetFocusedComponent"
-        }
-        'ReactNativeIsland.cpp' = [ordered]@{ $request = $routeRequest }
-    }
-    $anchor = '    // ContentIsland does not support weak_ref, so we cannot use auto_revoke for these events'
-    $handler = @'
-    focusController.LostFocus([weakThis = get_weak()](auto const &, auto const &) {
-      if (auto island = weakThis.get()) {
-        if (auto rootView = island->GetComponentView()) {
-          rootView->SuspendFocus();
-        }
-      }
-    });
-
-'@
-    foreach ($file in $changes.Keys) {
-        $path = Join-Path $composition $file
-        $source = [IO.File]::ReadAllText($path)
-        $updated = $source
-        $newline = if ($source.Contains("`r`n")) { "`r`n" } else { "`n" }
-        $replacements = $changes[$file]
-        if ($file -eq 'RootComponentView.cpp') {
-            # Upgrade an existing island patch without injecting a second RestoreFocus.
-            $oldResume = $resume.Replace(', m_focusVisible);', ');')
-            $updated = $updated.Replace(($oldResume -replace '\r?\n', $newline), ($resume -replace '\r?\n', $newline))
-            $updated = $updated.Replace(($legacyRestore -replace '\r?\n', $newline), ($originalRestore -replace '\r?\n', $newline))
-        }
-        if ($file -eq 'ReactNativeIsland.cpp') {
-            $lostFocus = ($handler -replace '\r?\n', $newline) + $newline + $anchor
-            $legacy = $lostFocus.Replace('rootView->SuspendFocus();',
-                'rootView->SetFocusedComponent(nullptr, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);')
-            $before = if ($source.Contains($legacy)) { $legacy } else { $anchor }
-            $replacements[$before] = $lostFocus
-        }
-        foreach ($before in $replacements.Keys) {
-            $after = $replacements[$before] -replace '\r?\n', $newline
-            if ($updated.Contains($after)) { continue }
-            $before = $before -replace '\r?\n', $newline
-            $position = $updated.IndexOf($before, [StringComparison]::Ordinal)
-            if ($position -lt 0 -or $position -ne $updated.LastIndexOf($before, [StringComparison]::Ordinal)) {
-                throw "The focus patch for $file does not match RNW $rnwVersion."
-            }
-            $updated = $updated.Replace($before, $after)
-        }
-        if ($updated -cne $source) { [IO.File]::WriteAllText($path, $updated) }
-    }
-}
-
 Push-Location -LiteralPath $work
 $previousCl = $env:CL
 $previousLink = $env:LINK
@@ -409,8 +342,7 @@ try {
         Update-TextInputCoordinates $rnwSource
         Update-ScrollViewCoordinates $rnwSource
         Update-TextInputSubmit $rnwSource
-        Update-IslandFocus $rnwSource
-        Update-TextSelection $work
+        Update-RendererPatches $work
         $rnw = Join-Path $rnwSource 'Microsoft.ReactNative.Cxx'
         # RNW's source project references must inherit the Helper's x64 platform.
         $solution = "windows/$name.sln"
