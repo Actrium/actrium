@@ -173,8 +173,8 @@ class View {
         compositor, winrt::Microsoft::UI::GetWindowIdFromWindow(window));
     bridge.Connect(island.Island());
     keyboardSource = input::InputPreTranslateKeyboardSource::GetForIsland(island.Island());
-    auto handler = winrt::make_self<FocusShortcuts>(parent, shortcuts);
-    winrt::check_hresult(keyboardSource.as<inputAbi::IInputPreTranslateKeyboardSourceInterop>()->SetPreTranslateHandler(handler.get()));
+    shortcutHandler = winrt::make_self<FocusShortcuts>(parent, shortcuts);
+    winrt::check_hresult(keyboardSource.as<inputAbi::IInputPreTranslateKeyboardSourceInterop>()->SetPreTranslateHandler(shortcutHandler.get()));
     bridge.ResizePolicy(content::ContentSizePolicy::ResizeContentToParentWindow);
     // Transfer keyboard focus before RNW selects the clicked control.
     pointerSource = input::InputPointerSource::GetForIsland(island.Island());
@@ -261,6 +261,8 @@ class View {
   rn::ReactNativeIsland island{nullptr};
   content::DesktopChildSiteBridge bridge{nullptr};
   input::InputPointerSource pointerSource{nullptr};
+  // Members are destroyed in reverse order. Keep the handler alive through source teardown.
+  winrt::com_ptr<FocusShortcuts> shortcutHandler;
   input::InputPreTranslateKeyboardSource keyboardSource{nullptr};
   winrt::event_token pointerPressed{};
 };

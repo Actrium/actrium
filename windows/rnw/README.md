@@ -73,6 +73,19 @@ credentials. For manual acceptance, add a trusted public key and open a
 signed Guest package. Use its input field to test Chinese IME. Verify
 history and bookmarks from the WinForms menu.
 
+### Guest keyboard shortcuts
+
+The library probe sends a message directly to the Host. To also exercise
+the Helper's keyboard handler, use a signed Guest with an editable field.
+Keep the Guest focused when pressing each shortcut.
+
+1. Type `abc`, press Ctrl+A and type `x`. Only the field should change to `x`.
+2. Press Ctrl+L. The address bar should select the current Guest address.
+3. Click the field again and press Ctrl+T. Exactly one blank tab should open
+   with an empty, focused address bar.
+4. Close the blank tab, click the Guest field and press Ctrl+Shift+A.
+   Verify that tab overview opens and Escape returns to the Guest.
+
 ## Run from source
 
 Set up the Visual Studio x64 build environment and install both patched
