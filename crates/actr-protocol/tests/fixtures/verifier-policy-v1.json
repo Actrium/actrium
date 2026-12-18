@@ -3,7 +3,6 @@
   "host_catalogs": [
     {
       "workload_profile": "actr.component/1",
-      "host_build_digest": "1111111111111111111111111111111111111111111111111111111111111111",
       "catalog_digest": "2222222222222222222222222222222222222222222222222222222222222222",
       "capability_classes": {
         "actor.call": "NO_EGRESS",
@@ -15,7 +14,6 @@
     },
     {
       "workload_profile": "keel.guest/1",
-      "host_build_digest": "3333333333333333333333333333333333333333333333333333333333333333",
       "catalog_digest": "4444444444444444444444444444444444444444444444444444444444444444",
       "capability_classes": {
         "service.call": "NO_EGRESS",

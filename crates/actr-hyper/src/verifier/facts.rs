@@ -1,4 +1,5 @@
 use actr_protocol::verifier::*;
+#[cfg(windows)]
 use anyhow::Context as _;
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,7 +11,6 @@ use std::{
 };
 
 pub const CATALOG_FILE: &str = "host-capability-catalog.json";
-const OCI_CATALOG_FILE: &str = "oci-host-capability-catalog.json";
 
 #[derive(Clone)]
 pub(crate) struct Snapshot {
@@ -74,7 +74,6 @@ impl Snapshot {
                     .iter()
                     .all(|component| host.catalog.components.contains(component)))
         {
-            snapshot.host.host_build_digest = Some(host.build_digest().to_vec().into());
             snapshot.capabilities.catalog_digest = Some(host.catalog_digest().to_vec().into());
         }
         snapshot
@@ -117,45 +116,19 @@ fn installed_host(profile: &str) -> Option<&'static HostManifest> {
     static OCI: OnceLock<Option<HostManifest>> = OnceLock::new();
     static KEEL: OnceLock<Option<HostManifest>> = OnceLock::new();
     let (slot, load): (_, fn() -> anyhow::Result<HostManifest>) = match profile {
-        WASM_PROFILE => (&WASM, || {
-            installed_service_host(&std::env::current_exe()?, CATALOG_FILE, wasm_host_manifest)
-        }),
-        OCI_PROFILE => (&OCI, || {
-            installed_service_host(
-                &std::env::current_exe()?,
-                OCI_CATALOG_FILE,
-                oci_host_manifest,
-            )
-        }),
+        WASM_PROFILE => (&WASM, || Ok(wasm_host_manifest())),
+        OCI_PROFILE => (&OCI, || Ok(oci_host_manifest())),
         KEEL_PROFILE => (&KEEL, installed_keel_host_manifest),
         _ => return None,
     };
     slot.get_or_init(|| match load() {
         Ok(manifest) => Some(manifest),
         Err(error) => {
-            tracing::warn!(%error, %profile, "Could not identify the Verifier Host build");
+            tracing::warn!(%error, %profile, "Could not load the Verifier Host catalog");
             None
         }
     })
     .as_ref()
-}
-
-fn installed_service_host(
-    exe: &Path,
-    filename: &str,
-    export: fn(&Path) -> anyhow::Result<HostManifest>,
-) -> anyhow::Result<HostManifest> {
-    let catalog =
-        parse_catalog(&fs::read(exe.with_file_name(filename))?).map_err(anyhow::Error::msg)?;
-    let manifest = export(exe)?;
-    anyhow::ensure!(
-        catalog.capabilities == manifest.catalog.capabilities
-            && catalog.aliases.is_empty()
-            && catalog.components.is_empty(),
-        "installed capability catalog does not match the running {} Host",
-        manifest.workload_profile
-    );
-    Ok(manifest)
 }
 
 #[cfg(not(windows))]
@@ -222,106 +195,36 @@ pub fn oci_catalog() -> HostCapabilityCatalog {
     catalog
 }
 
-fn service_host_manifest(
-    exe: &Path,
-    profile: &str,
-    catalog: HostCapabilityCatalog,
-) -> anyhow::Result<HostManifest> {
-    Ok(HostManifest {
-        workload_profile: profile.into(),
-        artifacts: BTreeMap::from([("actr".into(), file_record(exe)?)]),
-        catalog,
-    })
+pub fn wasm_host_manifest() -> HostManifest {
+    HostManifest {
+        workload_profile: WASM_PROFILE.into(),
+        catalog: wasm_catalog(),
+    }
 }
 
-pub fn wasm_host_manifest(exe: &Path) -> anyhow::Result<HostManifest> {
-    service_host_manifest(exe, WASM_PROFILE, wasm_catalog())
-}
-
-pub fn oci_host_manifest(exe: &Path) -> anyhow::Result<HostManifest> {
-    service_host_manifest(exe, OCI_PROFILE, oci_catalog())
+pub fn oci_host_manifest() -> HostManifest {
+    HostManifest {
+        workload_profile: OCI_PROFILE.into(),
+        catalog: oci_catalog(),
+    }
 }
 
 pub fn keel_host_manifest(app: &Path) -> anyhow::Result<HostManifest> {
-    let catalog = parse_catalog(&fs::read(
-        app.join("Contents/Resources").join(CATALOG_FILE),
-    )?)
-    .map_err(anyhow::Error::msg)?;
-    let mut artifacts = BTreeMap::new();
-    visit_artifacts(app, app, &mut artifacts)?;
-    let manifest = HostManifest {
-        workload_profile: KEEL_PROFILE.into(),
-        artifacts,
-        catalog,
-    };
-    manifest.validate().map_err(anyhow::Error::msg)?;
-    Ok(manifest)
+    load_keel_catalog(&app.join("Contents/Resources"))
 }
 
 #[cfg(windows)]
 const WINDOWS_RENDERER: &str = "rnw/ActriumRnwHelper.exe";
-const WINDOWS_HOST_ARTIFACTS: &str = include_str!("windows-host-artifacts.txt");
 
-/// Calculate the identity of the installed Windows Host and its renderer.
 pub fn keel_windows_host_manifest(directory: &Path) -> anyhow::Result<HostManifest> {
-    let catalog =
-        parse_catalog(&fs::read(directory.join(CATALOG_FILE))?).map_err(anyhow::Error::msg)?;
-    let artifacts = WINDOWS_HOST_ARTIFACTS
-        .lines()
-        .map(|name| {
-            let path = directory.join(name);
-            let record =
-                file_record(&path).with_context(|| format!("read Host artifact {name}"))?;
-            Ok((name.to_owned(), record))
-        })
-        .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
-    let manifest = HostManifest {
+    load_keel_catalog(directory)
+}
+
+fn load_keel_catalog(directory: &Path) -> anyhow::Result<HostManifest> {
+    Ok(HostManifest {
         workload_profile: KEEL_PROFILE.into(),
-        artifacts,
-        catalog,
-    };
-    manifest.validate().map_err(anyhow::Error::msg)?;
-    Ok(manifest)
-}
-
-fn visit_artifacts(
-    root: &Path,
-    path: &Path,
-    artifacts: &mut BTreeMap<String, HostArtifact>,
-) -> anyhow::Result<()> {
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        let path = entry.path();
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            visit_artifacts(root, &path, artifacts)?;
-            continue;
-        }
-        let name = path
-            .strip_prefix(root)?
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("non-UTF-8 artifact path"))?;
-        let value = if kind.is_symlink() {
-            let target = fs::read_link(&path)?;
-            HostArtifact::Symlink {
-                symlink_target: target
-                    .to_str()
-                    .ok_or_else(|| anyhow::anyhow!("non-UTF-8 symlink target"))?
-                    .to_owned(),
-            }
-        } else if kind.is_file() {
-            file_record(&path)?
-        } else {
-            anyhow::bail!("unsupported Host artifact file type: {name}");
-        };
-        artifacts.insert(name.to_owned(), value);
-    }
-    Ok(())
-}
-
-fn file_record(path: &Path) -> io::Result<HostArtifact> {
-    Ok(HostArtifact::File {
-        sha256: hex::encode(digest_file(path)?),
+        catalog: parse_catalog(&fs::read(directory.join(CATALOG_FILE))?)
+            .map_err(anyhow::Error::msg)?,
     })
 }
 
@@ -358,6 +261,11 @@ mod tests {
         assert_eq!(facts.workload.profile, OCI_PROFILE);
         assert_eq!(facts.workload.artifact_digest.as_ref(), &[7; 32]);
         assert_eq!(facts.host.isolation_profile, "oci");
+        assert!(facts.host.host_build_digest.is_none());
+        assert_eq!(
+            facts.capabilities.catalog_digest.unwrap().as_ref(),
+            &oci_host_manifest().catalog_digest()
+        );
         let requested: Vec<_> = facts
             .capabilities
             .requested_capabilities
@@ -385,60 +293,29 @@ mod tests {
     }
 
     #[test]
-    fn oci_host_requires_its_matching_catalog_and_hashes_only_actr() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("actr");
-        fs::write(&exe, b"actr").unwrap();
-        let load = || installed_service_host(&exe, OCI_CATALOG_FILE, oci_host_manifest);
-        assert!(load().is_err());
-        let path = dir.path().join(OCI_CATALOG_FILE);
-        fs::write(&path, serde_json::to_vec(&wasm_catalog()).unwrap()).unwrap();
-        assert!(load().is_err());
-        fs::write(path, serde_json::to_vec(&oci_catalog()).unwrap()).unwrap();
-        let host = load().unwrap();
-        host.validate().unwrap();
-        assert_eq!(host.workload_profile, OCI_PROFILE);
-        assert_eq!(
-            host.build_digest(),
-            oci_host_manifest(&exe).unwrap().build_digest()
-        );
+    fn service_snapshots_use_compiled_catalogs_without_build_fingerprints() {
+        for host in [wasm_host_manifest(), oci_host_manifest()] {
+            let installed = installed_host(&host.workload_profile).unwrap();
+            assert_eq!(installed.catalog_digest(), host.catalog_digest());
+        }
     }
 
     #[test]
-    fn windows_keel_manifest_tracks_the_application_and_renderer() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
+    fn keel_hosts_only_require_the_generated_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let resources = dir.path().join("Contents/Resources");
+        fs::create_dir_all(&resources).unwrap();
+        let file = resources.join(CATALOG_FILE);
         fs::write(
-            root.join(CATALOG_FILE),
+            &file,
             br#"{"capabilities":{"service.call":true},"aliases":{},"components":["View"]}"#,
         )
         .unwrap();
-        for file in WINDOWS_HOST_ARTIFACTS.lines() {
-            let path = root.join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, file).unwrap();
-        }
-
-        let provider = root.join("rnw/RNSVG.dll");
-        fs::write(&provider, "renderer provider").unwrap();
-        let released = keel_windows_host_manifest(root).unwrap();
-        fs::write(root.join("unins000.exe"), "installer metadata").unwrap();
-        let installed = keel_windows_host_manifest(root).unwrap();
-        assert_eq!(released.build_digest(), installed.build_digest());
-        assert_eq!(released.catalog_digest(), installed.catalog_digest());
-
-        fs::write(root.join("rnw/Bundle/actrium.windows.bundle"), "changed").unwrap();
-        let altered = keel_windows_host_manifest(root).unwrap();
-        assert_ne!(released.build_digest(), altered.build_digest());
-
-        fs::write(&provider, "updated renderer provider").unwrap();
-        let updated = keel_windows_host_manifest(root).unwrap();
-        assert_ne!(altered.build_digest(), updated.build_digest());
-        fs::remove_file(&provider).unwrap();
-        assert!(keel_windows_host_manifest(root).is_err());
-
-        fs::write(&provider, "renderer provider").unwrap();
-        fs::remove_file(root.join("rnw/ActriumRnwHelper.exe")).unwrap();
-        assert!(keel_windows_host_manifest(root).is_err());
+        let mac = keel_host_manifest(dir.path()).unwrap();
+        fs::write(resources.join("Actrium.exe"), b"different build").unwrap();
+        let windows = keel_windows_host_manifest(&resources).unwrap();
+        assert_eq!(mac.catalog_digest(), windows.catalog_digest());
+        fs::remove_file(file).unwrap();
+        assert!(keel_host_manifest(dir.path()).is_err());
     }
 }

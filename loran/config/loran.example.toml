@@ -227,6 +227,10 @@ renewal_token_secret = "<generate-distinct-renewal-token-secret-openssl-rand-bas
 # [services.issuer.dependencies.signer]
 # endpoint = "https://signer.internal.example:8443"
 
+# Bundled verifier policy for new Realms. Requires HTTPS Authority and Issuer.
+# [services.verifier]
+# default_policy = "bundled-v1"
+
 # Content-addressed .actr hosting is an independent static download service.
 # Each file is served at /actr/packages/artifact?sha256=<digest>, which a
 # Realm Profile package.href may point to. It may run here even when this

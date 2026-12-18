@@ -151,20 +151,8 @@ actr_type = {actr_type:?}
 }
 
 fn host(profile: &str, names: &[(&str, bool)]) -> HostManifest {
-    let name = if matches!(profile, WASM_PROFILE | OCI_PROFILE) {
-        "actr"
-    } else {
-        "Contents/MacOS/Actrium"
-    };
     HostManifest {
         workload_profile: profile.into(),
-        artifacts: [(
-            name.into(),
-            HostArtifact::File {
-                sha256: "99".repeat(32),
-            },
-        )]
-        .into(),
         catalog: HostCapabilityCatalog {
             capabilities: names.iter().map(|(id, on)| ((*id).into(), *on)).collect(),
             aliases: Default::default(),
@@ -338,7 +326,7 @@ impl Reporter {
                     .collect(),
             }),
             host: Some(HostFacts {
-                host_build_digest: Some(host.build_digest().to_vec().into()),
+                host_build_digest: None,
                 isolation_profile: if host.workload_profile == OCI_PROFILE {
                     "oci".into()
                 } else {
@@ -507,7 +495,6 @@ async fn verifier_admin_reports_zero_realms_and_on_demand_enablement() {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: vec![HostPolicy {
             workload_profile: KEEL_PROFILE.into(),
-            host_build_digest: hex::encode(keel.build_digest()),
             catalog_digest: hex::encode(keel.catalog_digest()),
             capability_classes: [("service.call".into(), CapabilityClass::NoEgress)].into(),
         }],
@@ -807,7 +794,6 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             .into_iter()
             .map(|host| HostPolicy {
                 workload_profile: host.workload_profile.clone(),
-                host_build_digest: hex::encode(host.build_digest()),
                 catalog_digest: hex::encode(host.catalog_digest()),
                 capability_classes: host
                     .catalog
@@ -1325,8 +1311,6 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         .unwrap()
         .requested_capabilities[0]
         .capability_id = "service.call".into();
-    substituted.host.as_mut().unwrap().host_build_digest =
-        Some(keel.build_digest().to_vec().into());
     refresh_digest(&mut substituted);
     rejected(
         service

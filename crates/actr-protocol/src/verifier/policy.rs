@@ -60,18 +60,10 @@ impl HostCapabilityCatalog {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, untagged)]
-pub enum HostArtifact {
-    File { sha256: String },
-    Symlink { symlink_target: String },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostManifest {
     pub workload_profile: String,
-    pub artifacts: BTreeMap<String, HostArtifact>,
     pub catalog: HostCapabilityCatalog,
 }
 
@@ -79,38 +71,11 @@ impl HostManifest {
     pub fn validate(&self) -> Result<(), String> {
         self.catalog.validate()?;
         if !supports_precheck(&self.workload_profile)
-            || self.artifacts.is_empty()
-            || (matches!(self.workload_profile.as_str(), WASM_PROFILE | OCI_PROFILE)
-                && (self.artifacts.len() != 1
-                    || !matches!(self.artifacts.get("actr"), Some(HostArtifact::File { .. }))
-                    || !self.catalog.components.is_empty()))
+            || (self.workload_profile != KEEL_PROFILE && !self.catalog.components.is_empty())
         {
-            return Err("invalid Host artifact layout".into());
-        }
-        for (path, value) in &self.artifacts {
-            if path.contains('\\')
-                || path
-                    .split('/')
-                    .any(|part| part.is_empty() || matches!(part, "." | ".."))
-                || path.chars().any(char::is_control)
-            {
-                return Err("invalid Host artifact path".into());
-            }
-            match value {
-                HostArtifact::File { sha256 } if decode_digest(sha256).is_some() => {}
-                HostArtifact::Symlink { symlink_target }
-                    if !symlink_target.is_empty() && !symlink_target.contains('\0') => {}
-                _ => return Err("invalid Host artifact record".into()),
-            }
+            return Err("invalid Host capability manifest".into());
         }
         Ok(())
-    }
-
-    pub fn build_digest(&self) -> [u8; 32] {
-        hash_json(
-            "actrium/host-build/1",
-            json!([self.workload_profile, self.artifacts]),
-        )
     }
 
     pub fn catalog_digest(&self) -> [u8; 32] {
@@ -133,22 +98,8 @@ pub enum CapabilityClass {
 #[serde(deny_unknown_fields)]
 pub struct HostPolicy {
     pub workload_profile: String,
-    /// A pinned SHA-256, or "*" to allow any build for this profile and catalog.
-    pub host_build_digest: String,
     pub catalog_digest: String,
     pub capability_classes: BTreeMap<String, CapabilityClass>,
-}
-
-impl HostPolicy {
-    fn any_build(&self) -> bool {
-        self.host_build_digest == "*"
-    }
-
-    fn matches(&self, profile: &str, build: &str, catalog: &str) -> bool {
-        self.workload_profile == profile
-            && self.catalog_digest == catalog
-            && (self.any_build() || self.host_build_digest == build)
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -173,25 +124,13 @@ impl PrecheckPolicy {
     fn validate(&self) -> Result<(), String> {
         self.ttl()?;
         let mut seen = BTreeSet::new();
-        let mut selectors = BTreeMap::new();
         for host in &self.host_catalogs {
             if !supports_precheck(&host.workload_profile)
-                || (!host.any_build() && decode_digest(&host.host_build_digest).is_none())
                 || decode_digest(&host.catalog_digest).is_none()
                 || !seen.insert(host_key(host))
                 || !host.capability_classes.keys().all(|name| nonempty(name))
             {
                 return Err("invalid or duplicate Host policy".into());
-            }
-            let catalog = (&host.workload_profile, &host.catalog_digest);
-            if selectors
-                .insert(catalog, host.any_build())
-                .is_some_and(|wildcard| wildcard != host.any_build())
-            {
-                return Err(
-                    "cannot mix wildcard and pinned builds for the same Host profile and catalog"
-                        .into(),
-                );
             }
         }
         Ok(())
@@ -217,12 +156,8 @@ impl PrecheckPolicy {
     }
 }
 
-fn host_key(host: &HostPolicy) -> (&str, &str, &str) {
-    (
-        &host.workload_profile,
-        &host.host_build_digest,
-        &host.catalog_digest,
-    )
+fn host_key(host: &HostPolicy) -> (&str, &str) {
+    (&host.workload_profile, &host.catalog_digest)
 }
 
 pub fn parse_host_manifest(bytes: &[u8]) -> Result<HostManifest, String> {
@@ -259,11 +194,8 @@ impl LoadedPolicy {
             let manifest = manifests
                 .iter()
                 .find(|manifest| {
-                    host.matches(
-                        &manifest.workload_profile,
-                        &hex::encode(manifest.build_digest()),
-                        &hex::encode(manifest.catalog_digest()),
-                    )
+                    manifest.workload_profile == host.workload_profile
+                        && hex::encode(manifest.catalog_digest()) == host.catalog_digest
                 })
                 .ok_or("Host policy has no matching deployed manifest")?;
             for (name, class) in &host.capability_classes {
@@ -298,26 +230,16 @@ impl LoadedPolicy {
     fn matching_host(
         &self,
         profile: &str,
-        build_digest: &[u8],
         catalog_digest: &[u8],
     ) -> Option<&(HostManifest, HostPolicy)> {
-        if build_digest.len() != 32 {
-            return None;
-        }
-        let (build, catalog) = (hex::encode(build_digest), hex::encode(catalog_digest));
+        let catalog = hex::encode(catalog_digest);
         self.hosts
             .iter()
-            .find(|(_, policy)| policy.matches(profile, &build, &catalog))
+            .find(|(_, policy)| host_key(policy) == (profile, catalog.as_str()))
     }
 
-    /// The Host capability catalog matching a reported Host build, if deployed.
-    pub fn catalog(
-        &self,
-        profile: &str,
-        build_digest: &[u8],
-        catalog_digest: &[u8],
-    ) -> Option<&HostCapabilityCatalog> {
-        self.matching_host(profile, build_digest, catalog_digest)
+    pub fn catalog(&self, profile: &str, catalog_digest: &[u8]) -> Option<&HostCapabilityCatalog> {
+        self.matching_host(profile, catalog_digest)
             .map(|(manifest, _)| &manifest.catalog)
     }
 
@@ -336,7 +258,7 @@ impl LoadedPolicy {
     ) -> (AssuranceResult, Vec<Finding>) {
         use AssuranceResult::{Controlled, PrecheckControlled, Uncontrolled, Unknown};
         let unknown = |code| (Unknown, vec![finding(code, Unknown, None)]);
-        let (Some(workload), Some(capabilities), Some(host)) =
+        let (Some(workload), Some(capabilities), Some(_)) =
             (&evidence.workload, &evidence.capabilities, &evidence.host)
         else {
             return unknown("EVIDENCE_INVALID");
@@ -346,11 +268,10 @@ impl LoadedPolicy {
             profile if supports_precheck(profile) => {}
             _ => return unknown("UNKNOWN_PROFILE"),
         }
-        let (Some(build), Some(catalog)) = (&host.host_build_digest, &capabilities.catalog_digest)
-        else {
+        let Some(catalog) = &capabilities.catalog_digest else {
             return unknown("UNKNOWN_HOST_CAPABILITY_CATALOG");
         };
-        let Some((manifest, policy)) = self.matching_host(&workload.profile, build, catalog) else {
+        let Some((manifest, policy)) = self.matching_host(&workload.profile, catalog) else {
             return unknown("UNKNOWN_HOST_CAPABILITY_CATALOG");
         };
         let mut result = Controlled;
@@ -381,7 +302,7 @@ impl LoadedPolicy {
             result = weaker_result(result, Unknown);
             findings.push(finding("UNVERIFIED_PACKAGE_ARTIFACT", Unknown, None));
         }
-        if result == Controlled && (!host_verified || policy.any_build()) {
+        if result == Controlled && !host_verified {
             result = PrecheckControlled;
             findings.push(finding(
                 "UNVERIFIED_HOST_EVIDENCE",

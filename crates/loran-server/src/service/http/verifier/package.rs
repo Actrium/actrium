@@ -110,7 +110,7 @@ pub(super) async fn check(
     kind: &ActrType,
     evidence: &SubmitActrStateEvidenceRequest,
 ) -> Result<bool> {
-    let (Some(workload), Some(capabilities), Some(host)) =
+    let (Some(workload), Some(capabilities), Some(_)) =
         (&evidence.workload, &evidence.capabilities, &evidence.host)
     else {
         return Err(Error::Invalid);
@@ -158,11 +158,10 @@ pub(super) async fn check(
     if verified != reported_sorted {
         return Err(Error::Invalid);
     }
-    let (Some(build), Some(catalog)) = (&host.host_build_digest, &capabilities.catalog_digest)
-    else {
+    let Some(catalog) = &capabilities.catalog_digest else {
         return Ok(false);
     };
-    let Some(catalog) = context.policy.catalog(&workload.profile, build, catalog) else {
+    let Some(catalog) = context.policy.catalog(&workload.profile, catalog) else {
         return Ok(false);
     };
     let mut expected: BTreeMap<String, bool> = expand_capabilities(
