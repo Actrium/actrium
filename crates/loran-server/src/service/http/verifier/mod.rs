@@ -188,7 +188,6 @@ struct Context {
     config: RealmVerifier,
     config_digest: [u8; 32],
     policy: Arc<LoadedPolicy>,
-    owner: bool,
 }
 
 impl Verifier {
@@ -322,7 +321,6 @@ impl Verifier {
             config,
             config_digest,
             policy,
-            owner: identity.owner,
         })
     }
 
@@ -344,7 +342,6 @@ struct Identity {
     member: String,
     client: String,
     public_key: Option<Vec<u8>>,
-    owner: bool,
 }
 
 async fn identity(conn: &mut SqliteConnection, id: &ActrId) -> Result<Option<Identity>> {
@@ -354,10 +351,9 @@ async fn identity(conn: &mut SqliteConnection, id: &ActrId) -> Result<Option<Ide
         member_id: String,
         client_key_id: String,
         actr_public_key: Option<Vec<u8>>,
-        role: String,
     }
     let row = sqlx::query_as::<_, Row>(
-        "SELECT i.actr_type, i.member_id, i.client_key_id, i.actr_public_key, m.role
+        "SELECT i.actr_type, i.member_id, i.client_key_id, i.actr_public_key
          FROM issued_actr_identity i
          JOIN realm r ON r.name = i.realm AND r.enabled AND r.status = 'active'
          JOIN realm_member m ON m.realm = i.realm AND m.member_id = i.member_id AND m.status = 'active'
@@ -374,7 +370,6 @@ async fn identity(conn: &mut SqliteConnection, id: &ActrId) -> Result<Option<Ide
         member: row.member_id,
         client: row.client_key_id,
         public_key: row.actr_public_key,
-        owner: row.role == "owner",
     }))
 }
 
