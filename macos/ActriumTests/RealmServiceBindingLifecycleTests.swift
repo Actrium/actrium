@@ -1076,4 +1076,127 @@ struct RealmServiceBindingLifecycleTests {
             #expect(!error.message.contains("Peer has no usable RPC channel"))
         }
     }
+
+    @Test func delayedHostIntakePastRendererTimeoutNeverDispatchesOrdinaryRpc() async throws {
+        let pending = RealmServicePendingCalls()
+        let executionDeadline = DispatchTime.now() + .milliseconds(40)
+        let stampedCall = RealmServiceCall(
+            id: UUID(),
+            route: "CreateResponse",
+            payload: Data("hello".utf8),
+            timeoutMs: 40
+        ).withExecutionDeadline(executionDeadline)
+        let decoded = try JSONDecoder().decode(RealmServiceCall.self, from: try stampedCall.encodedForIPC())
+
+        // Wait until Renderer times out (40 ms execution + 40 ms reply grace).
+        let rendererReply: RealmServiceReply = await withCheckedContinuation { continuation in
+            pending.register(
+                request: decoded,
+                openDeadline: executionDeadline,
+                ordinaryReplyGraceMs: 40,
+                reply: { reply in
+                    continuation.resume(returning: reply)
+                },
+                onTimeout: {
+                    RealmServiceFailure(code: "realm_service_timeout", message: "The Service call timed out.")
+                }
+            )
+        }
+        #expect(rendererReply.failure?.code == "realm_service_timeout")
+        #expect(decoded.remainingExecutionMilliseconds() == nil)
+
+        // Delayed Host intake arrives after the Renderer has already timed out.
+        let setupStarted = OSAllocatedUnfairLock(initialState: false)
+        let dispatched = OSAllocatedUnfairLock(initialState: false)
+        let hostDeadline = RealmServiceCallDeadline(request: decoded)
+        #expect(hostDeadline.remainingNanoseconds() == 0)
+
+        do {
+            _ = try await hostDeadline.waitForConnection(
+                operation: {
+                    setupStarted.withLock { $0 = true }
+                    return "late-connection"
+                },
+                lastFailure: { nil }
+            )
+            Issue.record("Delayed Host intake past absolute deadline must not enter setup.")
+        } catch is RealmServiceError {
+            // Expected.
+        }
+        do {
+            _ = try await hostDeadline.dispatch { _ in
+                dispatched.withLock { $0 = true }
+                return Data()
+            }
+            Issue.record("Delayed Host intake past absolute deadline must never dispatch RPC.")
+        } catch ActrBindings.ActrError.TimedOut {
+            // Expected.
+        }
+
+        #expect(!setupStarted.withLock { $0 })
+        #expect(!dispatched.withLock { $0 })
+    }
+
+    @Test func timeoutWinsOverLateSetupCompletionWhileRetrievingFailureDetail() async throws {
+        actor Gate {
+            private var continuation: CheckedContinuation<Void, Never>?
+            private var opened = false
+
+            func wait() async {
+                if opened { return }
+                await withCheckedContinuation { continuation = $0 }
+            }
+
+            func open() {
+                opened = true
+                let pending = continuation
+                continuation = nil
+                pending?.resume()
+            }
+        }
+
+        let failureLookupEntered = Gate()
+        let releaseFailureLookup = Gate()
+        let releaseSetup = Gate()
+        let setupReturned = Gate()
+
+        let sharedStartup = Task<String, Error> {
+            await releaseSetup.wait()
+            defer { Task { await setupReturned.open() } }
+            return "late-connection"
+        }
+
+        let deadline = RealmServiceCallDeadline(timeoutMs: 40)
+        let waitTask = Task<String, Error> {
+            try await deadline.waitForConnection(
+                operation: { try await sharedStartup.value },
+                lastFailure: {
+                    await failureLookupEntered.open()
+                    await releaseFailureLookup.wait()
+                    return ActrBindings.ActrError.Unavailable(msg: "lane error")
+                }
+            )
+        }
+
+        // Wait until the timeout task has fired and suspended inside `lastFailure`.
+        await failureLookupEntered.wait()
+        // Complete the setup task while `lastFailure` is still suspended.
+        await releaseSetup.open()
+        await setupReturned.wait()
+        try await Task.sleep(for: .milliseconds(10))
+        // Now allow `lastFailure` to return the diagnostic detail.
+        await releaseFailureLookup.open()
+
+        do {
+            _ = try await waitTask.value
+            Issue.record("Timeout must win over late setup completion during failure lookup.")
+        } catch let error as RealmServiceError {
+            #expect(error.message.contains("40 ms"))
+            #expect(error.message.contains("lane error"))
+        }
+
+        // Shared startup must remain intact for other callers.
+        let sharedConnection = try await sharedStartup.value
+        #expect(sharedConnection == "late-connection")
+    }
 }

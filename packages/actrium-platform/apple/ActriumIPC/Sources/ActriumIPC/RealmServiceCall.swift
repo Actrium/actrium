@@ -36,10 +36,12 @@ public struct RealmServiceCall: Codable, Sendable {
     public let timeoutMs: Int
     public let upload: Upload?
     private let openDeadlineUptimeNanoseconds: UInt64?
+    private let executionDeadlineUptimeNanoseconds: UInt64?
 
     public init(
         id: UUID, route: String, payload: Data, timeoutMs: Int, upload: Upload? = nil,
-        openDeadlineUptimeNanoseconds: UInt64? = nil
+        openDeadlineUptimeNanoseconds: UInt64? = nil,
+        executionDeadlineUptimeNanoseconds: UInt64? = nil
     ) {
         self.id = id
         self.route = route
@@ -47,6 +49,7 @@ public struct RealmServiceCall: Codable, Sendable {
         self.timeoutMs = timeoutMs
         self.upload = upload
         self.openDeadlineUptimeNanoseconds = openDeadlineUptimeNanoseconds
+        self.executionDeadlineUptimeNanoseconds = executionDeadlineUptimeNanoseconds
     }
 
     public func withOpenDeadline(_ deadline: DispatchTime) -> Self {
@@ -54,8 +57,34 @@ public struct RealmServiceCall: Codable, Sendable {
         // Both native processes use the same system uptime clock.
         return Self(
             id: id, route: route, payload: payload, timeoutMs: timeoutMs,
-            upload: upload, openDeadlineUptimeNanoseconds: deadline.uptimeNanoseconds
+            upload: upload, openDeadlineUptimeNanoseconds: deadline.uptimeNanoseconds,
+            executionDeadlineUptimeNanoseconds: executionDeadlineUptimeNanoseconds
         )
+    }
+
+    public func withExecutionDeadline(_ deadline: DispatchTime) -> Self {
+        guard upload == nil else { return self }
+        // Both native processes use the same system uptime clock.
+        return Self(
+            id: id, route: route, payload: payload, timeoutMs: timeoutMs,
+            upload: upload, openDeadlineUptimeNanoseconds: openDeadlineUptimeNanoseconds,
+            executionDeadlineUptimeNanoseconds: deadline.uptimeNanoseconds
+        )
+    }
+
+    public var executionDeadlineUptimeNs: UInt64? {
+        upload == nil ? executionDeadlineUptimeNanoseconds : nil
+    }
+
+    public func remainingExecutionMilliseconds(now: DispatchTime = .now()) -> UInt64? {
+        guard upload == nil else { return nil }
+        guard let deadline = executionDeadlineUptimeNanoseconds else {
+            return timeoutMs > 0 ? UInt64(timeoutMs) : nil
+        }
+        guard deadline > now.uptimeNanoseconds else { return nil }
+        let delta = deadline - now.uptimeNanoseconds
+        let remaining = min((delta + 999_999) / 1_000_000, UInt64(clamping: timeoutMs))
+        return remaining > 0 ? remaining : nil
     }
 
     public func remainingOpenMilliseconds(now: DispatchTime = .now()) -> UInt64? {
@@ -154,6 +183,9 @@ public final class RealmServicePendingCalls: @unchecked Sendable {
         lock.unlock()
         let deadline: DispatchTime = if request.upload?.action == .open {
             openDeadline
+        } else if let executionDeadlineUptimeNs = request.executionDeadlineUptimeNs {
+            DispatchTime(uptimeNanoseconds: executionDeadlineUptimeNs)
+                + .milliseconds(max(0, ordinaryReplyGraceMs))
         } else {
             .now() + .milliseconds(
                 request.rendererReplyTimeoutMilliseconds(ordinaryReplyGraceMs: ordinaryReplyGraceMs)

@@ -52,30 +52,42 @@ nonisolated struct RealmServiceSetupFailureTracker: Sendable {
 /// dispatches a late request.
 nonisolated struct RealmServiceCallDeadline: Sendable {
     let timeoutMs: Int
-    private let deadline: ContinuousClock.Instant
+    private let deadlineUptimeNanoseconds: UInt64
 
-    init(timeoutMs: Int, now: ContinuousClock.Instant = ContinuousClock.now) {
+    init(timeoutMs: Int, now: DispatchTime = .now()) {
         self.timeoutMs = timeoutMs
-        self.deadline = now.advanced(by: .milliseconds(timeoutMs))
+        self.deadlineUptimeNanoseconds = (now + .milliseconds(timeoutMs)).uptimeNanoseconds
     }
 
-    func remainingDuration(now: ContinuousClock.Instant = ContinuousClock.now) -> Duration {
-        let remaining = now.duration(to: deadline)
-        return remaining > .zero ? remaining : .zero
+    init(request: RealmServiceCall, now: DispatchTime = .now()) {
+        self.timeoutMs = request.timeoutMs
+        if let absoluteDeadline = request.executionDeadlineUptimeNs {
+            self.deadlineUptimeNanoseconds = absoluteDeadline
+        } else {
+            self.deadlineUptimeNanoseconds = (now + .milliseconds(request.timeoutMs)).uptimeNanoseconds
+        }
     }
 
-    func remainingMilliseconds(now: ContinuousClock.Instant = ContinuousClock.now) -> UInt64? {
-        let remaining = now.duration(to: deadline)
-        guard remaining > .zero else { return nil }
-        let (seconds, attoseconds) = remaining.components
-        let wholeMs = seconds * 1_000 + attoseconds / 1_000_000_000_000_000
-        let hasRemainder = (attoseconds % 1_000_000_000_000_000) > 0
-        let ms = wholeMs + (hasRemainder ? 1 : 0)
-        return ms > 0 ? UInt64(min(ms, Int64(timeoutMs))) : nil
+    func remainingNanoseconds(now: DispatchTime = .now()) -> UInt64 {
+        deadlineUptimeNanoseconds > now.uptimeNanoseconds
+            ? deadlineUptimeNanoseconds - now.uptimeNanoseconds : 0
+    }
+
+    func remainingMilliseconds(now: DispatchTime = .now()) -> UInt64? {
+        let remaining = remainingNanoseconds(now: now)
+        guard remaining > 0 else { return nil }
+        let ms = min((remaining + 999_999) / 1_000_000, UInt64(clamping: timeoutMs))
+        return ms > 0 ? ms : nil
+    }
+
+    private enum SetupClaim {
+        case won
+        case expired
+        case alreadyClaimed
     }
 
     private struct WaitState<Connection: Sendable> {
-        var completed = false
+        var claimed = false
         var continuation: CheckedContinuation<Connection, Error>?
         var pendingResult: Result<Connection, Error>?
     }
@@ -85,16 +97,31 @@ nonisolated struct RealmServiceCallDeadline: Sendable {
         lastFailure: @escaping @Sendable () async -> Error?
     ) async throws -> Connection {
         try Task.checkCancellation()
-        let remaining = remainingDuration()
-        guard remaining > .zero else {
+        guard remainingNanoseconds() > 0 else {
             throw await Self.setupTimeoutError(timeoutMs: timeoutMs, lastFailure: lastFailure)
         }
 
         let state = OSAllocatedUnfairLock<WaitState<Connection>>(initialState: WaitState())
-        @Sendable func finish(_ result: Result<Connection, Error>) {
+        let deadlineNs = deadlineUptimeNanoseconds
+
+        @Sendable func claimWin() -> Bool {
+            state.withLock { current in
+                guard !current.claimed else { return false }
+                current.claimed = true
+                return true
+            }
+        }
+
+        @Sendable func claimSetupSuccess() -> SetupClaim {
+            state.withLock { current in
+                guard !current.claimed else { return .alreadyClaimed }
+                current.claimed = true
+                return DispatchTime.now().uptimeNanoseconds >= deadlineNs ? .expired : .won
+            }
+        }
+
+        @Sendable func deliver(_ result: Result<Connection, Error>) {
             let continuation: CheckedContinuation<Connection, Error>? = state.withLock { current in
-                guard !current.completed else { return nil }
-                current.completed = true
                 if let continuation = current.continuation {
                     current.continuation = nil
                     return continuation
@@ -109,22 +136,40 @@ nonisolated struct RealmServiceCallDeadline: Sendable {
         // this wait on caller timeout does not cancel shared startup/recovery
         // owned by the binding.
         let timeoutTask = Task {
-            do {
-                try await Task.sleep(for: remaining)
-            } catch {
-                return
+            while true {
+                let remaining = remainingNanoseconds()
+                if remaining == 0 { break }
+                do {
+                    try await Task.sleep(nanoseconds: remaining)
+                } catch {
+                    return
+                }
             }
+            // Claim the timeout outcome before awaiting diagnostic details so a
+            // late setup completion cannot steal the win and drop the error.
+            guard claimWin() else { return }
             let error = await Self.setupTimeoutError(timeoutMs: timeoutMs, lastFailure: lastFailure)
-            finish(.failure(error))
+            deliver(.failure(error))
         }
         Task {
             do {
                 let connection = try await operation()
-                timeoutTask.cancel()
-                finish(.success(connection))
+                switch claimSetupSuccess() {
+                case .won:
+                    timeoutTask.cancel()
+                    deliver(.success(connection))
+                case .expired:
+                    timeoutTask.cancel()
+                    let error = await Self.setupTimeoutError(timeoutMs: timeoutMs, lastFailure: lastFailure)
+                    deliver(.failure(error))
+                case .alreadyClaimed:
+                    break
+                }
             } catch {
-                timeoutTask.cancel()
-                finish(.failure(error))
+                if claimWin() {
+                    timeoutTask.cancel()
+                    deliver(.failure(error))
+                }
             }
         }
 
@@ -144,7 +189,9 @@ nonisolated struct RealmServiceCallDeadline: Sendable {
             }
         } onCancel: {
             timeoutTask.cancel()
-            finish(.failure(CancellationError()))
+            if claimWin() {
+                deliver(.failure(CancellationError()))
+            }
         }
     }
 
@@ -1213,7 +1260,10 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
               (1...300_000).contains(request.timeoutMs), request.payload.count <= 1_048_576 else {
             throw RealmServiceError(message: "The Service call is outside this tab's declared capabilities.")
         }
-        let deadline = RealmServiceCallDeadline(timeoutMs: request.timeoutMs)
+        let deadline = RealmServiceCallDeadline(request: request)
+        guard deadline.remainingNanoseconds() > 0 else {
+            throw ActrBindings.ActrError.TimedOut
+        }
         let eventGeneration = await eventPeers.activeGeneration()
         let connection = try await deadline.waitForConnection(
             operation: { try await self.selectReplyConnection(eventGeneration: eventGeneration) },

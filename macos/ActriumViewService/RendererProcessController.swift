@@ -450,13 +450,15 @@ final class RendererProcessController {
             reply(RealmServiceReply(id: call.id, failure: failure))
             return
         }
-        let openDeadline = DispatchTime.now() + .milliseconds(call.timeoutMs)
-        let request = call.withOpenDeadline(openDeadline)
+        let executionDeadline = DispatchTime.now() + .milliseconds(call.timeoutMs)
+        let request = call.upload?.action == .open
+            ? call.withOpenDeadline(executionDeadline)
+            : call.withExecutionDeadline(executionDeadline)
         do {
             try controller.sendRealmServiceCall(request, tabId: tabId)
             controller.serviceCalls.register(
                 request: request,
-                openDeadline: openDeadline,
+                openDeadline: executionDeadline,
                 reply: reply,
                 onTimeout: { [weak controller] in
                     controller?.realmServiceTimeout(request, tabId: tabId)
