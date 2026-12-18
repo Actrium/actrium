@@ -7,7 +7,6 @@ import { StandaloneGuestApp } from '../../packages/actrium/src/runtime-host/Stan
 import type { TabConfig } from '../../packages/actrium/src/runtime-host/types';
 import { LibraryTab, type LibraryTabConfig } from './LibraryTab';
 import { GuestSelectionSurface } from './GuestSelection';
-import './supramark-runtime';
 
 interface RendererModule extends TurboModule {
   installSandbox(): boolean;
