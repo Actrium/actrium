@@ -1,0 +1,346 @@
+diff --git a/node_modules/react-native-windows/Libraries/Components/Pressable/Pressable.windows.js b/node_modules/react-native-windows/Libraries/Components/Pressable/Pressable.windows.js
+index 487fa72..18556dc 100644
+--- a/node_modules/react-native-windows/Libraries/Components/Pressable/Pressable.windows.js
++++ b/node_modules/react-native-windows/Libraries/Components/Pressable/Pressable.windows.js
+@@ -303,6 +303,7 @@ function Pressable({
+     ariaLive === 'off' ? 'none' : ariaLive ?? props.accessibilityLiveRegion;
+
+   const accessibilityLabel = ariaLabel ?? props.accessibilityLabel;
++  const canFocus = focusable ?? !_accessibilityState.disabled;
+   const restPropsWithDefaults: React.ElementConfig<typeof View> = {
+     ...restProps,
+     ...android_rippleConfig?.viewProps,
+@@ -313,19 +314,19 @@ function Pressable({
+     accessibilityLabel,
+     accessibilityState: _accessibilityState,
+     disabled: disabled === true,
+-    focusable: focusable !== false,
++    focusable: canFocus,
+     accessibilityValue,
+     hitSlop,
+   };
+
+   const onPressWithFocus = React.useCallback(
+     (args: GestureResponderEvent) => {
+-      if (focusable !== false && focusOnPress !== false) {
++      if (canFocus && focusOnPress !== false) {
+         viewRef?.current?.focus();
+       }
+       onPress?.(args);
+     },
+-    [focusOnPress, onPress, focusable],
++    [focusOnPress, onPress, canFocus],
+   );
+
+   const config = useMemo(
+diff --git a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/ComponentView.cpp b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/ComponentView.cpp
+index 6c2aee7..a6c2e90 100644
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/ComponentView.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/ComponentView.cpp
+@@ -276,14 +276,11 @@ void ComponentView::parent(const winrt::Microsoft::ReactNative::ComponentView &p
+   if (m_parent != parent) {
+     auto oldRootView = rootComponentView();
+     m_rootView = nullptr;
+-    auto oldParent = m_parent;
+     m_parent = parent;
+     if (!parent) {
+       if (oldRootView && oldRootView->GetFocusedComponent() == *this) {
+-        oldRootView->TrySetFocusedComponent(
+-            oldParent,
+-            winrt::Microsoft::ReactNative::FocusNavigationDirection::None,
+-            true /*forceNoSelectionIfCannotMove*/);
++        // Removing a control is not a request to navigate its former parent's children.
++        oldRootView->SetFocusedComponent(nullptr, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);
+       }
+     }
+     if (parent) {
+diff --git a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionEventHandler.cpp b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionEventHandler.cpp
+index d60b545..65e19f8 100644
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionEventHandler.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionEventHandler.cpp
+@@ -1104,6 +1104,8 @@ void CompositionEventHandler::onPointerPressed(
+     winrt::Windows::System::VirtualKeyModifiers keyModifiers) noexcept {
+   namespace Composition = winrt::Microsoft::ReactNative::Composition;
+
++  RootComponentView().SetFocusVisible(false);
++
+   // Clears any active text selection when left pointer is pressed
+   if (pointerPoint.Properties().PointerUpdateKind() != Composition::Input::PointerUpdateKind::RightButtonPressed) {
+     RootComponentView().ClearCurrentTextSelection();
+diff --git a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionViewComponentView.cpp b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionViewComponentView.cpp
+index b136f1b..a3af44f 100644
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionViewComponentView.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionViewComponentView.cpp
+@@ -97,7 +97,7 @@ void ComponentView::onThemeChanged() noexcept {
+           innerFocusMetrics, focusBorderMetrics(true /*inner*/, innerFocusMetrics));
+     }
+     if (m_componentHostingFocusVisual->m_focusPrimitive->m_focusOuterPrimitive) {
+-      auto outerFocusMetrics = focusLayoutMetrics(true /*inner*/);
++      auto outerFocusMetrics = focusLayoutMetrics(false /*inner*/);
+       m_componentHostingFocusVisual->m_focusPrimitive->m_focusOuterPrimitive->onThemeChanged(
+           outerFocusMetrics, focusBorderMetrics(false /*inner*/, outerFocusMetrics));
+     }
+@@ -370,18 +370,29 @@ winrt::com_ptr<ComponentView> ComponentView::focusVisualRoot(const facebook::rea
+        focusRect.size});
+ }
+
++void ComponentView::UpdateFocusVisual(bool visible) noexcept {
++  if (!viewProps()->enableFocusRing)
++    return;
++  if (!visible && DefaultControlType() != "textinput") {
++    if (m_componentHostingFocusVisual)
++      m_componentHostingFocusVisual->hostFocusVisual(false, get_strong());
++    return;
++  }
++  if (!m_componentHostingFocusVisual) {
++    facebook::react::Rect focusRect = m_layoutMetrics.frame;
++    focusRect.origin.x -= (FOCUS_VISUAL_WIDTH * 2);
++    focusRect.origin.y -= (FOCUS_VISUAL_WIDTH * 2);
++    focusRect.size.width += (FOCUS_VISUAL_WIDTH * 2);
++    focusRect.size.height += (FOCUS_VISUAL_WIDTH * 2);
++    focusVisualRoot(focusRect)->hostFocusVisual(true, get_strong());
++  }
++}
++
+ void ComponentView::onGotFocus(
+     const winrt::Microsoft::ReactNative::Composition::Input::RoutedEventArgs &args) noexcept {
+   if (args.OriginalSource() == Tag()) {
+     m_eventEmitter->onFocus();
+-    if (viewProps()->enableFocusRing) {
+-      facebook::react::Rect focusRect = m_layoutMetrics.frame;
+-      focusRect.origin.x -= (FOCUS_VISUAL_WIDTH * 2);
+-      focusRect.origin.y -= (FOCUS_VISUAL_WIDTH * 2);
+-      focusRect.size.width += (FOCUS_VISUAL_WIDTH * 2);
+-      focusRect.size.height += (FOCUS_VISUAL_WIDTH * 2);
+-      focusVisualRoot(focusRect)->hostFocusVisual(true, get_strong());
+-    }
++    UpdateFocusVisual(rootComponentView()->FocusVisible());
+     if (UiaClientsAreListening()) {
+       auto spProviderSimple = EnsureUiaProvider().try_as<IRawElementProviderSimple>();
+       if (spProviderSimple != nullptr) {
+@@ -520,6 +531,10 @@ winrt::Microsoft::ReactNative::Composition::Experimental::IVisual ComponentView:
+ // If the focus visual would extend past the bounds of the hosting visual,
+ // then we will nudge the focus visual back inside the hosting visuals bounds.
+ facebook::react::RectangleEdges<bool> ComponentView::focusNudges() const noexcept {
++  // Keep both strokes inside the control even at a clipped scroll edge.
++  if (DefaultControlType() != "textinput")
++    return {true, true, true, true};
++
+   facebook::react::RectangleEdges<bool> nudgeEdges;
+
+   // Always use outer focus metrics to determine if we need to nudge the focus rect over to fit
+@@ -1222,7 +1237,12 @@ void ViewComponentView::updateProps(
+   updateTransformProps(oldViewProps, newViewProps, Visual());
+   base_type::updateProps(props, oldProps);
+
++  const bool lostFocusability = oldViewProps.focusable && !newViewProps.focusable;
+   m_props = std::static_pointer_cast<facebook::react::ViewProps const>(props);
++  if (lostFocusability) {
++    if (auto root = rootComponentView(); root && root->GetFocusedComponent() == *this)
++      root->SetFocusedComponent(nullptr, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);
++  }
+ }
+
+ const winrt::Microsoft::ReactNative::IComponentProps ViewComponentView::userProps(
+diff --git a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionViewComponentView.h b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionViewComponentView.h
+index fed4797..9eb86ae 100644
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionViewComponentView.h
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/CompositionViewComponentView.h
+@@ -65,6 +65,7 @@ struct ComponentView : public ComponentViewT<
+   void onThemeChanged() noexcept override;
+   void onLostFocus(const winrt::Microsoft::ReactNative::Composition::Input::RoutedEventArgs &args) noexcept override;
+   void onGotFocus(const winrt::Microsoft::ReactNative::Composition::Input::RoutedEventArgs &args) noexcept override;
++  void UpdateFocusVisual(bool visible) noexcept;
+   bool CapturePointer(const winrt::Microsoft::ReactNative::Composition::Input::Pointer &pointer) noexcept;
+   void ReleasePointerCapture(const winrt::Microsoft::ReactNative::Composition::Input::Pointer &pointer) noexcept;
+   void SetViewFeatures(ComponentViewFeatures viewFeatures) noexcept;
+diff --git a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ReactNativeIsland.cpp b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ReactNativeIsland.cpp
+index 89f1a8b..706ebf1 100644
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ReactNativeIsland.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ReactNativeIsland.cpp
+@@ -926,9 +926,17 @@ winrt::Microsoft::UI::Content::ContentIsland ReactNativeIsland::Island() {
+             const auto &sender, const winrt::Microsoft::UI::Input::FocusNavigationRequestEventArgs &args) {
+           if (auto pThis = weakThis.get()) {
+             if (auto rootView = pThis->GetComponentView()) {
++              using NativeReason = winrt::Microsoft::UI::Input::FocusNavigationReason;
++              using ReactReason = winrt::Microsoft::ReactNative::FocusNavigationReason;
++              const auto nativeReason = args.Request().Reason();
++              auto reason = ReactReason::First;
++              if (nativeReason == NativeReason::Restore || nativeReason == NativeReason::Programmatic) {
++                reason = ReactReason::Restore;
++              } else if (nativeReason == NativeReason::Last) {
++                reason = ReactReason::Last;
++              }
+               args.Result(
+-                  rootView->NavigateFocus(winrt::Microsoft::ReactNative::FocusNavigationRequest(
+-                      winrt::Microsoft::ReactNative::FocusNavigationReason::First))
++                  rootView->NavigateFocus(winrt::Microsoft::ReactNative::FocusNavigationRequest(reason))
+                       ? winrt::Microsoft::UI::Input::FocusNavigationResult::Moved
+                       : winrt::Microsoft::UI::Input::FocusNavigationResult::NotMoved);
+             } else {
+@@ -951,6 +959,14 @@ winrt::Microsoft::UI::Content::ContentIsland ReactNativeIsland::Island() {
+           }
+         });
+
++    focusController.LostFocus([weakThis = get_weak()](auto const &, auto const &) {
++      if (auto island = weakThis.get()) {
++        if (auto rootView = island->GetComponentView()) {
++          rootView->SuspendFocus();
++        }
++      }
++    });
++
+     // ContentIsland does not support weak_ref, so we cannot use auto_revoke for these events
+     m_islandAutomationProviderRequestedToken = m_island.AutomationProviderRequested(
+         [weakThis = get_weak()](
+diff --git a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/RootComponentView.cpp b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/RootComponentView.cpp
+index d666530..5c9182f 100644
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/RootComponentView.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/RootComponentView.cpp
+@@ -83,8 +83,12 @@ winrt::Microsoft::ReactNative::ComponentView RootComponentView::GetFocusedCompon
+ void RootComponentView::SetFocusedComponent(
+     const winrt::Microsoft::ReactNative::ComponentView &value,
+     winrt::Microsoft::ReactNative::FocusNavigationDirection direction) noexcept {
+-  if (m_focusedComponent == value)
++  const bool navigating = direction != winrt::Microsoft::ReactNative::FocusNavigationDirection::None;
++  if (m_focusedComponent == value) {
++    if (value && navigating)
++      SetFocusVisible(true);
+     return;
++  }
+
+   if (m_focusedComponent) {
+     auto args = winrt::make<winrt::Microsoft::ReactNative::implementation::LostFocusEventArgs>(m_focusedComponent);
+@@ -96,31 +100,65 @@ void RootComponentView::SetFocusedComponent(
+     if (auto rootView = m_wkRootView.get()) {
+       winrt::get_self<winrt::Microsoft::ReactNative::implementation::ReactNativeIsland>(rootView)->TrySetFocus();
+     }
++    m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(nullptr);
++    m_focusVisible = navigating;
+     m_focusedComponent = value;
+     auto args = winrt::make<winrt::Microsoft::ReactNative::implementation::GotFocusEventArgs>(value, direction);
+     winrt::get_self<winrt::Microsoft::ReactNative::implementation::ComponentView>(value)->onGotFocus(args);
++  } else {
++    m_focusedComponent = nullptr;
+   }
+ }
+
++void RootComponentView::SuspendFocus() noexcept {
++  if (!m_focusedComponent) return;
++  m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(m_focusedComponent);
++  SetFocusedComponent(nullptr, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);
++}
++
++bool RootComponentView::RestoreFocus() noexcept {
++  if (m_focusedComponent) return true;
++  const auto previous = m_suspendedFocus.view();
++  const auto previousTag = m_suspendedFocus.Tag();
++  m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(nullptr);
++  if (!previous || previous.Tag() != previousTag) return false;
++  const auto component = winrt::get_self<winrt::Microsoft::ReactNative::implementation::ComponentView>(previous);
++  if (!component->isMounted() || !component->focusable() || component->rootComponentView() != this) return false;
++  const bool visible = m_focusVisible;
++  TrySetFocusedComponent(previous, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);
++  if (visible && m_focusedComponent == previous)
++    SetFocusVisible(true);
++  return m_focusedComponent != nullptr;
++}
++
+ bool RootComponentView::NavigateFocus(const winrt::Microsoft::ReactNative::FocusNavigationRequest &request) noexcept {
+   if (request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Restore) {
+-    if (m_focusedComponent)
+-      return true;
++    return RestoreFocus();
+   }
+
+-  auto view = (request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Last)
++  const bool last = request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Last;
++  auto view = last
+       ? FocusManager::FindLastFocusableElement(*this)
+       : FocusManager::FindFirstFocusableElement(*this);
+   if (view) {
+     TrySetFocusedComponent(
+         view,
+-        request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::First
+-            ? winrt::Microsoft::ReactNative::FocusNavigationDirection::First
+-            : winrt::Microsoft::ReactNative::FocusNavigationDirection::Last);
++        last ? winrt::Microsoft::ReactNative::FocusNavigationDirection::Last
++             : winrt::Microsoft::ReactNative::FocusNavigationDirection::First);
+   }
+   return view != nullptr;
+ }
+
++void RootComponentView::SetFocusVisible(bool visible) noexcept {
++  if (visible == m_focusVisible)
++    return;
++  m_focusVisible = visible;
++  if (m_focusedComponent) {
++    if (auto view = m_focusedComponent.try_as<ComponentView>())
++      view->UpdateFocusVisual(visible);
++  }
++}
++
+ bool RootComponentView::TrySetFocusedComponent(
+     const winrt::Microsoft::ReactNative::ComponentView &view,
+     winrt::Microsoft::ReactNative::FocusNavigationDirection direction,
+@@ -249,6 +287,7 @@ void RootComponentView::start(const winrt::Microsoft::ReactNative::ReactNativeIs
+ }
+
+ void RootComponentView::stop() noexcept {
++  m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(nullptr);
+   SetFocusedComponent(nullptr, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);
+   if (m_visualAddedToIsland) {
+     if (auto rootView = m_wkRootView.get()) {
+diff --git a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/RootComponentView.h b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/RootComponentView.h
+index 58b6f1a..a4b6c9b 100644
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/RootComponentView.h
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/RootComponentView.h
+@@ -28,6 +28,7 @@ struct RootComponentView : RootComponentViewT<RootComponentView, ViewComponentVi
+       winrt::Microsoft::ReactNative::ReactContext const &reactContext) noexcept;
+
+   winrt::Microsoft::ReactNative::ComponentView GetFocusedComponent() noexcept;
++  void SuspendFocus() noexcept;
+   void SetFocusedComponent(
+       const winrt::Microsoft::ReactNative::ComponentView &value,
+       winrt::Microsoft::ReactNative::FocusNavigationDirection direction) noexcept;
+@@ -36,6 +37,9 @@ struct RootComponentView : RootComponentViewT<RootComponentView, ViewComponentVi
+       winrt::Microsoft::ReactNative::FocusNavigationDirection direction,
+       bool forceNoSelectionIfCannotMove = false) noexcept;
+
++  bool FocusVisible() const noexcept { return m_focusVisible; }
++  void SetFocusVisible(bool visible) noexcept;
++
+   bool NavigateFocus(const winrt::Microsoft::ReactNative::FocusNavigationRequest &request) noexcept;
+
+   bool TryMoveFocus(bool next) noexcept;
+@@ -94,7 +98,11 @@ struct RootComponentView : RootComponentViewT<RootComponentView, ViewComponentVi
+   // should this be a ReactTaggedView? - It shouldn't actually matter since if the view is going away it should always
+   // be clearing its focus But being a reactTaggedView might make it easier to identify cases where that isn't
+   // happening.
++  bool RestoreFocus() noexcept;
++
+   winrt::Microsoft::ReactNative::ComponentView m_focusedComponent{nullptr};
++  ::Microsoft::ReactNative::ReactTaggedView m_suspendedFocus{nullptr};
++  bool m_focusVisible{false};
+   winrt::weak_ref<winrt::Microsoft::ReactNative::ReactNativeIsland> m_wkRootView{nullptr};
+   winrt::weak_ref<winrt::Microsoft::ReactNative::Composition::PortalComponentView> m_wkPortal{nullptr};
+   bool m_visualAddedToIsland{false};
+diff --git a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/UiaHelpers.cpp b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/UiaHelpers.cpp
+index 6cbb13c..7eeee34 100644
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/UiaHelpers.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/UiaHelpers.cpp
+@@ -141,9 +141,11 @@ HRESULT UiaSetFocusHelper(::Microsoft::ReactNative::ReactTaggedView &view) noexc
+   if (rootCV == nullptr)
+     return UIA_E_ELEMENTNOTAVAILABLE;
+
+-  return rootCV->TrySetFocusedComponent(strongView, winrt::Microsoft::ReactNative::FocusNavigationDirection::None)
+-      ? S_OK
+-      : E_FAIL;
++  if (!rootCV->TrySetFocusedComponent(strongView, winrt::Microsoft::ReactNative::FocusNavigationDirection::None))
++    return E_FAIL;
++  if (rootCV->GetFocusedComponent() == strongView)
++    rootCV->SetFocusVisible(true);
++  return S_OK;
+ }
+
+ bool WasUiaPropertyAdvised(winrt::com_ptr<IRawElementProviderSimple> &providerSimple, PROPERTYID propId) noexcept {

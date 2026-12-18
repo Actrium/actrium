@@ -32,7 +32,7 @@ internal sealed class BrowserTabStrip : Panel
     private int dragGrabOffsetX;
     private float dragOriginX;
     private bool dragging;
-    private bool isAddressEditing;
+    private bool isAddressFocused;
     private int dropIndex;
     private Guid? hoveredGroupId;
     private int offset;
@@ -113,11 +113,11 @@ internal sealed class BrowserTabStrip : Panel
             SetOffset(BrowserToolbarLayoutPolicy.CenterOffset(ContentWidth, Width, slot));
     }
 
-    public void SetAddressEditing(bool editing)
+    public void SetAddressFocused(bool focused)
     {
-        if (isAddressEditing == editing)
+        if (isAddressFocused == focused)
             return;
-        isAddressEditing = editing;
+        isAddressFocused = focused;
         Invalidate();
     }
 
@@ -446,7 +446,7 @@ internal sealed class BrowserTabStrip : Panel
             ? theme.TabActiveBackground
             : active ? theme.TabActiveBackground : hovered ? theme.ControlHover : theme.SidebarBackground;
         var plateRect = Rectangle.Inflate(bounds, -1, -1);
-        var showInputBlueBorder = active && isAddressEditing && !isFloating;
+        var showInputBlueBorder = active && isAddressFocused && !isFloating;
 
         using var plate = new SolidBrush(fillColor);
         using var path = RoundedTab(plateRect);
@@ -550,8 +550,6 @@ internal sealed class BrowserTabStrip : Panel
                 || Math.Abs(args.Y - pressPoint.Y) >= threshold.Height / 2;
             if (dragging)
             {
-                if (pressedTabId is { } dragId && activeTabId != dragId)
-                    TabSelected?.Invoke(this, new BrowserTabRequestedEventArgs(dragId));
                 edgeScroll.Enabled = true;
                 StartAnimationIfNeeded();
             }

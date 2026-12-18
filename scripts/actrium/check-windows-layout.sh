@@ -346,7 +346,7 @@ check_pattern_in_each_file \
   windows/tests/Program.cs
 
 missing_tab_lifecycle_calls=()
-for tab_lifecycle_call in CreateAndActivateTabAsync CloseTabAsync ReopenClosedTab DuplicateActiveTab RequestNewWindow BrowserClosedTabStack ActivateTab SyncTabStrip ActivateNextTab ActivatePreviousTab ActivateTabAtIndex; do
+for tab_lifecycle_call in CreateTabAsync CloseTabAsync ReopenClosedTab DuplicateActiveTab RequestNewWindow BrowserClosedTabStack ActivateTab SyncTabStrip ActivateNextTab ActivatePreviousTab ActivateTabAtIndex; do
   if ! rg -q "$tab_lifecycle_call" windows/src/MainForm.cs; then
     missing_tab_lifecycle_calls+=("$tab_lifecycle_call")
   fi
@@ -941,7 +941,13 @@ check_pattern_in_each_file \
   windows/src/MainForm.cs
 
 check_pattern_in_each_file \
-  'EnsureCoreWebView2Async\(await GetWebViewEnvironmentAsync\(\)\)' \
+  'var environment = await GetWebViewEnvironmentAsync\(\)' \
+  "Windows tabs request the shared profile environment" \
+  "Windows tabs do not request the shared profile environment" \
+  windows/src/MainForm.cs
+
+check_pattern_in_each_file \
+  'EnsureCoreWebView2Async\(environment\)' \
   "Windows tabs share the shell WebView2 profile environment" \
   "Windows tabs do not share the shell WebView2 profile environment" \
   windows/src/MainForm.cs
