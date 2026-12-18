@@ -13,7 +13,8 @@ internal static partial class Program
     {
         var privateClose = args is ["--private-close"];
         var libraryPages = args is ["--library-pages", _, _];
-        if (!privateClose && args.Length != 3)
+        var webTabsOnly = args is ["--web-tabs"];
+        if (!privateClose && !webTabsOnly && args.Length != 3)
             throw new ArgumentException("Expected a trusted profile, a signed Guest and the portable Helper path.");
         var assembly = Assembly.Load("Actrium");
         var pathsType = assembly.GetType("Actrium.Windows.WindowsAppPaths", throwOnError: true)!;
@@ -23,13 +24,15 @@ internal static partial class Program
         if (libraryPages)
             return RunLibraryPagesProbe(assembly, profileVariable, args[1], args[2]);
 
-        Environment.SetEnvironmentVariable(profileVariable, args[0]);
-        Environment.SetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER", args[2]);
+        var profile = webTabsOnly ? Directory.CreateTempSubdirectory("actrium-web-tabs-").FullName : args[0];
+        Environment.SetEnvironmentVariable(profileVariable, profile);
+        if (!webTabsOnly)
+            Environment.SetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER", args[2]);
         ApplicationConfiguration.Initialize();
 
         var optionsType = assembly.GetType("Actrium.Windows.WindowsStartupOptions", throwOnError: true)!;
-        var firstPage = WritePage(args[0], "initial.html");
-        var nextPage = WritePage(args[0], "next.html");
+        var firstPage = WritePage(profile, "initial.html");
+        var nextPage = WritePage(profile, "next.html");
         var options = optionsType.GetMethod("FromArgs")!.Invoke(null, [new[] { "--url", firstPage, "--url", nextPage }]);
         var formType = assembly.GetType("Actrium.Windows.MainForm", throwOnError: true)!;
         using var form = (Form)Activator.CreateInstance(formType, options)!;
@@ -39,9 +42,12 @@ internal static partial class Program
             try
             {
                 await VerifyWebTabSwitchAsync(form, firstPage, nextPage);
-                await SelectedFileCapabilityProbe.RunAsync(form, args[0]);
-                await VerifyNavigationAsync(form, new Uri(args[1]).AbsoluteUri, firstPage, nextPage);
-                Console.WriteLine("[ok] Guest keeps the same active tab and address while the old WebView attempts navigation or opens a popup");
+                if (!webTabsOnly)
+                {
+                    await SelectedFileCapabilityProbe.RunAsync(form, profile);
+                    await VerifyNavigationAsync(form, new Uri(args[1]).AbsoluteUri, firstPage, nextPage);
+                    Console.WriteLine("[ok] Guest keeps the same active tab and address while the old WebView attempts navigation or opens a popup");
+                }
                 result = 0;
             }
             catch (Exception error)
