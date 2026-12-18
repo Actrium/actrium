@@ -510,8 +510,7 @@ bearer = {search_bearer}
         *manifest.files.last_mut().unwrap() = package_file(&http_stream);
         let err = manifest
             .read_privacy_contract_with(|_| Ok(http_stream.as_bytes().to_vec()))
-            .err()
-            .expect("HTTP streams must be rejected");
+            .expect_err("HTTP streams must be rejected");
         assert!(err.to_string().contains("requires HTTPS"));
         *manifest.files.last_mut().unwrap() = package_file(&bad);
         assert!(
