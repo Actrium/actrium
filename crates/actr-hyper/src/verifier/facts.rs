@@ -1,5 +1,5 @@
 use actr_protocol::verifier::*;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android", test))]
 use anyhow::Context as _;
 use sha2::{Digest, Sha256};
 use std::{
@@ -129,7 +129,14 @@ fn installed_host(profile: &str) -> Option<&'static HostManifest> {
     .as_ref()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
+    let apk = std::env::var_os("ACTRIUM_HOST_APK")
+        .context("the Keel Host catalog requires a single installed APK")?;
+    keel_android_host_manifest(Path::new(&apk))
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
 fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
     let exe = std::env::current_exe()?;
     let app = exe
@@ -219,6 +226,31 @@ fn load_keel_catalog(directory: &Path) -> anyhow::Result<HostManifest> {
         workload_profile: KEEL_PROFILE.into(),
         catalog: parse_catalog(&fs::read(directory.join(CATALOG_FILE))?)
             .map_err(anyhow::Error::msg)?,
+    })
+}
+
+/// A standalone APK carries the generated catalog as an asset. The Verifier
+/// identifies a Host by that catalog's digest, so reading it from the installed
+/// archive keeps Android in step with the macOS and Windows bundles.
+#[cfg(any(target_os = "android", test))]
+fn keel_android_host_manifest(apk: &Path) -> anyhow::Result<HostManifest> {
+    const MAX_CATALOG: u64 = 1024 * 1024;
+    use std::io::Read as _;
+    let file = File::open(apk).with_context(|| format!("open {}", apk.display()))?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    let mut bytes = Vec::new();
+    archive
+        .by_name("assets/host-capability-catalog.json")
+        .context("the APK has no Host capability catalog asset")?
+        .take(MAX_CATALOG + 1)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_CATALOG,
+        "oversized Host capability catalog"
+    );
+    Ok(HostManifest {
+        workload_profile: KEEL_PROFILE.into(),
+        catalog: parse_catalog(&bytes).map_err(anyhow::Error::msg)?,
     })
 }
 
@@ -313,5 +345,52 @@ mod tests {
         assert_eq!(mac.catalog_digest(), windows.catalog_digest());
         fs::remove_file(file).unwrap();
         assert!(keel_host_manifest(dir.path()).is_err());
+    }
+
+    fn write_apk(path: &Path, catalog: Option<&[u8]>) {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("AndroidManifest.xml", options).unwrap();
+        zip.write_all(b"manifest").unwrap();
+        if let Some(catalog) = catalog {
+            zip.start_file("assets/host-capability-catalog.json", options)
+                .unwrap();
+            zip.write_all(catalog).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn android_manifest_reads_the_apk_catalog_asset() {
+        const CATALOG: &[u8] =
+            br#"{"capabilities":{"service.call":true},"aliases":{},"components":["View"]}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let apk = dir.path().join("base.apk");
+        write_apk(&apk, Some(CATALOG));
+        let manifest = keel_android_host_manifest(&apk).unwrap();
+        assert_eq!(manifest.workload_profile, KEEL_PROFILE);
+        assert!(
+            manifest
+                .catalog
+                .components
+                .iter()
+                .any(|name| name == "View")
+        );
+        assert_eq!(
+            manifest.catalog_digest(),
+            HostManifest {
+                workload_profile: KEEL_PROFILE.into(),
+                catalog: parse_catalog(CATALOG).unwrap(),
+            }
+            .catalog_digest()
+        );
+
+        write_apk(&apk, None);
+        assert!(keel_android_host_manifest(&apk).is_err());
+        assert!(keel_android_host_manifest(&dir.path().join("missing.apk")).is_err());
+
+        write_apk(&apk, Some(&[b' '; 1024 * 1024 + 1]));
+        assert!(keel_android_host_manifest(&apk).is_err());
     }
 }
