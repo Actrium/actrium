@@ -191,6 +191,33 @@ object GuestTabStore {
         return group
     }
 
+    fun renameGroup(groupId: String, name: String): Boolean {
+        if (groupId == DEFAULT_GROUP_ID) return false
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return false
+        val index = tabGroups.indexOfFirst { it.id == groupId }
+        if (index < 0) return false
+        tabGroups[index] = tabGroups[index].copy(name = trimmed)
+        persist()
+        return true
+    }
+
+    fun deleteGroup(groupId: String): Boolean {
+        if (groupId == DEFAULT_GROUP_ID) return false
+        val removed = tabGroups.removeAll { it.id == groupId }
+        if (!removed) return false
+        for (tab in openTabs) {
+            if (tab.groupId == groupId) {
+                tab.groupId = DEFAULT_GROUP_ID
+            }
+        }
+        if (activeGroupId == groupId) {
+            activeGroupId = DEFAULT_GROUP_ID
+        }
+        persist()
+        return true
+    }
+
     fun setActiveGroup(groupId: String) {
         if (tabGroups.any { it.id == groupId }) {
             activeGroupId = groupId

@@ -28,13 +28,18 @@ import android.view.inputmethod.InputMethodManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.PopupWindow
+import android.widget.RadioButton
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -50,13 +55,14 @@ import kotlin.math.abs
  *
  *  - Bottom segment switches between tab groups. The default group stays
  *    first and is labeled with its tab count ("3 Tabs"), one group fills the
- *    segment, and two groups are shown at a time (scrollable when there are
- *    more). Long-pressing a group tab expands
- *    it across the bar, hides the side actions, and lets a held drag scrub
- *    through the groups.
- *  - Top-right more menu provides group creation, bulk tab actions, and the
- *    system app settings page. The top-left search control expands into an
- *    inline input that filters the visible tabs by title or address.
+ *    segment, and two groups are shown at a time; groups beyond the second
+ *    are reached by scrubbing or from the manager dialog. Long-pressing or
+ *    horizontally swiping a group tab expands the switcher across the bar,
+ *    hides the side actions, shows up to three groups, and lets the held
+ *    drag scrub through the groups.
+ *  - Top-right more menu provides tab group management, bulk tab actions, and
+ *    the system app settings page. The top-left search control expands into
+ *    an inline input that filters the visible tabs by title or address.
  *  - Long-pressing a tab card opens a context menu for link/tab actions and
  *    moving the tab into a new or existing group.
  *
@@ -299,7 +305,9 @@ class TabOverviewActivity : AppCompatActivity() {
         val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
         return object : View.OnTouchListener {
             private var downX = 0f
+            private var downY = 0f
             private var longPressed = false
+            private var swipeScrubbing = false
             private var pressRunnable: Runnable? = null
 
             override fun onTouch(v: View, event: MotionEvent): Boolean {
@@ -307,7 +315,9 @@ class TabOverviewActivity : AppCompatActivity() {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         downX = rawX
+                        downY = event.rawY
                         longPressed = false
+                        swipeScrubbing = false
                         val runnable = Runnable {
                             longPressed = true
                             v.parent?.requestDisallowInterceptTouchEvent(true)
@@ -316,31 +326,48 @@ class TabOverviewActivity : AppCompatActivity() {
                         pressRunnable = runnable
                         v.postDelayed(runnable, longPressTimeout)
                         v.isPressed = true
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        if (longPressed) {
+                        if (longPressed || swipeScrubbing) {
                             onGroupScrubMove(rawX)
-                        } else if (abs(rawX - downX) > slop) {
-                            pressRunnable?.let(v::removeCallbacks)
-                            pressRunnable = null
+                        } else {
+                            val dx = rawX - downX
+                            val dy = event.rawY - downY
+                            if (abs(dx) > slop && abs(dx) > abs(dy)) {
+                                pressRunnable?.let(v::removeCallbacks)
+                                pressRunnable = null
+                                if (GuestTabStore.groups().size > 1) {
+                                    swipeScrubbing = true
+                                    startGroupScrub(groupId, v as TextView, downX)
+                                    if (isScrubbing) onGroupScrubMove(rawX) else swipeScrubbing = false
+                                }
+                            } else if (abs(dy) > slop && abs(dy) > abs(dx)) {
+                                pressRunnable?.let(v::removeCallbacks)
+                                pressRunnable = null
+                            }
                         }
                     }
                     MotionEvent.ACTION_UP -> {
                         pressRunnable?.let(v::removeCallbacks)
                         pressRunnable = null
                         v.isPressed = false
-                        if (longPressed) {
+                        val scrubbed = longPressed || swipeScrubbing
+                        if (scrubbed) {
+                            v.parent?.requestDisallowInterceptTouchEvent(false)
                             endGroupScrub()
-                        } else if (abs(rawX - downX) <= slop) {
-                            v.performClick()
+                        } else {
+                            if (abs(rawX - downX) <= slop && abs(event.rawY - downY) <= slop) {
+                                v.performClick()
+                            }
+                            v.parent?.requestDisallowInterceptTouchEvent(false)
                         }
-                        v.parent?.requestDisallowInterceptTouchEvent(false)
                     }
                     MotionEvent.ACTION_CANCEL -> {
                         pressRunnable?.let(v::removeCallbacks)
                         pressRunnable = null
                         v.isPressed = false
-                        if (longPressed) endGroupScrub()
+                        if (longPressed || swipeScrubbing) endGroupScrub()
                         v.parent?.requestDisallowInterceptTouchEvent(false)
                     }
                 }
@@ -559,12 +586,9 @@ class TabOverviewActivity : AppCompatActivity() {
         val menu = createMenuContainer()
         var popup: PopupWindow? = null
 
-        menu.addView(menuRow("New Tab Group") {
+        menu.addView(menuRow("Manage Tab Groups") {
             popup?.dismiss()
-            showNewGroupDialog { group ->
-                GuestTabStore.setActiveGroup(group.id)
-                refreshGroupsAndTabs()
-            }
+            showTabGroupManagerDialog()
         })
         menu.addView(menuDivider())
         menu.addView(menuRow("Copy All URLs") {
@@ -673,6 +697,192 @@ class TabOverviewActivity : AppCompatActivity() {
             }
             .show()
     }
+
+    private fun showRenameGroupDialog(
+        group: GuestTabStore.TabGroup,
+        onRenamed: () -> Unit,
+    ) {
+        if (group.id == GuestTabStore.DEFAULT_GROUP_ID) return
+        val input = EditText(this).apply {
+            hint = "Tab group name"
+            setText(group.name)
+            setSelection(group.name.length)
+            inputType = InputType.TYPE_CLASS_TEXT
+            maxLines = 1
+        }
+        val container = FrameLayout(this).apply {
+            setPadding(dp(20), dp(12), dp(20), 0)
+            addView(
+                input,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Rename Tab Group")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isNotEmpty() && GuestTabStore.renameGroup(group.id, name)) {
+                    refreshGroupsAndTabs()
+                    onRenamed()
+                }
+            }
+            .show()
+    }
+
+    private fun showTabGroupManagerDialog() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), 0)
+        }
+        val scroll = ScrollView(this).apply {
+            addView(
+                content,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Tab Groups")
+            .setView(scroll)
+            .setNeutralButton("New Group") { _, _ ->
+                showNewGroupDialog { group ->
+                    GuestTabStore.setActiveGroup(group.id)
+                    refreshGroupsAndTabs()
+                    showTabGroupManagerDialog()
+                }
+            }
+            .setPositiveButton("Done", null)
+            .create()
+        val actionsColor = resolveThemeColor(androidx.appcompat.R.attr.colorControlNormal)
+
+        lateinit var rebuildList: () -> Unit
+        rebuildList = {
+            content.removeAllViews()
+            val groups = GuestTabStore.groups()
+            val activeId = GuestTabStore.activeGroupId
+            for (group in groups) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(48)
+                    background = resolveSelectableItemBackground(
+                        android.R.attr.selectableItemBackground,
+                    )
+                }
+                val radio = RadioButton(this).apply {
+                    text = groupTitle(group)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    isChecked = group.id == activeId
+                    isClickable = false
+                    isFocusable = false
+                }
+                row.addView(
+                    radio,
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                if (group.id != GuestTabStore.DEFAULT_GROUP_ID) {
+                    val more = ImageButton(this).apply {
+                        background = resolveSelectableItemBackground(
+                            android.R.attr.selectableItemBackgroundBorderless,
+                        )
+                        setImageResource(R.drawable.ic_tab_more)
+                        contentDescription = getString(R.string.tab_overview_more)
+                        setColorFilter(actionsColor)
+                        setOnClickListener { showGroupActionsMenu(group, this) { rebuildList() } }
+                    }
+                    row.addView(
+                        more,
+                        LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                            marginStart = dp(4)
+                            marginEnd = dp(4)
+                        },
+                    )
+                }
+                row.setOnClickListener {
+                    if (GuestTabStore.activeGroupId != group.id) {
+                        GuestTabStore.setActiveGroup(group.id)
+                        refreshGroupsAndTabs()
+                    }
+                    dialog.dismiss()
+                }
+                content.addView(
+                    row,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+            }
+        }
+        rebuildList()
+        dialog.show()
+    }
+
+    private fun showGroupActionsMenu(
+        group: GuestTabStore.TabGroup,
+        anchor: View,
+        onChanged: () -> Unit,
+    ) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, GROUP_ACTION_RENAME, 0, "Rename")
+        popup.menu.add(0, GROUP_ACTION_DELETE, 1, "Delete")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                GROUP_ACTION_RENAME -> {
+                    showRenameGroupDialog(group) { onChanged() }
+                    true
+                }
+                GROUP_ACTION_DELETE -> {
+                    confirmDeleteGroup(group, onChanged)
+                    true
+                }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
+    private fun confirmDeleteGroup(group: GuestTabStore.TabGroup, onDeleted: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete Tab Group?")
+            .setMessage(
+                "Tabs in \"${groupTitle(group)}\" will move to " +
+                    "${getString(R.string.tab_overview_no_group)}.",
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                if (GuestTabStore.deleteGroup(group.id)) {
+                    refreshGroupsAndTabs()
+                    onDeleted()
+                }
+            }
+            .show()
+    }
+
+    private fun resolveThemeColor(attrRes: Int): Int {
+        val value = TypedValue()
+        return if (theme.resolveAttribute(attrRes, value, true)) {
+            if (value.resourceId != 0) ContextCompat.getColor(this, value.resourceId) else value.data
+        } else {
+            COLOR_SELECTED
+        }
+    }
+
+    private fun resolveSelectableItemBackground(attrRes: Int) =
+        TypedValue().let { value ->
+            if (theme.resolveAttribute(attrRes, value, true) && value.resourceId != 0) {
+                ContextCompat.getDrawable(this, value.resourceId)
+            } else {
+                null
+            }
+        }
 
     /** Settings jumps straight to this app's page in the system Settings app
      *  instead of showing an in-app version dialog. The overview stays on the
@@ -828,6 +1038,8 @@ class TabOverviewActivity : AppCompatActivity() {
         const val COLOR_UNSELECTED = 0xFF8E8E93.toInt()
         const val COLOR_DIVIDER = 0xFFE5E5EA.toInt()
         const val COLOR_DESTRUCTIVE = 0xFFFF3B30.toInt()
+        const val GROUP_ACTION_RENAME = 1
+        const val GROUP_ACTION_DELETE = 2
     }
 }
 
