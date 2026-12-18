@@ -2863,7 +2863,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             // like toolbar Back/Forward. Script-driven location.reload()
             // never reaches this path, so it cannot cancel the load.
             webTabDidActivateLink(id)
-            WebViewHolderManager.shared.existingHolder(for: id)?.reload()
+            WebViewHolderManager.shared.existingHolder(for: id)?.reload(fallbackURL: sourceURL)
             return
         }
 
