@@ -57,6 +57,17 @@ rules_file = "verifier/v1/rules.json"
 host_manifest_files = ["verifier/v1/wasm-host.json", "verifier/v1/keel-host.json"]
 ```
 
+For internal testing, set `"host_build_digest": "*"` in a `host_catalogs` rule
+to reuse its deployed manifest across rebuilds. The workload profile and
+`catalog_digest` must still match exactly. Hosts still report their build
+SHA-256, and an exact build rule takes precedence over a wildcard. A wildcard
+accepts unlisted builds and caps the result at `PRECHECK_CONTROLLED`.
+Keep a concrete SHA-256 to require an approved build.
+
+Switching to a wildcard changes the policy digest. Publish a new policy version
+and retain existing bindings. Subsequent builds with the same catalog require
+no policy or manifest update.
+
 ASP and AFP Admin bind the default version and policy digest when they create a Realm. The first signed App Profile advertises the HTTPS URL, the bound policy digest and the Realm-specific public key. The running service can accept evidence as soon as the App Profile is published and the Actr has valid credentials. Realm creation can be retried if the selected default or Signer is unavailable. The Verifier admin page shows the loaded default separately from the HTTPS service readiness, Realm bindings and signed Profile publication.
 
 The admin page counts an active Realm as enabled only when its policy is loaded and its verified Profile matches the configured endpoint, provider, policy digest and current Signer public key. The authenticated `LookupNamedKeys` RPC never creates or rotates keys. Upgrade the Signer alongside the admin service. If the RPC is unavailable, key status is unverified and the Realm is excluded from the enabled count.

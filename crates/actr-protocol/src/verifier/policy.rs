@@ -131,9 +131,22 @@ pub enum CapabilityClass {
 #[serde(deny_unknown_fields)]
 pub struct HostPolicy {
     pub workload_profile: String,
+    /// A pinned SHA-256, or "*" to allow any build for this profile and catalog.
     pub host_build_digest: String,
     pub catalog_digest: String,
     pub capability_classes: BTreeMap<String, CapabilityClass>,
+}
+
+impl HostPolicy {
+    fn any_build(&self) -> bool {
+        self.host_build_digest == "*"
+    }
+
+    fn matches(&self, profile: &str, build: &str, catalog: &str) -> bool {
+        self.workload_profile == profile
+            && self.catalog_digest == catalog
+            && (self.any_build() || self.host_build_digest == build)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -160,7 +173,7 @@ impl PrecheckPolicy {
         let mut seen = BTreeSet::new();
         for host in &self.host_catalogs {
             if !supports_precheck(&host.workload_profile)
-                || decode_digest(&host.host_build_digest).is_none()
+                || (!host.any_build() && decode_digest(&host.host_build_digest).is_none())
                 || decode_digest(&host.catalog_digest).is_none()
                 || !seen.insert(host_key(host))
                 || !host.capability_classes.keys().all(|name| nonempty(name))
@@ -233,9 +246,11 @@ impl LoadedPolicy {
             let manifest = manifests
                 .iter()
                 .find(|manifest| {
-                    manifest.workload_profile == host.workload_profile
-                        && hex::encode(manifest.build_digest()) == host.host_build_digest
-                        && hex::encode(manifest.catalog_digest()) == host.catalog_digest
+                    host.matches(
+                        &manifest.workload_profile,
+                        &hex::encode(manifest.build_digest()),
+                        &hex::encode(manifest.catalog_digest()),
+                    )
                 })
                 .ok_or("Host policy has no matching deployed manifest")?;
             for (name, class) in &host.capability_classes {
@@ -267,6 +282,23 @@ impl LoadedPolicy {
         })
     }
 
+    fn matching_host(
+        &self,
+        profile: &str,
+        build_digest: &[u8],
+        catalog_digest: &[u8],
+    ) -> Option<&(HostManifest, HostPolicy)> {
+        if build_digest.len() != 32 {
+            return None;
+        }
+        let (build, catalog) = (hex::encode(build_digest), hex::encode(catalog_digest));
+        self.hosts
+            .iter()
+            .filter(|(_, policy)| policy.matches(profile, &build, &catalog))
+            // Never let a wildcard shadow a build-specific rule.
+            .min_by_key(|(_, policy)| policy.any_build())
+    }
+
     /// The Host capability catalog matching a reported Host build, if deployed.
     pub fn catalog(
         &self,
@@ -274,10 +306,7 @@ impl LoadedPolicy {
         build_digest: &[u8],
         catalog_digest: &[u8],
     ) -> Option<&HostCapabilityCatalog> {
-        let (build, catalog) = (hex::encode(build_digest), hex::encode(catalog_digest));
-        self.hosts
-            .iter()
-            .find(|(_, policy)| host_key(policy) == (profile, build.as_str(), catalog.as_str()))
+        self.matching_host(profile, build_digest, catalog_digest)
             .map(|(manifest, _)| &manifest.catalog)
     }
 
@@ -310,11 +339,7 @@ impl LoadedPolicy {
         else {
             return unknown("UNKNOWN_HOST_CAPABILITY_CATALOG");
         };
-        let build = hex::encode(build);
-        let catalog = hex::encode(catalog);
-        let Some((manifest, policy)) = self.hosts.iter().find(|(_, policy)| {
-            host_key(policy) == (workload.profile.as_str(), build.as_str(), catalog.as_str())
-        }) else {
+        let Some((manifest, policy)) = self.matching_host(&workload.profile, build, catalog) else {
             return unknown("UNKNOWN_HOST_CAPABILITY_CATALOG");
         };
         let mut result = Controlled;
@@ -345,7 +370,7 @@ impl LoadedPolicy {
             result = weaker_result(result, Unknown);
             findings.push(finding("UNVERIFIED_PACKAGE_ARTIFACT", Unknown, None));
         }
-        if result == Controlled && !host_verified {
+        if result == Controlled && (!host_verified || policy.any_build()) {
             result = PrecheckControlled;
             findings.push(finding(
                 "UNVERIFIED_HOST_EVIDENCE",

@@ -1094,18 +1094,18 @@ async fn verifier_checks_published_oci_permissions_and_rechecks_trust() {
 async fn check_published_service(
     publisher: &SigningKey,
     service_archive: Vec<u8>,
-    service_host: HostManifest,
+    mut service_host: HostManifest,
     capabilities: &[&str],
 ) {
     let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], publisher);
-    let keel = host(KEEL_PROFILE, &[("service.call", true)]);
+    let mut keel = host(KEEL_PROFILE, &[("service.call", true)]);
     let rules = PrecheckPolicy {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: [&keel, &service_host]
             .into_iter()
             .map(|host| HostPolicy {
                 workload_profile: host.workload_profile.clone(),
-                host_build_digest: hex::encode(host.build_digest()),
+                host_build_digest: "*".into(),
                 catalog_digest: hex::encode(host.catalog_digest()),
                 capability_classes: host
                     .catalog
@@ -1174,6 +1174,12 @@ async fn check_published_service(
     )
     .unwrap();
     let config = profile.verifier.unwrap();
+    // Both nodes have been rebuilt since deployment, with unchanged catalogs.
+    for host in [&mut keel, &mut service_host] {
+        *host.artifacts.values_mut().next().unwrap() = HostArtifact::File {
+            sha256: "42".repeat(32),
+        };
+    }
     let evidence = front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
     let service_evidence = service.evidence(
         1,

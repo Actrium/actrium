@@ -332,7 +332,11 @@ fn weaker_result_orders_deep_green_light_green_unknown_and_red() {
 
 #[test]
 fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverified_package() {
-    for (profile, isolation) in [(WASM_PROFILE, "wasm"), (OCI_PROFILE, "oci")] {
+    for (profile, isolation) in [
+        (WASM_PROFILE, "wasm"),
+        (KEEL_PROFILE, "keel-guest"),
+        (OCI_PROFILE, "oci"),
+    ] {
         check_package_policy(profile, isolation);
     }
 }
@@ -434,6 +438,79 @@ fn check_package_policy(profile: &str, isolation: &str) {
             .iter()
             .any(|f| f.code == "UNVERIFIED_PACKAGE_ARTIFACT")
     );
+
+    // Only the reported build changes. Strict rules must still reject it.
+    let mut rebuilt = clean.clone();
+    let build = [0x42; 32];
+    let catalog = manifest.catalog_digest();
+    rebuilt.host.as_mut().unwrap().host_build_digest = Some(build.to_vec().into());
+    assert!(loaded.catalog(profile, &build, &catalog).is_none());
+    assert_eq!(
+        loaded.evaluate(&rebuilt, true, true).0,
+        AssuranceResult::Unknown
+    );
+
+    let mut wildcard = policy.clone();
+    wildcard.host_catalogs[0].host_build_digest = "*".into();
+    let wildcard = PrecheckPolicy::parse(&serde_json::to_vec(&wildcard).unwrap()).unwrap();
+    assert_ne!(wildcard.digest(), policy.digest());
+    let any = LoadedPolicy::new(&wildcard, vec![manifest.clone()]).unwrap();
+    assert!(any.catalog(profile, &build, &catalog).is_some());
+    assert!(any.catalog(profile, &[], &catalog).is_none());
+    assert!(any.catalog(NATIVE_PROFILE, &build, &catalog).is_none());
+    assert_eq!(
+        any.evaluate(&rebuilt, true, true).0,
+        AssuranceResult::PrecheckControlled
+    );
+    assert_eq!(
+        any.evaluate(&rebuilt, false, false).0,
+        AssuranceResult::Unknown
+    );
+    assert_eq!(
+        any.evaluate(&red, true, false).0,
+        AssuranceResult::Uncontrolled
+    );
+
+    rebuilt.capabilities.as_mut().unwrap().catalog_digest = Some(vec![0; 32].into());
+    assert!(any.catalog(profile, &build, &[0; 32]).is_none());
+    assert_eq!(
+        any.evaluate(&rebuilt, true, false).0,
+        AssuranceResult::Unknown
+    );
+    let mut changed = manifest.clone();
+    changed.catalog.capabilities.insert("new".into(), true);
+    assert!(LoadedPolicy::new(&wildcard, vec![changed]).is_err());
+
+    // Parsing sorts '*' first. A stricter exact rule must still win.
+    let mut mixed = wildcard;
+    let mut exact = policy.host_catalogs[0].clone();
+    exact
+        .capability_classes
+        .insert("actr.receive".into(), CapabilityClass::PossibleEgress);
+    mixed.host_catalogs.push(exact);
+    let mixed = LoadedPolicy::new(&mixed, vec![manifest]).unwrap();
+    assert_eq!(
+        mixed.evaluate(&clean, true, true).0,
+        AssuranceResult::Uncontrolled
+    );
+}
+
+#[test]
+fn wildcard_is_only_valid_as_the_entire_build_selector() {
+    let mut policy: Value =
+        serde_json::from_str(include_str!("fixtures/verifier-policy-v1.json")).unwrap();
+    policy["host_catalogs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("host_build_digest");
+    assert!(PrecheckPolicy::parse(&serde_json::to_vec(&policy).unwrap()).is_err());
+    for invalid in ["", "**", " *", "abc*", "* "] {
+        policy["host_catalogs"][0]["host_build_digest"] = invalid.into();
+        assert!(PrecheckPolicy::parse(&serde_json::to_vec(&policy).unwrap()).is_err());
+    }
+    policy["host_catalogs"][0]["host_build_digest"] = "*".into();
+    policy["host_catalogs"][0]["catalog_digest"] = "*".into();
+    assert!(PrecheckPolicy::parse(&serde_json::to_vec(&policy).unwrap()).is_err());
 }
 
 #[test]
