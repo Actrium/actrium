@@ -174,7 +174,7 @@ struct RealmDiscoveryApplicationHealth: Codable, Sendable {
     let validUntilMs: UInt64?
 
     init(unavailableCode: String) {
-        self.status = "UNVERIFIED"
+        self.status = "UNKNOWN"
         self.unavailableCode = unavailableCode
         self.validUntilMs = nil
     }
