@@ -1,3 +1,6 @@
+pub mod accelerator;
+mod local_release;
+
 use std::{
     collections::BTreeMap,
     fs::OpenOptions,
@@ -610,6 +613,15 @@ impl Store {
         name: String,
         input: NewService,
     ) -> Result<Service> {
+        self.configured_service_with_id(tx, name, input, Uuid::new_v4())
+    }
+    fn configured_service_with_id(
+        &self,
+        tx: &Transaction<'_>,
+        name: String,
+        input: NewService,
+        id: Uuid,
+    ) -> Result<Service> {
         let NewService {
             package,
             pool,
@@ -617,7 +629,7 @@ impl Store {
             configuration,
         } = input;
         validate_resources(resources)?;
-        let mut service = insert_service(tx, package, name)?;
+        let mut service = insert_service_with_id(tx, package, name, id)?;
         if !configuration.values.is_empty() || !configuration.terminals.is_empty() {
             service.workload_config = Some(self.workload_key()?.seal(
                 service.id,
@@ -1444,7 +1456,8 @@ impl Store {
         certificate: &str,
         service_id: Uuid,
         operation_id: Uuid,
-        run: impl FnOnce(Task) -> Result<T>,
+        audience: &str,
+        run: impl FnOnce(Task, Option<[u8; 32]>) -> Result<T>,
     ) -> Result<T> {
         self.tx(|tx| {
             let enabled: bool = tx
@@ -1481,7 +1494,20 @@ impl Store {
                 task.agent_redeems_invite,
                 "Service task does not use invitations"
             );
-            run(task)
+            let local_manifest = Self::verified_local_selection(tx, &service, audience)?
+                .map(|release| {
+                    ensure!(
+                        task.deployment.package_ref.as_deref()
+                            == Some(release.package_ref.as_str())
+                            && serde_json::to_value(&task.deployment.package)?
+                                == serde_json::to_value(&release.package)?,
+                        "Service task differs from the approved local release"
+                    );
+                    actr_protocol::verifier::decode_digest(&release.manifest_sha256)
+                        .context("invalid local manifest commitment")
+                })
+                .transpose()?;
+            run(task, local_manifest)
         })
     }
 
@@ -1811,8 +1837,18 @@ fn request(tx: &Transaction<'_>, key: &str, fingerprint: &str) -> Result<Option<
 }
 
 fn insert_service(tx: &Transaction<'_>, package: Package, name: String) -> Result<Service> {
+    insert_service_with_id(tx, package, name, Uuid::new_v4())
+}
+
+fn insert_service_with_id(
+    tx: &Transaction<'_>,
+    package: Package,
+    name: String,
+    id: Uuid,
+) -> Result<Service> {
+    ensure!(!id.is_nil(), "invalid service identity");
     let service = Service {
-        id: Uuid::new_v4(),
+        id,
         inline_operation: None,
         name,
         prepared_resources: Some(Resources::for_profile(&package.profile)),
@@ -1844,9 +1880,15 @@ fn initialize_service(
     domain: &str,
     open: bool,
 ) -> Result<Operation> {
+    // Pool-local approvals do not authorize an ASP-created Profile. Such a
+    // Service is prepared independently, then started under a signed Application.
+    ensure!(
+        Store::verified_local_selection(tx, service, "")?.is_none(),
+        "local releases require a signed managed Application"
+    );
     ensure!(
         service.package.front.is_some(),
-        "select a matching Front before initialization"
+        "select a matching Front before standalone initialization"
     );
     check_pool(
         tx,
@@ -3175,19 +3217,39 @@ mod tests {
         assert!(task.realm_client.is_none());
         assert!(
             store
-                .with_invite_task(pool, "wrong certificate", service_id, operation_id, |_| Ok(
-                    ()
-                ))
+                .with_invite_task(
+                    pool,
+                    "wrong certificate",
+                    service_id,
+                    operation_id,
+                    "asp.example",
+                    |_, _| Ok(())
+                )
                 .is_err()
         );
-        store.with_invite_task(pool, "certificate", service_id, operation_id, |claimed| {
-            assert_eq!(claimed.revision, task.revision);
-            Ok(())
-        })?;
+        store.with_invite_task(
+            pool,
+            "certificate",
+            service_id,
+            operation_id,
+            "asp.example",
+            |claimed, local_manifest| {
+                assert!(local_manifest.is_none());
+                assert_eq!(claimed.revision, task.revision);
+                Ok(())
+            },
+        )?;
         store.cancel_service_deployment(service_id, Uuid::new_v4())?;
         assert!(
             store
-                .with_invite_task(pool, "certificate", service_id, operation_id, |_| Ok(()))
+                .with_invite_task(
+                    pool,
+                    "certificate",
+                    service_id,
+                    operation_id,
+                    "asp.example",
+                    |_, _| Ok(())
+                )
                 .is_err()
         );
         Ok(())
@@ -3372,6 +3434,7 @@ mod tests {
             signaling: String::new(),
             ice_urls: Vec::new(),
             service_href: String::new(),
+            package_ref: None,
             dependencies: BTreeMap::new(),
             public_https: BTreeMap::new(),
             streaming_https: BTreeMap::new(),
@@ -4716,6 +4779,7 @@ mod tests {
                 signaling: "wss://sig.example".into(),
                 ice_urls: vec![],
                 service_href: "https://pub.example/svc.actr".into(),
+                package_ref: None,
                 open_join: true,
                 package: Package {
                     name: "acme.example/svc@1.0.0".into(),

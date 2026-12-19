@@ -130,6 +130,7 @@ struct App {
     publishers: ConsolePublishers,
     loran: Loran,
     domain: String,
+    asp_audience: Option<String>,
     agent_ca: PathBuf,
     agent_ca_key: PathBuf,
     dispatch_token: String,
@@ -246,6 +247,7 @@ impl Server {
                 config.public_url.clone(),
             )?,
             domain: config.realm_domain,
+            asp_audience: config.public_url.domain().map(str::to_owned),
             agent_ca: config.agent_ca.clone(),
             agent_ca_key: config.agent_ca_key,
             dispatch_token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
@@ -795,9 +797,6 @@ impl Server {
         let state = &self.state;
         let invalid = |message: &str| ApiError(StatusCode::UNPROCESSABLE_ENTITY, message.into());
         selection.check().map_err(|message| invalid(&message))?;
-        if specs.len() > 16 {
-            return Err(invalid("An application supports at most 16 Services"));
-        }
         // Check the entire graph before downloading archives or debiting a pool.
         service_order(selection, &specs).map_err(|cause| invalid(&cause.to_string()))?;
         let mut types = HashSet::new();
@@ -817,7 +816,11 @@ impl Server {
                 .await?;
             if package.service.sha256 != spec.service_digest
                 || package.service.actor_type != reference.r#type
-                || (!reference.dependencies.is_empty() && package.profile != "actr.component/1")
+                || (!reference.dependencies.is_empty()
+                    && !matches!(
+                        package.profile.as_str(),
+                        "actr.component/1" | "actr.container/1"
+                    ))
             {
                 return Err(invalid(
                     "Service type or dependencies do not match the selected package",
@@ -917,6 +920,7 @@ impl Server {
             input.service_id,
             &input.dependency_services,
             input.open,
+            self.state.asp_audience.as_deref().unwrap_or_default(),
         )?;
         self.state
             .store
@@ -1090,6 +1094,7 @@ async fn accept_dispatch(
                 input.service_id,
                 &input.dependency_services,
                 open,
+                state.asp_audience.as_deref().unwrap_or_default(),
             )?;
             state
                 .store
@@ -1167,7 +1172,8 @@ fn application_services(
     selection: &actr_protocol::app_profile::AppPackageSelection,
     primary: Uuid,
     dependencies: &BTreeMap<String, Uuid>,
-    _open: bool,
+    open: bool,
+    audience: &str,
 ) -> Result<Vec<ApplicationService>> {
     // Invite-only clients are independently scoped by signed package reference.
     // Admission mode does not change the deployment graph or placement checks.
@@ -1194,9 +1200,19 @@ fn application_services(
             "prepared Service does not match the application template"
         );
         ensure!(
-            package.dependencies.is_empty() || prepared.package.profile == "actr.component/1",
-            "managed dependency egress requires a WASM component Service"
+            package.dependencies.is_empty()
+                || matches!(
+                    prepared.package.profile.as_str(),
+                    "actr.component/1" | "actr.container/1"
+                ),
+            "managed dependency egress requires a WASM or OCI Service"
         );
+        if let Some(release) = store.local_application(&prepared, audience, selection)? {
+            ensure!(
+                !open && release.package_ref == name,
+                "unapproved local Service binding"
+            );
+        }
         services.push(ApplicationService {
             id,
             artifact: prepared.package.service,
@@ -1787,14 +1803,23 @@ async fn redeem_service_invite(
         .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "Missing Service task".into()))?;
     let runtime = tokio::runtime::Handle::current();
     let result = tokio::task::spawn_blocking(move || {
-        state
-            .store
-            .with_invite_task(pool, &certificate, service, operation, |task| {
-                let manifest = state
-                    .catalog
-                    .service_manifest_digest(&task.deployment.package)?;
+        let audience = state.asp_audience.as_deref().unwrap_or_default();
+        state.store.with_invite_task(
+            pool,
+            &certificate,
+            service,
+            operation,
+            audience,
+            |task, local_manifest| {
+                let manifest = match local_manifest {
+                    Some(digest) => digest,
+                    None => state
+                        .catalog
+                        .service_manifest_digest(&task.deployment.package)?,
+                };
                 runtime.block_on(state.admission.redeem(&task, &request, &manifest))
-            })
+            },
+        )
     })
     .await
     .map_err(anyhow::Error::from)?
@@ -1920,6 +1945,38 @@ mod tests {
     }
 
     #[test]
+    fn managed_graph_accepts_the_profiles_complete_package_limit() -> Result<()> {
+        let mut packages = serde_json::Map::new();
+        let mut services = BTreeMap::new();
+        packages.insert(
+            "ui".into(),
+            json!({
+                "href":"https://acme.example/ui.actr", "type":"acme.example/ui@1.0.0",
+                "sha256":"ff".repeat(32), "dependencies":{"service":"service0"}
+            }),
+        );
+        for i in 0..31 {
+            let name = format!("service{i}");
+            packages.insert(
+                name.clone(),
+                json!({
+                    "href":format!("https://acme.example/{name}.actr"),
+                    "type":format!("acme.example/{name}@1.0.0"),
+                    "sha256":format!("{i:02x}").repeat(32)
+                }),
+            );
+            services.insert(name, ());
+        }
+        let selection: actr_protocol::app_profile::AppPackageSelection =
+            serde_json::from_value(json!({
+                "primary_package":"service0", "front_package":"ui", "packages":packages
+            }))?;
+        selection.check().map_err(anyhow::Error::msg)?;
+        assert_eq!(service_order(&selection, &services)?.len(), 31);
+        Ok(())
+    }
+
+    #[test]
     fn invite_only_composition_keeps_instance_type_digest_and_dag_checks() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(&directory.path().join("asp.db"))?;
@@ -1929,7 +1986,7 @@ mod tests {
             cpu_millis: 16000,
             memory_bytes: 32 * 1024 * 1024 * 1024,
             storage_bytes: 32 * 1024 * 1024 * 1024,
-            profiles: vec!["actr.component/1".into()],
+            profiles: vec!["actr.component/1".into(), "actr.container/1".into()],
             storage_class: None,
             kubernetes: None,
         };
@@ -1941,13 +1998,24 @@ mod tests {
             .pool_id;
         store.enable_pool(pool, true)?;
         store.poll(pool, "fingerprint", &capacity, &[], &[], true)?;
+        store.invite("Second pool", "invitation-two")?;
+        let second = store
+            .enroll("invitation-two", "csr-two", &capacity, None, |_| {
+                Ok(("certificate-two".into(), "fingerprint-two".into()))
+            })?
+            .pool_id;
+        store.enable_pool(second, true)?;
+        store.poll(second, "fingerprint-two", &capacity, &[], &[], true)?;
         let mut packages = serde_json::Map::new();
         let mut ids = BTreeMap::new();
-        for (name, digest) in [("api", "a"), ("worker", "b")] {
+        for (name, digest, selected_pool, profile) in [
+            ("api", "a", pool, "actr.container/1"),
+            ("worker", "b", second, "actr.component/1"),
+        ] {
             let actor_type = format!("acme.com/{name}@1.0.0");
             let package = crate::protocol::Package {
                 name: name.into(),
-                profile: "actr.component/1".into(),
+                profile: profile.into(),
                 service: crate::protocol::Artifact {
                     sha256: digest.repeat(64),
                     actor_type: actor_type.clone(),
@@ -1958,7 +2026,9 @@ mod tests {
                 publisher_id: None,
             };
             let resources = crate::protocol::Resources::for_profile(&package.profile);
-            let service = store.prepare(package, name.into(), pool, resources, name, name)?;
+            let service =
+                store.prepare(package, name.into(), selected_pool, resources, name, name)?;
+            assert_eq!(service.pool_id, Some(selected_pool));
             ids.insert(name.to_owned(), service.id);
             packages.insert(name.into(),json!({"href":format!("https://acme.com/{name}.actr"),"type":actor_type,"sha256":digest.repeat(64)}));
         }
@@ -1970,23 +2040,27 @@ mod tests {
             )?;
         let primary = ids.remove("api").unwrap();
         assert_eq!(
-            application_services(&store, &selection, primary, &ids, false)?.len(),
+            application_services(&store, &selection, primary, &ids, false, "acme.com")?.len(),
             2
         );
         assert_eq!(
-            application_services(&store, &selection, primary, &ids, true)?.len(),
+            application_services(&store, &selection, primary, &ids, true, "acme.com")?.len(),
             2
         );
         let mut reused = ids.clone();
         reused.insert("worker".into(), primary);
-        assert!(application_services(&store, &selection, primary, &reused, false).is_err());
+        assert!(
+            application_services(&store, &selection, primary, &reused, false, "acme.com").is_err()
+        );
         selection
             .packages
             .get_mut("worker")
             .unwrap()
             .dependencies
             .insert("api".into(), "api".into());
-        assert!(application_services(&store, &selection, primary, &ids, false).is_err());
+        assert!(
+            application_services(&store, &selection, primary, &ids, false, "acme.com").is_err()
+        );
         selection
             .packages
             .get_mut("worker")
@@ -1994,10 +2068,14 @@ mod tests {
             .dependencies
             .clear();
         selection.packages.get_mut("worker").unwrap().r#type = "acme.com/api@1.0.0".into();
-        assert!(application_services(&store, &selection, primary, &ids, false).is_err());
+        assert!(
+            application_services(&store, &selection, primary, &ids, false, "acme.com").is_err()
+        );
         selection.packages.get_mut("worker").unwrap().r#type = "acme.com/worker@1.0.0".into();
         selection.packages.get_mut("worker").unwrap().sha256 = "f".repeat(64);
-        assert!(application_services(&store, &selection, primary, &ids, false).is_err());
+        assert!(
+            application_services(&store, &selection, primary, &ids, false, "acme.com").is_err()
+        );
         Ok(())
     }
 

@@ -3,36 +3,64 @@ use actr_protocol::app_profile::AppPackageSelection;
 use platform::realm::acl::ActrAcl;
 use std::collections::BTreeMap;
 
-fn selection_for_front<'a>(
+pub(super) fn selection_for_caller<'a>(
     context: &'a Context,
     caller: &Caller,
 ) -> Result<&'a AppPackageSelection> {
     let selection = context.profile.selection.as_ref().ok_or(Error::Forbidden)?;
-    let (_, front) = selection.selected().map_err(|_| Error::Trust)?;
-    if caller.claims.actr_type.to_program_identity() != front.r#type {
+    selection.check().map_err(|_| Error::Trust)?;
+    let kind = caller.claims.actr_type.to_program_identity();
+    if selection
+        .packages
+        .values()
+        .filter(|package| package.r#type == kind)
+        .count()
+        != 1
+    {
         return Err(Error::Forbidden);
     }
     Ok(selection)
 }
 
-async fn authorize_target(
+// A signed selection is not itself a discovery grant. It narrows the ACL to
+// a single directed edge, and ambiguous package identities fail closed.
+fn direct_dependency(selection: &AppPackageSelection, caller: &str, target: &str) -> bool {
+    let mut sources = selection.packages.values().filter(|p| p.r#type == caller);
+    let Some(source) = sources.next() else {
+        return false;
+    };
+    if sources.next().is_some() {
+        return false;
+    }
+    let mut targets = selection
+        .packages
+        .iter()
+        .filter(|(_, p)| p.r#type == target);
+    let Some((reference, _)) = targets.next() else {
+        return false;
+    };
+    targets.next().is_none() && source.dependencies.values().any(|value| value == reference)
+}
+
+pub(super) async fn authorize_target(
     conn: &mut SqliteConnection,
     selection: &AppPackageSelection,
     caller: &Caller,
     target: &ActrId,
     registration: &Identity,
-    is_service: bool,
 ) -> Result<()> {
     let kind = registration.kind.to_program_identity();
-    let listed = if is_service {
-        selection.packages[&selection.primary_package].r#type == kind
-    } else {
+    let caller_kind = caller.claims.actr_type.to_program_identity();
+    let listed = if selection.packages[&selection.front_package].r#type == caller_kind {
         selection
             .packages
             .values()
             .any(|package| package.r#type == kind)
+    } else {
+        direct_dependency(selection, &caller_kind, &kind)
     };
-    if !listed
+    if target.realm != caller.id.realm
+        || !listed
         || !ActrAcl::can_discover_actr_on(
             conn,
             &caller.id.realm,
@@ -107,15 +135,43 @@ pub(super) async fn actr(
         .context(&mut tx, &caller, &request.policy_digest)
         .await?;
     let selection = if target != caller.id {
-        Some(selection_for_front(&context, &caller)?)
+        let selection = selection_for_caller(&context, &caller)?;
+        if request.include_state_data
+            && selection.packages[&selection.front_package].r#type
+                != caller.claims.actr_type.to_program_identity()
+        {
+            return Err(Error::Forbidden);
+        }
+        Some(selection)
     } else {
         None
     };
     let registration = identity(&mut tx, &target).await?.ok_or(Error::Missing)?;
     if let Some(selection) = selection {
-        authorize_target(&mut tx, selection, &caller, &target, &registration, false).await?;
+        authorize_target(&mut tx, selection, &caller, &target, &registration).await?;
     }
-    let current = current(&mut tx, &target, &registration).await?;
+    let current = match current(&mut tx, &target, &registration).await {
+        Err(Error::Missing) if !request.include_state_data => {
+            tx.commit().await?;
+            let assurance =
+                runtime_assurance::project(server, &caller, &context, &target, &registration)
+                    .await?;
+            if let Some(expected) = request.expected_state_digest
+                && assurance
+                    .claims
+                    .as_ref()
+                    .and_then(|claims| claims.subject.as_ref())
+                    .is_none_or(|subject| subject.actr_state_digest != expected)
+            {
+                return Err(Error::Changed);
+            }
+            return Ok(GetActrAssuranceResponse {
+                assurance: Some(assurance),
+                ..Default::default()
+            });
+        }
+        result => result?,
+    };
     if let Some(expected) = request.expected_state_digest
         && expected != current.state()?.actr_state_digest
     {
@@ -146,7 +202,7 @@ pub(super) async fn application(
 ) -> Result<GetApplicationAssuranceResponse> {
     use get_application_assurance_response::ApplicationOutcome;
     let realm = &caller.id.realm;
-    let front_id = caller.id.to_string_repr();
+    let caller_id = caller.id.to_string_repr();
     if request.dependency_actr_ids.len() > MAX_TARGETS {
         return Err(Error::Invalid);
     }
@@ -157,7 +213,7 @@ pub(super) async fn application(
     if let Some(id) = &request.service_actr_id {
         ids.insert(id.clone(), target_id(realm, id)?);
     }
-    ids.insert(front_id.clone(), caller.id.clone());
+    ids.insert(caller_id.clone(), caller.id.clone());
 
     let mut tx = server.pool.begin().await?;
     let context = server
@@ -166,31 +222,45 @@ pub(super) async fn application(
     if context.profile.sequence != request.profile_sequence {
         return Err(Error::Changed);
     }
-    let selection = selection_for_front(&context, &caller)?;
-    if request.service_actr_id.as_deref() == Some(front_id.as_str()) {
+    let selection = selection_for_caller(&context, &caller)?;
+    if request.service_actr_id.as_deref() == Some(caller_id.as_str()) {
         return Err(Error::Invalid);
     }
     let mut targets = Vec::new();
     for (name, id) in ids {
-        let is_front = id == caller.id;
-        let is_service = !is_front && request.service_actr_id.as_deref() == Some(&name);
+        let is_caller = id == caller.id;
         let item = async {
             let registration = identity(&mut tx, &id).await?.ok_or(Error::Missing)?;
-            if !is_front {
-                authorize_target(&mut tx, selection, &caller, &id, &registration, is_service)
-                    .await?;
+            if !is_caller {
+                if request.service_actr_id.as_deref() == Some(name.as_str())
+                    && selection.packages[&selection.front_package].r#type
+                        == caller.claims.actr_type.to_program_identity()
+                    && selection.packages[&selection.primary_package].r#type
+                        != registration.kind.to_program_identity()
+                {
+                    return Err(Error::Forbidden);
+                }
+                authorize_target(&mut tx, selection, &caller, &id, &registration).await?;
             }
-            let current = current(&mut tx, &id, &registration).await?;
-            Ok((registration.kind, current))
+            let current = match current(&mut tx, &id, &registration).await {
+                Err(Error::Missing) => None,
+                result => Some(result?),
+            };
+            Ok((registration, current))
         }
         .await;
-        targets.push((name, item));
+        targets.push((name, id, item));
     }
     tx.commit().await?;
     let mut rows = Vec::new();
-    for (name, target) in targets {
+    for (name, id, target) in targets {
         let item = match target {
-            Ok((kind, current)) => checked_assurance(server, &context, &kind, &current).await,
+            Ok((registration, Some(current))) => {
+                checked_assurance(server, &context, &registration.kind, &current).await
+            }
+            Ok((registration, None)) => {
+                runtime_assurance::project(server, &caller, &context, &id, &registration).await
+            }
             Err(error) => Err(error),
         };
         rows.push(ActrAssuranceItem {
@@ -223,4 +293,43 @@ pub(super) async fn application(
         application_outcome: Some(outcome),
         actrs: rows,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn direct_dependency_is_directional_and_rejects_ambiguous_types() {
+        let selection: AppPackageSelection = serde_json::from_value(json!({
+            "primary_package":"gateway","front_package":"front",
+            "packages":{
+                "front":{"type":"example.org/front@1.0.0","href":"https://example.org/front.actr","sha256":"a".repeat(64),"dependencies":{"service":"gateway"}},
+                "gateway":{"type":"example.org/gateway@1.0.0","href":"https://example.org/gateway.actr","sha256":"b".repeat(64),"dependencies":{"model":"model"}},
+                "model":{"type":"example.org/model@1.0.0","href":"https://example.org/model.actr","sha256":"c".repeat(64),"dependencies":{"worker":"worker"}},
+                "worker":{"type":"example.org/worker@1.0.0","href":"https://example.org/worker.actr","sha256":"d".repeat(64)}
+            }
+        })).unwrap();
+        let front = "example.org/front@1.0.0";
+        let gateway = "example.org/gateway@1.0.0";
+        let model = "example.org/model@1.0.0";
+        let worker = "example.org/worker@1.0.0";
+        assert!(direct_dependency(&selection, front, gateway));
+        assert!(direct_dependency(&selection, gateway, model));
+        assert!(direct_dependency(&selection, model, worker));
+        assert!(!direct_dependency(&selection, front, model));
+        assert!(!direct_dependency(&selection, worker, model));
+        assert!(!direct_dependency(
+            &selection,
+            "example.org/other@1.0.0",
+            model
+        ));
+        let mut ambiguous = selection.clone();
+        ambiguous
+            .packages
+            .insert("duplicate".into(), selection.packages["model"].clone());
+        assert!(!direct_dependency(&ambiguous, gateway, model));
+        assert!(!direct_dependency(&ambiguous, model, worker));
+    }
 }

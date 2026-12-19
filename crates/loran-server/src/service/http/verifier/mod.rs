@@ -25,9 +25,12 @@ use platform::{
 use sqlx::{SqliteConnection, SqlitePool};
 use std::{path::Path, sync::Arc, time::Duration};
 
+#[cfg(feature = "compute-verifier")]
+pub mod attestation;
 mod package;
 pub(super) use package::record_publication;
 mod query;
+mod runtime_assurance;
 mod state;
 
 struct Verifier {
@@ -36,6 +39,7 @@ struct Verifier {
     pool: SqlitePool,
     nonces: SqliteNonceStorage,
     packages: Option<PackageDistributor>,
+    runtime_assurance: Option<runtime_assurance::Source>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -125,12 +129,18 @@ pub(super) async fn router(
     };
     let pool = get_database().get_pool().clone();
     state::init(&pool).await?;
+    let runtime_assurance = policies
+        .runtime_assurance
+        .as_ref()
+        .map(runtime_assurance::Source::new)
+        .transpose()?;
     let state = Arc::new(Verifier {
         profiles,
         policies,
         pool,
         packages,
         nonces: SqliteNonceStorage::new_async(sqlite_path).await?,
+        runtime_assurance,
     });
     platform::recording::info!("Adding HTTPS Verifier routes at {VERIFIER_PATH}");
     Ok(Router::new().nest(
@@ -185,6 +195,7 @@ struct Caller {
 
 struct Context {
     profile: AppProfile,
+    profile_sha256: [u8; 32],
     config: RealmVerifier,
     config_digest: [u8; 32],
     policy: Arc<LoadedPolicy>,
@@ -318,6 +329,7 @@ impl Verifier {
         );
         Ok(Context {
             profile,
+            profile_sha256: hash_bytes(document.as_bytes()),
             config,
             config_digest,
             policy,
@@ -342,6 +354,7 @@ struct Identity {
     member: String,
     client: String,
     public_key: Option<Vec<u8>>,
+    owner: bool,
 }
 
 async fn identity(conn: &mut SqliteConnection, id: &ActrId) -> Result<Option<Identity>> {
@@ -351,9 +364,10 @@ async fn identity(conn: &mut SqliteConnection, id: &ActrId) -> Result<Option<Ide
         member_id: String,
         client_key_id: String,
         actr_public_key: Option<Vec<u8>>,
+        role: String,
     }
     let row = sqlx::query_as::<_, Row>(
-        "SELECT i.actr_type, i.member_id, i.client_key_id, i.actr_public_key
+        "SELECT i.actr_type, i.member_id, i.client_key_id, i.actr_public_key, m.role
          FROM issued_actr_identity i
          JOIN realm r ON r.name = i.realm AND r.enabled AND r.status = 'active'
          JOIN realm_member m ON m.realm = i.realm AND m.member_id = i.member_id AND m.status = 'active'
@@ -370,6 +384,7 @@ async fn identity(conn: &mut SqliteConnection, id: &ActrId) -> Result<Option<Ide
         member: row.member_id,
         client: row.client_key_id,
         public_key: row.actr_public_key,
+        owner: row.role == "owner",
     }))
 }
 

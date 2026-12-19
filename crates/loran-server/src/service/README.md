@@ -93,6 +93,21 @@ Assurance validation allows a signed issue time to be up to one second ahead of 
 
 The Verifier returns `MEMBERS_UNCONFIRMED` for the application. Actrium verifies each signed node conclusion and summarizes the observed packages locally. An authenticated connection identifies its endpoints. The rest of the graph shows Profile declarations and discovered candidates. Missing instances, incomplete discovery or missing conclusions prevent a complete local precheck. Package verification requires a fixed digest in the signed App Profile. The Verifier checks `services.packages.artifacts` first. For Keel, WASM and OCI it can also check a published package in the local store.
 
+An operator can configure `services.verifier.runtime_assurance` for one managed
+Service. Set `realm`, `service_id`, `hardware_profile_sha256`, and the absolute
+paths `ledger` and `asp_store` to the authoritative compute and ASP SQLite
+databases. Give the Verifier read-only access to these databases.
+
+When the selected Actor has no ordinary state report, the query can return an
+ActrAssurance carrying the signed `CONFIDENTIAL_RUNTIME_VERIFIED` finding. The
+commitment covers the current instance, deployment revision and GPU lease
+generation. The query verifies the original runtime grant and the current Realm
+Profile, rechecks the registration and lease after signing, and caps the result
+at 15 seconds and at the underlying grant and lease deadlines. A revoked,
+expired or replaced grant is unavailable on the next query. The result keeps
+the package's egress verdict unknown. Serving sessions require their own
+authorization.
+
 After successful publication, Loran records the verified manifest, Keel components
 and exact signing public key in SQLite under the archive SHA-256. Reports and
 queries check the published index, segment presence and sizes, the current

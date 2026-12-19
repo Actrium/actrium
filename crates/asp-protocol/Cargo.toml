@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Shared Actr Service Provider deployment protocol and artifact checks"
 
 [dependencies]
+actr-config.workspace = true
 actr-pack.workspace = true
 actr-protocol.workspace = true
 anyhow.workspace = true

@@ -337,6 +337,7 @@ dependencies = [
  "hex",
  "memmap2",
  "rand 0.8.8",
+ "rustix 1.1.6",
  "semver",
  "serde",
  "serde_json",
@@ -398,6 +399,7 @@ dependencies = [
  "prost-build",
  "prost-types",
  "rand 0.8.8",
+ "ring",
  "semver",
  "serde",
  "serde_json",
@@ -985,6 +987,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
  "tempfile",
  "time",
  "tokio",
@@ -1001,6 +1004,7 @@ dependencies = [
 name = "asp-protocol"
 version = "0.14.0"
 dependencies = [
+ "actr-config",
  "actr-pack",
  "actr-protocol",
  "anyhow",
@@ -3537,12 +3541,14 @@ dependencies = [
  "actrium-core",
  "actrium-runtime",
  "android_logger",
+ "anyhow",
  "async-trait",
  "base64 0.22.1",
  "bytes",
  "ed25519-dalek",
  "futures-util",
  "hex",
+ "libc",
  "log",
  "opus",
  "opusic-sys",
@@ -3674,6 +3680,7 @@ dependencies = [
 name = "loran-asp"
 version = "0.14.0"
 dependencies = [
+ "actr-config",
  "actr-hyper",
  "actr-pack",
  "actr-protocol",
