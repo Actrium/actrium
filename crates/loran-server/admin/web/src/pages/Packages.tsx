@@ -4,7 +4,7 @@ import { ServicePageLayout } from "../components/layout/ServicePageLayout";
 import { ManagementDialog } from "../components/ui/ManagementDialog";
 import { ManagementStatus, ManagementTable, managementButton, managementCard, managementCell, managementRow } from "../components/ui/ManagementControls";
 import { TablePagination, usePagination } from "../components/ui/TablePagination";
-import { api, type PublisherRelease } from "../lib/api";
+import { api, type PublisherRelease, type PublisherReview, type ReleaseSigner } from "../lib/api";
 import { copyText } from "../lib/utils";
 
 const releaseStatus = {
@@ -36,9 +36,24 @@ function UploadDialog({ onClose, onUploaded }: {
   const [error, setError] = useState("");
   const manifest = files.find((file) => relativePath(file) === "manifest.toml");
 
+  const signed = files.some((file) => relativePath(file) === "manifest.sig");
+  const [signers, setSigners] = useState<ReleaseSigner[] | null>(null);
+  const [publisher, setPublisher] = useState("");
+  const selected = signers?.find((item) => item.publisher === publisher);
+
+  useEffect(() => {
+    let active = true;
+    api.listReleaseSigners().then((items) => {
+      if (!active) return;
+      setSigners(items);
+      if (items.length === 1) setPublisher(items[0].publisher);
+    }).catch((err) => { if (active) setError(err.message); });
+    return () => { active = false; };
+  }, []);
+
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!manifest) return;
+    if (!manifest || !selected || signed) return;
     setBusy(true);
     setError("");
     try {
@@ -52,7 +67,7 @@ function UploadDialog({ onClose, onUploaded }: {
         form.append("path", path);
         form.append("file", file);
       }
-      onUploaded(await api.uploadPublisherRelease(form));
+      onUploaded(await api.uploadPublisherRelease(form, selected.publisher));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -77,13 +92,25 @@ function UploadDialog({ onClose, onUploaded }: {
           />
         </label>
         <p id="signing-upload-help" className="text-sm text-gray-500">
-          Choose a folder with an actr-package/2 manifest.toml and its declared files.
+          Choose an unsigned folder containing manifest.toml and all declared files.
+          The AFP fills in missing release fields and resolves <code>$publisher/</code> references.
         </p>
+        {signed && <p role="alert" className="text-sm text-red-700">This folder contains manifest.sig. Select the unsigned build folder.</p>}
+        <label className="grid gap-2 text-sm font-medium text-gray-700">
+          Publisher
+          <select className="rounded-lg border border-gray-300 p-2" value={publisher} required
+            disabled={busy || !signers?.length} onChange={(event) => { setPublisher(event.target.value); setError(""); }}>
+            <option value="" disabled>{signers ? "Select a Publisher" : "Loading Publishers..."}</option>
+            {signers?.map((signer) => <option key={signer.publisher} value={signer.publisher}>{signer.publisher}</option>)}
+          </select>
+        </label>
+        {selected && <p className="text-sm text-gray-600">Signing key <code>{selected.signing_key_id}</code></p>}
+        {signers?.length === 0 && <p role="alert" className="text-sm text-red-700">No active Publisher release signer is available.</p>}
         {files.length > 0 && !manifest && <p role="alert" className="text-sm text-red-700">The selected folder needs manifest.toml at its root.</p>}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <div className="flex justify-end gap-2">
           <button className={managementButton.secondary} type="button" disabled={busy} onClick={onClose}>Cancel</button>
-          <button className={managementButton.primary} type="submit" disabled={busy || !manifest}>{busy ? "Uploading..." : "Submit for review"}</button>
+          <button className={managementButton.primary} type="submit" disabled={busy || !manifest || signed || !selected}>{busy ? "Uploading..." : "Submit for review"}</button>
         </div>
       </form>
     </ManagementDialog>
@@ -98,11 +125,21 @@ function ReviewDialog({ release, onClose, onApproved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const [review, setReview] = useState<PublisherReview | null>(null);
+  useEffect(() => {
+    let active = true;
+    api.reviewPublisherRelease(release.id).then((item) => {
+      if (active) setReview(item);
+    }).catch((err) => { if (active) setError(err.message); });
+    return () => { active = false; };
+  }, [release.id]);
+
   async function approve() {
+    if (!review || review.version_conflict) return;
     setBusy(true);
     setError("");
     try {
-      onApproved(await api.approvePublisherRelease(release.id));
+      onApproved(await api.approvePublisherRelease(release.id, review.review_sha256));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -120,10 +157,35 @@ function ReviewDialog({ release, onClose, onApproved }: {
           <div><dt className="font-medium">Signing key</dt><dd className="break-all font-mono text-xs">{release.signing_key_id}</dd></div>
           <div><dt className="font-medium">Manifest SHA-256</dt><dd className="break-all font-mono text-xs">{release.manifest_sha256}</dd></div>
         </dl>
+        {!review && !error && <p role="status">Checking signing files...</p>}
+        {review && (
+          <div className="space-y-3 text-sm">
+            {review.version_conflict && <p role="alert" className="text-red-700">This version is already signed or published. Build a new version to continue.</p>}
+            {review.changes.length > 0 && (
+              <section>
+                <h3 className="font-medium">Resolved fields</h3>
+                <ul className="mt-1 space-y-1 break-all font-mono text-xs">
+                  {review.changes.map((change) => <li key={change}>{change}</li>)}
+                </ul>
+              </section>
+            )}
+            <details open={review.files.length <= 10}>
+              <summary className="cursor-pointer font-medium">Reviewed files ({review.files.length})</summary>
+              <ul className="mt-2 space-y-2">
+                {review.files.map((file) => (
+                  <li key={file.path} className="break-all">
+                    <code>{file.path}</code> · {file.size.toLocaleString()} bytes
+                    <div className="text-xs text-gray-600">SHA-256 <code>{file.sha256}</code></div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          </div>
+        )}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <div className="flex justify-end gap-2">
           <button className={managementButton.secondary} type="button" disabled={busy} onClick={onClose}>Cancel</button>
-          <button className={managementButton.primary} type="button" disabled={busy} onClick={() => void approve()}>Approve review</button>
+          <button className={managementButton.primary} type="button" disabled={busy || !review || review.version_conflict} onClick={() => void approve()}>Approve review</button>
         </div>
       </div>
     </ManagementDialog>
@@ -206,6 +268,9 @@ export function Packages() {
       update(await api.signPublisherRelease(release.id));
     } catch (err) {
       setError((err as Error).message);
+      // The AFP clears stale approvals after an authority or snapshot change.
+      const updated = await api.listPublisherReleases().catch(() => null);
+      if (updated) setReleases(updated);
     } finally {
       setSigning((ids) => {
         const next = new Set(ids);
@@ -304,6 +369,7 @@ export function Packages() {
       {uploading && <UploadDialog onClose={() => setUploading(false)} onUploaded={(item) => {
         update(item);
         setUploading(false);
+        if (item.status === "pending_review") setReviewing(item);
       }} />}
       {reviewing && <ReviewDialog release={reviewing} onClose={() => setReviewing(null)} onApproved={(item) => {
         update(item);

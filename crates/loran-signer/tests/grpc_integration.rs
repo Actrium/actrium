@@ -415,6 +415,16 @@ async fn test_signer_grpc_client_end_to_end() {
         verifying_key.verify(message, &sig).is_ok(),
         "Signature must verify end-to-end"
     );
+    assert_eq!(
+        client.active_signing_key(key_id).await.unwrap(),
+        verifying_key_bytes
+    );
+    client.retire_named_key("test").await.unwrap();
+    assert!(client.active_signing_key(key_id).await.is_err());
+    assert_eq!(
+        client.get_verifying_key(key_id).await.unwrap(),
+        verifying_key_bytes
+    );
 }
 
 #[tokio::test]

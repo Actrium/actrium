@@ -14,6 +14,8 @@ path = "src/main.rs"
 [features]
 default = ["admin-ui"]
 admin-ui = ["dep:mime_guess"]
+# Opt-in integration test using the real Echo component.
+test-wasm-echo = ["actr-hyper/wasm-engine"]
 opentelemetry = [
     "dep:opentelemetry",
     "dep:opentelemetry_sdk",
