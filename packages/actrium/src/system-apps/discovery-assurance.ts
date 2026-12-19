@@ -44,6 +44,8 @@ export type AssuranceBridge = {
 
 export const assuranceReasons: Record<string, string> = {
   NATIVE_RUNTIME: 'Native workload',
+  CONFIDENTIAL_RUNTIME_VERIFIED: 'Current confidential runtime admission verified.',
+  CONFIDENTIAL_RUNTIME_SCOPE: 'Deployment and GPU lease commitment',
   UNKNOWN_PROFILE: 'Unknown workload profile',
   UNKNOWN_HOST_CAPABILITY_CATALOG: 'Host capability catalog could not be verified',
   UNIMPLEMENTED_HOST_CAPABILITY: 'Host capability is not implemented',

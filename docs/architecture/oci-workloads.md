@@ -15,6 +15,62 @@ and is installed separately from Actr. The runtime also needs umoci 0.4.7 or
 an explicitly validated replacement, and
 bubblewrap with unprivileged user namespace support.
 
+## Protected, pool-local Services
+
+A Realm uses the standard signed application selection. A Front and one
+Service are the smallest example. A protected Service can also be a
+non-primary entry alongside ordinary Services and other protected Services.
+Use its exact package reference and a distinct Service ID for each placement.
+The worker runs the Service without a Front process, a Front archive or a
+Viewer credential.
+
+Approve the selected Service under `actrium/asp-local-release/4`. The
+approval binds its package reference, publisher, archive and manifest,
+contract, model index, pool, resource budget and hardware policy. Include
+the signed lock file if the manifest declares one. The ASP audience comes
+from the configured ASP origin. Authenticate the Realm independently.
+Bind the exact Profile bytes, sequence and target reference into the
+operator's `actrium/compute-deployment/2` signature. Reissue earlier approvals
+and deployments before migration. The worker verifies the full ZIP64 archive,
+publisher signature and resource inventory even when the digest is cached.
+
+Readiness authorizes no caller. The protected browser path requires a
+signed direct edge from the Front to the selected target, the live Realm
+identity, an exact ACL and a current encrypted session. Service-to-Service
+session authentication and protected Guest egress remain unavailable. Do
+not use a transitive edge, a shared Actor type or a Realm wildcard as a grant.
+
+### Browser session
+
+For a dedicated macOS browser process set `ACTRIUM_PROTECTED_FRONT_DIR`
+to a canonical, absolute directory owned by the current user with mode
+`0700`. All Realm Front RPCs in that process require this authorization.
+For a single approved target, place the following files directly in the
+directory. For multiple targets, omit the root deployment and use one
+directory per lowercase SHA-256 of the canonical target ActrId UTF-8 bytes.
+Use short paths to stay within the platform's Unix socket length limit.
+An unknown target or missing material fails closed.
+
+| Input | Binding |
+| --- | --- |
+| `operator.hex` | Independently pinned Ed25519 operator public key, lowercase hex |
+| `deployment.json`, `deployment.sig` | Approved deployment and 64-byte detached signature |
+| `profile.json` | Exact signed Realm Profile covered by the deployment |
+| `peer.seed` | Local, independent 32-byte session signing seed authorized by the deployment |
+| `session.sock` | Local user-owned socket to an authenticated confidential authorization tunnel |
+
+Protect regular inputs with mode `0400` or `0600`, and the socket with
+`0600` or `0700`. Keep the private seed on the client. The gateway may
+exchange authorization messages only. It cannot supply a trust root,
+choose a peer or proxy application traffic. The browser checks its Front
+archive, the discovered Service, the signed runtime admission and each
+session grant. RPCs are encrypted and correlated on that channel, then
+delivered by the browser's authenticated Hyper actor. Loss of the control
+connection, revocation or uncertain delivery invalidates the channel.
+There is no plaintext retry. Start a fresh authenticated session after
+the parent admission changes. Ordinary browser processes without this
+setting do not request protected access.
+
 ## Build and sign
 
 Export an uncompressed OCI Image Layout tar with a single image manifest and

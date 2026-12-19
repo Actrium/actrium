@@ -1140,27 +1140,39 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     assert_eq!(batch_front, front_ok);
     assert_eq!(batch_service, service_ok);
 
-    // Both instances of the transitively selected worker have independent
-    // signed conclusions. The unlisted instance has a discovery grant but
-    // cannot enter the Verifier batch.
+    // The Front cannot query a transitive worker, even when its instance ACL
+    // permits the Front. The Service can query a directly selected worker.
     let worker = Reporter::register_with_access(
         &harness,
         REALM,
         &https_service_archive,
         &key,
         label,
-        Some(FRONT),
+        Some(SERVICE),
     )
     .await;
-    let replica = Reporter::register_with_access(
-        &harness,
-        REALM,
-        &https_service_archive,
-        &key,
-        label,
-        Some(FRONT),
+    // Package registration writes the type-wide ACL. Give the replica an
+    // instance rule so it cannot overwrite the worker's Service grant.
+    let replica = Reporter::register(&harness, REALM, &https_service_archive, &key, label).await;
+    let db = platform::storage::db::Database::new(&harness.data_dir)
+        .await
+        .unwrap();
+    let mut tx = db.get_pool().begin().await.unwrap();
+    platform::realm::acl::ActrAcl::save_instance_policy(
+        &mut tx,
+        &replica.identity.actr_id,
+        &Acl {
+            rules: vec![AclRule {
+                from_type: ActrType::from_program_identity(&format!("{PUBLISHER}/{FRONT}@1.0.0"))
+                    .unwrap(),
+                permission: actr_protocol::acl_rule::Permission::Allow as i32,
+                source_realm: Some(actr_protocol::acl_rule::SourceRealm::Realm(REALM.into())),
+            }],
+        },
     )
-    .await;
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
     assert_ne!(worker.id(), replica.id());
     for peer in [&worker, &replica] {
         peer.submit(&peer.evidence(
@@ -1206,9 +1218,24 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             Some(actr_assurance_item::Outcome::UnavailableCode(code)) if code == "PERMISSION_DENIED")));
     };
     denied(&graph_reply, &unscoped_service.id());
-    let db = platform::storage::db::Database::new(&harness.data_dir)
-        .await
-        .unwrap();
+    let service_query = GetApplicationAssuranceRequest {
+        service_actr_id: Some(worker.id()),
+        dependency_actr_ids: vec![replica.id()],
+        ..request.clone()
+    };
+    let service_reply = batch(&service, &service_query).await;
+    assert_eq!(
+        verify_actr_assurance(
+            &config,
+            &node_assurance(&service_reply, &worker.id()),
+            &worker.id(),
+            now_ms()
+        )
+        .unwrap()
+        .result,
+        AssuranceResult::Uncontrolled as i32,
+    );
+    denied(&service_reply, &replica.id());
     sqlx::query("INSERT INTO actr_instance_acl (realm, serial_number, acl) VALUES (?, ?, ?)")
         .bind(REALM)
         .bind(replica.identity.actr_id.serial_number as i64)
@@ -1349,9 +1376,11 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
 
     // Text alone permits a light-green Front, while net.https makes the Service red.
     // Both declarations must still match their signed packages.
+    let mut red_front_package = selected(UI_FRONT, &ui_front_archive);
+    red_front_package["dependencies"] = json!({"service":"service"});
     let red_created = create_provider_realm_with(&client, &base, token, json!({
         "app_id": RED_REALM, "application_template_id": "precheck-red", "front_package": "front", "primary_package": "service", "packages": {
-            "front": selected(UI_FRONT, &ui_front_archive),
+            "front": red_front_package,
             "service": selected(HTTPS_SERVICE, &https_service_archive),
         }
     })).await;
@@ -1633,8 +1662,8 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
                 service.wrap(APPLICATION_PATH, request.clone()),
             )
             .await,
-        StatusCode::FORBIDDEN,
-        "PERMISSION_DENIED",
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
     )
     .await;
     request.service_actr_id = None;

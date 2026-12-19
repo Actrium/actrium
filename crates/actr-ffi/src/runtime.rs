@@ -139,6 +139,8 @@ pub struct ActrNode {
     inner: Mutex<Option<Node<Registered>>>,
     network_event_handle: Mutex<Option<NetworkEventHandle>>,
     front_event_router: Option<actr_hyper::FrontEventRouter>,
+    #[cfg(target_os = "macos")]
+    protected: Option<Arc<crate::protected::Protected>>,
 }
 
 #[uniffi::export]
@@ -424,6 +426,8 @@ async fn new_from_package_file_inner(
         inner: Mutex::new(Some(registered)),
         network_event_handle: Mutex::new(None),
         front_event_router: None,
+        #[cfg(target_os = "macos")]
+        protected: None,
     }))
 }
 
@@ -449,6 +453,8 @@ impl ActrNode {
         Ok(Arc::new(ActrRefWrapper {
             inner: actr_ref,
             front_event_router,
+            #[cfg(target_os = "macos")]
+            protected: self.protected.clone(),
         }))
     }
 }
@@ -623,6 +629,8 @@ impl actr_hyper::FrontEventListener for FrontEventListenerAdapter {
 pub struct ActrRefWrapper {
     inner: ActrRef,
     front_event_router: Option<actr_hyper::FrontEventRouter>,
+    #[cfg(target_os = "macos")]
+    protected: Option<Arc<crate::protected::Protected>>,
 }
 
 /// Verified data or a stable status code from a trusted Verifier request.
@@ -804,14 +812,29 @@ impl ActrRefWrapper {
 
     /// Prepare a reliable RPC channel without invoking a business operation.
     pub async fn prepare_peer_rpc(&self, target: ActrId, timeout_ms: i64) -> ActrResult<()> {
+        let peer = target.into();
         self.inner
-            .prepare_peer_rpc(&target.into(), timeout_ms)
+            .prepare_peer_rpc(&peer, timeout_ms)
             .await
-            .map_err(ActrError::from)
+            .map_err(ActrError::from)?;
+        #[cfg(target_os = "macos")]
+        if let Some(client) = &self.protected {
+            client
+                .prepare(&self.inner.actr_id(), &peer)
+                .await
+                .map_err(|_| ActrError::PermissionDenied {
+                    msg: "protected peer authorization failed".into(),
+                })?;
+        }
+        Ok(())
     }
 
     /// Trigger shutdown.
     pub fn shutdown(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(client) = &self.protected {
+            client.close();
+        }
         self.inner.shutdown();
     }
 
@@ -917,18 +940,45 @@ impl ActrRefWrapper {
         request_payload: Vec<u8>,
         timeout_ms: i64,
     ) -> ActrResult<Vec<u8>> {
+        let peer = target.into();
+        #[cfg(target_os = "macos")]
+        let (pending, request_payload) = if let Some(client) = &self.protected {
+            let (pending, body) = client
+                .begin(
+                    &self.inner.actr_id(),
+                    &peer,
+                    &route_key,
+                    &request_payload,
+                    timeout_ms,
+                )
+                .await
+                .map_err(|_| ActrError::PermissionDenied {
+                    msg: "protected RPC not authorized".into(),
+                })?;
+            (Some(pending), body)
+        } else {
+            (None, request_payload)
+        };
         let response = self
             .inner
             .app_context()
             .await
             .call_raw(
-                &Dest::Peer(target.into()),
+                &Dest::Peer(peer),
                 route_key,
                 actr_protocol::PayloadType::RpcReliable,
                 Bytes::from(request_payload),
                 timeout_ms,
             )
             .await?;
+        #[cfg(target_os = "macos")]
+        if let Some(pending) = pending {
+            return pending
+                .finish(&response)
+                .map_err(|_| ActrError::PermissionDenied {
+                    msg: "protected reply authentication failed".into(),
+                });
+        }
         Ok(response.to_vec())
     }
 
@@ -1096,9 +1146,12 @@ async fn new_from_front_inner(
             .await
             .map_err(|e| ActrError::Config { msg: e.to_string() })?;
         crate::logger::init_observability(init.runtime_config().observability.clone());
+        let service_type: actr_protocol::ActrType = service_type.into();
+        #[cfg(target_os = "macos")]
+        let protected = crate::protected::Protected::configured(&front_archive);
         let attached = Box::pin(init.attach_front_with_events(
             &WorkloadPackage::new(front_archive),
-            &service_type.into(),
+            &service_type,
             event_router.clone(),
         ))
         .await
@@ -1107,6 +1160,8 @@ async fn new_from_front_inner(
             membership.bind(attached)?,
             actr_key_namespace,
             event_router,
+            #[cfg(target_os = "macos")]
+            protected,
         ))
         .await
     })
@@ -1117,13 +1172,21 @@ async fn register_linked_node(
     attached: Node<actr_hyper::Attached>,
     actr_key_namespace: Option<String>,
 ) -> ActrResult<Arc<ActrNode>> {
-    register_linked_node_with_router(attached, actr_key_namespace, None).await
+    register_linked_node_with_router(
+        attached,
+        actr_key_namespace,
+        None,
+        #[cfg(target_os = "macos")]
+        None,
+    )
+    .await
 }
 
 async fn register_linked_node_with_router(
     mut attached: Node<actr_hyper::Attached>,
     actr_key_namespace: Option<String>,
     front_event_router: Option<actr_hyper::FrontEventRouter>,
+    #[cfg(target_os = "macos")] protected: Option<Arc<crate::protected::Protected>>,
 ) -> ActrResult<Arc<ActrNode>> {
     if let Some(namespace) = actr_key_namespace {
         attached =
@@ -1145,6 +1208,8 @@ async fn register_linked_node_with_router(
         inner: Mutex::new(Some(registered)),
         network_event_handle: Mutex::new(None),
         front_event_router,
+        #[cfg(target_os = "macos")]
+        protected,
     }))
 }
 
@@ -1212,6 +1277,8 @@ mod tests {
             inner: Mutex::new(None),
             network_event_handle: Mutex::new(None),
             front_event_router: None,
+            #[cfg(target_os = "macos")]
+            protected: None,
         })
     }
 

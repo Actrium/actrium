@@ -51,6 +51,12 @@ zeroize = "1.8"
 opus = "0.4.0"
 opusic-sys = { version = "0.7.3", features = ["bundled"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+actr-protocol = { workspace = true, features = ["protected-session"] }
+libc = "0.2"
+anyhow.workspace = true
+base64.workspace = true
+
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
 log = "0.4"

@@ -17,6 +17,8 @@ mod lifecycle;
 mod log_callback;
 mod logger;
 mod opus;
+#[cfg(target_os = "macos")]
+mod protected;
 mod realm_membership;
 mod runtime;
 mod session;

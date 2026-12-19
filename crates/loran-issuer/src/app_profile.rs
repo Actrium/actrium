@@ -465,7 +465,7 @@ impl AppProfiles {
             }
             // Downloads run before taking the signing lock. The store below
             // still checks the expected sequence and the owner's authority.
-            package_verification::verify(&self.sqlite_path, selection, release).await?;
+            package_verification::verify(&self.sqlite_path, selection).await?;
         }
         let _signing = self.signing.lock().await;
 

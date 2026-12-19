@@ -310,6 +310,7 @@ and reserves that pool's ASP budget. In **Applications**, choose **Create app**,
 select the template and match each Service package to a
 prepared Service. Each Service runs in its own selected pool; multiple Services
 may use different pools. Both join policies support multiple Services.
+Pool-local confidential releases require invite-only membership.
 
 When `/admin/api/capabilities` advertises `managed_application_open_join`,
 Console sends `open: true`, `owner_device_public_key` and `owner_device_signature`.
@@ -360,8 +361,31 @@ credentials travel in a separate field.
 The Agent starts the selected Service package. Actrium loads the Front
 identified by the Profile. For newly created managed Applications, each
 Service's runtime ACL allows same-Realm peers at both ends of every direct
-dependency edge. Managed WASM Services use their signed egress contracts
-and the assigned dependency Actr IDs to constrain outbound business calls.
+dependency edge. Managed WASM and OCI Services use their signed egress
+contracts and the assigned dependency Actr IDs to constrain outbound business
+calls.
+
+A pool-local confidential Service can be prepared without a Front archive or
+model download on the ASP host. The protected management router accepts an
+operator-signed local release, its publisher-signed manifest and detached
+manifest signature. If that manifest declares dependencies, the request also
+carries `manifest_lock`, the exact UTF-8 contents of its signed
+`manifest.lock.toml`. ASP verifies its path, role, size and digest against the
+manifest, persists the authenticated metadata, and checks every selected direct
+dependency against the signed lock. Any submitted lock must be declared and
+hashed by the manifest, including an empty lock for a package without dependencies.
+
+A local release identifies the target package reference, Service ID, pool and
+resources. The release audience must match the configured ASP public URL's
+domain; it is independent of the Realm provider domain. A public URL without a
+domain cannot authenticate a local release. Preparing it does not start the
+Service or authorize an application. The managed application must supply an active, invite-only signed Realm Profile
+that selects the same target; that target can be a non-primary Service. Each
+protected Service needs its own approval. The worker must still verify the
+complete archive, its Privacy Contract and dependency contents before launch;
+a detached manifest or a cache entry is not an authorization to run. The
+application's Front runs separately and is not fetched or launched by the
+local Service preparation path.
 
 For managed WASM and OCI Services, ASP derives network grants at launch from
 the signed Privacy Contract and validated workload parameters. These cover

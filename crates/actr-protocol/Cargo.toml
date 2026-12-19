@@ -12,6 +12,7 @@ readme = "README.md"
 [features]
 default = []
 oci-ipc = ["dep:tokio"]
+protected-session = ["oci-ipc", "dep:ring"]
 uniffi = ["dep:uniffi"]
 
 [lints]
@@ -38,6 +39,7 @@ idna = "1.1"
 fluent-uri = "0.4.1"
 ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
+ring = { version = "0.17", optional = true }
 
 # Error handling
 thiserror.workspace = true

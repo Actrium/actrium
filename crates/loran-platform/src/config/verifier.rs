@@ -18,6 +18,18 @@ pub struct VerifierConfig {
     pub policies: BTreeMap<String, VerifierRealmConfig>,
     #[serde(default)]
     pub realms: BTreeMap<String, VerifierRealmConfig>,
+    /// Optional read-only source for verified runtime admissions.
+    pub runtime_assurance: Option<RuntimeAssuranceConfig>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeAssuranceConfig {
+    pub realm: String,
+    pub service_id: uuid::Uuid,
+    pub ledger: PathBuf,
+    pub asp_store: PathBuf,
+    pub hardware_profile_sha256: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -33,6 +45,7 @@ pub struct VerifierRealmConfig {
 pub struct VerifierPolicies {
     pub url: String,
     pub realms: BTreeMap<String, Option<Arc<LoadedPolicy>>>,
+    pub runtime_assurance: Option<RuntimeAssuranceConfig>,
     default_policy: Option<String>,
     versions: BTreeMap<String, Arc<LoadedPolicy>>,
 }
@@ -143,6 +156,7 @@ impl VerifierConfig {
         VerifierPolicies {
             url,
             realms,
+            runtime_assurance: self.runtime_assurance.clone(),
             default_policy: self.default_policy.clone(),
             versions,
         }
