@@ -10,7 +10,9 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use actr_config::{OciRuntimeConfig, WasiDataAccess};
-use actr_pack::oci::{DATA_READ_ONLY, DATA_READ_WRITE, OciWorkloadDescriptor};
+use actr_pack::oci::{
+    DATA_READ_ONLY, DATA_READ_WRITE, OCI_GUEST_LOG_CAPABILITY, OciWorkloadDescriptor,
+};
 use actr_protocol::oci as wire;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -20,7 +22,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::watch;
 
 use super::image::ImageLease;
-use super::supervisor::{Event, GuestExit, Launch, guest_peer};
+use super::supervisor::{Event, GuestExit, Launch, LogStream, guest_peer};
 
 pub(super) const START_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const EXIT_REPORT_GRACE: Duration = Duration::from_millis(300);
@@ -124,7 +126,7 @@ async fn read_supervisor_event(
     state: &mut (impl tokio::io::AsyncBufRead + Unpin),
 ) -> Result<Event> {
     let mut bytes = Vec::new();
-    state.take(512).read_until(b'\n', &mut bytes).await?;
+    state.take(16 * 1024).read_until(b'\n', &mut bytes).await?;
     ensure!(
         bytes.last() == Some(&b'\n'),
         "OCI supervisor status pipe closed or exceeded its frame limit"
@@ -201,8 +203,11 @@ impl Container {
             runtime: host.syd_oci.clone(),
             bundle: directory.clone(),
             cgroup: cgroup.clone(),
-            instance,
+            instance: instance.clone(),
             image_lock: image.lock_path.clone(),
+            guest_log: capabilities
+                .iter()
+                .any(|capability| capability == OCI_GUEST_LOG_CAPABILITY),
         };
         let mut launch_file = tempfile::NamedTempFile::new_in(&directory)?;
         serde_json::to_writer(launch_file.as_file_mut(), &launch)?;
@@ -246,10 +251,31 @@ impl Container {
                         GuestFailure::Exited(exit).describe(host.memory_limit_bytes)
                     );
                 }
+                Event::Log { .. } | Event::LogsDropped { .. } => {
+                    anyhow::bail!("OCI supervisor sent logs before the Guest started");
+                }
             };
+            let guest_log = launch.guest_log;
             tokio::spawn(async move {
-                if let Ok(Event::Exited(report)) = read_supervisor_event(&mut state).await {
-                    send_exit.send_replace(Some(report));
+                loop {
+                    match read_supervisor_event(&mut state).await {
+                        Ok(Event::Exited(report)) => {
+                            send_exit.send_replace(Some(report));
+                            break;
+                        }
+                        Ok(Event::Log { stream, message }) if guest_log => match stream {
+                            LogStream::Stdout => {
+                                tracing::info!(%instance, stream = "stdout", guest_output = ?message, "OCI Guest log")
+                            }
+                            LogStream::Stderr => {
+                                tracing::warn!(%instance, stream = "stderr", guest_output = ?message, "OCI Guest log")
+                            }
+                        },
+                        Ok(Event::LogsDropped { count }) if guest_log => {
+                            tracing::warn!(%instance, count, "OCI Guest log chunks dropped");
+                        }
+                        _ => break,
+                    }
                 }
             });
             loop {

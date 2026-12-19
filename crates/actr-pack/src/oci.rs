@@ -36,6 +36,7 @@ pub const DATA_READ_WRITE: &str = "fs.data.read-write";
 pub const ACTR_RECEIVE: &str = "actr.receive";
 pub const STREAM_RECEIVE: &str = "actr.stream.receive";
 pub const STREAM_SEND: &str = "actr.stream.send";
+pub use actr_protocol::verifier::OCI_GUEST_LOG_CAPABILITY;
 
 pub const OCI_HOST_CAPABILITIES: &[&str] = &[
     DATA_READ_ONLY,
@@ -43,6 +44,7 @@ pub const OCI_HOST_CAPABILITIES: &[&str] = &[
     ACTR_RECEIVE,
     STREAM_RECEIVE,
     STREAM_SEND,
+    OCI_GUEST_LOG_CAPABILITY,
     egress::ACTR_CALL_CAPABILITY,
     egress::HTTPS_CAPABILITY,
     egress::HTTP_CAPABILITY,
