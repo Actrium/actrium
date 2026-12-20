@@ -9,9 +9,11 @@ fn stub_config(data_dir: &str) -> HyperConfig {
 #[test]
 fn signed_package_fuel_obeys_host_policy_independently_of_other_limits() {
     let actr_type = "test-publisher/FuelWasm@1.0.0";
-    let requested = NonZeroU64::new(100_000_000).unwrap();
+    let requested = NonZeroU64::new(200_000_000).unwrap();
     let config = stub_config(".");
     let default_limits = config.resolved_wasm_limits();
+    assert_eq!(default_limits.fuel_per_invocation, 100_000_000);
+    assert_eq!(default_limits.fuel_async_yield_interval, Some(1_000_000));
     assert_eq!(
         config.wasm_limits_for_package(actr_type, Some(requested)),
         default_limits
@@ -29,6 +31,7 @@ fn signed_package_fuel_obeys_host_policy_independently_of_other_limits() {
 
     let mut host_limits = default_limits;
     host_limits.max_linear_memory /= 2;
+    host_limits.fuel_async_yield_interval = Some(250_000);
     let mut expected = host_limits;
     expected.fuel_per_invocation = requested.get();
     let config = config
@@ -89,7 +92,7 @@ fn signed_package_fuel_obeys_host_policy_independently_of_other_limits() {
             "{logs}"
         );
     }
-    assert!(logs.contains("requested_fuel=100000000"), "{logs}");
+    assert!(logs.contains("requested_fuel=200000000"), "{logs}");
     assert!(logs.contains("effective_fuel=2000000"), "{logs}");
 }
 
@@ -116,7 +119,7 @@ async fn node_from_config_file_dev_only_succeeds() {
         &path,
         format!(
             "{BASE_CONFIG_TOML}[hyper]\ndata_dir = \"{data_dir}\"\n\
-                 wasm_max_fuel_per_invocation = 100_000_000\n                 [hyper.trust]\nkind = \"dev_only\"\n"
+                 wasm_max_fuel_per_invocation = 200_000_000\nwasm_fuel_yield_interval = 250_000\n                 [hyper.trust]\nkind = \"dev_only\"\n"
         ),
     )
     .unwrap();
@@ -125,7 +128,18 @@ async fn node_from_config_file_dev_only_succeeds() {
         .expect("dev_only trust should be accepted");
     assert_eq!(
         node.hyper.config.wasm_fuel_policy,
-        NonZeroU64::new(100_000_000).map(WasmFuelPolicy::PackageCapped)
+        NonZeroU64::new(200_000_000).map(WasmFuelPolicy::PackageCapped)
+    );
+    assert_eq!(
+        node.hyper
+            .config
+            .resolved_wasm_limits()
+            .fuel_async_yield_interval,
+        Some(250_000)
+    );
+    assert_eq!(
+        node.hyper.config.resolved_wasm_limits().fuel_per_invocation,
+        100_000_000
     );
 }
 

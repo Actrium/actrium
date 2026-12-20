@@ -40,6 +40,7 @@ internal static class ActrDiscoverySessionTests
         var discoveryId = graph.GetProperty("discoveryId").GetGuid();
         var scope = new { tabId = page, sourceTabId = tab, sourceBindingId = source.BindingId, discoveryId };
         var review = await Send("discovery.assurance", scope);
+        Equal("PRECHECK_CONTROLLED", review.GetProperty("application").GetProperty("status").GetString());
         var reviewId = review.GetProperty("reviewId").GetGuid();
         var detail = new
         {
@@ -139,7 +140,7 @@ internal static class ActrDiscoverySessionTests
             BeforeReviewReturns?.Invoke();
             var report = JsonSerializer.Serialize(new
             {
-                application = new { status = "PRECHECK_GREEN" },
+                application = new { status = "PRECHECK_CONTROLLED" },
                 rows = new[] { new { actrId = snapshot.Connection?.FrontId, stateDigestHex = "state", validUntilMs = Expiry } },
             });
             return Task.FromResult(new ActrDiscoveryAssurance(report, null));

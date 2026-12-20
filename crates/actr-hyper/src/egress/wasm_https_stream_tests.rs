@@ -740,6 +740,23 @@ async fn store_rebuild_preserves_the_other_callers_dispatched_stream_outcome() {
     let (fixture, server, request_received) = local_sse(None, None).await;
     let mut workload = scoped_workload(fixture, CancellationToken::new(), false, "model").await;
     let bridge = reject_legacy_operation();
+    let lifecycle = InvocationContext {
+        self_id: ActrId {
+            realm: "test@example.org".into(),
+            serial_number: 1,
+        },
+        caller_id: None,
+        request_id: "test:start".into(),
+    };
+    let lifecycle_bridge: HostAbiFn = Arc::new(|_| Box::pin(async { HostOperationResult::Done }));
+    workload
+        .call_on_start(lifecycle.clone(), &lifecycle_bridge)
+        .await
+        .unwrap();
+    workload
+        .call_on_ready(lifecycle, &lifecycle_bridge)
+        .await
+        .unwrap();
     let handle = dispatch(
         &mut workload,
         "test/https-stream-open",
@@ -787,6 +804,12 @@ async fn store_rebuild_preserves_the_other_callers_dispatched_stream_outcome() {
         .expect("the old Store must close its upstream connection")
         .unwrap();
 
+    assert_eq!(
+        dispatch(&mut workload, "test/stateful", Vec::new(), 3, &bridge)
+            .await
+            .unwrap(),
+        0u32.to_le_bytes()
+    );
     assert!(matches!(
         dispatch(
             &mut workload,

@@ -178,7 +178,7 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
         {
             selected.Review = null;
             return new { source = selected.Scope, reviewId, rows = Array.Empty<object>(),
-                application = new { status = "UNVERIFIED", unavailableCode = report.UnavailableCode ?? "ASSURANCE_INVALID" } };
+                application = new { status = "UNKNOWN", unavailableCode = report.UnavailableCode ?? "ASSURANCE_INVALID" } };
         }
 
         using var document = JsonDocument.Parse(report.ValueJson);

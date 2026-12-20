@@ -8,10 +8,11 @@ export type AssuranceScope = {
   discoveryId: string;
 };
 
-export type AssuranceStatus = 'VERIFIED_GREEN' | 'PRECHECK_GREEN' | 'PRECHECK_YELLOW' | 'PRECHECK_RED' | 'UNVERIFIED';
+export const assuranceStatuses = ['CONTROLLED', 'PRECHECK_CONTROLLED', 'UNKNOWN', 'UNCONTROLLED'] as const;
+export type AssuranceStatus = typeof assuranceStatuses[number];
 export type Finding = {
   code: string;
-  result: 'CONTROLLED' | 'PRECHECK_CONTROLLED' | 'UNKNOWN' | 'UNCONTROLLED';
+  result: AssuranceStatus;
   capabilityId?: string;
 };
 export type Health = { status: AssuranceStatus; unavailableCode?: string; validUntilMs?: number | null };
@@ -86,9 +87,13 @@ export function sameScope(a: AssuranceScope, b: AssuranceScope): boolean {
 }
 
 export function effectiveHealth<T extends Health>(health: T | null | undefined, now: number): T | Health {
-  if (!health) return { status: 'UNVERIFIED' };
+  if (!health) return { status: 'UNKNOWN' };
   if (typeof health.validUntilMs === 'number' && health.validUntilMs <= now) {
-    return { status: 'UNVERIFIED', unavailableCode: 'ASSURANCE_EXPIRED' };
+    return { status: 'UNKNOWN', unavailableCode: 'ASSURANCE_EXPIRED' };
+  }
+  // An unrecognized bridge value must never contribute to a passing summary.
+  if (!assuranceStatuses.includes(health.status)) {
+    return { status: 'UNKNOWN', unavailableCode: 'ASSURANCE_INVALID' };
   }
   return health;
 }
