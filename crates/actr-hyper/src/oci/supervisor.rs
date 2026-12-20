@@ -354,6 +354,10 @@ fn configure_guest_output(
     enabled: bool,
     logs: Option<(&mpsc::SyncSender<Event>, &Arc<AtomicU64>)>,
 ) -> Result<()> {
+    // Syd rejects a read-only SYD_LOG_FD with EBADFD (77). During create,
+    // fd 2 belongs to the Guest, so it must not carry Syd diagnostics even
+    // when Guest logging is enabled. Disable Syd's logger for create only.
+    cmd.env("SYD_LOG_FD", "-1");
     if enabled {
         let (logs, dropped) = logs.context("missing Guest log channel")?;
         let (out, stdout) = io::pipe()?;
@@ -401,6 +405,24 @@ fn drain_log(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_never_uses_guest_stderr_for_syd_diagnostics() {
+        let (tx, _rx) = mpsc::sync_channel(LOG_QUEUE);
+        let dropped = Arc::new(AtomicU64::new(0));
+        for enabled in [false, true] {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.env("SYD_LOG_FD", "2");
+            let logs = enabled.then_some((&tx, &dropped));
+            configure_guest_output(&mut cmd, enabled, logs).unwrap();
+            assert_eq!(
+                cmd.get_envs()
+                    .find(|(key, _)| *key == "SYD_LOG_FD")
+                    .and_then(|(_, value)| value),
+                Some(std::ffi::OsStr::new("-1"))
+            );
+        }
+    }
 
     #[test]
     fn guest_output_requires_a_grant() {
