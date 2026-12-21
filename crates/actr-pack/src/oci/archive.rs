@@ -431,6 +431,37 @@ fn declared_payloads(manifest: &ActrPackageManifest) -> Result<BTreeMap<&str, u6
     Ok(files)
 }
 
+fn local_header_has_zip64(
+    file: &mut File,
+    header_start: u64,
+    data_start: u64,
+) -> Result<bool, PackError> {
+    let saved = file.stream_position()?;
+    let result = (|| -> Result<bool, PackError> {
+        let header = read_at::<30>(file, header_start)?;
+        require(&header[..4] == b"PK\x03\x04", "invalid local ZIP header")?;
+        let name_len = read_u16(&header, 26);
+        let extra_len = read_u16(&header, 28);
+        let extra_start = header_start
+            .checked_add(30 + name_len)
+            .ok_or_else(|| invalid("invalid local ZIP header offset"))?;
+        require(
+            extra_start.checked_add(extra_len) == Some(data_start)
+                && extra_len <= MAX_ENTRY_METADATA,
+            "local ZIP extra field does not match data offset",
+        )?;
+        if extra_len == 0 {
+            return Ok(false);
+        }
+        file.seek(SeekFrom::Start(extra_start))?;
+        let mut extra = vec![0u8; extra_len as usize];
+        file.read_exact(&mut extra)?;
+        Ok(has_zip64_extra(&extra))
+    })();
+    let _ = file.seek(SeekFrom::Start(saved));
+    result
+}
+
 fn has_zip64_extra(extra: &[u8]) -> bool {
     let mut rest = extra;
     while rest.len() >= 4 {
@@ -549,12 +580,13 @@ fn verify_entries(
         let entry_size = entry.size();
         let entry_crc32 = entry.crc32();
         let has_data_descriptor = entry.flags().is_using_data_descriptor();
-        let is_zip64 = has_data_descriptor
-            && (entry_size >= ZIP32_SENTINEL
-                || entry
-                    .extra_data()
-                    .is_some_and(|extra| has_zip64_extra(&extra)));
+        let cd_zip64 = entry_size >= ZIP32_SENTINEL
+            || entry
+                .extra_data()
+                .is_some_and(|extra| has_zip64_extra(&extra));
         drop(entry);
+        let is_zip64 =
+            has_data_descriptor && (cd_zip64 || local_header_has_zip64(file, header_start, start)?);
         let mut span_end = start
             .checked_add(entry_size)
             .ok_or_else(|| invalid("invalid ZIP data range"))?;
@@ -1167,6 +1199,122 @@ mod tests {
             .central_directory_start() as usize;
         gapped.insert(cd_start, 0);
         assert!(open_zip(Cursor::new(&gapped)).is_err());
+    }
+
+    #[test]
+    fn verifies_streamed_store_archive_with_local_only_zip64_descriptors() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let diff_id = format!("sha256:{}", hex::encode(Sha256::digest([0; 1024])));
+        let manifest = image_fixture(folder.path(), diff_id);
+        let mut packed = tempfile::tempfile().unwrap();
+        pack_oci_package(
+            manifest,
+            folder.path(),
+            &key,
+            &mut packed,
+            OciLimits::default(),
+        )
+        .unwrap();
+        packed.rewind().unwrap();
+        let mut source = open_zip(packed).unwrap();
+
+        // Reproduce Python 3.11 zipfile's non-seekable `force_zip64=True` output:
+        // small entries have a 20-byte ZIP64 extra field in the local header and
+        // a 24-byte data descriptor, while the central directory omits ZIP64 extra data.
+        let mut streamed_bytes = Vec::new();
+        let mut central_dir = Vec::new();
+        let entry_count = source.len() as u16;
+        for index in 0..source.len() {
+            let mut entry = source.by_index(index).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let name_bytes = name.as_bytes();
+            let mut payload = Vec::new();
+            entry.read_to_end(&mut payload).unwrap();
+            let crc32 = entry.crc32();
+            let size = payload.len() as u64;
+            let local_offset = streamed_bytes.len() as u32;
+
+            let mut local_extra = Vec::with_capacity(20);
+            local_extra.extend_from_slice(&0x0001u16.to_le_bytes());
+            local_extra.extend_from_slice(&16u16.to_le_bytes());
+            local_extra.extend_from_slice(&0u64.to_le_bytes());
+            local_extra.extend_from_slice(&0u64.to_le_bytes());
+
+            // Local file header (version needed 45 = ZIP64, bit 3 = data descriptor).
+            streamed_bytes.extend_from_slice(b"PK\x03\x04");
+            streamed_bytes.extend_from_slice(&45u16.to_le_bytes());
+            streamed_bytes.extend_from_slice(&0x0008u16.to_le_bytes());
+            streamed_bytes.extend_from_slice(&0u16.to_le_bytes());
+            streamed_bytes.extend_from_slice(&0u32.to_le_bytes());
+            streamed_bytes.extend_from_slice(&0u32.to_le_bytes());
+            streamed_bytes.extend_from_slice(&0u32.to_le_bytes());
+            streamed_bytes.extend_from_slice(&0u32.to_le_bytes());
+            streamed_bytes.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            streamed_bytes.extend_from_slice(&(local_extra.len() as u16).to_le_bytes());
+            streamed_bytes.extend_from_slice(name_bytes);
+            streamed_bytes.extend_from_slice(&local_extra);
+            streamed_bytes.extend_from_slice(&payload);
+            // 24-byte ZIP64 data descriptor with signature.
+            streamed_bytes.extend_from_slice(b"PK\x07\x08");
+            streamed_bytes.extend_from_slice(&crc32.to_le_bytes());
+            streamed_bytes.extend_from_slice(&size.to_le_bytes());
+            streamed_bytes.extend_from_slice(&size.to_le_bytes());
+
+            // Central directory header without any ZIP64 extra field.
+            central_dir.extend_from_slice(b"PK\x01\x02");
+            central_dir.extend_from_slice(&20u16.to_le_bytes());
+            central_dir.extend_from_slice(&45u16.to_le_bytes());
+            central_dir.extend_from_slice(&0x0008u16.to_le_bytes());
+            central_dir.extend_from_slice(&0u16.to_le_bytes());
+            central_dir.extend_from_slice(&0u32.to_le_bytes());
+            central_dir.extend_from_slice(&crc32.to_le_bytes());
+            central_dir.extend_from_slice(&(size as u32).to_le_bytes());
+            central_dir.extend_from_slice(&(size as u32).to_le_bytes());
+            central_dir.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central_dir.extend_from_slice(&0u16.to_le_bytes()); // extra len = 0
+            central_dir.extend_from_slice(&0u16.to_le_bytes());
+            central_dir.extend_from_slice(&0u16.to_le_bytes());
+            central_dir.extend_from_slice(&0u16.to_le_bytes());
+            central_dir.extend_from_slice(&0u32.to_le_bytes());
+            central_dir.extend_from_slice(&local_offset.to_le_bytes());
+            central_dir.extend_from_slice(name_bytes);
+        }
+        let cd_offset = streamed_bytes.len() as u32;
+        let cd_size = central_dir.len() as u32;
+        streamed_bytes.extend_from_slice(&central_dir);
+        streamed_bytes.extend_from_slice(b"PK\x05\x06");
+        streamed_bytes.extend_from_slice(&0u16.to_le_bytes());
+        streamed_bytes.extend_from_slice(&0u16.to_le_bytes());
+        streamed_bytes.extend_from_slice(&entry_count.to_le_bytes());
+        streamed_bytes.extend_from_slice(&entry_count.to_le_bytes());
+        streamed_bytes.extend_from_slice(&cd_size.to_le_bytes());
+        streamed_bytes.extend_from_slice(&cd_offset.to_le_bytes());
+        streamed_bytes.extend_from_slice(&0u16.to_le_bytes());
+
+        let verified = OciArchive::snapshot(Cursor::new(&streamed_bytes), OciLimits::default())
+            .unwrap()
+            .verify(&key.verifying_key(), None)
+            .unwrap();
+        assert_eq!(
+            verified.archive_digest().as_slice(),
+            &Sha256::digest(&streamed_bytes)[..]
+        );
+
+        // Corrupting the descriptor CRC must still be rejected.
+        let mut tampered = streamed_bytes.clone();
+        let first_desc_crc = tampered
+            .windows(4)
+            .position(|w| w == b"PK\x07\x08")
+            .unwrap()
+            + 4;
+        tampered[first_desc_crc] ^= 0xff;
+        assert!(
+            OciArchive::snapshot(Cursor::new(&tampered), OciLimits::default())
+                .unwrap()
+                .verify(&key.verifying_key(), None)
+                .is_err()
+        );
     }
 
     #[test]
