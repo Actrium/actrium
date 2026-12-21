@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::{future::Future, pin::Pin, time::Duration};
 use uuid::Uuid;
 
+const MAX_SINGLE_RESPONSE_BYTES: usize = 8 * 1024;
+const MAX_LIST_RESPONSE_BYTES: usize = 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum VmRequest {
@@ -32,15 +35,37 @@ pub enum VmRequest {
 }
 
 impl VmRequest {
+    pub fn validate(&self) -> Result<()> {
+        match *self {
+            Self::List => Ok(()),
+            Self::Status { service } | Self::Stop { service } | Self::Clean { service } => {
+                ensure!(!service.is_nil(), "invalid service id");
+                Ok(())
+            }
+            Self::Start {
+                service,
+                operation_id,
+                revision,
+            }
+            | Self::ReadReady {
+                service,
+                operation_id,
+                revision,
+            } => {
+                ensure!(
+                    !service.is_nil() && !operation_id.is_nil() && revision > 0,
+                    "invalid operation"
+                );
+                Ok(())
+            }
+        }
+    }
+
     pub(crate) fn for_task(action: &str, task: &Task) -> Result<Self> {
         let service = task.service_id;
         let operation_id = task.operation_id;
         let revision = task.revision;
-        ensure!(
-            !service.is_nil() && !operation_id.is_nil() && revision > 0,
-            "invalid operation"
-        );
-        Ok(match action {
+        let request = match action {
             "start" => Self::Start {
                 service,
                 operation_id,
@@ -54,7 +79,9 @@ impl VmRequest {
             "stop" => Self::Stop { service },
             "clean" => Self::Clean { service },
             _ => anyhow::bail!("unsupported VM action"),
-        })
+        };
+        request.validate()?;
+        Ok(request)
     }
 }
 
@@ -72,10 +99,18 @@ pub(super) async fn invoke(
     request: VmRequest,
     timeout: Duration,
 ) -> Result<Vec<u8>> {
+    request.validate()?;
     let output = tokio::time::timeout(timeout, control.invoke(request))
         .await
         .context("VM provider timed out")??;
-    ensure!(output.len() <= 8192, "oversized VM provider response");
+    let max_response_bytes = match request {
+        VmRequest::List => MAX_LIST_RESPONSE_BYTES,
+        _ => MAX_SINGLE_RESPONSE_BYTES,
+    };
+    ensure!(
+        output.len() <= max_response_bytes,
+        "oversized VM provider response"
+    );
     if matches!(
         request,
         VmRequest::Start { .. } | VmRequest::Stop { .. } | VmRequest::Clean { .. }
@@ -221,5 +256,125 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("timed out"));
+    }
+
+    #[tokio::test]
+    async fn list_allows_larger_responses_than_single_service_requests() {
+        let timeout = Duration::from_secs(1);
+        let service = Uuid::new_v4();
+
+        let above_single = vec![b'x'; MAX_SINGLE_RESPONSE_BYTES + 1];
+        assert_eq!(
+            invoke(&Probe(above_single.clone()), VmRequest::List, timeout)
+                .await
+                .unwrap()
+                .len(),
+            MAX_SINGLE_RESPONSE_BYTES + 1
+        );
+        assert!(
+            invoke(&Probe(above_single), VmRequest::Status { service }, timeout)
+                .await
+                .is_err()
+        );
+
+        let at_list_limit = vec![b'x'; MAX_LIST_RESPONSE_BYTES];
+        assert_eq!(
+            invoke(&Probe(at_list_limit), VmRequest::List, timeout)
+                .await
+                .unwrap()
+                .len(),
+            MAX_LIST_RESPONSE_BYTES
+        );
+        let above_list_limit = vec![b'x'; MAX_LIST_RESPONSE_BYTES + 1];
+        assert!(
+            invoke(&Probe(above_list_limit), VmRequest::List, timeout)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn validate_and_invoke_reject_invalid_requests() {
+        struct Unreachable;
+        impl VmControl for Unreachable {
+            fn invoke(
+                &self,
+                _: VmRequest,
+            ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>>> + Send + '_>> {
+                panic!("provider must not be invoked for invalid requests");
+            }
+        }
+
+        let service = Uuid::new_v4();
+        let operation_id = Uuid::new_v4();
+        let valid_requests = [
+            VmRequest::List,
+            VmRequest::Status { service },
+            VmRequest::Start {
+                service,
+                operation_id,
+                revision: 1,
+            },
+            VmRequest::Stop { service },
+            VmRequest::ReadReady {
+                service,
+                operation_id,
+                revision: 1,
+            },
+            VmRequest::Clean { service },
+        ];
+        for req in valid_requests {
+            req.validate().unwrap();
+        }
+
+        let invalid_requests = [
+            VmRequest::Status {
+                service: Uuid::nil(),
+            },
+            VmRequest::Stop {
+                service: Uuid::nil(),
+            },
+            VmRequest::Clean {
+                service: Uuid::nil(),
+            },
+            VmRequest::Start {
+                service: Uuid::nil(),
+                operation_id,
+                revision: 1,
+            },
+            VmRequest::Start {
+                service,
+                operation_id: Uuid::nil(),
+                revision: 1,
+            },
+            VmRequest::Start {
+                service,
+                operation_id,
+                revision: 0,
+            },
+            VmRequest::ReadReady {
+                service: Uuid::nil(),
+                operation_id,
+                revision: 1,
+            },
+            VmRequest::ReadReady {
+                service,
+                operation_id: Uuid::nil(),
+                revision: 1,
+            },
+            VmRequest::ReadReady {
+                service,
+                operation_id,
+                revision: 0,
+            },
+        ];
+        let timeout = Duration::from_secs(1);
+        for req in invalid_requests {
+            assert!(req.validate().is_err(), "{req:?} should fail validate()");
+            assert!(
+                invoke(&Unreachable, req, timeout).await.is_err(),
+                "{req:?} should fail invoke()"
+            );
+        }
     }
 }

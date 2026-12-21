@@ -613,8 +613,16 @@ async fn join(config: &Config, private_key: &str) -> Result<AgentSession> {
 
 /// Compose the standard enrollment, task journal and VM backend with a
 /// separately trusted launcher. The deployment cannot select this provider.
+///
+/// Callers are responsible for initializing their own `tracing` subscriber
+/// before calling this function. The configuration's `state` path must point
+/// to `/var/lib/asp-agent` (`VM_STATE_DIR`), provisioned as a private
+/// directory.
 pub async fn run_vm(config: &Path, provider: Arc<dyn VmControl>) -> Result<()> {
-    let mut config: Config = toml::from_str(&fs::read_to_string(config)?)?;
+    let raw = fs::read_to_string(config)
+        .with_context(|| format!("could not read Agent config {}", config.display()))?;
+    let mut config: Config = toml::from_str(&raw)
+        .with_context(|| format!("could not parse Agent config {}", config.display()))?;
     ensure!(
         config.capacity.backend == Backend::Vm,
         "protected launcher requires a VM"
@@ -1415,7 +1423,9 @@ async fn vm_control_output(
     let service = task.service_id;
     if let Some(control) = &config.vm_control {
         let request = VmRequest::for_task(action, task)?;
-        return vm_control::invoke(control.as_ref(), request, timeout).await;
+        return vm_control::invoke(control.as_ref(), request, timeout)
+            .await
+            .with_context(|| format!("could not {action} VM Workload {service}"));
     }
     command_with_timeout(
         Path::new("/usr/bin/sudo"),
@@ -2779,6 +2789,203 @@ profiles = ["actr.component/1"]
                 VmRequest::Clean { service },
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vm_control_stops_live_workload_before_restart_and_stale_start() -> Result<()> {
+        struct Sequence {
+            requests: std::sync::Mutex<Vec<VmRequest>>,
+            statuses: std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>,
+            ready: Vec<u8>,
+        }
+        impl VmControl for Sequence {
+            fn invoke(
+                &self,
+                req: VmRequest,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + '_>>
+            {
+                self.requests.lock().unwrap().push(req);
+                let out = match req {
+                    VmRequest::Status { .. } => self
+                        .statuses
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .unwrap_or_default(),
+                    VmRequest::ReadReady { .. } => self.ready.clone(),
+                    VmRequest::List
+                    | VmRequest::Start { .. }
+                    | VmRequest::Stop { .. }
+                    | VmRequest::Clean { .. } => Vec::new(),
+                };
+                Box::pin(std::future::ready(Ok(out)))
+            }
+        }
+
+        let root = tempfile::tempdir()?;
+        let ca_path = root.path().join("ca.pem");
+        fs::write(&ca_path, b"ca-cert")?;
+        let mut config: Config = serde_json::from_value(json!({
+            "state": root.path(),
+            "asp_url": "https://asp.example",
+            "ca_certificate": ca_path,
+            "capacity": {
+                "backend": "vm",
+                "architecture": "x86_64",
+                "cpu_millis": 1000,
+                "profiles": ["actr.component/1"],
+                "storage_bytes": 8192,
+                "memory_bytes": 1024
+            }
+        }))?;
+        let service = Uuid::new_v4();
+        let operation_id = Uuid::new_v4();
+        let stale_operation_id = Uuid::new_v4();
+        let revision = 3;
+        let actr_id = actr_protocol::ActrId {
+            realm: "fixture@example.org".into(),
+            serial_number: 2,
+        }
+        .to_string_repr();
+        let fresh_status = format!(
+            "ActiveState=active\nSubState=running\nMainPID=42\nStatusText=ASP_WORKLOAD_READY {revision} {operation_id}\n"
+        );
+        let stale_status = format!(
+            "ActiveState=active\nSubState=running\nMainPID=41\nStatusText=ASP_WORKLOAD_READY 2 {stale_operation_id}\n"
+        );
+        let control = Arc::new(Sequence {
+            requests: Default::default(),
+            statuses: std::sync::Mutex::new(std::collections::VecDeque::from([
+                // Restart: live even with matching identity -> must stop before start.
+                fresh_status.as_bytes().to_vec(),
+                fresh_status.as_bytes().to_vec(),
+                fresh_status.as_bytes().to_vec(),
+                // Start with stale pre-start status -> must stop before start.
+                stale_status.into_bytes(),
+                fresh_status.as_bytes().to_vec(),
+                fresh_status.into_bytes(),
+            ])),
+            ready: format!("{actr_id}\n").into_bytes(),
+        });
+        config.vm_control = Some(control.clone());
+
+        let mut task: Task = serde_json::from_value(json!({
+            "operation_id": operation_id,
+            "service_id": service,
+            "pool_id": Uuid::new_v4(),
+            "revision": revision,
+            "action": "restart",
+            "deployment": {
+                "package": {
+                    "name": "svc",
+                    "profile": "actr.component/1",
+                    "service": {
+                        "sha256": "a".repeat(64),
+                        "actor_type": "example.org/s@1.0.0",
+                        "public_key": "",
+                        "key_id": ""
+                    }
+                },
+                "realm": "fixture@example.org",
+                "issuer": "https://example.org",
+                "ice_urls": [],
+                "signaling": "wss://example.org",
+                "service_href": "https://example.org",
+                "open_join": false,
+                "profile_sequence": 1,
+                "cpu_millis": 1000,
+                "memory_bytes": 1024,
+                "storage_bytes": 4096
+            }
+        }))?;
+
+        assert_eq!(vm(&config, &task).await?.as_deref(), Some(actr_id.as_str()));
+        task.action = Action::Start;
+        assert_eq!(vm(&config, &task).await?.as_deref(), Some(actr_id.as_str()));
+
+        let expected_cycle = [
+            VmRequest::Status { service },
+            VmRequest::Stop { service },
+            VmRequest::Start {
+                service,
+                operation_id,
+                revision,
+            },
+            VmRequest::Status { service },
+            VmRequest::ReadReady {
+                service,
+                operation_id,
+                revision,
+            },
+            VmRequest::Status { service },
+        ];
+        let mut expected = expected_cycle.to_vec();
+        expected.extend_from_slice(&expected_cycle);
+        assert_eq!(*control.requests.lock().unwrap(), expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn observe_workloads_lists_vm_units_via_vm_control() -> Result<()> {
+        struct ListProvider {
+            requests: std::sync::Mutex<Vec<VmRequest>>,
+            units: Vec<u8>,
+        }
+        impl VmControl for ListProvider {
+            fn invoke(
+                &self,
+                req: VmRequest,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + '_>>
+            {
+                self.requests.lock().unwrap().push(req);
+                let out = match req {
+                    VmRequest::List => self.units.clone(),
+                    _ => Vec::new(),
+                };
+                Box::pin(std::future::ready(Ok(out)))
+            }
+        }
+
+        let root = tempfile::tempdir()?;
+        let ca_path = root.path().join("ca.pem");
+        fs::write(&ca_path, b"ca-cert")?;
+        let mut config: Config = serde_json::from_value(json!({
+            "state": root.path(),
+            "asp_url": "https://asp.example",
+            "ca_certificate": ca_path,
+            "capacity": {
+                "backend": "vm",
+                "architecture": "x86_64",
+                "cpu_millis": 1000,
+                "profiles": ["actr.component/1"],
+                "storage_bytes": 8192,
+                "memory_bytes": 1024
+            }
+        }))?;
+        let service = Uuid::new_v4();
+        let operation_id = Uuid::new_v4();
+        let units = format!(
+            "Id=asp-workload@{service}.service\nActiveState=active\nSubState=running\nMainPID=77\nStatusText=ASP_WORKLOAD_READY 5 {operation_id}\n"
+        );
+        let provider = Arc::new(ListProvider {
+            requests: Default::default(),
+            units: units.into_bytes(),
+        });
+        config.vm_control = Some(provider.clone());
+
+        let (tx, mut rx) = watch::channel(None);
+        let handle = tokio::spawn(observe_workloads(Arc::new(config), tx));
+        tokio::time::timeout(Duration::from_secs(5), rx.changed()).await??;
+        let observations = rx.borrow().as_ref().expect("observation batch").1.clone();
+        handle.abort();
+
+        assert_eq!(*provider.requests.lock().unwrap(), [VmRequest::List]);
+        assert_eq!(observations.len(), 1);
+        assert_eq!(observations[0].service_id, service);
+        assert_eq!(observations[0].revision, 5);
+        assert_eq!(observations[0].health, WorkloadHealth::Ready);
+        assert_eq!(observations[0].reason, None);
         Ok(())
     }
 
