@@ -116,7 +116,9 @@ parameters={q={type="utf8",required=true,max_bytes=24}}
         )
         .unwrap();
         let base = "https://search.example.org/web";
-        let good = policy.build_url(base, [("q", "北京&page=9#")]).unwrap();
+        let good = policy
+            .build_url(base, [("q", "\u{5317}\u{4eac}&page=9#")])
+            .unwrap();
         assert_eq!(
             good,
             "https://search.example.org/web?q=%E5%8C%97%E4%BA%AC%26page%3D9%23&page=1"

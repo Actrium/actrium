@@ -8,6 +8,7 @@
       "actr.stream.send": true,
       "fs.data.read-only": true,
       "fs.data.read-write": true,
+      "gpu.cuda": true,
       "host:oci.guest-log": true,
       "net.http": true,
       "net.https": true

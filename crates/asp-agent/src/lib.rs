@@ -1,5 +1,18 @@
 //! ASP enrollment, deployment and reconciliation shared by VM compositions.
 pub mod vm_control;
+mod vm_packages;
+
+/// Fetch the signed Service selected by an authenticated VM deployment.
+/// The host independently supplies the trusted package origin and CA. A
+/// successful transfer grants no permission to execute the archive.
+pub async fn fetch_vm_package(
+    deployment: &asp_protocol::Deployment,
+    package_origin: &str,
+    ca: &std::path::Path,
+    destination: &std::path::Path,
+) -> anyhow::Result<()> {
+    vm_packages::fetch(deployment, package_origin, ca, destination).await
+}
 
 pub use vm_control::{VmControl, VmRequest};
 
@@ -181,8 +194,34 @@ struct Deletion {
     claim_uid: Option<String>,
 }
 
+impl Config {
+    fn observed_storage(&self) -> u64 {
+        let ceiling = self.capacity.storage_bytes;
+        self.vm_control
+            .as_deref()
+            .and_then(VmControl::storage_bytes)
+            .map_or(ceiling, |bytes| ceiling.min(bytes))
+    }
+
+    fn enrollment_capacity(&self) -> Capacity {
+        let mut observed = self.capacity.clone();
+        observed.storage_bytes = self.observed_storage();
+        observed
+    }
+
+    fn check_vm_storage(&self, task: &Task) -> Result<()> {
+        if self.vm_control.is_some() {
+            ensure!(
+                (1..=self.observed_storage()).contains(&task.deployment.storage_bytes),
+                "insufficient VM storage for deployment"
+            );
+        }
+        Ok(())
+    }
+}
+
 async fn capacity(config: &Config) -> Result<Capacity> {
-    let mut capacity = config.capacity.clone();
+    let mut capacity = config.enrollment_capacity();
     if matches!(capacity.backend, Backend::Vm | Backend::Macos) {
         if let Ok(cpus) = std::thread::available_parallelism() {
             capacity.cpu_millis = capacity.cpu_millis.min(cpus.get() as u64 * 1000);
@@ -583,7 +622,7 @@ async fn enroll(config: &Config, private_key: &str, pool_id: Option<Uuid>) -> Re
             .json(&Enroll {
                 invitation,
                 csr: agent_csr(private_key)?,
-                capacity: config.capacity.clone(),
+                capacity: config.enrollment_capacity(),
                 pool_id,
             })
             .send()
@@ -629,6 +668,48 @@ pub async fn run_vm(config: &Path, provider: Arc<dyn VmControl>) -> Result<()> {
     );
     config.vm_control = Some(provider);
     run(config).await
+}
+
+// A broken or revoked delivery must never obstruct Stop or Delete.
+fn refresh_authorizations(action: Option<Action>) -> bool {
+    !matches!(action, Some(Action::Stop | Action::Delete))
+}
+
+#[test]
+fn cleanup_does_not_depend_on_authorization_delivery() {
+    assert!(!refresh_authorizations(Some(Action::Stop)));
+    assert!(!refresh_authorizations(Some(Action::Delete)));
+    assert!(refresh_authorizations(Some(Action::Start)));
+    assert!(refresh_authorizations(Some(Action::Restart)));
+    assert!(refresh_authorizations(None));
+}
+
+async fn fetch_authorizations(
+    client: &reqwest::Client,
+    endpoint: &url::Url,
+) -> Result<Option<asp_protocol::authorization::PoolAuthorization>> {
+    use asp_protocol::authorization::{MAX_DELIVERY_BYTES, PoolAuthorization};
+    let mut response = client
+        .get(endpoint.clone())
+        .send()
+        .await?
+        .error_for_status()?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            chunk.len() <= MAX_DELIVERY_BYTES - body.len(),
+            "oversized pool authorization response"
+        );
+        body.extend_from_slice(&chunk);
+    }
+    let delivery: Option<PoolAuthorization> = serde_json::from_slice(&body)?;
+    ensure!(
+        delivery
+            .as_ref()
+            .is_none_or(PoolAuthorization::valid_transport),
+        "invalid pool authorization response"
+    );
+    Ok(delivery)
 }
 
 async fn run(config: Config) -> Result<()> {
@@ -725,7 +806,7 @@ async fn run(config: Config) -> Result<()> {
             .oci_template
             .as_ref()
             .context("OCI requires a locally provisioned host configuration")?;
-        oci_configuration(template, &"0".repeat(64))?;
+        oci_configuration(template, &"0".repeat(64), actr_pack::MAX_ARCHIVE_BYTES)?;
         if config.capacity.backend == Backend::Kubernetes {
             let oci = config
                 .kubernetes_oci
@@ -753,6 +834,10 @@ async fn run(config: Config) -> Result<()> {
     let pool_id = session.pool_id;
     tracing::info!(%pool_id, "ASP Agent enrolled");
     let endpoint = config.asp_url.join(&format!("v1/agent/{pool_id}/poll"))?;
+    let authorizations_endpoint = config
+        .asp_url
+        .join(&format!("v1/agent/{pool_id}/authorizations"))?;
+    let mut staged_authorizations: Option<Option<u64>> = None;
     let pending_path = config.state.join("pending-report.json");
     let mut report: Option<Report> = match fs::read(&pending_path) {
         Ok(bytes) => Some(serde_json::from_slice(&bytes)?),
@@ -784,7 +869,7 @@ async fn run(config: Config) -> Result<()> {
             Ok(capacity) => capacity,
             Err(error) => {
                 tracing::warn!(%error, "could not observe pool capacity");
-                let mut capacity = config.capacity.clone();
+                let mut capacity = config.enrollment_capacity();
                 capacity.cpu_millis = 0;
                 capacity.memory_bytes = 0;
                 capacity
@@ -817,6 +902,32 @@ async fn run(config: Config) -> Result<()> {
                 continue;
             }
         };
+        if let Some(control) = &config.vm_control
+            && control.accepts_authorizations()
+            && refresh_authorizations(task.as_ref().map(|d| d.task.action))
+        {
+            let stage = async {
+                let delivery = fetch_authorizations(client, &authorizations_endpoint).await?;
+                let sequence = delivery.as_ref().map(|delivery| delivery.sequence);
+                if staged_authorizations != Some(sequence) {
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        control.stage_authorizations(delivery),
+                    )
+                    .await??;
+                    staged_authorizations = Some(sequence);
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(8), stage).await,
+                Ok(Ok(()))
+            ) {
+                tracing::warn!("could not stage ASP pool authorizations");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
+        }
         if report.take().is_some() {
             fs::remove_file(&pending_path)?;
         }
@@ -855,8 +966,10 @@ async fn run(config: Config) -> Result<()> {
                 tokio::select! {
                     result = &mut work => break result?,
                     _ = tokio::time::sleep(Duration::from_secs(25)) => {
+                        let mut current = capacity.clone();
+                        current.storage_bytes = config.observed_storage();
                         let heartbeat = client.post(endpoint.clone()).json(&Poll {
-                            capacity: capacity.clone(), reports: Vec::new(),
+                            capacity: current, reports: Vec::new(),
                             observations: fresh_observations(&mut observations, &mut completed_starts), busy: true,
                             managed_service_invite_v1: true,
                         }).send();
@@ -932,6 +1045,11 @@ async fn admit_service(
             && profile.sequence == task.deployment.profile_sequence
             && profile.app.status == AppStatus::Active
             && profile.policy.membership == MembershipMode::InviteOnly
+            && task
+                .deployment
+                .package_ref
+                .as_ref()
+                .is_none_or(|selected| selected == package_ref)
             && package_ref != &selection.front_package
             && package.r#type == artifact.actor_type
             && package.fixed_digest() == Some(artifact.sha256.as_str()),
@@ -1505,6 +1623,8 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
     match task.action {
         Action::Start | Action::Restart => {
             VmRequest::for_task("start", task)?;
+            // Refuse unplaceable requests before touching a prior deployment.
+            config.check_vm_storage(task)?;
             ensure!(
                 config
                     .capacity
@@ -1567,6 +1687,8 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
                 // An earlier attempt can have timed out while systemd kept starting it.
                 control_vm_workload(config, "stop", task, COMMAND_TIMEOUT).await?;
             }
+            // A mount can disappear during provisioning or a lengthy stop.
+            config.check_vm_storage(task)?;
             if let Err(error) = control_vm_workload(config, "start", task, VM_START_TIMEOUT).await {
                 let _ = control_vm_workload(config, "stop", task, COMMAND_TIMEOUT).await;
                 return Err(error);
@@ -2185,12 +2307,24 @@ async fn download_with_trust(
             &owned_client
         }
     };
-    let mut response = client
+    let response = client
         .get(url)
         .timeout(timeout)
         .send()
         .await?
         .error_for_status()?;
+    let staged = stage_download(response, path, limit).await?;
+    verify_artifact(staged.path(), artifact, Some(profile))
+        .context("downloaded Service package failed verification")?;
+    staged.persist(path)?;
+    Ok(())
+}
+
+async fn stage_download(
+    mut response: reqwest::Response,
+    path: &Path,
+    limit: u64,
+) -> Result<tempfile::NamedTempFile> {
     ensure!(
         response.content_length().is_none_or(|len| len <= limit),
         "package exceeds download limit"
@@ -2200,16 +2334,15 @@ async fn download_with_trust(
     let mut file = tokio::fs::File::from_std(staged.reopen()?);
     let mut total = 0u64;
     while let Some(chunk) = response.chunk().await? {
-        total += chunk.len() as u64;
+        total = total
+            .checked_add(chunk.len() as u64)
+            .context("package size overflow")?;
         ensure!(total <= limit, "package exceeds download limit");
         file.write_all(&chunk).await?;
     }
     file.sync_all().await?;
     drop(file);
-    verify_artifact(staged.path(), artifact, Some(profile))
-        .context("downloaded Service package failed verification")?;
-    staged.persist(path)?;
-    Ok(())
+    Ok(staged)
 }
 
 async fn cache_package_with_trust(
@@ -2270,10 +2403,26 @@ async fn cache_package(
 fn oci_configuration(
     path: &Path,
     package_sha256: &str,
+    archive_budget: u64,
 ) -> Result<(toml::Table, actr_config::OciRuntimeConfig)> {
     let mut template: toml::Table = toml::from_str(&fs::read_to_string(path)?)?;
     template.insert("package-sha256".into(), package_sha256.into());
-    let config = toml::Value::Table(template.clone()).try_into()?;
+    let mut config: actr_config::OciRuntimeConfig =
+        toml::Value::Table(template.clone()).try_into()?;
+    // Apply the same effective limits to the downloader and the generated
+    // Hyper configuration, even when the host supplied larger overrides.
+    config.max_package_bytes = config
+        .max_package_bytes
+        .min(archive_budget)
+        .min(actr_pack::MAX_ARCHIVE_BYTES);
+    config.max_unpack_bytes = config.max_unpack_bytes.min(actr_pack::MAX_UNPACKED_BYTES);
+    for (name, limit) in [
+        ("max-package-bytes", config.max_package_bytes),
+        ("max-unpack-bytes", config.max_unpack_bytes),
+    ] {
+        ensure!(limit > 0, "{name} must be positive");
+        template.insert(name.into(), i64::try_from(limit)?.into());
+    }
     Ok((template, config))
 }
 
@@ -2369,7 +2518,13 @@ async fn workload(
         let matches: Vec<_> = selection
             .packages
             .iter()
-            .filter(|(reference, _)| **reference != selection.front_package)
+            .filter(|(reference, _)| {
+                **reference != selection.front_package
+                    && deployment
+                        .package_ref
+                        .as_ref()
+                        .is_none_or(|selected| selected == *reference)
+            })
             .filter(|(_, package)| {
                 package.fixed_digest() == Some(service.sha256.as_str())
                     && package.r#type == service.actor_type
@@ -2449,16 +2604,19 @@ async fn workload(
     }
     let asp_ca = source.join("asp-ca.pem");
     let asp_ca = asp_ca.exists().then_some(asp_ca.as_path());
-    let mut service_limit = actr_pack::MAX_ARCHIVE_BYTES.min(deployment.storage_bytes);
-    let mut oci_settings = None;
-    if deployment.package.profile == "actr.container/1" {
-        let settings = oci_configuration(
+    let mut oci_settings = if deployment.package.profile == "actr.container/1" {
+        Some(oci_configuration(
             &source.join("oci-host.toml"),
             &deployment.package.service.sha256,
-        )?;
-        service_limit = service_limit.min(settings.1.max_package_bytes);
-        oci_settings = Some(settings);
-    }
+            deployment.storage_bytes,
+        )?)
+    } else {
+        None
+    };
+    let service_limit = oci_settings.as_ref().map_or(
+        actr_pack::MAX_ARCHIVE_BYTES.min(deployment.storage_bytes),
+        |(_, config)| config.max_package_bytes,
+    );
     let package_path = cache_package_with_trust(
         PackageDownloadTrust {
             client: None,
@@ -2560,10 +2718,6 @@ async fn workload(
                 .min(i64::try_from(deployment.memory_bytes)?)
                 .into(),
         );
-        template.insert(
-            "max-package-bytes".into(),
-            i64::try_from(service_limit)?.into(),
-        );
         if let Some(data) = &oci.data {
             fs::create_dir_all(state.join(&data.path))?;
         }
@@ -2659,6 +2813,147 @@ async fn workload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn vm_storage_is_observed_without_blocking_registration_or_teardown() -> Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        struct Disk(AtomicU64, std::sync::Mutex<Vec<VmRequest>>);
+        impl VmControl for Disk {
+            fn storage_bytes(&self) -> Option<u64> {
+                Some(self.0.load(Ordering::Relaxed))
+            }
+            fn invoke(
+                &self,
+                req: VmRequest,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + '_>>
+            {
+                self.1.lock().unwrap().push(req);
+                Box::pin(std::future::ready(Ok(Vec::new())))
+            }
+        }
+
+        let root = tempfile::tempdir()?;
+        let mut config: Config = serde_json::from_value(json!({
+            "state": root.path(), "asp_url": "https://asp.example",
+            "ca_certificate": root.path().join("ca.pem"),
+            "capacity": {"backend":"vm", "architecture":"x86_64", "cpu_millis":1000,
+                "profiles":[], "storage_bytes":0, "memory_bytes":1024}
+        }))?;
+        let disk = Arc::new(Disk(AtomicU64::new(0), Default::default()));
+        config.vm_control = Some(disk.clone());
+        let observed = config.enrollment_capacity();
+        assert!(observed.profiles.is_empty());
+        assert_eq!(observed.storage_bytes, 0);
+        assert_eq!(capacity(&config).await?.storage_bytes, 0);
+        config.capacity.storage_bytes = 8192;
+        config.capacity.profiles.push("actr.container/1".into());
+        // Zero free storage must keep advertised profiles intact so active
+        // running workloads are not fenced during idle polls.
+        disk.0.store(0, Ordering::Relaxed);
+        let zero_free = config.enrollment_capacity();
+        assert_eq!(zero_free.storage_bytes, 0);
+        assert_eq!(zero_free.profiles, ["actr.container/1"]);
+        let mut t: Task = serde_json::from_value(json!({
+            "operation_id":Uuid::new_v4(), "service_id":Uuid::new_v4(),
+            "pool_id":Uuid::new_v4(), "revision":1, "action":"start",
+            "deployment":{
+                "package":{"name":"svc", "profile":"actr.container/1",
+                    "service":{"sha256":"a".repeat(64),"actor_type":"example.org/s@1.0.0",
+                        "public_key":"","key_id":""}},
+                "realm":"fixture@example.org", "issuer":"https://example.org", "ice_urls":[],
+                "signaling":"wss://example.org", "service_href":"https://example.org",
+                "open_join":false, "profile_sequence":1, "cpu_millis":1000,
+                "memory_bytes":1024, "storage_bytes":4096
+            }
+        }))?;
+        for (free, expected) in [(0, 0), (4095, 4095), (4096, 4096), (16384, 8192)] {
+            disk.0.store(free, Ordering::Relaxed);
+            assert_eq!(config.enrollment_capacity().storage_bytes, expected);
+            assert_eq!(capacity(&config).await?.storage_bytes, expected);
+            if expected >= t.deployment.storage_bytes {
+                config.check_vm_storage(&t)?;
+                continue;
+            }
+            for action in [Action::Start, Action::Restart] {
+                t.action = action;
+                let error = vm(&config, &t).await.unwrap_err();
+                assert_eq!(error.to_string(), "insufficient VM storage for deployment");
+            }
+        }
+        assert!(!root.path().join("services").exists());
+        disk.0.store(0, Ordering::Relaxed);
+        for action in [Action::Stop, Action::Delete] {
+            t.action = action;
+            assert!(vm(&config, &t).await?.is_none());
+        }
+        let service = t.service_id;
+        assert_eq!(
+            *disk.1.lock().unwrap(),
+            [
+                VmRequest::Stop { service },
+                VmRequest::Stop { service },
+                VmRequest::Clean { service }
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn host_limits_can_only_reduce_archive_and_unpack_budgets() -> Result<()> {
+        use actr_pack::{MAX_ARCHIVE_BYTES, MAX_UNPACKED_BYTES};
+        let state = tempfile::tempdir()?;
+        let path = state.path().join("oci-host.toml");
+        let template = r#"
+            syd-oci="/bin/syd-oci"
+            umoci="/bin/umoci"
+            bubblewrap="/bin/bwrap"
+            supervisor="/bin/supervisor"
+            state-dir="/state"
+            image-dir="/image"
+            policy="/policy"
+            cgroup-parent="/cgroup"
+        "#;
+        let digest = "ab".repeat(32);
+        for (overrides, storage, archive, unpack) in [
+            (
+                String::new(),
+                u64::MAX,
+                MAX_ARCHIVE_BYTES,
+                MAX_UNPACKED_BYTES,
+            ),
+            (String::new(), 1024, 1024, MAX_UNPACKED_BYTES),
+            (
+                format!(
+                    "max-package-bytes={}\nmax-unpack-bytes={}",
+                    MAX_ARCHIVE_BYTES + 1,
+                    MAX_UNPACKED_BYTES + 1
+                ),
+                u64::MAX,
+                MAX_ARCHIVE_BYTES,
+                MAX_UNPACKED_BYTES,
+            ),
+            (
+                "max-package-bytes=4096\nmax-unpack-bytes=8192".into(),
+                5000,
+                4096,
+                8192,
+            ),
+        ] {
+            fs::write(&path, format!("{template}{overrides}"))?;
+            let (table, config) = oci_configuration(&path, &digest, storage)?;
+            let generated: actr_config::OciRuntimeConfig = toml::Value::Table(table).try_into()?;
+            for checked in [config, generated] {
+                assert_eq!(checked.package_sha256, digest);
+                assert_eq!(checked.max_package_bytes, archive);
+                assert_eq!(checked.max_unpack_bytes, unpack);
+            }
+        }
+        for overrides in ["max-package-bytes=0", "max-unpack-bytes=0"] {
+            fs::write(&path, format!("{template}{overrides}"))?;
+            assert!(oci_configuration(&path, &digest, u64::MAX).is_err());
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn run_vm_rejects_non_vm_backend() -> Result<()> {
@@ -3468,10 +3763,11 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
         Ok(())
     }
 
-    async fn package_server(
+    pub(super) async fn tls_package_response(
         bytes: Vec<u8>,
         declared_length: usize,
-    ) -> (Client, String, tokio::task::JoinHandle<()>) {
+        redirect: bool,
+    ) -> (String, String, tokio::task::JoinHandle<()>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let rcgen::CertifiedKey { cert, signing_key } =
@@ -3490,31 +3786,55 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
-            let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(config))
+            let Ok(mut stream) = tokio_rustls::TlsAcceptor::from(Arc::new(config))
                 .accept(socket)
                 .await
-                .unwrap();
+            else {
+                // A client pinned to a different CA must abort the handshake.
+                return;
+            };
             let mut request = [0u8; 2048];
-            assert!(stream.read(&mut request).await.unwrap() > 0);
+            let len = stream.read(&mut request).await.unwrap();
+            assert!(len > 0);
+            let request = std::str::from_utf8(&request[..len])
+                .unwrap()
+                .to_ascii_lowercase();
+            assert!(!request.contains("authorization:") && !request.contains("cookie:"));
+            let status = if redirect {
+                "302 Found\r\nLocation: /other"
+            } else {
+                "200 OK"
+            };
             let headers = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 declared_length
             );
             stream.write_all(headers.as_bytes()).await.unwrap();
-            stream.write_all(&bytes).await.unwrap();
-            stream.shutdown().await.unwrap();
+            // A redirect or excessive Content-Length may close the stream early.
+            if stream.write_all(&bytes).await.is_ok() {
+                let _ = stream.shutdown().await;
+            }
         });
+        (
+            certificate,
+            format!("https://localhost:{}", address.port()),
+            server,
+        )
+    }
+
+    async fn package_server(
+        bytes: Vec<u8>,
+        declared_length: usize,
+    ) -> (Client, String, tokio::task::JoinHandle<()>) {
+        let (certificate, origin, server) =
+            tls_package_response(bytes, declared_length, false).await;
         let client = Client::builder()
             .use_rustls_tls()
             .no_proxy()
             .add_root_certificate(reqwest::Certificate::from_pem(certificate.as_bytes()).unwrap())
             .build()
             .unwrap();
-        (
-            client,
-            format!("https://localhost:{}/package", address.port()),
-            server,
-        )
+        (client, format!("{origin}/package"), server)
     }
 
     #[tokio::test]
@@ -3902,6 +4222,7 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
                 },
                 profile_sequence: 1,
                 realm_profile: None,
+                package_ref: None,
                 generate_peer_acl: false,
                 dependencies: BTreeMap::new(),
                 public_https: BTreeMap::new(),

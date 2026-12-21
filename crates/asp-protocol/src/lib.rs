@@ -1,6 +1,9 @@
 //! Shared ASP task, deployment, and artifact verification types.
 
+pub mod accelerator;
 pub mod artifact;
+pub mod authorization;
+pub mod local;
 
 use std::collections::BTreeMap;
 
@@ -366,6 +369,10 @@ pub enum Action {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Deployment {
+    /// Exact Service reference in the signed Realm selection. A standalone
+    /// deployment outside managed applications may omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_ref: Option<String>,
     pub package: Package,
     pub realm: String,
     pub issuer: String,
