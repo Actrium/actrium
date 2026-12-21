@@ -174,3 +174,67 @@ impl VerifierRealmConfig {
         LoadedPolicy::new(&policy, manifests).map_err(anyhow::Error::msg)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::bundled_policy;
+    use actr_protocol::verifier::{
+        AssuranceResult, CapabilityFacts, OCI_GUEST_LOG_CAPABILITY, SubmitActrStateEvidenceRequest,
+        WorkloadFacts, expand_capabilities, parse_host_manifest,
+    };
+
+    fn check_actr_call(manifest: &[u8], external_capabilities: &[&str]) {
+        let policy = bundled_policy().unwrap();
+        let host = parse_host_manifest(manifest).unwrap();
+        let evaluate = |extra: Option<&str>| {
+            let evidence = SubmitActrStateEvidenceRequest {
+                workload: Some(WorkloadFacts {
+                    profile: host.workload_profile.clone(),
+                    ..Default::default()
+                }),
+                host: Some(Default::default()),
+                capabilities: Some(CapabilityFacts {
+                    catalog_digest: Some(host.catalog_digest().to_vec().into()),
+                    requested_capabilities: expand_capabilities(
+                        &host.catalog,
+                        ["actr.call", "actr.receive"].into_iter().chain(extra),
+                        std::iter::empty(),
+                    ),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            policy.evaluate(&evidence, true, false)
+        };
+
+        let (result, findings) = evaluate(None);
+        assert_eq!(result, AssuranceResult::PrecheckControlled, "{findings:?}");
+        assert!(findings.iter().all(|f| f.code != "POSSIBLE_EGRESS"));
+
+        for &capability in external_capabilities {
+            let (result, findings) = evaluate(Some(capability));
+            assert_eq!(result, AssuranceResult::Uncontrolled, "{capability}");
+            assert_eq!(findings.len(), 1, "{findings:?}");
+            let finding = &findings[0];
+            assert_eq!(finding.code, "POSSIBLE_EGRESS");
+            assert_eq!(finding.capability_id.as_deref(), Some(capability));
+            assert_eq!(finding.result(), AssuranceResult::Uncontrolled);
+        }
+    }
+
+    #[test]
+    fn bundled_actr_call_is_internal_for_wasm() {
+        check_actr_call(
+            include_bytes!("../../verifier/v1/wasm-host.json"),
+            &["net.https"],
+        );
+    }
+
+    #[test]
+    fn bundled_actr_call_is_internal_for_oci() {
+        check_actr_call(
+            include_bytes!("../../verifier/v1/oci-host.json"),
+            &["net.https", OCI_GUEST_LOG_CAPABILITY],
+        );
+    }
+}
