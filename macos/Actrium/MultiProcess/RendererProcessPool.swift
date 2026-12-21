@@ -161,6 +161,10 @@ final class RendererProcessPool: ObservableObject {
     private let fileImport = RendererFileImport()
     private let fileExport = RendererFileExport()
     private lazy var attachmentStorage: (container: URL, lock: FileHandle)? = {
+        #if DEBUG && ACTRIUM_NO_SHARED_ATTACHMENT_CACHE
+        // Unprovisioned test builds can run without opening the release app group.
+        return nil
+        #else
         guard let container = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: ActriumRuntimePaths.appGroupID
         ) else { return nil }
@@ -170,6 +174,7 @@ final class RendererProcessPool: ObservableObject {
             NSLog("Could not prepare the Host attachment cache: %@", error.localizedDescription)
             return nil
         }
+        #endif
     }()
     func nativePreview(for tabId: UUID) -> GuestNativePreview? { fileImport.nativePreviews[tabId] }
     var documentWindow: ((UUID, Int) -> NSWindow?)?
