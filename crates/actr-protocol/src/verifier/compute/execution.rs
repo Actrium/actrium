@@ -5,7 +5,10 @@ use super::{
     proofs::{CurrentResult, ResultClaims},
     receipt::{Assessment, Receipt},
 };
-use crate::verifier::{ActrStateRef, canonical_actr_id, hash_bytes, hash_json};
+use crate::{
+    app_profile::MAX_EXACT_INTEGER,
+    verifier::{ActrStateRef, canonical_actr_id, hash_bytes, hash_json},
+};
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -175,7 +178,9 @@ impl Challenge {
         if self.id == [0; 16]
             || self.nonce == [0; 32]
             || self.expires_ms == 0
-            || self.expires_ms >= 1 << 53
+            || self.expires_ms > MAX_EXACT_INTEGER
+            || r.revision == 0
+            || r.revision > MAX_EXACT_INTEGER
             || VerifyingKey::from_bytes(&r.actor_key)
                 .map_err(|_| "bad registered key")?
                 .is_weak()
@@ -222,13 +227,19 @@ pub struct Grant {
     pub challenge: Challenge,
     pub claims: ResultClaims,
     pub assessment: Assessment,
+    /// Hint only: not covered by `signature`. Callers must resolve the trusted
+    /// `CurrentResult` independently before calling `Receipt::verify_default`.
     pub current: CurrentResult,
     pub signature: String,
     /// A second signed projection understood by the isolated OCI Guest.
+    /// Rejects duplicate JSON object members when deserialized directly.
+    #[serde(deserialize_with = "crate::signed_json::deserialize")]
     pub ticket: Value,
 }
 
 impl Grant {
+    /// Build a receipt over `claims`, `assessment`, and `signature`.
+    /// Resolve `current` from authoritative live state; do not trust `self.current`.
     pub fn receipt<'a>(&'a self, signature: &'a [u8; 64]) -> Receipt<'a> {
         Receipt {
             claims: &self.claims,
@@ -477,5 +488,35 @@ mod tests {
                 .context(&deployment, &launch, &invalid_registration)
                 .is_err()
         );
+        invalid_registration.revision = MAX_EXACT_INTEGER + 1;
+        assert!(
+            challenge
+                .context(&deployment, &launch, &invalid_registration)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn grant_ticket_rejects_duplicate_json_keys() {
+        let (_, _, _, challenge) = fixture();
+        let grant_json = format!(
+            r#"{{
+                "challenge": {},
+                "claims": {{"id":{},"revocation_generation":1,"issued_at_ms":100,"not_after_ms":200,"evidence_digest":{},"assessment_digest":{}}},
+                "assessment": {{"permission":"ALLOW","policy_version":"default-v1","tcb":"UpToDate","advisories":[],"warnings":[],"coverage":{{"cpu":"verified","boot":"verified","accelerator":"verified","attachment":"unknown"}},"profile_digest":{},"findings_digest":{},"previous":null,"admission":null}},
+                "current": {{"id":{},"revocation_generation":1,"deadline_ms":200}},
+                "signature": "{}",
+                "ticket": {{"a":1,"a":2}}
+            }}"#,
+            serde_json::to_string(&challenge).unwrap(),
+            serde_json::to_string(&[1u8; 16]).unwrap(),
+            serde_json::to_string(&[2u8; 32]).unwrap(),
+            serde_json::to_string(&[3u8; 32]).unwrap(),
+            serde_json::to_string(&[4u8; 32]).unwrap(),
+            serde_json::to_string(&[5u8; 32]).unwrap(),
+            serde_json::to_string(&[1u8; 16]).unwrap(),
+            "00".repeat(64),
+        );
+        assert!(serde_json::from_str::<Grant>(&grant_json).is_err());
     }
 }

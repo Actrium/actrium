@@ -16,6 +16,7 @@ pub const CONTEXT_DOMAIN: &str = "actrium/compute-context/1";
 /// Versioned Guest projection. Admission never issues a model key.
 pub const TICKET_DOMAIN: &str = "actrium/compute-ticket/2";
 pub const POLICY_VERSION: &str = "default-v1";
+pub const MAX_CHALLENGE_TTL_MS: u64 = 120_000;
 
 #[derive(Clone, Debug)]
 pub struct Binding {
@@ -35,6 +36,7 @@ impl Binding {
             || !fields[1]
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || fields[1].bytes().all(|b| b == b'0')
         {
             return Err("invalid challenge ID");
         }
@@ -161,6 +163,9 @@ mod tests {
             ));
             assert!(Binding::parse(&unsupported).is_err());
         }
+        let mut zero_id = fields.clone();
+        zero_id[1] = "00".repeat(16);
+        assert!(Binding::parse(&zero_id).is_err());
         assert_eq!(hex::encode(expected.context), CONTEXT);
         assert_eq!(hex::encode(expected.gpu_nonce), NONCE);
         for (gpu, digest, report_data) in REPORTS {

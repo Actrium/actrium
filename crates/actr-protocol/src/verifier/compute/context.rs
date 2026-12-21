@@ -67,10 +67,12 @@ impl Context {
             return Err("missing launch identity");
         }
         if self.actr_key_digest == [0; 32]
+            || self.model_digest == [0; 32]
+            || self.archive_digest == [0; 32]
             || self.recipient_key_digest == [0; 32]
             || self.channel_digest == [0; 32]
         {
-            return Err("missing endpoint binding");
+            return Err("missing endpoint or artifact binding");
         }
         if self.subject.actr_state_digest.len() != 32 {
             return Err("invalid state digest");
@@ -275,6 +277,9 @@ pub(super) mod tests {
             |c| c.profile_sequence = 0,
             |c| c.lease_generation = 0,
             |c| c.deployment_revision = 0,
+            |c| c.challenge_id = [0; 16],
+            |c| c.model_digest = [0; 32],
+            |c| c.archive_digest = [0; 32],
             |c| c.actr_key_digest = [0; 32],
             |c| c.recipient_key_digest = [0; 32],
             |c| c.channel_digest = [0; 32],

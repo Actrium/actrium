@@ -149,7 +149,7 @@ impl Receipt<'_> {
             _ => return Err("unbound admission"),
         };
         if self.claims.not_after_ms - self.claims.issued_at_ms > ttl
-            || ctx.expires_at_ms - self.claims.issued_at_ms > 120_000
+            || ctx.expires_at_ms - self.claims.issued_at_ms > super::MAX_CHALLENGE_TTL_MS
         {
             return Err("excessive validity interval");
         }

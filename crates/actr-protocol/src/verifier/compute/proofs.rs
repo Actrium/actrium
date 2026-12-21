@@ -5,10 +5,10 @@
 //! verifier owns atomic challenge consumption, live policy and revocation.
 //! No lab subject, fixture key or hardware-specific interpretation lives here.
 
-use super::{Binding, context::Context};
+use super::{Binding, MAX_CHALLENGE_TTL_MS, context::Context};
 use crate::{
-    app_profile::jcs,
-    verifier::{check_proof, hash_bytes, tagged_json},
+    app_profile::{MAX_EXACT_INTEGER, jcs},
+    verifier::{MAX_ISSUED_AT_SKEW_MS, assurance_is_live, check_proof, hash_bytes, tagged_json},
 };
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use serde_json::json;
@@ -31,6 +31,9 @@ fn challenge_bytes(binding: &Binding) -> Vec<u8> {
 /// alongside the detached signature. The signer never receives a raw quote.
 pub fn challenge_input(expected: &Context, now_ms: u64) -> Result<Vec<u8>, &'static str> {
     let binding = expected.verify(&expected.fields()?, now_ms)?;
+    if expected.expires_at_ms.saturating_sub(now_ms) > MAX_CHALLENGE_TTL_MS {
+        return Err("challenge validity exceeds maximum TTL");
+    }
     Ok(challenge_bytes(&binding))
 }
 
@@ -49,18 +52,29 @@ pub fn verify_challenge<'a>(
     now_ms: u64,
 ) -> Result<VerifiedChallenge<'a>, &'static str> {
     let binding = expected.verify_bytes(wire, now_ms)?;
+    // Allow bounded clock lag behind the issuer so a freshly issued max-TTL challenge is accepted.
+    if expected.expires_at_ms.saturating_sub(now_ms)
+        > MAX_CHALLENGE_TTL_MS.saturating_add(MAX_ISSUED_AT_SKEW_MS)
+    {
+        return Err("challenge validity exceeds maximum TTL");
+    }
     check(issuer, &challenge_bytes(&binding), signature)?;
     Ok(VerifiedChallenge { expected, binding })
 }
 
 /// The launcher commits to the original evidence. For Guest possession,
-/// the caller must select both the signing key and agreement key from the
-/// authenticated live launch record.
+/// the caller must select both `guest_sign` and `agreement_key` from the
+/// authenticated live `Launch` record (`launch.guest_sign`, `launch.guest_dh`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Possession {
     Actr,
-    Launcher { evidence_digest: [u8; 32] },
-    Guest { agreement_key: [u8; 32] },
+    Launcher {
+        evidence_digest: [u8; 32],
+    },
+    Guest {
+        guest_sign: [u8; 32],
+        agreement_key: [u8; 32],
+    },
 }
 
 impl VerifiedChallenge<'_> {
@@ -84,33 +98,54 @@ impl VerifiedChallenge<'_> {
         if now_ms >= ctx.expires_at_ms || signer.is_weak() {
             return Err("expired challenge or weak compute signer");
         }
-        let (domain, commitment) = match role {
+        let input = match role {
             Possession::Actr => {
                 if hash_bytes(signer.as_bytes()) != ctx.actr_key_digest {
                     return Err("different Actr credential");
                 }
-                ("actrium/compute-actr-proof/1", None)
+                json!([
+                    "actrium/compute-actr-proof/1",
+                    hex::encode(self.binding.context),
+                    hex::encode(signer.as_bytes()),
+                    serde_json::Value::Null,
+                ])
             }
             Possession::Launcher { evidence_digest } => {
                 if hash_bytes(signer.as_bytes()) != ctx.recipient_key_digest {
                     return Err("different admission recipient");
                 }
-                ("actrium/compute-launcher-proof/1", Some(evidence_digest))
+                if evidence_digest == [0; 32] {
+                    return Err("missing proof commitment");
+                }
+                json!([
+                    "actrium/compute-launcher-proof/1",
+                    hex::encode(self.binding.context),
+                    hex::encode(signer.as_bytes()),
+                    hex::encode(evidence_digest),
+                ])
             }
-            Possession::Guest { agreement_key } => {
-                ("actrium/compute-guest-proof/1", Some(agreement_key))
+            Possession::Guest {
+                guest_sign,
+                agreement_key,
+            } => {
+                if signer.as_bytes() != &guest_sign {
+                    return Err("different Guest credential");
+                }
+                if agreement_key == [0; 32] || guest_sign == agreement_key {
+                    return Err("invalid Guest key pair");
+                }
+                json!([
+                    "actrium/guest-proof/2",
+                    ctx.instance_id,
+                    hex::encode(self.binding.context),
+                    hex::encode(guest_sign),
+                    hex::encode(agreement_key),
+                    ctx.purpose.as_str(),
+                    hex::encode(ctx.model_digest),
+                ])
             }
         };
-        if commitment == Some([0; 32]) {
-            return Err("missing proof commitment");
-        }
-        Ok(jcs(&json!([
-            domain,
-            hex::encode(self.binding.context),
-            hex::encode(signer.as_bytes()),
-            commitment.map(hex::encode),
-        ]))
-        .into_bytes())
+        Ok(jcs(&input).into_bytes())
     }
 
     /// Sign with a local participant key. Never pass a Realm signer here.
@@ -166,8 +201,10 @@ impl ResultClaims {
     /// includes the model, archive, key, independent revisions and channel.
     pub fn signing_input(&self, expected: &Context) -> Result<Vec<u8>, &'static str> {
         if self.id == [0; 16]
+            || self.revocation_generation > MAX_EXACT_INTEGER
             || self.issued_at_ms == 0
             || self.issued_at_ms >= self.not_after_ms
+            || self.not_after_ms > MAX_EXACT_INTEGER
             || self.evidence_digest == [0; 32]
             || self.assessment_digest == [0; 32]
         {
@@ -201,8 +238,10 @@ impl ResultClaims {
     ) -> Result<(), &'static str> {
         if self.id != current.id
             || self.revocation_generation != current.revocation_generation
+            || current.revocation_generation > MAX_EXACT_INTEGER
+            || current.deadline_ms > MAX_EXACT_INTEGER
             || self.not_after_ms > current.deadline_ms
-            || !(self.issued_at_ms..self.not_after_ms).contains(&now_ms)
+            || !assurance_is_live(self.issued_at_ms, self.not_after_ms, now_ms)
         {
             return Err("stale or superseded compute result");
         }
@@ -253,6 +292,22 @@ mod tests {
             verify_challenge(ctx, wire.as_bytes(), key, sig, now).is_ok()
         };
         assert!(valid(&ctx, &wire, &public, &sig, now));
+        assert!(challenge_input(&ctx, ctx.expires_at_ms - MAX_CHALLENGE_TTL_MS).is_ok());
+        assert!(challenge_input(&ctx, ctx.expires_at_ms - MAX_CHALLENGE_TTL_MS - 1).is_err());
+        assert!(valid(
+            &ctx,
+            &wire,
+            &public,
+            &sig,
+            ctx.expires_at_ms - MAX_CHALLENGE_TTL_MS - MAX_ISSUED_AT_SKEW_MS
+        ));
+        assert!(!valid(
+            &ctx,
+            &wire,
+            &public,
+            &sig,
+            ctx.expires_at_ms - MAX_CHALLENGE_TTL_MS - MAX_ISSUED_AT_SKEW_MS - 1
+        ));
         assert!(!valid(&ctx, &wire, &public, &sig, ctx.expires_at_ms));
         assert!(!valid(&ctx, &format!("{wire}\n"), &public, &sig, now));
         assert!(!valid(&ctx, &wire, &public, &sig[..63], now));
@@ -306,11 +361,25 @@ mod tests {
                 evidence_digest: guest_key,
             },
             Possession::Guest {
+                guest_sign: actor.verifying_key().to_bytes(),
                 agreement_key: guest_key,
             },
         ];
         // Use the same key and payload to isolate signature domain separation.
         let public = actor.verifying_key();
+        let expected_guest_input = jcs(&json!([
+            "actrium/guest-proof/2",
+            ctx.instance_id,
+            hex::encode(checked.binding().context),
+            hex::encode(public.as_bytes()),
+            hex::encode(guest_key),
+            ctx.purpose.as_str(),
+            hex::encode(ctx.model_digest),
+        ]));
+        assert_eq!(
+            checked.proof_input(roles[2], &public, now).unwrap(),
+            expected_guest_input.as_bytes()
+        );
         for role in roles {
             let sig = checked.sign(role, &actor, now).unwrap();
             for other in roles {
@@ -350,7 +419,21 @@ mod tests {
             checked
                 .verify(
                     Possession::Guest {
+                        guest_sign: public.to_bytes(),
                         agreement_key: [7; 32]
+                    },
+                    &public,
+                    &guest_sig,
+                    now,
+                )
+                .is_err()
+        );
+        assert!(
+            checked
+                .verify(
+                    Possession::Guest {
+                        guest_sign: key(12).verifying_key().to_bytes(),
+                        agreement_key: guest_key,
                     },
                     &public,
                     &guest_sig,
@@ -362,7 +445,20 @@ mod tests {
             checked
                 .sign(
                     Possession::Guest {
+                        guest_sign: public.to_bytes(),
                         agreement_key: [0; 32]
+                    },
+                    &actor,
+                    now,
+                )
+                .is_err()
+        );
+        assert!(
+            checked
+                .sign(
+                    Possession::Guest {
+                        guest_sign: public.to_bytes(),
+                        agreement_key: public.to_bytes(),
                     },
                     &actor,
                     now,
@@ -411,7 +507,18 @@ mod tests {
                 .is_ok()
         };
         assert!(valid(claims, current, &ctx, now));
-        assert!(!valid(claims, current, &ctx, now - 501));
+        assert!(valid(
+            claims,
+            current,
+            &ctx,
+            claims.issued_at_ms - MAX_ISSUED_AT_SKEW_MS
+        ));
+        assert!(!valid(
+            claims,
+            current,
+            &ctx,
+            claims.issued_at_ms - MAX_ISSUED_AT_SKEW_MS - 1
+        ));
         assert!(!valid(claims, current, &ctx, now + 500));
         assert!(!valid(
             claims,
@@ -435,8 +542,33 @@ mod tests {
                 deadline_ms: now + 499,
                 ..current
             },
+            CurrentResult {
+                deadline_ms: u64::MAX,
+                ..current
+            },
+            CurrentResult {
+                revocation_generation: MAX_EXACT_INTEGER + 1,
+                ..current
+            },
         ] {
             assert!(!valid(claims, stale, &ctx, now));
+        }
+        for invalid in [
+            ResultClaims {
+                revocation_generation: MAX_EXACT_INTEGER + 1,
+                ..claims
+            },
+            ResultClaims {
+                not_after_ms: MAX_EXACT_INTEGER + 1,
+                ..claims
+            },
+            ResultClaims {
+                issued_at_ms: MAX_EXACT_INTEGER + 1,
+                not_after_ms: MAX_EXACT_INTEGER + 2,
+                ..claims
+            },
+        ] {
+            assert!(invalid.signing_input(&ctx).is_err());
         }
         for changed in [
             ResultClaims {

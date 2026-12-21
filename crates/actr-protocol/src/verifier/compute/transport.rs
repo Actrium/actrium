@@ -5,7 +5,7 @@ use crate::{
     app_profile::{MAX_EXACT_INTEGER, jcs},
     signed_json,
     uri::parse_realm_name,
-    verifier::{check_proof, decode_digest, hash_bytes, tagged_json},
+    verifier::{assurance_is_live, check_proof, decode_digest, hash_bytes, tagged_json},
 };
 use ed25519_dalek::VerifyingKey;
 use serde::Serialize;
@@ -139,7 +139,7 @@ impl Packet {
     }
 
     fn validate(&self, raw: &[u8], signature: &[u8; 64], now_ms: u64) -> Result<(), &'static str> {
-        if !(self.issued_ms..self.expires_ms).contains(&now_ms) {
+        if !assurance_is_live(self.issued_ms, self.expires_ms, now_ms) {
             return Err("control message outside validity window");
         }
         // Reconstruct every transport field from the selected route, trusted
@@ -340,8 +340,8 @@ mod tests {
             op,
             &key.verifying_key(),
             [3; 32],
-            1000,
-            121000,
+            2000,
+            122000,
             json!({"slot":0}),
         )
         .unwrap()
@@ -369,26 +369,43 @@ mod tests {
             let sig = client.sign(&req.sign_input()).to_bytes();
             let wire = req.encode(&sig).unwrap();
             let accepted =
-                Request::verify(&wire, &scope(), op, &client.verifying_key(), 1000).unwrap();
+                Request::verify(&wire, &scope(), op, &client.verifying_key(), 2000).unwrap();
             assert_eq!(accepted.nonce(), [3; 32]);
             assert_eq!(accepted.digest(), req.digest());
             assert_eq!(accepted.payload(), &json!({"slot":0}));
             let reply = Response::new(
                 &accepted,
                 &server.verifying_key(),
-                1010,
-                120000,
+                2010,
+                121000,
                 json!({"active":true}),
             )
             .unwrap();
             let sig = server.sign(&reply.sign_input()).to_bytes();
             let bytes = reply.encode(&sig).unwrap();
-            let back = Response::verify(&bytes, &req, &server.verifying_key(), 119999).unwrap();
+            let back = Response::verify(&bytes, &req, &server.verifying_key(), 120999).unwrap();
             assert_eq!(back.payload(), &json!({"active":true}));
-            assert_eq!(back.issued_ms(), 1010);
-            assert_eq!(back.expires_ms(), 120000);
-            assert!(Response::verify(&bytes, &req, &server.verifying_key(), 120000).is_err());
-            assert!(Response::verify(&bytes, &req, &server.verifying_key(), 1009).is_err());
+            assert_eq!(back.issued_ms(), 2010);
+            assert_eq!(back.expires_ms(), 121000);
+            assert!(Response::verify(&bytes, &req, &server.verifying_key(), 121000).is_err());
+            assert!(
+                Response::verify(
+                    &bytes,
+                    &req,
+                    &server.verifying_key(),
+                    2010 - crate::verifier::MAX_ISSUED_AT_SKEW_MS
+                )
+                .is_ok()
+            );
+            assert!(
+                Response::verify(
+                    &bytes,
+                    &req,
+                    &server.verifying_key(),
+                    2010 - crate::verifier::MAX_ISSUED_AT_SKEW_MS - 1
+                )
+                .is_err()
+            );
         }
     }
 
@@ -417,19 +434,38 @@ mod tests {
                 ..scope()
             },
         ] {
-            assert!(Request::verify(&wire, &expected, "registration", &signer, 1000).is_err());
+            assert!(Request::verify(&wire, &expected, "registration", &signer, 2000).is_err());
         }
-        assert!(Request::verify(&wire, &scope(), "ready", &signer, 1000).is_err());
-        assert!(Request::verify(&wire, &scope(), "registration", &other, 1000).is_err());
-        assert!(Request::verify(&wire, &scope(), "registration", &signer, 999).is_err());
-        assert!(Request::verify(&wire, &scope(), "registration", &signer, 121000).is_err());
-        assert!(Response::verify(&wire, &r, &signer, 1000).is_err());
-        let reply = Response::new(&r, &signer, 1000, 1300, json!({"a":true})).unwrap();
+        assert!(Request::verify(&wire, &scope(), "ready", &signer, 2000).is_err());
+        assert!(Request::verify(&wire, &scope(), "registration", &other, 2000).is_err());
+        assert!(
+            Request::verify(
+                &wire,
+                &scope(),
+                "registration",
+                &signer,
+                2000 - crate::verifier::MAX_ISSUED_AT_SKEW_MS
+            )
+            .is_ok()
+        );
+        assert!(
+            Request::verify(
+                &wire,
+                &scope(),
+                "registration",
+                &signer,
+                2000 - crate::verifier::MAX_ISSUED_AT_SKEW_MS - 1
+            )
+            .is_err()
+        );
+        assert!(Request::verify(&wire, &scope(), "registration", &signer, 122000).is_err());
+        assert!(Response::verify(&wire, &r, &signer, 2000).is_err());
+        let reply = Response::new(&r, &signer, 2000, 2300, json!({"a":true})).unwrap();
         let wire = reply
             .encode(&client.sign(&reply.sign_input()).to_bytes())
             .unwrap();
-        assert!(Response::verify(&wire, &r, &other, 1000).is_err());
-        assert!(Request::verify(&wire, &scope(), "registration", &signer, 1000).is_err());
+        assert!(Response::verify(&wire, &r, &other, 2000).is_err());
+        assert!(Request::verify(&wire, &scope(), "registration", &signer, 2000).is_err());
         for different in [
             request(&client, "invalidate"),
             Request::new(
@@ -437,8 +473,8 @@ mod tests {
                 "registration",
                 &signer,
                 [4; 32],
-                1000,
-                121000,
+                2000,
+                122000,
                 json!({"slot":0}),
             )
             .unwrap(),
@@ -447,16 +483,16 @@ mod tests {
                 "registration",
                 &signer,
                 [3; 32],
-                1000,
-                121000,
+                2000,
+                122000,
                 json!({"slot":1}),
             )
             .unwrap(),
         ] {
-            assert!(Response::verify(&wire, &different, &signer, 1000).is_err());
+            assert!(Response::verify(&wire, &different, &signer, 2000).is_err());
         }
-        assert!(Response::new(&r, &signer, 999, 1300, json!({})).is_err());
-        assert!(Response::new(&r, &signer, 1100, 121001, json!({})).is_err());
+        assert!(Response::new(&r, &signer, 1999, 2300, json!({})).is_err());
+        assert!(Response::new(&r, &signer, 2100, 122001, json!({})).is_err());
     }
 
     #[test]
@@ -467,7 +503,7 @@ mod tests {
         let wire = String::from_utf8(req.encode(&signature).unwrap()).unwrap();
         let sig = hex::encode(signature);
         let rejected = |bytes: &[u8]| {
-            Request::verify(bytes, &scope(), "status", &key.verifying_key(), 1000).is_err()
+            Request::verify(bytes, &scope(), "status", &key.verifying_key(), 2000).is_err()
         };
         assert!(req.encode(&[0; 64]).is_err());
         assert!(req.encode(&signature[..63]).is_err());
