@@ -3969,7 +3969,7 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
         })?;
         private_write(&journal, &original_journal)?;
 
-        for action in ["start", "restart"] {
+        for action in ["start", "restart", "stop", "delete"] {
             let task: Task = serde_json::from_value(json!({
                 "operation_id": Uuid::nil(),
                 "service_id": service,
@@ -4002,6 +4002,45 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
             let report = execute(&config, &task).await?;
             assert_eq!(report.phase, Phase::Failed);
             assert!(vm(&config, &task).await.is_err());
+        }
+        for (op, svc, rev) in [
+            (Uuid::new_v4(), Uuid::nil(), 3),
+            (Uuid::new_v4(), service, 0),
+        ] {
+            for action in ["stop", "delete"] {
+                let task: Task = serde_json::from_value(json!({
+                    "operation_id": op,
+                    "service_id": svc,
+                    "pool_id": Uuid::new_v4(),
+                    "revision": rev,
+                    "action": action,
+                    "deployment": {
+                        "package": {
+                            "name": "svc",
+                            "profile": "actr.component/1",
+                            "service": {
+                                "sha256": "a".repeat(64),
+                                "actor_type": "example.org/s@1.0.0",
+                                "public_key": "",
+                                "key_id": ""
+                            }
+                        },
+                        "realm": "fixture@example.org",
+                        "issuer": "https://example.org",
+                        "ice_urls": [],
+                        "signaling": "wss://example.org",
+                        "service_href": "https://example.org",
+                        "open_join": false,
+                        "profile_sequence": 1,
+                        "cpu_millis": 1000,
+                        "memory_bytes": 1024,
+                        "storage_bytes": 4096
+                    }
+                }))?;
+                let report = execute(&config, &task).await?;
+                assert_eq!(report.phase, Phase::Failed);
+                assert!(vm(&config, &task).await.is_err());
+            }
         }
         assert_eq!(fs::read(&deployment_path)?, original_deployment);
         assert_eq!(fs::read(&journal)?, original_journal);

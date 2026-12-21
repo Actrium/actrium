@@ -65,6 +65,10 @@ impl VmRequest {
         let service = task.service_id;
         let operation_id = task.operation_id;
         let revision = task.revision;
+        ensure!(
+            !service.is_nil() && !operation_id.is_nil() && revision > 0,
+            "invalid operation"
+        );
         let request = match action {
             "start" => Self::Start {
                 service,
