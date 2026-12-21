@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub use crate::generated::privacy_v1::*;
+pub mod compute;
 mod policy;
 pub use policy::*;
 
@@ -23,7 +24,7 @@ pub const MAX_TARGETS: usize = 64;
 pub const MAX_PROOF_TTL_MS: u64 = 60_000;
 pub const LAYOUT_VERSION: u32 = 1;
 
-const MAX_ISSUED_AT_SKEW_MS: u64 = 1_000;
+pub(super) const MAX_ISSUED_AT_SKEW_MS: u64 = 1_000;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -414,7 +415,7 @@ pub fn application_assurance_input(claims: &ApplicationAssuranceClaims) -> Resul
     ))
 }
 
-fn assurance_is_live(issued_at: u64, not_after: u64, now: u64) -> bool {
+pub(super) fn assurance_is_live(issued_at: u64, not_after: u64, now: u64) -> bool {
     // The issuer and verifier can disagree slightly about a fresh issue time.
     // The signed expiry remains the cutoff.
     issued_at <= now.saturating_add(MAX_ISSUED_AT_SKEW_MS) && now < not_after
