@@ -3,11 +3,6 @@ import java.util.Properties
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
-apply plugin: "kotlin-parcelize"
-apply plugin: "com.google.protobuf"
-apply plugin: "kotlin-kapt"
-apply plugin: "com.google.devtools.ksp"
-apply plugin: "okhttp-dns-plugin"
 
 
 // Initialize local.properties to read local configurations
@@ -201,13 +196,6 @@ android {
     }
 }
 
-protobuf {
-    protoc { artifact = "com.google.protobuf:protoc:3.25.1" }
-    generateProtoTasks {
-        all().forEach { task -> task.builtins { create("java") { option("lite") } } }
-    }
-}
-
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
@@ -235,21 +223,9 @@ dependencies {
     implementation("androidx.fragment:fragment-ktx:1.6.2")
     implementation "androidx.lifecycle:lifecycle-viewmodel-ktx:2.7.0"
     implementation "androidx.lifecycle:lifecycle-livedata-ktx:2.7.0"
-    implementation("com.google.protobuf:protobuf-javalite:3.25.1")
-    implementation("org.greenrobot:eventbus:3.3.1")
     implementation("io.coil-kt:coil:2.6.0")
-    implementation("com.tencent.mm.opensdk:wechat-sdk-android:+")
-    // Google Sign-In (Credential Manager)
-    implementation("androidx.credentials:credentials:1.5.0")
-    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
-    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     // Encrypted storage for browser sync credentials
     implementation("androidx.security:security-crypto:1.0.0")
-    implementation("androidx.room:room-runtime:2.8.0-beta01")
-    implementation("androidx.room:room-ktx:2.8.0-beta01")
-    ksp("androidx.room:room-compiler:2.8.0-beta01")
-    implementation 'com.alphacephei:vosk-android:0.3.75@aar'
-    implementation 'com.hankcs:hanlp:portable-1.8.6'
     implementation 'net.java.dev.jna:jna:5.14.0@aar'
 
     androidTestImplementation("androidx.test:core:1.6.1")

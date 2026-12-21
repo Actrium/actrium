@@ -11,13 +11,13 @@ android/
 ├── android/                  # Android 原生壳 (Kotlin)
 │   ├── app/                  #   主应用模块
 │   │   └── src/main/java/com/actrium/android/
-│   │       ├── MainActivity.kt        # 入口 Activity，管理多 Tab RN 容器
 │   │       ├── MainApplication.kt     # Application，注册 RN Package
-│   │       ├── MainViewModel.kt       # Tab 生命周期 ViewModel
+│   │       ├── home/
+│   │       │   ├── HomeActivity.kt    # 入口 Activity：承载访客页签的浏览器外壳
+│   │       │   └── TabOverviewActivity.kt  # 页签总览 / 分组 UI
 │   │       └── core/
-│   │           ├── ActrBridge.kt      # Actr SDK 桥接（WebRTC 信令/AI 通信）
-│   │           ├── TabModule.kt       # RN NativeModule：Tab 操作
-│   │           └── UserInfoModule.kt  # RN NativeModule：用户信息
+│   │           ├── actr/              # Actr SDK 适配、校验器、加入/发现
+│   │           └── log/               # AppLog 日志门面
 │   └── settings.gradle       # Gradle 项目配置（含 autolink + 手动 include）
 │
 ├── actrium-runtime -> ../../../packages/actrium
