@@ -4275,3 +4275,45 @@ async fn native_package_explicit_reply_releases_dispatch_for_final_chunk() {
         "each explicit call must emit exactly one response and TELL must emit none"
     );
 }
+
+#[tokio::test]
+async fn topology_checks_both_call_and_tell_before_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = acl_inner(&dir).await;
+    let from = acl_peer(2);
+    let kind = acl_client_type();
+    for direction in [Direction::Request, Direction::Tell] {
+        for allowed in [false, true] {
+            let mut rpc = tell_envelope(&format!("hop-{direction:?}-{allowed}"));
+            rpc.direction = Some(direction as i32);
+            rpc.timeout_ms = if direction == Direction::Request {
+                1000
+            } else {
+                0
+            };
+            let mut target = node.config.actr_type().clone();
+            target.version = "2.0.0".into();
+            let edges = if allowed {
+                vec![(kind.clone(), target)]
+            } else {
+                vec![(target, kind.clone())]
+            };
+            let tab = crate::topology::TabTopology::new(edges);
+            rpc.metadata.push(actr_protocol::MetadataEntry {
+                key: "actrium.topology".into(),
+                value: serde_json::to_string(&tab.edges()).unwrap(),
+            });
+            let result = node
+                .handle_incoming(rpc, Some((&from, Some(&kind))), None, None)
+                .await;
+            if allowed {
+                assert!(matches!(result, IncomingOutcome::Replied(Ok(_))));
+            } else {
+                assert!(matches!(
+                    result,
+                    IncomingOutcome::Replied(Err(ActrError::PermissionDenied(_)))
+                ));
+            }
+        }
+    }
+}

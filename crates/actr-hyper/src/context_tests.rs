@@ -733,3 +733,50 @@ async fn cancelled_call_after_local_consumption_is_not_retryable() {
         Err(crate::transport::NetworkError::InvalidArgument(_))
     ));
 }
+
+#[tokio::test]
+async fn topology_root_uses_current_selection_but_nested_tell_keeps_the_request_graph() {
+    let transport = Arc::new(HostTransport::new());
+    let front = runtime_context_with_host_transport(ActrId::default(), transport.clone());
+    let lane = transport
+        .get_lane(PayloadType::RpcReliable, None)
+        .await
+        .unwrap();
+    let a = actr_type("example.com", "A", "1");
+    let b = actr_type("example.com", "B", "1");
+    let c = actr_type("example.com", "C", "1");
+    let tab = Arc::new(crate::topology::TabTopology::new(vec![
+        (a.clone(), b.clone()),
+        (b.clone(), c),
+    ]));
+    let registry = &front.data_chunk_registry.topology;
+    assert!(registry.tab.set(tab.clone()).is_ok());
+    let mut nested = front.clone();
+    nested.topology = registry.current();
+    tab.select(vec![("example.com/A".into(), "example.com/B".into())])
+        .unwrap();
+    for (ctx, count) in [(&front, 1), (&nested, 2)] {
+        ctx.tell_raw(
+            &Dest::Peer(ActrId {
+                serial_number: 2,
+                ..Default::default()
+            }),
+            "example.Rpc.Notify".into(),
+            PayloadType::RpcReliable,
+            Bytes::new(),
+        )
+        .await
+        .unwrap();
+        let mut sent = lane.recv_envelope().await.unwrap();
+        let (graph, reply) = crate::topology::take(&mut sent.metadata, false).unwrap();
+        assert!(reply.is_none());
+        assert_eq!(
+            serde_json::to_value(graph)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            count
+        );
+    }
+}

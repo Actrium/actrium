@@ -164,6 +164,7 @@ struct SessionState {
 /// lease when it expires. Call [`ActriumPeerSession::detach`] to release it
 /// immediately.
 pub struct ActriumPeerSession {
+    topology: Arc<crate::topology::Topology>,
     runtime: Arc<PeerRuntime>,
     service: ActrId,
     front_actr_id: String,
@@ -370,6 +371,7 @@ impl ActriumPeerSession {
         payload: Vec<u8>,
         timeout: Duration,
     ) -> ActrResult<(RpcEnvelope, PendingCall, Arc<VerifiedPeerContext>)> {
+        let graph = self.topology.current();
         let state = self.state.lock().await.clone();
         let now = now_secs();
         Self::ensure_usable(&state, now)?;
@@ -389,7 +391,17 @@ impl ActriumPeerSession {
             proof: Vec::new(),
         };
         request.sign(&state.secret);
-        let metadata = business_metadata(&request);
+        let mut metadata = business_metadata(&request);
+        crate::topology::stamp(&mut metadata, graph.as_deref(), None);
+        if matches!(kind, MessageKind::Request) {
+            self.topology.remember_call(
+                &self.service,
+                &request.request_id,
+                graph,
+                RpcDeadline::from_timeout_ms(timeout.as_millis().min(i64::MAX as u128) as i64)?
+                    .instant(),
+            );
+        }
         let pending = PendingCall {
             request: request.clone(),
             secret: state.secret,
@@ -508,6 +520,11 @@ impl ActriumPeerSession {
                     | metadata::PROOF
             )
         });
+        crate::topology::stamp(
+            &mut chunk.metadata,
+            self.topology.current().as_deref(),
+            None,
+        );
         chunk.metadata.extend(business_metadata(&request));
         chunk.metadata.push(MetadataEntry {
             key: metadata::ROUTE.to_string(),
@@ -772,6 +789,12 @@ impl ActrRef {
         let actr_signing_key =
             ed25519_dalek::SigningKey::from_bytes(&self.shared.actr_signer.signing_key_bytes());
         let session = Arc::new(ActriumPeerSession {
+            topology: self
+                .shared
+                .bootstrap_ctx_builder
+                .data_chunk_registry
+                .topology
+                .clone(),
             runtime,
             service: service.clone(),
             front_actr_id: self.actr_id().to_string_repr(),

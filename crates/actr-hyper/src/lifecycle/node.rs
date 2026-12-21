@@ -2531,6 +2531,23 @@ impl Inner {
             return ready_continuation(result);
         }
 
+        // Check authenticated hop identities before dedup or workload dispatch.
+        let topology = if let Some(peer) = caller_id.filter(|id| *id != actr_id) {
+            match crate::topology::take(&mut envelope.metadata, false).and_then(|(graph, _)| {
+                self.data_chunk_registry
+                    .topology
+                    .receive(peer, caller_type, graph, false)
+            }) {
+                Ok(graph) => graph,
+                Err(error) => return ready_continuation(Err(error)),
+            }
+        } else {
+            match crate::topology::take(&mut envelope.metadata, false) {
+                Ok((graph, _)) => graph.map(Arc::new),
+                Err(error) => return ready_continuation(Err(error)),
+            }
+        };
+
         // 0.3. Current-policy business authorization. This deliberately runs
         // before dedup so a cached success cannot bypass a later revocation.
         // Both immediate ingress and durable-mailbox dequeue arrive here, so a
@@ -2775,6 +2792,8 @@ impl Inner {
         };
 
         let expects_response = Inner::dispatch_expects_response(envelope.direction).unwrap_or(true);
+        ctx.topology = topology;
+        ctx.topology_request = expects_response && caller_id.is_some();
         let reply_deadline = match egress_deadline {
             _ if !expects_response => None,
             Some(_) => scope
@@ -3164,7 +3183,13 @@ impl Inner {
         let data_chunk_registry = Arc::new(DataChunkRegistry::with_shutdown(
             shutdown_token.child_token(),
         ));
-        let media_frame_registry = Arc::new(MediaFrameRegistry::new());
+        let peer_types = PeerTypes::default();
+        data_chunk_registry
+            .topology
+            .init(config.actr_type(), peer_types.clone());
+        let mut media = MediaFrameRegistry::new();
+        media.topology = data_chunk_registry.topology.clone();
+        let media_frame_registry = Arc::new(media);
 
         tracing::info!("✅ Inproc infrastructure initialized (bidirectional Shell ↔ Guest)");
 
@@ -3346,7 +3371,7 @@ impl Inner {
             actr_key_namespace: None,
             preregistered_credential: None,
             preregistered_registration_context: None,
-            peer_types: PeerTypes::default(),
+            peer_types,
             incoming_guard: None,
             session_registry: None,
             actrium_peer: None,
