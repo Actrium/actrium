@@ -89,7 +89,7 @@
       "workload_profile": "actr.component/1",
       "catalog_digest": "1044bca188eceb2c5a1f6c4c898b6d40ae7e0682b4b10044dc267964a037427f",
       "capability_classes": {
-        "actr.call": "POSSIBLE_EGRESS",
+        "actr.call": "NO_EGRESS",
         "actr.receive": "NO_EGRESS",
         "host:wasm.data-stream": "NO_EGRESS",
         "host:wasm.guest-log": "POSSIBLE_EGRESS",
@@ -104,7 +104,7 @@
       "workload_profile": "actr.container/1",
       "catalog_digest": "62940dc8802b35923054e41378504b1995f6faae2471e88fdec05778b51bb87e",
       "capability_classes": {
-        "actr.call": "POSSIBLE_EGRESS",
+        "actr.call": "NO_EGRESS",
         "actr.receive": "NO_EGRESS",
         "actr.stream.receive": "NO_EGRESS",
         "actr.stream.send": "POSSIBLE_EGRESS",
