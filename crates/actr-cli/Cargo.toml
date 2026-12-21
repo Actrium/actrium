@@ -27,7 +27,7 @@ include = [
 default = ["developer-tools", "dynclib-engine", "opentelemetry"]
 host = ["dep:anyhow", "dep:clap", "dep:uuid"]
 developer-tools = [
-    "dep:anyhow", "dep:clap", "clap/derive", "clap/cargo", "dep:uuid", "uuid/v4",
+    "dep:anyhow", "dep:clap", "clap/derive", "clap/cargo", "clap/color", "clap/suggestions", "dep:uuid", "uuid/v4",
     "dep:actr", "dep:actr-hyper", "dep:actrium-runtime", "dep:actr-pack",
     "dep:actr-platform-native", "dep:rand", "dep:actr-runtime-mailbox", "dep:actr-config",
     "dep:actr-protocol", "dep:actr-service-compat", "dep:actr-framework-protoc-codegen",
