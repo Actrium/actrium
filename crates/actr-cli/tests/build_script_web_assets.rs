@@ -110,6 +110,9 @@ fn host_only_build_skips_web_assets() {
         .output()
         .expect("run host-only build script");
     assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("cargo:rerun-if-changed=build.rs"));
+    assert!(!stdout.contains("ACTR_GIT_HASH"));
     assert!(!root.join("out/web-runtime").exists());
 }
 

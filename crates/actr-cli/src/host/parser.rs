@@ -4,62 +4,77 @@ use clap::{Arg, Command as Cli, Error, value_parser};
 use std::{ffi::OsString, path::PathBuf};
 use uuid::Uuid;
 
-fn group(name: &'static str) -> Cli {
+fn group(name: &'static str, about: &'static str) -> Cli {
     Cli::new(name)
+        .about(about)
         .subcommand_required(true)
         .arg_required_else_help(true)
 }
 
-fn path(name: &'static str) -> Arg {
+fn path(name: &'static str, help: &'static str) -> Arg {
     Arg::new(name)
         .long(name)
+        .help(help)
         .required(true)
         .value_parser(value_parser!(PathBuf))
 }
 
 fn grammar(capabilities: &[Capability]) -> Cli {
-    let mut root = group("actr").subcommand(
+    let mut root = group("actr", "Actr service host").subcommand(
         Cli::new("version")
+            .short_flag('V')
             .long_flag("version")
             .about("Show the runtime version"),
     );
     if capabilities.contains(&Capability::Agent) {
         root = root.subcommand(
-            group("asp-agent").subcommand(Cli::new("run").arg(path("root")).arg(path("config"))),
+            group("asp-agent", "Manage the ASP agent host").subcommand(
+                Cli::new("run")
+                    .about("Run the ASP agent")
+                    .arg(path("root", "Root directory for host state"))
+                    .arg(path("config", "Path to the agent configuration file")),
+            ),
         );
     }
     if capabilities.contains(&Capability::ManagedRelay) {
         root = root.subcommand(
-            group("oci").subcommand(
+            group("oci", "Manage OCI runtime helpers").subcommand(
                 Cli::new("managed-relay")
-                    .arg(path("directory"))
-                    .arg(path("ipc"))
+                    .about("Run the OCI managed relay")
+                    .arg(path("directory", "Working directory for the managed relay"))
+                    .arg(path("ipc", "Path to the IPC socket"))
                     .arg(
                         Arg::new("guest-uid")
                             .long("guest-uid")
+                            .help("Numeric UID of the guest process")
                             .required(true)
                             .value_parser(value_parser!(u32)),
                     )
-                    .arg(path("deployment")),
+                    .arg(path("deployment", "Path to the deployment descriptor")),
             ),
         );
     }
-    let mut confidential = group("confidential");
+    let mut confidential = group("confidential", "Manage confidential computing services");
     if capabilities.contains(&Capability::Broker) {
         confidential = confidential.subcommand(
-            Cli::new("broker").arg(path("root")).arg(
-                Arg::new("service")
-                    .long("service")
-                    .required(true)
-                    .value_parser(value_parser!(Uuid)),
-            ),
+            Cli::new("broker")
+                .about("Run the confidential broker")
+                .arg(path("root", "Root directory for host state"))
+                .arg(
+                    Arg::new("service")
+                        .long("service")
+                        .help("UUID of the service to broker")
+                        .required(true)
+                        .value_parser(value_parser!(Uuid)),
+                ),
         );
     }
     if capabilities.contains(&Capability::Workload) {
         confidential = confidential.subcommand(
             Cli::new("workload")
-                .arg(path("root"))
-                .arg(path("deployment")),
+                .about("Run a confidential workload")
+                .arg(path("root", "Root directory for host state"))
+                .arg(path("deployment", "Path to the deployment descriptor")),
         );
     }
     if confidential.has_subcommands() {
@@ -149,6 +164,7 @@ mod tests {
             grammar(&caps).debug_assert();
             assert_eq!(invoke(&caps, "version").unwrap(), Command::Version);
             assert_eq!(invoke(&caps, "--version").unwrap(), Command::Version);
+            assert_eq!(invoke(&caps, "-V").unwrap(), Command::Version);
             for (cap, line) in actions {
                 assert_eq!(
                     invoke(&caps, line).is_ok(),
@@ -172,9 +188,7 @@ mod tests {
             root.contains("asp-agent") && !root.contains("confidential") && !root.contains("oci")
         );
         let leaf = help(&[Broker], "confidential --help");
-        assert!(
-            leaf.contains("broker") && !leaf.contains("workload") && !leaf.contains("evidence")
-        );
+        assert!(leaf.contains("broker") && !leaf.contains("workload") && !leaf.contains("unknown"));
     }
 
     #[test]
@@ -226,7 +240,7 @@ mod tests {
             "asp-agent run --root r --config c --other",
             "confidential broker --service unknown --root r",
             "confidential workload --root r",
-            "confidential inventory r",
+            "confidential unknown r",
             "confidential workload --deployment d --root r --deployment d",
             "oci managed-relay --directory a --guest-uid 4294967296 --ipc b --deployment c",
         ] {

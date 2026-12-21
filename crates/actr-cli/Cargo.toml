@@ -25,8 +25,9 @@ include = [
 # Host-only consumers select the grammar without code generation, engines,
 # networking, developer assets or the developer executable.
 default = ["developer-tools", "dynclib-engine", "opentelemetry"]
-host = []
+host = ["dep:anyhow", "dep:clap", "dep:uuid"]
 developer-tools = [
+    "dep:anyhow", "dep:clap", "clap/derive", "clap/cargo", "dep:uuid", "uuid/v4",
     "dep:actr", "dep:actr-hyper", "dep:actrium-runtime", "dep:actr-pack",
     "dep:actr-platform-native", "dep:rand", "dep:actr-runtime-mailbox", "dep:actr-config",
     "dep:actr-protocol", "dep:actr-service-compat", "dep:actr-framework-protoc-codegen",
@@ -86,12 +87,12 @@ actr-service-compat = { path = "../actr-service-compat", version = "0.15.0", opt
 actr-framework-protoc-codegen = { path = "../../tools/actr/protoc-gen/rust", version = "0.15.0", optional = true }
 
 # Command line interface
-clap = { version = "4.5", features = ["derive", "cargo"] }
+clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context"], optional = true }
 clap_complete = { version = "4.5", optional = true }
 dialoguer = { version = "0.12.0", optional = true }
 
 # Error handling
-anyhow = "1.0"
+anyhow = { version = "1.0", optional = true }
 thiserror = { workspace = true, optional = true }
 
 # Async traits
@@ -156,7 +157,7 @@ heck = { version = "0.5", optional = true }
 tokio-tungstenite = { version = "0.28.0", features = ["rustls-tls-native-roots"], optional = true }
 rustls = { workspace = true, optional = true }
 futures-util = { version = "0.3", optional = true }
-uuid = { version = "1.19.0", features = ["v4"] }
+uuid = { version = "1.19.0", optional = true }
 rust-embed = { version = "8.11.0", optional = true }
 actr-mock-loran = { workspace = true, optional = true }
 
