@@ -779,4 +779,44 @@ async fn topology_root_uses_current_selection_but_nested_tell_keeps_the_request_
             count
         );
     }
+
+    // Inside a pinned stream/invocation scope, Dest::Workload must inherit the
+    // active scoped graph rather than falling back to a registration-time ctx.
+    let scoped = registry.invocation(registry.current());
+    crate::topology::INVOCATION_GRAPH
+        .scope(scoped, async {
+            nested
+                .tell_raw(
+                    &Dest::Workload,
+                    "example.Rpc.Local".into(),
+                    PayloadType::RpcReliable,
+                    Bytes::new(),
+                )
+                .await
+                .unwrap();
+        })
+        .await;
+    let mut sent = lane.recv_envelope().await.unwrap();
+    let (graph, _) = crate::topology::take(&mut sent.metadata, false).unwrap();
+    assert_eq!(
+        serde_json::to_value(graph)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Explicit context binding survives tokio::spawn (outside INVOCATION_GRAPH)
+    // and never leaks to a different node's Topology.
+    let same_topology = front.data_chunk_registry.topology.clone();
+    let other_topology = Arc::new(crate::topology::Topology::default());
+    let expected = nested.topology.clone();
+    let spawned = nested.clone();
+    tokio::spawn(async move {
+        assert_eq!(spawned.session_graph_for(&same_topology), expected);
+        assert_eq!(spawned.session_graph_for(&other_topology), None);
+    })
+    .await
+    .unwrap();
 }

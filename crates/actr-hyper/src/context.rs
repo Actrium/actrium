@@ -315,12 +315,27 @@ impl RuntimeContext {
             .invocation(self.topology.clone())
     }
 
+    /// Resolve the topology snapshot carried by this context for an attached
+    /// peer session belonging to the same node.
+    pub(crate) fn session_graph_for(
+        &self,
+        target: &Arc<crate::topology::Topology>,
+    ) -> Option<Arc<crate::topology::Graph>> {
+        if !Arc::ptr_eq(&self.data_chunk_registry.topology, target) {
+            return None;
+        }
+        match self.data_chunk_registry.topology.scoped() {
+            Some(graph) => graph,
+            None => self.topology.clone(),
+        }
+    }
+
     // Package callbacks send their host ABI closure through the runner queue.
     // Capture the worker's pinned graph here, before leaving its task scope.
     pub(crate) fn stream_callback_context(&self) -> Self {
         let mut ctx = self.clone();
-        if let Some(graph) = self.data_chunk_registry.topology.inherited() {
-            ctx.topology = Some(graph);
+        if let Some(graph) = self.data_chunk_registry.topology.scoped() {
+            ctx.topology = graph;
         }
         ctx
     }
@@ -332,8 +347,10 @@ impl RuntimeContext {
                 .topology
                 .outbound(peer, self.topology.as_ref()),
             _ => self
+                .data_chunk_registry
                 .topology
-                .clone()
+                .inherited()
+                .or_else(|| self.topology.clone())
                 .or_else(|| self.data_chunk_registry.topology.current()),
         }
     }

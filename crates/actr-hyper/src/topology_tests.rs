@@ -208,10 +208,19 @@ async fn topology_interleaved_sessions_are_scoped_to_the_node_and_invocation() {
         let other = &other;
         INVOCATION_GRAPH.scope(binding, async move {
             tokio::task::yield_now().await;
+            assert_eq!(service.scoped(), Some(Some(graph.clone())));
+            assert_eq!(other.scoped(), None);
             assert_eq!(service.session_graph(), Some(graph));
             assert!(other.session_graph().is_none());
         })
     };
     tokio::join!(check(full), check(tab.snapshot()));
+    INVOCATION_GRAPH
+        .scope(None, async {
+            assert_eq!(service.scoped(), Some(None));
+            assert!(service.session_graph().is_none());
+        })
+        .await;
+    assert_eq!(service.scoped(), None);
     assert!(service.session_graph().is_none());
 }

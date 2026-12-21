@@ -110,16 +110,21 @@ impl Topology {
         })
     }
 
-    pub(crate) fn inherited(&self) -> Option<Arc<Graph>> {
+    pub(crate) fn scoped(&self) -> Option<Option<Arc<Graph>>> {
         INVOCATION_GRAPH
-            .try_with(|scope| {
-                scope
-                    .as_ref()
-                    .filter(|binding| std::ptr::eq(binding.owner.as_ref(), self))
-                    .map(|binding| binding.graph.clone())
+            .try_with(|scope| match scope {
+                Some(binding) if std::ptr::eq(binding.owner.as_ref(), self) => {
+                    Some(Some(binding.graph.clone()))
+                }
+                Some(_) => None,
+                None => Some(None),
             })
             .ok()
             .flatten()
+    }
+
+    pub(crate) fn inherited(&self) -> Option<Arc<Graph>> {
+        self.scoped().flatten()
     }
 
     pub(crate) fn session_graph(&self) -> Option<Arc<Graph>> {

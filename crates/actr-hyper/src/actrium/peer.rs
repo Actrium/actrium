@@ -178,7 +178,114 @@ pub struct ActriumPeerSession {
     lease_migration: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// Explicit forwarding handle that pins one originating topology snapshot to
+/// an [`ActriumPeerSession`].
+///
+/// Moving or cloning this handle across `tokio::spawn`, queues, or deferred
+/// reply tasks preserves the bound request or stream topology even when the
+/// child task does not inherit task-local dispatch state. Standalone callers
+/// outside any active invocation bind `None` (or the local Front tab's current
+/// selection), keeping standalone traffic separate.
+#[derive(Clone)]
+pub struct ScopedActriumPeerSession {
+    session: Arc<ActriumPeerSession>,
+    graph: Option<Arc<crate::topology::Graph>>,
+}
+
+impl ScopedActriumPeerSession {
+    /// Underlying peer session handle.
+    pub fn session(&self) -> &Arc<ActriumPeerSession> {
+        &self.session
+    }
+
+    /// Run `fut` under this handle's pinned topology scope so nested calls on
+    /// the underlying [`ActriumPeerSession`] inherit it across `tokio::spawn`.
+    pub fn scope<F: std::future::Future>(
+        &self,
+        fut: F,
+    ) -> impl std::future::Future<Output = F::Output> + use<F> {
+        crate::topology::INVOCATION_GRAPH
+            .scope(self.session.topology.invocation(self.graph.clone()), fut)
+    }
+
+    /// Make a session-signed request carrying the explicitly bound topology.
+    pub async fn call(
+        &self,
+        route: &str,
+        capability: &str,
+        payload: Vec<u8>,
+        timeout: Duration,
+    ) -> ActrResult<Vec<u8>> {
+        self.session
+            .call_with_graph(route, capability, payload, timeout, self.graph.clone())
+            .await
+    }
+
+    /// Fire-and-forget tell carrying the explicitly bound topology.
+    pub async fn tell(&self, route: &str, capability: &str, payload: Vec<u8>) -> ActrResult<()> {
+        self.session
+            .tell_with_graph(route, capability, payload, self.graph.clone())
+            .await
+    }
+
+    /// Send a session stream chunk carrying the explicitly bound topology.
+    pub async fn send_data_chunk(
+        &self,
+        route: &str,
+        capability: &str,
+        chunk: DataChunk,
+        payload_type: PayloadType,
+        timeout: Duration,
+    ) -> ActrResult<()> {
+        self.session
+            .send_data_chunk_with_graph(
+                route,
+                capability,
+                chunk,
+                payload_type,
+                timeout,
+                self.graph.clone(),
+            )
+            .await
+    }
+}
+
 impl ActriumPeerSession {
+    /// Bind this session explicitly to the topology snapshot carried by `ctx`.
+    ///
+    /// Use this when forwarding across `tokio::spawn`, queues, or deferred
+    /// replies where task-local dispatch state is not inherited. Contexts
+    /// belonging to a different node are ignored so topologies cannot leak
+    /// across nodes.
+    pub fn for_context<C: actr_framework::Context>(
+        self: &Arc<Self>,
+        ctx: &C,
+    ) -> ScopedActriumPeerSession {
+        let graph =
+            match (ctx as &dyn std::any::Any).downcast_ref::<crate::context::RuntimeContext>() {
+                Some(runtime_ctx) => runtime_ctx
+                    .session_graph_for(&self.topology)
+                    .or_else(|| self.topology.current()),
+                None => self.topology.session_graph(),
+            };
+        ScopedActriumPeerSession {
+            session: Arc::clone(self),
+            graph,
+        }
+    }
+
+    /// Capture the active invocation's topology snapshot into an explicit
+    /// forwarding handle that can cross `tokio::spawn` or queues.
+    ///
+    /// Standalone callers outside any active invocation capture `None` (or the
+    /// local Front tab's current selection if bound).
+    pub fn for_invocation(self: &Arc<Self>) -> ScopedActriumPeerSession {
+        ScopedActriumPeerSession {
+            session: Arc::clone(self),
+            graph: self.topology.session_graph(),
+        }
+    }
+
     pub async fn session_id(&self) -> String {
         self.state.lock().await.session_id.clone()
     }
@@ -363,15 +470,15 @@ impl ActriumPeerSession {
         *self.heartbeat.lock().await = Some(handle);
     }
 
-    async fn business_envelope(
+    async fn business_envelope_with_graph(
         &self,
         route: &str,
         capability: &str,
         kind: MessageKind,
         payload: Vec<u8>,
         timeout: Duration,
+        graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<(RpcEnvelope, PendingCall, Arc<VerifiedPeerContext>)> {
-        let graph = self.topology.session_graph();
         let state = self.state.lock().await.clone();
         let now = now_secs();
         Self::ensure_usable(&state, now)?;
@@ -428,17 +535,23 @@ impl ActriumPeerSession {
         ))
     }
 
-    /// Call a peer Service route with a session-signed request. The response
-    /// proof is verified by the shared inbound guard before this future resolves.
-    pub async fn call(
+    async fn call_with_graph(
         self: &Arc<Self>,
         route: &str,
         capability: &str,
         payload: Vec<u8>,
         timeout: Duration,
+        graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<Vec<u8>> {
         let (envelope, pending, channel) = self
-            .business_envelope(route, capability, MessageKind::Request, payload, timeout)
+            .business_envelope_with_graph(
+                route,
+                capability,
+                MessageKind::Request,
+                payload,
+                timeout,
+                graph,
+            )
             .await?;
         let request_id = envelope.request_id.clone();
         let deadline = RpcDeadline::from_timeout_ms(envelope.timeout_ms)?;
@@ -450,16 +563,21 @@ impl ActriumPeerSession {
             .map(|bytes| bytes.to_vec())
     }
 
-    /// Fire-and-forget tell with a session-signed request. No response proof
-    /// exists for tells; the Service enforces the same Guard admission.
-    pub async fn tell(&self, route: &str, capability: &str, payload: Vec<u8>) -> ActrResult<()> {
+    async fn tell_with_graph(
+        &self,
+        route: &str,
+        capability: &str,
+        payload: Vec<u8>,
+        graph: Option<Arc<crate::topology::Graph>>,
+    ) -> ActrResult<()> {
         let (envelope, _pending, _) = self
-            .business_envelope(
+            .business_envelope_with_graph(
                 route,
                 capability,
                 MessageKind::Tell,
                 payload,
                 Duration::from_secs(1),
+                graph,
             )
             .await?;
         self.runtime
@@ -473,16 +591,14 @@ impl ActriumPeerSession {
             .await
     }
 
-    /// Send a stream chunk to this session's Service. Session metadata is
-    /// generated by the Host and replaces any caller-supplied proof fields;
-    /// the signed route and sequence are the same values checked by the Guard.
-    pub async fn send_data_chunk(
+    async fn send_data_chunk_with_graph(
         &self,
         route: &str,
         capability: &str,
         mut chunk: DataChunk,
         payload_type: PayloadType,
         timeout: Duration,
+        graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<()> {
         let state = self.state.lock().await.clone();
         let now = now_secs();
@@ -520,11 +636,7 @@ impl ActriumPeerSession {
                     | metadata::PROOF
             )
         });
-        crate::topology::stamp(
-            &mut chunk.metadata,
-            self.topology.session_graph().as_deref(),
-            None,
-        );
+        crate::topology::stamp(&mut chunk.metadata, graph.as_deref(), None);
         chunk.metadata.extend(business_metadata(&request));
         chunk.metadata.push(MetadataEntry {
             key: metadata::ROUTE.to_string(),
@@ -544,6 +656,63 @@ impl ActriumPeerSession {
                 &operation_id,
             )
             .await
+    }
+
+    /// Call a peer Service route with a session-signed request. The response
+    /// proof is verified by the shared inbound guard before this future resolves.
+    ///
+    /// When forwarding from a spawned child task, bind the originating request
+    /// topology explicitly via [`Self::for_context`] or [`Self::for_invocation`].
+    pub async fn call(
+        self: &Arc<Self>,
+        route: &str,
+        capability: &str,
+        payload: Vec<u8>,
+        timeout: Duration,
+    ) -> ActrResult<Vec<u8>> {
+        self.call_with_graph(
+            route,
+            capability,
+            payload,
+            timeout,
+            self.topology.session_graph(),
+        )
+        .await
+    }
+
+    /// Fire-and-forget tell with a session-signed request. No response proof
+    /// exists for tells; the Service enforces the same Guard admission.
+    ///
+    /// When forwarding from a spawned child task, bind the originating request
+    /// topology explicitly via [`Self::for_context`] or [`Self::for_invocation`].
+    pub async fn tell(&self, route: &str, capability: &str, payload: Vec<u8>) -> ActrResult<()> {
+        self.tell_with_graph(route, capability, payload, self.topology.session_graph())
+            .await
+    }
+
+    /// Send a stream chunk to this session's Service. Session metadata is
+    /// generated by the Host and replaces any caller-supplied proof fields;
+    /// the signed route and sequence are the same values checked by the Guard.
+    ///
+    /// When forwarding from a spawned child task, bind the originating request
+    /// topology explicitly via [`Self::for_context`] or [`Self::for_invocation`].
+    pub async fn send_data_chunk(
+        &self,
+        route: &str,
+        capability: &str,
+        chunk: DataChunk,
+        payload_type: PayloadType,
+        timeout: Duration,
+    ) -> ActrResult<()> {
+        self.send_data_chunk_with_graph(
+            route,
+            capability,
+            chunk,
+            payload_type,
+            timeout,
+            self.topology.session_graph(),
+        )
+        .await
     }
 
     /// Resume the lease over a freshly authenticated channel after a
