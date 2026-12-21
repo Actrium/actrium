@@ -12,6 +12,7 @@ test-fixtures = []
 
 [dependencies]
 asp-protocol.workspace = true
+actr-config.workspace = true
 actr-pack.workspace = true
 aes-gcm = "0.10"
 hmac.workspace = true

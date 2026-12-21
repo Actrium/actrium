@@ -164,6 +164,12 @@ impl OciWorkload {
                 .all(|capability| config.allowed_capabilities.contains(capability)),
             "OCI deployment does not grant all required capabilities"
         );
+        ensure!(
+            !capabilities
+                .iter()
+                .any(|capability| capability == actr_pack::oci::GPU_CUDA),
+            "gpu.cuda requires the confidential accelerator runtime"
+        );
         let stream_permissions = StreamPermissions::new(&config, &capabilities, policy.is_some())?;
         let privacy = package.privacy_contract()?;
         let resolved = actr_pack::deployment::resolve(
