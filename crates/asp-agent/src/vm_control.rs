@@ -92,6 +92,24 @@ impl VmRequest {
 /// One implementation per Agent. Return an empty acknowledgement, the
 /// canonical ready Actr ID or the systemd properties expected by the VM observer.
 pub trait VmControl: Send + Sync {
+    fn accepts_authorizations(&self) -> bool {
+        false
+    }
+
+    /// Stage a delivery for local verification, or clear the staged delivery.
+    fn stage_authorizations(
+        &self,
+        _: Option<asp_protocol::authorization::PoolAuthorization>,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+        Box::pin(async { anyhow::bail!("VM provider does not support authorization delivery") })
+    }
+
+    /// A live storage ceiling. Zero keeps enrollment and control available,
+    /// but this worker must not accept new package placements.
+    fn storage_bytes(&self) -> Option<u64> {
+        None
+    }
+
     fn invoke(
         &self,
         request: VmRequest,
