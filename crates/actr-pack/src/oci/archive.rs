@@ -3,7 +3,7 @@
 pub mod resources;
 pub mod writer;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -227,7 +227,7 @@ impl VerifiedOciPackage {
         require(
             source.metadata()?.len() == entry.size
                 && body.len() as u64 == entry.size
-                && hex::encode(Sha256::digest(&body)) == entry.sha256,
+                && hex::encode(Sha256::digest(&body)).eq_ignore_ascii_case(&entry.sha256),
             "changed staged OCI metadata",
         )?;
         Ok(body)
@@ -433,10 +433,15 @@ fn verify_entries(
         archive.len() == declared.len() + 2,
         "OCI archive entries do not match its manifest",
     )?;
+    let mut seen = BTreeSet::new();
     let mut spans = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {
         let entry = archive.by_index(index)?;
         let name = entry.name()?;
+        require(
+            seen.insert(name.as_ref().to_owned()),
+            "duplicate OCI ZIP entry",
+        )?;
         let start = entry
             .data_start()
             .ok_or_else(|| invalid("missing ZIP data offset"))?;

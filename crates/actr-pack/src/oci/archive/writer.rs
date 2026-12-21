@@ -8,8 +8,9 @@ use super::{
 };
 use crate::{ActrPackageManifest, DEFAULT_MAX_VERIFIED_ENTRIES, PackError, PackageFileEntry};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+#[cfg(unix)]
+use std::fs::{self, File};
 use std::{
-    fs::{self, File},
     io::{self, Read, Seek},
     path::Path,
 };
@@ -121,7 +122,7 @@ pub(super) fn archive_size(
             .ok_or_else(|| invalid("resource size overflow"))?;
     }
     let footer = END_SIZE
-        + if offset > ZIP32_SENTINEL {
+        + if offset >= ZIP32_SENTINEL {
             ZIP64_END_SIZE + ZIP64_LOCATOR_SIZE
         } else {
             0
@@ -283,7 +284,15 @@ pub fn assemble<R: Read>(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        // Mark the published archive read-only (0o444) so cross-UID readers can
+        // verify and consume it while preventing accidental in-place mutation.
         file.set_permissions(fs::Permissions::from_mode(0o444))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let mut permissions = file.metadata()?.permissions();
+        permissions.set_readonly(true);
+        file.set_permissions(permissions)?;
     }
     file.sync_all()?;
     #[cfg(target_os = "linux")]
@@ -299,7 +308,10 @@ mod tests {
     use super::*;
     use crate::oci::{OciArchive, pack_oci_package};
     use sha2::{Digest, Sha256};
-    use std::io::Cursor;
+    use std::{
+        fs::{self, File},
+        io::Cursor,
+    };
 
     fn fixture() -> (VerifiedOciPackage, SigningKey) {
         let dir = tempfile::tempdir().unwrap();
@@ -592,6 +604,39 @@ mod tests {
         assert!(prepare(&base, &files, limits).is_err());
         files[0].size -= 2;
         assert!(prepare(&base, &files, limits).is_ok());
+    }
+
+    #[test]
+    fn archive_size_counts_zip64_eocd_at_exact_zip32_sentinel() {
+        let (base, _) = fixture();
+        let mut manifest = base.manifest().clone();
+        manifest.files.push(PackageFileEntry {
+            path: "resources/pad".into(),
+            role: "resource".into(),
+            media_type: "application/octet-stream".into(),
+            size: 0,
+            sha256: "00".repeat(32),
+        });
+        let raw_len = 512;
+        let limit = crate::MAX_ARCHIVE_BYTES;
+        let base_size = archive_size(&manifest, raw_len, limit).unwrap();
+        let central: u64 = [("manifest.toml", raw_len as u64), ("manifest.sig", 64)]
+            .into_iter()
+            .chain(manifest.files.iter().map(|f| (f.path.as_str(), f.size)))
+            .map(|(path, _)| 46 + path.len() as u64)
+            .sum();
+        let offset_at_zero = base_size - central - END_SIZE;
+        let pad_below = ZIP32_SENTINEL - 1 - offset_at_zero;
+        manifest.files.last_mut().unwrap().size = pad_below;
+        let below = archive_size(&manifest, raw_len, limit).unwrap();
+        assert_eq!(below, ZIP32_SENTINEL - 1 + central + END_SIZE);
+
+        manifest.files.last_mut().unwrap().size = pad_below + 1;
+        let at_sentinel = archive_size(&manifest, raw_len, limit).unwrap();
+        assert_eq!(
+            at_sentinel,
+            ZIP32_SENTINEL + central + END_SIZE + ZIP64_END_SIZE + ZIP64_LOCATOR_SIZE
+        );
     }
 
     #[test]

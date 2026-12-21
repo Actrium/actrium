@@ -150,7 +150,7 @@ impl<R> ResourceReader<'_, R> {
             use rustix::fs::{Advice, fadvise};
             let _ = fadvise(
                 self.source,
-                self.offset + self.released,
+                self.offset.saturating_add(self.released),
                 Some(len),
                 Advice::DontNeed,
             );
@@ -244,6 +244,7 @@ impl LocalPackage {
         }
         entries.sort_unstable_by_key(|pair| pair.0);
         check_file(&source, &stamp)?;
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
         {
