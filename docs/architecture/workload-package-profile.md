@@ -57,7 +57,10 @@ The signed manifest declares scalar configuration fields under
 `[workload.config]`. A `[workload.http.<alias>]` table identifies URL and
 credential parameters by name. The host broker uses those fields. Other
 fields reach the workload through `Context::workload_config()`
-as a JSON object. Use `Context::http_request()` to call a terminal alias.
+as a JSON object. Use `Context::http_request()` for a buffered request or
+`Context::https_stream_open()` for a signed HTTPS stream. Both use the
+same URL and credential bindings. The Host checks a separate stream grant
+before sending an SSE request. See [deployment-bound HTTPS streams](wasm-https-streams.md#deployment-bound-https-streams).
 
 Set `sensitive = true` on a string field when the workload needs a masked
 input for its own credential. The workload can still read that field in its
@@ -124,7 +127,12 @@ The ASP Service API reports whether the Service is configured and omits both
 the values and the grants. Protect the operator configuration file separately
 because it contains the authorized URLs.
 
-Grant each outbound terminal by resource pool, package digest and alias:
+ASP derives grants for new managed WASM and OCI Services from the signed
+contract and validated instance values. The Agent independently checks
+the same grants against the downloaded package. For an HTTPS stream,
+supply its bound URL and optional credential through Prepare Service.
+
+Legacy HTTP pool grants are keyed by pool, package digest and alias.
 
 ```toml
 [services.asp.http_terminals."<pool-uuid>"."<package-sha256>".model]
@@ -151,7 +159,7 @@ the pool’s current grants. ASP repeats these checks during provisioning and
 when an Agent claims a start or restart task.
 
 ASP adds the values and grants to the Agent response in memory. The Agent
-writes the private `actr.toml` and managed egress file used by Hyper. ASP
+writes the checked grants to `[hyper.egress]` in the private `actr.toml`. ASP
 clears the encrypted configuration when the Service reaches `deleted` or
 `canceled`. Releasing a temporary Application reservation leaves the prepared
 Service and its configuration available for reuse.

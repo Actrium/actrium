@@ -165,26 +165,20 @@ impl OciWorkload {
             "OCI deployment does not grant all required capabilities"
         );
         let stream_permissions = StreamPermissions::new(&config, &capabilities, policy.is_some())?;
-        let mut privacy = package.privacy_contract()?;
+        let privacy = package.privacy_contract()?;
         let resolved = actr_pack::deployment::resolve(
             manifest,
             privacy.as_ref().map(|contract| &contract.egress),
             values.0,
         )?;
         let workload_config = serde_json::to_vec(&resolved.guest)?;
-        if let Some(contract) = &mut privacy {
-            for (alias, binding) in &resolved.http {
-                contract
-                    .egress
-                    .https
-                    .get_mut(alias)
-                    .expect("validated terminal")
-                    .url
-                    .clone_from(&binding.url);
-            }
-        }
         if let Some(contract) = &privacy {
-            Permissions::validate_required_https(&config, contract, policy.is_some())?;
+            Permissions::validate_required_https(
+                &config,
+                contract,
+                policy.is_some(),
+                &resolved.http,
+            )?;
             if policy.is_none() {
                 for alias in contract.egress.actr.keys() {
                     ensure!(

@@ -151,20 +151,8 @@ actr_type = {actr_type:?}
 }
 
 fn host(profile: &str, names: &[(&str, bool)]) -> HostManifest {
-    let name = if matches!(profile, WASM_PROFILE | OCI_PROFILE) {
-        "actr"
-    } else {
-        "Contents/MacOS/Actrium"
-    };
     HostManifest {
         workload_profile: profile.into(),
-        artifacts: [(
-            name.into(),
-            HostArtifact::File {
-                sha256: "99".repeat(32),
-            },
-        )]
-        .into(),
         catalog: HostCapabilityCatalog {
             capabilities: names.iter().map(|(id, on)| ((*id).into(), *on)).collect(),
             aliases: Default::default(),
@@ -338,7 +326,7 @@ impl Reporter {
                     .collect(),
             }),
             host: Some(HostFacts {
-                host_build_digest: Some(host.build_digest().to_vec().into()),
+                host_build_digest: None,
                 isolation_profile: if host.workload_profile == OCI_PROFILE {
                     "oci".into()
                 } else {
@@ -507,7 +495,6 @@ async fn verifier_admin_reports_zero_realms_and_on_demand_enablement() {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: vec![HostPolicy {
             workload_profile: KEEL_PROFILE.into(),
-            host_build_digest: hex::encode(keel.build_digest()),
             catalog_digest: hex::encode(keel.catalog_digest()),
             capability_classes: [("service.call".into(), CapabilityClass::NoEgress)].into(),
         }],
@@ -807,7 +794,6 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             .into_iter()
             .map(|host| HostPolicy {
                 workload_profile: host.workload_profile.clone(),
-                host_build_digest: hex::encode(host.build_digest()),
                 catalog_digest: hex::encode(host.catalog_digest()),
                 capability_classes: host
                     .catalog
@@ -1209,6 +1195,12 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             AssuranceResult::Uncontrolled as i32,
         );
     }
+    let replica_state_digest = node_assurance(&graph_reply, &replica.id())
+        .claims
+        .unwrap()
+        .subject
+        .unwrap()
+        .actr_state_digest;
     let denied = |reply: &GetApplicationAssuranceResponse, id: &str| {
         assert!(reply.actrs.iter().any(|row| row.actr_id == id && matches!(&row.outcome,
             Some(actr_assurance_item::Outcome::UnavailableCode(code)) if code == "PERMISSION_DENIED")));
@@ -1227,19 +1219,26 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     let graph_reply = batch(&front, &graph_query).await;
     denied(&graph_reply, &replica.id());
     node_assurance(&graph_reply, &worker.id());
-    let denied_query = GetActrAssuranceRequest {
+    let denied_detail = GetActrAssuranceRequest {
         actr_id: replica.id(),
         policy_digest: graph_query.policy_digest.clone(),
-        ..Default::default()
+        expected_state_digest: Some(replica_state_digest),
+        include_state_data: true,
     };
-    rejected(
-        front
-            .post(ASSURANCE_PATH, front.wrap(ASSURANCE_PATH, denied_query))
-            .await,
-        StatusCode::FORBIDDEN,
-        "PERMISSION_DENIED",
-    )
-    .await;
+    for include_state_data in [false, true] {
+        let denied_query = GetActrAssuranceRequest {
+            include_state_data,
+            ..denied_detail.clone()
+        };
+        rejected(
+            front
+                .post(ASSURANCE_PATH, front.wrap(ASSURANCE_PATH, denied_query))
+                .await,
+            StatusCode::FORBIDDEN,
+            "PERMISSION_DENIED",
+        )
+        .await;
+    }
 
     let original = service_evidence.clone();
     let replay = service.wrap(STATE_PATH, original.clone());
@@ -1325,8 +1324,6 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         .unwrap()
         .requested_capabilities[0]
         .capability_id = "service.call".into();
-    substituted.host.as_mut().unwrap().host_build_digest =
-        Some(keel.build_digest().to_vec().into());
     refresh_digest(&mut substituted);
     rejected(
         service
@@ -1646,22 +1643,6 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     );
 
     use actr_protocol::realm_membership::{MembershipOp, Role};
-    let mut invite = membership_request(MembershipOp::CreateInvite, REALM);
-    invite.role = Some(Role::Viewer);
-    invite.invite_expires_at = Some((chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339());
-    let (status, invite) = membership(&base, invite, label).await;
-    assert_eq!(status, StatusCode::OK);
-    let viewer_label = "verifier-viewer";
-    let (status, viewer) = join(
-        &base,
-        REALM,
-        invite["invite"].as_str().unwrap(),
-        viewer_label,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let viewer_front =
-        Reporter::register(&harness, REALM, &front_archive, &key, viewer_label).await;
     let find_service = GetActrAssuranceRequest {
         actr_id: service.id(),
         policy_digest: request.policy_digest.clone(),
@@ -1675,42 +1656,83 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         ),
         include_state_data: false,
     };
-    decode::<GetActrAssuranceResponse>(
-        viewer_front
-            .post(
-                ASSURANCE_PATH,
-                viewer_front.wrap(ASSURANCE_PATH, find_service.clone()),
-            )
-            .await,
-    )
-    .await;
     let raw_state = GetActrAssuranceRequest {
         include_state_data: true,
         ..find_service.clone()
     };
-    rejected(
-        viewer_front
-            .post(ASSURANCE_PATH, viewer_front.wrap(ASSURANCE_PATH, raw_state))
-            .await,
-        StatusCode::FORBIDDEN,
-        "PERMISSION_DENIED",
-    )
-    .await;
-    let mut remove = membership_request(MembershipOp::RemoveMember, REALM);
-    remove.member_id = Some(viewer["member_id"].as_str().unwrap().into());
-    let (status, _) = membership(&base, remove, label).await;
-    assert_eq!(status, StatusCode::OK);
-    rejected(
-        viewer_front
-            .post(
-                ASSURANCE_PATH,
-                viewer_front.wrap(ASSURANCE_PATH, find_service.clone()),
+    for (role, member_label) in [
+        (Role::Viewer, "verifier-viewer"),
+        (Role::Editor, "verifier-editor"),
+    ] {
+        let mut invite = membership_request(MembershipOp::CreateInvite, REALM);
+        invite.role = Some(role);
+        invite.invite_expires_at =
+            Some((chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339());
+        let (status, invite) = membership(&base, invite, label).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, member) = join(
+            &base,
+            REALM,
+            invite["invite"].as_str().unwrap(),
+            member_label,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let member_front =
+            Reporter::register(&harness, REALM, &front_archive, &key, member_label).await;
+        let summary: GetActrAssuranceResponse = decode(
+            member_front
+                .post(
+                    ASSURANCE_PATH,
+                    member_front.wrap(ASSURANCE_PATH, find_service.clone()),
+                )
+                .await,
+        )
+        .await;
+        assert!(summary.assurance.is_some());
+        assert!(summary.workload.is_none());
+        assert!(summary.capabilities.is_none());
+        assert!(summary.host.is_none());
+        let detail: GetActrAssuranceResponse = decode(
+            member_front
+                .post(
+                    ASSURANCE_PATH,
+                    member_front.wrap(ASSURANCE_PATH, raw_state.clone()),
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(detail.assurance, summary.assurance);
+        assert_eq!(detail.layout_version, Some(service_evidence.layout_version));
+        assert_eq!(detail.workload, service_evidence.workload);
+        assert_eq!(detail.capabilities, service_evidence.capabilities);
+        assert_eq!(detail.host, service_evidence.host);
+        rejected(
+            member_front
+                .post(
+                    ASSURANCE_PATH,
+                    member_front.wrap(ASSURANCE_PATH, denied_detail.clone()),
+                )
+                .await,
+            StatusCode::FORBIDDEN,
+            "PERMISSION_DENIED",
+        )
+        .await;
+        let mut remove = membership_request(MembershipOp::RemoveMember, REALM);
+        remove.member_id = Some(member["member_id"].as_str().unwrap().into());
+        let (status, _) = membership(&base, remove, label).await;
+        assert_eq!(status, StatusCode::OK);
+        for query in [find_service.clone(), raw_state.clone()] {
+            rejected(
+                member_front
+                    .post(ASSURANCE_PATH, member_front.wrap(ASSURANCE_PATH, query))
+                    .await,
+                StatusCode::UNAUTHORIZED,
+                "UNAUTHENTICATED",
             )
-            .await,
-        StatusCode::UNAUTHORIZED,
-        "UNAUTHENTICATED",
-    )
-    .await;
+            .await;
+        }
+    }
 
     let mut expired = front.clone();
     let mut claims = IdentityClaims::decode(expired.identity.credential.claims.clone()).unwrap();

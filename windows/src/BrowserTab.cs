@@ -23,6 +23,7 @@ internal sealed class BrowserTab : IDisposable
 
     public WebView2 WebView { get; }
 
+    public string? InitialAddress { get; set; }
     public HostMessageBridge? HostMessageBridge { get; set; }
     public CancellationTokenSource? RealmNavigation { get; set; }
     public string? PendingRealmAddress { get; set; }
@@ -100,6 +101,10 @@ internal sealed class BrowserTab : IDisposable
 
     public void CancelRealmNavigation()
     {
+        // Before WebView2 attaches there is no cancellation token yet. Discard
+        // the queued Realm input too, so initialization cannot restart it.
+        if (PendingRealmAddress is not null && InitialAddress is not null && ActrAddressInput.IsActrInput(InitialAddress))
+            InitialAddress = NavigationPolicy.IsHomeAddress(Address) ? null : Address;
         var navigation = RealmNavigation;
         RealmNavigation = null;
         PendingRealmAddress = null;

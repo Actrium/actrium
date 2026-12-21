@@ -86,11 +86,12 @@ internal sealed class BrowserFindBar : UserControl
         queryPanel.ApplyTheme(theme);
     }
 
-    public void ShowAndFocus()
+    public void ShowAndFocus(bool selectAll = true)
     {
         Visible = true;
         queryBox.Focus();
-        queryBox.SelectAll();
+        if (selectAll)
+            queryBox.SelectAll();
     }
 
     public void SetQuery(string query)

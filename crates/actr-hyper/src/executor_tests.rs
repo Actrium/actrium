@@ -990,3 +990,230 @@ async fn mounted_interleaved_guest_uses_caller_clock_and_host_runtime() {
     assert!(matches!(result, Err(ActrError::TimedOut)));
     handle.shutdown().await;
 }
+
+#[cfg(all(feature = "wasm-engine", actr_wasm_fixture_available))]
+#[tokio::test]
+async fn serial_wasm_recovery_survives_the_triggering_callers_cancellation() {
+    let host = crate::wasm::WasmHost::compile(wasm_actr_fixture::WASM_ACTR_FIXTURE).unwrap();
+    let workload = host.instantiate(None).await.unwrap();
+    let runner = spawn_runner(Workload::Wasm(workload));
+    let recovery = runner.wasm_recovery().unwrap().clone();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let bridge: HostAbiFn = {
+        let starts = starts.clone();
+        let entered = entered.clone();
+        let release = release.clone();
+        Arc::new(move |operation| {
+            let starts = starts.clone();
+            let entered = entered.clone();
+            let release = release.clone();
+            Box::pin(async move {
+                if let HostOperation::CallRaw(call) = operation
+                    && call.route_key == "test/init"
+                    && starts.fetch_add(1, Ordering::SeqCst) == 1
+                {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                HostOperationResult::Bytes(Vec::new())
+            })
+        })
+    };
+    let init = InvocationContext {
+        request_id: "test:recovery-init".into(),
+        ..test_invocation()
+    };
+    runner.on_start(test_ctx(), init, &bridge).await.unwrap();
+    runner
+        .on_ready(test_ctx(), test_invocation(), &bridge)
+        .await
+        .unwrap();
+
+    let envelope = |route: &str| RpcEnvelope {
+        route_key: route.into(),
+        direction: Some(actr_protocol::Direction::Request as i32),
+        ..Default::default()
+    };
+    runner
+        .dispatch_envelope(
+            envelope("test/boom-after-await"),
+            test_ctx(),
+            test_invocation(),
+            &bridge,
+        )
+        .await
+        .expect_err("trap must retire the first Store");
+
+    let (reply, abandoned) = tokio::sync::oneshot::channel();
+    runner
+        .tx
+        .try_send(ActrCmd::Dispatch {
+            envelope: envelope("test/compute"),
+            ctx: test_ctx().with_scope(RequestScope::root(30_000)),
+            invocation: test_invocation(),
+            host_abi: bridge.clone(),
+            span: tracing::Span::none(),
+            reply,
+        })
+        .expect("enqueue recovering command");
+    tokio::time::timeout(WATCHDOG, entered.notified())
+        .await
+        .expect("replacement on_start must run");
+    drop(abandoned);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), recovery.failed.cancelled())
+            .await
+            .is_err(),
+        "dropping the triggering caller must leave replacement initialization running"
+    );
+    release.notify_one();
+
+    let response = tokio::time::timeout(
+        WATCHDOG,
+        runner.dispatch_envelope(
+            envelope("test/stateful"),
+            test_ctx(),
+            test_invocation(),
+            &bridge,
+        ),
+    )
+    .await
+    .expect("next caller must receive a response")
+    .expect("replacement guest must be serviceable");
+    assert_eq!(
+        response.as_ref(),
+        &0u32.to_le_bytes(),
+        "the canceled compute must not enter the Guest"
+    );
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+    assert!(!recovery.failed.is_cancelled());
+    runner.shutdown().await;
+}
+
+#[cfg(all(feature = "wasm-engine", actr_wasm_fixture_available))]
+#[tokio::test]
+async fn interleaved_wasm_stop_failure_never_restarts_the_guest() {
+    let host = crate::wasm::WasmHost::compile(wasm_actr_fixture::WASM_ACTR_FIXTURE).unwrap();
+    for stop in ["trap", "timeout", "cancel"] {
+        let workload = host.instantiate(None).await.unwrap();
+        let runner = Arc::new(spawn_runner_with_mode(
+            Workload::Wasm(workload),
+            RunnerMode::Interleaved,
+            None,
+        ));
+        let recovery = runner.wasm_recovery().unwrap().clone();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let stop_entered = Arc::new(tokio::sync::Notify::new());
+        let bridge: HostAbiFn = {
+            let starts = starts.clone();
+            let stop_entered = stop_entered.clone();
+            Arc::new(move |operation| {
+                let starts = starts.clone();
+                let stop_entered = stop_entered.clone();
+                Box::pin(async move {
+                    if let HostOperation::CallRaw(call) = operation {
+                        match call.route_key.as_str() {
+                            "test/init" => {
+                                starts.fetch_add(1, Ordering::SeqCst);
+                            }
+                            "test/stop" => {
+                                stop_entered.notify_one();
+                                return std::future::pending().await;
+                            }
+                            _ => {}
+                        }
+                    }
+                    HostOperationResult::Bytes(Vec::new())
+                })
+            })
+        };
+        let init = InvocationContext {
+            request_id: "test:recovery-init".into(),
+            ..test_invocation()
+        };
+        runner.on_start(test_ctx(), init, &bridge).await.unwrap();
+        runner
+            .on_ready(test_ctx(), test_invocation(), &bridge)
+            .await
+            .unwrap();
+        let stop_invocation = InvocationContext {
+            request_id: if stop == "trap" {
+                "test:stop-trap".into()
+            } else {
+                "test:stop-pending".into()
+            },
+            ..test_invocation()
+        };
+        let stopping = {
+            let runner = runner.clone();
+            let bridge = bridge.clone();
+            tokio::spawn(async move { runner.on_stop(test_ctx(), stop_invocation, &bridge).await })
+        };
+        if stop != "trap" {
+            tokio::time::timeout(WATCHDOG, stop_entered.notified())
+                .await
+                .expect("on_stop must enter the suspended host call");
+        }
+        if stop == "cancel" {
+            stopping.abort();
+            assert!(stopping.await.unwrap_err().is_cancelled());
+        } else {
+            if stop == "timeout" {
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(6)).await;
+            }
+            let result = tokio::time::timeout(WATCHDOG, stopping).await;
+            if stop == "timeout" {
+                tokio::time::resume();
+            }
+            assert!(
+                result
+                    .expect("on_stop failure must resolve")
+                    .unwrap()
+                    .is_err()
+            );
+        }
+        tokio::time::timeout(WATCHDOG, runner.shutdown())
+            .await
+            .expect("stopped Runner must join");
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "{stop} replayed on_start");
+        assert!(
+            !recovery.failed.is_cancelled(),
+            "{stop} is a teardown outcome"
+        );
+    }
+}
+
+#[tokio::test]
+async fn serial_wasm_canceled_caller_settles_the_original_egress_uncertainty() {
+    let scope = RequestScope::root(30_000);
+    let invocation_scope = scope.clone();
+    let entered = tokio::sync::Notify::new();
+    let (mut reply, receiver) = tokio::sync::oneshot::channel();
+    let invocation = async {
+        entered.notify_one();
+        RequestScope::wait_cancelled(Some(&invocation_scope)).await;
+        Err(ActrError::DeliveryUncertain {
+            operation_id: "original-egress-operation".into(),
+            cause: "delivery status unknown".into(),
+        })
+    };
+    let cancel = async {
+        entered.notified().await;
+        drop(receiver);
+    };
+    let (result, ()) = tokio::time::timeout(WATCHDOG, async {
+        tokio::join!(
+            settle_wasm_dispatch(invocation, &mut reply, scope.clone()),
+            cancel
+        )
+    })
+    .await
+    .expect("caller cancellation must settle the invocation");
+    assert!(scope.is_cancelled());
+    assert!(
+        matches!(result, Err(ActrError::DeliveryUncertain { operation_id, .. }) if operation_id == "original-egress-operation")
+    );
+}

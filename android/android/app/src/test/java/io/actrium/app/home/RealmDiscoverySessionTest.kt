@@ -23,7 +23,7 @@ class RealmDiscoverySessionTest {
 
     private class Harness(
         val candidates: MutableMap<String, List<RealmDiscoverySession.Candidate>> = mutableMapOf(),
-        var assurance: RealmDiscoverySession.AssuranceResult = review(applicationStatus = "PRECHECK_GREEN"),
+        var assurance: RealmDiscoverySession.AssuranceResult = review(applicationStatus = "PRECHECK_CONTROLLED"),
         var detail: RealmDiscoverySession.AssuranceResult = RealmDiscoverySession.AssuranceResult(
             JSONObject().put("actrId", "2a@realm").put("stateDigestHex", "abc").toString(),
             null,
@@ -159,7 +159,7 @@ class RealmDiscoverySessionTest {
         assertEquals(SystemPage.ActrDiscovery.tabId, review.getJSONObject("source").getString("tabId"))
         assertEquals("tab-a", review.getJSONObject("source").getString("sourceTabId"))
         assertEquals("7", review.getJSONObject("source").getString("discoveryId"))
-        assertEquals("PRECHECK_GREEN", review.getJSONObject("application").getString("status"))
+        assertEquals("PRECHECK_CONTROLLED", review.getJSONObject("application").getString("status"))
         assertEquals(1, review.getJSONArray("rows").length())
         assertEquals(listOf("2a.$REALM"), harness.assuranceCalls.single())
 
@@ -171,7 +171,8 @@ class RealmDiscoverySessionTest {
         // The Verifier is never consulted when the Realm does not configure one.
         val reviewed = json(unconfigured.handle("discoveryAssurance", scope))
         assertTrue(unconfigured.assuranceCalls.isEmpty())
-        assertEquals("UNVERIFIED", reviewed.getJSONObject("application").getString("status"))
+        assertEquals("UNKNOWN", reviewed.getJSONObject("application").getString("status"))
+        assertEquals("VERIFIER_NOT_CONFIGURED", reviewed.getJSONObject("application").getString("unavailableCode"))
     }
 
     @Test
@@ -236,7 +237,7 @@ class RealmDiscoverySessionTest {
 
     private fun harness(
         candidates: MutableMap<String, List<RealmDiscoverySession.Candidate>> = mutableMapOf(),
-        assurance: RealmDiscoverySession.AssuranceResult = review(applicationStatus = "PRECHECK_GREEN"),
+        assurance: RealmDiscoverySession.AssuranceResult = review(applicationStatus = "PRECHECK_CONTROLLED"),
     ) = Harness(candidates = candidates, assurance = assurance)
 
     private fun graphInput(bindingId: String, requestId: Long) = JSONObject()
@@ -273,7 +274,7 @@ class RealmDiscoverySessionTest {
                     JSONArray().put(
                         JSONObject()
                             .put("actrId", "2a@realm")
-                            .put("status", "PRECHECK_GREEN")
+                            .put("status", "PRECHECK_CONTROLLED")
                             .put("stateDigestHex", "abc")
                             .put("validUntilMs", 4_000_000_000_000L)
                             .put("findings", JSONArray()),

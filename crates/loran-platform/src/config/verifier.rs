@@ -70,6 +70,23 @@ impl VerifierPolicies {
     }
 }
 
+// Versioned alongside Loran so single-binary deployments need no extra files.
+const BUNDLED_VERSION: &str = "bundled-v1";
+
+fn bundled_policy() -> Result<LoadedPolicy, String> {
+    let policy = PrecheckPolicy::parse(include_bytes!("../../verifier/v1/rules.json"))?;
+    let manifests = [
+        include_bytes!("../../verifier/v1/keel-host.json").as_slice(),
+        include_bytes!("../../verifier/v1/keel-windows-host.json"),
+        include_bytes!("../../verifier/v1/wasm-host.json"),
+        include_bytes!("../../verifier/v1/oci-host.json"),
+    ]
+    .into_iter()
+    .map(parse_host_manifest)
+    .collect::<Result<Vec<_>, _>>()?;
+    LoadedPolicy::new(&policy, manifests)
+}
+
 impl VerifierConfig {
     pub fn load(&self, configuration_dir: &Path, url: String) -> VerifierPolicies {
         let realms = self
@@ -88,7 +105,7 @@ impl VerifierConfig {
                 (realm.clone(), policy)
             })
             .collect();
-        let versions: BTreeMap<_, _> = self
+        let mut versions: BTreeMap<_, _> = self
             .policies
             .iter()
             .filter_map(|(version, files)| {
@@ -107,6 +124,17 @@ impl VerifierConfig {
                 }
             })
             .collect();
+        // Never fall back to the bundled policy if explicit files failed to load.
+        if !self.policies.contains_key(BUNDLED_VERSION) {
+            match bundled_policy() {
+                Ok(policy) => {
+                    versions.insert(BUNDLED_VERSION.into(), Arc::new(policy));
+                }
+                Err(error) => {
+                    crate::recording::warn!("Bundled Verifier policy could not be loaded: {error}")
+                }
+            }
+        }
         if let Some(version) = &self.default_policy
             && !versions.contains_key(version)
         {
@@ -134,7 +162,7 @@ impl VerifierRealmConfig {
             .iter()
             .map(|path| parse_host_manifest(&read(path)?).map_err(anyhow::Error::msg))
             .collect::<anyhow::Result<Vec<_>>>()?;
-        // LoadedPolicy checks each rule's Host build, catalog and capability
+        // LoadedPolicy checks each rule's profile, catalog and capability
         // classes. A versioned policy also requires a manifest for each rule
         // and rejects extra manifests or an empty Host set.
         if require_exact_hosts {

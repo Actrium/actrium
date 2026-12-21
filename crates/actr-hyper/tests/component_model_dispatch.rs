@@ -399,6 +399,311 @@ async fn non_yielding_guest_is_interrupted_and_store_recovers() {
     assert_eq!(reply, payload);
 }
 
+fn lifecycle_bridge() -> HostAbiFn {
+    Arc::new(|_| Box::pin(async { HostOperationResult::Bytes(Vec::new()) }))
+}
+
+async fn start_stateful_guest(
+    workload: &mut actr_hyper::test_support::TestWasmWorkload,
+    start_request: &str,
+    bridge: &HostAbiFn,
+) {
+    let mut invocation = test_ctx();
+    invocation.request_id = start_request.into();
+    workload
+        .call_on_start_with_context(invocation, bridge)
+        .await
+        .unwrap();
+    workload.call_on_ready(test_ctx(), bridge).await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn fuel_slices_preserve_store_and_execution_state() {
+    let default_limits = WasmRuntimeLimits::default();
+    assert_eq!(default_limits.fuel_per_invocation, 100_000_000);
+    assert_eq!(default_limits.fuel_async_yield_interval, Some(1_000_000));
+    for limits in [
+        default_limits,
+        WasmRuntimeLimits {
+            fuel_per_invocation: 10_000_000_000,
+            ..default_limits
+        },
+    ] {
+        let host = WasmHost::compile_with_limits(fixture_component_bytes(), &limits).unwrap();
+        let mut workload = instantiate_wasm_workload(&host).await.unwrap();
+        start_stateful_guest(&mut workload, "test:start", &lifecycle_bridge()).await;
+        let request = make_envelope("test/compute", vec![]);
+        for turn in [1u32, 2] {
+            let result = workload
+                .handle(&request, test_ctx(), &unreachable_bridge())
+                .await
+                .unwrap();
+            assert_eq!(result, turn.to_le_bytes());
+            assert!(limits.fuel_per_invocation - workload.remaining_fuel() > 1_000_000);
+            assert_eq!(workload.rebuild_count(), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn fuel_exhaustion_reinitializes_both_hooks_before_the_next_rpc() {
+    let limits = WasmRuntimeLimits {
+        fuel_per_invocation: 5_000_000,
+        fuel_async_yield_interval: Some(1_000_000),
+        ..Default::default()
+    };
+    let host = WasmHost::compile_with_limits(fixture_component_bytes(), &limits).unwrap();
+    let mut workload = instantiate_wasm_workload(&host).await.unwrap();
+    start_stateful_guest(&mut workload, "test:start", &lifecycle_bridge()).await;
+    let error = workload
+        .handle(
+            &make_envelope("test/spin", vec![]),
+            test_ctx(),
+            &unreachable_bridge(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WasmError::OutOfFuel), "{error:?}");
+    let request = make_envelope("test/stateful", vec![]);
+    for _ in 0..2 {
+        assert_eq!(
+            workload
+                .handle(&request, test_ctx(), &unreachable_bridge())
+                .await
+                .unwrap(),
+            0u32.to_le_bytes()
+        );
+    }
+    assert_eq!(workload.rebuild_count(), 1);
+}
+
+#[tokio::test]
+async fn failed_reinitialization_stays_unavailable_and_does_not_repeat_the_hook() {
+    let attempts = Arc::new(AtomicU64::new(0));
+    let bridge: HostAbiFn = {
+        let attempts = attempts.clone();
+        Arc::new(move |operation| {
+            let attempts = attempts.clone();
+            Box::pin(async move {
+                if let HostOperation::CallRaw(call) = operation
+                    && call.route_key == "test/init"
+                    && attempts.fetch_add(1, Ordering::SeqCst) > 0
+                {
+                    return HostOperationResult::Error(actr_protocol::ActrError::Unavailable(
+                        "fixture init failed".into(),
+                    ));
+                }
+                HostOperationResult::Bytes(Vec::new())
+            })
+        })
+    };
+    let limits = WasmRuntimeLimits {
+        fuel_per_invocation: 5_000_000,
+        fuel_async_yield_interval: Some(1_000_000),
+        ..Default::default()
+    };
+    let host = WasmHost::compile_with_limits(fixture_component_bytes(), &limits).unwrap();
+    let mut workload = instantiate_wasm_workload(&host).await.unwrap();
+    start_stateful_guest(&mut workload, "test:recovery-init", &bridge).await;
+    let error = workload
+        .handle(
+            &make_envelope("test/spin", vec![]),
+            test_ctx(),
+            &unreachable_bridge(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WasmError::OutOfFuel), "{error:?}");
+    for _ in 0..2 {
+        let error = workload
+            .handle(
+                &make_envelope("test/stateful", vec![]),
+                test_ctx(),
+                &unreachable_bridge(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                WasmError::DispatchFailed(actr_protocol::ActrError::Unavailable(_))
+            ),
+            "{error:?}"
+        );
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(workload.rebuild_count(), 0);
+    assert!(workload.recovery_failed());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cooperative_fuel_still_observes_the_invocation_deadline() {
+    let limits = WasmRuntimeLimits {
+        fuel_per_invocation: 10_000_000_000,
+        fuel_async_yield_interval: Some(1_000_000),
+        epoch_tick: Duration::from_millis(10),
+        invocation_timeout: Duration::from_secs(1),
+        ..Default::default()
+    };
+    let host = WasmHost::compile_with_limits(fixture_component_bytes(), &limits).unwrap();
+    let mut workload = instantiate_wasm_workload(&host).await.unwrap();
+    start_stateful_guest(&mut workload, "test:start", &lifecycle_bridge()).await;
+    let started = Instant::now();
+    let error = workload
+        .handle(
+            &make_envelope("test/spin", vec![]),
+            test_ctx(),
+            &unreachable_bridge(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            WasmError::EpochInterrupted | WasmError::InvocationTimeout(_)
+        ),
+        "{error:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(
+        workload
+            .handle(
+                &make_envelope("test/stateful", vec![]),
+                test_ctx(),
+                &unreachable_bridge()
+            )
+            .await
+            .unwrap(),
+        0u32.to_le_bytes()
+    );
+    assert_eq!(workload.rebuild_count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interleaved_fuel_slices_and_trap_recovery_preserve_lifecycle_order() {
+    let limits = WasmRuntimeLimits {
+        fuel_per_invocation: 100_000_000,
+        fuel_async_yield_interval: Some(1_000_000),
+        ..Default::default()
+    };
+    let host = WasmHost::compile_with_limits(fixture_component_bytes(), &limits).unwrap();
+    let workload = instantiate_wasm_workload(&host).await.unwrap();
+    let runner = workload.into_interleaved_runner(None);
+    let startup_bridge = lifecycle_bridge();
+    runner.on_start(test_ctx(), &startup_bridge).await.unwrap();
+    runner.on_ready(test_ctx(), &startup_bridge).await.unwrap();
+    let request = make_envelope("test/compute", vec![]);
+    let bridge = unreachable_bridge();
+    let (a, b) = tokio::join!(
+        runner.dispatch(&request, test_ctx(), &bridge),
+        runner.dispatch(&request, test_ctx(), &bridge)
+    );
+    let mut turns = [a.unwrap().to_vec(), b.unwrap().to_vec()];
+    turns.sort();
+    assert_eq!(
+        turns,
+        [1u32.to_le_bytes().to_vec(), 2u32.to_le_bytes().to_vec()]
+    );
+    let (boom_bridge, calls) = doubling_bridge(None);
+    assert!(
+        runner
+            .dispatch(
+                &make_envelope("test/boom-after-await", 1i32.to_le_bytes().to_vec()),
+                test_ctx(),
+                &boom_bridge
+            )
+            .await
+            .is_err()
+    );
+    let recovered = runner
+        .dispatch(&make_envelope("test/stateful", vec![]), test_ctx(), &bridge)
+        .await
+        .unwrap();
+    assert_eq!(recovered.as_ref(), &0u32.to_le_bytes());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    runner.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn short_siblings_do_not_refill_a_busy_store_when_fuel_yielding() {
+    let limits = WasmRuntimeLimits {
+        fuel_per_invocation: 20_000_000,
+        fuel_async_yield_interval: Some(1_000_000),
+        invocation_timeout: Duration::from_secs(15),
+        ..Default::default()
+    };
+    let host = WasmHost::compile_with_limits(fixture_component_bytes(), &limits).unwrap();
+    let workload = instantiate_wasm_workload(&host).await.unwrap();
+    let runner = Arc::new(workload.into_interleaved_runner(None));
+    runner
+        .on_start(test_ctx(), &lifecycle_bridge())
+        .await
+        .unwrap();
+    runner
+        .on_ready(test_ctx(), &lifecycle_bridge())
+        .await
+        .unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let parked_bridge: HostAbiFn = {
+        let entered = entered.clone();
+        Arc::new(move |_| {
+            entered.notify_one();
+            Box::pin(std::future::pending())
+        })
+    };
+    let parked = {
+        let runner = runner.clone();
+        tokio::spawn(async move {
+            runner
+                .dispatch(
+                    &make_envelope("test/double", 1i32.to_le_bytes().to_vec()),
+                    test_ctx(),
+                    &parked_bridge,
+                )
+                .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(3), entered.notified())
+        .await
+        .unwrap();
+    let mut completed = 0;
+    let error = loop {
+        match runner
+            .dispatch(
+                &make_envelope("test/compute", vec![]),
+                test_ctx(),
+                &unreachable_bridge(),
+            )
+            .await
+        {
+            Ok(_) => {
+                completed += 1;
+                assert!(
+                    completed < 32,
+                    "short siblings minted new fuel while the first call was live"
+                );
+            }
+            Err(error) => break error,
+        }
+    };
+    assert!(completed > 0);
+    assert!(error.to_string().contains("fuel budget"), "{error:?}");
+    assert!(parked.await.unwrap().is_err());
+    assert_eq!(
+        runner
+            .dispatch(
+                &make_envelope("test/stateful", vec![]),
+                test_ctx(),
+                &unreachable_bridge()
+            )
+            .await
+            .unwrap()
+            .as_ref(),
+        &0u32.to_le_bytes()
+    );
+    runner.shutdown().await;
+}
+
 // ─── Test 2 — cross-instance parallelism ────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

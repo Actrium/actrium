@@ -367,6 +367,86 @@ async fn inv21_quota_denied_rebuild_waits_for_one_release_event_then_recovers() 
     dispatcher.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_waits_for_invocation_quota_then_initializes_both_hooks() {
+    use actr_hyper::test_support::hold_wasm_invocation_quota;
+    use actr_hyper::workload::{HostOperation, HostOperationResult, InvocationContext};
+    use actr_protocol::{RpcEnvelope, prost::Message as _};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let _quota_isolation = wasm_process_quota_test_lock().lock().await;
+    let limits = WasmRuntimeLimits {
+        fuel_per_invocation: 5_000_000,
+        max_outstanding_invocations: 1,
+        ..Default::default()
+    };
+    let host = WasmHost::compile_with_limits(fixture_bytes(), &limits).unwrap();
+    let workload = instantiate_when_quota_is_available(&host).await;
+    let runner = Arc::new(workload.into_workload_runner());
+    let starts = Arc::new(AtomicU64::new(0));
+    let bridge: HostAbiFn = {
+        let starts = starts.clone();
+        Arc::new(move |operation| {
+            let starts = starts.clone();
+            Box::pin(async move {
+                if let HostOperation::CallRaw(call) = operation
+                    && call.route_key == "test/init"
+                {
+                    starts.fetch_add(1, Ordering::SeqCst);
+                }
+                HostOperationResult::Bytes(Vec::new())
+            })
+        })
+    };
+    let invocation = InvocationContext {
+        self_id: ActrId::default(),
+        caller_id: None,
+        request_id: "test:recovery-init".into(),
+    };
+    runner.on_start(invocation.clone(), &bridge).await.unwrap();
+    runner.on_ready(invocation.clone(), &bridge).await.unwrap();
+
+    let envelope = |route: &str| {
+        RpcEnvelope {
+            route_key: route.into(),
+            direction: Some(actr_protocol::Direction::Request as i32),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    };
+    runner
+        .dispatch(&envelope("test/spin"), invocation.clone(), &bridge)
+        .await
+        .expect_err("fuel exhaustion must retire the first Store");
+
+    let held = hold_wasm_invocation_quota(&limits).unwrap();
+    let denied_before = wasm_runtime_stats().denied_invocations;
+    let mut recovered = {
+        let runner = runner.clone();
+        let bridge = bridge.clone();
+        let request = envelope("test/stateful");
+        tokio::spawn(async move { runner.dispatch(&request, invocation, &bridge).await })
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut recovered)
+            .await
+            .is_err(),
+        "temporary global quota pressure must leave recovery pending"
+    );
+    assert_eq!(wasm_runtime_stats().denied_invocations, denied_before + 1);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+
+    drop(held);
+    let reply = tokio::time::timeout(Duration::from_secs(10), recovered)
+        .await
+        .expect("quota release must unblock recovery")
+        .unwrap()
+        .expect("new Guest must complete initialization and accept the request");
+    assert_eq!(read_u32(&reply), 0);
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+    runner.shutdown().await;
+}
+
 // ── Facet 6 — per-dispatch timeout: hard cancel, sibling failure, rebuild ────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

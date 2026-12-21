@@ -178,8 +178,8 @@ final class RealmDiscoveryTests: XCTestCase {
                 RealmDiscoveryActrHealth(
                     actrId: "01.acme@example.com",
                     stateDigestHex: "abc123",
-                    status: "VERIFIED",
-                    findings: [RealmDiscoveryAssuranceFinding(code: "policy", result: "pass", capabilityId: nil)],
+                    status: "PRECHECK_CONTROLLED",
+                    findings: [RealmDiscoveryAssuranceFinding(code: "UNVERIFIED_HOST_EVIDENCE", result: "PRECHECK_CONTROLLED", capabilityId: nil)],
                     unavailableCode: nil,
                     validUntilMs: 1_000
                 )
@@ -191,9 +191,11 @@ final class RealmDiscoveryTests: XCTestCase {
         )
         XCTAssertEqual(decoded.source, review.source)
         XCTAssertEqual(decoded.reviewId, review.reviewId)
-        XCTAssertEqual(decoded.application?.status, "UNVERIFIED")
+        XCTAssertEqual(decoded.application?.status, "UNKNOWN")
+        XCTAssertEqual(decoded.application?.unavailableCode, "VERIFIER_NOT_CONFIGURED")
+        XCTAssertNil(decoded.application?.validUntilMs)
         XCTAssertEqual(decoded.rows.count, 1)
-        XCTAssertEqual(decoded.rows.first?.status, "VERIFIED")
+        XCTAssertEqual(decoded.rows.first?.status, "PRECHECK_CONTROLLED")
     }
 
     func testAssuranceDetailRoundTrip() throws {
@@ -204,10 +206,10 @@ final class RealmDiscoveryTests: XCTestCase {
                 stateDigestHex: "abc123",
                 verifierUrl: "https://verifier.example",
                 expiresAtMs: 42,
-                findings: [RealmDiscoveryAssuranceFinding(code: "policy", result: "pass", capabilityId: "net")],
+                findings: [RealmDiscoveryAssuranceFinding(code: "POSSIBLE_EGRESS", result: "UNCONTROLLED", capabilityId: "net.https")],
                 workloadProfile: "profile",
                 workloadVersion: "1",
-                requestedCapabilities: [.init(id: "net", optional: true)],
+                requestedCapabilities: [.init(id: "net.https", optional: true)],
                 components: ["component"]
             )
         )
@@ -217,7 +219,7 @@ final class RealmDiscoveryTests: XCTestCase {
         )
         XCTAssertEqual(decoded.reviewId, detail.reviewId)
         XCTAssertEqual(decoded.evidence.actrId, detail.evidence.actrId)
-        XCTAssertEqual(decoded.evidence.requestedCapabilities.first?.id, "net")
+        XCTAssertEqual(decoded.evidence.requestedCapabilities.first?.id, "net.https")
     }
 
     func testFailurePayloadRoundTrip() throws {

@@ -15,6 +15,28 @@ var tests = new (string Name, Func<Task> Run)[]
     ("queries every signed App Profile type once and keeps replicas and missing packages", ActrDiscoverySessionTests.FindsAllProfileInstanceTypesAsync),
     ("keeps large selected files scoped to their document and reads bounded chunks", ActrFileReferenceTests.RunAsync),
     ("persists Guest permission decisions within the verified package and Realm scope", ActrGuestPermissionTests.RunAsync),
+    ("routes foreground and background tab focus independently of loading", () =>
+    {
+        AssertEqual(TabActivation.Background, BrowserFocusPolicy.ForPopup(false, true, true));
+        AssertEqual(TabActivation.Background, BrowserFocusPolicy.ForPopup(true, false, false));
+        AssertEqual(TabActivation.Select, BrowserFocusPolicy.ForPopup(true, true, false));
+        AssertEqual(TabActivation.Select, BrowserFocusPolicy.ForPopup(true, false, true));
+        AssertEqual(BrowserFocusTarget.Address, BrowserFocusPolicy.OnActivation(TabActivation.NewBlank, false, true));
+        AssertEqual(BrowserFocusTarget.Content, BrowserFocusPolicy.OnActivation(TabActivation.Select, false, true));
+        AssertEqual(BrowserFocusTarget.Preserve, BrowserFocusPolicy.OnActivation(TabActivation.Background, false, true));
+        AssertEqual(BrowserFocusTarget.Preserve, BrowserFocusPolicy.OnActivation(TabActivation.Select, true, true));
+        AssertEqual(BrowserFocusTarget.Preserve, BrowserFocusPolicy.OnActivation(TabActivation.Select, false, false));
+        return Task.CompletedTask;
+    }),
+    ("restores only a valid focus region from the same tab", () =>
+    {
+        var tab = Guid.NewGuid();
+        var before = new BrowserFocusOrigin(tab, BrowserFocusTarget.Find);
+        AssertEqual(BrowserFocusTarget.Find, before.Resolve(tab, findVisible: true));
+        AssertEqual(BrowserFocusTarget.Content, before.Resolve(tab, findVisible: false));
+        AssertEqual(BrowserFocusTarget.Content, before.Resolve(Guid.NewGuid(), findVisible: true));
+        return Task.CompletedTask;
+    }),
     ("compresses the top tab strip before overflowing it", () =>
     {
         AssertEqual(1204, BrowserToolbarLayoutPolicy.TabStripWidth(1296, 96));
@@ -364,6 +386,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertFalse(NavigationPolicy.TryGetSystemPageAddress("https://example.com/about:actr-discovery", out _));
         return Task.CompletedTask;
     }),
+    ("protects address edits and IME composition while tracking navigation", BrowserAddressEditStateTests.RunAsync),
     ("resolves address bar urls without search", () =>
     {
         AssertTrue(BrowserAddressInputPolicy.TryResolveAddressInput("example.com/docs", out var resolved, out var isSearch));

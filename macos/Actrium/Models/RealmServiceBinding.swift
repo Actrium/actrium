@@ -11,6 +11,212 @@ struct RealmServiceError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// Scopes the last setup failure to the active startup attempt so callers
+/// joining the same startup share its error while a fresh startup never
+/// reports a stale failure from an earlier attempt.
+nonisolated struct RealmServiceSetupFailureTracker: Sendable {
+    private var currentAttemptID: UUID?
+    private var lastFailure: (attemptID: UUID, error: Error)?
+
+    var currentError: Error? {
+        guard let currentAttemptID, lastFailure?.attemptID == currentAttemptID else {
+            return nil
+        }
+        return lastFailure?.error
+    }
+
+    mutating func beginAttempt(_ id: UUID) {
+        currentAttemptID = id
+        lastFailure = nil
+    }
+
+    mutating func record(_ error: Error, for attemptID: UUID) {
+        guard currentAttemptID == attemptID else { return }
+        lastFailure = (attemptID, error)
+    }
+
+    mutating func clear(for attemptID: UUID? = nil) {
+        if let attemptID {
+            if lastFailure?.attemptID == attemptID {
+                lastFailure = nil
+            }
+        } else {
+            currentAttemptID = nil
+            lastFailure = nil
+        }
+    }
+}
+
+/// Enforces one monotonic deadline across connection setup and RPC dispatch
+/// so an expired call surfaces the last setup failure promptly and never
+/// dispatches a late request.
+nonisolated struct RealmServiceCallDeadline: Sendable {
+    let timeoutMs: Int
+    private let deadlineUptimeNanoseconds: UInt64
+
+    init(timeoutMs: Int, now: DispatchTime = .now()) {
+        self.timeoutMs = timeoutMs
+        self.deadlineUptimeNanoseconds = (now + .milliseconds(timeoutMs)).uptimeNanoseconds
+    }
+
+    init(request: RealmServiceCall, now: DispatchTime = .now()) {
+        self.timeoutMs = request.timeoutMs
+        if let absoluteDeadline = request.executionDeadlineUptimeNs {
+            self.deadlineUptimeNanoseconds = absoluteDeadline
+        } else {
+            self.deadlineUptimeNanoseconds = (now + .milliseconds(request.timeoutMs)).uptimeNanoseconds
+        }
+    }
+
+    func remainingNanoseconds(now: DispatchTime = .now()) -> UInt64 {
+        deadlineUptimeNanoseconds > now.uptimeNanoseconds
+            ? deadlineUptimeNanoseconds - now.uptimeNanoseconds : 0
+    }
+
+    func remainingMilliseconds(now: DispatchTime = .now()) -> UInt64? {
+        let remaining = remainingNanoseconds(now: now)
+        guard remaining > 0 else { return nil }
+        let ms = min((remaining + 999_999) / 1_000_000, UInt64(clamping: timeoutMs))
+        return ms > 0 ? ms : nil
+    }
+
+    private enum SetupClaim {
+        case won
+        case expired
+        case alreadyClaimed
+    }
+
+    private struct WaitState<Connection: Sendable> {
+        var claimed = false
+        var continuation: CheckedContinuation<Connection, Error>?
+        var pendingResult: Result<Connection, Error>?
+    }
+
+    func waitForConnection<Connection: Sendable>(
+        operation: @escaping @Sendable () async throws -> Connection,
+        lastFailure: @escaping @Sendable () async -> Error?
+    ) async throws -> Connection {
+        try Task.checkCancellation()
+        guard remainingNanoseconds() > 0 else {
+            throw await Self.setupTimeoutError(timeoutMs: timeoutMs, lastFailure: lastFailure)
+        }
+
+        let state = OSAllocatedUnfairLock<WaitState<Connection>>(initialState: WaitState())
+        let deadlineNs = deadlineUptimeNanoseconds
+
+        @Sendable func claimWin() -> Bool {
+            state.withLock { current in
+                guard !current.claimed else { return false }
+                current.claimed = true
+                return true
+            }
+        }
+
+        @Sendable func claimSetupSuccess() -> SetupClaim {
+            state.withLock { current in
+                guard !current.claimed else { return .alreadyClaimed }
+                current.claimed = true
+                return DispatchTime.now().uptimeNanoseconds >= deadlineNs ? .expired : .won
+            }
+        }
+
+        @Sendable func deliver(_ result: Result<Connection, Error>) {
+            let continuation: CheckedContinuation<Connection, Error>? = state.withLock { current in
+                if let continuation = current.continuation {
+                    current.continuation = nil
+                    return continuation
+                }
+                current.pendingResult = result
+                return nil
+            }
+            continuation?.resume(with: result)
+        }
+
+        // Keep timeout and setup in separate unstructured tasks so abandoning
+        // this wait on caller timeout does not cancel shared startup/recovery
+        // owned by the binding.
+        let timeoutTask = Task {
+            while true {
+                let remaining = remainingNanoseconds()
+                if remaining == 0 { break }
+                do {
+                    try await Task.sleep(nanoseconds: remaining)
+                } catch {
+                    return
+                }
+            }
+            // Claim the timeout outcome before awaiting diagnostic details so a
+            // late setup completion cannot steal the win and drop the error.
+            guard claimWin() else { return }
+            let error = await Self.setupTimeoutError(timeoutMs: timeoutMs, lastFailure: lastFailure)
+            deliver(.failure(error))
+        }
+        Task {
+            do {
+                let connection = try await operation()
+                switch claimSetupSuccess() {
+                case .won:
+                    timeoutTask.cancel()
+                    deliver(.success(connection))
+                case .expired:
+                    timeoutTask.cancel()
+                    let error = await Self.setupTimeoutError(timeoutMs: timeoutMs, lastFailure: lastFailure)
+                    deliver(.failure(error))
+                case .alreadyClaimed:
+                    break
+                }
+            } catch {
+                if claimWin() {
+                    timeoutTask.cancel()
+                    deliver(.failure(error))
+                }
+            }
+        }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let pending: Result<Connection, Error>? = state.withLock { current in
+                    if let result = current.pendingResult {
+                        current.pendingResult = nil
+                        return result
+                    }
+                    current.continuation = continuation
+                    return nil
+                }
+                if let pending {
+                    continuation.resume(with: pending)
+                }
+            }
+        } onCancel: {
+            timeoutTask.cancel()
+            if claimWin() {
+                deliver(.failure(CancellationError()))
+            }
+        }
+    }
+
+    func dispatch<Response: Sendable>(
+        send: (UInt64) async throws -> Response
+    ) async throws -> Response {
+        try Task.checkCancellation()
+        guard let remainingMs = remainingMilliseconds() else {
+            throw ActrBindings.ActrError.TimedOut
+        }
+        return try await send(remainingMs)
+    }
+
+    private static func setupTimeoutError(
+        timeoutMs: Int,
+        lastFailure: @escaping @Sendable () async -> Error?
+    ) async -> Error {
+        let prefix = "The Realm's selected Service did not become ready within \(timeoutMs) ms."
+        if let cause = await lastFailure() {
+            return RealmServiceError(message: "\(prefix) \(cause.localizedDescription)")
+        }
+        return RealmServiceError(message: prefix)
+    }
+}
+
 nonisolated struct RealmDiscoveryConnectionChanged: LocalizedError {
     static let code = "discovery_service_changed"
     var errorDescription: String? { "The Service connection changed during discovery. Refresh to check the new connection." }
@@ -844,6 +1050,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     // Keep in step with the packaged Service startup in actr run.
     private static let actriumAttachEnabled = false
     private static let peerPreparationTimeoutMs: Int64 = 5_000
+    private static let connectionSetupTimeout: Duration = .seconds(30)
+    private static let connectionRetryDelay: Duration = .milliseconds(500)
+    private static let peerPreparationMaxTransientRetries = 1
 
     struct RuntimeConnection: Sendable {
         let id = UUID()
@@ -909,6 +1118,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private let eventPeers = RealmServiceEventPeerController()
     private var startup: (id: UUID, task: Task<RuntimeConnection, Error>)?
     private var recovery: (id: UUID, task: Task<RuntimeConnection, Error>, discoversTarget: Bool)?
+    private var setupFailures = RealmServiceSetupFailureTracker()
     private nonisolated let publishedRuntimeID = OSAllocatedUnfairLock<UUID?>(initialState: nil)
     /// The detached old session retained while a verified Local Front
     /// replacement attaches. Ordinary calls stay blocked until commit/rollback.
@@ -1050,16 +1260,25 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
               (1...300_000).contains(request.timeoutMs), request.payload.count <= 1_048_576 else {
             throw RealmServiceError(message: "The Service call is outside this tab's declared capabilities.")
         }
+        let deadline = RealmServiceCallDeadline(request: request)
+        guard deadline.remainingNanoseconds() > 0 else {
+            throw ActrBindings.ActrError.TimedOut
+        }
         let eventGeneration = await eventPeers.activeGeneration()
-        let connection = try await selectReplyConnection(eventGeneration: eventGeneration)
+        let connection = try await deadline.waitForConnection(
+            operation: { try await self.selectReplyConnection(eventGeneration: eventGeneration) },
+            lastFailure: { await self.setupFailures.currentError }
+        )
         guard !stopped else { throw CancellationError() }
         do {
-            return try await connection.call(
-                route: request.route,
-                capability: routeCapabilities[request.route] ?? "service",
-                payload: request.payload,
-                timeoutMs: UInt64(request.timeoutMs)
-            )
+            return try await deadline.dispatch { remainingMs in
+                try await connection.call(
+                    route: request.route,
+                    capability: routeCapabilities[request.route] ?? "service",
+                    payload: request.payload,
+                    timeoutMs: remainingMs
+                )
+            }
         } catch let error as ActrBindings.ActrError {
             if case .ConnectionNotReady = error {
                 failReplies(for: connection.target)
@@ -1112,11 +1331,15 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     }
 
     private func openUpload(_ request: RealmServiceCall, scope: RealmServiceUploadScope) async throws -> Data {
-        guard request.remainingOpenMilliseconds() != nil else { throw ActrBindings.ActrError.TimedOut }
+        guard let initialRemaining = request.remainingOpenMilliseconds() else { throw ActrBindings.ActrError.TimedOut }
         try uploads.reserve(request.id, route: request.route, scope: scope)
         do {
             let generation = await eventPeers.activeGeneration()
-            let peer = try await selectReplyConnection(eventGeneration: generation)
+            let setupDeadline = RealmServiceCallDeadline(timeoutMs: Int(clamping: initialRemaining))
+            let peer = try await setupDeadline.waitForConnection(
+                operation: { try await self.selectReplyConnection(eventGeneration: generation) },
+                lastFailure: { await self.setupFailures.currentError }
+            )
             guard let remaining = request.remainingOpenMilliseconds() else { throw ActrBindings.ActrError.TimedOut }
             guard publishedRuntimeID.withLock({ $0 == peer.id }) else {
                 throw RealmServiceError(message: "The Service connection changed. Start a new upload.")
@@ -1839,6 +2062,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         guard !stopped else { throw CancellationError() }
         if let startup { return try await startup.task.value }
         let id = UUID()
+        setupFailures.beginAttempt(id)
         let task = Task {
             let membership = try RealmIdentityStore().membership(
                 realm: connection.realm, providerId: connection.providerId, issuer: connection.issuerURL
@@ -1863,7 +2087,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             }
             let reference = try await configured.start()
             do {
-                let connection = try await openConnection(using: reference)
+                let connection = try await openConnection(using: reference, attemptID: id)
                 do {
                     try Task.checkCancellation()
                 } catch {
@@ -1892,36 +2116,213 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         }
     }
 
+    private func recordSetupFailure(_ error: Error, phase: String, attemptID: UUID) {
+        setupFailures.record(error, for: attemptID)
+        AppLogger.reactNative.warning("Realm Service \(phase) failed: \(error.localizedDescription)")
+    }
+
+    private func clearSetupFailure(attemptID: UUID) {
+        setupFailures.clear(for: attemptID)
+    }
+
+    private static func isRetryableDiscoveryError(_ error: Error) -> Bool {
+        guard let actrError = error as? ActrBindings.ActrError else { return false }
+        switch actrError {
+        case .NotFound, .Unavailable, .ConnectionNotReady, .TimedOut:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isRetryablePreparationError(_ error: Error) -> Bool {
+        guard let actrError = error as? ActrBindings.ActrError else { return false }
+        switch actrError {
+        case .ConnectionNotReady, .TimedOut:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func remainingMilliseconds(
+        until deadline: ContinuousClock.Instant,
+        now: ContinuousClock.Instant = ContinuousClock.now
+    ) -> Int64 {
+        let remaining = now.duration(to: deadline)
+        guard remaining > .zero else { return 0 }
+        let (seconds, attoseconds) = remaining.components
+        let wholeMs = seconds * 1_000 + attoseconds / 1_000_000_000_000_000
+        let hasRemainder = (attoseconds % 1_000_000_000_000_000) > 0
+        return wholeMs + (hasRemainder ? 1 : 0)
+    }
+
+    /// Internal for connection-setup tests. Retry Service discovery while the
+    /// Service is unregistered, then prepare the discovered peer separately so
+    /// peer preparation failures surface promptly instead of looping discovery.
+    static func openConnection<Target: Sendable, Connection: Sendable>(
+        timeout: Duration = connectionSetupTimeout,
+        retryDelay: Duration = connectionRetryDelay,
+        maxPreparationRetries: Int = peerPreparationMaxTransientRetries,
+        isStopped: @escaping @Sendable () async -> Bool = { false },
+        discover: @escaping @Sendable () async throws -> Target,
+        prepare: @escaping @Sendable (Target, Int64) async throws -> Connection,
+        onDiscoveryFailure: @escaping @Sendable (Error) async -> Void = { _ in },
+        onPreparationFailure: @escaping @Sendable (Error) async -> Void = { _ in },
+        onClearFailure: @escaping @Sendable () async -> Void = {}
+    ) async throws -> Connection {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        let target = try await discoverService(
+            until: deadline,
+            clock: clock,
+            retryDelay: retryDelay,
+            isStopped: isStopped,
+            discover: discover,
+            onFailure: onDiscoveryFailure
+        )
+        await onClearFailure()
+        let connection = try await prepareDiscoveredPeer(
+            target: target,
+            until: deadline,
+            clock: clock,
+            retryDelay: retryDelay,
+            maxRetries: maxPreparationRetries,
+            isStopped: isStopped,
+            prepare: prepare,
+            onFailure: onPreparationFailure
+        )
+        await onClearFailure()
+        return connection
+    }
+
+    private static func discoverService<Target: Sendable>(
+        until deadline: ContinuousClock.Instant,
+        clock: ContinuousClock,
+        retryDelay: Duration,
+        isStopped: @escaping @Sendable () async -> Bool,
+        discover: @escaping @Sendable () async throws -> Target,
+        onFailure: @escaping @Sendable (Error) async -> Void
+    ) async throws -> Target {
+        var lastError: Error?
+        while true {
+            try Task.checkCancellation()
+            guard !(await isStopped()) else { throw CancellationError() }
+            let remaining = clock.now.duration(to: deadline)
+            guard remaining > .zero else {
+                if let lastError { throw lastError }
+                throw RealmServiceError(message: "The Realm's selected Service is not online.")
+            }
+            do {
+                return try await discover()
+            } catch {
+                let stoppedNow = await isStopped()
+                if error is CancellationError || Task.isCancelled || stoppedNow {
+                    throw CancellationError()
+                }
+                await onFailure(error)
+                if !isRetryableDiscoveryError(error) {
+                    throw error
+                }
+                lastError = error
+            }
+            let sleepRemaining = clock.now.duration(to: deadline)
+            guard sleepRemaining > .zero else {
+                if let lastError { throw lastError }
+                throw RealmServiceError(message: "The Realm's selected Service is not online.")
+            }
+            try await Task.sleep(for: min(retryDelay, sleepRemaining))
+        }
+    }
+
+    private static func prepareDiscoveredPeer<Target: Sendable, Connection: Sendable>(
+        target: Target,
+        until deadline: ContinuousClock.Instant,
+        clock: ContinuousClock,
+        retryDelay: Duration,
+        maxRetries: Int,
+        isStopped: @escaping @Sendable () async -> Bool,
+        prepare: @escaping @Sendable (Target, Int64) async throws -> Connection,
+        onFailure: @escaping @Sendable (Error) async -> Void
+    ) async throws -> Connection {
+        var lastError: Error?
+        let totalAttempts = max(0, maxRetries)
+        for attempt in 0...totalAttempts {
+            try Task.checkCancellation()
+            guard !(await isStopped()) else { throw CancellationError() }
+            let remainingMs = remainingMilliseconds(until: deadline, now: clock.now)
+            guard remainingMs > 0 else {
+                if let lastError { throw lastError }
+                throw ActrBindings.ActrError.TimedOut
+            }
+            let attemptTimeoutMs = min(peerPreparationTimeoutMs, remainingMs)
+            do {
+                return try await prepare(target, attemptTimeoutMs)
+            } catch {
+                let stoppedNow = await isStopped()
+                if error is CancellationError || Task.isCancelled || stoppedNow {
+                    throw CancellationError()
+                }
+                await onFailure(error)
+                if attempt >= totalAttempts || !isRetryablePreparationError(error) {
+                    throw error
+                }
+                lastError = error
+            }
+            let sleepRemaining = clock.now.duration(to: deadline)
+            guard sleepRemaining > .zero else {
+                if let lastError { throw lastError }
+                throw ActrBindings.ActrError.TimedOut
+            }
+            try await Task.sleep(for: min(retryDelay, sleepRemaining))
+        }
+        if let lastError { throw lastError }
+        throw ActrBindings.ActrError.TimedOut
+    }
+
     private func openConnection(
-        using reference: ActrRefWrapper, target: ActrBindings.ActrId
+        using reference: ActrRefWrapper, target: ActrBindings.ActrId,
+        timeoutMs: Int64 = RealmServiceBinding.peerPreparationTimeoutMs
     ) async throws -> RuntimeConnection {
         let session: ActrPeerSessionWrapper?
         if Self.actriumAttachEnabled {
             session = try await reference.attachActrium(service: target, params: attachParams)
         } else {
-            try await reference.preparePeerRpc(target: target, timeoutMs: Self.peerPreparationTimeoutMs)
+            try await reference.preparePeerRpc(target: target, timeoutMs: timeoutMs)
             session = nil
         }
         return RuntimeConnection(reference: reference, session: session, target: target)
     }
 
-    /// Allow the selected Service time to become discoverable after startup.
-    private func openConnection(using reference: ActrRefWrapper) async throws -> RuntimeConnection {
-        let deadline = Date().addingTimeInterval(30)
-        var lastError: Error?
-        while Date() < deadline {
-            try Task.checkCancellation()
-            guard !stopped else { throw CancellationError() }
-            do {
-                let target = try await findService(using: reference)
-                return try await openConnection(using: reference, target: target)
-            } catch {
-                lastError = error
-            }
-            try await Task.sleep(nanoseconds: 500_000_000)
+    /// Allow the selected Service time to become discoverable after startup,
+    /// then prepare the discovered peer separately.
+    private func openConnection(
+        using reference: ActrRefWrapper,
+        attemptID: UUID? = nil
+    ) async throws -> RuntimeConnection {
+        let activeAttemptID: UUID
+        if let attemptID {
+            activeAttemptID = attemptID
+        } else {
+            activeAttemptID = UUID()
+            setupFailures.beginAttempt(activeAttemptID)
         }
-        if let lastError { throw lastError }
-        throw RealmServiceError(message: "The Realm's selected Service is not online.")
+        return try await Self.openConnection(
+            isStopped: { await self.stopped },
+            discover: { try await self.findService(using: reference) },
+            prepare: { target, timeoutMs in
+                try await self.openConnection(using: reference, target: target, timeoutMs: timeoutMs)
+            },
+            onDiscoveryFailure: { error in
+                await self.recordSetupFailure(error, phase: "discovery", attemptID: activeAttemptID)
+            },
+            onPreparationFailure: { error in
+                await self.recordSetupFailure(error, phase: "peer preparation", attemptID: activeAttemptID)
+            },
+            onClearFailure: {
+                await self.clearSetupFailure(attemptID: activeAttemptID)
+            }
+        )
     }
 
     /// The Front node cannot host a useful Service, but the P2P session protocol
@@ -1958,6 +2359,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     func stop() async {
         stopped = true
+        setupFailures.clear()
         uploads.removeAll()
         publishedRuntimeID.withLock { $0 = nil }
         replyPeerMonitor?.cancel()

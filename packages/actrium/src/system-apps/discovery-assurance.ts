@@ -8,10 +8,11 @@ export type AssuranceScope = {
   discoveryId: string;
 };
 
-export type AssuranceStatus = 'VERIFIED_GREEN' | 'PRECHECK_GREEN' | 'PRECHECK_YELLOW' | 'PRECHECK_RED' | 'UNVERIFIED';
+export const assuranceStatuses = ['CONTROLLED', 'PRECHECK_CONTROLLED', 'UNKNOWN', 'UNCONTROLLED'] as const;
+export type AssuranceStatus = typeof assuranceStatuses[number];
 export type Finding = {
   code: string;
-  result: 'CONTROLLED' | 'PRECHECK_CONTROLLED' | 'UNKNOWN' | 'UNCONTROLLED';
+  result: AssuranceStatus;
   capabilityId?: string;
 };
 export type Health = { status: AssuranceStatus; unavailableCode?: string; validUntilMs?: number | null };
@@ -45,7 +46,7 @@ export type AssuranceBridge = {
 export const assuranceReasons: Record<string, string> = {
   NATIVE_RUNTIME: 'Native workload',
   UNKNOWN_PROFILE: 'Unknown workload profile',
-  UNKNOWN_HOST_CAPABILITY_CATALOG: 'Host build or capability catalog could not be verified',
+  UNKNOWN_HOST_CAPABILITY_CATALOG: 'Host capability catalog could not be verified',
   UNIMPLEMENTED_HOST_CAPABILITY: 'Host capability is not implemented',
   POSSIBLE_EGRESS: 'Capability may send data outside the Actr system',
   UI_OUTPUT: 'Keel declares interface output',
@@ -86,9 +87,13 @@ export function sameScope(a: AssuranceScope, b: AssuranceScope): boolean {
 }
 
 export function effectiveHealth<T extends Health>(health: T | null | undefined, now: number): T | Health {
-  if (!health) return { status: 'UNVERIFIED' };
+  if (!health) return { status: 'UNKNOWN' };
   if (typeof health.validUntilMs === 'number' && health.validUntilMs <= now) {
-    return { status: 'UNVERIFIED', unavailableCode: 'ASSURANCE_EXPIRED' };
+    return { status: 'UNKNOWN', unavailableCode: 'ASSURANCE_EXPIRED' };
+  }
+  // An unrecognized bridge value must never contribute to a passing summary.
+  if (!assuranceStatuses.includes(health.status)) {
+    return { status: 'UNKNOWN', unavailableCode: 'ASSURANCE_INVALID' };
   }
   return health;
 }

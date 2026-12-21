@@ -58,8 +58,8 @@ impl Command for VerifierArgs {
                 let manifest = match (actrium_app, actrium_windows_dir) {
                     (Some(app), _) => keel_host_manifest(app)?,
                     (_, Some(directory)) => keel_windows_host_manifest(directory)?,
-                    (None, None) if *oci => oci_host_manifest(&std::env::current_exe()?)?,
-                    (None, None) => wasm_host_manifest(&std::env::current_exe()?)?,
+                    (None, None) if *oci => oci_host_manifest(),
+                    (None, None) => wasm_host_manifest(),
                 };
                 println!("{}", serde_json::to_string_pretty(&manifest)?);
             }

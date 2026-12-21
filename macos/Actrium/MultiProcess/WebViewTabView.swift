@@ -765,9 +765,18 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
         dismissAutofillPopover()
     }
 
+    /// True when the web view has never committed a document (its first load
+    /// failed, was cancelled, or never started). `webView.reload()` is a no-op
+    /// in that state because there is no back/forward item to reload.
+    private var hasNoCommittedPage: Bool {
+        webView.backForwardList.currentItem == nil && !webView.isLoading
+    }
+
     func loadIfNeeded(_ url: URL) {
-        // Just... URL Reload when the real change
-        if loadedURL != url {
+        // Load when the URL really changes, or when a previous attempt left
+        // the web view empty (e.g. a restored tab whose first load failed or
+        // was cancelled) — otherwise loadedURL would block every retry.
+        if loadedURL != url || hasNoCommittedPage {
             loadedURL = url
             let request = URLRequest(url: url)
             webView.load(request)
@@ -793,7 +802,16 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
 
     func goBack() { webView.goBack() }
     func goForward() { webView.goForward() }
-    func reload() { webView.reload() }
+    func reload(fallbackURL: URL? = nil) {
+        // An empty web view has nothing to reload; start the load instead.
+        if hasNoCommittedPage, let url = fallbackURL ?? loadedURL ?? lastKnownURL {
+            loadedURL = url
+            NSLog("🌐 WebViewHolder: reload on empty web view, loading %@", url.absoluteString)
+            webView.load(URLRequest(url: url))
+            return
+        }
+        webView.reload()
+    }
     func stopLoading() { webView.stopLoading() }
 
     // MARK: - Web Inspector
@@ -2022,6 +2040,11 @@ struct FocusedWebOverlay: View {
     /// From Global Manager Get Lasting WebViewHolder
     private let holder: WebViewHolder
 
+    private struct LoadKey: Equatable {
+        let tabId: UUID
+        let url: URL
+    }
+
     init(tab: Tab, url: URL, viewportSize: CGSize,
          onNavigationFinished: ((String?, URL?) -> Void)? = nil,
          onURLChanged: ((URL?) -> Void)? = nil,
@@ -2057,15 +2080,20 @@ struct FocusedWebOverlay: View {
     var body: some View {
         // Do Not Use any @Published/@ObservedObjectAvoid SwiftUI Update Cycle
         // WKWebView Shows the load status on your own
+        // 🔑 Trigger the load per (tab, url) pair. The overlay keeps its SwiftUI
+        // identity when the focused tab switches directly (A → B), so a plain
+        // .onAppear placed outside `.id(tab.id)` never fires for B, and
+        // .onChange(of: url) misses tabs that share a URL. A restored tab whose
+        // web view was never loaded then stays blank until a manual refresh.
+        // `.task(id:)` re-runs whenever the focused tab or its URL changes.
+        let holder = self.holder
+        let url = self.url
         PersistentWebView(holder: holder, size: viewportSize)
             .id(tab.id)
             .frame(width: viewportSize.width, height: viewportSize.height)
             .background(Color.white)
-            .onAppear {
+            .task(id: LoadKey(tabId: tab.id, url: url)) {
                 holder.loadIfNeeded(url)
-            }
-            .onChange(of: url) { _, newURL in
-                holder.loadIfNeeded(newURL)
             }
     }
 }

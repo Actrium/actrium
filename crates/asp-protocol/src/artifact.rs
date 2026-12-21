@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{Artifact, WorkloadConfig};
 use actr_pack::egress::{HttpScheme, HttpsPermission};
-use actr_protocol::managed_egress::{ManagedHttpTerminal, ManagedHttpsStream};
+use actr_protocol::managed_egress::{ManagedHttpTerminal, ManagedHttpsStream, StreamBinding};
 
 pub fn validate_digest(digest: &str) -> Result<()> {
     ensure!(
@@ -154,23 +154,28 @@ impl NetworkGrants {
                 "required terminal `{alias}` has no usable workload HTTP binding"
             );
             return Ok(());
-        } else if rule.streaming {
-            self.streaming_https.insert(
-                alias.into(),
-                ManagedHttpsStream {
-                    url: rule.url.clone(),
-                    method: rule.method.clone(),
-                    data_classes: rule.data_classes.clone(),
-                    bearer_token_env: rule.bearer.then(|| stream_bearer_env(digest, alias)),
-                },
-            );
-            return Ok(());
-        } else if rule.method == "GET" && rule.data_classes == ["public"] {
-            self.public_https.insert(alias.into(), rule.url.clone());
-            return Ok(());
         } else {
             &rule.url
         };
+        if rule.streaming {
+            let stream_binding = bound_url.map(|_| StreamBinding::for_terminal(rule.bearer));
+            self.streaming_https.insert(
+                alias.into(),
+                ManagedHttpsStream {
+                    url: url.into(),
+                    method: rule.method.clone(),
+                    data_classes: rule.data_classes.clone(),
+                    stream_binding,
+                    bearer_token_env: (stream_binding.is_none() && rule.bearer)
+                        .then(|| stream_bearer_env(digest, alias)),
+                },
+            );
+            return Ok(());
+        }
+        if bound_url.is_none() && rule.method == "GET" && rule.data_classes == ["public"] {
+            self.public_https.insert(alias.into(), rule.url.clone());
+            return Ok(());
+        }
         self.http_terminals.insert(
             alias.into(),
             ManagedHttpTerminal {
@@ -187,6 +192,36 @@ impl NetworkGrants {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bound_streams_never_inherit_an_environment_or_unary_grant() -> Result<()> {
+        let mut rule: HttpsPermission = toml::from_str(
+            r#"
+            scheme = "https"
+            destination = "deployment"
+            method = "GET"
+            data_classes = ["public"]
+            required = true
+            streaming = true
+        "#,
+        )?;
+        for bearer in [false, true] {
+            rule.bearer = bearer;
+            for url in ["https://a.example.org/feed", "https://b.example.org/feed"] {
+                let mut grants = NetworkGrants::default();
+                grants.add_terminal("events", &rule, Some(url), "digest")?;
+                let grant = &grants.streaming_https["events"];
+                assert_eq!(grant.url, url);
+                assert_eq!(
+                    grant.stream_binding,
+                    Some(StreamBinding::for_terminal(bearer))
+                );
+                assert!(grant.bearer_token_env.is_none());
+                assert!(grants.http_terminals.is_empty() && grants.public_https.is_empty());
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn fixed_https_post_needs_no_workload_binding() -> Result<()> {

@@ -107,6 +107,15 @@ package-sha256 = "WHOLE_SIGNED_ARCHIVE_SHA256"
 allowed-capabilities = ["actr.receive"]
 ```
 
+Guest stdout and stderr are disabled by default. To enable them, add
+`host:oci.guest-log` to both the package's `required-capabilities` and the
+deployment's `allowed-capabilities`. Hyper forwards the two streams to its
+tracing subscriber with the container instance and stream name; their final
+destination and retention follow the Hyper logging configuration. Log chunks
+can be dropped under load, and are not a reliable transport. Without the grant,
+writes to the inherited stdout and stderr descriptors fail. Hyper's own logs
+remain available.
+
 The file also needs the usual Issuer, signaling, and Realm configuration.
 Set `memory-limit-bytes` under `[hyper.oci]` to a positive hard memory limit
 for the Guest. The default is 256 MiB. Use `swap-limit-bytes = 0` to disable

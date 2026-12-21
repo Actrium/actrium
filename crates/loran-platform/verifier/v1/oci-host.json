@@ -1,0 +1,18 @@
+{
+  "workload_profile": "actr.container/1",
+  "catalog": {
+    "capabilities": {
+      "actr.call": true,
+      "actr.receive": true,
+      "actr.stream.receive": true,
+      "actr.stream.send": true,
+      "fs.data.read-only": true,
+      "fs.data.read-write": true,
+      "host:oci.guest-log": true,
+      "net.http": true,
+      "net.https": true
+    },
+    "aliases": {},
+    "components": []
+  }
+}

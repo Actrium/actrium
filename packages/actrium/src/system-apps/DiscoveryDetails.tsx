@@ -35,7 +35,7 @@ function Verdict({ health, code }: { health: Health; code?: string }) {
   return <>
     <View style={styles.row}>
       <Indicator id="detail-status" health={health} />
-      <Text style={styles.text}>{(appearance[health.status] ?? appearance.UNVERIFIED).label}</Text>
+      <Text style={styles.text}>{(appearance[health.status] ?? appearance.UNKNOWN).label}</Text>
     </View>
     {reason && <Text selectable style={styles.text}>{assuranceReasons[reason] ?? reason}</Text>}
   </>;
@@ -110,7 +110,7 @@ function Contents(props: Props) {
     <Text style={styles.text}>
       {summary.coveredPackages}/{packages.length} packages covered · {summary.currentConclusions}/{summary.totalInstances} instances with signed conclusions
     </Text>
-    {summary.red.map(({ id, packageReference }) => (
+    {summary.uncontrolled.map(({ id, packageReference }) => (
       <Pressable key={id} accessibilityRole="button"
         onPress={() => inspect({ kind: 'Node', reference: packageReference, id })}>
         <Text style={styles.action}>View finding · {packageReference} · {id}</Text>
@@ -179,9 +179,9 @@ function Contents(props: Props) {
     : props.discovering ? 'Discovering instances…'
     : item.lookup?.errorMessage || (item.lookup ? 'No instances discovered' : 'Instances unchecked');
   return <>
-    {!instance && !item.instances.length && <Verdict health={{ status: 'UNVERIFIED' }} />}
+    {!instance && !item.instances.length && <Verdict health={{ status: 'UNKNOWN' }} />}
     {health && <Verdict health={health} code={health.unavailableCode ??
-      (health.status === 'UNVERIFIED' && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined)} />}
+      (!row && health.status === 'UNKNOWN' && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined)} />}
     {findings}
     {item.shared?.ids.map(id => (
       <Pressable key={id} accessibilityRole="button" onPress={() => inspect({ kind: 'Candidate', id })}>

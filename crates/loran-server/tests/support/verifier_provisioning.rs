@@ -93,7 +93,7 @@ impl Instance {
         )
         .unwrap();
         let mut mismatched = rules.clone();
-        mismatched.host_catalogs[0].host_build_digest = "00".repeat(32);
+        mismatched.host_catalogs[0].catalog_digest = "00".repeat(32);
         fs::write(
             dir.join("mismatched-rules.json"),
             serde_json::to_vec(&mismatched).unwrap(),
@@ -424,7 +424,6 @@ async fn start_with_default() -> DefaultFixture {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: vec![HostPolicy {
             workload_profile: KEEL_PROFILE.into(),
-            host_build_digest: hex::encode(keel.build_digest()),
             catalog_digest: hex::encode(keel.catalog_digest()),
             capability_classes: [("service.call".into(), CapabilityClass::NoEgress)].into(),
         }],
@@ -712,6 +711,119 @@ async fn verifier_admin_requires_the_current_signer_key_without_creating_it() {
             .await
             .unwrap(),
         0
+    );
+}
+
+#[test]
+fn bundled_policy_matches_engine_enabled_service_catalogs() {
+    use actr_hyper::verifier::{oci_host_manifest, wasm_host_manifest};
+    use platform::config::verifier::VerifierConfig;
+
+    let config = VerifierConfig {
+        default_policy: Some("bundled-v1".into()),
+        ..Default::default()
+    };
+    let policies = config.load(std::path::Path::new("."), String::new());
+    let policy = policies.default_policy().unwrap().1.unwrap();
+    for mut host in [wasm_host_manifest(), oci_host_manifest()] {
+        // Engine support depends on build flags and the target OS of the test runner.
+        for enabled in host.catalog.capabilities.values_mut() {
+            *enabled = true;
+        }
+        assert!(
+            policy
+                .catalog(&host.workload_profile, &host.catalog_digest())
+                .is_some()
+        );
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn bundled_policy_serves_keel_without_deployed_manifests() {
+    let publisher = SigningKey::from_bytes(&[91; 32]);
+    let front = signed_front_archive(FRONT, SERVICE, &["service.call"], &["Text"], &publisher);
+    let service = signed_service_archive(SERVICE, &["actr.receive"], true, &publisher);
+    let harness = LoranHarness::start_configured(
+        DEFAULT_TOKEN_TTL,
+        None,
+        false,
+        true,
+        false,
+        None,
+        |dir, config, _| {
+            let mut file = fs::OpenOptions::new().append(true).open(config).unwrap();
+            writeln!(
+                file,
+                "\n[services.verifier]\ndefault_policy = \"bundled-v1\""
+            )
+            .unwrap();
+            for (name, bytes) in [(FRONT, &front), (SERVICE, &service)] {
+                let path = dir.join(format!("{name}.actr"));
+                fs::write(&path, bytes).unwrap();
+                writeln!(
+                    file,
+                    "[[services.packages.artifacts]]\npath = {path:?}\npublisher_public_key = {:?}",
+                    base64::engine::general_purpose::STANDARD
+                        .encode(publisher.verifying_key().as_bytes())
+                )
+                .unwrap();
+            }
+        },
+    )
+    .await;
+    let client = test_http_client();
+    let base = harness.base_url();
+    let token = admin_token(&client, &base).await;
+    let rules = PrecheckPolicy::parse(include_bytes!(
+        "../../../loran-platform/verifier/v1/rules.json"
+    ))
+    .unwrap();
+    let ready = admin_ready(&client, &base, &token).await;
+    assert_eq!(
+        ready["default_policy"],
+        json!({"version":"bundled-v1", "digest":hex::encode(rules.digest())})
+    );
+    let mut body = package_selection(&base, &front, &service);
+    body["app_id"] = json!(REALM);
+    body["application_template_id"] = json!("precheck");
+    let created = create_provider_realm_with(&client, &base, &token, body).await;
+    let label = "bundled-verifier";
+    assert_eq!(
+        join(
+            &base,
+            REALM,
+            created["owner_invite"].as_str().unwrap(),
+            label
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let reporter = Reporter::register(&harness, REALM, &front, &publisher, label).await;
+    let host = parse_host_manifest(include_bytes!(
+        "../../../loran-platform/verifier/v1/keel-host.json"
+    ))
+    .unwrap();
+    let mut evidence = reporter.evidence(1, &front, &host, &rules, &["service.call"], &["Text"]);
+    assert_eq!(
+        reporter.submit(&evidence).await.claims.unwrap().result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+    // Older clients still sign the optional build field. It cannot affect the verdict.
+    evidence.state.as_mut().unwrap().revision = 2;
+    evidence.host.as_mut().unwrap().host_build_digest = Some(vec![42; 32].into());
+    refresh_digest(&mut evidence);
+    assert_eq!(
+        reporter.submit(&evidence).await.claims.unwrap().result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+    evidence.state.as_mut().unwrap().revision = 3;
+    evidence.capabilities.as_mut().unwrap().catalog_digest = Some(vec![0; 32].into());
+    refresh_digest(&mut evidence);
+    assert_eq!(
+        reporter.submit(&evidence).await.claims.unwrap().result,
+        AssuranceResult::Unknown as i32
     );
 }
 
@@ -1070,7 +1182,8 @@ async fn verifier_checks_published_oci_permissions_and_rechecks_trust() {
     let mut manifest = image_fixture(dir.path(), diff_id);
     manifest.actr.publisher = PUBLISHER.into();
     manifest.actr.name = SERVICE.into();
-    manifest.host.required_capabilities = vec![ACTR_RECEIVE.into()];
+    manifest.host.required_capabilities =
+        vec![ACTR_RECEIVE.into(), OCI_GUEST_LOG_CAPABILITY.into()];
     let mut proto = manifest.files[0].clone();
     proto.path = "contracts/ping.proto".into();
     proto.role = "contract".into();
@@ -1111,19 +1224,18 @@ async fn verifier_checks_published_oci_permissions_and_rechecks_trust() {
 async fn check_published_service(
     publisher: &SigningKey,
     service_archive: Vec<u8>,
-    mut service_host: HostManifest,
+    service_host: HostManifest,
     implicit: &str,
     class: Option<CapabilityClass>,
 ) {
     let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], publisher);
-    let mut keel = host(KEEL_PROFILE, &[("service.call", true)]);
+    let keel = host(KEEL_PROFILE, &[("service.call", true)]);
     let rules = PrecheckPolicy {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: [&keel, &service_host]
             .into_iter()
             .map(|host| HostPolicy {
                 workload_profile: host.workload_profile.clone(),
-                host_build_digest: "*".into(),
                 catalog_digest: hex::encode(host.catalog_digest()),
                 capability_classes: host
                     .catalog
@@ -1212,12 +1324,6 @@ async fn check_published_service(
     )
     .unwrap();
     let config = profile.verifier.unwrap();
-    // Both nodes have been rebuilt since deployment, with unchanged catalogs.
-    for host in [&mut keel, &mut service_host] {
-        *host.artifacts.values_mut().next().unwrap() = HostArtifact::File {
-            sha256: "42".repeat(32),
-        };
-    }
     let evidence = front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
     let service_evidence = service.evidence(
         1,
@@ -1272,7 +1378,7 @@ async fn check_published_service(
         )
         .await;
     }
-    // Report every signed permission while omitting only the implicit Host output.
+    // Report every signed permission while omitting the checked capability.
     let omitted = service.evidence(
         2,
         &service_archive,

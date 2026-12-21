@@ -79,7 +79,7 @@ export function summarizeDiscovery(
 ) {
   const byId = new Map(rows.map(row => [row.actrId, row]));
   const instances = new Map<string, Health>();
-  const red: { id: string; packageReference: string }[] = [];
+  const uncontrolled: { id: string; packageReference: string }[] = [];
   let currentConclusions = 0;
   let coveredPackages = 0;
   const shared = new Set<SharedCandidates>();
@@ -94,7 +94,7 @@ export function summarizeDiscovery(
     );
     const result = effectiveHealth(row, now);
     const health: Health = current && !unconfirmed ? result : {
-      status: 'UNVERIFIED', unavailableCode: result.unavailableCode
+      status: 'UNKNOWN', unavailableCode: result.unavailableCode
         ?? (current && unconfirmed ? 'PACKAGE_UNCONFIRMED' : undefined),
     };
     instances.set(id, health);
@@ -105,10 +105,10 @@ export function summarizeDiscovery(
     for (const { id, connected } of item.instances) {
       // Authenticated endpoints are bound by the channel. Type-only
       // candidates need package proof to affect the application verdict.
-      if (record(id, !connected).status === 'PRECHECK_RED') red.push({ id, packageReference: item.reference });
+      if (record(id, !connected).status === 'UNCONTROLLED') uncontrolled.push({ id, packageReference: item.reference });
     }
     if (item.lookup && !item.lookup.errorMessage && !item.lookup.limitReached && item.instances.length > 0
-      && item.instances.every(({ id }) => instances.get(id)?.status !== 'UNVERIFIED')) {
+      && item.instances.every(({ id }) => instances.get(id)?.status !== 'UNKNOWN')) {
       coveredPackages += 1;
     }
   }
@@ -118,16 +118,14 @@ export function summarizeDiscovery(
     for (const id of group.ids) record(id, false);
   }
   const results = Array.from(instances.values(), health => health.status);
-  let status: AssuranceStatus = 'UNVERIFIED';
-  if (red.length) status = 'PRECHECK_RED';
+  let status: AssuranceStatus = 'UNKNOWN';
+  if (uncontrolled.length) status = 'UNCONTROLLED';
   else if (!shared.size && packages.length > 0 && coveredPackages === packages.length) {
-    if (results.includes('PRECHECK_YELLOW')) status = 'PRECHECK_YELLOW';
-    else if (results.includes('PRECHECK_GREEN')) status = 'PRECHECK_GREEN';
-    else status = 'VERIFIED_GREEN';
+    status = results.includes('PRECHECK_CONTROLLED') ? 'PRECHECK_CONTROLLED' : 'CONTROLLED';
   }
   return {
     instanceHealth: instances, shared: [...shared], health: { status },
-    coveredPackages, currentConclusions, totalInstances: instances.size, red,
+    coveredPackages, currentConclusions, totalInstances: instances.size, uncontrolled,
   };
 }
 

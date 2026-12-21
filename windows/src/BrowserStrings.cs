@@ -111,7 +111,6 @@ internal static class BrowserStrings
             ["status.newWindowBlocked"] = "Blocked unsafe new window",
             ["status.addressInvalid"] = "Enter a valid URL or search query",
             ["status.addressNotNormalizable"] = "Enter a valid URL",
-            ["status.tabNotReady"] = "Tab is not ready",
 
             // Windows and tabs
             ["status.newWindowUnavailable"] = "Opened a new tab because window management is unavailable",

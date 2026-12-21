@@ -1,33 +1,24 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { EdgeOverlay, EdgeStroke } from './DiscoveryWires';
-import type { AssuranceStatus, Health } from './discovery-assurance';
+import { assuranceStatuses, type AssuranceStatus, type Health } from './discovery-assurance';
 import {
   cardHeight, cardWidth, edgeSegments, linksAt, topologyLayout,
   type DiscoveredPackage, type DiscoveryConnection, type Inspection, type Summary,
 } from './discovery-graph';
 
-// A missing conclusion and a negative one share the warning color, never
-// the underlying Verifier result or the explanation in the inspector.
-const warning = { color: '#ff837a', fill: '#3c242a' };
 export const appearance = {
-  VERIFIED_GREEN: { color: '#17ad70', fill: '#103d30', label: 'Verified controlled' },
-  PRECHECK_GREEN: { color: '#adf2b9', fill: '#253e32', label: 'Package precheck passed (Host unverified)' },
-  PRECHECK_YELLOW: { color: '#ffd36c', fill: '#403523', label: 'Native workload' },
-  PRECHECK_RED: { ...warning, label: 'Permission precheck failed' },
-  UNVERIFIED: { ...warning, label: 'Unverified' },
-};
+  CONTROLLED: { color: '#17ad70', fill: '#103d30', label: 'Controlled' },
+  PRECHECK_CONTROLLED: { color: '#adf2b9', fill: '#253e32', label: 'Precheck Controlled' },
+  UNKNOWN: { color: '#ffd36c', fill: '#403523', label: 'Unknown' },
+  UNCONTROLLED: { color: '#ff837a', fill: '#3c242a', label: 'Uncontrolled' },
+} satisfies Record<AssuranceStatus, { color: string; fill: string; label: string }>;
 
 export function Indicator({ health, id }: { health?: Health; id: string }) {
-  const tone = appearance[health?.status ?? 'UNVERIFIED'] ?? appearance.UNVERIFIED;
+  const tone = appearance[health?.status ?? 'UNKNOWN'] ?? appearance.UNKNOWN;
   return <View testID={id} accessibilityLabel={tone.label}
     style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: tone.color }} />;
 }
-
-const legend: [AssuranceStatus, string][] = [
-  ['VERIFIED_GREEN', 'Verified'], ['PRECHECK_GREEN', 'Prechecked'],
-  ['PRECHECK_YELLOW', 'Native'], ['PRECHECK_RED', 'Risk or unverified'],
-];
 
 type Props = {
   packages: DiscoveredPackage[];
@@ -109,7 +100,7 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
                     {nodes.map((instance, index) => {
                       const id = instance?.id;
                       const health = id ? summary.instanceHealth.get(id) : undefined;
-                      const tone = appearance[health?.status ?? 'UNVERIFIED'] ?? appearance.UNVERIFIED;
+                      const tone = appearance[health?.status ?? 'UNKNOWN'] ?? appearance.UNKNOWN;
                       const title = !id && item.shared ? item.reference : many ? name + ' · ' + (index + 1) : name;
                       const key = id ?? 'missing-' + item.reference;
                       return (
@@ -149,10 +140,10 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
       </View>
       <View style={styles.tools}>
         <View style={styles.legend}>
-          {legend.map(([status, label]) => (
+          {assuranceStatuses.map(status => (
             <View key={status} style={styles.row}>
               <Indicator health={{ status }} id={'key-' + status} />
-              <Text style={styles.caption}>{label}</Text>
+              <Text style={styles.caption}>{appearance[status].label}</Text>
             </View>
           ))}
         </View>

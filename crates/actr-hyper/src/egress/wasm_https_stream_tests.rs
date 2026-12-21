@@ -110,6 +110,7 @@ async fn local_sse(
                     content_length = Some(value.trim().parse::<usize>().unwrap());
                 }
                 if name.eq_ignore_ascii_case("authorization") {
+                    assert!(authorization.is_none(), "duplicate authorization header");
                     authorization = Some(value.trim().to_owned());
                 }
             }
@@ -242,7 +243,7 @@ async fn scoped_workload(
             files: Vec::new(),
         }],
     };
-    let mut broker = EgressBroker::new(
+    let broker = EgressBroker::new(
         Arc::new(Policy {
             url,
             alias: alias.into(),
@@ -253,6 +254,10 @@ async fn scoped_workload(
         contract,
         Some(&lock),
     );
+    instantiate(broker, fixture).await
+}
+
+async fn instantiate(mut broker: EgressBroker, fixture: HttpsFixture) -> WasmWorkloadV2 {
     broker.https_fixture = Some(fixture);
     let host = WasmHost::compile_with_limits(
         include_bytes!(env!("ACTR_WASM_FIXTURE")),
@@ -262,6 +267,53 @@ async fn scoped_workload(
     host.instantiate_scoped(None, Some(Arc::new(broker)))
         .await
         .unwrap()
+}
+
+fn deployment_broker(url: String, credential: Option<&str>) -> EgressBroker {
+    use actr_pack::deployment::ResolvedHttp;
+    use actr_pack::egress::{DestinationMode, HttpScheme};
+    let bearer = credential.is_some();
+    let grant = ManagedHttpsStream {
+        url: url.clone(),
+        method: "POST".into(),
+        data_classes: vec!["private".into()],
+        bearer_token_env: None,
+        stream_binding: Some(StreamBinding::for_terminal(bearer)),
+    };
+    let rule = HttpsPermission {
+        destination: Some(DestinationMode::Deployment),
+        scheme: Some(HttpScheme::Https),
+        url: String::new(),
+        method: grant.method.clone(),
+        data_classes: grant.data_classes.clone(),
+        streaming: true,
+        required: true,
+        bearer,
+    };
+    let digest = "bb".repeat(32);
+    let policy = ManagedActrEgress {
+        realm: "test@example.org".into(),
+        source_sha256: digest.clone(),
+        dependencies: BTreeMap::new(),
+        public_https: BTreeMap::new(),
+        http_terminals: BTreeMap::new(),
+        streaming_https: BTreeMap::from([("model".into(), grant)]),
+    };
+    let contract = PackagePrivacyContract {
+        sha256: "cc".repeat(32),
+        egress: EgressPermissions {
+            https: BTreeMap::from([("model".into(), rule)]),
+            ..Default::default()
+        },
+        dependency_digests: BTreeMap::new(),
+    };
+    EgressBroker::new(Arc::new(policy), digest, contract, None).with_http(BTreeMap::from([(
+        "model".into(),
+        ResolvedHttp {
+            url,
+            credential: credential.map(str::to_owned),
+        },
+    )]))
 }
 
 fn reject_legacy_operation() -> HostAbiFn {
@@ -422,6 +474,89 @@ fn wasm_https_stream_authentication_and_caller_scope() {
             ));
             server.await.unwrap();
         });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_stream_delivers_incrementally_and_closes_upstream() {
+    let host = reject_legacy_operation();
+    for (credential, auth) in [
+        (Some("instance-token"), Some("Bearer instance-token")),
+        (None, None),
+    ] {
+        let (first, wait_for_first) = oneshot::channel();
+        let (fixture, server, mut received) =
+            local_sse(auth, credential.map(|_| wait_for_first)).await;
+        let url = format!("https://localhost:{}/responses", fixture.address.port());
+        let mut workload = instantiate(deployment_broker(url, credential), fixture).await;
+        let handle = dispatch(
+            &mut workload,
+            "test/https-stream-open",
+            b"request-body".to_vec(),
+            2,
+            &host,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            received.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(
+            dispatch(
+                &mut workload,
+                "test/https-stream-read",
+                read_payload(&handle, 0),
+                3,
+                &host
+            )
+            .await
+            .is_err()
+        );
+        let mut first = Some(first);
+        let mut cursor = 0;
+        let mut data = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            assert!(Instant::now() < deadline, "stream did not finish");
+            let batch = dispatch(
+                &mut workload,
+                "test/https-stream-read",
+                read_payload(&handle, cursor),
+                2,
+                &host,
+            )
+            .await
+            .unwrap();
+            if credential.is_none() {
+                // Leave this response pending and verify close reaches the socket.
+                tokio::time::timeout(Duration::from_secs(5), received)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                break;
+            }
+            cursor = u64::from_le_bytes(batch[..8].try_into().unwrap());
+            data.extend_from_slice(&batch[9..]);
+            if data == FIRST_EVENT
+                && let Some(first) = first.take()
+            {
+                assert_eq!(batch[8], 0);
+                first.send(()).unwrap();
+            }
+            if batch[8] == 1 {
+                assert_eq!(data, [FIRST_EVENT, SECOND_EVENT].concat());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        dispatch(&mut workload, "test/https-stream-close", handle, 2, &host)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -605,6 +740,23 @@ async fn store_rebuild_preserves_the_other_callers_dispatched_stream_outcome() {
     let (fixture, server, request_received) = local_sse(None, None).await;
     let mut workload = scoped_workload(fixture, CancellationToken::new(), false, "model").await;
     let bridge = reject_legacy_operation();
+    let lifecycle = InvocationContext {
+        self_id: ActrId {
+            realm: "test@example.org".into(),
+            serial_number: 1,
+        },
+        caller_id: None,
+        request_id: "test:start".into(),
+    };
+    let lifecycle_bridge: HostAbiFn = Arc::new(|_| Box::pin(async { HostOperationResult::Done }));
+    workload
+        .call_on_start(lifecycle.clone(), &lifecycle_bridge)
+        .await
+        .unwrap();
+    workload
+        .call_on_ready(lifecycle, &lifecycle_bridge)
+        .await
+        .unwrap();
     let handle = dispatch(
         &mut workload,
         "test/https-stream-open",
@@ -652,6 +804,12 @@ async fn store_rebuild_preserves_the_other_callers_dispatched_stream_outcome() {
         .expect("the old Store must close its upstream connection")
         .unwrap();
 
+    assert_eq!(
+        dispatch(&mut workload, "test/stateful", Vec::new(), 3, &bridge)
+            .await
+            .unwrap(),
+        0u32.to_le_bytes()
+    );
     assert!(matches!(
         dispatch(
             &mut workload,

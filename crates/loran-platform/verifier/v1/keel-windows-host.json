@@ -1,0 +1,159 @@
+{
+  "workload_profile": "keel.guest/1",
+  "catalog": {
+    "capabilities": {
+      "host:assets.read": false,
+      "host:camera.capturePhoto": false,
+      "host:clipboard.write": true,
+      "host:external-link.open": false,
+      "host:file-export.save": true,
+      "host:file-import.openPreview": true,
+      "host:file-import.pick": true,
+      "host:file-import.read": true,
+      "host:file-import.release": true,
+      "host:file-import.thumbnail": true,
+      "host:local-storage.getItem": true,
+      "host:local-storage.removeItem": true,
+      "host:local-storage.replaceItems": true,
+      "host:local-storage.setItem": true,
+      "host:location.getCurrentPosition": false,
+      "host:microphone.record": false,
+      "host:navigate.navigate": false,
+      "host:net.request": false,
+      "host:notifications.show": false,
+      "host:service-stream.closeUpload": true,
+      "host:service-stream.onChunk": true,
+      "host:service-stream.register": true,
+      "host:service-stream.send": true,
+      "host:service-stream.unregister": true,
+      "host:share.share": false,
+      "host:speech.onInterimResult": false,
+      "host:speech.onStateChange": false,
+      "host:speech.recognize": false,
+      "host:speech.stop": false,
+      "host:tab.setTitle": true,
+      "host:tts.speak": false,
+      "host:tts.stop": false,
+      "service.call": true,
+      "service.on": true,
+      "service.tell": false,
+      "system:diagnostics.view": false
+    },
+    "aliases": {
+      "actr.call": [
+        "service.call"
+      ],
+      "host:assets": [
+        "host:assets.read"
+      ],
+      "host:camera": [
+        "host:camera.capturePhoto"
+      ],
+      "host:clipboard": [
+        "host:clipboard.write"
+      ],
+      "host:clipboard.writeText": [
+        "host:clipboard.write"
+      ],
+      "host:external-link": [
+        "host:external-link.open"
+      ],
+      "host:file-export": [
+        "host:file-export.save"
+      ],
+      "host:file-import": [
+        "host:file-import.openPreview",
+        "host:file-import.pick",
+        "host:file-import.read",
+        "host:file-import.release",
+        "host:file-import.thumbnail"
+      ],
+      "host:local-storage": [
+        "host:local-storage.getItem",
+        "host:local-storage.removeItem",
+        "host:local-storage.replaceItems",
+        "host:local-storage.setItem"
+      ],
+      "host:location": [
+        "host:location.getCurrentPosition"
+      ],
+      "host:microphone": [
+        "host:microphone.record"
+      ],
+      "host:navigate": [
+        "host:navigate.navigate"
+      ],
+      "host:net": [
+        "host:net.request"
+      ],
+      "host:notifications": [
+        "host:notifications.show"
+      ],
+      "host:service": [
+        "service.call",
+        "service.on",
+        "service.tell"
+      ],
+      "host:service-stream": [
+        "host:service-stream.closeUpload",
+        "host:service-stream.onChunk",
+        "host:service-stream.register",
+        "host:service-stream.send",
+        "host:service-stream.unregister"
+      ],
+      "host:service.call": [
+        "service.call"
+      ],
+      "host:service.on": [
+        "service.on"
+      ],
+      "host:service.tell": [
+        "service.tell"
+      ],
+      "host:share": [
+        "host:share.share"
+      ],
+      "host:speech": [
+        "host:speech.onInterimResult",
+        "host:speech.onStateChange",
+        "host:speech.recognize",
+        "host:speech.stop"
+      ],
+      "host:system-diagnostics": [
+        "system:diagnostics.view"
+      ],
+      "host:system-diagnostics.view": [
+        "system:diagnostics.view"
+      ],
+      "host:tab": [
+        "host:tab.setTitle"
+      ],
+      "host:tts": [
+        "host:tts.speak",
+        "host:tts.stop"
+      ],
+      "service": [
+        "service.call",
+        "service.on",
+        "service.tell"
+      ],
+      "system:diagnostics": [
+        "system:diagnostics.view"
+      ]
+    },
+    "components": [
+      "Button",
+      "FlatList",
+      "ImageAsset",
+      "Menu",
+      "ScrollView",
+      "Select",
+      "Supramark",
+      "Svg",
+      "Switch",
+      "Text",
+      "TextInput",
+      "View"
+    ]
+  }
+}

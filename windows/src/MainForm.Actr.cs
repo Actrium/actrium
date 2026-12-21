@@ -6,16 +6,6 @@ internal sealed partial class MainForm
 {
     private readonly HashSet<ActrTabSession> startingActrSessions = [];
 
-    private void FocusActiveContent()
-    {
-        if (activeTab?.RendererPresentation is { } presentation)
-            presentation.RequestFocus();
-        else if (activeTab?.IsShowingStartPage == true)
-            startPage.Focus();
-        else
-            activeTab?.WebView.Focus();
-    }
-
     private void ShowTabWebView(BrowserTab tab)
     {
         // Keep the WebView2 controller attached as tabs come in and out of view.
@@ -27,6 +17,7 @@ internal sealed partial class MainForm
 
     private void ShowWebContent(BrowserTab tab)
     {
+        var transferFocus = (tab.RendererPresentation is not null || tab.IsShowingStartPage) && ContentHasFocus(tab);
         if (tab.RendererPresentation is not null)
         {
             CancelSnapshotCapture(tab);
@@ -39,6 +30,8 @@ internal sealed partial class MainForm
         {
             startPage.Hide();
             ShowTabWebView(tab);
+            if (transferFocus)
+                DirectFocus(BrowserFocusTarget.Content);
         }
     }
 
@@ -134,6 +127,7 @@ internal sealed partial class MainForm
 
     private void CommitActrPresentation(BrowserTab tab, ActrTabSession session, bool recordVisit)
     {
+        var transferFocus = ContentHasFocus(tab) || (activeTab == tab && findBar.ContainsFocus);
         var previous = tab.ActrContent;
         tab.CloseLibrary();
         var wasLoading = tab.IsLoading;
@@ -161,8 +155,11 @@ internal sealed partial class MainForm
         }
         if (activeTab == tab)
         {
+            DismissFindBar();
             startPage.Hide();
             session.Presentation.Content.BringToFront();
+            if (transferFocus)
+                DirectFocus(BrowserFocusTarget.Content);
         }
         else
         {
