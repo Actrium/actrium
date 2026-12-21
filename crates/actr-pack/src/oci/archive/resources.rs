@@ -204,7 +204,7 @@ impl LocalPackage {
         )?;
         let mut archive = open_zip(source.try_clone()?)?;
         let metadata = read_metadata(&mut archive)?;
-        let verified = authenticate(&mut archive, metadata, key)?;
+        let verified = authenticate(&mut archive, &mut source, metadata, key)?;
         let RuntimePackageManifest::V2(package) = &verified.manifest;
         let mut resources = limits.resource_bytes;
         let mut staging_bytes = limits.staging_bytes;

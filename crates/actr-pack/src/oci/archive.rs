@@ -72,6 +72,7 @@ fn read_metadata(archive: &mut ZipArchive<File>) -> Result<InspectedActrPackage,
 
 fn authenticate(
     archive: &mut ZipArchive<File>,
+    file: &mut File,
     metadata: InspectedActrPackage,
     key: &VerifyingKey,
 ) -> Result<VerifiedRuntimePackage, PackError> {
@@ -81,7 +82,7 @@ fn authenticate(
     ValidatedActrIdentity::from_actr_type(manifest.actr_type())
         .map_err(|error| invalid(error.to_string()))?;
     let RuntimePackageManifest::V2(package) = &manifest;
-    verify_entries(archive, package)?;
+    verify_entries(archive, file, package)?;
     Ok(VerifiedRuntimePackage {
         manifest,
         manifest_raw: metadata.manifest_raw,
@@ -92,6 +93,7 @@ fn authenticate(
 
 pub struct OciArchive {
     archive: ZipArchive<File>,
+    file: File,
     metadata: InspectedActrPackage,
     digest: [u8; 32],
     limits: OciLimits,
@@ -119,10 +121,12 @@ impl OciArchive {
         let limits = limits.capped();
         let (digest, _) = hash_and_copy(source, &mut file, limits.archive_bytes)?;
         file.rewind()?;
+        let reader = file.try_clone()?;
         let mut archive = open_zip(file)?;
         let metadata = read_metadata(&mut archive)?;
         Ok(Self {
             archive,
+            file: reader,
             metadata,
             digest,
             limits,
@@ -144,7 +148,7 @@ impl OciArchive {
         public_key: &VerifyingKey,
         staging_parent: Option<&Path>,
     ) -> Result<VerifiedOciPackage, PackError> {
-        let verified = authenticate(&mut self.archive, self.metadata, public_key)?;
+        let verified = authenticate(&mut self.archive, &mut self.file, self.metadata, public_key)?;
         let RuntimePackageManifest::V2(package) = &verified.manifest;
         let staging = match staging_parent {
             Some(parent) => tempfile::tempdir_in(parent)?,
@@ -403,6 +407,9 @@ fn write_archive<W: Write + Seek, R: Read>(
 }
 
 fn declared_payloads(manifest: &ActrPackageManifest) -> Result<BTreeMap<&str, u64>, PackError> {
+    for entry in &manifest.files {
+        crate::egress::check_privacy_contract_role(entry)?;
+    }
     let files: BTreeMap<_, _> = manifest
         .files
         .iter()
@@ -424,10 +431,83 @@ fn declared_payloads(manifest: &ActrPackageManifest) -> Result<BTreeMap<&str, u6
     Ok(files)
 }
 
+fn has_zip64_extra(extra: &[u8]) -> bool {
+    let mut rest = extra;
+    while rest.len() >= 4 {
+        let id = u16::from_le_bytes([rest[0], rest[1]]);
+        let len = u16::from_le_bytes([rest[2], rest[3]]) as usize;
+        rest = &rest[4..];
+        if rest.len() < len {
+            return false;
+        }
+        if id == 0x0001 {
+            return true;
+        }
+        rest = &rest[len..];
+    }
+    false
+}
+
+fn read_data_descriptor_len(
+    file: &mut File,
+    offset: u64,
+    limit: u64,
+    crc32: u32,
+    size: u64,
+    is_zip64: bool,
+) -> Result<u64, PackError> {
+    let available = limit
+        .checked_sub(offset)
+        .ok_or_else(|| invalid("invalid ZIP data descriptor range"))?;
+    let max_len = if is_zip64 { 24usize } else { 16usize };
+    let min_len = max_len - 4;
+    require(
+        available >= min_len as u64,
+        "truncated or invalid ZIP data descriptor",
+    )?;
+    let read_len = available.min(max_len as u64) as usize;
+    let saved = file.stream_position()?;
+    let mut buf = [0u8; 24];
+    file.seek(SeekFrom::Start(offset))?;
+    let read_result = file.read_exact(&mut buf[..read_len]);
+    let _ = file.seek(SeekFrom::Start(saved));
+    read_result?;
+
+    let matches_fields = |body: &[u8]| -> bool {
+        if body.len() < 4 || u32::from_le_bytes(body[..4].try_into().unwrap()) != crc32 {
+            return false;
+        }
+        if is_zip64 {
+            body.len() == 20
+                && u64::from_le_bytes(body[4..12].try_into().unwrap()) == size
+                && u64::from_le_bytes(body[12..20].try_into().unwrap()) == size
+        } else {
+            let Ok(size32) = u32::try_from(size) else {
+                return false;
+            };
+            body.len() == 12
+                && u32::from_le_bytes(body[4..8].try_into().unwrap()) == size32
+                && u32::from_le_bytes(body[8..12].try_into().unwrap()) == size32
+        }
+    };
+    const SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x07, 0x08];
+    if read_len == max_len && buf[..4] == SIGNATURE && matches_fields(&buf[4..max_len]) {
+        Ok(max_len as u64)
+    } else if matches_fields(&buf[..min_len]) {
+        Ok(min_len as u64)
+    } else {
+        Err(invalid(
+            "ZIP data descriptor does not match central directory",
+        ))
+    }
+}
+
 fn verify_entries(
     archive: &mut ZipArchive<File>,
+    file: &mut File,
     manifest: &ActrPackageManifest,
 ) -> Result<(), PackError> {
+    let cd_start = archive.central_directory_start();
     let declared = declared_payloads(manifest)?;
     require(
         archive.len() == declared.len() + 2,
@@ -465,12 +545,33 @@ fn verify_entries(
                     .is_none_or(|mode| matches!(mode & 0o170000, 0 | 0o100000)),
             "unexpected OCI STORE entry",
         )?;
-        spans.push((
-            entry.header_start(),
-            start
-                .checked_add(entry.size())
-                .ok_or_else(|| invalid("invalid ZIP data range"))?,
-        ));
+        let header_start = entry.header_start();
+        let entry_size = entry.size();
+        let entry_crc32 = entry.crc32();
+        let has_data_descriptor = entry.flags().is_using_data_descriptor();
+        let is_zip64 = has_data_descriptor
+            && (entry_size >= ZIP32_SENTINEL
+                || entry
+                    .extra_data()
+                    .is_some_and(|extra| has_zip64_extra(&extra)));
+        drop(entry);
+        let mut span_end = start
+            .checked_add(entry_size)
+            .ok_or_else(|| invalid("invalid ZIP data range"))?;
+        if has_data_descriptor {
+            let descriptor_len = read_data_descriptor_len(
+                file,
+                span_end,
+                cd_start,
+                entry_crc32,
+                entry_size,
+                is_zip64,
+            )?;
+            span_end = span_end
+                .checked_add(descriptor_len)
+                .ok_or_else(|| invalid("invalid ZIP data descriptor range"))?;
+        }
+        spans.push((header_start, span_end));
     }
     // Reject gaps before asking the ZIP library to compare local headers.
     // Its fallback scans any gaps for unlisted files, which can be unbounded.
@@ -976,6 +1077,96 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("DiffID mismatch"));
+    }
+
+    #[test]
+    fn verifies_streamed_store_archive_with_data_descriptors() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let diff_id = format!("sha256:{}", hex::encode(Sha256::digest([0; 1024])));
+        let manifest = image_fixture(folder.path(), diff_id);
+        let mut packed = tempfile::tempfile().unwrap();
+        pack_oci_package(
+            manifest,
+            folder.path(),
+            &key,
+            &mut packed,
+            OciLimits::default(),
+        )
+        .unwrap();
+        packed.rewind().unwrap();
+        let mut source = open_zip(packed).unwrap();
+        let mut streamed_bytes = Vec::new();
+        {
+            let sink = Cursor::new(&mut streamed_bytes);
+            let mut writer = ZipWriter::new_stream(sink);
+            let stored = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Stored)
+                .last_modified_time(zip::DateTime::default());
+            for index in 0..source.len() {
+                let mut entry = source.by_index(index).unwrap();
+                let name = entry.name().unwrap().into_owned();
+                let mut payload = Vec::new();
+                entry.read_to_end(&mut payload).unwrap();
+                writer.start_file(name, stored).unwrap();
+                writer.write_all(&payload).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        // Confirm the fixture really emitted bit-3 data descriptors.
+        let mut check = open_zip(Cursor::new(&streamed_bytes)).unwrap();
+        assert!(
+            check
+                .by_index(0)
+                .unwrap()
+                .flags()
+                .is_using_data_descriptor()
+        );
+        drop(check);
+
+        let verified = OciArchive::snapshot(Cursor::new(&streamed_bytes), OciLimits::default())
+            .unwrap()
+            .verify(&key.verifying_key(), None)
+            .unwrap();
+        assert_eq!(
+            verified.archive_digest().as_slice(),
+            &Sha256::digest(&streamed_bytes)[..]
+        );
+
+        #[cfg(unix)]
+        {
+            use super::resources::{LocalPackage, ResourceLimits};
+            let path = folder.path().join("streamed.actr");
+            fs::write(&path, &streamed_bytes).unwrap();
+            let mut perms = fs::metadata(&path).unwrap().permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&path, perms).unwrap();
+            let digest: [u8; 32] = Sha256::digest(&streamed_bytes).into();
+            let limits = OciLimits::default();
+            let staging_bytes = verified.manifest().files[0].size;
+            let local = LocalPackage::verify(
+                File::open(&path).unwrap(),
+                &key.verifying_key(),
+                digest,
+                ResourceLimits {
+                    oci: limits,
+                    staging_bytes,
+                    resource_bytes: 0,
+                },
+                folder.path(),
+                || Ok(()),
+            )
+            .unwrap();
+            assert_eq!(local.package().archive_digest(), digest);
+        }
+
+        // An unexplained gap after the final entry's descriptor must still be rejected.
+        let mut gapped = streamed_bytes.clone();
+        let cd_start = open_zip(Cursor::new(&streamed_bytes))
+            .unwrap()
+            .central_directory_start() as usize;
+        gapped.insert(cd_start, 0);
+        assert!(open_zip(Cursor::new(&gapped)).is_err());
     }
 
     #[test]

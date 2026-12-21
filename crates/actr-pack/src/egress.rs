@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
-use crate::{ActrPackageManifest, COMPONENT_PROFILE_V1, PackError, util::sha256_hex};
+use crate::{
+    ActrPackageManifest, COMPONENT_PROFILE_V1, PackError, PackageFileEntry, util::sha256_hex,
+};
 
 pub const PRIVACY_CONTRACT_PATH: &str = "contracts/privacy.toml";
 pub const HTTPS_CAPABILITY: &str = "net.https";
@@ -160,6 +162,13 @@ struct HttpsTerminal {
     permission: HttpsPermission,
 }
 
+pub(crate) fn check_privacy_contract_role(entry: &PackageFileEntry) -> Result<(), PackError> {
+    if entry.path == PRIVACY_CONTRACT_PATH && entry.role != "contract" {
+        return Err(invalid("privacy.toml must have role contract"));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
     manifest: &ActrPackageManifest,
     read: impl Fn(&str) -> Result<B, PackError>,
@@ -174,9 +183,7 @@ pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
     );
     let mut privacy = None;
     if let Some(entry) = entry {
-        if entry.role != "contract" {
-            return Err(invalid("privacy.toml must have role contract"));
-        }
+        check_privacy_contract_role(entry)?;
         let raw = read(PRIVACY_CONTRACT_PATH)?;
         let raw = raw.as_ref();
         let sha256 = sha256_hex(raw);

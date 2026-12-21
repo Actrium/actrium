@@ -121,8 +121,11 @@ pub(super) fn archive_size(
             .and_then(|v| v.checked_add(size))
             .ok_or_else(|| invalid("resource size overflow"))?;
     }
+    // zip 9.5.1 emits the ZIP64 EOCD/locator only when central_size or
+    // central_start is strictly greater than u32::MAX (unlike per-entry
+    // ZIP64 fields above, which switch at >= u32::MAX).
     let footer = END_SIZE
-        + if offset >= ZIP32_SENTINEL {
+        + if central > ZIP32_SENTINEL || offset > ZIP32_SENTINEL {
             ZIP64_END_SIZE + ZIP64_LOCATOR_SIZE
         } else {
             0
@@ -277,7 +280,7 @@ pub fn assemble<R: Read>(
         open,
     )?;
     let expected = file.metadata()?.len();
-    verify_entries(&mut open_zip(file.try_clone()?)?, &manifest)?;
+    verify_entries(&mut open_zip(file.try_clone()?)?, &mut *file, &manifest)?;
     file.rewind()?;
     let (sha256, size) = hash_and_copy(&mut *file, io::sink(), expected)?;
     require(size == expected, "truncated resource archive")?;
@@ -607,7 +610,59 @@ mod tests {
     }
 
     #[test]
-    fn archive_size_counts_zip64_eocd_at_exact_zip32_sentinel() {
+    fn prepare_rejects_reserved_privacy_contract_path_as_resource() {
+        let (base, _) = fixture();
+        assert!(
+            base.manifest()
+                .files
+                .iter()
+                .all(|f| f.path != crate::egress::PRIVACY_CONTRACT_PATH)
+        );
+        let files = [resource(crate::egress::PRIVACY_CONTRACT_PATH, b"")];
+        let err = prepare(&base, &files, OciLimits::default()).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("privacy.toml must have role contract")
+        );
+    }
+
+    #[test]
+    fn archive_size_matches_zip_writer_footer_threshold_at_zip32_sentinel() {
+        use std::io::{SeekFrom, Write};
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+        struct CountingSink {
+            pos: u64,
+            end: u64,
+        }
+        impl Write for CountingSink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.pos = self
+                    .pos
+                    .checked_add(buf.len() as u64)
+                    .ok_or_else(|| io::Error::other("offset overflow"))?;
+                self.end = self.end.max(self.pos);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Seek for CountingSink {
+            fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+                let next = match style {
+                    SeekFrom::Start(n) => n as i128,
+                    SeekFrom::End(n) => self.end as i128 + n as i128,
+                    SeekFrom::Current(n) => self.pos as i128 + n as i128,
+                };
+                if next < 0 {
+                    return Err(io::Error::from(io::ErrorKind::InvalidInput));
+                }
+                self.pos = next as u64;
+                Ok(self.pos)
+            }
+        }
+
         let (base, _) = fixture();
         let mut manifest = base.manifest().clone();
         manifest.files.push(PackageFileEntry {
@@ -626,16 +681,48 @@ mod tests {
             .map(|(path, _)| 46 + path.len() as u64)
             .sum();
         let offset_at_zero = base_size - central - END_SIZE;
-        let pad_below = ZIP32_SENTINEL - 1 - offset_at_zero;
-        manifest.files.last_mut().unwrap().size = pad_below;
-        let below = archive_size(&manifest, raw_len, limit).unwrap();
-        assert_eq!(below, ZIP32_SENTINEL - 1 + central + END_SIZE);
+        let pad_at_sentinel = ZIP32_SENTINEL - offset_at_zero;
 
-        manifest.files.last_mut().unwrap().size = pad_below + 1;
+        let measure_writer_tail = |central_start: u64| -> (u64, u64) {
+            let entry_bytes = 30 + b"manifest.toml".len() as u64 + raw_len as u64;
+            let start = central_start - entry_bytes;
+            let mut zip = ZipWriter::new(CountingSink {
+                pos: start,
+                end: start,
+            });
+            zip.start_file(
+                "manifest.toml",
+                SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Stored)
+                    .last_modified_time(zip::DateTime::default()),
+            )
+            .unwrap();
+            zip.write_all(&vec![0u8; raw_len]).unwrap();
+            let sink = zip.finish().unwrap();
+            (sink.end, central_start)
+        };
+
+        // At exact u32::MAX, zip 9.5.1 omits the 76-byte ZIP64 EOCD/locator.
+        manifest.files.last_mut().unwrap().size = pad_at_sentinel;
         let at_sentinel = archive_size(&manifest, raw_len, limit).unwrap();
+        assert_eq!(at_sentinel, ZIP32_SENTINEL + central + END_SIZE);
+        let (writer_end, writer_cd) = measure_writer_tail(ZIP32_SENTINEL);
         assert_eq!(
-            at_sentinel,
-            ZIP32_SENTINEL + central + END_SIZE + ZIP64_END_SIZE + ZIP64_LOCATOR_SIZE
+            writer_end - writer_cd,
+            46 + b"manifest.toml".len() as u64 + END_SIZE
+        );
+
+        // One byte past u32::MAX, zip 9.5.1 emits the 76-byte ZIP64 EOCD/locator.
+        manifest.files.last_mut().unwrap().size = pad_at_sentinel + 1;
+        let past_sentinel = archive_size(&manifest, raw_len, limit).unwrap();
+        assert_eq!(
+            past_sentinel,
+            ZIP32_SENTINEL + 1 + central + END_SIZE + ZIP64_END_SIZE + ZIP64_LOCATOR_SIZE
+        );
+        let (writer_end, writer_cd) = measure_writer_tail(ZIP32_SENTINEL + 1);
+        assert_eq!(
+            writer_end - writer_cd,
+            46 + b"manifest.toml".len() as u64 + END_SIZE + ZIP64_END_SIZE + ZIP64_LOCATOR_SIZE
         );
     }
 
