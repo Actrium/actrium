@@ -462,6 +462,22 @@ fn local_header_has_zip64(
     result
 }
 
+fn central_header_has_zip64_sizes(
+    file: &mut File,
+    central_header_start: u64,
+) -> Result<bool, PackError> {
+    let saved = file.stream_position()?;
+    let result = (|| -> Result<bool, PackError> {
+        let header = read_at::<46>(file, central_header_start)?;
+        require(&header[..4] == b"PK\x01\x02", "invalid central ZIP header")?;
+        let compressed = read_u32(&header, 20);
+        let uncompressed = read_u32(&header, 24);
+        Ok(compressed == u32::MAX as u64 || uncompressed == u32::MAX as u64)
+    })();
+    let _ = file.seek(SeekFrom::Start(saved));
+    result
+}
+
 fn has_zip64_extra(extra: &[u8]) -> bool {
     let mut rest = extra;
     while rest.len() >= 4 {
@@ -471,7 +487,7 @@ fn has_zip64_extra(extra: &[u8]) -> bool {
         if rest.len() < len {
             return false;
         }
-        if id == 0x0001 {
+        if id == 0x0001 && len >= 16 {
             return true;
         }
         rest = &rest[len..];
@@ -577,16 +593,15 @@ fn verify_entries(
             "unexpected OCI STORE entry",
         )?;
         let header_start = entry.header_start();
+        let central_header_start = entry.central_header_start();
         let entry_size = entry.size();
         let entry_crc32 = entry.crc32();
         let has_data_descriptor = entry.flags().is_using_data_descriptor();
-        let cd_zip64 = entry_size >= ZIP32_SENTINEL
-            || entry
-                .extra_data()
-                .is_some_and(|extra| has_zip64_extra(&extra));
         drop(entry);
-        let is_zip64 =
-            has_data_descriptor && (cd_zip64 || local_header_has_zip64(file, header_start, start)?);
+        let is_zip64 = has_data_descriptor
+            && (entry_size >= ZIP32_SENTINEL
+                || central_header_has_zip64_sizes(file, central_header_start)?
+                || local_header_has_zip64(file, header_start, start)?);
         let mut span_end = start
             .checked_add(entry_size)
             .ok_or_else(|| invalid("invalid ZIP data range"))?;
@@ -1315,6 +1330,209 @@ mod tests {
                 .verify(&key.verifying_key(), None)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn verifies_streamed_store_tail_with_zip64_offset_and_32bit_descriptor() {
+        let folder = tempfile::tempdir().unwrap();
+        let hash = hex::encode(Sha256::digest([0; 1024]));
+        let mut manifest = image_fixture(folder.path(), format!("sha256:{hash}"));
+        let big_size = ZIP32_SENTINEL; // 0xFFFF_FFFF forces ZIP64 size fields for the resource
+        let tail_bytes = b"hello";
+        let crc32_of = |bytes: &[u8]| {
+            let mut crc = flate2::Crc::new();
+            crc.update(bytes);
+            crc.sum()
+        };
+        let tail_crc = crc32_of(tail_bytes);
+        let big_crc = crc32_of(&[]); // placeholder; verify_entries checks header/descriptor consistency
+        manifest.files.push(crate::PackageFileEntry {
+            path: "resources/big".into(),
+            role: "resource".into(),
+            media_type: "application/octet-stream".into(),
+            size: big_size,
+            sha256: hex::encode([0; 32]),
+        });
+        manifest.files.push(crate::PackageFileEntry {
+            path: "resources/tail".into(),
+            role: "resource".into(),
+            media_type: "application/octet-stream".into(),
+            size: tail_bytes.len() as u64,
+            sha256: hex::encode(Sha256::digest(tail_bytes)),
+        });
+
+        // Build a sparse streamed STORE archive:
+        // manifest.toml, manifest.sig, bin/echo.oci.tar (small, 32-bit descriptor),
+        // resources/big (ZIP32_SENTINEL bytes, ZIP64 local + CD + 24-byte descriptor),
+        // resources/tail (offset > u32::MAX, CD has offset-only ZIP64 extra field,
+        // local header has NO ZIP64 extra field, 16-byte 32-bit descriptor).
+        let mut file = tempfile::tempfile().unwrap();
+        let mut central_dir = Vec::new();
+        let entries: Vec<(&str, u64, u32, bool)> = vec![
+            ("manifest.toml", 16, crc32_of(&[0; 16]), false),
+            ("manifest.sig", 64, crc32_of(&[0; 64]), false),
+            ("bin/echo.oci.tar", manifest.files[0].size, big_crc, false),
+            ("resources/big", big_size, big_crc, true),
+            ("resources/tail", tail_bytes.len() as u64, tail_crc, false),
+        ];
+        for (name, size, crc32, size_zip64) in &entries {
+            let name_bytes = name.as_bytes();
+            let local_offset = file.stream_position().unwrap();
+
+            let mut local_extra = Vec::new();
+            if *size_zip64 {
+                local_extra.extend_from_slice(&0x0001u16.to_le_bytes());
+                local_extra.extend_from_slice(&16u16.to_le_bytes());
+                local_extra.extend_from_slice(&0u64.to_le_bytes());
+                local_extra.extend_from_slice(&0u64.to_le_bytes());
+            }
+            let version_needed: u16 = if *size_zip64 || local_offset >= ZIP32_SENTINEL {
+                45
+            } else {
+                20
+            };
+            let mut local = Vec::new();
+            local.extend_from_slice(b"PK\x03\x04");
+            local.extend_from_slice(&version_needed.to_le_bytes());
+            local.extend_from_slice(&0x0008u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            local.extend_from_slice(&(local_extra.len() as u16).to_le_bytes());
+            local.extend_from_slice(name_bytes);
+            local.extend_from_slice(&local_extra);
+            file.write_all(&local).unwrap();
+
+            let payload_start = file.stream_position().unwrap();
+            if *name == "resources/tail" {
+                file.write_all(tail_bytes).unwrap();
+            } else {
+                file.set_len(payload_start + size).unwrap();
+                file.seek(SeekFrom::Start(payload_start + size)).unwrap();
+            }
+
+            let mut desc = Vec::new();
+            desc.extend_from_slice(b"PK\x07\x08");
+            desc.extend_from_slice(&crc32.to_le_bytes());
+            if *size_zip64 {
+                desc.extend_from_slice(&size.to_le_bytes());
+                desc.extend_from_slice(&size.to_le_bytes());
+            } else {
+                desc.extend_from_slice(&(*size as u32).to_le_bytes());
+                desc.extend_from_slice(&(*size as u32).to_le_bytes());
+            }
+            file.write_all(&desc).unwrap();
+
+            let mut cd_extra = Vec::new();
+            let offset_zip64 = local_offset >= ZIP32_SENTINEL;
+            if *size_zip64 || offset_zip64 {
+                let mut body = Vec::new();
+                if *size_zip64 {
+                    body.extend_from_slice(&size.to_le_bytes());
+                    body.extend_from_slice(&size.to_le_bytes());
+                }
+                if offset_zip64 {
+                    body.extend_from_slice(&local_offset.to_le_bytes());
+                }
+                cd_extra.extend_from_slice(&0x0001u16.to_le_bytes());
+                cd_extra.extend_from_slice(&(body.len() as u16).to_le_bytes());
+                cd_extra.extend_from_slice(&body);
+            }
+            let cd_size32 = if *size_zip64 { u32::MAX } else { *size as u32 };
+            let cd_offset32 = if offset_zip64 {
+                u32::MAX
+            } else {
+                local_offset as u32
+            };
+            central_dir.extend_from_slice(b"PK\x01\x02");
+            central_dir.extend_from_slice(&20u16.to_le_bytes());
+            central_dir.extend_from_slice(&version_needed.to_le_bytes());
+            central_dir.extend_from_slice(&0x0008u16.to_le_bytes());
+            central_dir.extend_from_slice(&0u16.to_le_bytes());
+            central_dir.extend_from_slice(&0u32.to_le_bytes());
+            central_dir.extend_from_slice(&crc32.to_le_bytes());
+            central_dir.extend_from_slice(&cd_size32.to_le_bytes());
+            central_dir.extend_from_slice(&cd_size32.to_le_bytes());
+            central_dir.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central_dir.extend_from_slice(&(cd_extra.len() as u16).to_le_bytes());
+            central_dir.extend_from_slice(&0u16.to_le_bytes());
+            central_dir.extend_from_slice(&0u16.to_le_bytes());
+            central_dir.extend_from_slice(&0u16.to_le_bytes());
+            central_dir.extend_from_slice(&0u32.to_le_bytes());
+            central_dir.extend_from_slice(&cd_offset32.to_le_bytes());
+            central_dir.extend_from_slice(name_bytes);
+            central_dir.extend_from_slice(&cd_extra);
+        }
+
+        let cd_offset = file.stream_position().unwrap();
+        assert!(cd_offset > ZIP32_SENTINEL);
+        let cd_size = central_dir.len() as u64;
+        let count = entries.len() as u64;
+        file.write_all(&central_dir).unwrap();
+
+        let zip64_eocd_offset = file.stream_position().unwrap();
+        let mut z64_eocd = Vec::new();
+        z64_eocd.extend_from_slice(b"PK\x06\x06");
+        z64_eocd.extend_from_slice(&(ZIP64_END_SIZE - 12).to_le_bytes());
+        z64_eocd.extend_from_slice(&45u16.to_le_bytes());
+        z64_eocd.extend_from_slice(&45u16.to_le_bytes());
+        z64_eocd.extend_from_slice(&0u32.to_le_bytes());
+        z64_eocd.extend_from_slice(&0u32.to_le_bytes());
+        z64_eocd.extend_from_slice(&count.to_le_bytes());
+        z64_eocd.extend_from_slice(&count.to_le_bytes());
+        z64_eocd.extend_from_slice(&cd_size.to_le_bytes());
+        z64_eocd.extend_from_slice(&cd_offset.to_le_bytes());
+        file.write_all(&z64_eocd).unwrap();
+
+        let mut locator = Vec::new();
+        locator.extend_from_slice(b"PK\x06\x07");
+        locator.extend_from_slice(&0u32.to_le_bytes());
+        locator.extend_from_slice(&zip64_eocd_offset.to_le_bytes());
+        locator.extend_from_slice(&1u32.to_le_bytes());
+        file.write_all(&locator).unwrap();
+
+        let mut eocd = Vec::new();
+        eocd.extend_from_slice(b"PK\x05\x06");
+        eocd.extend_from_slice(&0u16.to_le_bytes());
+        eocd.extend_from_slice(&0u16.to_le_bytes());
+        eocd.extend_from_slice(&(count as u16).to_le_bytes());
+        eocd.extend_from_slice(&(count as u16).to_le_bytes());
+        eocd.extend_from_slice(&(cd_size as u32).to_le_bytes());
+        eocd.extend_from_slice(&u32::MAX.to_le_bytes());
+        eocd.extend_from_slice(&0u16.to_le_bytes());
+        file.write_all(&eocd).unwrap();
+
+        let mut archive = open_zip(file.try_clone().unwrap()).unwrap();
+        let tail = archive.by_name("resources/tail").unwrap();
+        assert!(tail.header_start() > ZIP32_SENTINEL);
+        assert!(tail.flags().is_using_data_descriptor());
+        assert_eq!(tail.size(), tail_bytes.len() as u64);
+        let tail_extra = tail.extra_data().unwrap();
+        assert_eq!(&tail_extra[..2], &[0x01, 0x00]);
+        let tail_cd_start = tail.central_header_start();
+        drop(tail);
+        let tail_cd_fixed = read_at::<46>(&mut file, tail_cd_start).unwrap();
+        let tail_cd_name_len = read_u16(&tail_cd_fixed, 28);
+        let tail_cd_extra_len = read_u16(&tail_cd_fixed, 30);
+        assert_eq!(tail_cd_extra_len, 12);
+        let tail_cd_extra =
+            read_at::<12>(&mut file, tail_cd_start + 46 + tail_cd_name_len).unwrap();
+        assert_eq!(
+            &tail_cd_extra[..4],
+            &[0x01, 0x00, 0x08, 0x00],
+            "expected offset-only ZIP64 extra field in central directory"
+        );
+        verify_entries(&mut archive, &mut file, &manifest).unwrap();
+
+        // Corrupting the 16-byte tail descriptor CRC must still be rejected.
+        let tail_desc_crc = cd_offset - 16 + 4;
+        file.seek(SeekFrom::Start(tail_desc_crc)).unwrap();
+        file.write_all(&(tail_crc ^ 0xff).to_le_bytes()).unwrap();
+        let mut bad_archive = open_zip(file.try_clone().unwrap()).unwrap();
+        assert!(verify_entries(&mut bad_archive, &mut file, &manifest).is_err());
     }
 
     #[test]
