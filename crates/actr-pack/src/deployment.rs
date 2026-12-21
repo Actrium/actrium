@@ -140,8 +140,10 @@ pub(crate) fn validate_terminals(
                     "workload terminal `{alias}` requires a signed Privacy Contract rule"
                 ))
             })?;
-        if rule.query_policy.is_some() {
-            return Err(invalid("signed HTTPS query cannot use a deployment URL"));
+        if rule.query_policy.is_some() || rule.is_origin() {
+            return Err(invalid(
+                "dynamic HTTPS terminal cannot use a deployment URL",
+            ));
         }
         let scheme = rule.http_scheme();
         if url_schemes

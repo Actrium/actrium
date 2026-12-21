@@ -241,6 +241,14 @@ pub struct QueryParameter {
 
 #[derive(Clone, PartialEq, Message)]
 pub struct HttpExchangeRequest {
+    /// For a v4 HTTPS origin, pass the full URL (including any query),
+    /// HTTP method and optional content type. Tags 1 and 2 remain wire-compatible.
+    #[prost(string, tag = "3")]
+    pub url: String,
+    #[prost(string, tag = "4")]
+    pub method: String,
+    #[prost(string, tag = "5")]
+    pub content_type: String,
     #[prost(message, repeated, tag = "1")]
     pub query: Vec<QueryParameter>,
     #[prost(bytes = "vec", tag = "2")]

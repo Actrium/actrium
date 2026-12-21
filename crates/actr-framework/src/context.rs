@@ -130,7 +130,7 @@ pub trait Context: Clone + MaybeSendSync + 'static {
         ))
     }
 
-    /// Perform an explicitly authorized parameterized GET through an OCI Host.
+    /// Exchange an HTTP message using a signed HTTPS origin or a legacy GET query policy.
     #[cfg(feature = "oci-guest")]
     async fn https_exchange(
         &self,

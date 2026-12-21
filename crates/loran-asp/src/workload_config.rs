@@ -120,6 +120,14 @@ pub(crate) fn normalize_grants(
         for (digest, terminals) in packages {
             asp_protocol::artifact::validate_digest(digest)?;
             for (alias, grant) in terminals {
+                if grant.method == actr_pack::egress::ORIGIN_METHOD {
+                    ensure!(
+                        !grant.bearer && grant.query_policy_sha256.is_none(),
+                        "invalid HTTPS origin grant"
+                    );
+                    grant.url = actr_pack::egress::normalize_https_origin(&grant.url)?;
+                    continue;
+                }
                 if let Some(digest) = &grant.query_policy_sha256 {
                     asp_protocol::artifact::validate_digest(digest)?;
                     ensure!(

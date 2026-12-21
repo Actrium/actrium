@@ -519,32 +519,67 @@ impl EgressBroker {
         input: actr_protocol::oci::HttpExchangeRequest,
         scope: &RequestScope,
     ) -> ActrResult<actr_protocol::oci::HttpExchangeResponse> {
-        if !input.body.is_empty() || !scope.is_active() {
-            return Err(deny("invalid HTTPS exchange or inactive request"));
+        use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+        if input.body.len() > MAX_REQUEST || !scope.is_active() {
+            return Err(deny("oversized HTTPS exchange or inactive request"));
         }
         let _slot = self
             .concurrency
             .try_acquire()
             .map_err(|_| deny("egress concurrency limit"))?;
         let (signed, binding) = self.http_rule(alias)?;
-        let policy = signed
-            .query_policy
-            .as_ref()
-            .ok_or_else(|| deny("missing signed query policy"))?;
-        if binding.is_some() || signed.method != "GET" || signed.streaming || signed.bearer {
-            return Err(deny("invalid query terminal"));
+        if binding.is_some() || signed.streaming || signed.bearer {
+            return Err(deny("invalid exchange terminal"));
         }
         let mut target = signed.clone();
-        target.url = policy
-            .build_url(
-                &signed.url,
-                input
-                    .query
-                    .iter()
-                    .map(|p| (p.name.as_str(), p.value.as_str())),
-            )
-            .map_err(|_| deny("invalid HTTPS query"))?;
-        let digest = policy.digest();
+        let mut headers = HeaderMap::new();
+        let (digest, response_limit) = if signed.is_origin() {
+            if !input.query.is_empty() || input.method.len() > 64 || input.content_type.len() > 256
+            {
+                return Err(deny("invalid origin exchange"));
+            }
+            let method = reqwest::Method::from_bytes(input.method.as_bytes())
+                .map_err(|_| deny("invalid HTTP method"))?;
+            // This transport carries HTTP messages, never proxy tunnels.
+            if method == reqwest::Method::CONNECT {
+                return Err(deny("HTTP tunneling is unsupported"));
+            }
+            target.method = method.to_string();
+            target.url = signed
+                .resolve_origin_url(&input.url)
+                .map_err(|_| deny("request outside signed HTTPS origin"))?;
+            if !input.content_type.is_empty() {
+                headers.insert(
+                    CONTENT_TYPE,
+                    HeaderValue::from_str(&input.content_type)
+                        .map_err(|_| deny("invalid request content type"))?,
+                );
+            }
+            (None, 1024 * 1024)
+        } else {
+            let policy = signed
+                .query_policy
+                .as_ref()
+                .ok_or_else(|| deny("missing signed query policy"))?;
+            if signed.method != "GET"
+                || !input.body.is_empty()
+                || !input.url.is_empty()
+                || !input.method.is_empty()
+                || !input.content_type.is_empty()
+            {
+                return Err(deny("invalid v3 query"));
+            }
+            target.url = policy
+                .build_url(
+                    &signed.url,
+                    input
+                        .query
+                        .iter()
+                        .map(|p| (p.name.as_str(), p.value.as_str())),
+                )
+                .map_err(|_| deny("invalid HTTPS query"))?;
+            (Some(policy.digest()), policy.max_response_bytes)
+        };
         let permit = self.policy.authorize(EgressRequest {
             invocation,
             source_package_sha256: &self.digest,
@@ -552,7 +587,7 @@ impl EgressBroker {
             data_classes: &signed.data_classes,
             alias,
             operation: EgressOperation::BoundHttp {
-                query_policy_sha256: Some(&digest),
+                query_policy_sha256: digest.as_deref(),
                 url: &signed.url,
                 method: &signed.method,
                 bearer: false,
@@ -562,11 +597,11 @@ impl EgressBroker {
             .expires_at
             .min(Instant::now() + MAX_DURATION)
             .min(scope.deadline());
-        run_permitted(&permit, deadline, Some(scope), None, async {
-            let mut headers = reqwest::header::HeaderMap::new();
+        let dispatch = OnceLock::new();
+        run_permitted(&permit, deadline, Some(scope), Some(&dispatch), async {
             headers.insert(
                 reqwest::header::USER_AGENT,
-                reqwest::header::HeaderValue::from_static("ActriumSearch/0.1"),
+                reqwest::header::HeaderValue::from_static("Actrium/1.0"),
             );
             headers.insert(
                 reqwest::header::ACCEPT_ENCODING,
@@ -574,15 +609,19 @@ impl EgressBroker {
             );
             let mut reply = send_https(
                 &target,
-                Vec::new(),
-                |_| {
+                input.body,
+                true,
+                |side_effects| {
                     if !scope.is_active()
                         || permit.revocation.is_cancelled()
                         || Instant::now() >= deadline
                     {
                         return Err(deny("inactive HTTPS query grant"));
                     }
-                    Ok(None)
+                    if side_effects {
+                        dispatch.get_or_init(|| uuid::Uuid::new_v4().to_string());
+                    }
+                    Ok(dispatch.get().cloned())
                 },
                 headers,
                 #[cfg(test)]
@@ -598,7 +637,7 @@ impl EgressBroker {
                 .unwrap_or_default()
                 .to_owned();
             let body = if reply.status().is_success() {
-                read_body(&mut reply, policy.max_response_bytes, &OnceLock::new()).await?
+                read_body(&mut reply, response_limit, &dispatch).await?
             } else {
                 Vec::new()
             };
@@ -634,8 +673,8 @@ impl EgressBroker {
         mode: HttpMode<'_>,
     ) -> ActrResult<PreparedHttp> {
         let (signed, binding) = self.http_rule(alias)?;
-        if signed.query_policy.is_some() {
-            return Err(deny("parameterized terminal requires HTTPS exchange"));
+        if signed.query_policy.is_some() || signed.is_origin() {
+            return Err(deny("dynamic terminal requires HTTPS exchange"));
         }
         let mut rule = signed.clone();
         if let Some(binding) = binding {
@@ -797,6 +836,7 @@ async fn fixed_https(
     let mut response = send_https(
         rule,
         body,
+        false,
         |may_have_side_effects| {
             check_before_send()?;
             if may_have_side_effects {
@@ -846,6 +886,7 @@ async fn read_body(
 pub(crate) async fn send_https(
     rule: &HttpsPermission,
     body: Vec<u8>,
+    return_http_status: bool,
     prepare_dispatch: impl FnOnce(bool) -> ActrResult<Option<String>>,
     headers: reqwest::header::HeaderMap,
     #[cfg(test)] fixture: Option<&HttpsFixture>,
@@ -924,7 +965,7 @@ pub(crate) async fn send_https(
             https_delivery_failure(dispatch_id.as_deref(), "HTTPS request failed")
         }
     })?;
-    if rule.query_policy.is_none() && !response.status().is_success() {
+    if !return_http_status && !response.status().is_success() {
         return Err(https_delivery_failure(
             dispatch_id.as_deref(),
             "HTTPS returned a non-success response",
