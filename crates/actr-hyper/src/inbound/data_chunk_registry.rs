@@ -110,7 +110,7 @@ pub(crate) type ReplyHistoryFull = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send
 /// next dispatched chunk instead of being shadowed by the worker's original
 /// callback.
 struct QueuedChunk {
-    graph: Option<crate::topology::InvocationGraph>,
+    graph: Option<crate::topology::InvocationScope>,
     chunk: DataChunk,
     sender_id: ActrId,
     peer_context: Option<Arc<VerifiedPeerContext>>,

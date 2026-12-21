@@ -197,30 +197,62 @@ async fn topology_data_stream_rejects_independent_reverse_and_changed_binding() 
 #[tokio::test]
 async fn topology_interleaved_sessions_are_scoped_to_the_node_and_invocation() {
     let service = Arc::new(node("B"));
-    let other = node("D");
+    let other = Arc::new(node("D"));
     let tab = TabTopology::new(vec![(kind("A"), kind("B")), (kind("B"), kind("C"))]);
     let full = tab.snapshot();
     tab.select(vec![("example.com/A".into(), "example.com/B".into())])
         .unwrap();
+    // Before admitting any topology-scoped traffic, standalone sessions succeed.
+    assert_eq!(service.resolve_session_graph().unwrap(), None);
     let check = |graph: Arc<Graph>| {
         let binding = service.invocation(Some(graph.clone()));
         let service = service.clone();
-        let other = &other;
+        let other = other.clone();
         INVOCATION_GRAPH.scope(binding, async move {
             tokio::task::yield_now().await;
             assert_eq!(service.scoped(), Some(Some(graph.clone())));
             assert_eq!(other.scoped(), None);
-            assert_eq!(service.session_graph(), Some(graph));
-            assert!(other.session_graph().is_none());
+            assert_eq!(service.resolve_session_graph().unwrap(), Some(graph));
+            assert_eq!(other.resolve_session_graph().unwrap(), None);
         })
     };
-    tokio::join!(check(full), check(tab.snapshot()));
+    tokio::join!(check(full.clone()), check(tab.snapshot()));
+
+    // Once a service admits topology-carrying traffic, unbound session calls
+    // (such as a bare tokio::spawn or another node's standalone scope) fail closed.
+    service
+        .receive(
+            &ActrId::default(),
+            Some(&kind("A")),
+            Some((*full).clone()),
+            false,
+        )
+        .unwrap();
+    assert!(service.is_constrained());
+    assert!(matches!(
+        service.resolve_session_graph(),
+        Err(ActrError::PermissionDenied(_))
+    ));
+    // An explicit standalone scope on this node still resolves to standalone,
+    // while a standalone scope on a different node must not exempt this node.
     INVOCATION_GRAPH
-        .scope(None, async {
+        .scope(service.invocation(None), async {
             assert_eq!(service.scoped(), Some(None));
-            assert!(service.session_graph().is_none());
+            assert_eq!(service.resolve_session_graph().unwrap(), None);
+        })
+        .await;
+    INVOCATION_GRAPH
+        .scope(other.invocation(None), async {
+            assert_eq!(service.scoped(), None);
+            assert!(matches!(
+                service.resolve_session_graph(),
+                Err(ActrError::PermissionDenied(_))
+            ));
         })
         .await;
     assert_eq!(service.scoped(), None);
-    assert!(service.session_graph().is_none());
+    assert!(matches!(
+        service.resolve_session_graph(),
+        Err(ActrError::PermissionDenied(_))
+    ));
 }

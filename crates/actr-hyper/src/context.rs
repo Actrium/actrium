@@ -309,7 +309,7 @@ impl RuntimeContext {
         self.alias_map.clone()
     }
 
-    pub(crate) fn invocation_graph(&self) -> Option<crate::topology::InvocationGraph> {
+    pub(crate) fn invocation_graph(&self) -> Option<crate::topology::InvocationScope> {
         self.data_chunk_registry
             .topology
             .invocation(self.topology.clone())
@@ -320,13 +320,24 @@ impl RuntimeContext {
     pub(crate) fn session_graph_for(
         &self,
         target: &Arc<crate::topology::Topology>,
-    ) -> Option<Arc<crate::topology::Graph>> {
+    ) -> ActrResult<Option<Arc<crate::topology::Graph>>> {
         if !Arc::ptr_eq(&self.data_chunk_registry.topology, target) {
-            return None;
+            return target.resolve_session_graph();
         }
         match self.data_chunk_registry.topology.scoped() {
-            Some(graph) => graph,
-            None => self.topology.clone(),
+            Some(graph) => Ok(graph),
+            None => {
+                if let Some(graph) = self.topology.clone() {
+                    return Ok(Some(graph));
+                }
+                if let Some(graph) = target.current() {
+                    return Ok(Some(graph));
+                }
+                if self.caller_id.is_some() || !target.is_constrained() {
+                    return Ok(None);
+                }
+                Err(crate::topology::denied())
+            }
         }
     }
 

@@ -6,7 +6,10 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::{Arc, Mutex, OnceLock, RwLock},
+    sync::{
+        Arc, Mutex, OnceLock, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::time::Instant;
 
@@ -15,7 +18,7 @@ const RETURN: &str = "actrium.topology.reply";
 const TRACK: &str = "actrium-topology.";
 type Edges = BTreeSet<(String, String)>;
 
-fn denied() -> ActrError {
+pub(crate) fn denied() -> ActrError {
     ActrError::PermissionDenied("Communication outside the active application topology".into())
 }
 
@@ -28,15 +31,22 @@ fn name(kind: &ActrType) -> String {
 pub(crate) struct Graph(Edges);
 
 // A linked handler can use an attached session without passing RuntimeContext.
-// Scope the snapshot to the polled future and the node that owns the session.
+// Scope both topology-bound and standalone invocations to the polled future
+// and the owning node so neither a graph nor a standalone exemption leaks
+// across nodes or unbound spawned tasks.
 #[derive(Clone)]
-pub(crate) struct InvocationGraph {
-    owner: Arc<Topology>,
-    graph: Arc<Graph>,
+pub(crate) enum InvocationScope {
+    Graph {
+        owner: Arc<Topology>,
+        graph: Arc<Graph>,
+    },
+    Standalone {
+        owner: Arc<Topology>,
+    },
 }
 
 tokio::task_local! {
-    pub(crate) static INVOCATION_GRAPH: Option<InvocationGraph>;
+    pub(crate) static INVOCATION_GRAPH: Option<InvocationScope>;
 }
 
 type CallKey = (ActrId, String);
@@ -84,6 +94,10 @@ impl TabTopology {
 pub(crate) struct Topology {
     identity: OnceLock<(String, PeerTypes)>,
     pub(crate) tab: OnceLock<Arc<TabTopology>>,
+    // Once a node has admitted topology-carrying traffic, unbound peer session
+    // calls (such as a bare `tokio::spawn` without bound context) must fail
+    // closed instead of silently degrading to standalone traffic.
+    constrained: AtomicBool,
     // Spontaneous events have no RPC context. Remember the graph for that
     // particular remote instance, never a node-wide "last request".
     peers: Mutex<HashMap<ActrId, Arc<Graph>>>,
@@ -100,24 +114,39 @@ impl Topology {
         self.tab.get().map(|tab| tab.snapshot())
     }
 
+    pub(crate) fn is_constrained(&self) -> bool {
+        self.constrained.load(Ordering::Acquire)
+    }
+
     pub(crate) fn invocation(
         self: &Arc<Self>,
         graph: Option<Arc<Graph>>,
-    ) -> Option<InvocationGraph> {
-        graph.map(|graph| InvocationGraph {
-            owner: self.clone(),
-            graph,
+    ) -> Option<InvocationScope> {
+        Some(match graph {
+            Some(graph) => InvocationScope::Graph {
+                owner: self.clone(),
+                graph,
+            },
+            None => InvocationScope::Standalone {
+                owner: self.clone(),
+            },
         })
     }
 
     pub(crate) fn scoped(&self) -> Option<Option<Arc<Graph>>> {
         INVOCATION_GRAPH
             .try_with(|scope| match scope {
-                Some(binding) if std::ptr::eq(binding.owner.as_ref(), self) => {
-                    Some(Some(binding.graph.clone()))
+                Some(InvocationScope::Graph { owner, graph })
+                    if std::ptr::eq(owner.as_ref(), self) =>
+                {
+                    Some(Some(graph.clone()))
                 }
-                Some(_) => None,
-                None => Some(None),
+                Some(InvocationScope::Standalone { owner })
+                    if std::ptr::eq(owner.as_ref(), self) =>
+                {
+                    Some(None)
+                }
+                _ => None,
             })
             .ok()
             .flatten()
@@ -127,8 +156,19 @@ impl Topology {
         self.scoped().flatten()
     }
 
-    pub(crate) fn session_graph(&self) -> Option<Arc<Graph>> {
-        self.inherited().or_else(|| self.current())
+    pub(crate) fn resolve_session_graph(&self) -> ActrResult<Option<Arc<Graph>>> {
+        match self.scoped() {
+            Some(graph) => Ok(graph),
+            None => {
+                if let Some(graph) = self.current() {
+                    return Ok(Some(graph));
+                }
+                if self.is_constrained() {
+                    return Err(denied());
+                }
+                Ok(None)
+            }
+        }
     }
 
     pub(crate) fn outbound(
@@ -199,6 +239,7 @@ impl Topology {
             return Err(denied());
         }
         let graph = Arc::new(graph);
+        self.constrained.store(true, Ordering::Release);
         if self.tab.get().is_none() && !reply {
             self.peers
                 .lock()

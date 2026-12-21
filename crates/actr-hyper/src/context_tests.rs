@@ -814,9 +814,48 @@ async fn topology_root_uses_current_selection_but_nested_tell_keeps_the_request_
     let expected = nested.topology.clone();
     let spawned = nested.clone();
     tokio::spawn(async move {
-        assert_eq!(spawned.session_graph_for(&same_topology), expected);
-        assert_eq!(spawned.session_graph_for(&other_topology), None);
+        assert_eq!(spawned.session_graph_for(&same_topology).unwrap(), expected);
+        assert_eq!(spawned.session_graph_for(&other_topology).unwrap(), None);
     })
     .await
     .unwrap();
+
+    // On a topology-constrained service node (no bound tab), a bootstrap context
+    // without an originating caller fails closed, while an inbound standalone
+    // peer request context (caller_id = Some) keeps standalone semantics.
+    let service_ctx =
+        runtime_context_with_host_transport(ActrId::default(), Arc::new(HostTransport::new()));
+    let service_topology = service_ctx.data_chunk_registry.topology.clone();
+    service_topology.init(&b, crate::lifecycle::node::PeerTypes::default());
+    let incoming_graph = serde_json::from_value(serde_json::json!(tab.edges())).unwrap();
+    service_topology
+        .receive(
+            &ActrId {
+                serial_number: 1,
+                ..Default::default()
+            },
+            Some(&a),
+            Some(incoming_graph),
+            false,
+        )
+        .unwrap();
+    assert!(matches!(
+        service_ctx.session_graph_for(&service_topology),
+        Err(ActrError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        nested.session_graph_for(&service_topology),
+        Err(ActrError::PermissionDenied(_))
+    ));
+    let mut standalone_inbound = service_ctx.clone();
+    standalone_inbound.caller_id = Some(ActrId {
+        serial_number: 9,
+        ..Default::default()
+    });
+    assert_eq!(
+        standalone_inbound
+            .session_graph_for(&service_topology)
+            .unwrap(),
+        None
+    );
 }

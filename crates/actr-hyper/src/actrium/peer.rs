@@ -178,18 +178,44 @@ pub struct ActriumPeerSession {
     lease_migration: Mutex<Option<JoinHandle<()>>>,
 }
 
+#[derive(Clone)]
+enum SessionGraph {
+    Graph(Arc<crate::topology::Graph>),
+    Standalone,
+    MissingContext,
+}
+
+impl SessionGraph {
+    fn from_result(result: ActrResult<Option<Arc<crate::topology::Graph>>>) -> Self {
+        match result {
+            Ok(Some(graph)) => Self::Graph(graph),
+            Ok(None) => Self::Standalone,
+            Err(_) => Self::MissingContext,
+        }
+    }
+
+    fn resolve(&self) -> ActrResult<Option<Arc<crate::topology::Graph>>> {
+        match self {
+            Self::Graph(graph) => Ok(Some(graph.clone())),
+            Self::Standalone => Ok(None),
+            Self::MissingContext => Err(crate::topology::denied()),
+        }
+    }
+}
+
 /// Explicit forwarding handle that pins one originating topology snapshot to
 /// an [`ActriumPeerSession`].
 ///
 /// Moving or cloning this handle across `tokio::spawn`, queues, or deferred
 /// reply tasks preserves the bound request or stream topology even when the
 /// child task does not inherit task-local dispatch state. Standalone callers
-/// outside any active invocation bind `None` (or the local Front tab's current
-/// selection), keeping standalone traffic separate.
+/// outside any active invocation bind `Standalone` on unconstrained nodes (or
+/// the local Front tab's current selection); unbound handles created on a
+/// topology-constrained node fail closed with `PermissionDenied`.
 #[derive(Clone)]
 pub struct ScopedActriumPeerSession {
     session: Arc<ActriumPeerSession>,
-    graph: Option<Arc<crate::topology::Graph>>,
+    graph: SessionGraph,
 }
 
 impl ScopedActriumPeerSession {
@@ -204,8 +230,12 @@ impl ScopedActriumPeerSession {
         &self,
         fut: F,
     ) -> impl std::future::Future<Output = F::Output> + use<F> {
-        crate::topology::INVOCATION_GRAPH
-            .scope(self.session.topology.invocation(self.graph.clone()), fut)
+        let binding = match &self.graph {
+            SessionGraph::Graph(graph) => self.session.topology.invocation(Some(graph.clone())),
+            SessionGraph::Standalone => self.session.topology.invocation(None),
+            SessionGraph::MissingContext => None,
+        };
+        crate::topology::INVOCATION_GRAPH.scope(binding, fut)
     }
 
     /// Make a session-signed request carrying the explicitly bound topology.
@@ -216,15 +246,17 @@ impl ScopedActriumPeerSession {
         payload: Vec<u8>,
         timeout: Duration,
     ) -> ActrResult<Vec<u8>> {
+        let graph = self.graph.resolve()?;
         self.session
-            .call_with_graph(route, capability, payload, timeout, self.graph.clone())
+            .call_with_graph(route, capability, payload, timeout, graph)
             .await
     }
 
     /// Fire-and-forget tell carrying the explicitly bound topology.
     pub async fn tell(&self, route: &str, capability: &str, payload: Vec<u8>) -> ActrResult<()> {
+        let graph = self.graph.resolve()?;
         self.session
-            .tell_with_graph(route, capability, payload, self.graph.clone())
+            .tell_with_graph(route, capability, payload, graph)
             .await
     }
 
@@ -237,15 +269,9 @@ impl ScopedActriumPeerSession {
         payload_type: PayloadType,
         timeout: Duration,
     ) -> ActrResult<()> {
+        let graph = self.graph.resolve()?;
         self.session
-            .send_data_chunk_with_graph(
-                route,
-                capability,
-                chunk,
-                payload_type,
-                timeout,
-                self.graph.clone(),
-            )
+            .send_data_chunk_with_graph(route, capability, chunk, payload_type, timeout, graph)
             .await
     }
 }
@@ -255,34 +281,34 @@ impl ActriumPeerSession {
     ///
     /// Use this when forwarding across `tokio::spawn`, queues, or deferred
     /// replies where task-local dispatch state is not inherited. Contexts
-    /// belonging to a different node are ignored so topologies cannot leak
-    /// across nodes.
+    /// belonging to a different node cannot supply a topology or standalone
+    /// exemption and fail closed when this node is topology-constrained.
     pub fn for_context<C: actr_framework::Context>(
         self: &Arc<Self>,
         ctx: &C,
     ) -> ScopedActriumPeerSession {
-        let graph =
+        let result =
             match (ctx as &dyn std::any::Any).downcast_ref::<crate::context::RuntimeContext>() {
-                Some(runtime_ctx) => runtime_ctx
-                    .session_graph_for(&self.topology)
-                    .or_else(|| self.topology.current()),
-                None => self.topology.session_graph(),
+                Some(runtime_ctx) => runtime_ctx.session_graph_for(&self.topology),
+                None => self.topology.resolve_session_graph(),
             };
         ScopedActriumPeerSession {
             session: Arc::clone(self),
-            graph,
+            graph: SessionGraph::from_result(result),
         }
     }
 
     /// Capture the active invocation's topology snapshot into an explicit
     /// forwarding handle that can cross `tokio::spawn` or queues.
     ///
-    /// Standalone callers outside any active invocation capture `None` (or the
-    /// local Front tab's current selection if bound).
+    /// Standalone callers on unconstrained nodes capture standalone semantics
+    /// (or the local Front tab's current selection if bound). Calling this
+    /// outside an invocation on a topology-constrained node fails closed with
+    /// `PermissionDenied` when an operation is executed.
     pub fn for_invocation(self: &Arc<Self>) -> ScopedActriumPeerSession {
         ScopedActriumPeerSession {
             session: Arc::clone(self),
-            graph: self.topology.session_graph(),
+            graph: SessionGraph::from_result(self.topology.resolve_session_graph()),
         }
     }
 
@@ -661,8 +687,10 @@ impl ActriumPeerSession {
     /// Call a peer Service route with a session-signed request. The response
     /// proof is verified by the shared inbound guard before this future resolves.
     ///
-    /// When forwarding from a spawned child task, bind the originating request
-    /// topology explicitly via [`Self::for_context`] or [`Self::for_invocation`].
+    /// When forwarding from a spawned child task on a topology-constrained
+    /// node, callers must bind the originating request topology explicitly via
+    /// [`Self::for_context`] or [`Self::for_invocation`]; unbound calls fail
+    /// closed with `PermissionDenied` instead of degrading to standalone traffic.
     pub async fn call(
         self: &Arc<Self>,
         route: &str,
@@ -670,23 +698,21 @@ impl ActriumPeerSession {
         payload: Vec<u8>,
         timeout: Duration,
     ) -> ActrResult<Vec<u8>> {
-        self.call_with_graph(
-            route,
-            capability,
-            payload,
-            timeout,
-            self.topology.session_graph(),
-        )
-        .await
+        let graph = self.topology.resolve_session_graph()?;
+        self.call_with_graph(route, capability, payload, timeout, graph)
+            .await
     }
 
     /// Fire-and-forget tell with a session-signed request. No response proof
     /// exists for tells; the Service enforces the same Guard admission.
     ///
-    /// When forwarding from a spawned child task, bind the originating request
-    /// topology explicitly via [`Self::for_context`] or [`Self::for_invocation`].
+    /// When forwarding from a spawned child task on a topology-constrained
+    /// node, callers must bind the originating request topology explicitly via
+    /// [`Self::for_context`] or [`Self::for_invocation`]; unbound tells fail
+    /// closed with `PermissionDenied` instead of degrading to standalone traffic.
     pub async fn tell(&self, route: &str, capability: &str, payload: Vec<u8>) -> ActrResult<()> {
-        self.tell_with_graph(route, capability, payload, self.topology.session_graph())
+        let graph = self.topology.resolve_session_graph()?;
+        self.tell_with_graph(route, capability, payload, graph)
             .await
     }
 
@@ -694,8 +720,10 @@ impl ActriumPeerSession {
     /// generated by the Host and replaces any caller-supplied proof fields;
     /// the signed route and sequence are the same values checked by the Guard.
     ///
-    /// When forwarding from a spawned child task, bind the originating request
-    /// topology explicitly via [`Self::for_context`] or [`Self::for_invocation`].
+    /// When forwarding from a spawned child task on a topology-constrained
+    /// node, callers must bind the originating request topology explicitly via
+    /// [`Self::for_context`] or [`Self::for_invocation`]; unbound chunks fail
+    /// closed with `PermissionDenied` instead of degrading to standalone traffic.
     pub async fn send_data_chunk(
         &self,
         route: &str,
@@ -704,15 +732,9 @@ impl ActriumPeerSession {
         payload_type: PayloadType,
         timeout: Duration,
     ) -> ActrResult<()> {
-        self.send_data_chunk_with_graph(
-            route,
-            capability,
-            chunk,
-            payload_type,
-            timeout,
-            self.topology.session_graph(),
-        )
-        .await
+        let graph = self.topology.resolve_session_graph()?;
+        self.send_data_chunk_with_graph(route, capability, chunk, payload_type, timeout, graph)
+            .await
     }
 
     /// Resume the lease over a freshly authenticated channel after a
