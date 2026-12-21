@@ -21,7 +21,7 @@ mod layout;
 #[cfg(not(target_arch = "wasm32"))]
 pub use archive::{
     OciArchive, OciLimits, VerifiedOciPackage, pack_oci_package, read_file_manifest,
-    read_open_file_manifest,
+    read_open_file_manifest, resources, writer,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use archive::{hash_and_copy, open_zip};
