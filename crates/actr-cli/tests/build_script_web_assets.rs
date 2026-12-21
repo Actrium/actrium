@@ -63,7 +63,7 @@ printf 'mutated\n' > crates/actr-cli/assets/web-runtime/actr.sw.js
 
     let out_dir = repo_root.join("out");
     fs::create_dir_all(&out_dir).expect("create OUT_DIR");
-    let build_script = compile_build_script(repo_root);
+    let build_script = compile_build_script(repo_root, true);
 
     let output = Command::new(&build_script)
         .current_dir(repo_root)
@@ -98,13 +98,35 @@ printf 'mutated\n' > crates/actr-cli/assets/web-runtime/actr.sw.js
     );
 }
 
-fn compile_build_script(repo_root: &Path) -> PathBuf {
+#[test]
+fn host_only_build_skips_web_assets() {
+    let temp = TempRepo::new("actr-cli-host-only");
+    let root = temp.path();
+    let script = compile_build_script(root, false);
+    let output = Command::new(script)
+        .current_dir(root)
+        .env("CARGO_MANIFEST_DIR", root.join("crates/actr-cli"))
+        .env("OUT_DIR", root.join("out"))
+        .output()
+        .expect("run host-only build script");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("cargo:rerun-if-changed=build.rs"));
+    assert!(!stdout.contains("ACTR_GIT_HASH"));
+    assert!(!root.join("out/web-runtime").exists());
+}
+
+fn compile_build_script(repo_root: &Path, developer_tools: bool) -> PathBuf {
     let source = std::env::var_os("ACTR_BUILD_RS_SOURCE")
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root().join("crates/actr-cli/build.rs"));
     let output = repo_root.join("build-script");
 
-    let status = Command::new("rustc")
+    let mut compiler = Command::new("rustc");
+    if developer_tools {
+        compiler.args(["--cfg", r#"feature="developer-tools""#]);
+    }
+    let status = compiler
         .arg("--edition=2024")
         .arg(&source)
         .arg("-o")
