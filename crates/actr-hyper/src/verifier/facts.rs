@@ -46,8 +46,6 @@ impl Snapshot {
                 implicit.push(WASM_LEGACY_RPC_CAPABILITY);
                 implicit.push(WASM_GUEST_LOG_CAPABILITY);
             }
-        } else if profile == OCI_PROFILE {
-            implicit.push(OCI_GUEST_LOG_CAPABILITY);
         }
         snapshot.capabilities.requested_capabilities = expand_capabilities(
             host.map_or(&empty, |host| &host.catalog),
@@ -188,11 +186,7 @@ pub fn oci_catalog() -> HostCapabilityCatalog {
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ));
-    let mut catalog = service_catalog(actr_pack::oci::OCI_HOST_CAPABILITIES, supported);
-    catalog
-        .capabilities
-        .insert(OCI_GUEST_LOG_CAPABILITY.into(), supported);
-    catalog
+    service_catalog(actr_pack::oci::OCI_HOST_CAPABILITIES, supported)
 }
 
 pub fn wasm_host_manifest() -> HostManifest {
@@ -248,7 +242,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oci_snapshot_includes_implicit_guest_logging() {
+    fn oci_snapshot_reports_only_declared_guest_logging() {
         let dir = tempfile::tempdir().unwrap();
         let mut manifest = actr_pack::oci::image_fixture(
             dir.path(),
@@ -274,11 +268,7 @@ mod tests {
             .collect();
         assert_eq!(
             requested,
-            [
-                ("actr.stream.send", false),
-                ("fs.data.read-only", false),
-                (OCI_GUEST_LOG_CAPABILITY, false)
-            ]
+            [("actr.stream.send", false), ("fs.data.read-only", false),]
         );
         let catalog = oci_catalog();
         assert_eq!(
@@ -289,7 +279,13 @@ mod tests {
             .host
             .required_capabilities
             .push(OCI_GUEST_LOG_CAPABILITY.into());
-        assert!(manifest.validate().is_err());
+        manifest.validate().unwrap();
+        let facts = Snapshot::package(&manifest, [7; 32], None, false);
+        assert!(
+            facts.capabilities.requested_capabilities.iter().any(|cap| {
+                cap.capability_id == OCI_GUEST_LOG_CAPABILITY && !cap.optional_request
+            })
+        );
     }
 
     #[test]

@@ -4,7 +4,11 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+    mpsc,
+};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -12,6 +16,8 @@ use serde::{Deserialize, Serialize};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const OUTPUT_LIMIT: u64 = 256 * 1024;
+const LOG_CHUNK: usize = 1024;
+const LOG_QUEUE: usize = 64;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Launch {
@@ -20,6 +26,14 @@ pub(super) struct Launch {
     pub cgroup: PathBuf,
     pub instance: String,
     pub image_lock: PathBuf,
+    pub guest_log: bool,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum LogStream {
+    Stdout,
+    Stderr,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -27,6 +41,8 @@ pub(super) struct Launch {
 pub(super) enum Event {
     Running { pid: i32 },
     Exited(GuestExit),
+    Log { stream: LogStream, message: String },
+    LogsDropped { count: u64 },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -85,9 +101,15 @@ pub fn supervisor_main() -> Result<()> {
 }
 
 fn start_and_wait(config: &Launch, parent: mpsc::Receiver<()>) -> Result<()> {
+    let (log_tx, log_rx) = mpsc::sync_channel(LOG_QUEUE);
+    let dropped = Arc::new(AtomicU64::new(0));
     let bundle = config.bundle.to_str().context("invalid OCI bundle path")?;
-    invoke(config, &["create", "--bundle", bundle, &config.instance])?;
-    let state = invoke(config, &["state", &config.instance])?;
+    invoke(
+        config,
+        &["create", "--bundle", bundle, &config.instance],
+        Some((&log_tx, &dropped)),
+    )?;
+    let state = invoke(config, &["state", &config.instance], None)?;
     let state: serde_json::Value = serde_json::from_slice(&state)?;
     let policy = fs::read_to_string(config.bundle.join("config/syd/oci/default.syd-3"))?;
     ensure!(
@@ -106,12 +128,42 @@ fn start_and_wait(config: &Launch, parent: mpsc::Receiver<()>) -> Result<()> {
     if parent.try_recv().is_ok() {
         bail!("OCI host stopped during container creation");
     }
-    invoke(config, &["start", &config.instance])?;
+    invoke(config, &["start", &config.instance], None)?;
     let mut stdout = io::stdout().lock();
     send_event(&mut stdout, Event::Running { pid })?;
 
     loop {
+        // Limit each batch so log floods cannot delay lifecycle supervision.
+        for _ in 0..LOG_QUEUE {
+            match log_rx.try_recv() {
+                Ok(event) => send_event(&mut stdout, event)?,
+                Err(_) => break,
+            }
+        }
+        let count = dropped.swap(0, Ordering::Relaxed);
+        if count > 0 {
+            send_event(&mut stdout, Event::LogsDropped { count })?;
+        }
         if let Some(status) = reap_init(pid)? {
+            // Give the pipe readers a bounded opportunity to forward the
+            // Guest's final output before publishing the terminal event.
+            if config.guest_log {
+                let deadline = Instant::now() + Duration::from_millis(50);
+                for _ in 0..LOG_QUEUE {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    match log_rx.recv_timeout(remaining) {
+                        Ok(event) => send_event(&mut stdout, event)?,
+                        Err(_) => break,
+                    }
+                }
+                let count = dropped.swap(0, Ordering::Relaxed);
+                if count > 0 {
+                    send_event(&mut stdout, Event::LogsDropped { count })?;
+                }
+            }
             let exit = guest_exit(config, status);
             let published = send_event(&mut stdout, Event::Exited(exit));
             let recorded = record_exit(config, exit);
@@ -167,7 +219,7 @@ pub(super) fn guest_peer(pid: i32, init: i32, group: &Path) -> bool {
 pub(super) fn cleanup(config: &Launch) -> Result<()> {
     // Use only the private cgroup allocated to this instance.
     if config.cgroup.exists() {
-        let _ = invoke(config, &["kill", "--all", &config.instance, "TERM"]);
+        let _ = invoke(config, &["kill", "--all", &config.instance, "TERM"], None);
         if !wait_empty(&config.cgroup, Duration::from_secs(1))? {
             fs::write(config.cgroup.join("cgroup.kill"), b"1")?;
             ensure!(
@@ -183,7 +235,7 @@ pub(super) fn cleanup(config: &Launch) -> Result<()> {
             }
         }
     }
-    invoke(config, &["delete", "--force", &config.instance])?;
+    invoke(config, &["delete", "--force", &config.instance], None)?;
     reap_orphans();
     Ok(())
 }
@@ -247,7 +299,11 @@ fn reap_orphans() {
     while unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) } > 0 {}
 }
 
-fn invoke(config: &Launch, args: &[&str]) -> Result<Vec<u8>> {
+fn invoke(
+    config: &Launch,
+    args: &[&str],
+    logs: Option<(&mpsc::SyncSender<Event>, &Arc<AtomicU64>)>,
+) -> Result<Vec<u8>> {
     let log = tempfile::tempfile_in(&config.bundle)?;
     let mut read_output = log.try_clone()?;
     let mut cmd = Command::new(&config.runtime);
@@ -263,15 +319,7 @@ fn invoke(config: &Launch, args: &[&str]) -> Result<Vec<u8>> {
         .args(args)
         .stdin(Stdio::null());
     if args[0] == "create" {
-        // The Guest inherits the writers. Serve both independently and
-        // discard content beyond a bounded diagnostic prefix.
-        let (out, stdout) = io::pipe()?;
-        let (err, stderr) = io::pipe()?;
-        let out_log = config.bundle.join("guest.stdout");
-        let err_log = config.bundle.join("guest.stderr");
-        std::thread::spawn(move || drain_log(out, &out_log));
-        std::thread::spawn(move || drain_log(err, &err_log));
-        cmd.stdout(stdout).stderr(stderr);
+        configure_guest_output(&mut cmd, config.guest_log, logs)?;
     } else {
         cmd.stdout(log).stderr(Stdio::null());
     }
@@ -301,20 +349,115 @@ fn invoke(config: &Launch, args: &[&str]) -> Result<Vec<u8>> {
     }
 }
 
-fn drain_log(mut pipe: io::PipeReader, path: &Path) {
-    let mut output = File::create_new(path).ok();
-    let mut budget = 64 * 1024;
-    let mut buffer = [0; 4096];
+fn configure_guest_output(
+    cmd: &mut Command,
+    enabled: bool,
+    logs: Option<(&mpsc::SyncSender<Event>, &Arc<AtomicU64>)>,
+) -> Result<()> {
+    // Syd rejects a read-only SYD_LOG_FD with EBADFD (77). During create,
+    // fd 2 belongs to the Guest, so it must not carry Syd diagnostics even
+    // when Guest logging is enabled. Disable Syd's logger for create only.
+    cmd.env("SYD_LOG_FD", "-1");
+    if enabled {
+        let (logs, dropped) = logs.context("missing Guest log channel")?;
+        let (out, stdout) = io::pipe()?;
+        let (err, stderr) = io::pipe()?;
+        for (pipe, stream) in [(out, LogStream::Stdout), (err, LogStream::Stderr)] {
+            let logs = logs.clone();
+            let dropped = Arc::clone(dropped);
+            std::thread::spawn(move || drain_log(pipe, stream, logs, dropped));
+        }
+        cmd.stdout(stdout).stderr(stderr);
+    } else {
+        // Keep both descriptors allocated but make writes fail, without a
+        // Guest-to-host log channel or a writable null device.
+        let null = File::open("/dev/null")?;
+        cmd.stdout(null.try_clone()?).stderr(null);
+    }
+    Ok(())
+}
+
+fn drain_log(
+    mut pipe: io::PipeReader,
+    stream: LogStream,
+    logs: mpsc::SyncSender<Event>,
+    dropped: Arc<AtomicU64>,
+) {
+    let mut buffer = [0; LOG_CHUNK];
     while let Ok(count) = pipe.read(&mut buffer) {
         if count == 0 {
             break;
         }
-        let retained = budget.min(count);
-        if let Some(file) = &mut output {
-            if file.write_all(&buffer[..retained]).is_err() {
-                output = None;
+        let event = Event::Log {
+            stream,
+            message: String::from_utf8_lossy(&buffer[..count]).into_owned(),
+        };
+        match logs.try_send(event) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_never_uses_guest_stderr_for_syd_diagnostics() {
+        let (tx, _rx) = mpsc::sync_channel(LOG_QUEUE);
+        let dropped = Arc::new(AtomicU64::new(0));
+        for enabled in [false, true] {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.env("SYD_LOG_FD", "2");
+            let logs = enabled.then_some((&tx, &dropped));
+            configure_guest_output(&mut cmd, enabled, logs).unwrap();
+            assert_eq!(
+                cmd.get_envs()
+                    .find(|(key, _)| *key == "SYD_LOG_FD")
+                    .and_then(|(_, value)| value),
+                Some(std::ffi::OsStr::new("-1"))
+            );
+        }
+    }
+
+    #[test]
+    fn guest_output_requires_a_grant() {
+        for fd in [1, 2] {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg("-c").arg(format!("printf denied >&{fd}"));
+            configure_guest_output(&mut cmd, false, None).unwrap();
+            assert!(!cmd.status().unwrap().success());
+        }
+    }
+
+    #[test]
+    fn granted_output_is_forwarded_with_its_stream() {
+        let (tx, rx) = mpsc::sync_channel(LOG_QUEUE);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c").arg("printf out; printf err >&2");
+        configure_guest_output(&mut cmd, true, Some((&tx, &dropped))).unwrap();
+        assert!(cmd.status().unwrap().success());
+        let mut out = false;
+        let mut err = false;
+        for _ in 0..2 {
+            match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                Event::Log {
+                    stream: LogStream::Stdout,
+                    message,
+                } => out = message == "out",
+                Event::Log {
+                    stream: LogStream::Stderr,
+                    message,
+                } => err = message == "err",
+                _ => panic!("unexpected supervisor event"),
             }
         }
-        budget -= retained;
+        assert!(out && err);
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
     }
 }
