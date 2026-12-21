@@ -1550,7 +1550,8 @@ async fn host_operation_handler(
             let callback_workload_dispatch = workload_dispatch.clone();
             match ctx
                 .register_stream(stream_id, move |chunk: DataChunk, sender| {
-                    let ctx_for_executor = callback_ctx.clone();
+                    let call_executor = stream_callback_host_abi(&callback_ctx);
+                    let self_id = actr_framework::Context::self_id(&callback_ctx).clone();
                     let workload_dispatch = callback_workload_dispatch.clone();
                     Box::pin(async move {
                         let Some(workload_dispatch) = workload_dispatch.upgrade() else {
@@ -1559,20 +1560,13 @@ async fn host_operation_handler(
                             ));
                         };
                         let invocation = crate::workload::InvocationContext {
-                            self_id: actr_framework::Context::self_id(&ctx_for_executor).clone(),
+                            self_id,
                             caller_id: Some(sender.clone()),
                             request_id: format!(
                                 "data-chunk:{}:{}",
                                 chunk.stream_id, chunk.sequence
                             ),
                         };
-                        let call_executor: crate::workload::HostAbiFn =
-                            std::sync::Arc::new(move |pending| {
-                                let ctx = ctx_for_executor.clone();
-                                Box::pin(async move {
-                                    stream_callback_host_operation_handler(ctx, pending).await
-                                })
-                            });
                         // Self-lock elimination: this callback fires later (on
                         // chunk arrival), never during the dispatch that
                         // registered it, so appending a DataChunk command to
@@ -1724,6 +1718,13 @@ async fn scoped_actr_call(
         Ok(response) => HostOperationResult::Bytes(response.to_vec()),
         Err(error) => HostOperationResult::Error(error),
     }
+}
+
+fn stream_callback_host_abi(
+    registration: &crate::context::RuntimeContext,
+) -> crate::workload::HostAbiFn {
+    let ctx = registration.stream_callback_context();
+    Arc::new(move |pending| Box::pin(stream_callback_host_operation_handler(ctx.clone(), pending)))
 }
 
 async fn stream_callback_host_operation_handler(

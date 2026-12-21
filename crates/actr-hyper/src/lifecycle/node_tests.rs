@@ -4317,3 +4317,80 @@ async fn topology_checks_both_call_and_tell_before_dispatch() {
         }
     }
 }
+
+#[tokio::test]
+async fn topology_package_stream_host_abi_carries_first_chunk_graph_across_runner_queue() {
+    use crate::topology::{TabTopology, Topology, stamp, take};
+    use actr_framework::{Dest, guest::dynclib_abi::dest_to_v1};
+    use actr_protocol::{DataChunk, PayloadType};
+
+    let transport = Arc::new(HostTransport::new());
+    let lane = transport
+        .get_lane(PayloadType::RpcReliable, None)
+        .await
+        .unwrap();
+    let mut registration = runtime_context_with_host_transport(acl_peer(2), transport);
+    let registry = registration.data_chunk_registry_for_test();
+    let a = acl_client_type();
+    let b = ActrType {
+        name: "Middle".into(),
+        ..a.clone()
+    };
+    let c = ActrType {
+        name: "Sink".into(),
+        ..a.clone()
+    };
+    let peers = PeerTypes::default();
+    peers.record(acl_peer(1), a.clone());
+    registry.topology.init(&b, peers);
+    let sink = Topology::default();
+    sink.init(&c, PeerTypes::default());
+    let full = TabTopology::new(vec![(a.clone(), b.clone()), (b.clone(), c)]);
+    let restricted = TabTopology::new(vec![(a.clone(), b.clone())]);
+    let graph = |tab: &TabTopology| serde_json::from_value(serde_json::json!(tab.edges())).unwrap();
+    registration.topology = Some(Arc::new(graph(&full)));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    registry.register(
+        "upload".into(),
+        Arc::new(move |_, _| {
+            tx.send(stream_callback_host_abi(&registration)).unwrap();
+            Box::pin(async { Ok(()) })
+        }),
+    );
+    // The first chunk arrives after removing B -> C. Re-enabling the edge
+    // later must not expand the graph of the already active stream.
+    for (sequence, tab) in [(1, &restricted), (2, &full)] {
+        let mut chunk = DataChunk {
+            stream_id: "upload".into(),
+            sequence,
+            ..Default::default()
+        };
+        stamp(&mut chunk.metadata, Some(&graph(tab)), None);
+        registry
+            .dispatch_with_context(chunk, acl_peer(1), None, PayloadType::StreamReliable)
+            .await;
+        // Execute on this task, outside the registry worker's task-local scope.
+        let host = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let tell = HostTellV1 {
+            dest: dest_to_v1(&Dest::Peer(acl_peer(3))),
+            route_key: "example.Notify".into(),
+            payload_type: PayloadType::RpcReliable as i32,
+            ..Default::default()
+        };
+        assert!(matches!(
+            host(HostOperation::Tell(tell)).await,
+            HostOperationResult::Done
+        ));
+        let mut sent = lane.recv_envelope().await.unwrap();
+        let (forwarded, _) = take(&mut sent.metadata, false).unwrap();
+        assert_eq!(forwarded, Some(graph(&restricted)));
+        assert!(
+            sink.receive(&acl_peer(2), Some(&b), forwarded, false)
+                .is_err()
+        );
+    }
+    registry.shutdown().await;
+}

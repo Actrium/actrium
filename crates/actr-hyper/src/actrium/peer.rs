@@ -371,7 +371,7 @@ impl ActriumPeerSession {
         payload: Vec<u8>,
         timeout: Duration,
     ) -> ActrResult<(RpcEnvelope, PendingCall, Arc<VerifiedPeerContext>)> {
-        let graph = self.topology.current();
+        let graph = self.topology.session_graph();
         let state = self.state.lock().await.clone();
         let now = now_secs();
         Self::ensure_usable(&state, now)?;
@@ -522,7 +522,7 @@ impl ActriumPeerSession {
         });
         crate::topology::stamp(
             &mut chunk.metadata,
-            self.topology.current().as_deref(),
+            self.topology.session_graph().as_deref(),
             None,
         );
         chunk.metadata.extend(business_metadata(&request));

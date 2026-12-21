@@ -193,3 +193,25 @@ async fn topology_data_stream_rejects_independent_reverse_and_changed_binding() 
     }
     registry.shutdown().await;
 }
+
+#[tokio::test]
+async fn topology_interleaved_sessions_are_scoped_to_the_node_and_invocation() {
+    let service = Arc::new(node("B"));
+    let other = node("D");
+    let tab = TabTopology::new(vec![(kind("A"), kind("B")), (kind("B"), kind("C"))]);
+    let full = tab.snapshot();
+    tab.select(vec![("example.com/A".into(), "example.com/B".into())])
+        .unwrap();
+    let check = |graph: Arc<Graph>| {
+        let binding = service.invocation(Some(graph.clone()));
+        let service = service.clone();
+        let other = &other;
+        INVOCATION_GRAPH.scope(binding, async move {
+            tokio::task::yield_now().await;
+            assert_eq!(service.session_graph(), Some(graph));
+            assert!(other.session_graph().is_none());
+        })
+    };
+    tokio::join!(check(full), check(tab.snapshot()));
+    assert!(service.session_graph().is_none());
+}

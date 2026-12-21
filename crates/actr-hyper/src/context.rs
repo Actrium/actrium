@@ -309,6 +309,22 @@ impl RuntimeContext {
         self.alias_map.clone()
     }
 
+    pub(crate) fn invocation_graph(&self) -> Option<crate::topology::InvocationGraph> {
+        self.data_chunk_registry
+            .topology
+            .invocation(self.topology.clone())
+    }
+
+    // Package callbacks send their host ABI closure through the runner queue.
+    // Capture the worker's pinned graph here, before leaving its task scope.
+    pub(crate) fn stream_callback_context(&self) -> Self {
+        let mut ctx = self.clone();
+        if let Some(graph) = self.data_chunk_registry.topology.inherited() {
+            ctx.topology = Some(graph);
+        }
+        ctx
+    }
+
     fn graph(&self, target: &Dest) -> Option<Arc<crate::topology::Graph>> {
         match target {
             Dest::Peer(peer) => self

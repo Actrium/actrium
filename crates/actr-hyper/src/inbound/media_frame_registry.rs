@@ -123,8 +123,9 @@ impl MediaFrameRegistry {
 
         if let Some(callback) = self.callbacks.get(track_id) {
             let callback = callback.clone();
+            let graph = self.topology.invocation(graph);
             tokio::spawn(async move {
-                if let Err(e) = crate::topology::STREAM_GRAPH
+                if let Err(e) = crate::topology::INVOCATION_GRAPH
                     .scope(graph, async { callback(sample, sender_id).await })
                     .await
                 {

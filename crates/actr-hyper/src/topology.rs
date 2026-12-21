@@ -27,8 +27,16 @@ fn name(kind: &ActrType) -> String {
 #[serde(transparent)]
 pub(crate) struct Graph(Edges);
 
+// A linked handler can use an attached session without passing RuntimeContext.
+// Scope the snapshot to the polled future and the node that owns the session.
+#[derive(Clone)]
+pub(crate) struct InvocationGraph {
+    owner: Arc<Topology>,
+    graph: Arc<Graph>,
+}
+
 tokio::task_local! {
-    pub(crate) static STREAM_GRAPH: Option<Arc<Graph>>;
+    pub(crate) static INVOCATION_GRAPH: Option<InvocationGraph>;
 }
 
 type CallKey = (ActrId, String);
@@ -92,15 +100,38 @@ impl Topology {
         self.tab.get().map(|tab| tab.snapshot())
     }
 
+    pub(crate) fn invocation(
+        self: &Arc<Self>,
+        graph: Option<Arc<Graph>>,
+    ) -> Option<InvocationGraph> {
+        graph.map(|graph| InvocationGraph {
+            owner: self.clone(),
+            graph,
+        })
+    }
+
+    pub(crate) fn inherited(&self) -> Option<Arc<Graph>> {
+        INVOCATION_GRAPH
+            .try_with(|scope| {
+                scope
+                    .as_ref()
+                    .filter(|binding| std::ptr::eq(binding.owner.as_ref(), self))
+                    .map(|binding| binding.graph.clone())
+            })
+            .ok()
+            .flatten()
+    }
+
+    pub(crate) fn session_graph(&self) -> Option<Arc<Graph>> {
+        self.inherited().or_else(|| self.current())
+    }
+
     pub(crate) fn outbound(
         &self,
         target: &ActrId,
         inherited: Option<&Arc<Graph>>,
     ) -> Option<Arc<Graph>> {
-        STREAM_GRAPH
-            .try_with(Clone::clone)
-            .ok()
-            .flatten()
+        self.inherited()
             .or_else(|| inherited.cloned())
             .or_else(|| self.current())
             .or_else(|| self.peers.lock().unwrap().get(target).cloned())
