@@ -227,6 +227,34 @@ pub enum HostOperation {
     HttpsStreamClose = 11,
     WorkloadConfig = 12,
     Http = 13,
+    HttpsExchange = 14,
+}
+
+/// Repeated fields preserve duplicate keys so that the Host can reject them.
+#[derive(Clone, PartialEq, Message)]
+pub struct QueryParameter {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(string, tag = "2")]
+    pub value: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct HttpExchangeRequest {
+    #[prost(message, repeated, tag = "1")]
+    pub query: Vec<QueryParameter>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub body: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct HttpExchangeResponse {
+    #[prost(uint32, tag = "1")]
+    pub status: u32,
+    #[prost(string, tag = "2")]
+    pub content_type: String,
+    #[prost(bytes = "vec", tag = "3")]
+    pub body: Vec<u8>,
 }
 
 /// An empty nonterminal batch means the upstream has not produced data yet.

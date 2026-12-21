@@ -817,7 +817,7 @@ impl Server {
                 .await?;
             if package.service.sha256 != spec.service_digest
                 || package.service.actor_type != reference.r#type
-                || (!reference.dependencies.is_empty() && package.profile != "actr.component/1")
+                || !supports_dependencies(&package.profile, !reference.dependencies.is_empty())
             {
                 return Err(invalid(
                     "Service type or dependencies do not match the selected package",
@@ -1114,6 +1114,12 @@ async fn accept_dispatch(
     ))
 }
 
+// Both runtimes enforce the signed dependency lock and privacy contract
+// against the deployment's managed egress bindings.
+fn supports_dependencies(profile: &str, has_dependencies: bool) -> bool {
+    !has_dependencies || matches!(profile, "actr.component/1" | "actr.container/1")
+}
+
 /// Both inline and prepared deployments must resolve the same Service DAG.
 fn service_order<'a, T>(
     selection: &actr_protocol::app_profile::AppPackageSelection,
@@ -1194,8 +1200,8 @@ fn application_services(
             "prepared Service does not match the application template"
         );
         ensure!(
-            package.dependencies.is_empty() || prepared.package.profile == "actr.component/1",
-            "managed dependency egress requires a WASM component Service"
+            supports_dependencies(&prepared.package.profile, !package.dependencies.is_empty()),
+            "managed dependency egress requires a WASM component or OCI Service"
         );
         services.push(ApplicationService {
             id,
@@ -1921,6 +1927,15 @@ mod tests {
 
     #[test]
     fn invite_only_composition_keeps_instance_type_digest_and_dag_checks() -> Result<()> {
+        assert!(!supports_dependencies("actr.native/1", true));
+        assert!(supports_dependencies("actr.native/1", false));
+        for profile in ["actr.component/1", "actr.container/1"] {
+            check_invite_only_composition(profile)?;
+        }
+        Ok(())
+    }
+
+    fn check_invite_only_composition(profile: &str) -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(&directory.path().join("asp.db"))?;
         let capacity = crate::protocol::Capacity {
@@ -1929,7 +1944,7 @@ mod tests {
             cpu_millis: 16000,
             memory_bytes: 32 * 1024 * 1024 * 1024,
             storage_bytes: 32 * 1024 * 1024 * 1024,
-            profiles: vec!["actr.component/1".into()],
+            profiles: vec![profile.into()],
             storage_class: None,
             kubernetes: None,
         };
@@ -1947,7 +1962,7 @@ mod tests {
             let actor_type = format!("acme.com/{name}@1.0.0");
             let package = crate::protocol::Package {
                 name: name.into(),
-                profile: "actr.component/1".into(),
+                profile: profile.into(),
                 service: crate::protocol::Artifact {
                     sha256: digest.repeat(64),
                     actor_type: actor_type.clone(),

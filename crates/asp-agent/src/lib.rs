@@ -2289,6 +2289,7 @@ fn configure_oci_network(
     oci.https.clear();
     for (alias, url) in &egress.public_https {
         oci.https.push(OciHttpsGrant {
+            query_policy_sha256: None,
             alias: alias.clone(),
             url: url.clone(),
             method: "GET".into(),
@@ -2300,6 +2301,7 @@ fn configure_oci_network(
     }
     for (alias, terminal) in &egress.http_terminals {
         oci.https.push(OciHttpsGrant {
+            query_policy_sha256: terminal.query_policy_sha256.clone(),
             alias: alias.clone(),
             url: terminal.url.clone(),
             method: terminal.method.clone(),
@@ -2311,6 +2313,7 @@ fn configure_oci_network(
     }
     for (alias, stream) in &egress.streaming_https {
         oci.https.push(OciHttpsGrant {
+            query_policy_sha256: None,
             alias: alias.clone(),
             url: stream.url.clone(),
             method: stream.method.clone(),

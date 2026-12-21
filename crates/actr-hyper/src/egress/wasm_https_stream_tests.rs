@@ -207,6 +207,8 @@ async fn scoped_workload(
             https: BTreeMap::from([(
                 alias.into(),
                 HttpsPermission {
+                    json_body: false,
+                    query_policy: None,
                     url: url.clone(),
                     destination: None,
                     scheme: None,
@@ -281,6 +283,8 @@ fn deployment_broker(url: String, credential: Option<&str>) -> EgressBroker {
         stream_binding: Some(StreamBinding::for_terminal(bearer)),
     };
     let rule = HttpsPermission {
+        json_body: false,
+        query_policy: None,
         destination: Some(DestinationMode::Deployment),
         scheme: Some(HttpScheme::Https),
         url: String::new(),

@@ -53,6 +53,8 @@ pub struct OciDataConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct OciHttpsGrant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_policy_sha256: Option<String>,
     pub alias: String,
     pub url: String,
     pub method: String,

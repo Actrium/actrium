@@ -120,6 +120,16 @@ pub(crate) fn normalize_grants(
         for (digest, terminals) in packages {
             asp_protocol::artifact::validate_digest(digest)?;
             for (alias, grant) in terminals {
+                if let Some(digest) = &grant.query_policy_sha256 {
+                    asp_protocol::artifact::validate_digest(digest)?;
+                    ensure!(
+                        grant.method == "GET"
+                            && grant.url.starts_with("https://")
+                            && !grant.bearer
+                            && !grant.url.contains('?'),
+                        "invalid HTTPS query grant"
+                    );
+                }
                 let scheme = if grant.url.starts_with("http://") {
                     HttpScheme::Http
                 } else {
@@ -149,6 +159,7 @@ pub(crate) fn test_config() -> PreparedConfig {
         terminals: BTreeMap::from([(
             "search".into(),
             ManagedHttpTerminal {
+                query_policy_sha256: None,
                 url: url.into(),
                 method: "GET".into(),
                 data_classes: vec!["public".into()],
