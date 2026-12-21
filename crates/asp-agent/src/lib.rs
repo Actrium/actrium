@@ -1057,7 +1057,10 @@ async fn observe_workloads(config: Arc<Config>, samples: watch::Sender<Observati
     let mut interval = tokio::time::interval(Duration::from_secs(15));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        interval.tick().await;
+        tokio::select! {
+            _ = samples.closed() => return,
+            _ = interval.tick() => {}
+        }
         let sampled_at = tokio::time::Instant::now();
         let observe = async {
             match config.capacity.backend {
@@ -1109,7 +1112,11 @@ async fn observe_workloads(config: Arc<Config>, samples: watch::Sender<Observati
                 Backend::Macos => observe_macos(&config).await,
             }
         };
-        match tokio::time::timeout(Duration::from_secs(10), observe).await {
+        let result = tokio::select! {
+            _ = samples.closed() => return,
+            result = tokio::time::timeout(Duration::from_secs(10), observe) => result,
+        };
+        match result {
             Ok(Ok(observations)) => {
                 if samples.send(Some((sampled_at, observations))).is_err() {
                     return;
@@ -1278,6 +1285,22 @@ fn observe_vm_unit(unit: &str, state: &Path) -> Option<WorkloadObservation> {
 }
 
 async fn execute(config: &Config, task: &Task) -> Result<Report> {
+    if config.capacity.backend == Backend::Vm {
+        let action = match task.action {
+            Action::Start | Action::Restart => "start",
+            Action::Stop | Action::Delete => "stop",
+        };
+        if let Err(error) = VmRequest::for_task(action, task) {
+            return Ok(Report {
+                operation_id: task.operation_id,
+                service_id: task.service_id,
+                revision: task.revision,
+                phase: Phase::Failed,
+                actr_id: None,
+                detail: format!("{error:#}"),
+            });
+        }
+    }
     let path = journal_path(&config.state, task.service_id);
     match fs::read(&path) {
         Ok(bytes) => {
@@ -1481,6 +1504,7 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
         .join(task.service_id.to_string());
     match task.action {
         Action::Start | Action::Restart => {
+            VmRequest::for_task("start", task)?;
             ensure!(
                 config
                     .capacity
@@ -1571,6 +1595,7 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
             Ok(Some(actr_id))
         }
         Action::Stop | Action::Delete => {
+            VmRequest::for_task("stop", task)?;
             control_vm_workload(config, "stop", task, COMMAND_TIMEOUT).await?;
             if task.action == Action::Delete {
                 control_vm_workload(config, "clean", task, COMMAND_TIMEOUT).await?;
@@ -3888,5 +3913,151 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
         let report = execute(&config, &stale).await.unwrap();
         assert_eq!(report.phase, Phase::Failed);
         assert_eq!(report.operation_id, op_new);
+    }
+
+    #[tokio::test]
+    async fn invalid_vm_start_leaves_deployment_journal_and_live_workload_untouched() -> Result<()>
+    {
+        struct Recorder {
+            requests: std::sync::Mutex<Vec<VmRequest>>,
+        }
+        impl VmControl for Recorder {
+            fn invoke(
+                &self,
+                req: VmRequest,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + '_>>
+            {
+                self.requests.lock().unwrap().push(req);
+                Box::pin(std::future::ready(Ok(
+                    b"ActiveState=active\nSubState=running\nMainPID=42\n".to_vec(),
+                )))
+            }
+        }
+
+        let root = tempfile::tempdir()?;
+        let ca_path = root.path().join("ca.pem");
+        fs::write(&ca_path, b"ca-cert")?;
+        let mut config: Config = serde_json::from_value(json!({
+            "state": root.path(),
+            "asp_url": "https://asp.example",
+            "ca_certificate": ca_path,
+            "capacity": {
+                "backend": "vm",
+                "architecture": "x86_64",
+                "cpu_millis": 1000,
+                "profiles": ["actr.component/1"],
+                "storage_bytes": 8192,
+                "memory_bytes": 1024
+            }
+        }))?;
+        let control = Arc::new(Recorder {
+            requests: Default::default(),
+        });
+        config.vm_control = Some(control.clone());
+
+        let service = Uuid::new_v4();
+        let service_dir = root.path().join("services").join(service.to_string());
+        fs::create_dir_all(&service_dir)?;
+        let deployment_path = service_dir.join("deployment.json");
+        let original_deployment = b"{\"existing\":true}";
+        fs::write(&deployment_path, original_deployment)?;
+        let journal = journal_path(root.path(), service);
+        fs::create_dir_all(journal.parent().unwrap())?;
+        let original_journal = serde_json::to_vec(&Journal {
+            revision: 2,
+            report: None,
+        })?;
+        private_write(&journal, &original_journal)?;
+
+        for action in ["start", "restart"] {
+            let task: Task = serde_json::from_value(json!({
+                "operation_id": Uuid::nil(),
+                "service_id": service,
+                "pool_id": Uuid::new_v4(),
+                "revision": 3,
+                "action": action,
+                "deployment": {
+                    "package": {
+                        "name": "svc",
+                        "profile": "actr.component/1",
+                        "service": {
+                            "sha256": "a".repeat(64),
+                            "actor_type": "example.org/s@1.0.0",
+                            "public_key": "",
+                            "key_id": ""
+                        }
+                    },
+                    "realm": "fixture@example.org",
+                    "issuer": "https://example.org",
+                    "ice_urls": [],
+                    "signaling": "wss://example.org",
+                    "service_href": "https://example.org",
+                    "open_join": false,
+                    "profile_sequence": 1,
+                    "cpu_millis": 1000,
+                    "memory_bytes": 1024,
+                    "storage_bytes": 4096
+                }
+            }))?;
+            let report = execute(&config, &task).await?;
+            assert_eq!(report.phase, Phase::Failed);
+            assert!(vm(&config, &task).await.is_err());
+        }
+        assert_eq!(fs::read(&deployment_path)?, original_deployment);
+        assert_eq!(fs::read(&journal)?, original_journal);
+        assert!(control.requests.lock().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn observe_workloads_stops_after_receiver_drop_even_when_list_fails() -> Result<()> {
+        struct FailingList {
+            calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl VmControl for FailingList {
+            fn invoke(
+                &self,
+                req: VmRequest,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + '_>>
+            {
+                if req == VmRequest::List {
+                    self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                Box::pin(std::future::ready(Err(anyhow!("list failed"))))
+            }
+        }
+
+        let root = tempfile::tempdir()?;
+        let ca_path = root.path().join("ca.pem");
+        fs::write(&ca_path, b"ca-cert")?;
+        let mut config: Config = serde_json::from_value(json!({
+            "state": root.path(),
+            "asp_url": "https://asp.example",
+            "ca_certificate": ca_path,
+            "capacity": {
+                "backend": "vm",
+                "architecture": "x86_64",
+                "cpu_millis": 1000,
+                "profiles": ["actr.component/1"],
+                "storage_bytes": 8192,
+                "memory_bytes": 1024
+            }
+        }))?;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        config.vm_control = Some(Arc::new(FailingList {
+            calls: calls.clone(),
+        }));
+
+        let (samples, receiver) = watch::channel(None);
+        let observer = tokio::spawn(observe_workloads(Arc::new(config), samples));
+        tokio::task::yield_now().await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        drop(receiver);
+        tokio::time::advance(Duration::from_secs(31)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(observer.is_finished());
+        Ok(())
     }
 }
