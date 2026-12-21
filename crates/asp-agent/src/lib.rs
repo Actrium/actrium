@@ -1,3 +1,8 @@
+//! ASP enrollment, deployment and reconciliation shared by VM compositions.
+pub mod vm_control;
+
+pub use vm_control::{VmControl, VmRequest};
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -94,6 +99,8 @@ struct WorkloadFuelArgs {
 
 #[derive(Deserialize)]
 struct Config {
+    #[serde(skip)]
+    vm_control: Option<Arc<dyn VmControl>>,
     asp_url: Url,
     ca_certificate: PathBuf,
     state: PathBuf,
@@ -440,20 +447,38 @@ fn restore_private_key_permissions(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-fn https(ca: Option<&Path>, identity: Option<&[u8]>) -> Result<Client> {
+fn asp_client(ca: &Path, pinned: bool, identity: Option<&[u8]>) -> Result<Client> {
     let mut builder = Client::builder()
         .use_rustls_tls()
         .timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none());
-    if let Some(ca) = ca {
-        for cert in reqwest::Certificate::from_pem_bundle(&fs::read(ca)?)? {
-            builder = builder.add_root_certificate(cert);
-        }
+    let roots = reqwest::Certificate::from_pem_bundle(&fs::read(ca)?)?;
+    if pinned {
+        // An injected VM controller enrolls against the provisioned ASP only.
+        ensure!(!roots.is_empty(), "missing ASP trust anchor");
+        builder = builder
+            .https_only(true)
+            .tls_built_in_root_certs(false)
+            .no_proxy();
+    }
+    for cert in roots {
+        builder = builder.add_root_certificate(cert);
     }
     if let Some(identity) = identity {
         builder = builder.identity(reqwest::Identity::from_pem(identity)?);
     }
     Ok(builder.build()?)
+}
+
+#[cfg(test)]
+#[test]
+fn pinned_vm_enrollment_needs_an_explicit_root() -> Result<()> {
+    let ca = tempfile::NamedTempFile::new()?;
+    assert!(asp_client(ca.path(), true, None).is_err());
+    let pair = rcgen::generate_simple_self_signed(vec!["pool.example".into()])?;
+    fs::write(ca.path(), pair.cert.pem())?;
+    asp_client(ca.path(), true, None)?;
+    Ok(())
 }
 
 struct AgentSession {
@@ -473,7 +498,11 @@ impl AgentSession {
         Ok(Self {
             pool_id: enrollment.pool_id,
             expires_at: certificate.validity().not_after.to_datetime(),
-            client: https(Some(&config.ca_certificate), Some(identity.as_bytes()))?,
+            client: asp_client(
+                &config.ca_certificate,
+                config.vm_control.is_some(),
+                Some(identity.as_bytes()),
+            )?,
         })
     }
 
@@ -548,19 +577,21 @@ async fn enroll(config: &Config, private_key: &str, pool_id: Option<Uuid>) -> Re
         None => "Agent needs a one-time invitation",
     })?;
     let invitation = fs::read_to_string(path)?.trim().to_owned();
-    Ok(https(Some(&config.ca_certificate), None)?
-        .post(config.asp_url.join("v1/agent/enroll")?)
-        .json(&Enroll {
-            invitation,
-            csr: agent_csr(private_key)?,
-            capacity: config.capacity.clone(),
-            pool_id,
-        })
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?)
+    Ok(
+        asp_client(&config.ca_certificate, config.vm_control.is_some(), None)?
+            .post(config.asp_url.join("v1/agent/enroll")?)
+            .json(&Enroll {
+                invitation,
+                csr: agent_csr(private_key)?,
+                capacity: config.capacity.clone(),
+                pool_id,
+            })
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?,
+    )
 }
 
 async fn join(config: &Config, private_key: &str) -> Result<AgentSession> {
@@ -578,6 +609,18 @@ async fn join(config: &Config, private_key: &str) -> Result<AgentSession> {
     };
     let enrollment = enroll(config, private_key, pool_id).await?;
     AgentSession::persist(config, enrollment, private_key, pool_id)
+}
+
+/// Compose the standard enrollment, task journal and VM backend with a
+/// separately trusted launcher. The deployment cannot select this provider.
+pub async fn run_vm(config: &Path, provider: Arc<dyn VmControl>) -> Result<()> {
+    let mut config: Config = toml::from_str(&fs::read_to_string(config)?)?;
+    ensure!(
+        config.capacity.backend == Backend::Vm,
+        "protected launcher requires a VM"
+    );
+    config.vm_control = Some(provider);
+    run(config).await
 }
 
 async fn run(config: Config) -> Result<()> {
@@ -1028,19 +1071,28 @@ async fn observe_workloads(config: Arc<Config>, samples: watch::Sender<Observati
                     )
                 }
                 Backend::Vm => {
-                    let units = command(
-                        &config.systemctl,
-                        &[
-                            "--system",
-                            "show",
-                            "--all",
-                            "--no-pager",
-                            "--property=Id,ActiveState,SubState,MainPID,StatusText",
-                            "asp-workload@*.service",
-                        ],
-                        None,
-                    )
-                    .await?;
+                    let units = if let Some(control) = &config.vm_control {
+                        vm_control::invoke(
+                            control.as_ref(),
+                            VmRequest::List,
+                            Duration::from_secs(10),
+                        )
+                        .await?
+                    } else {
+                        command(
+                            &config.systemctl,
+                            &[
+                                "--system",
+                                "show",
+                                "--all",
+                                "--no-pager",
+                                "--property=Id,ActiveState,SubState,MainPID,StatusText",
+                                "asp-workload@*.service",
+                            ],
+                            None,
+                        )
+                        .await?
+                    };
                     Ok(String::from_utf8(units)?
                         .split("\n\n")
                         .filter_map(|unit| observe_vm_unit(unit, &config.state))
@@ -1354,7 +1406,17 @@ fn read_actr_id(path: &Path) -> Result<String> {
     Ok(trimmed.into())
 }
 
-async fn control_vm_workload(action: &str, service: Uuid, timeout: Duration) -> Result<()> {
+async fn vm_control_output(
+    config: &Config,
+    action: &str,
+    task: &Task,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
+    let service = task.service_id;
+    if let Some(control) = &config.vm_control {
+        let request = VmRequest::for_task(action, task)?;
+        return vm_control::invoke(control.as_ref(), request, timeout).await;
+    }
     command_with_timeout(
         Path::new("/usr/bin/sudo"),
         &["-n", VM_WORKLOAD_CONTROL, action, &service.to_string()],
@@ -1362,11 +1424,31 @@ async fn control_vm_workload(action: &str, service: Uuid, timeout: Duration) -> 
         timeout,
     )
     .await
-    .map(|_| ())
     .with_context(|| format!("could not {action} VM Workload {service}"))
 }
 
-async fn vm_unit_properties(config: &Config, unit: &str) -> Result<String> {
+async fn control_vm_workload(
+    config: &Config,
+    action: &str,
+    task: &Task,
+    timeout: Duration,
+) -> Result<()> {
+    vm_control_output(config, action, task, timeout)
+        .await
+        .map(drop)
+}
+
+async fn vm_unit_properties(config: &Config, service: Uuid) -> Result<String> {
+    if let Some(control) = &config.vm_control {
+        let response = vm_control::invoke(
+            control.as_ref(),
+            VmRequest::Status { service },
+            Duration::from_secs(15),
+        )
+        .await?;
+        return Ok(String::from_utf8(response)?);
+    }
+    let unit = format!("asp-workload@{service}.service");
     let status = command(
         &config.systemctl,
         &[
@@ -1374,7 +1456,7 @@ async fn vm_unit_properties(config: &Config, unit: &str) -> Result<String> {
             "show",
             "--all",
             "--property=ActiveState,SubState,MainPID,StatusText",
-            unit,
+            &unit,
         ],
         None,
     )
@@ -1434,8 +1516,7 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
             );
             private_write(&directory.join("limits.env"), limits.as_bytes())?;
 
-            let unit = format!("asp-workload@{}.service", task.service_id);
-            let status = vm_unit_properties(config, &unit).await?;
+            let status = vm_unit_properties(config, task.service_id).await?;
             let ready_identity = status
                 .lines()
                 .find_map(|line| line.strip_prefix("StatusText=").and_then(vm_ready_status));
@@ -1450,15 +1531,13 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
                     || ready_identity != Some((task.revision, task.operation_id)))
             {
                 // An earlier attempt can have timed out while systemd kept starting it.
-                control_vm_workload("stop", task.service_id, COMMAND_TIMEOUT).await?;
+                control_vm_workload(config, "stop", task, COMMAND_TIMEOUT).await?;
             }
-            if let Err(error) =
-                control_vm_workload("start", task.service_id, VM_START_TIMEOUT).await
-            {
-                let _ = control_vm_workload("stop", task.service_id, COMMAND_TIMEOUT).await;
+            if let Err(error) = control_vm_workload(config, "start", task, VM_START_TIMEOUT).await {
+                let _ = control_vm_workload(config, "stop", task, COMMAND_TIMEOUT).await;
                 return Err(error);
             }
-            let status = vm_unit_properties(config, &unit).await?;
+            let status = vm_unit_properties(config, task.service_id).await?;
             let (revision, operation) = status
                 .lines()
                 .find_map(|line| line.strip_prefix("StatusText=").and_then(vm_ready_status))
@@ -1472,30 +1551,19 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
                     && status.lines().any(|line| line == "SubState=running"),
                 "VM Workload is not running"
             );
-            let bytes = command_with_timeout(
-                Path::new("/usr/bin/sudo"),
-                &[
-                    "-n",
-                    VM_WORKLOAD_CONTROL,
-                    "read-ready",
-                    &task.service_id.to_string(),
-                ],
-                None,
-                COMMAND_TIMEOUT,
-            )
-            .await?;
+            let bytes = vm_control_output(config, "read-ready", task, COMMAND_TIMEOUT).await?;
             let actr_id = String::from_utf8(bytes)?.trim().to_owned();
             actr_protocol::ActrId::from_string_repr(&actr_id)?;
             ensure!(
-                vm_unit_properties(config, &unit).await? == status,
+                vm_unit_properties(config, task.service_id).await? == status,
                 "VM Workload changed while reading readiness"
             );
             Ok(Some(actr_id))
         }
         Action::Stop | Action::Delete => {
-            control_vm_workload("stop", task.service_id, COMMAND_TIMEOUT).await?;
+            control_vm_workload(config, "stop", task, COMMAND_TIMEOUT).await?;
             if task.action == Action::Delete {
-                control_vm_workload("clean", task.service_id, COMMAND_TIMEOUT).await?;
+                control_vm_workload(config, "clean", task, COMMAND_TIMEOUT).await?;
                 if directory.exists() {
                     fs::remove_dir_all(&directory)?;
                     fs::File::open(
@@ -2554,6 +2622,166 @@ async fn workload(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn run_vm_rejects_non_vm_backend() -> Result<()> {
+        struct Noop;
+        impl VmControl for Noop {
+            fn invoke(
+                &self,
+                _: VmRequest,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + '_>>
+            {
+                Box::pin(std::future::ready(Ok(Vec::new())))
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        let config_path = dir.path().join("agent.toml");
+        fs::write(
+            &config_path,
+            format!(
+                r#"
+asp_url = "https://asp.example"
+ca_certificate = "{}"
+state = "{}"
+
+[capacity]
+backend = "macos"
+architecture = "aarch64"
+cpu_millis = 1000
+memory_bytes = 1024
+storage_bytes = 4096
+profiles = ["actr.component/1"]
+"#,
+                dir.path().join("ca.pem").display(),
+                dir.path().display(),
+            ),
+        )?;
+        let err = run_vm(&config_path, Arc::new(Noop)).await.unwrap_err();
+        assert_eq!(err.to_string(), "protected launcher requires a VM");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vm_control_dispatches_lifecycle_requests() -> Result<()> {
+        struct Recorder {
+            requests: std::sync::Mutex<Vec<VmRequest>>,
+            status: Vec<u8>,
+            ready: Vec<u8>,
+        }
+        impl VmControl for Recorder {
+            fn invoke(
+                &self,
+                req: VmRequest,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + '_>>
+            {
+                self.requests.lock().unwrap().push(req);
+                let out = match req {
+                    VmRequest::Status { .. } => self.status.clone(),
+                    VmRequest::ReadReady { .. } => self.ready.clone(),
+                    VmRequest::List
+                    | VmRequest::Start { .. }
+                    | VmRequest::Stop { .. }
+                    | VmRequest::Clean { .. } => Vec::new(),
+                };
+                Box::pin(std::future::ready(Ok(out)))
+            }
+        }
+
+        let root = tempfile::tempdir()?;
+        let ca_path = root.path().join("ca.pem");
+        fs::write(&ca_path, b"ca-cert")?;
+        let mut config: Config = serde_json::from_value(json!({
+            "state": root.path(),
+            "asp_url": "https://asp.example",
+            "ca_certificate": ca_path,
+            "capacity": {
+                "backend": "vm",
+                "architecture": "x86_64",
+                "cpu_millis": 1000,
+                "profiles": ["actr.component/1"],
+                "storage_bytes": 8192,
+                "memory_bytes": 1024
+            }
+        }))?;
+        let service = Uuid::new_v4();
+        let operation_id = Uuid::new_v4();
+        let revision = 2;
+        let actr_id = actr_protocol::ActrId {
+            realm: "fixture@example.org".into(),
+            serial_number: 1,
+        }
+        .to_string_repr();
+        let status = format!(
+            "ActiveState=active\nSubState=running\nMainPID=42\nStatusText=ASP_WORKLOAD_READY {revision} {operation_id}\n"
+        );
+        let recorder = Arc::new(Recorder {
+            requests: Default::default(),
+            status: status.into_bytes(),
+            ready: format!("{actr_id}\n").into_bytes(),
+        });
+        config.vm_control = Some(recorder.clone());
+
+        let mut task: Task = serde_json::from_value(json!({
+            "operation_id": operation_id,
+            "service_id": service,
+            "pool_id": Uuid::new_v4(),
+            "revision": revision,
+            "action": "start",
+            "deployment": {
+                "package": {
+                    "name": "svc",
+                    "profile": "actr.component/1",
+                    "service": {
+                        "sha256": "a".repeat(64),
+                        "actor_type": "example.org/s@1.0.0",
+                        "public_key": "",
+                        "key_id": ""
+                    }
+                },
+                "realm": "fixture@example.org",
+                "issuer": "https://example.org",
+                "ice_urls": [],
+                "signaling": "wss://example.org",
+                "service_href": "https://example.org",
+                "open_join": false,
+                "profile_sequence": 1,
+                "cpu_millis": 1000,
+                "memory_bytes": 1024,
+                "storage_bytes": 4096
+            }
+        }))?;
+
+        assert_eq!(vm(&config, &task).await?.as_deref(), Some(actr_id.as_str()));
+        task.action = Action::Stop;
+        assert!(vm(&config, &task).await?.is_none());
+        task.action = Action::Delete;
+        assert!(vm(&config, &task).await?.is_none());
+
+        assert_eq!(
+            *recorder.requests.lock().unwrap(),
+            [
+                VmRequest::Status { service },
+                VmRequest::Start {
+                    service,
+                    operation_id,
+                    revision,
+                },
+                VmRequest::Status { service },
+                VmRequest::ReadReady {
+                    service,
+                    operation_id,
+                    revision,
+                },
+                VmRequest::Status { service },
+                VmRequest::Stop { service },
+                VmRequest::Stop { service },
+                VmRequest::Clean { service },
+            ]
+        );
+        Ok(())
+    }
+
     #[test]
     fn workload_accepts_only_nonzero_wasm_fuel() {
         let cli = Cli::try_parse_from([
@@ -3384,6 +3612,7 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
         )
         .unwrap();
         let config = Config {
+            vm_control: None,
             asp_url: "https://asp.example/".parse().unwrap(),
             ca_certificate: dir.path().join("ca.pem"),
             state: dir.path().to_path_buf(),
