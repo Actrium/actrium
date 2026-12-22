@@ -19,7 +19,10 @@ export type RealmDiscoveryBridge = {
   subscribeToProgress?: (listener: (event: DiscoveryProgressEvent) => void) => { remove(): void };
 } & AssuranceBridge;
 
-export type DiscoveryProgressEvent = { requestId: number; update: DiscoveryProgress };
+export type DiscoveryProgressEvent = { requestId: number; update: DiscoveryProgress }
+  | { topologyChanged: string }
+  | { sourceChanged: string }
+  | { reentered: string };
 
 type DiscoveryProgress =
   | { kind: 'profile'; snapshot: DiscoverySnapshot }
@@ -87,9 +90,7 @@ function discoveryFailed(state: State, error: unknown): State {
   };
 }
 
-function useDiscoveryContent(
-  tabId: string, source: ApplicationTab | null, service: Partial<RealmDiscoveryBridge> | undefined,
-) {
+function useDiscoveryContent({ tabId, source, onSelect, bridge: service }: DiscoveryProps) {
   const [state, setState] = useState<State>({ status: 'loading' });
   const [refresh, setRefresh] = useState(0);
 
@@ -100,8 +101,31 @@ function useDiscoveryContent(
       return;
     }
     const requestId = ++nextDiscoveryRequestId;
+    let resolvingSource = false;
     const onProgress = (event: DiscoveryProgressEvent) => {
-      if (active && event.requestId === requestId) {
+      if (!active || resolvingSource) return;
+      if ('sourceChanged' in event) {
+        if (event.sourceChanged === source?.tabId) {
+          // The same application tab may now own a different Service binding.
+          resolvingSource = true;
+          setState({ status: 'loading' });
+          void service.listDiscoveryTabs!(tabId).then(tabs => {
+            if (!active) return;
+            const current = tabs.find(tab => tab.tabId === source.tabId);
+            onSelect(current ? { ...current } : null);
+          }, () => { if (active) onSelect(null); });
+        }
+        return;
+      }
+      if ('topologyChanged' in event || 'reentered' in event) {
+        if ('topologyChanged' in event ? event.topologyChanged === source?.bindingId : event.reentered === tabId) {
+          active = false;
+          setState({ status: 'loading' });
+          setRefresh(n => n + 1);
+        }
+        return;
+      }
+      if (event.requestId === requestId) {
         setState(current => applyDiscoveryProgress(current, event.update));
       }
     };
@@ -114,16 +138,16 @@ function useDiscoveryContent(
         }))
       : service.listDiscoveryTabs(tabId).then<Content>(tabs => ({ kind: 'tabs', tabs }));
     void request.then(
-      content => { if (active) setState({ status: 'ready', content }); },
+      content => { if (active && !resolvingSource) setState({ status: 'ready', content }); },
       (error: unknown) => {
-        if (active) setState(current => discoveryFailed(current, error));
+        if (active && !resolvingSource) setState(current => discoveryFailed(current, error));
       },
     );
     return () => {
       active = false;
       progress?.remove();
     };
-  }, [tabId, source, refresh, service]);
+  }, [tabId, source, refresh, service, onSelect]);
 
   const reload = () => {
     setState({ status: 'loading' });
@@ -157,12 +181,13 @@ type DiscoveryProps = {
   bridge?: Partial<RealmDiscoveryBridge>;
 };
 
-function useGraph({ tabId, source, bridge }: DiscoveryProps) {
-  const { state, reload } = useDiscoveryContent(tabId, source, bridge);
+function useGraph(props: DiscoveryProps) {
+  const { tabId, source, bridge } = props;
+  const { state, reload } = useDiscoveryContent(props);
   const graph = state.status === 'ready' && state.content.kind === 'graph' ? state.content : undefined;
   const loading = state.status === 'loading' || graph?.discovering === true;
   const error = state.status === 'error' ? state.message : graph?.error;
-  const discoveryId = graph?.snapshot.discoveryId;
+  const discoveryId = loading || error ? undefined : graph?.snapshot.discoveryId;
   const scope = useMemo<AssuranceScope | undefined>(() => source && discoveryId
     ? { tabId, sourceTabId: source.tabId, sourceBindingId: source.bindingId, discoveryId }
     : undefined, [tabId, source, discoveryId]);

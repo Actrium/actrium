@@ -52,6 +52,8 @@ internal interface IActrDiscoverySource
 {
     Guid BindingId { get; }
     string RealmName { get; }
+    CancellationToken Lifetime { get; }
+    Task<IDisposable?> WatchReconnectAsync(Action refresh, CancellationToken cancellation);
     Task<ActrDiscoverySnapshot> DiscoverAsync(Func<object, Task> publish, CancellationToken cancellation);
     Task<ActrDiscoveryAssurance> ReviewAsync(ActrDiscoverySnapshot snapshot, CancellationToken cancellation);
     Task<ActrDiscoveryAssurance> DetailAsync(
@@ -76,6 +78,19 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
 
     private Guid discoveryId;
     private Selection? selection;
+    private CancellationTokenRegistration sourceClosed;
+    private IDisposable? peerSubscription;
+
+    public Guid TabId => tabId;
+
+    public void StopWatching()
+    {
+        discoveryId = Guid.Empty;
+        selection = null;
+        sourceClosed.Dispose();
+        peerSubscription?.Dispose();
+        peerSubscription = null;
+    }
 
     public Task<object?> ReceiveAsync(JsonElement request, Func<string, object, Task> publish, CancellationToken cancellation) =>
         OnUiAsync(async () =>
@@ -128,8 +143,7 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
 
     private object ListTabs()
     {
-        discoveryId = Guid.Empty;
-        selection = null;
+        StopWatching();
         return openTabs().Select(tab => new
         {
             tab.TabId, tab.Source.BindingId, tab.Title, realm = tab.Source.RealmName,
@@ -142,9 +156,23 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
         var scope = new Scope(tabId, payload.GetProperty("sourceTabId").GetGuid(),
             payload.GetProperty("sourceBindingId").GetGuid(), Guid.NewGuid());
         var requestId = payload.GetProperty("requestId").GetInt64();
+        StopWatching();
         discoveryId = scope.DiscoveryId;
-        selection = null;
         var source = FindSource(scope) ?? throw Changed();
+        void Refresh() => ui.Post(async _ =>
+        {
+            if (!isOpen() || discoveryId != scope.DiscoveryId) return;
+            StopWatching();
+            try
+            {
+                await publish("realmDiscoveryProgress", new { sourceChanged = scope.SourceTabId });
+            }
+            catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
+            {
+                System.Diagnostics.Trace.TraceWarning("Could not deliver the Service change ({0}).", error.GetType().Name);
+            }
+        }, null);
+        sourceClosed = source.Lifetime.Register(Refresh);
         ActrDiscoverySnapshot snapshot;
         try
         {
@@ -158,6 +186,17 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
         finally
         {
             RequireCurrent(scope, source, cancellation);
+        }
+        var subscription = await source.WatchReconnectAsync(Refresh, cancellation);
+        try
+        {
+            RequireCurrent(scope, source, cancellation);
+            peerSubscription = subscription;
+        }
+        catch
+        {
+            subscription?.Dispose();
+            throw;
         }
         snapshot = snapshot with { DiscoveryId = scope.DiscoveryId };
         selection = new Selection(scope, source, snapshot);

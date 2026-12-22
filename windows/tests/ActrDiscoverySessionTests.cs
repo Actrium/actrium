@@ -14,10 +14,13 @@ internal static class ActrDiscoverySessionTests
         var tabs = new List<ActrDiscoverySourceTab> { new(tab, "Test Realm", source) };
         var session = new ActrDiscoverySession(page, new SynchronizationContext(), () => open, () => tabs);
         var progress = new List<JsonElement>();
+        var changed = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
         Task Publish(string kind, object value)
         {
             Equal("realmDiscoveryProgress", kind);
-            progress.Add(JsonSerializer.SerializeToElement(value, Json));
+            var update = JsonSerializer.SerializeToElement(value, Json);
+            if (update.TryGetProperty("sourceChanged", out var id)) changed.TrySetResult(id.GetGuid());
+            else progress.Add(update);
             return Task.CompletedTask;
         }
         async Task<JsonElement> Send(string operation, object payload) => JsonSerializer.SerializeToElement(
@@ -59,6 +62,11 @@ internal static class ActrDiscoverySessionTests
         Equal("STATE_CHANGED", ErrorCode(await Send("discovery.detail", detail with { reviewId = review.GetProperty("reviewId").GetGuid() })));
         Equal(1, source.DetailCalls);
 
+        source.Reconnect!();
+        Equal(tab, await changed.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+        Equal("discovery_service_changed", ErrorCode(await Send("discovery.assurance", scope)));
+        graph = await Send("discovery.graph", new { tabId = page, sourceTabId = tab, sourceBindingId = source.BindingId, requestId = 42 });
+        scope = scope with { discoveryId = graph.GetProperty("discoveryId").GetGuid() };
         source.BeforeReviewReturns = () => tabs[0] = new ActrDiscoverySourceTab(tab, "Replaced Realm", new Source());
         Equal("discovery_service_changed", ErrorCode(await Send("discovery.assurance", scope)));
         Equal("discovery_service_changed", ErrorCode(await Send("discovery.detail", detail)));
@@ -113,6 +121,14 @@ internal static class ActrDiscoverySessionTests
     {
         public Guid BindingId { get; } = Guid.NewGuid();
         public string RealmName => "test@realm.example";
+        public CancellationToken Lifetime => CancellationToken.None;
+        public Action? Reconnect { get; private set; }
+        public Task<IDisposable?> WatchReconnectAsync(Action refresh, CancellationToken cancellation)
+        {
+            Reconnect = refresh;
+            return Task.FromResult<IDisposable?>(null);
+        }
+
         public int DetailCalls { get; private set; }
         public long Expiry { get; set; } = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds();
         public Action? BeforeReviewReturns { get; set; }

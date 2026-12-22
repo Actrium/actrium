@@ -201,6 +201,11 @@ final class RendererProcessPool: ObservableObject {
     ) {
         self.residencyPolicy = residencyPolicy
         self.localStorage = localStorage
+        RealmServiceBindings.shared.discoveryRefreshHandler = { tabId, source in
+            RendererProcessPool.shared.sendHostEvent(
+                name: RealmDiscoveryRequest.refreshEvent, userInfoJSON: source.uuidString, to: tabId
+            )
+        }
         RealmServiceBindings.shared.eventHandler = { tabId, event in
             RendererProcessPool.shared.forwardServiceEvent(event, tabId: tabId)
         }

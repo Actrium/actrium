@@ -3,6 +3,7 @@ import Foundation
 public struct RealmDiscoveryRequest: Codable, Sendable {
     public static let requestEvent = "com.actrium.realmDiscovery.request"
     public static let responseEvent = "com.actrium.realmDiscovery.response"
+    public static let refreshEvent = "com.actrium.realmDiscovery.refresh"
     public static let timeout: TimeInterval = 30
     public static let graphTimeout: TimeInterval = 60
     public static let assuranceTimeout: TimeInterval = 9
