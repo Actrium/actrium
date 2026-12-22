@@ -3488,10 +3488,7 @@ extension BrowserViewModel {
                     return true
                 }
 
-                // ③ Admission: invite redemption, confirmed membership, or fail.
-                // Open-realm self-join (joinOpenRealm) is not ported; an open
-                // Realm without an invite reports the same "invite required"
-                // surface as a closed one.
+                // ③ Admission: invite redemption, open-realm self-join, confirmed membership, or fail.
                 if let invite {
                     admission = try await redeemQueuedInvite(
                         admission, invite: invite, load: navigationId, checkCurrent: checkCurrent,
@@ -3505,10 +3502,36 @@ extension BrowserViewModel {
                             try self.saveRealmTrust(verifiedUpdate.stateJson, .profile, name: realmName)
                         }
                     )
-                } else {
-                    guard !admission.isOpen else {
-                        throw RealmServiceError(message: "This Realm is open for membership, which is not supported here yet. Paste an invite link instead.")
+                } else if admission.isOpen {
+                    await PendingRealmInvites.shared.wait(for: realmName)
+                    try checkCurrent()
+                    if try !profileIsCurrent() {
+                        // A competing navigation — typically an invite exchange
+                        // for the same Realm — accepted a newer Profile while
+                        // this link waited its turn. Adopt that verified
+                        // snapshot instead of silently dropping the navigation.
+                        logger.notice("🔗 [discoverAuthority] Profile advanced while waiting for an invite; re-verifying \(realmName)")
+                        guard let latest = try RealmProfileStore.currentRealm(realmName, preferences: .standard)
+                        else {
+                            throw RealmServiceError(message: "The App Profile changed while this link was waiting. Please try again.")
+                        }
+                        try validateProfile(latest.body)
+                        guard let refreshed = verifiedUpdate, refreshed.profile != nil else { return }
+                        try saveRealmTrust(refreshed.stateJson, .profile, name: realmName)
+                        let refreshedAdmission = try RealmJoinService.VerifiedProfile(
+                            body: latest.body, accepted: latest.accepted)
+                        guard refreshedAdmission.isOpen else {
+                            throw RealmServiceError(message: "The App Profile changed while this link was waiting. Please try again.")
+                        }
+                        admission = refreshedAdmission
+                        guard try profileIsCurrent() else {
+                            throw RealmServiceError(message: "The App Profile changed while this link was waiting. Please try again.")
+                        }
                     }
+                    try await RealmJoinService.joinOpen(
+                        admission, label: UIDevice.current.name, preferences: .standard
+                    )
+                } else {
                     guard try await RealmJoinService.hasConfirmedMembership(admission, preferences: .standard) else {
                         throw RealmServiceError(message: "This Realm requires an invitation. Paste the full invite link or an ri_ invite code.")
                     }
