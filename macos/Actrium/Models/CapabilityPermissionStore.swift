@@ -159,7 +159,7 @@ final class CapabilityPermissionStore {
     }
 
     /// A declaration covers a method when it is the exact method id or the
-    /// module alias (`host:clipboard` covers `host:clipboard.write`).
+    /// module alias (`host:clipboard` covers `host:clipboard.writeText`).
     private func declarationCovers(
         _ capability: String,
         declarations: [String]

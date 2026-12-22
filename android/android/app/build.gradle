@@ -87,7 +87,7 @@ def enableProguardInReleaseBuilds = false
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
 // The Verifier identifies a Host by the digest of this generated catalog, so
-// the Android package ships the same JSON the macOS and Windows bundles do.
+// the APK must carry the catalog generated for Android.
 def hostCatalogDir = layout.buildDirectory.dir("generated/hostCatalog/assets")
 def generateHostCatalog = tasks.register("generateHostCatalog", Exec) {
     def runtime = rootProject.file("../../packages/actrium")
@@ -96,8 +96,9 @@ def generateHostCatalog = tasks.register("generateHostCatalog", Exec) {
     def catalogBytes = new java.io.ByteArrayOutputStream()
     inputs.file(script)
     inputs.dir(new File(runtime, "src/runtime-host"))
+    inputs.file(new File(runtime, "../keel/src/v1.ts"))
     outputs.file(catalog)
-    commandLine(localProperties.getProperty("reactNative.nodeExecutableAndArgs") ?: "node", script)
+    commandLine(localProperties.getProperty("reactNative.nodeExecutableAndArgs") ?: "node", script, "--android")
     standardOutput = catalogBytes
     doLast {
         catalog.parentFile.mkdirs()

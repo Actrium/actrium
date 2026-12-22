@@ -417,15 +417,16 @@ struct DefaultFixture {
 
 async fn start_with_default() -> DefaultFixture {
     let publisher = SigningKey::from_bytes(&[91; 32]);
-    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &publisher);
+    let front_archive =
+        signed_front_archive(FRONT, SERVICE, &["host:service.call"], &[], &publisher);
     let service_archive = signed_service_archive(SERVICE, &["actr.receive"], true, &publisher);
-    let keel = host(KEEL_PROFILE, &[("service.call", true)]);
+    let keel = host(KEEL_PROFILE, &[("host:service.call", true)]);
     let rules = PrecheckPolicy {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: vec![HostPolicy {
             workload_profile: KEEL_PROFILE.into(),
             catalog_digest: hex::encode(keel.catalog_digest()),
-            capability_classes: [("service.call".into(), CapabilityClass::NoEgress)].into(),
+            capability_classes: [("host:service.call".into(), CapabilityClass::NoEgress)].into(),
         }],
     };
     let next_rules = PrecheckPolicy {
@@ -563,7 +564,7 @@ async fn pending_admin_key_lookup_does_not_block_assurance_signing() {
             &front_archive,
             &keel,
             &rules,
-            &["service.call"],
+            &["host:service.call"],
             &[],
         );
         let status = admin_status(&client, &base, &token);
@@ -742,7 +743,13 @@ fn bundled_policy_matches_engine_enabled_service_catalogs() {
 #[serial]
 async fn bundled_policy_serves_keel_without_deployed_manifests() {
     let publisher = SigningKey::from_bytes(&[91; 32]);
-    let front = signed_front_archive(FRONT, SERVICE, &["service.call"], &["Text"], &publisher);
+    let front = signed_front_archive(
+        FRONT,
+        SERVICE,
+        &["host:service.call"],
+        &["Text"],
+        &publisher,
+    );
     let service = signed_service_archive(SERVICE, &["actr.receive"], true, &publisher);
     let harness = LoranHarness::start_configured(
         DEFAULT_TOKEN_TTL,
@@ -805,7 +812,8 @@ async fn bundled_policy_serves_keel_without_deployed_manifests() {
         "../../../loran-platform/verifier/v1/keel-host.json"
     ))
     .unwrap();
-    let mut evidence = reporter.evidence(1, &front, &host, &rules, &["service.call"], &["Text"]);
+    let mut evidence =
+        reporter.evidence(1, &front, &host, &rules, &["host:service.call"], &["Text"]);
     assert_eq!(
         reporter.submit(&evidence).await.claims.unwrap().result,
         AssuranceResult::PrecheckControlled as i32
@@ -990,7 +998,14 @@ async fn new_realms_serve_verifier_from_the_first_profile_through_asp_and_afp() 
         assert_eq!(binding.policy_digest, rules.digest());
         let reporter =
             Reporter::register(&instance.harness, realm, &front_archive, &publisher, label).await;
-        let evidence = reporter.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
+        let evidence = reporter.evidence(
+            1,
+            &front_archive,
+            &keel,
+            &rules,
+            &["host:service.call"],
+            &[],
+        );
         let assurance = reporter.submit(&evidence).await;
         verify_actr_assurance(&verifier, &assurance, &reporter.id(), now_ms()).unwrap();
         let query = GetApplicationAssuranceRequest {
@@ -1228,8 +1243,9 @@ async fn check_published_service(
     implicit: &str,
     class: Option<CapabilityClass>,
 ) {
-    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], publisher);
-    let keel = host(KEEL_PROFILE, &[("service.call", true)]);
+    let front_archive =
+        signed_front_archive(FRONT, SERVICE, &["host:service.call"], &[], publisher);
+    let keel = host(KEEL_PROFILE, &[("host:service.call", true)]);
     let rules = PrecheckPolicy {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: [&keel, &service_host]
@@ -1324,7 +1340,14 @@ async fn check_published_service(
     )
     .unwrap();
     let config = profile.verifier.unwrap();
-    let evidence = front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
+    let evidence = front.evidence(
+        1,
+        &front_archive,
+        &keel,
+        &rules,
+        &["host:service.call"],
+        &[],
+    );
     let service_evidence = service.evidence(
         1,
         &service_archive,
@@ -1365,7 +1388,7 @@ async fn check_published_service(
             &front_archive,
             &keel,
             &rules,
-            &["service.call"],
+            &["host:service.call"],
             &["Text"],
         ),
     ] {

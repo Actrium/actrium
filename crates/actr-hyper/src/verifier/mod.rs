@@ -537,7 +537,7 @@ mod tests {
 
         let mut keel_manifest = manifest;
         keel_manifest.workload.profile = KEEL_PROFILE.into();
-        keel_manifest.host.required_capabilities = vec!["service.call".into()];
+        keel_manifest.host.required_capabilities = vec!["host:service.call".into()];
         let keel = Snapshot::package(&keel_manifest, [2; 32], Some(vec![]), false);
         let keel_caps: Vec<&str> = keel
             .capabilities
@@ -545,7 +545,7 @@ mod tests {
             .iter()
             .map(|c| c.capability_id.as_str())
             .collect();
-        assert_eq!(keel_caps, vec!["service.call"]);
+        assert_eq!(keel_caps, vec!["host:service.call"]);
     }
 
     #[test]

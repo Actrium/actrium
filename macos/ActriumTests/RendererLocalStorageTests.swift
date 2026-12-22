@@ -47,7 +47,7 @@ struct RendererLocalStorageTests {
         for revision in 0...2 {
             tab.reloadNonce = min(revision, 1)
             tab.capabilityRevision = revision
-            if revision == 2 { tab.permissions.append("host:clipboard.write") }
+            if revision == 2 { tab.permissions.append("host:clipboard.writeText") }
             try await database.run { try $0.removeItem(origin: origin, key: "report") }
             try await pool.prepareTab(tabId: tabId, config: rendererConfig(for: tab))
 
@@ -82,7 +82,7 @@ struct RendererLocalStorageTests {
         let stale = try await request(broker, tab.id, firstId, .getItem)
         #expect(stale.error != nil)
 
-        tab.permissions.append("host:clipboard.write")
+        tab.permissions.append("host:clipboard.writeText")
         tab.capabilityRevision += 1
         let updated = broker.prepare(tabId: tab.id, config: rendererConfig(for: tab))
         let currentId = try document(in: updated)

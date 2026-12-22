@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 internal static class ActrGuestPermissionTests
 {
-    private const string Clipboard = "host:clipboard.write";
+    private const string Clipboard = "host:clipboard.writeText";
     private const string Import = "host:file-import.pick";
     private const string Export = "host:file-export.save";
     private static readonly ActrGuestPermissionSubject Subject = new(

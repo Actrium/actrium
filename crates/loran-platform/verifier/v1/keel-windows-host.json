@@ -4,7 +4,7 @@
     "capabilities": {
       "host:assets.read": false,
       "host:camera.capturePhoto": false,
-      "host:clipboard.write": true,
+      "host:clipboard.writeText": true,
       "host:external-link.open": false,
       "host:file-export.save": true,
       "host:file-import.openPreview": true,
@@ -26,24 +26,21 @@
       "host:service-stream.register": true,
       "host:service-stream.send": true,
       "host:service-stream.unregister": true,
+      "host:service.call": true,
+      "host:service.on": true,
+      "host:service.tell": false,
       "host:share.share": false,
       "host:speech.onInterimResult": false,
       "host:speech.onStateChange": false,
       "host:speech.recognize": false,
       "host:speech.stop": false,
+      "host:system-diagnostics.view": false,
       "host:tab.setActiveTopology": true,
       "host:tab.setTitle": true,
       "host:tts.speak": false,
-      "host:tts.stop": false,
-      "service.call": true,
-      "service.on": true,
-      "service.tell": false,
-      "system:diagnostics.view": false
+      "host:tts.stop": false
     },
     "aliases": {
-      "actr.call": [
-        "service.call"
-      ],
       "host:assets": [
         "host:assets.read"
       ],
@@ -51,10 +48,7 @@
         "host:camera.capturePhoto"
       ],
       "host:clipboard": [
-        "host:clipboard.write"
-      ],
-      "host:clipboard.writeText": [
-        "host:clipboard.write"
+        "host:clipboard.writeText"
       ],
       "host:external-link": [
         "host:external-link.open"
@@ -91,9 +85,9 @@
         "host:notifications.show"
       ],
       "host:service": [
-        "service.call",
-        "service.on",
-        "service.tell"
+        "host:service.call",
+        "host:service.on",
+        "host:service.tell"
       ],
       "host:service-stream": [
         "host:service-stream.closeUpload",
@@ -101,15 +95,6 @@
         "host:service-stream.register",
         "host:service-stream.send",
         "host:service-stream.unregister"
-      ],
-      "host:service.call": [
-        "service.call"
-      ],
-      "host:service.on": [
-        "service.on"
-      ],
-      "host:service.tell": [
-        "service.tell"
       ],
       "host:share": [
         "host:share.share"
@@ -121,10 +106,7 @@
         "host:speech.stop"
       ],
       "host:system-diagnostics": [
-        "system:diagnostics.view"
-      ],
-      "host:system-diagnostics.view": [
-        "system:diagnostics.view"
+        "host:system-diagnostics.view"
       ],
       "host:tab": [
         "host:tab.setActiveTopology",
@@ -133,14 +115,6 @@
       "host:tts": [
         "host:tts.speak",
         "host:tts.stop"
-      ],
-      "service": [
-        "service.call",
-        "service.on",
-        "service.tell"
-      ],
-      "system:diagnostics": [
-        "system:diagnostics.view"
       ]
     },
     "components": [

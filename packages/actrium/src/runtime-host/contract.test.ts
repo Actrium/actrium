@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  CAPABILITY_TO_HOST_METHOD,
-  CAPABILITY_TO_HOST_MODULE,
+  capabilityMethod,
+  capabilityModule,
   FRONT_CAPABILITIES,
 } from './capabilities';
+import { FRONT_CAPABILITY_DEFINITIONS } from './capability-model';
 import { contract } from './contract';
 
 type InputSchema = {
@@ -259,22 +260,27 @@ describe('placeholder host module contracts', () => {
       Record<string, { kind?: string }>
     >;
 
+    for (const [module, methods] of Object.entries(hostModules)) {
+      for (const method of Object.keys(methods)) {
+        expect(Object.hasOwn(FRONT_CAPABILITY_DEFINITIONS, `${module}.${method}`)).toBe(true);
+      }
+    }
     for (const capability of FRONT_CAPABILITIES) {
       // System capabilities are Host policy data, not Guest-importable
       // contract modules (until a system Host implementation exists).
-      if (capability.startsWith('system:')) continue;
-      const moduleId = CAPABILITY_TO_HOST_MODULE[capability];
-      const method = CAPABILITY_TO_HOST_METHOD[capability];
+      if (FRONT_CAPABILITY_DEFINITIONS[capability].audience === 'system') continue;
+      const moduleId = capabilityModule(capability);
+      const method = capabilityMethod(capability);
       const kind = hostModules[moduleId]?.[method]?.kind;
       expect(kind === 'rpc' || kind === 'subscription').toBe(true);
     }
   });
 
   test('maps the clipboard capability to the writeText contract method', () => {
-    expect(CAPABILITY_TO_HOST_MODULE['host:clipboard.write']).toBe(
+    expect(capabilityModule('host:clipboard.writeText')).toBe(
       'host:clipboard'
     );
-    expect(CAPABILITY_TO_HOST_METHOD['host:clipboard.write']).toBe('writeText');
+    expect(capabilityMethod('host:clipboard.writeText')).toBe('writeText');
   });
 
   test('accepts valid input for every placeholder module', () => {

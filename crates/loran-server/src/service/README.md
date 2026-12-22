@@ -66,6 +66,12 @@ rules_file = "verifier/v1/rules.json"
 host_manifest_files = ["verifier/v1/wasm-host.json", "verifier/v1/keel-host.json"]
 ```
 
+The bundled Keel manifests cover macOS (`keel-host.json`), Windows
+(`keel-windows-host.json`) and Android/iOS (`keel-mobile-host.json`).
+Recompute catalog digests and review the corresponding classes in `rules.json`
+when the method names, module expansions, platform support or components change.
+Existing Realm bindings also need a coordinated policy and signed Profile update.
+
 For custom manifests, the CLI can read the generated Keel catalog or export its
 own service catalog. Use an engine-enabled Host for WASM or Linux OCI.
 

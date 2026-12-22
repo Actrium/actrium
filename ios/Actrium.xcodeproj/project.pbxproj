@@ -149,6 +149,7 @@
 				E55901A12F163A5B00514034 /* Sources */,
 				E55901A22F163A5B00514034 /* Frameworks */,
 				E55901A32F163A5B00514034 /* Resources */,
+				C9AACC110000000000001220 /* Generate Host capability catalog */,
 				F2C8D9F4DD72A5C3A8229D33 /* [CP] Copy Pods Resources */,
 			);
 			buildRules = (
@@ -268,6 +269,20 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		C9AACC110000000000001220 /* Generate Host capability catalog */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			name = "Generate Host capability catalog";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/host-capability-catalog.json",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nif [ -f \"$SRCROOT/.xcode.env\" ]; then . \"$SRCROOT/.xcode.env\"; fi\nif [ -f \"$SRCROOT/.xcode.env.local\" ]; then . \"$SRCROOT/.xcode.env.local\"; fi\nmkdir -p \"$(dirname \"$SCRIPT_OUTPUT_FILE_0\")\"\n\"${NODE_BINARY:-node}\" \"$SRCROOT/../packages/actrium/scripts/generate-host-capability-catalog.cjs\" --ios \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
 		AEF927766150842B7FDE0D19 /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;

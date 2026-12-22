@@ -14,7 +14,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
     override func tearDown() async throws {
         _ = CapabilityPermissionStore.shared.revoke(
             appId: appId,
-            capability: "host:clipboard.write"
+            capability: "host:clipboard.writeText"
         )
         CapabilityPermissionStore.shared.clearSessionGrants(tabId: tabId)
     }
@@ -26,7 +26,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
                 tabId: tabId,
                 appId: appId,
                 version: "1.0.0",
-                capability: "host:clipboard.write",
+                capability: "host:clipboard.writeText",
                 choice: .allowForSession
             )
         )
@@ -46,7 +46,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
                 tabId: tabId,
                 appId: appId,
                 version: "1.0.0",
-                capability: "host:clipboard.write",
+                capability: "host:clipboard.writeText",
                 choice: .alwaysAllow
             )
         )
@@ -57,7 +57,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
                 tabId: tabId,
                 appId: appId,
                 version: "1.0.0",
-                capability: "host:clipboard.write",
+                capability: "host:clipboard.writeText",
                 choice: .deny
             )
         )
@@ -71,7 +71,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
                 tabId: tabId,
                 appId: appId,
                 version: "1.0.0",
-                capability: "host:clipboard.write",
+                capability: "host:clipboard.writeText",
                 choice: .deny
             )
         )
@@ -80,7 +80,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
                 tabId: tabId,
                 appId: appId,
                 version: "1.0.0",
-                capability: "host:clipboard.write",
+                capability: "host:clipboard.writeText",
                 choice: .allowForSession
             )
         )
@@ -94,7 +94,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
                 tabId: tabId,
                 appId: appId,
                 version: "1.0.0",
-                capability: "host:clipboard.write",
+                capability: "host:clipboard.writeText",
                 choice: .alwaysAllow
             )
         )
@@ -125,7 +125,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
             """,
             params: [
                 appId,
-                "host:clipboard.write",
+                "host:clipboard.writeText",
                 "unexpected-effect",
                 "service",
                 "user",
@@ -143,7 +143,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
                 tabId: tabId,
                 appId: appId,
                 version: "1.0.0",
-                capability: "host:clipboard.write",
+                capability: "host:clipboard.writeText",
                 choice: .alwaysAllow
             )
         )
@@ -165,7 +165,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
                 tabId: tabId,
                 appId: appId,
                 version: "1.0.0",
-                capability: "host:clipboard.write",
+                capability: "host:clipboard.writeText",
                 choice: .deny
             )
         )
@@ -188,7 +188,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
                 tabId: tabId,
                 appId: appId,
                 version: "1.0.0",
-                capability: "host:clipboard.write",
+                capability: "host:clipboard.writeText",
                 choice: .allowForSession
             )
         )
@@ -196,7 +196,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
             snapshot(
                 from: store,
                 subjectAppId: otherAppId,
-                declaredCapabilities: ["host:clipboard.write"]
+                declaredCapabilities: ["host:clipboard.writeText"]
             )
         )
         XCTAssertNil(grantStatus(in: otherSnapshot))
@@ -208,20 +208,20 @@ final class CapabilityPermissionStoreTests: XCTestCase {
         XCTAssertNotNil(snapshot["revision"] as? Int)
         XCTAssertEqual(
             snapshot["declaredCapabilities"] as? [String],
-            ["service", "host:clipboard.write"]
+            ["host:service", "host:clipboard.writeText"]
         )
         let session = try XCTUnwrap(snapshot["session"] as? [String: Any])
         XCTAssertEqual(session["state"] as? String, "active")
         XCTAssertEqual(
             session["allowedCapabilities"] as? [String],
-            ["service", "host:clipboard.write"]
+            ["host:service", "host:clipboard.writeText"]
         )
     }
 
     private func snapshot(
         from store: CapabilityPermissionStore,
         subjectAppId: String? = nil,
-        declaredCapabilities: [String] = ["service", "host:clipboard.write"]
+        declaredCapabilities: [String] = ["host:service", "host:clipboard.writeText"]
     ) -> [String: Any]? {
         guard let json = store.snapshotJSON(
             tabId: tabId,
@@ -235,6 +235,6 @@ final class CapabilityPermissionStoreTests: XCTestCase {
     }
 
     private func grantStatus(in snapshot: [String: Any]?) -> String? {
-        (snapshot?["grants"] as? [String: String])?["host:clipboard.write"]
+        (snapshot?["grants"] as? [String: String])?["host:clipboard.writeText"]
     }
 }

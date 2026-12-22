@@ -24,6 +24,7 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import { DefaultComponents, EngineView } from 'keel/host/preset';
 import { LibraryPage } from './actrium-runtime/src/runtime-host/LibraryPage';
 import { ActrDiscoveryPage } from './actrium-runtime/src/system-apps/ActrDiscoveryPage';
+import { hasDeclaredCapability } from './actrium-runtime/src/runtime-host/capabilities';
 import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
 import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-host/service-events';
@@ -196,8 +197,8 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
 
   return {
     adapters: {
-      hasServiceCapability: profile.permissions.includes('service.call'),
-      hasServiceOnCapability: profile.permissions.includes('service.on'),
+      hasServiceCapability: hasDeclaredCapability(profile.permissions, 'host:service.call'),
+      hasServiceOnCapability: hasDeclaredCapability(profile.permissions, 'host:service.on'),
       callActr: (request) => invoke('host:service', 'call', request),
       serviceEventSource,
       serviceStreams,

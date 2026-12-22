@@ -11,6 +11,7 @@ import {
 } from './capability-authorization';
 import {
   FRONT_CAPABILITY_DEFINITIONS,
+  supportedCapabilities,
   type FrontCapabilityDefinitions,
 } from './capability-model';
 
@@ -27,13 +28,13 @@ function snapshot(
       packageDigest: 'sha256:test',
     },
     audience: 'third_party',
-    declaredCapabilities: ['service', 'host:clipboard.write'],
-    grants: { 'host:clipboard.write': 'prompt' },
+    declaredCapabilities: ['host:service', 'host:clipboard.writeText'],
+    grants: { 'host:clipboard.writeText': 'prompt' },
     platform: {},
     session: {
       generation: 1,
       state: 'active',
-      allowedCapabilities: ['service', 'host:clipboard.write'],
+      allowedCapabilities: ['host:service', 'host:clipboard.writeText'],
     },
     ...overrides,
   };
@@ -42,7 +43,7 @@ function snapshot(
 function withGrant(
   status: CapabilityGrantStatus
 ): NativeCapabilitySnapshot {
-  return snapshot({ grants: { 'host:clipboard.write': status } });
+  return snapshot({ grants: { 'host:clipboard.writeText': status } });
 }
 
 const cameraDefinitions: FrontCapabilityDefinitions = {
@@ -55,45 +56,45 @@ const cameraDefinitions: FrontCapabilityDefinitions = {
 
 describe('capability authorization snapshot', () => {
   test('effective set excludes prompt capabilities and includes no-grant methods', () => {
-    expect(effectiveCapabilities(snapshot())).toEqual(['service.call', 'service.on']);
+    expect(effectiveCapabilities(snapshot())).toEqual(['host:service.call', 'host:service.on']);
   });
 
   test('effective set accepts a granted method-level capability', () => {
     expect(effectiveCapabilities(withGrant('granted'))).toEqual([
-      'service.call',
-      'service.on',
-      'host:clipboard.write',
+      'host:service.call',
+      'host:service.on',
+      'host:clipboard.writeText',
     ]);
   });
 
   test('module grants do not cover future methods', () => {
     const result = evaluateCapabilityAccess(
-      'host:clipboard.write',
+      'host:clipboard.writeText',
       snapshot({ grants: { 'host:clipboard': 'granted' } })
     );
     expect(result).toEqual({
       allowed: false,
-      capability: 'host:clipboard.write',
+      capability: 'host:clipboard.writeText',
       code: 'permission_required',
     });
   });
 
   test('evaluate returns prompt, denied and restricted grant reasons', () => {
-    expect(evaluateCapabilityAccess('host:clipboard.write', withGrant('prompt'))).toEqual({
+    expect(evaluateCapabilityAccess('host:clipboard.writeText', withGrant('prompt'))).toEqual({
       allowed: false,
-      capability: 'host:clipboard.write',
+      capability: 'host:clipboard.writeText',
       code: 'permission_required',
     });
-    expect(evaluateCapabilityAccess('host:clipboard.write', withGrant('denied'))).toEqual({
+    expect(evaluateCapabilityAccess('host:clipboard.writeText', withGrant('denied'))).toEqual({
       allowed: false,
-      capability: 'host:clipboard.write',
+      capability: 'host:clipboard.writeText',
       code: 'permission_denied',
     });
     expect(
-      evaluateCapabilityAccess('host:clipboard.write', withGrant('restricted'))
+      evaluateCapabilityAccess('host:clipboard.writeText', withGrant('restricted'))
     ).toEqual({
       allowed: false,
-      capability: 'host:clipboard.write',
+      capability: 'host:clipboard.writeText',
       code: 'permission_restricted',
     });
   });
@@ -139,46 +140,46 @@ describe('capability authorization snapshot', () => {
     ).toEqual({ allowed: true, capability: 'host:camera.capturePhoto' });
 
     // clipboard has no OS permission and stays unaffected by an empty map
-    expect(evaluateCapabilityAccess('host:clipboard.write', withGrant('granted'))).toEqual({
+    expect(evaluateCapabilityAccess('host:clipboard.writeText', withGrant('granted'))).toEqual({
       allowed: true,
-      capability: 'host:clipboard.write',
+      capability: 'host:clipboard.writeText',
     });
   });
 
   test('session state and allowed set gate protected methods', () => {
     expect(
       evaluateCapabilityAccess(
-        'host:clipboard.write',
+        'host:clipboard.writeText',
         snapshot({
-          grants: { 'host:clipboard.write': 'granted' },
+          grants: { 'host:clipboard.writeText': 'granted' },
           session: {
             generation: 1,
             state: 'detached',
-            allowedCapabilities: ['host:clipboard.write'],
+            allowedCapabilities: ['host:clipboard.writeText'],
           },
         })
       )
     ).toEqual({
       allowed: false,
-      capability: 'host:clipboard.write',
+      capability: 'host:clipboard.writeText',
       code: 'session_detached',
     });
 
     expect(
       evaluateCapabilityAccess(
-        'host:clipboard.write',
+        'host:clipboard.writeText',
         snapshot({
-          grants: { 'host:clipboard.write': 'granted' },
+          grants: { 'host:clipboard.writeText': 'granted' },
           session: {
             generation: 1,
             state: 'active',
-            allowedCapabilities: ['service'],
+            allowedCapabilities: ['host:service'],
           },
         })
       )
     ).toEqual({
       allowed: false,
-      capability: 'host:clipboard.write',
+      capability: 'host:clipboard.writeText',
       code: 'session_capability_denied',
     });
   });
@@ -186,28 +187,28 @@ describe('capability authorization snapshot', () => {
   test('system capabilities require system audience', () => {
     const definitions: FrontCapabilityDefinitions = {
       ...FRONT_CAPABILITY_DEFINITIONS,
-      'system:diagnostics.view': {
-        ...FRONT_CAPABILITY_DEFINITIONS['system:diagnostics.view'],
+      'host:system-diagnostics.view': {
+        ...FRONT_CAPABILITY_DEFINITIONS['host:system-diagnostics.view'],
         implemented: true,
       },
     };
     const systemSnapshot = snapshot({
-      declaredCapabilities: ['system:diagnostics.view'],
-      grants: { 'system:diagnostics.view': 'granted' },
+      declaredCapabilities: ['host:system-diagnostics.view'],
+      grants: { 'host:system-diagnostics.view': 'granted' },
       session: {
         generation: 1,
         state: 'active',
-        allowedCapabilities: ['system:diagnostics.view'],
+        allowedCapabilities: ['host:system-diagnostics.view'],
       },
     });
     expect(
-      evaluateCapabilityAccess('system:diagnostics.view', systemSnapshot, {
+      evaluateCapabilityAccess('host:system-diagnostics.view', systemSnapshot, {
         definitions,
-        hostSupported: new Set(['system:diagnostics.view']),
+        hostSupported: new Set(['host:system-diagnostics.view']),
       })
     ).toEqual({
       allowed: false,
-      capability: 'system:diagnostics.view',
+      capability: 'host:system-diagnostics.view',
       code: 'capability_audience_denied',
     });
   });
@@ -231,7 +232,7 @@ describe('CapabilityAuthorizer', () => {
     const authorizer = new CapabilityAuthorizer(withGrant('granted'), () => {
       requested = true;
     });
-    await authorizer.authorize('host:clipboard.write');
+    await authorizer.authorize('host:clipboard.writeText');
     expect(requested).toBe(false);
   });
 
@@ -239,7 +240,7 @@ describe('CapabilityAuthorizer', () => {
     const authorizer = new CapabilityAuthorizer(withGrant('prompt'), async () => {
       throw new Error('The ACTR tab is no longer active.');
     });
-    const pending = authorizer.authorize('host:clipboard.write');
+    const pending = authorizer.authorize('host:clipboard.writeText');
     try {
       await expect(pending).rejects.toThrow('The ACTR tab is no longer active.');
     } finally {
@@ -252,15 +253,15 @@ describe('CapabilityAuthorizer', () => {
     const authorizer = new CapabilityAuthorizer(withGrant('prompt'), (capability) => {
       requested.push(capability);
     });
-    const pending = authorizer.authorize('host:clipboard.write');
-    expect(requested).toEqual(['host:clipboard.write']);
+    const pending = authorizer.authorize('host:clipboard.writeText');
+    expect(requested).toEqual(['host:clipboard.writeText']);
     authorizer.update({ ...withGrant('granted'), revision: 2 });
     await expect(pending).resolves.toBeUndefined();
   });
 
   test('rejects after a newer denied snapshot', async () => {
     const authorizer = new CapabilityAuthorizer(withGrant('prompt'), () => {});
-    const pending = authorizer.authorize('host:clipboard.write');
+    const pending = authorizer.authorize('host:clipboard.writeText');
     authorizer.update({ ...withGrant('denied'), revision: 2 });
     await expect(pending).rejects.toMatchObject({
       code: 'permission_denied',
@@ -270,11 +271,11 @@ describe('CapabilityAuthorizer', () => {
   test('notifies long-lived subscribers when a newer snapshot revokes access', () => {
     const authorizer = new CapabilityAuthorizer(snapshot(), () => {});
     let revoked = 0;
-    const stop = authorizer.onRevoked('service.on', () => { revoked += 1; });
+    const stop = authorizer.onRevoked('host:service.on', () => { revoked += 1; });
     authorizer.update({
       ...snapshot(),
       revision: 2,
-      session: { generation: 1, state: 'active', allowedCapabilities: ['service.call'] },
+      session: { generation: 1, state: 'active', allowedCapabilities: ['host:service.call'] },
     });
     expect(revoked).toBe(1);
     stop();
@@ -284,7 +285,7 @@ describe('CapabilityAuthorizer', () => {
 
   test('dispose rejects pending grants', async () => {
     const authorizer = new CapabilityAuthorizer(withGrant('prompt'), () => {});
-    const pending = authorizer.authorize('host:clipboard.write');
+    const pending = authorizer.authorize('host:clipboard.writeText');
     authorizer.dispose();
     await expect(pending).rejects.toMatchObject({
       code: 'session_detached',
@@ -294,14 +295,14 @@ describe('CapabilityAuthorizer', () => {
   test('rejects new grants after dispose', async () => {
     const authorizer = new CapabilityAuthorizer(withGrant('prompt'), () => {});
     authorizer.dispose();
-    await expect(authorizer.authorize('host:clipboard.write')).rejects.toMatchObject({
+    await expect(authorizer.authorize('host:clipboard.writeText')).rejects.toMatchObject({
       code: 'session_detached',
     } satisfies Partial<CapabilityAccessError>);
   });
 
   test('ignores snapshots that arrive after dispose', async () => {
     const authorizer = new CapabilityAuthorizer(withGrant('prompt'), () => {});
-    const pending = authorizer.authorize('host:clipboard.write');
+    const pending = authorizer.authorize('host:clipboard.writeText');
     authorizer.dispose();
     authorizer.update({ ...withGrant('granted'), revision: 2 });
     await expect(pending).rejects.toMatchObject({
@@ -311,8 +312,8 @@ describe('CapabilityAuthorizer', () => {
 
   test('resolves every waiter on the same capability at once', async () => {
     const authorizer = new CapabilityAuthorizer(withGrant('prompt'), () => {});
-    const first = authorizer.authorize('host:clipboard.write');
-    const second = authorizer.authorize('host:clipboard.write');
+    const first = authorizer.authorize('host:clipboard.writeText');
+    const second = authorizer.authorize('host:clipboard.writeText');
     authorizer.update({ ...withGrant('granted'), revision: 2 });
     await expect(Promise.all([first, second])).resolves.toEqual([
       undefined,
@@ -324,7 +325,7 @@ describe('CapabilityAuthorizer', () => {
     const authorizer = new CapabilityAuthorizer(withGrant('prompt'), () => {});
     let settled = false;
     const pending = authorizer
-      .authorize('host:clipboard.write')
+      .authorize('host:clipboard.writeText')
       .then(() => {
         settled = true;
       });
@@ -341,7 +342,7 @@ describe('CapabilityAuthorizer', () => {
     const authorizer = new CapabilityAuthorizer(withGrant('prompt'), () => {});
     let settled = false;
     const pending = authorizer
-      .authorize('host:clipboard.write')
+      .authorize('host:clipboard.writeText')
       .then(() => {
         settled = true;
       });
@@ -368,7 +369,7 @@ describe('CapabilityAuthorizer', () => {
     });
 
     await expect(
-      authorizer.authorize('host:clipboard.write')
+      authorizer.authorize('host:clipboard.writeText')
     ).rejects.toMatchObject({
       code: 'permission_denied',
     } satisfies Partial<CapabilityAccessError>);
@@ -376,7 +377,7 @@ describe('CapabilityAuthorizer', () => {
 
   test('rejects pending waiters when the subject changes', async () => {
     const authorizer = new CapabilityAuthorizer(withGrant('prompt'), () => {});
-    const pending = authorizer.authorize('host:clipboard.write');
+    const pending = authorizer.authorize('host:clipboard.writeText');
     authorizer.update({
       ...withGrant('prompt'),
       subject: {
@@ -391,4 +392,30 @@ describe('CapabilityAuthorizer', () => {
       code: 'session_detached',
     } satisfies Partial<CapabilityAccessError>);
   });
+});
+
+
+test('platform support limits calls before any prompt, independently of module grants', async () => {
+  for (const platform of ['macos', 'windows', 'android', 'ios'] as const) {
+    const supported = supportedCapabilities(platform);
+    const modules = ['host:tab', 'host:speech', 'host:tts'];
+    const state = snapshot({
+      declaredCapabilities: modules,
+      session: { generation: 1, state: 'active', allowedCapabilities: modules },
+    });
+    const prompts: string[] = [];
+    const auth = new CapabilityAuthorizer(state, name => { prompts.push(name); }, supported);
+    const topology = auth.authorize('host:tab.setActiveTopology');
+    if (platform === 'macos' || platform === 'windows') await topology;
+    else await expect(topology).rejects.toMatchObject({ code: 'capability_not_implemented' });
+    if (platform === 'windows') {
+      await expect(auth.authorize('host:speech.recognize')).rejects.toMatchObject({ code: 'capability_not_implemented' });
+      await expect(auth.authorize('host:tts.speak')).rejects.toMatchObject({ code: 'capability_not_implemented' });
+    } else {
+      expect(supported.has('host:speech.recognize')).toBe(true);
+      expect(supported.has('host:tts.speak')).toBe(true);
+    }
+    expect(prompts).toEqual([]);
+    auth.dispose();
+  }
 });

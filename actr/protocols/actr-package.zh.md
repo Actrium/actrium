@@ -509,7 +509,7 @@ entry = "workload/guest.js"
 [host]
 profile = "actr.host/1"
 api = "^1.0.0"
-required-capabilities = ["actr.call", "actr.tell", "ui.render"]
+required-capabilities = ["host:service.call", "host:service.on", "ui.render"]
 
 [workload.keel]
 runtime = "js"

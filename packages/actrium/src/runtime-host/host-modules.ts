@@ -19,7 +19,8 @@ import type {
   SpeechStateHandler,
 } from './contract';
 import type { ServiceUploadFile, ServiceUploadId } from './contract';
-import type { FrontCapability } from './capabilities';
+import { capabilityMethod, capabilityModule, type FrontCapability } from './capabilities';
+import { HOST_SUPPORTED_CAPABILITIES } from './capability-model';
 import type { LocalStorageCall } from './local-storage';
 import type { ServiceEventSource } from './service-events';
 import type { NativeServiceStreams } from './service-streams';
@@ -50,17 +51,15 @@ export type ActrCall = (request: {
 export type HostModules = HostModulesImplementation<ActriumContract>;
 
 /** Methods with a real Host implementation, excluding throwing placeholders. */
-export const HOST_SUPPORTED_METHODS: Readonly<Record<string, ReadonlySet<string>>> = {
-  'host:service': new Set(['call', 'on']),
-  'host:service-stream': new Set(['register', 'unregister', 'onChunk', 'send', 'closeUpload']),
-  'host:clipboard': new Set(['writeText']),
-  'host:tab': new Set(['setTitle', 'setActiveTopology']),
-  'host:local-storage': new Set(['getItem', 'setItem', 'removeItem', 'replaceItems']),
-  'host:speech': new Set(['recognize', 'onInterimResult', 'stop', 'onStateChange']),
-  'host:tts': new Set(['speak', 'stop']),
-  'host:file-import': new Set(['pick', 'openPreview', 'release', 'read', 'thumbnail']),
-  'host:file-export': new Set(['save']),
-};
+function supportedMethods(): Readonly<Record<string, ReadonlySet<string>>> {
+  const methods: Record<string, Set<string>> = {};
+  for (const name of HOST_SUPPORTED_CAPABILITIES) {
+    (methods[capabilityModule(name)] ??= new Set()).add(capabilityMethod(name));
+  }
+  return methods;
+}
+
+export const HOST_SUPPORTED_METHODS = supportedMethods();
 
 /** Modules with a real Host implementation, not just a contract declaration. */
 export const HOST_SUPPORTED_MODULES: ReadonlySet<string> = new Set(
@@ -257,7 +256,7 @@ export function createHostModules(options: {
       on: (handler: (event: ServiceEvent) => void) => {
         if (!options.hasServiceOnCapability) {
           throw new Error(
-            'The application does not declare the service.on capability.'
+            'The application does not declare the host:service.on capability.'
           );
         }
         if (!options.serviceEventSource) {
@@ -265,7 +264,7 @@ export function createHostModules(options: {
         }
 
         return subscribeWithAuthorization(
-          'service.on', (listener) => options.serviceEventSource!.subscribe(listener), handler
+          'host:service.on', (listener) => options.serviceEventSource!.subscribe(listener), handler
         );
       },
     },
@@ -304,7 +303,7 @@ export function createHostModules(options: {
     },
     'host:clipboard': {
       writeText: async (input: ClipboardWriteTextInput) => {
-        await options.authorizeCapability('host:clipboard.write');
+        await options.authorizeCapability('host:clipboard.writeText');
         await options.writeClipboardText(input.text);
       },
     },

@@ -17,7 +17,7 @@ function manifestJSON(overrides: Record<string, unknown> = {}): string {
 
 describe('runtime capability manifest verification', () => {
   test('accepts business service routes that match declarations', () => {
-    expect(verifyRuntimeCapabilityManifestJSON(manifestJSON(), ['service'])).toEqual({
+    expect(verifyRuntimeCapabilityManifestJSON(manifestJSON(), ['host:service'])).toEqual({
       ok: true,
       details: [],
     });
@@ -50,7 +50,7 @@ describe('runtime capability manifest verification', () => {
   test('accepts an empty hostModules manifest', () => {
     const result = verifyRuntimeCapabilityManifestJSON(
       manifestJSON({ hostModules: {} }),
-      ['service']
+      ['host:service']
     );
     expect(result).toEqual({ ok: true, details: [] });
   });
@@ -61,7 +61,7 @@ describe('runtime capability manifest verification', () => {
         imports: ['host:clipboard'],
         hostModules: { 'host:clipboard': { rpc: ['writeText'] } },
       }),
-      ['host:clipboard.write']
+      ['host:clipboard.writeText']
     );
     expect(result).toEqual({ ok: true, details: [] });
   });
@@ -98,14 +98,14 @@ describe('runtime capability manifest verification', () => {
   test('rejects a non-host import the runtime cannot provide', () => {
     const result = verifyRuntimeCapabilityManifestJSON(
       manifestJSON({ imports: ['fs'], hostModules: {} }),
-      ['service']
+      ['host:service']
     );
     expect(result.ok).toBe(false);
     expect(result.code).toBe('unknown_capability');
     expect(result.details.join('\n')).toContain('fs');
   });
 
-  test('accepts a service event when service.on is declared', () => {
+  test('accepts a service event when host:service.on is declared', () => {
     const result = verifyRuntimeCapabilityManifestJSON(
       manifestJSON({
         hostModules: {
@@ -115,12 +115,12 @@ describe('runtime capability manifest verification', () => {
           },
         },
       }),
-      ['service', 'service.on']
+      ['host:service', 'host:service.on']
     );
     expect(result).toEqual({ ok: true, details: [] });
   });
 
-  test('rejects a service event without the service.on capability', () => {
+  test('rejects a service event without the host:service.on capability', () => {
     const result = verifyRuntimeCapabilityManifestJSON(
       manifestJSON({
         hostModules: {
@@ -130,17 +130,17 @@ describe('runtime capability manifest verification', () => {
           },
         },
       }),
-      ['service.call']
+      ['host:service.call']
     );
     expect(result.ok).toBe(false);
     expect(result.code).toBe('capability_mismatch');
-    expect(result.details.join('\n')).toContain('service.on');
+    expect(result.details.join('\n')).toContain('host:service.on');
   });
 
   test('rejects a component outside the host allowlist', () => {
     const result = verifyRuntimeCapabilityManifestJSON(
       manifestJSON({ components: ['CustomThing'] }),
-      ['service']
+      ['host:service']
     );
     expect(result.ok).toBe(false);
     expect(result.code).toBe('component_not_allowed');
@@ -149,7 +149,7 @@ describe('runtime capability manifest verification', () => {
   test('rejects an unsupported schema version', () => {
     const result = verifyRuntimeCapabilityManifestJSON(
       manifestJSON({ schemaVersion: 2 }),
-      ['service']
+      ['host:service']
     );
     expect(result.ok).toBe(false);
     expect(result.code).toBe('capability_mismatch');
@@ -157,13 +157,13 @@ describe('runtime capability manifest verification', () => {
   });
 
   test('rejects an empty manifest payload', () => {
-    const result = verifyRuntimeCapabilityManifestJSON('', ['service']);
+    const result = verifyRuntimeCapabilityManifestJSON('', ['host:service']);
     expect(result.ok).toBe(false);
     expect(result.code).toBe('capability_mismatch');
   });
 
   test('returns a validation failure for malformed JSON', () => {
-    const result = verifyRuntimeCapabilityManifestJSON('{not json', ['service']);
+    const result = verifyRuntimeCapabilityManifestJSON('{not json', ['host:service']);
     expect(result.ok).toBe(false);
     expect(result.code).toBe('capability_mismatch');
     expect(result.details.join('\n')).toContain('Invalid capability manifest');

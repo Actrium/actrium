@@ -251,7 +251,7 @@ capabilities = "workload/capabilities.json"
 [host]
 profile = "actr.host/1"
 api = "^1.0.0"
-required-capabilities = ["actr.call", "actr.tell", "ui.render"]
+required-capabilities = ["host:service.call", "host:service.on", "ui.render"]
 ```
 
 `runtime = "js"` 描述 Keel Guest 的语言/runtime family，不强制指定 Hermes、JSC 或 QuickJS。
