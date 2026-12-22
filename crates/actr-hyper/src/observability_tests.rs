@@ -9,6 +9,7 @@ fn cfg() -> ObservabilityConfig {
         tracing_service_name: "actr-test".into(),
         logs_enabled: false,
         ca_cert_path: None,
+        enforce_public_destination: false,
     }
 }
 
@@ -278,6 +279,790 @@ async fn scoped_otel_sessions_isolate_tabs_and_inject_w3c_traceparent() {
 }
 
 #[cfg(feature = "opentelemetry")]
+#[tokio::test]
+async fn explicit_otel_session_shutdown_finalizes_even_with_retained_clones() {
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::trace::{SpanData, SpanExporter};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[derive(Clone, Default, Debug)]
+    struct TrackingSpanExporter {
+        spans: Arc<Mutex<Vec<SpanData>>>,
+        shutdown_called: Arc<AtomicBool>,
+    }
+
+    impl SpanExporter for TrackingSpanExporter {
+        async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+            self.spans.lock().unwrap().extend(batch);
+            Ok(())
+        }
+
+        fn shutdown_with_timeout(&self, _timeout: std::time::Duration) -> OTelSdkResult {
+            self.shutdown_called.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    ensure_text_map_propagator();
+    let otel_trace_layer = tracing_opentelemetry::layer()
+        .with_tracer(ScopedDispatchTracer)
+        .with_filter(ScopedActiveFilter);
+    let subscriber = tracing_subscriber::registry()
+        .with(ScopedSessionInheritanceLayer)
+        .with(otel_trace_layer)
+        .with(ScopedLogsRouterLayer);
+    let dispatch = tracing::Dispatch::new(subscriber);
+
+    let exporter = TrackingSpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let session_cfg = ObservabilityConfig {
+        tracing_enabled: true,
+        tracing_endpoint: "otlp+https://collector.example.com".into(),
+        tracing_service_name: "actrium-shutdown-test".into(),
+        ..cfg()
+    };
+    let primary_guard =
+        register_otel_session_with_providers(&session_cfg, Some(provider), None, None);
+    let retained_node_clone = primary_guard.clone();
+    let retained_peer_session_clone = primary_guard.clone();
+    assert!(primary_guard.is_active());
+
+    tracing::dispatcher::with_default(&dispatch, || {
+        primary_guard.scope_sync(|| {
+            let span = tracing::info_span!("before_shutdown_span");
+            let _enter = span.enter();
+        });
+    });
+    assert_eq!(exporter.spans.lock().unwrap().len(), 1);
+
+    // Explicit shutdown finalizes the exporter immediately even though two foreign clones remain.
+    primary_guard.shutdown();
+    assert!(
+        exporter.shutdown_called.load(Ordering::SeqCst),
+        "explicit session shutdown must finalize the provider before foreign clones drop"
+    );
+    assert!(!primary_guard.is_active());
+    assert!(!retained_node_clone.is_active());
+    assert!(!retained_peer_session_clone.is_active());
+
+    tracing::dispatcher::with_default(&dispatch, || {
+        retained_peer_session_clone.scope_sync(|| {
+            let span = tracing::info_span!("after_shutdown_span");
+            let _enter = span.enter();
+        });
+    });
+    assert_eq!(
+        exporter.spans.lock().unwrap().len(),
+        1,
+        "retained clones must not export spans after explicit session shutdown"
+    );
+
+    // Subsequent shutdowns and final drops are idempotent no-ops.
+    retained_node_clone.shutdown();
+    drop(retained_peer_session_clone);
+    drop(retained_node_clone);
+    drop(primary_guard);
+}
+
+#[cfg(feature = "opentelemetry")]
+#[tokio::test]
+async fn profile_exporter_enforces_https_public_dns_and_no_redirects_while_preserving_operator_config()
+ {
+    use opentelemetry_http::HttpClient as _;
+    use opentelemetry_sdk::trace::{SpanData, SpanExporter as _};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // 1. Up-front Profile policy rejects plaintext schemes, private/reserved hosts, and custom CA certs.
+    for rejected in [
+        "http://otel.example.com:4317",
+        "otlp+http://otel.example.com:4318",
+        "otlp+grpc://otel.example.com:4317",
+        "https://localhost:4317",
+        "https://collector.local:4318",
+        "https://127.0.0.1:4317",
+        "https://10.0.0.5:4317",
+        "https://user:pass@otel.example.com",
+    ] {
+        let profile_cfg = ObservabilityConfig {
+            tracing_enabled: true,
+            tracing_endpoint: rejected.into(),
+            enforce_public_destination: true,
+            ..cfg()
+        };
+        assert!(
+            register_otel_session(&profile_cfg).is_err(),
+            "Profile-provided exporter must reject {rejected}"
+        );
+    }
+
+    let custom_ca_profile_cfg = ObservabilityConfig {
+        tracing_enabled: true,
+        tracing_endpoint: "otlp+https://otel.example.com".into(),
+        ca_cert_path: Some(std::path::PathBuf::from("/tmp/nonexistent-ca.pem")),
+        enforce_public_destination: true,
+        ..cfg()
+    };
+    assert!(
+        register_otel_session(&custom_ca_profile_cfg).is_err(),
+        "Profile-provided exporter must not accept a custom ca_cert_path"
+    );
+
+    // Operator-authored config (`enforce_public_destination: false`) continues to allow
+    // plaintext localhost / internal collectors unchanged.
+    for operator_endpoint in ["http://localhost:4317", "otlp+http://127.0.0.1:4318"] {
+        let operator_cfg = ObservabilityConfig {
+            tracing_enabled: true,
+            tracing_endpoint: operator_endpoint.into(),
+            enforce_public_destination: false,
+            ..cfg()
+        };
+        let session = register_otel_session(&operator_cfg)
+            .expect("operator config should still build plaintext/local exporters")
+            .expect("session enabled");
+        session.shutdown();
+    }
+
+    // 2. Connection-time DNS enforcement for OTLP/HTTP: a hostname resolving to loopback
+    // (or mixed public + private records) must fail BEFORE opening a TCP connection.
+    let trap_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_addr = trap_listener.local_addr().unwrap();
+    let trap_hits = Arc::new(AtomicUsize::new(0));
+    let trap_hits_task = Arc::clone(&trap_hits);
+    let trap_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = trap_listener.accept().await {
+            trap_hits_task.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let rebind_opts = TestPublicClientOptions {
+        dns_override: Some(Arc::new(move |host, port| {
+            assert_eq!(host, "rebind.otel.example.test");
+            let effective_port = if port == 0 { trap_addr.port() } else { port };
+            Ok(vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+                effective_port,
+            )])
+        })),
+        allowed_fixture: None,
+        extra_root_pem: None,
+    };
+
+    let profile_http_cfg = ObservabilityConfig {
+        tracing_enabled: true,
+        tracing_endpoint: format!("otlp+https://rebind.otel.example.test:{}", trap_addr.port()),
+        enforce_public_destination: true,
+        ..cfg()
+    };
+    let http_client = build_http_client_inner(&profile_http_cfg, Some(&rebind_opts))
+        .expect("lazy HTTP client builds");
+    let http_req = opentelemetry_http::Request::builder()
+        .method("POST")
+        .uri(format!(
+            "https://rebind.otel.example.test:{}/v1/traces",
+            trap_addr.port()
+        ))
+        .header("content-type", "application/x-protobuf")
+        .body(opentelemetry_http::Bytes::from_static(b"otlp"))
+        .unwrap();
+    let http_err = http_client
+        .send_bytes(http_req)
+        .await
+        .expect_err("DNS resolution to loopback must fail at connection time");
+    assert!(
+        trap_hits.load(Ordering::SeqCst) == 0,
+        "OTLP/HTTP client connected to forbidden DNS address ({http_err})"
+    );
+
+    // 3. Connection-time DNS enforcement for OTLP/gRPC (tonic channel): a hostname resolving
+    // to a mixed public + loopback record set must also fail closed without connecting.
+    let grpc_rebind_opts = TestPublicClientOptions {
+        dns_override: Some(Arc::new(move |host, port| {
+            assert_eq!(host, "rebind-grpc.otel.example.test");
+            Ok(vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+                port,
+            )])
+        })),
+        allowed_fixture: None,
+        extra_root_pem: None,
+    };
+    let channel = build_public_tonic_channel(
+        &format!("https://rebind-grpc.otel.example.test:{}", trap_addr.port()),
+        Some(&grpc_rebind_opts),
+    )
+    .expect("lazy tonic channel builds");
+    let grpc_exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_tonic()
+        .with_channel(channel)
+        .build()
+        .expect("tonic span exporter builds");
+    // Trigger an actual export on the tonic channel using a dummy SpanData batch via a provider.
+    let dummy_spans: Vec<SpanData> = {
+        #[derive(Clone, Default, Debug)]
+        struct CaptureOne(Arc<std::sync::Mutex<Vec<SpanData>>>);
+        impl opentelemetry_sdk::trace::SpanExporter for CaptureOne {
+            async fn export(
+                &self,
+                batch: Vec<SpanData>,
+            ) -> opentelemetry_sdk::error::OTelSdkResult {
+                self.0.lock().unwrap().extend(batch);
+                Ok(())
+            }
+        }
+        let cap = CaptureOne::default();
+        let p = SdkTracerProvider::builder()
+            .with_simple_exporter(cap.clone())
+            .build();
+        let tracer = p.tracer("seed");
+        {
+            use opentelemetry::trace::Tracer as _;
+            let mut span = tracer.start("probe");
+            opentelemetry::trace::Span::end(&mut span);
+        }
+        let _ = p.shutdown();
+        cap.0.lock().unwrap().clone()
+    };
+    let grpc_res = grpc_exporter.export(dummy_spans).await;
+    assert!(
+        grpc_res.is_err(),
+        "OTLP/gRPC export to DNS-rebound loopback address must fail"
+    );
+    let _ = grpc_exporter.shutdown();
+    assert_eq!(
+        trap_hits.load(Ordering::SeqCst),
+        0,
+        "OTLP/gRPC client must reject forbidden DNS addresses before TCP connect"
+    );
+
+    // 4. Connection-time HTTP redirect enforcement: a TLS collector returning 307 Redirect
+    // (to loopback or another host) must NOT be followed and must return an error.
+    let redirect_target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirect_target_addr = redirect_target.local_addr().unwrap();
+    let redirect_hits = Arc::new(AtomicUsize::new(0));
+    let redirect_hits_task = Arc::clone(&redirect_hits);
+    let redirect_target_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = redirect_target.accept().await {
+            redirect_hits_task.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let certified =
+        rcgen::generate_simple_self_signed(vec!["collector.otel.example.test".to_string()])
+            .expect("generate self-signed test cert");
+    let cert_pem = certified.cert.pem().into_bytes();
+    let cert_der = rustls_pki_types::CertificateDer::from(certified.cert.der().to_vec());
+    let key_der =
+        rustls_pki_types::PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let server_tls_cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key_der)
+        .unwrap();
+    let tls_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_tls_cfg));
+    let tls_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tls_addr = tls_listener.local_addr().unwrap();
+
+    let tls_server_task = tokio::spawn(async move {
+        // First request -> 307 Temporary Redirect to internal target.
+        // Second request -> 200 OK.
+        for idx in 0..2 {
+            let (tcp, _) = tls_listener.accept().await.unwrap();
+            let mut tls = tls_acceptor.accept(tcp).await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = tls.read(&mut buf).await.unwrap();
+            let reply = if idx == 0 {
+                format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{}/v1/traces\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    redirect_target_addr.port()
+                )
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+            };
+            tls.write_all(reply.as_bytes()).await.unwrap();
+            let _ = tls.shutdown().await;
+        }
+    });
+
+    let tls_fixture_opts = TestPublicClientOptions {
+        dns_override: Some(Arc::new(move |host, _port| {
+            if host == "collector.otel.example.test" {
+                Ok(vec![tls_addr])
+            } else {
+                Ok(vec![redirect_target_addr])
+            }
+        })),
+        allowed_fixture: Some(("collector.otel.example.test".to_string(), tls_addr)),
+        extra_root_pem: Some(cert_pem),
+    };
+    let redirect_cfg = ObservabilityConfig {
+        tracing_enabled: true,
+        tracing_endpoint: format!(
+            "otlp+https://collector.otel.example.test:{}",
+            tls_addr.port()
+        ),
+        enforce_public_destination: true,
+        ..cfg()
+    };
+    let redirect_client = build_http_client_inner(&redirect_cfg, Some(&tls_fixture_opts))
+        .expect("build TLS OTLP HTTP client");
+    let make_req = || {
+        opentelemetry_http::Request::builder()
+            .method("POST")
+            .uri(format!(
+                "https://collector.otel.example.test:{}/v1/traces",
+                tls_addr.port()
+            ))
+            .header("content-type", "application/x-protobuf")
+            .body(opentelemetry_http::Bytes::from_static(b"otlp"))
+            .unwrap()
+    };
+
+    let redirect_res = redirect_client.send_bytes(make_req()).await;
+    assert!(
+        redirect_res.is_err(),
+        "307 HTTP redirect must be rejected for Profile-provided OTLP exporters"
+    );
+    assert_eq!(
+        redirect_hits.load(Ordering::SeqCst),
+        0,
+        "OTLP HTTP client must never follow redirects"
+    );
+
+    let ok_res = redirect_client
+        .send_bytes(make_req())
+        .await
+        .expect("direct 200 OK HTTPS export succeeds");
+    assert_eq!(ok_res.status().as_u16(), 200);
+
+    tls_server_task.await.unwrap();
+    trap_task.abort();
+    redirect_target_task.abort();
+}
+
+#[cfg(all(feature = "opentelemetry", feature = "test-utils"))]
+#[test]
+fn two_running_nodes_propagate_otel_scope_across_guest_receive_and_mailbox_loops() {
+    use crate::Node;
+    use actr_framework::{Bytes as FrameworkBytes, Dest, MessageDispatcher, Workload};
+    use actr_mock_loran::MockLoranServer;
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::logs::{LogBatch, LogExporter, SdkLoggerProvider};
+    use opentelemetry_sdk::trace::{SpanData, SpanExporter};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default, Debug)]
+    struct CapturingSpanExporter {
+        spans: Arc<Mutex<Vec<SpanData>>>,
+    }
+
+    impl SpanExporter for CapturingSpanExporter {
+        async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+            self.spans.lock().unwrap().extend(batch);
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Default, Debug)]
+    struct CapturingLogExporter {
+        messages: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl LogExporter for CapturingLogExporter {
+        async fn export(&self, batch: LogBatch<'_>) -> OTelSdkResult {
+            let mut out = self.messages.lock().unwrap();
+            for (record, _) in batch.iter() {
+                if let Some(body) = record.body() {
+                    out.push(format!("{body:?}"));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Clone)]
+    struct TaggedEchoWorkload {
+        label: &'static str,
+    }
+
+    struct TaggedEchoDispatcher;
+
+    #[async_trait::async_trait]
+    impl MessageDispatcher for TaggedEchoDispatcher {
+        type Workload = TaggedEchoWorkload;
+
+        async fn dispatch<C: actr_framework::Context>(
+            workload: &Self::Workload,
+            envelope: actr_protocol::RpcEnvelope,
+            _ctx: &C,
+        ) -> actr_protocol::ActrResult<FrameworkBytes> {
+            let span = tracing::info_span!(
+                "test_workload.dispatch",
+                workload_node = workload.label,
+                route = %envelope.route_key
+            );
+            let _entered = span.enter();
+            tracing::info!("background_dispatch_log:{}", workload.label);
+            Ok(FrameworkBytes::from(format!(
+                "{}:{}",
+                workload.label, envelope.route_key
+            )))
+        }
+    }
+
+    impl Workload for TaggedEchoWorkload {
+        type Dispatcher = TaggedEchoDispatcher;
+    }
+
+    // Install an isolated scoped-OTel subscriber on every worker thread of a
+    // dedicated multi-thread runtime so task-hopping across spawned loops is
+    // genuinely exercised regardless of global subscriber initialization order.
+    ensure_text_map_propagator();
+    let otel_trace_layer = tracing_opentelemetry::layer()
+        .with_tracer(ScopedDispatchTracer)
+        .with_filter(ScopedActiveFilter);
+    let subscriber = tracing_subscriber::registry()
+        .with(ScopedSessionInheritanceLayer)
+        .with(otel_trace_layer)
+        .with(ScopedLogsRouterLayer);
+    let dispatch = tracing::Dispatch::new(subscriber);
+    let worker_dispatch = dispatch.clone();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .on_thread_start(move || {
+            let guard = tracing::dispatcher::set_default(&worker_dispatch);
+            std::mem::forget(guard);
+        })
+        .build()
+        .expect("build multi-thread test runtime");
+
+    tracing::dispatcher::with_default(&dispatch, || {
+        rt.block_on(async {
+            let mut loran = MockLoranServer::start().await.expect("start mock loran");
+            let dir_a = tempfile::tempdir().unwrap();
+            let dir_b = tempfile::tempdir().unwrap();
+
+            let write_node_cfg = |dir: &std::path::Path, name: &str| -> std::path::PathBuf {
+                let path = dir.join("actr.toml");
+                let data_dir = dir.join("hyper").display().to_string().replace('\\', "/");
+                std::fs::write(
+                    &path,
+                    format!(
+                        "edition = 1\n\
+                         [signaling]\n\
+                         url = \"{}\"\n\
+                         [issuer_endpoint]\n\
+                         url = \"{}/issuer\"\n\
+                         [deployment]\n\
+                         realm = \"otel-two-nodes@example.com\"\n\
+                         [hyper]\n\
+                         data_dir = \"{}\"\n\
+                         [hyper.trust]\n\
+                         kind = \"dev_only\"\n\
+                         [[acl.rules]]\n\
+                         permission = \"allow\"\n\
+                         type = \"acme/NodeA@1.0.0\"\n\
+                         realm = \"self\"\n\
+                         [[acl.rules]]\n\
+                         permission = \"allow\"\n\
+                         type = \"acme/NodeB@1.0.0\"\n\
+                         realm = \"self\"\n\
+                         [observability]\n\
+                         tracing_enabled = true\n\
+                         tracing_endpoint = \"otlp+https://otel.example.com\"\n\
+                         tracing_service_name = \"{}\"\n\
+                         logs_enabled = true\n\
+                         enforce_public_destination = true\n",
+                        loran.ws_url(),
+                        loran.http_url(),
+                        data_dir,
+                        name,
+                    ),
+                )
+                .unwrap();
+                path
+            };
+
+            let spans_a = CapturingSpanExporter::default();
+            let logs_a = CapturingLogExporter::default();
+            let session_a = register_otel_session_with_providers(
+                &ObservabilityConfig {
+                    tracing_enabled: true,
+                    logs_enabled: true,
+                    tracing_service_name: "node-a".into(),
+                    ..cfg()
+                },
+                Some(
+                    SdkTracerProvider::builder()
+                        .with_simple_exporter(spans_a.clone())
+                        .build(),
+                ),
+                Some(
+                    SdkLoggerProvider::builder()
+                        .with_simple_exporter(logs_a.clone())
+                        .build(),
+                ),
+                None,
+            );
+
+            let spans_b = CapturingSpanExporter::default();
+            let logs_b = CapturingLogExporter::default();
+            let session_b = register_otel_session_with_providers(
+                &ObservabilityConfig {
+                    tracing_enabled: true,
+                    logs_enabled: true,
+                    tracing_service_name: "node-b".into(),
+                    ..cfg()
+                },
+                Some(
+                    SdkTracerProvider::builder()
+                        .with_simple_exporter(spans_b.clone())
+                        .build(),
+                ),
+                Some(
+                    SdkLoggerProvider::builder()
+                        .with_simple_exporter(logs_b.clone())
+                        .build(),
+                ),
+                None,
+            );
+
+            let cfg_a_path = write_node_cfg(dir_a.path(), "NodeA");
+            let init_a = Node::from_config_file(&cfg_a_path).await.unwrap();
+            assert!(
+                init_a
+                    .runtime_config()
+                    .observability
+                    .enforce_public_destination
+            );
+            let issuer_a = init_a.runtime_config().issuer_endpoint.clone();
+            let ref_a = init_a
+                .with_actr_type(
+                    actr_protocol::ActrType::from_string_repr("acme/NodeA@1.0.0").unwrap(),
+                )
+                .with_otel_session(Some(session_a.clone()))
+                .link(TaggedEchoWorkload { label: "node_a" })
+                .await
+                .unwrap()
+                .register(&issuer_a)
+                .await
+                .unwrap()
+                .start()
+                .await
+                .unwrap();
+
+            let cfg_b_path = write_node_cfg(dir_b.path(), "NodeB");
+            let init_b = Node::from_config_file(&cfg_b_path).await.unwrap();
+            let issuer_b = init_b.runtime_config().issuer_endpoint.clone();
+            let ref_b = init_b
+                .with_actr_type(
+                    actr_protocol::ActrType::from_string_repr("acme/NodeB@1.0.0").unwrap(),
+                )
+                .with_otel_session(Some(session_b.clone()))
+                .link(TaggedEchoWorkload { label: "node_b" })
+                .await
+                .unwrap()
+                .register(&issuer_b)
+                .await
+                .unwrap()
+                .start()
+                .await
+                .unwrap();
+
+            // 1. Dispatched work through each node's spawned Guest receive + Executor + Shell receive loops.
+            let reply_a = ref_a
+                .app_context()
+                .await
+                .call_raw(
+                    &Dest::Workload,
+                    "inproc.route.a".to_string(),
+                    actr_protocol::PayloadType::RpcReliable,
+                    FrameworkBytes::from_static(b"hello-a"),
+                    5_000,
+                )
+                .await
+                .expect("inproc call on Node A");
+            assert_eq!(reply_a.as_ref(), b"node_a:inproc.route.a");
+
+            let reply_b = ref_b
+                .app_context()
+                .await
+                .call_raw(
+                    &Dest::Workload,
+                    "inproc.route.b".to_string(),
+                    actr_protocol::PayloadType::RpcReliable,
+                    FrameworkBytes::from_static(b"hello-b"),
+                    5_000,
+                )
+                .await
+                .expect("inproc call on Node B");
+            assert_eq!(reply_b.as_ref(), b"node_b:inproc.route.b");
+
+            // 2. Cross-node peer RPCs routed through live transport -> Mailbox -> spawned Mailbox loop!
+            let id_a = ref_a.actr_id();
+            let id_b = ref_b.actr_id();
+            let peer_ab = session_a
+                .scope(async {
+                    ref_a
+                        .app_context()
+                        .await
+                        .call_raw(
+                            &Dest::Peer(id_b),
+                            "peer.route.a_to_b".to_string(),
+                            actr_protocol::PayloadType::RpcReliable,
+                            FrameworkBytes::from_static(b"ping-b"),
+                            10_000,
+                        )
+                        .await
+                })
+                .await
+                .expect("peer call Node A -> Node B");
+            assert_eq!(peer_ab.as_ref(), b"node_b:peer.route.a_to_b");
+
+            let peer_ba = session_b
+                .scope(async {
+                    ref_b
+                        .app_context()
+                        .await
+                        .call_raw(
+                            &Dest::Peer(id_a),
+                            "peer.route.b_to_a".to_string(),
+                            actr_protocol::PayloadType::RpcReliable,
+                            FrameworkBytes::from_static(b"ping-a"),
+                            10_000,
+                        )
+                        .await
+                })
+                .await
+                .expect("peer call Node B -> Node A");
+            assert_eq!(peer_ba.as_ref(), b"node_a:peer.route.b_to_a");
+
+            ref_a.shutdown();
+            ref_a.wait_for_shutdown().await;
+            assert!(
+                !session_a.is_active(),
+                "Node A shutdown must finalize session_a even while session_a clone is retained"
+            );
+
+            ref_b.shutdown();
+            ref_b.wait_for_shutdown().await;
+            assert!(
+                !session_b.is_active(),
+                "Node B shutdown must finalize session_b even while session_b clone is retained"
+            );
+            loran.shutdown().await;
+
+            // Verify background loop spans and logs were exported strictly to their owning node!
+            let exported_spans_a = spans_a.spans.lock().unwrap();
+            let exported_spans_b = spans_b.spans.lock().unwrap();
+
+            let has_workload_span = |spans: &[SpanData],
+                                     expected_node: &str,
+                                     expected_route: &str| {
+                spans.iter().any(|span| {
+                    span.name == "test_workload.dispatch"
+                        && span.attributes.iter().any(|kv| {
+                            kv.key.as_str() == "workload_node" && kv.value.as_str() == expected_node
+                        })
+                        && span.attributes.iter().any(|kv| {
+                            kv.key.as_str() == "route" && kv.value.as_str() == expected_route
+                        })
+                })
+            };
+
+            assert!(
+                exported_spans_a
+                    .iter()
+                    .any(|s| s.name == "ActrNode.lane_receive"),
+                "Node A guest receive loop span missing: {:?}",
+                exported_spans_a.iter().map(|s| &s.name).collect::<Vec<_>>()
+            );
+            assert!(
+                has_workload_span(&exported_spans_a, "node_a", "inproc.route.a"),
+                "Node A inproc workload span missing"
+            );
+            assert!(
+                has_workload_span(&exported_spans_a, "node_a", "peer.route.b_to_a"),
+                "Node A mailbox-dispatched workload span missing"
+            );
+            assert!(
+                !exported_spans_a.iter().any(|s| {
+                    s.attributes.iter().any(|kv| {
+                        kv.key.as_str() == "workload_node" && kv.value.as_str() == "node_b"
+                    })
+                }),
+                "Node A exporter must never receive Node B background spans"
+            );
+
+            assert!(
+                exported_spans_b
+                    .iter()
+                    .any(|s| s.name == "ActrNode.lane_receive"),
+                "Node B guest receive loop span missing"
+            );
+            assert!(
+                has_workload_span(&exported_spans_b, "node_b", "inproc.route.b"),
+                "Node B inproc workload span missing"
+            );
+            assert!(
+                has_workload_span(&exported_spans_b, "node_b", "peer.route.a_to_b"),
+                "Node B mailbox-dispatched workload span missing"
+            );
+            assert!(
+                !exported_spans_b.iter().any(|s| {
+                    s.attributes.iter().any(|kv| {
+                        kv.key.as_str() == "workload_node" && kv.value.as_str() == "node_a"
+                    })
+                }),
+                "Node B exporter must never receive Node A background spans"
+            );
+
+            let exported_logs_a = logs_a.messages.lock().unwrap();
+            let exported_logs_b = logs_b.messages.lock().unwrap();
+            assert!(
+                exported_logs_a
+                    .iter()
+                    .any(|m| m.contains("background_dispatch_log:node_a")),
+                "Node A background logs missing: {exported_logs_a:?}"
+            );
+            assert!(
+                !exported_logs_a
+                    .iter()
+                    .any(|m| m.contains("background_dispatch_log:node_b")),
+                "Node A log exporter received Node B log: {exported_logs_a:?}"
+            );
+            assert!(
+                exported_logs_b
+                    .iter()
+                    .any(|m| m.contains("background_dispatch_log:node_b")),
+                "Node B background logs missing: {exported_logs_b:?}"
+            );
+            assert!(
+                !exported_logs_b
+                    .iter()
+                    .any(|m| m.contains("background_dispatch_log:node_a")),
+                "Node B log exporter received Node A log: {exported_logs_b:?}"
+            );
+        });
+    });
+}
+
+#[cfg(feature = "opentelemetry")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live smoke test against an external OTLP HTTP collector"]
 async fn smoke_export_otlp_http_to_endpoint() {
@@ -292,6 +1077,7 @@ async fn smoke_export_otlp_http_to_endpoint() {
         tracing_endpoint: endpoint,
         tracing_service_name: "actr-otlp-http-smoke".into(),
         ca_cert_path: None,
+        enforce_public_destination: false,
     };
 
     let guard = init_observability(&smoke_cfg).expect("init_observability succeeds");

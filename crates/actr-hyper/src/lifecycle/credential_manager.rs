@@ -296,44 +296,46 @@ impl CredentialManager {
 
         // Spawn the actual work so the caller isn't blocked.
         let renewal_span = tracing::info_span!("credential.renew");
-        let handle = tokio::spawn(async move {
-            let handles = hard_rebind_handles.lock().await.clone();
-            let hook_callback = hook_callback.lock().await.clone();
-            let result = run_renewal_once(
-                session,
-                issuer_endpoint,
-                client_key,
-                registration_ctx,
-                handles,
-                hook_callback,
-                pending_control_attempts,
-            )
-            .await;
-            match result {
-                Ok(()) => non_transient_failures.store(0, Ordering::Release),
-                Err(err) => match record_failure(&non_transient_failures, &err) {
-                    EscalationLevel::Warn => {
-                        tracing::warn!(error = %err, "CredentialManager: renewal attempt ended");
-                    }
-                    EscalationLevel::Escalate => {
-                        tracing::error!(
-                            error = %err,
-                            error_category = "credential_renewal_non_transient",
-                            severity = 9,
-                            "CredentialManager: renewal has failed non-transiently \
-                             repeatedly; node may be unable to soft-renew — \
-                             supervisor/alert intervention recommended"
-                        );
-                    }
-                },
+        let handle = crate::observability::spawn_otel_scoped(
+            async move {
+                let handles = hard_rebind_handles.lock().await.clone();
+                let hook_callback = hook_callback.lock().await.clone();
+                let result = run_renewal_once(
+                    session,
+                    issuer_endpoint,
+                    client_key,
+                    registration_ctx,
+                    handles,
+                    hook_callback,
+                    pending_control_attempts,
+                )
+                .await;
+                match result {
+                    Ok(()) => non_transient_failures.store(0, Ordering::Release),
+                    Err(err) => match record_failure(&non_transient_failures, &err) {
+                        EscalationLevel::Warn => {
+                            tracing::warn!(error = %err, "CredentialManager: renewal attempt ended");
+                        }
+                        EscalationLevel::Escalate => {
+                            tracing::error!(
+                                error = %err,
+                                error_category = "credential_renewal_non_transient",
+                                severity = 9,
+                                "CredentialManager: renewal has failed non-transiently \
+                                 repeatedly; node may be unable to soft-renew — \
+                                 supervisor/alert intervention recommended"
+                            );
+                        }
+                    },
+                }
+                renewing.store(false, Ordering::Release);
             }
-            renewing.store(false, Ordering::Release);
-        }
-        .instrument(renewal_span));
+            .instrument(renewal_span),
+        );
 
         // Store the handle for potential cancellation during shutdown.
         let inflight = self.inflight.clone();
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             let mut guard = inflight.lock().await;
             *guard = Some(handle);
         });

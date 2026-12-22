@@ -27,6 +27,9 @@ opentelemetry = [
   "dep:opentelemetry-appender-tracing",
   "dep:opentelemetry_sdk",
   "dep:tracing-opentelemetry",
+  "dep:tonic",
+  "dep:hyper-util",
+  "dep:tower",
 ]
 # Enable test utilities for integration tests (e.g., packet filtering and
 # forced recovery against real local peer connections).
@@ -130,6 +133,9 @@ rustls-native-certs = "0.8"
 webpki-roots = "1.0.10"
 # Keep Reqwest on Rustls 0.23 so the verifier security floor above applies.
 reqwest = { version = "0.12.24", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots", "json"] }
+tonic = { workspace = true, features = ["tls-webpki-roots"], optional = true }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
+tower = { version = "0.5", default-features = false, features = ["util"], optional = true }
 loran-relay-protocol = { path = "../loran-relay-protocol", version = "0.15.0" }
 actr-relay-security = { path = "../actr-relay-security", version = "0.15.0" }
 url.workspace = true

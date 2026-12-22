@@ -14,9 +14,91 @@
 //! The factory applies this profile explicitly to every fresh generation; T2
 //! validation covers the runtime/task/socket boundary.
 
+use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
-use webrtc::runtime::{Runtime, default_runtime};
+use webrtc::runtime::{
+    AsyncInterval, AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, JoinHandle, Runtime,
+    default_runtime,
+};
+
+#[derive(Debug)]
+struct OtelScopedWebRtcRuntime(Arc<dyn Runtime>);
+
+impl Runtime for OtelScopedWebRtcRuntime {
+    fn spawn(
+        &self,
+        future: Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    ) -> Box<dyn JoinHandle> {
+        self.0
+            .spawn(Box::pin(crate::observability::inherit_current_otel_scope(
+                future,
+            )))
+    }
+
+    fn spawn_reactor(
+        &self,
+        reactor_pool_size: usize,
+        future: Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    ) -> Box<dyn JoinHandle> {
+        self.0.spawn_reactor(
+            reactor_pool_size,
+            Box::pin(crate::observability::inherit_current_otel_scope(future)),
+        )
+    }
+
+    fn wrap_udp_socket(
+        &self,
+        socket: std::net::UdpSocket,
+    ) -> std::io::Result<Arc<dyn AsyncUdpSocket>> {
+        self.0.wrap_udp_socket(socket)
+    }
+
+    fn wrap_tcp_listener(
+        &self,
+        listener: std::net::TcpListener,
+    ) -> std::io::Result<Arc<dyn AsyncTcpListener>> {
+        self.0.wrap_tcp_listener(listener)
+    }
+
+    fn connect_tcp<'a>(
+        &'a self,
+        remote_addr: SocketAddr,
+    ) -> Pin<
+        Box<dyn std::future::Future<Output = std::io::Result<Arc<dyn AsyncTcpStream>>> + Send + 'a>,
+    > {
+        self.0.connect_tcp(remote_addr)
+    }
+
+    fn resolve_host<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> Pin<Box<dyn std::future::Future<Output = std::io::Result<Vec<SocketAddr>>> + Send + 'a>>
+    {
+        self.0.resolve_host(host)
+    }
+
+    fn sleep(
+        &self,
+        duration: Duration,
+    ) -> Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+        self.0.sleep(duration)
+    }
+
+    fn interval(&self, period: Duration) -> Box<dyn AsyncInterval> {
+        self.0.interval(period)
+    }
+
+    fn block_on(&self, future: Pin<Box<dyn std::future::Future<Output = ()> + '_>>) {
+        self.0.block_on(future)
+    }
+
+    fn now(&self) -> std::time::Instant {
+        self.0.now()
+    }
+}
 
 /// Per-process runtime policy for RTC peer connections.
 ///
@@ -94,10 +176,12 @@ impl RtcRuntimeConfig {
     /// The returned runtime only *spawns* onto / *wraps sockets for* the ambient
     /// Tokio runtime, so `build()` must be awaited from inside a Tokio context.
     pub(crate) fn runtime(&self) -> Arc<dyn Runtime> {
-        if let Some(runtime) = &self.runtime_override {
-            return runtime.clone();
-        }
-        default_runtime().expect("webrtc is built with the runtime-tokio feature")
+        let base = if let Some(runtime) = &self.runtime_override {
+            runtime.clone()
+        } else {
+            default_runtime().expect("webrtc is built with the runtime-tokio feature")
+        };
+        Arc::new(OtelScopedWebRtcRuntime(base))
     }
 
     /// Inject a custom runtime (Stage 5 item 10: the fault probe wraps the

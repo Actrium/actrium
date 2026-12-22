@@ -159,8 +159,9 @@ class RealmServiceVerifierConfigTest {
                 "tracing_endpoint = \"otlp+https://otel.example.com\"",
                 "tracing_service_name = \"actrium-client\"",
                 "logs_enabled = true",
+                "enforce_public_destination = true",
             ),
-            rendered.lines().takeLast(5),
+            rendered.lines().takeLast(6),
         )
     }
 

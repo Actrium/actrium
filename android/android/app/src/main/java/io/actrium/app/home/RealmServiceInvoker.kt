@@ -1029,6 +1029,7 @@ internal fun runtimeConfig(
             tracing_endpoint = ${tomlLiteral(observability.endpoint)}
             tracing_service_name = "actrium-client"
             logs_enabled = ${observability.logsEnabled}
+            enforce_public_destination = true
         """.trimIndent()
     }
     return config

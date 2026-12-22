@@ -138,7 +138,7 @@ impl Drop for TombstoneCleanupGuard {
         // close_all only ever runs inside a tokio runtime, and a future
         // dropped by an outer timeout is dropped on a runtime worker, so
         // spawning here is safe.
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             for (peer, marker) in markers {
                 manager.finish_close(&peer, &marker).await;
             }
@@ -1416,16 +1416,20 @@ impl RtcConnectionManager {
                 } => {
                     let closing_generation = entry.handle.snapshot().pc_generation;
                     let _ = self.peer_closing.send((peer.clone(), closing_generation));
-                    join_set.spawn(async move {
-                        Self::close_entry(*entry).await;
-                        CloseAllDone::Started(peer, marker)
-                    });
+                    join_set.spawn(crate::observability::inherit_current_otel_scope(
+                        async move {
+                            Self::close_entry(*entry).await;
+                            CloseAllDone::Started(peer, marker)
+                        },
+                    ));
                 }
                 CloseAllJob::Wait(marker) => {
-                    join_set.spawn(async move {
-                        marker.done.cancelled().await;
-                        CloseAllDone::Waited
-                    });
+                    join_set.spawn(crate::observability::inherit_current_otel_scope(
+                        async move {
+                            marker.done.cancelled().await;
+                            CloseAllDone::Waited
+                        },
+                    ));
                 }
             }
         }
@@ -1480,10 +1484,12 @@ impl RtcConnectionManager {
                     };
                     let mut cleanup = tokio::task::JoinSet::new();
                     for handle in cleanup_handles {
-                        cleanup.spawn(async move {
-                            handle.force_close_sessions().await;
-                            handle.mark_secure_closed();
-                        });
+                        cleanup.spawn(crate::observability::inherit_current_otel_scope(
+                            async move {
+                                handle.force_close_sessions().await;
+                                handle.mark_secure_closed();
+                            },
+                        ));
                     }
                     while cleanup.join_next().await.is_some() {}
                 },

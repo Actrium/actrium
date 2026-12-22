@@ -256,7 +256,7 @@ impl Container {
                 }
             };
             let guest_log = launch.guest_log;
-            tokio::spawn(async move {
+            crate::observability::spawn_otel_scoped(async move {
                 loop {
                     match read_supervisor_event(&mut state).await {
                         Ok(Event::Exited(report)) => {

@@ -448,7 +448,7 @@ pub(crate) fn spawn_address_monitor(
     // watch-sender drop, owns this task's lifetime.
     let mut rx = provider.subscribe_changes();
     let mut prev = rx.borrow().clone();
-    tokio::spawn(async move {
+    crate::observability::spawn_otel_scoped(async move {
         let mut watch_open = true;
         #[cfg(test)]
         const REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);

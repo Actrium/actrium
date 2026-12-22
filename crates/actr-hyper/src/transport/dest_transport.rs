@@ -108,7 +108,7 @@ impl Drop for DestTransportCreationGuard {
             return;
         };
         let conn_mgr = Arc::clone(&self.conn_mgr);
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             conn_mgr.close_all().await;
             for connection in connections {
                 if let Err(error) = connection.close().await {

@@ -1112,7 +1112,7 @@ impl WebSocketSignalingClient {
         // held. Run the externally supplied hook after this method returns so
         // a re-entrant cleanup from the hook cannot wait on that same gate.
         if let Some(cb) = self.hook_callback.get().cloned() {
-            tokio::spawn(async move {
+            crate::observability::spawn_otel_scoped(async move {
                 cb(HookEvent::SignalingDisconnected).await;
             });
         }
@@ -1824,7 +1824,7 @@ impl WebSocketSignalingClient {
         let connection_generation = Arc::clone(&self.connection_generation);
         let idempotent_retry_generation = Arc::clone(&self.idempotent_retry_generation);
         let socket_generation = self.connection_generation.load(Ordering::Acquire);
-        let handle = tokio::spawn(async move {
+        let handle = crate::observability::spawn_otel_scoped(async move {
             // Why the receive loop terminated; published to subscribers so a
             // backpressure fail-closed is distinguishable from a clean end.
             let mut disconnect_reason = DisconnectReason::StreamEnded;
@@ -2026,7 +2026,7 @@ impl WebSocketSignalingClient {
         let idempotent_retry_generation = Arc::clone(&self.idempotent_retry_generation);
         let socket_generation = self.connection_generation.load(Ordering::Acquire);
 
-        let handle = tokio::spawn(async move {
+        let handle = crate::observability::spawn_otel_scoped(async move {
             let mut watchdog = PongWatchdog::new(liveness_generation.load(Ordering::Acquire));
             loop {
                 crate::timer::sleep(

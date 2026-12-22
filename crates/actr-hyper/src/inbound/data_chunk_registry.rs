@@ -1016,7 +1016,7 @@ impl DataChunkRegistry {
     ) -> (mpsc::Sender<QueuedChunk>, StreamWorker) {
         let (tx, rx) = mpsc::channel(self.inner.queue_depth);
         let done = Arc::new(WorkerDone::new());
-        let handle = tokio::spawn(Self::worker_loop(
+        let handle = crate::observability::spawn_otel_scoped(Self::worker_loop(
             stream_id.to_string(),
             generation,
             rx,

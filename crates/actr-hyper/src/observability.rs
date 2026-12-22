@@ -200,7 +200,6 @@ fn ensure_text_map_propagator() {
     });
 }
 
-#[cfg(feature = "opentelemetry")]
 fn explicit_otel_session_id() -> Option<u64> {
     TASK_OTEL_SESSION_ID
         .try_with(|id| *id)
@@ -208,11 +207,43 @@ fn explicit_otel_session_id() -> Option<u64> {
         .or_else(|| SYNC_OTEL_SESSION_ID.with(Cell::get))
 }
 
-#[cfg(feature = "opentelemetry")]
 fn current_otel_session_id() -> Option<u64> {
-    explicit_otel_session_id().or_else(|| {
-        ENTERED_SPAN_SESSIONS.with(|stack| stack.borrow().iter().rev().flatten().copied().next())
-    })
+    #[cfg(feature = "opentelemetry")]
+    {
+        explicit_otel_session_id().or_else(|| {
+            ENTERED_SPAN_SESSIONS
+                .with(|stack| stack.borrow().iter().rev().flatten().copied().next())
+        })
+    }
+    #[cfg(not(feature = "opentelemetry"))]
+    {
+        explicit_otel_session_id()
+    }
+}
+
+/// Wrap a future so that when polled on a spawned background task or `JoinSet`,
+/// it inherits the caller's active per-node OpenTelemetry session scope.
+pub(crate) fn inherit_current_otel_scope<F>(future: F) -> impl Future<Output = F::Output>
+where
+    F: Future,
+{
+    let session_id = current_otel_session_id();
+    async move {
+        match session_id {
+            Some(id) if id != 0 => TASK_OTEL_SESSION_ID.scope(id, future).await,
+            _ => future.await,
+        }
+    }
+}
+
+/// Spawn a Tokio background task carrying the caller's active per-node
+/// OpenTelemetry session scope.
+pub(crate) fn spawn_otel_scoped<F>(future: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    tokio::spawn(inherit_current_otel_scope(future))
 }
 
 #[cfg(feature = "opentelemetry")]
@@ -229,36 +260,51 @@ fn current_scoped_entry() -> Option<Arc<ScopedOtelEntry>> {
 
 /// Per-node OpenTelemetry session handle.
 ///
-/// Cloning shares ownership of the underlying OTLP providers; dropping the last
-/// clone unregisters the session and flushes/shuts down its providers without
-/// affecting sibling tabs or nodes in the same process.
+/// Cloning shares ownership of the underlying OTLP providers. Node shutdown
+/// explicitly calls [`OtelSessionGuard::shutdown`] to unregister and flush
+/// providers deterministically even if cloned handles are still retained;
+/// dropping the last clone also invokes [`OtelSessionGuard::shutdown`] as a
+/// fallback.
 #[derive(Clone, Default)]
 pub struct OtelSessionGuard {
     #[cfg(feature = "opentelemetry")]
     inner: Option<Arc<OtelSessionInner>>,
     #[cfg(not(feature = "opentelemetry"))]
     id: u64,
+    #[cfg(not(feature = "opentelemetry"))]
+    active: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl std::fmt::Debug for OtelSessionGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OtelSessionGuard")
             .field("id", &self.id())
+            .field("active", &self.is_active())
             .finish()
     }
 }
 
 #[cfg(feature = "opentelemetry")]
-struct OtelSessionInner {
-    id: u64,
+struct OtelSessionProviders {
     tracer_provider: Option<SdkTracerProvider>,
     logger_provider: Option<SdkLoggerProvider>,
     meter_provider: Option<SdkMeterProvider>,
 }
 
 #[cfg(feature = "opentelemetry")]
-impl Drop for OtelSessionInner {
-    fn drop(&mut self) {
+struct OtelSessionInner {
+    id: u64,
+    providers: std::sync::Mutex<Option<OtelSessionProviders>>,
+}
+
+#[cfg(feature = "opentelemetry")]
+impl OtelSessionInner {
+    fn shutdown(&self) {
+        let providers = self
+            .providers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
         let removed = {
             let mut guard = SCOPED_OTEL_SESSIONS
                 .write()
@@ -269,15 +315,31 @@ impl Drop for OtelSessionInner {
             ACTIVE_OTEL_SESSIONS.fetch_sub(1, Ordering::Relaxed);
         }
         drop(removed);
-        if let Some(provider) = self.tracer_provider.take() {
-            let _ = provider.shutdown();
+        if let Some(mut providers) = providers {
+            if let Some(provider) = providers.tracer_provider.take() {
+                let _ = provider.shutdown();
+            }
+            if let Some(provider) = providers.logger_provider.take() {
+                let _ = provider.shutdown();
+            }
+            if let Some(provider) = providers.meter_provider.take() {
+                let _ = provider.shutdown();
+            }
         }
-        if let Some(provider) = self.logger_provider.take() {
-            let _ = provider.shutdown();
-        }
-        if let Some(provider) = self.meter_provider.take() {
-            let _ = provider.shutdown();
-        }
+    }
+
+    fn is_active(&self) -> bool {
+        let guard = SCOPED_OTEL_SESSIONS
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.contains_key(&self.id)
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+impl Drop for OtelSessionInner {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -291,6 +353,34 @@ impl OtelSessionGuard {
         #[cfg(not(feature = "opentelemetry"))]
         {
             self.id
+        }
+    }
+
+    /// Whether this session is still registered and able to export telemetry.
+    pub fn is_active(&self) -> bool {
+        #[cfg(feature = "opentelemetry")]
+        {
+            self.inner.as_ref().is_some_and(|inner| inner.is_active())
+        }
+        #[cfg(not(feature = "opentelemetry"))]
+        {
+            self.active
+                .as_ref()
+                .is_some_and(|active| active.load(std::sync::atomic::Ordering::Acquire))
+        }
+    }
+
+    /// Explicitly unregister this session and flush/shut down its OTLP providers.
+    ///
+    /// Idempotent: subsequent calls and later drops of remaining clones are no-ops.
+    pub fn shutdown(&self) {
+        #[cfg(feature = "opentelemetry")]
+        if let Some(ref inner) = self.inner {
+            inner.shutdown();
+        }
+        #[cfg(not(feature = "opentelemetry"))]
+        if let Some(ref active) = self.active {
+            active.store(false, std::sync::atomic::Ordering::Release);
         }
     }
 
@@ -441,17 +531,19 @@ pub fn register_otel_session(cfg: &ObservabilityConfig) -> ActrResult<Option<Ote
         Ok(Some(OtelSessionGuard {
             inner: Some(Arc::new(OtelSessionInner {
                 id,
-                tracer_provider,
-                logger_provider,
-                meter_provider,
+                providers: std::sync::Mutex::new(Some(OtelSessionProviders {
+                    tracer_provider,
+                    logger_provider,
+                    meter_provider,
+                })),
             })),
         }))
     }
 }
 
 #[cfg(feature = "opentelemetry")]
-#[cfg(test)]
-fn register_otel_session_with_providers(
+#[doc(hidden)]
+pub fn register_otel_session_with_providers(
     cfg: &ObservabilityConfig,
     tracer_provider: Option<SdkTracerProvider>,
     logger_provider: Option<SdkLoggerProvider>,
@@ -481,9 +573,11 @@ fn register_otel_session_with_providers(
     OtelSessionGuard {
         inner: Some(Arc::new(OtelSessionInner {
             id,
-            tracer_provider,
-            logger_provider,
-            meter_provider,
+            providers: std::sync::Mutex::new(Some(OtelSessionProviders {
+                tracer_provider,
+                logger_provider,
+                meter_provider,
+            })),
         })),
     }
 }
@@ -979,11 +1073,137 @@ impl Drop for BackgroundTokioRuntime {
     }
 }
 
+#[cfg(all(feature = "opentelemetry", test))]
+type DnsLookupOverride =
+    Arc<dyn Fn(&str, u16) -> std::io::Result<Vec<std::net::SocketAddr>> + Send + Sync>;
+
+#[cfg(all(feature = "opentelemetry", test))]
+#[derive(Clone, Default)]
+struct TestPublicClientOptions {
+    dns_override: Option<DnsLookupOverride>,
+    allowed_fixture: Option<(String, std::net::SocketAddr)>,
+    extra_root_pem: Option<Vec<u8>>,
+}
+
+#[cfg(feature = "opentelemetry")]
+fn validate_exporter_config(config: &ObservabilityConfig) -> ActrResult<()> {
+    if !config.enforce_public_destination {
+        return Ok(());
+    }
+    if config.ca_cert_path.is_some() {
+        return Err(actr_protocol::ActrError::InvalidArgument(
+            "Profile-provided OTLP exporters cannot specify ca_cert_path".into(),
+        ));
+    }
+    actr_protocol::app_profile::check_otlp_endpoint_url(&config.tracing_endpoint).map_err(|err| {
+        actr_protocol::ActrError::InvalidArgument(format!(
+            "Profile-provided OTLP endpoint violates public HTTPS policy: {err}"
+        ))
+    })
+}
+
+#[cfg(feature = "opentelemetry")]
+async fn lookup_otlp_host_addrs(
+    host: &str,
+    port: u16,
+    #[cfg(test)] dns_override: Option<&DnsLookupOverride>,
+) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    #[cfg(test)]
+    if let Some(override_fn) = dns_override {
+        return override_fn(host, port);
+    }
+    Ok(tokio::net::lookup_host((host, port)).await?.collect())
+}
+
+#[cfg(feature = "opentelemetry")]
+fn validate_public_otlp_addrs(
+    host: &str,
+    addrs: Vec<std::net::SocketAddr>,
+) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            format!("OTLP host '{host}' returned no DNS address records"),
+        ));
+    }
+    if let Some(forbidden) = addrs
+        .iter()
+        .find(|addr| actr_protocol::uri::is_forbidden_address(addr.ip()))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "OTLP host '{host}' resolved to non-public address {}",
+                forbidden.ip()
+            ),
+        ));
+    }
+    Ok(addrs)
+}
+
+#[cfg(feature = "opentelemetry")]
+struct PublicOtlpDnsResolver {
+    #[cfg(test)]
+    dns_override: Option<DnsLookupOverride>,
+    #[cfg(test)]
+    allowed_fixture: Option<(String, std::net::SocketAddr)>,
+}
+
+#[cfg(feature = "opentelemetry")]
+impl reqwest::dns::Resolve for PublicOtlpDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        #[cfg(test)]
+        let dns_override = self.dns_override.clone();
+        #[cfg(test)]
+        let allowed_fixture = self.allowed_fixture.clone();
+        Box::pin(async move {
+            let url_host = if host.contains(':') && !host.starts_with('[') {
+                format!("[{host}]")
+            } else {
+                host.clone()
+            };
+            if actr_protocol::app_profile::check_otlp_endpoint_url(&format!("https://{url_host}"))
+                .is_err()
+            {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("OTLP host '{host}' violates public destination policy"),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let lookup_host = host
+                .strip_prefix('[')
+                .and_then(|h| h.strip_suffix(']'))
+                .unwrap_or(&host);
+            let addrs = lookup_otlp_host_addrs(
+                lookup_host,
+                0,
+                #[cfg(test)]
+                dns_override.as_ref(),
+            )
+            .await?;
+            #[cfg(test)]
+            if let Some((ref allowed_domain, allowed_addr)) = allowed_fixture
+                && lookup_host.eq_ignore_ascii_case(allowed_domain)
+                && addrs == vec![allowed_addr]
+            {
+                let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+                return Ok(iter);
+            }
+            let validated = validate_public_otlp_addrs(lookup_host, addrs)?;
+            let iter: reqwest::dns::Addrs = Box::new(validated.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
 #[cfg(feature = "opentelemetry")]
 #[derive(Debug, Clone)]
 struct OtlpHttpClient {
     client: reqwest::Client,
     runtime: std::sync::Arc<BackgroundTokioRuntime>,
+    enforce_public_destination: bool,
 }
 
 #[cfg(feature = "opentelemetry")]
@@ -993,7 +1213,14 @@ impl HttpClient for OtlpHttpClient {
         &self,
         request: Request<Bytes>,
     ) -> std::result::Result<Response<Bytes>, HttpError> {
+        if self.enforce_public_destination && request.uri().scheme_str() != Some("https") {
+            return Err(Box::new(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Profile-provided OTLP HTTP exporter requires an https:// URI",
+            )));
+        }
         let client = self.client.clone();
+        let enforce_public_destination = self.enforce_public_destination;
         // `opentelemetry_sdk`'s BatchProcessor polls exporters on a dedicated std::thread
         // without a Tokio reactor; run reqwest on our background Tokio runtime so DNS/TLS
         // I/O always has a reactor regardless of caller context.
@@ -1001,7 +1228,17 @@ impl HttpClient for OtlpHttpClient {
             .handle()
             .spawn(async move {
                 let request = request.try_into()?;
-                let mut response = client.execute(request).await?.error_for_status()?;
+                let response = client.execute(request).await?;
+                if enforce_public_destination && response.status().is_redirection() {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "OTLP HTTP redirect ({}) is not permitted for Profile-provided exporters",
+                            response.status()
+                        ),
+                    )) as HttpError);
+                }
+                let mut response = response.error_for_status()?;
                 let headers = std::mem::take(response.headers_mut());
                 let mut response = Response::builder()
                     .status(response.status())
@@ -1018,7 +1255,32 @@ impl HttpClient for OtlpHttpClient {
 /// with both native and webpki roots) plus an optional custom CA certificate.
 #[cfg(feature = "opentelemetry")]
 fn build_http_client(config: &ObservabilityConfig) -> ActrResult<OtlpHttpClient> {
+    build_http_client_inner(
+        config,
+        #[cfg(test)]
+        None,
+    )
+}
+
+#[cfg(feature = "opentelemetry")]
+fn build_http_client_inner(
+    config: &ObservabilityConfig,
+    #[cfg(test)] test_options: Option<&TestPublicClientOptions>,
+) -> ActrResult<OtlpHttpClient> {
+    validate_exporter_config(config)?;
     let mut builder = reqwest::Client::builder();
+    if config.enforce_public_destination {
+        builder = builder
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(PublicOtlpDnsResolver {
+                #[cfg(test)]
+                dns_override: test_options.and_then(|o| o.dns_override.clone()),
+                #[cfg(test)]
+                allowed_fixture: test_options.and_then(|o| o.allowed_fixture.clone()),
+            }));
+    }
     if let Some(path) = &config.ca_cert_path {
         let pem = std::fs::read(path).map_err(|e| {
             actr_protocol::ActrError::Internal(format!(
@@ -1034,17 +1296,157 @@ fn build_http_client(config: &ObservabilityConfig) -> ActrResult<OtlpHttpClient>
         })?;
         builder = builder.add_root_certificate(cert);
     }
+    #[cfg(test)]
+    if let Some(pem) = test_options.and_then(|o| o.extra_root_pem.as_deref()) {
+        let cert = reqwest::Certificate::from_pem(pem).map_err(|e| {
+            actr_protocol::ActrError::Internal(format!("failed to parse test OTLP CA cert: {e}"))
+        })?;
+        builder = builder.add_root_certificate(cert);
+    }
     let client = builder.build().map_err(|e| {
         actr_protocol::ActrError::Internal(format!("OTLP HTTP client build failed: {e}"))
     })?;
     let runtime = std::sync::Arc::new(BackgroundTokioRuntime::new("actr-otlp-http")?);
-    Ok(OtlpHttpClient { client, runtime })
+    Ok(OtlpHttpClient {
+        client,
+        runtime,
+        enforce_public_destination: config.enforce_public_destination,
+    })
+}
+
+#[cfg(feature = "opentelemetry")]
+fn build_public_tonic_channel(
+    base_url: &str,
+    #[cfg(test)] test_options: Option<&TestPublicClientOptions>,
+) -> ActrResult<tonic::transport::Channel> {
+    if !base_url.starts_with("https://") {
+        return Err(actr_protocol::ActrError::InvalidArgument(format!(
+            "Profile-provided OTLP gRPC endpoint '{base_url}' must use https://"
+        )));
+    }
+    let endpoint = tonic::transport::Endpoint::from_shared(base_url.to_owned()).map_err(|err| {
+        actr_protocol::ActrError::InvalidArgument(format!(
+            "invalid OTLP gRPC endpoint '{base_url}': {err}"
+        ))
+    })?;
+    if endpoint.uri().scheme_str() != Some("https") {
+        return Err(actr_protocol::ActrError::InvalidArgument(format!(
+            "Profile-provided OTLP gRPC endpoint '{base_url}' must use https://"
+        )));
+    }
+    #[cfg_attr(not(test), allow(unused_mut))]
+    let mut tls = tonic::transport::ClientTlsConfig::new().with_enabled_roots();
+    #[cfg(test)]
+    if let Some(pem) = test_options.and_then(|o| o.extra_root_pem.as_deref()) {
+        tls = tls.ca_certificate(tonic::transport::Certificate::from_pem(pem));
+    }
+    let endpoint = endpoint
+        .tls_config(tls)
+        .map_err(|err| {
+            actr_protocol::ActrError::Internal(format!("OTLP gRPC TLS config failed: {err}"))
+        })?
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(10));
+
+    let runtime = Arc::new(BackgroundTokioRuntime::new("actr-otlp-grpc")?);
+    #[cfg(test)]
+    let dns_override = test_options.and_then(|o| o.dns_override.clone());
+    #[cfg(test)]
+    let allowed_fixture = test_options.and_then(|o| o.allowed_fixture.clone());
+
+    let channel = {
+        let _enter = runtime.handle().enter();
+        endpoint.connect_with_connector_lazy(tower::service_fn({
+            let runtime = Arc::clone(&runtime);
+            move |uri: tonic::transport::Uri| {
+                let _keep_runtime = Arc::clone(&runtime);
+                #[cfg(test)]
+                let dns_override = dns_override.clone();
+                #[cfg(test)]
+                let allowed_fixture = allowed_fixture.clone();
+                async move {
+                    if uri.scheme_str() != Some("https") {
+                        return Err(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "Profile-provided OTLP gRPC exporter requires https://",
+                        ))
+                            as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                    let raw_host = uri.host().ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "OTLP gRPC endpoint URI has no host",
+                        )
+                    })?;
+                    let url_host = if raw_host.contains(':') && !raw_host.starts_with('[') {
+                        format!("[{raw_host}]")
+                    } else {
+                        raw_host.to_owned()
+                    };
+                    if actr_protocol::app_profile::check_otlp_endpoint_url(&format!(
+                        "https://{url_host}"
+                    ))
+                    .is_err()
+                    {
+                        return Err(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!(
+                                "OTLP gRPC host '{raw_host}' violates public destination policy"
+                            ),
+                        ))
+                            as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                    let lookup_host = raw_host
+                        .strip_prefix('[')
+                        .and_then(|h| h.strip_suffix(']'))
+                        .unwrap_or(raw_host);
+                    let port = uri.port_u16().unwrap_or(443);
+                    let addrs = lookup_otlp_host_addrs(
+                        lookup_host,
+                        port,
+                        #[cfg(test)]
+                        dns_override.as_ref(),
+                    )
+                    .await?;
+                    #[cfg(test)]
+                    let validated = if let Some((ref allowed_domain, allowed_addr)) =
+                        allowed_fixture
+                        && lookup_host.eq_ignore_ascii_case(allowed_domain)
+                        && addrs == vec![allowed_addr]
+                    {
+                        addrs
+                    } else {
+                        validate_public_otlp_addrs(lookup_host, addrs)?
+                    };
+                    #[cfg(not(test))]
+                    let validated = validate_public_otlp_addrs(lookup_host, addrs)?;
+
+                    let stream = tokio::net::TcpStream::connect(&validated[..]).await?;
+                    let _ = stream.set_nodelay(true);
+                    Ok(hyper_util::rt::TokioIo::new(stream))
+                }
+            }
+        }))
+    };
+    Ok(channel)
 }
 
 #[cfg(feature = "opentelemetry")]
 fn build_otel_provider_isolated(config: &ObservabilityConfig) -> ActrResult<SdkTracerProvider> {
+    validate_exporter_config(config)?;
     let resolved = resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some());
     let exporter = match resolved.transport {
+        OtlpTransport::Grpc if config.enforce_public_destination => {
+            let channel = build_public_tonic_channel(
+                &resolved.base_url,
+                #[cfg(test)]
+                None,
+            )?;
+            opentelemetry_otlp::SpanExporter::builder()
+                .with_tonic()
+                .with_channel(channel)
+                .build()
+        }
         OtlpTransport::Grpc => {
             let tls = build_tls_config(config, &resolved.base_url)?;
             let builder = opentelemetry_otlp::SpanExporter::builder()
@@ -1093,8 +1495,20 @@ fn build_otel_provider(config: &ObservabilityConfig) -> ActrResult<SdkTracerProv
 /// can correlate logs with spans.
 #[cfg(feature = "opentelemetry")]
 fn build_logs_provider(config: &ObservabilityConfig) -> ActrResult<SdkLoggerProvider> {
+    validate_exporter_config(config)?;
     let resolved = resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some());
     let exporter = match resolved.transport {
+        OtlpTransport::Grpc if config.enforce_public_destination => {
+            let channel = build_public_tonic_channel(
+                &resolved.base_url,
+                #[cfg(test)]
+                None,
+            )?;
+            opentelemetry_otlp::LogExporter::builder()
+                .with_tonic()
+                .with_channel(channel)
+                .build()
+        }
         OtlpTransport::Grpc => {
             let tls = build_tls_config(config, &resolved.base_url)?;
             let builder = opentelemetry_otlp::LogExporter::builder()
@@ -1137,8 +1551,20 @@ fn build_logs_provider(config: &ObservabilityConfig) -> ActrResult<SdkLoggerProv
 /// OTLP endpoint (`/v1/metrics` for HTTP, or gRPC) with matching `service.name`.
 #[cfg(feature = "opentelemetry")]
 fn build_meter_provider(config: &ObservabilityConfig) -> ActrResult<SdkMeterProvider> {
+    validate_exporter_config(config)?;
     let resolved = resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some());
     let exporter = match resolved.transport {
+        OtlpTransport::Grpc if config.enforce_public_destination => {
+            let channel = build_public_tonic_channel(
+                &resolved.base_url,
+                #[cfg(test)]
+                None,
+            )?;
+            opentelemetry_otlp::MetricExporter::builder()
+                .with_tonic()
+                .with_channel(channel)
+                .build()
+        }
         OtlpTransport::Grpc => {
             let tls = build_tls_config(config, &resolved.base_url)?;
             let builder = opentelemetry_otlp::MetricExporter::builder()

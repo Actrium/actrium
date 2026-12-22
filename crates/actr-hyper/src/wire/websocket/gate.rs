@@ -195,7 +195,7 @@ impl WebSocketGate {
 
     pub(crate) fn relay_ready(&self, peer: ActrId) {
         if let Some(callback) = self.hook_callback.get().cloned() {
-            tokio::spawn(async move {
+            crate::observability::spawn_otel_scoped(async move {
                 callback(HookEvent::WebSocketConnected { peer_id: peer }).await;
             });
         }
@@ -659,7 +659,7 @@ impl WebSocketGate {
             (emit_connected, peer_id.clone(), hook_callback.clone())
         {
             let cb_for_connected = cb.clone();
-            tokio::spawn(async move {
+            crate::observability::spawn_otel_scoped(async move {
                 cb_for_connected(HookEvent::WebSocketConnected { peer_id: peer }).await;
             });
         }
@@ -708,7 +708,7 @@ impl WebSocketGate {
             let actr_type = actr_type.clone();
             let secure = conn_clone.secure_cell();
 
-            tokio::spawn(async move {
+            crate::observability::spawn_otel_scoped(async move {
                 // get_lane lazily creates the mpsc channel and registers in router
                 let lane = match lane_result {
                     Ok(l) => Some(l),
@@ -907,7 +907,7 @@ impl WebSocketGate {
         let inbound_sinks = self.inbound_sinks.clone();
         let handover = self.handover.get().cloned();
 
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             tracing::info!("🚀 WebSocketGate receive loop started");
 
             let mut rx = rx;
@@ -924,7 +924,7 @@ impl WebSocketGate {
                 // the selected ICE candidate pair is known.
                 if let (Some(cb), Ok(peer)) = (hook_cb.clone(), ActrId::decode(&source_id[..])) {
                     let peer_clone = peer.clone();
-                    tokio::spawn(async move {
+                    crate::observability::spawn_otel_scoped(async move {
                         cb(HookEvent::WebSocketConnectStart {
                             peer_id: peer_clone,
                         })

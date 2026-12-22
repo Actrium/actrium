@@ -3852,6 +3852,7 @@ async fn assert_standalone_profile_front_discovery_and_echo_rpc(front_registers_
                     tracing_service_name: "standalone-test".into(),
                     logs_enabled: false,
                     ca_cert_path: None,
+                    enforce_public_destination: false,
                 },
                 config_dir: dir.clone(),
                 trust: vec![],

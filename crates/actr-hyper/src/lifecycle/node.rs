@@ -1295,6 +1295,10 @@ pub(crate) struct Inner {
     /// credential recovery. Resolved from the private runtime configuration at
     /// construction. The default `false` preserves the legacy lifecycle.
     pub(crate) membership_controller_enabled: bool,
+
+    /// Optional per-node OpenTelemetry session propagated across all background
+    /// runtime loops and finalized on node shutdown.
+    pub(crate) otel_session: Option<crate::observability::OtelSessionGuard>,
 }
 
 /// Credential state for shared access between tasks
@@ -2159,7 +2163,7 @@ fn spawn_workload_stop_task(
         };
         shutdown_actr_runner(scheduler, runner, Box::pin(quiesce_ingress), Box::pin(stop)).await;
     });
-    tokio::spawn(task)
+    crate::observability::spawn_otel_scoped(task)
 }
 
 /// W6 config guard for the RTC backend (Stage 7 Phase A decision): reject
@@ -3387,6 +3391,7 @@ impl Inner {
             mailbox_backpressure_threshold,
             credential_expiry_warning,
             membership_controller_enabled,
+            otel_session: None,
         })
     }
 
@@ -3555,7 +3560,11 @@ impl Inner {
 
     /// Start the system behind a type-erased future boundary.
     pub fn start(self) -> NodeStartFuture {
-        Box::pin(self.start_inner())
+        let otel_session = self.otel_session.clone();
+        Box::pin(async move {
+            crate::observability::scope_otel_session(otel_session.as_ref(), self.start_inner())
+                .await
+        })
     }
 
     async fn start_inner(mut self) -> ActrResult<ActrRef> {
@@ -4096,7 +4105,7 @@ impl Inner {
                     let factory_for_turn_refresh = factory.clone();
                     let manager_for_turn_refresh = rtc_manager.clone();
                     let turn_refresh_shutdown = self.shutdown_token.child_token();
-                    let turn_refresh_handle = tokio::spawn(async move {
+                    let turn_refresh_handle = crate::observability::spawn_otel_scoped(async move {
                         loop {
                             tokio::select! {
                                 _ = turn_refresh_shutdown.cancelled() => break,
@@ -4146,7 +4155,7 @@ impl Inner {
                 let router_test_faults = self.test_faults.clone();
                 #[cfg(feature = "test-utils")]
                 let router_local_id = rtc_local_id.clone();
-                let router_handle = tokio::spawn(async move {
+                let router_handle = crate::observability::spawn_otel_scoped(async move {
                     let run_router = async move {
                         #[cfg(feature = "test-utils")]
                         if let Some(faults) = router_test_faults {
@@ -4162,10 +4171,12 @@ impl Inner {
                     }
                 });
                 task_handles.push(router_handle);
-                task_handles.push(tokio::spawn(self.peer_types.clone().follow_webrtc_peers(
-                    rtc_manager.clone(),
-                    self.shutdown_token.child_token(),
-                )));
+                task_handles.push(crate::observability::spawn_otel_scoped(
+                    self.peer_types.clone().follow_webrtc_peers(
+                        rtc_manager.clone(),
+                        self.shutdown_token.child_token(),
+                    ),
+                ));
 
                 // Pull forward the snapshot→hook projection (B3): subscribe
                 // to each peer's snapshot and fire the 3 hooks on transitions.
@@ -4189,15 +4200,16 @@ impl Inner {
                         });
                     let manager_for_hooks = rtc_manager.clone();
                     let hook_shutdown = self.shutdown_token.child_token();
-                    let hook_projection_handle = tokio::spawn(async move {
-                        rtc::notification::run_hook_projection(
-                            manager_for_hooks,
-                            hook_observer,
-                            ctx_builder,
-                            hook_shutdown,
-                        )
-                        .await;
-                    });
+                    let hook_projection_handle =
+                        crate::observability::spawn_otel_scoped(async move {
+                            rtc::notification::run_hook_projection(
+                                manager_for_hooks,
+                                hook_observer,
+                                ctx_builder,
+                                hook_shutdown,
+                            )
+                            .await;
+                        });
                     task_handles.push(hook_projection_handle);
                 }
 
@@ -4461,20 +4473,22 @@ impl Inner {
                 };
                 let issuer_endpoint_for_heartbeat = self.config.issuer_endpoint.clone();
                 let client_key_for_heartbeat = client_key.clone();
-                let heartbeat_handle = tokio::spawn(crate::lifecycle::heartbeat::heartbeat_task(
-                    shutdown,
-                    client,
-                    actr_id_for_heartbeat,
-                    credential_state_for_heartbeat,
-                    mailbox_for_heartbeat,
-                    heartbeat_interval,
-                    register_request_for_heartbeat,
-                    issuer_endpoint_for_heartbeat,
-                    client_key_for_heartbeat,
-                    Some(credential_manager_for_heartbeat),
-                    node_hook_callback.clone(),
-                    membership_handle_for_heartbeat,
-                ));
+                let heartbeat_handle = crate::observability::spawn_otel_scoped(
+                    crate::lifecycle::heartbeat::heartbeat_task(
+                        shutdown,
+                        client,
+                        actr_id_for_heartbeat,
+                        credential_state_for_heartbeat,
+                        mailbox_for_heartbeat,
+                        heartbeat_interval,
+                        register_request_for_heartbeat,
+                        issuer_endpoint_for_heartbeat,
+                        client_key_for_heartbeat,
+                        Some(credential_manager_for_heartbeat),
+                        node_hook_callback.clone(),
+                        membership_handle_for_heartbeat,
+                    ),
+                );
                 task_handles.push(heartbeat_handle);
             }
             tracing::info!(
@@ -4525,7 +4539,7 @@ impl Inner {
                     .network_event_internal
                     .take()
                     .expect("always-on recovery supervisor channel missing at start");
-                let network_event_handle = tokio::spawn(async move {
+                let network_event_handle = crate::observability::spawn_otel_scoped(async move {
                     crate::lifecycle::network_event::run_network_event_reconciler_with_channel_and_rtc_recovery(
                         event_rx,
                         internal_channel,
@@ -4556,7 +4570,7 @@ impl Inner {
                 let credential_state_for_unreg = credential_state.clone();
                 let rtc_manager_for_unreg = self.rtc_manager.clone();
 
-                let unregister_handle = tokio::spawn(async move {
+                let unregister_handle = crate::observability::spawn_otel_scoped(async move {
                     // Wait for shutdown signal
                     shutdown.cancelled().await;
                     tracing::info!(
@@ -4735,7 +4749,7 @@ impl Inner {
                 // handoff marker through the same registry).
                 let scope_registry = shell_to_workload.scope_registry().clone();
 
-                let inproc_handle = tokio::spawn(async move {
+                let inproc_handle = crate::observability::spawn_otel_scoped(async move {
                     // Dropping the sender also releases the response pump on
                     // task failure or cancellation.
                     let _done = inproc_request_done;
@@ -4771,7 +4785,7 @@ impl Inner {
                                 if !pending_saturated.swap(true, Ordering::AcqRel) {
                                     if let Some(cb) = hook_cb.as_ref() {
                                         let cb = cb.clone();
-                                        tokio::spawn(async move {
+                                        crate::observability::spawn_otel_scoped(async move {
                                             cb(crate::wire::webrtc::HookEvent::MailboxBackpressure {
                                                 queue_len: pending,
                                                 threshold: max_pending_replies,
@@ -4982,7 +4996,7 @@ impl Inner {
                 let response_transport = workload_to_shell.clone();
                 let shutdown = shutdown_token.clone();
 
-                let shell_receive_handle = tokio::spawn(async move {
+                let shell_receive_handle = crate::observability::spawn_otel_scoped(async move {
                     let _done = inproc_response_done;
                     let stop = async {
                         if drain_guest_replies {
@@ -5076,7 +5090,7 @@ impl Inner {
                         if !triggered.swap(true, Ordering::AcqRel) {
                             if let Some(cb) = hook_cb.as_ref() {
                                 let cb = cb.clone();
-                                tokio::spawn(async move {
+                                crate::observability::spawn_otel_scoped(async move {
                                     cb(crate::wire::webrtc::HookEvent::MailboxBackpressure {
                                         queue_len,
                                         threshold: backpressure_threshold,
@@ -5123,7 +5137,7 @@ impl Inner {
                 let mailbox_for_poll = mailbox.clone();
                 let shutdown_for_poll = shutdown.clone();
                 let fire_for_poll = fire_if_rising.clone();
-                let watchdog_handle = tokio::spawn(async move {
+                let watchdog_handle = crate::observability::spawn_otel_scoped(async move {
                     let mut ticker = crate::timer::interval(
                         crate::timer::ids::MAILBOX_DEPTH_FALLBACK,
                         Duration::from_secs(1),
@@ -5170,7 +5184,7 @@ impl Inner {
             let dedup_state = node_ref.dedup_state.clone();
             let outstanding_replies = node_ref.outstanding_replies.clone();
             let shutdown = shutdown_token.clone();
-            let sweep_handle = tokio::spawn(async move {
+            let sweep_handle = crate::observability::spawn_otel_scoped(async move {
                 use crate::lifecycle::dedup::INFLIGHT_TTL;
                 let mut ticker = crate::timer::interval(
                     crate::timer::ids::INFLIGHT_TTL_SWEEP,
@@ -5221,7 +5235,7 @@ impl Inner {
             let max_pending_replies = node_ref.max_pending_replies;
             let hook_cb = node_hook_callback.clone();
 
-            let mailbox_handle = tokio::spawn(async move {
+            let mailbox_handle = crate::observability::spawn_otel_scoped(async move {
                 let _done = mailbox_done;
                 use futures_util::StreamExt as _;
                 use futures_util::stream::FuturesUnordered;
@@ -5254,7 +5268,7 @@ impl Inner {
                             if !pending_saturated.swap(true, Ordering::AcqRel) {
                                 if let Some(cb) = hook_cb.as_ref() {
                                     let cb = cb.clone();
-                                    tokio::spawn(async move {
+                                    crate::observability::spawn_otel_scoped(async move {
                                         cb(crate::wire::webrtc::HookEvent::MailboxBackpressure {
                                             queue_len: pending,
                                             threshold: max_pending_replies,
@@ -5673,7 +5687,7 @@ impl Inner {
         if let Some((drain_timer, failed)) = failure {
             let lifetime = shutdown_token.clone();
             let rtc = node_ref.rtc_manager.clone();
-            task_handles.push(tokio::spawn(async move {
+            task_handles.push(crate::observability::spawn_otel_scoped(async move {
                 let reason = tokio::select! {
                     _ = lifetime.cancelled() => return,
                     reason = failed => reason,
@@ -5727,6 +5741,7 @@ impl Inner {
             actr_signer,
             verifier: std::sync::OnceLock::new(),
             peer_runtime,
+            otel_session: node_ref.otel_session.clone(),
         });
 
         // Create ActrRef

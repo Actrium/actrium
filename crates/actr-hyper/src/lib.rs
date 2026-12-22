@@ -541,6 +541,10 @@ pub struct Node<S: NodeState = Attached> {
     /// [`Node::with_conflict_keys`], consumed by attach / link into the dispatch
     /// scheduler. `None` = no declarations = fully serial dispatch.
     pending_conflict_keys: Option<crate::dispatch::ConflictKeySpec>,
+    /// Per-node OpenTelemetry session declared on `Node<Init>` via
+    /// [`Node::with_otel_session`], propagated through attachment, registration,
+    /// background runtime loops, and finalized on node shutdown.
+    pending_otel_session: Option<crate::observability::OtelSessionGuard>,
     /// Test-only directed fault registries declared on `Node<Init>` via
     /// [`Node::with_test_faults`], consumed by attach / link into the node
     /// inner so `start()` wraps the v0.20 RTC runtime and signaling transport.
@@ -925,6 +929,7 @@ impl Node {
             pending_runtime_config: Some(runtime_config),
             pending_linked_manifest: None,
             pending_conflict_keys: None,
+            pending_otel_session: None,
             #[cfg(feature = "test-utils")]
             pending_test_faults: None,
             _state: std::marker::PhantomData,
@@ -1095,6 +1100,19 @@ impl Node<Init> {
         self
     }
 
+    /// Bind an isolated per-node OpenTelemetry session to this node.
+    ///
+    /// When set, `attach`/`link`, `register`, `start`, every spawned runtime
+    /// loop, and [`ActrRef`] calls inherit this session scope, and
+    /// [`ActrRef::wait_for_shutdown`] finalizes the session deterministically.
+    pub fn with_otel_session(
+        mut self,
+        session: Option<crate::observability::OtelSessionGuard>,
+    ) -> Self {
+        self.pending_otel_session = session;
+        self
+    }
+
     /// Install test-only directed fault registries (`test-utils` builds only).
     ///
     /// When set, `Node::start` wraps the v0.20 `PeerConnectionFactory` runtime
@@ -1125,42 +1143,46 @@ impl Node<Init> {
     /// Attach a packaged workload (`wasm` / `dyn lib`) to this node.
     #[tracing::instrument(name = "hyper.attach", skip_all)]
     pub async fn attach(self, package: &WorkloadPackage) -> HyperResult<Node<Attached>> {
-        let started = tokio::time::Instant::now();
-        let runtime_config = self
-            .pending_runtime_config
-            .as_ref()
-            .expect("Node<Init> without pending runtime config");
-        let wasi_data_dir = self.hyper.config.wasi_data_dir.resolve(
-            runtime_config.wasi_data_dir.as_deref(),
-            runtime_config.wasi_data_access,
-        );
-        let loaded = match load_workload_package_inner(
-            &self.hyper,
-            package,
-            wasi_data_dir,
-            runtime_config.workload_config.clone(),
-        )
+        let otel_session = self.pending_otel_session.clone();
+        crate::observability::scope_otel_session(otel_session.as_ref(), async move {
+            let started = tokio::time::Instant::now();
+            let runtime_config = self
+                .pending_runtime_config
+                .as_ref()
+                .expect("Node<Init> without pending runtime config");
+            let wasi_data_dir = self.hyper.config.wasi_data_dir.resolve(
+                runtime_config.wasi_data_dir.as_deref(),
+                runtime_config.wasi_data_access,
+            );
+            let loaded = match load_workload_package_inner(
+                &self.hyper,
+                package,
+                wasi_data_dir,
+                runtime_config.workload_config.clone(),
+            )
+            .await
+            {
+                Ok(loaded) => loaded,
+                Err(err) => {
+                    crate::observability::record_attach_duration(
+                        started.elapsed().as_secs_f64() * 1000.0,
+                        "error",
+                    );
+                    return Err(err);
+                }
+            };
+            let result = self
+                .finish_package_attach(loaded, || {
+                    actr_protocol::verifier::hash_bytes(package.bytes())
+                })
+                .await;
+            crate::observability::record_attach_duration(
+                started.elapsed().as_secs_f64() * 1000.0,
+                if result.is_ok() { "ok" } else { "error" },
+            );
+            result
+        })
         .await
-        {
-            Ok(loaded) => loaded,
-            Err(err) => {
-                crate::observability::record_attach_duration(
-                    started.elapsed().as_secs_f64() * 1000.0,
-                    "error",
-                );
-                return Err(err);
-            }
-        };
-        let result = self
-            .finish_package_attach(loaded, || {
-                actr_protocol::verifier::hash_bytes(package.bytes())
-            })
-            .await;
-        crate::observability::record_attach_duration(
-            started.elapsed().as_secs_f64() * 1000.0,
-            if result.is_ok() { "ok" } else { "error" },
-        );
-        result
     }
 
     /// Verify a local OCI package and attach it to this Node.
@@ -1262,6 +1284,7 @@ impl Node<Init> {
             verifier::Snapshot::package(manifest, archive_digest(), None, loaded.scoped_egress)
         });
         let conflict_keys = self.pending_conflict_keys;
+        let otel_session = self.pending_otel_session;
         #[cfg(feature = "test-utils")]
         let test_faults = self.pending_test_faults;
         let hyper_inner = self.hyper;
@@ -1292,6 +1315,7 @@ impl Node<Init> {
                 workload_dispatch: node_inner.workload_dispatch.clone(),
             });
         node_inner.hook_observer = Some(observer);
+        node_inner.otel_session = otel_session;
         #[cfg(feature = "test-utils")]
         {
             node_inner.test_faults = test_faults;
@@ -1307,6 +1331,7 @@ impl Node<Init> {
             pending_runtime_config: None,
             pending_linked_manifest: None,
             pending_conflict_keys: None,
+            pending_otel_session: None,
             #[cfg(feature = "test-utils")]
             pending_test_faults: None,
             _state: std::marker::PhantomData,
@@ -1326,60 +1351,67 @@ impl Node<Init> {
         self,
         handle: Arc<dyn workload::LinkedWorkloadHandle>,
     ) -> HyperResult<Node<Attached>> {
-        let dependency_metadata = self
-            .pending_linked_manifest
-            .as_ref()
-            .map(resolve_linked_dependency_metadata)
-            .transpose()?
-            .unwrap_or_default();
-        let runtime_config = self
-            .pending_runtime_config
-            .expect("Node<Init> without pending runtime config");
-        let conflict_keys = self.pending_conflict_keys;
-        #[cfg(feature = "test-utils")]
-        let test_faults = self.pending_test_faults;
-        let hyper_inner = self.hyper;
-        let mailbox_backpressure_threshold =
-            hyper_inner.config.resolved_mailbox_backpressure_threshold();
-        let credential_expiry_warning = hyper_inner.config.credential_expiry_warning;
-        let dispatch_concurrency = hyper_inner.config.resolved_dispatch_concurrency();
-        let membership_controller_enabled = hyper_inner.membership_controller_enabled;
-        let mut node_inner = crate::lifecycle::node::Inner::build(
-            runtime_config,
-            crate::workload::Workload::Linked(handle.clone()),
-            None,
-            None,
-            Some(dependency_metadata),
-            mailbox_backpressure_threshold,
-            credential_expiry_warning,
-            dispatch_concurrency,
-            conflict_keys,
-            membership_controller_enabled,
-        )
-        .await
-        .map_err(|e| HyperError::Runtime(e.to_string()))?;
-        let observer: Arc<dyn crate::lifecycle::hooks::WorkloadHookObserver> =
-            Arc::new(crate::workload::LinkedHandleObserver { handle });
-        node_inner.hook_observer = Some(observer);
-        #[cfg(feature = "test-utils")]
-        {
-            node_inner.test_faults = test_faults;
-        }
-        Ok(Node {
-            hyper: hyper_inner,
-            attachment: Some(Attachment {
-                node: node_inner,
-                verified: None,
-                v2_service_spec: None,
-                precheck: None,
-            }),
-            pending_runtime_config: None,
-            pending_linked_manifest: None,
-            pending_conflict_keys: None,
+        let otel_session = self.pending_otel_session.clone();
+        crate::observability::scope_otel_session(otel_session.as_ref(), async move {
+            let dependency_metadata = self
+                .pending_linked_manifest
+                .as_ref()
+                .map(resolve_linked_dependency_metadata)
+                .transpose()?
+                .unwrap_or_default();
+            let runtime_config = self
+                .pending_runtime_config
+                .expect("Node<Init> without pending runtime config");
+            let conflict_keys = self.pending_conflict_keys;
+            let otel_session = self.pending_otel_session;
             #[cfg(feature = "test-utils")]
-            pending_test_faults: None,
-            _state: std::marker::PhantomData,
+            let test_faults = self.pending_test_faults;
+            let hyper_inner = self.hyper;
+            let mailbox_backpressure_threshold =
+                hyper_inner.config.resolved_mailbox_backpressure_threshold();
+            let credential_expiry_warning = hyper_inner.config.credential_expiry_warning;
+            let dispatch_concurrency = hyper_inner.config.resolved_dispatch_concurrency();
+            let membership_controller_enabled = hyper_inner.membership_controller_enabled;
+            let mut node_inner = crate::lifecycle::node::Inner::build(
+                runtime_config,
+                crate::workload::Workload::Linked(handle.clone()),
+                None,
+                None,
+                Some(dependency_metadata),
+                mailbox_backpressure_threshold,
+                credential_expiry_warning,
+                dispatch_concurrency,
+                conflict_keys,
+                membership_controller_enabled,
+            )
+            .await
+            .map_err(|e| HyperError::Runtime(e.to_string()))?;
+            let observer: Arc<dyn crate::lifecycle::hooks::WorkloadHookObserver> =
+                Arc::new(crate::workload::LinkedHandleObserver { handle });
+            node_inner.hook_observer = Some(observer);
+            node_inner.otel_session = otel_session;
+            #[cfg(feature = "test-utils")]
+            {
+                node_inner.test_faults = test_faults;
+            }
+            Ok(Node {
+                hyper: hyper_inner,
+                attachment: Some(Attachment {
+                    node: node_inner,
+                    verified: None,
+                    v2_service_spec: None,
+                    precheck: None,
+                }),
+                pending_runtime_config: None,
+                pending_linked_manifest: None,
+                pending_conflict_keys: None,
+                pending_otel_session: None,
+                #[cfg(feature = "test-utils")]
+                pending_test_faults: None,
+                _state: std::marker::PhantomData,
+            })
         })
+        .await
     }
 
     /// Link a generic [`actr_framework::Workload`] implementation
@@ -1840,6 +1872,7 @@ impl Node<Attached> {
             pending_runtime_config: None,
             pending_linked_manifest: None,
             pending_conflict_keys: None,
+            pending_otel_session: None,
             #[cfg(feature = "test-utils")]
             pending_test_faults: None,
             _state: std::marker::PhantomData,
@@ -1874,44 +1907,51 @@ impl Node<Attached> {
         open_service: bool,
         managed_registration: bool,
     ) -> HyperResult<Node<Registered>> {
-        let context = self.registration_context(service_spec.clone(), open_service)?;
-        let attachment = self
+        let otel_session = self
             .attachment
             .as_ref()
-            .expect("Node<Attached> without attachment");
-        let config = &attachment.node.config;
-        let register_ok = if let Some(verified) = attachment.verified.as_ref() {
-            bootstrap_credential_inner(
-                &self.hyper,
-                verified,
-                CredentialBootstrapRequest {
+            .and_then(|attachment| attachment.node.otel_session.clone());
+        crate::observability::scope_otel_session(otel_session.as_ref(), async move {
+            let context = self.registration_context(service_spec.clone(), open_service)?;
+            let attachment = self
+                .attachment
+                .as_ref()
+                .expect("Node<Attached> without attachment");
+            let config = &attachment.node.config;
+            let register_ok = if let Some(verified) = attachment.verified.as_ref() {
+                bootstrap_credential_inner(
+                    &self.hyper,
+                    verified,
+                    CredentialBootstrapRequest {
+                        issuer_endpoint,
+                        realm: &config.realm,
+                        service_spec,
+                        acl: config.acl.clone(),
+                        client_key: attachment.node.resolved_realm_client_key()?,
+                        actr_key_namespace: attachment.node.actr_key_namespace.clone(),
+                        open_service,
+                        managed_registration,
+                    },
+                )
+                .await?
+            } else {
+                if managed_registration {
+                    return Err(HyperError::InvalidManifest(
+                        "managed registration requires a package".into(),
+                    ));
+                }
+                bootstrap_linked_credential_inner(
+                    config,
                     issuer_endpoint,
-                    realm: &config.realm,
                     service_spec,
-                    acl: config.acl.clone(),
-                    client_key: attachment.node.resolved_realm_client_key()?,
-                    actr_key_namespace: attachment.node.actr_key_namespace.clone(),
-                    open_service,
-                    managed_registration,
-                },
-            )
-            .await?
-        } else {
-            if managed_registration {
-                return Err(HyperError::InvalidManifest(
-                    "managed registration requires a package".into(),
-                ));
-            }
-            bootstrap_linked_credential_inner(
-                config,
-                issuer_endpoint,
-                service_spec,
-                attachment.node.resolved_realm_client_key()?,
-                attachment.node.actr_key_namespace.as_deref(),
-            )
-            .await?
-        };
-        Ok(self.finish_registration(register_ok, context))
+                    attachment.node.resolved_realm_client_key()?,
+                    attachment.node.actr_key_namespace.as_deref(),
+                )
+                .await?
+            };
+            Ok(self.finish_registration(register_ok, context))
+        })
+        .await
     }
 
     /// Create a network event handle for platform callbacks. Must be called
@@ -2097,14 +2137,17 @@ impl Node<Registered> {
             }
             None
         });
+        let otel_session = node.otel_session.clone();
         let reference = node.start().await?;
         if let Some(binding) = binding {
-            verifier::start(
-                &reference,
-                binding,
-                facts,
-                self.hyper.config.storage_root.clone(),
-            );
+            crate::observability::scope_otel_session_sync(otel_session.as_ref(), || {
+                verifier::start(
+                    &reference,
+                    binding,
+                    facts,
+                    self.hyper.config.storage_root.clone(),
+                );
+            });
         }
         Ok(reference)
     }

@@ -130,6 +130,7 @@ internal static class RealmFrontProbe
             "tracing_endpoint = \"otlp+https://otel.example.com\"",
             "tracing_service_name = \"actrium-client\"",
             "logs_enabled = true",
+            "enforce_public_destination = true",
         })
             CoreProbe.Equal(true, configuration.Split('\n').Any(candidate => candidate.Trim() == line));
         await File.WriteAllTextAsync(path, configuration);

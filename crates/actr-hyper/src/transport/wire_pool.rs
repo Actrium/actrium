@@ -175,7 +175,7 @@ impl WirePool {
         let closed = Arc::clone(&self.closed);
         let shutdown = self.shutdown.clone();
 
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             // Create exponential backoff iterator
             let mut backoff = retry_config.create_backoff();
             let mut last_error: Option<String> = None;
@@ -338,7 +338,7 @@ impl WirePool {
                             let connections = Arc::clone(&connections);
                             let ready_tx = ready_tx.clone();
                             let shutdown = shutdown.clone();
-                            tokio::spawn(async move {
+                            crate::observability::spawn_otel_scoped(async move {
                                 let mut epoch = initial_epoch;
                                 loop {
                                     // A retired WebRTC channel can be followed
@@ -592,7 +592,7 @@ impl WirePool {
         let connections = self.connections.clone();
         let ready_tx = self.ready_tx.clone();
         let shutdown = self.shutdown.clone();
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             loop {
                 if connection.is_transport_terminal() {
                     Self::broadcast_ready_connections(&connections, &ready_tx).await;

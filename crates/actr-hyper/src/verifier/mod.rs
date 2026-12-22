@@ -397,7 +397,7 @@ pub(crate) fn start(
     let stop: CancellationToken = reference.shared.shutdown_token.clone();
     let directory = storage.join("verifier-revisions");
     let session = reference.shared.session_state.clone();
-    tokio::spawn(async move {
+    crate::observability::spawn_otel_scoped(async move {
         let mut readiness = session
             .as_ref()
             .map(|session| session.subscribe_readiness());

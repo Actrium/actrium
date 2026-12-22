@@ -81,6 +81,9 @@ pub(crate) struct ActrRefShared {
     /// Actrium peer runtime, present when the node was configured with
     /// `with_actrium_service` and the PeerGate started successfully.
     pub(crate) peer_runtime: Option<Arc<crate::actrium::peer::PeerRuntime>>,
+    /// Per-node OpenTelemetry session bound to this node's runtime tasks and
+    /// explicitly finalized when the node shuts down.
+    pub(crate) otel_session: Option<crate::observability::OtelSessionGuard>,
 }
 
 /// ActrRef - Lightweight reference to a running Actr
@@ -179,10 +182,13 @@ impl ActrRef {
         request: R,
         timeout_ms: i64,
     ) -> ActrResult<R::Response> {
-        self.app_context()
-            .await
-            .call(&Dest::Workload, request, timeout_ms)
-            .await
+        crate::observability::scope_otel_session(self.shared.otel_session.as_ref(), async {
+            self.app_context()
+                .await
+                .call(&Dest::Workload, request, timeout_ms)
+                .await
+        })
+        .await
     }
 
     /// Call a remote actr directly with a typed RPC request.
@@ -196,10 +202,13 @@ impl ActrRef {
         request: R,
         timeout_ms: i64,
     ) -> ActrResult<R::Response> {
-        self.app_context()
-            .await
-            .call(&Dest::Peer(target), request, timeout_ms)
-            .await
+        crate::observability::scope_otel_session(self.shared.otel_session.as_ref(), async {
+            self.app_context()
+                .await
+                .call(&Dest::Peer(target), request, timeout_ms)
+                .await
+        })
+        .await
     }
 
     /// Discover route candidates for the given actr type.
@@ -214,26 +223,29 @@ impl ActrRef {
         target_type: &ActrType,
         count: usize,
     ) -> ActrResult<Vec<ActrId>> {
-        let ctx = self.app_context().await;
-        let mut results = Vec::with_capacity(count);
+        crate::observability::scope_otel_session(self.shared.otel_session.as_ref(), async {
+            let ctx = self.app_context().await;
+            let mut results = Vec::with_capacity(count);
 
-        for _ in 0..count {
-            match ctx.discover_route_candidate(target_type).await {
-                Ok(id) => {
-                    if !results.contains(&id) {
-                        results.push(id);
+            for _ in 0..count {
+                match ctx.discover_route_candidate(target_type).await {
+                    Ok(id) => {
+                        if !results.contains(&id) {
+                            results.push(id);
+                        }
                     }
-                }
-                Err(e) => {
-                    // Return partial results if we have any, otherwise propagate error
-                    if results.is_empty() {
-                        return Err(e);
+                    Err(e) => {
+                        // Return partial results if we have any, otherwise propagate error
+                        if results.is_empty() {
+                            return Err(e);
+                        }
+                        break;
                     }
-                    break;
                 }
             }
-        }
-        Ok(results)
+            Ok(results)
+        })
+        .await
     }
 
     /// Look up candidates for an exact type from the system's accepted App
@@ -244,28 +256,37 @@ impl ActrRef {
         target_type: &ActrType,
         count: u32,
     ) -> ActrResult<Vec<ActrId>> {
-        self.app_context()
-            .await
-            .discover_candidates(target_type, count, false)
-            .await
+        crate::observability::scope_otel_session(self.shared.otel_session.as_ref(), async {
+            self.app_context()
+                .await
+                .discover_candidates(target_type, count, false)
+                .await
+        })
+        .await
     }
 
     /// Find the Service for `package_type` in this Realm.
     ///
     /// See [`RuntimeContext::discover_service`].
     pub async fn discover_service(&self, package_type: &ActrType) -> ActrResult<ActrId> {
-        self.app_context()
-            .await
-            .discover_service(package_type)
-            .await
+        crate::observability::scope_otel_session(self.shared.otel_session.as_ref(), async {
+            self.app_context()
+                .await
+                .discover_service(package_type)
+                .await
+        })
+        .await
     }
 
     /// Open a usable RPC channel to a discovered Actr without sending an RPC.
     pub async fn prepare_peer_rpc(&self, peer: &ActrId, timeout_ms: i64) -> ActrResult<()> {
-        self.app_context()
-            .await
-            .prepare_peer_rpc(peer, timeout_ms)
-            .await
+        crate::observability::scope_otel_session(self.shared.otel_session.as_ref(), async {
+            self.app_context()
+                .await
+                .prepare_peer_rpc(peer, timeout_ms)
+                .await
+        })
+        .await
     }
 
     /// Create an application-side runtime context bound to this running actr.
@@ -302,22 +323,30 @@ impl ActrRef {
 
     /// Wait for Actr to fully shutdown
     ///
-    /// This waits for the shutdown signal to be triggered.
-    /// All background tasks will be aborted when the last `ActrRef` is dropped.
+    /// This waits for the shutdown signal to be triggered, joins background
+    /// tasks, and deterministically finalizes the node's OpenTelemetry session
+    /// regardless of whether any external handles remain retained.
     pub async fn wait_for_shutdown(&self) {
-        self.shared.shutdown_token.cancelled().await;
-        // Take ownership of the current handles so we can await them as Futures.
-        let mut guard = self.shared.task_handles.lock().await;
-        let handles = std::mem::take(&mut *guard);
-        drop(guard);
-        tracing::debug!("Waiting for tasks to complete: {:?}", handles.len());
+        crate::observability::scope_otel_session(self.shared.otel_session.as_ref(), async {
+            self.shared.shutdown_token.cancelled().await;
+            // Take ownership of the current handles so we can await them as Futures.
+            let mut guard = self.shared.task_handles.lock().await;
+            let handles = std::mem::take(&mut *guard);
+            drop(guard);
+            tracing::debug!("Waiting for tasks to complete: {:?}", handles.len());
 
-        // All tasks run concurrently after cancellation. Give the reconciler
-        // one shared outer join budget beyond its policy-owned teardown
-        // deadline, then abort and join anything still outstanding.
-        let deadline = tokio::time::Instant::now() + TASK_SHUTDOWN_TIMEOUT;
-        for handle in handles {
-            wait_for_task_shutdown(handle, deadline).await;
+            // All tasks run concurrently after cancellation. Give the reconciler
+            // one shared outer join budget beyond its policy-owned teardown
+            // deadline, then abort and join anything still outstanding.
+            let deadline = tokio::time::Instant::now() + TASK_SHUTDOWN_TIMEOUT;
+            for handle in handles {
+                wait_for_task_shutdown(handle, deadline).await;
+            }
+        })
+        .await;
+
+        if let Some(session) = self.shared.otel_session.clone() {
+            let _ = tokio::task::spawn_blocking(move || session.shutdown()).await;
         }
     }
 
@@ -443,6 +472,9 @@ impl Drop for ActrRefShared {
             "✅ All background tasks aborted for Actr {}",
             actr_protocol::ActrId::to_string_repr(&self.actr_id)
         );
+        if let Some(ref session) = self.otel_session {
+            session.shutdown();
+        }
     }
 }
 

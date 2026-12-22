@@ -411,6 +411,7 @@ struct RealmDiscoveryTests {
         #expect(binding.configuration.contains(#"tracing_endpoint = "otlp+https://otel.example.test""#))
         #expect(binding.configuration.contains(#"tracing_service_name = "actrium-client""#))
         #expect(binding.configuration.contains("logs_enabled = true"))
+        #expect(binding.configuration.contains("enforce_public_destination = true"))
 
         for badEndpoint in [
             "http://otel.example.test:4318",

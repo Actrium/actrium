@@ -434,7 +434,7 @@ impl PeerGate {
         let manager = Arc::downgrade(manager);
         let transports = Arc::downgrade(transport_manager);
         let pending = Arc::downgrade(pending_requests);
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             loop {
                 match retired.recv().await {
                     Ok(retirement) => {
@@ -546,7 +546,7 @@ impl PeerGate {
         let mut closing = manager.subscribe_peer_closing();
         let transports = Arc::downgrade(transport_manager);
         let pending = Arc::downgrade(pending_requests);
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             loop {
                 match closing.recv().await {
                     Ok((peer, pc_generation)) => {
@@ -621,7 +621,7 @@ impl PeerGate {
     ) {
         let mut invalidated = manager.subscribe_peer_generation_invalidated();
         let pending = Arc::downgrade(pending_requests);
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             loop {
                 match invalidated.recv().await {
                     Ok((peer, generation)) => {
@@ -709,7 +709,7 @@ impl PeerGate {
             (u64, tokio::task::JoinHandle<()>),
         >::new()));
         let grace_seq = std::sync::atomic::AtomicU64::new(1);
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             loop {
                 match sendability.recv().await {
                     Ok((peer, true)) => {
@@ -725,7 +725,7 @@ impl PeerGate {
                         let task_peer = peer.clone();
                         let task_map = grace_tasks.clone();
                         let task_id = grace_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let task = tokio::spawn(async move {
+                        let task = crate::observability::spawn_otel_scoped(async move {
                             // Core grace logic: wait out the grace period, then
                             // release the peer's pending waiters unless the peer
                             // recovered. Early exits fall through to the shared

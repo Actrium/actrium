@@ -1852,6 +1852,7 @@ fn dedup_test_config(dir: &tempfile::TempDir) -> actr_config::RuntimeConfig {
             tracing_service_name: "dedup-tell-test".to_string(),
             logs_enabled: false,
             ca_cert_path: None,
+            enforce_public_destination: false,
         },
         config_dir: dir.path().to_path_buf(),
         trust: vec![],

@@ -1364,6 +1364,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             tracing_endpoint = \(literal(observability.endpoint))
             tracing_service_name = "actrium-client"
             logs_enabled = \(observability.logsEnabled)
+            enforce_public_destination = true
             """
         }
         self.configuration = configuration

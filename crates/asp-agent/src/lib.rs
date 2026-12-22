@@ -2656,6 +2656,7 @@ async fn workload(
             "tracing_enabled": true,
             "tracing_endpoint": obs.endpoint,
             "logs_enabled": obs.logs_enabled,
+            "enforce_public_destination": true,
         });
     }
     if deployment.package.profile == "actr.component/1" {
@@ -3857,11 +3858,13 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
                             Some(endpoint)
                         );
                         assert_eq!(config.observability.logs_enabled, Some(logs_enabled));
+                        assert_eq!(config.observability.enforce_public_destination, Some(true));
                     }
                     None => {
                         assert_eq!(config.observability.tracing_enabled, None);
                         assert_eq!(config.observability.tracing_endpoint, None);
                         assert_eq!(config.observability.logs_enabled, None);
+                        assert_eq!(config.observability.enforce_public_destination, None);
                     }
                 }
             }

@@ -154,6 +154,7 @@ internal sealed record ActrRealmServicePlan(
                 tracing_endpoint = {Literal(otel.Endpoint)}
                 tracing_service_name = "actrium-client"
                 logs_enabled = {(otel.LogsEnabled ? "true" : "false")}
+                enforce_public_destination = true
                 """;
         }
         return configuration;
