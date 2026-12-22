@@ -23,6 +23,8 @@ internal static class BrowserStrings
             ["window.title.documentFormat"] = "{0} - {1}",
 
             // Tabs
+            ["tab.initializationFailed"] = "This tab could not start.",
+            ["tab.retry"] = "Try again",
             ["tab.defaultTitle"] = "New Tab",
             ["tab.list"] = "Tabs",
 

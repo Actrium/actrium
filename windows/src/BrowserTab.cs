@@ -11,17 +11,39 @@ internal sealed class BrowserTab : IDisposable
     public BrowserTab(Guid? id = null)
     {
         Id = id ?? Guid.NewGuid();
-        WebView = new WebView2
-        {
-            Dock = DockStyle.Fill,
-        };
     }
 
     public Guid Id { get; }
 
     public Guid? GroupId { get; set; }
 
-    public WebView2 WebView { get; }
+    public WebView2 WebView { get; private set; } = new() { Dock = DockStyle.Fill };
+    public Control? InitializationError { get; private set; }
+
+    public void FailInitialization(Action onRetry)
+    {
+        WebView.Dispose();
+        WebView = new WebView2 { Dock = DockStyle.Fill, Visible = false };
+        // Use ordinary WinForms controls, so retry never depends on a working browser runtime.
+        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
+        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        panel.Controls.Add(new Label
+        {
+            Text = BrowserStrings.Get("tab.initializationFailed"), AutoSize = true, Anchor = AnchorStyles.Bottom,
+        });
+        var retry = new Button { Text = BrowserStrings.Get("tab.retry"), AutoSize = true, Anchor = AnchorStyles.Top };
+        retry.Click += (_, _) => onRetry();
+        panel.Controls.Add(retry);
+        InitializationError = panel;
+        WebView.Controls.Add(panel);
+    }
+
+    public void BeginRetry()
+    {
+        InitializationError?.Dispose();
+        InitializationError = null;
+    }
 
     public string? InitialAddress { get; set; }
     public HostMessageBridge? HostMessageBridge { get; set; }

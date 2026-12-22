@@ -1714,33 +1714,58 @@ internal sealed partial class MainForm : Form
 
     private async Task InitializeTabAsync(BrowserTab tab, bool recordActrVisit)
     {
+        var view = tab.WebView;
         try
         {
             var environment = await GetWebViewEnvironmentAsync();
             if (!tabs.Contains(tab))
                 return;
-            await tab.WebView.EnsureCoreWebView2Async(environment);
+            await view.EnsureCoreWebView2Async(environment);
             if (!tabs.Contains(tab))
                 return;
-            ConfigureWebView(tab.WebView.CoreWebView2);
+            ConfigureWebView(view.CoreWebView2);
             ApplyWebViewColorScheme(tab, BrowserThemeManager.Instance.Current);
-            WireWebViewEvents(tab, tab.WebView.CoreWebView2);
-            var bridge = new HostMessageBridge(tab.Id, tab.WebView.CoreWebView2, CreateHostBridgeActions());
+            var bridge = new HostMessageBridge(tab.Id, view.CoreWebView2, CreateHostBridgeActions());
             await bridge.AttachAsync();
             if (!tabs.Contains(tab))
                 return;
+            WireWebViewEvents(tab, view.CoreWebView2);
             tab.HostMessageBridge = bridge;
-            var initialAddress = tab.InitialAddress;
-            tab.InitialAddress = null;
-            if (!tab.IsShowingStartPage)
-                NavigateInitialDocument(tab, initialAddress, recordActrVisit);
-            SyncTabStrip();
         }
-        catch (Exception error) when (tab.WebView.IsDisposed &&
-            error is OperationCanceledException or InvalidOperationException or COMException)
+        catch (Exception error) when (error is WebView2RuntimeNotFoundException or COMException
+            or InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException
+            or OperationCanceledException)
         {
-            // Closing the tab disposes WebView2 and cancels its pending initialization.
+            if (tabs.Contains(tab))
+                ShowTabInitializationError(tab, error, recordActrVisit);
+            return;
         }
+
+        var initialAddress = tab.InitialAddress;
+        tab.InitialAddress = null;
+        if (!tab.IsShowingStartPage)
+            NavigateInitialDocument(tab, initialAddress, recordActrVisit);
+        SyncTabStrip();
+    }
+
+    private void ShowTabInitializationError(BrowserTab tab, Exception error, bool recordActrVisit)
+    {
+        Trace.TraceError("Could not initialize tab {0} ({1}, 0x{2:X8}).", tab.Id, error.GetType().Name, error.HResult);
+        tab.PendingRealmAddress = null;
+        tab.FailInitialization(() => RetryTabInitialization(tab, recordActrVisit));
+        webViewHost.Controls.Add(tab.WebView);
+        if (activeTab == tab && !tab.IsShowingStartPage && tab.RendererPresentation is null)
+            ShowTabWebView(tab);
+        SyncActiveTabUi();
+        SyncTabStrip();
+    }
+
+    private void RetryTabInitialization(BrowserTab tab, bool recordActrVisit)
+    {
+        if (tab.InitializationError is null || !tabs.Contains(tab))
+            return;
+        tab.BeginRetry();
+        _ = InitializeTabAsync(tab, recordActrVisit);
     }
 
     private async Task<CoreWebView2Environment> GetWebViewEnvironmentAsync()
@@ -2309,6 +2334,11 @@ internal sealed partial class MainForm : Form
 
     private void ReloadActiveTab()
     {
+        if (activeTab is { InitializationError: not null, IsShowingStartPage: false, RendererPresentation: null } failed)
+        {
+            RetryTabInitialization(failed, recordActrVisit: false);
+            return;
+        }
         if (activeTab is { } target
             && ActrAddressInput.IsActrInput(target.PendingRealmAddress ?? target.Address))
         {
@@ -3249,6 +3279,7 @@ internal sealed partial class MainForm : Form
         tab.InitialAddress = address;
         tab.PendingRealmAddress = ActrAddressInput.GetPendingAddress(address);
         ShowWebContent(tab);
+        RetryTabInitialization(tab, recordActrVisit);
         SyncActiveTabUi();
     }
 
@@ -3475,6 +3506,7 @@ internal sealed partial class MainForm : Form
             tab.InitialAddress = target;
             tab.Address = target;
             ShowWebContent(tab);
+            RetryTabInitialization(tab, recordActrVisit: true);
             SyncActiveTabUi();
             errorMessage = null;
             return true;

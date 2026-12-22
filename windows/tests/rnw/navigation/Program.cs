@@ -39,7 +39,10 @@ internal static partial class Program
         {
             await VerifyWebTabSwitchAsync(form, firstPage, nextPage);
             if (webTabsOnly)
+            {
+                await VerifyInitializationFailureAsync(form, firstPage, nextPage);
                 return;
+            }
             await SelectedFileCapabilityProbe.RunAsync(form, profile);
             await VerifyNavigationAsync(form, new Uri(args[1]).AbsoluteUri, firstPage, nextPage);
             Console.WriteLine("[ok] Guest keeps the same active tab and address while the old WebView attempts navigation or opens a popup");
@@ -106,6 +109,49 @@ internal static partial class Program
         }
         await (Task)type.GetMethod("CloseTabAsync", PrivateInstance)!.Invoke(form, [Value(tabs[1], "Id")])!;
         Console.WriteLine("[ok] Web tab switches keep the host covered in both directions");
+    }
+
+    private static async Task VerifyInitializationFailureAsync(Form form, string firstPage, string nextPage)
+    {
+        var type = form.GetType();
+        object Add(string url) => type.GetMethod("AddTab", PrivateInstance)!.Invoke(form, [url, null])!;
+        var failed = Add(firstPage);
+        var healthy = Add(nextPage);
+        var oldView = (WebView2)Value(failed, "WebView")!;
+        // WebView2 rejects a second initialization with a different environment.
+        var folder = Path.Combine(Path.GetDirectoryName(new Uri(firstPage).LocalPath)!, "other-profile");
+        var other = await CoreWebView2Environment.CreateAsync(userDataFolder: folder);
+        await oldView.EnsureCoreWebView2Async(other);
+        var background = Add(firstPage);
+        await ((WebView2)Value(background, "WebView")!).EnsureCoreWebView2Async(other);
+        var initial = Array.CreateInstance(failed.GetType(), 3);
+        initial.SetValue(failed, 0);
+        initial.SetValue(background, 1);
+        initial.SetValue(healthy, 2);
+        await (Task)type.GetMethod("OpenInitialTabsAsync", PrivateInstance)!.Invoke(form, [initial, 0, false])!;
+        var next = (WebView2)Value(healthy, "WebView")!;
+        await WaitForAsync(() => next.Source?.AbsoluteUri == nextPage, "A failing tab blocked its sibling.");
+        if (!oldView.IsDisposed || Value(failed, "HostMessageBridge") is not null ||
+            Value(failed, "InitialAddress") as string != firstPage ||
+            type.GetField("activeTab", PrivateInstance)!.GetValue(form) != failed)
+            throw new InvalidOperationException("The failed tab did not retain its navigation and selection.");
+        var error = (Control)Value(failed, "InitializationError")!;
+        var retry = error.Controls.OfType<Button>().Single();
+        if (!retry.Visible)
+            throw new InvalidOperationException("Retry was not visible on the selected tab.");
+        retry.PerformClick();
+        await WaitForAsync(() => ((WebView2)Value(failed, "WebView")!).Source?.AbsoluteUri == firstPage &&
+            Value(failed, "HostMessageBridge") is not null, "Reload did not recover the failed tab.");
+        var backgroundError = (Control)Value(background, "InitializationError")!;
+        if (backgroundError.Visible)
+            throw new InvalidOperationException("An inactive error page covered the selected tab.");
+        type.GetMethod("ActivateTab", PrivateInstance)!.Invoke(form, [Value(background, "Id")]);
+        type.GetMethod("TryNavigateTabAddress", PrivateInstance)!.Invoke(form, [background, nextPage, null]);
+        await WaitForAsync(() => ((WebView2)Value(background, "WebView")!).Source?.AbsoluteUri == nextPage,
+            "A new address did not replace the failed navigation.");
+        if (!error.IsDisposed || !backgroundError.IsDisposed)
+            throw new InvalidOperationException("A retry retained the old error panel.");
+        Console.WriteLine("[ok] Failed foreground and background tabs recover independently");
     }
 
     private static async Task VerifyNavigationAsync(Form form, string guest, string firstPage, string nextPage)
