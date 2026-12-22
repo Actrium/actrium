@@ -42,6 +42,9 @@ use crate::signer_client_wrapper::SignerClientWrapper;
 
 mod connections;
 mod package_verification;
+pub use actr_protocol::app_profile::{
+    AppObservability, ObservabilityDefaults, ObservabilityOverrides,
+};
 use connections::ConnectionOverridesExt;
 pub use connections::{ConnectionDefaults, ConnectionOverrides, provider_signaling_endpoint};
 
@@ -141,6 +144,9 @@ pub struct ProviderEndpoints {
     pub ice: Vec<IceEndpoint>,
     /// `apps` location Loran serves, `<origin>/actr/apps/`.
     pub apps_base: String,
+    /// Operator-configured OpenTelemetry defaults offered at App creation time.
+    #[serde(default, skip_serializing_if = "ObservabilityDefaults::is_empty")]
+    pub observability_defaults: ObservabilityDefaults,
 }
 
 /// What a newly signed App Profile changes; unset members keep their
@@ -153,6 +159,7 @@ pub struct ProfileChange {
     /// Template used at creation. Retain the signed ID on later revisions.
     pub application_template_id: Option<String>,
     pub connection_overrides: ConnectionOverrides,
+    pub observability: ObservabilityOverrides,
     /// Trusted, persisted endpoint snapshot for the first managed Profile only.
     /// Never accepted as public API input; retries must not read new defaults.
     pub creation_endpoints: Option<ProviderEndpoints>,
@@ -367,6 +374,10 @@ impl AppProfiles {
         self.endpoints.connection_defaults()
     }
 
+    pub fn observability_defaults(&self) -> ObservabilityDefaults {
+        self.endpoints.observability_defaults.clone()
+    }
+
     pub fn provider_endpoints(&self) -> ProviderEndpoints {
         self.endpoints.clone()
     }
@@ -491,6 +502,26 @@ impl AppProfiles {
         connection_overrides
             .validate()
             .map_err(ProfileError::Invalid)?;
+        let effective_endpoints = change
+            .creation_endpoints
+            .as_ref()
+            .unwrap_or(&self.endpoints);
+        let observability = if let Some(previous) = &previous {
+            if !change.observability.is_empty() {
+                return Err(ProfileError::Invalid(
+                    "observability can only be set when creating an app".into(),
+                ));
+            }
+            (!change.retire)
+                .then(|| previous.observability.clone())
+                .flatten()
+        } else {
+            let resolved = change
+                .observability
+                .resolve(&effective_endpoints.observability_defaults)
+                .map_err(ProfileError::Invalid)?;
+            (!change.retire).then_some(resolved).flatten()
+        };
         if change.owner.is_some()
             && change.front_update.is_none()
             && change.service_update.is_none()
@@ -554,6 +585,9 @@ impl AppProfiles {
             });
         }
         connection_overrides.apply(&mut document, endpoints);
+        if let Some(observability) = observability {
+            document["observability"] = json!(observability);
+        }
         document["policy"] = json!(change.policy.unwrap_or(current.policy));
         let signature = self
             .signer

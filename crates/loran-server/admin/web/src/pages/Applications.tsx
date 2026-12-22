@@ -144,6 +144,9 @@ export function Applications() {
       {pendingService && <p role="status" className="text-sm">App created. Open the App to see its deployment status.</p>}
       {showPreparedForm && (
         <PreparedApplicationForm
+          connectionDefaults={caps?.connection_defaults}
+          observabilityDefaults={caps?.observability_defaults}
+          relayUrl={caps?.wss_relay_url}
           onClose={() => setShowPreparedForm(false)}
           onFailed={() => void refreshInventory().catch(() => undefined)}
           onQueued={(id) => {
@@ -192,6 +195,7 @@ export function Applications() {
         <AppForm
           provider={caps.provider_id}
           connectionDefaults={caps.connection_defaults}
+          observabilityDefaults={caps.observability_defaults}
           relayUrl={caps.wss_relay_url}
           limit={caps.max_members_per_realm}
           packageVerifierAvailable={caps.package_verifier_available}

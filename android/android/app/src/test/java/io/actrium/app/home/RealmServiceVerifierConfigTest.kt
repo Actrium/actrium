@@ -125,4 +125,60 @@ class RealmServiceVerifierConfigTest {
         val profile = verifierProfile().put("profileSequence", "seven")
         assertThrows(IllegalArgumentException::class.java) { verifierConfig(profile) }
     }
+
+    @Test
+    fun `reads signed observability from verifiedProfileBody and renders observability table`() {
+        val verifiedBody = JSONObject()
+            .put(
+                "observability",
+                JSONObject()
+                    .put("endpoint", "otlp+https://otel.example.com")
+                    .put("logs_enabled", true),
+            )
+            .toString()
+        val profile = JSONObject().put("verifiedProfileBody", verifiedBody)
+        val obs = observabilityConfig(profile)
+        assertEquals(ObservabilityConfig(endpoint = "otlp+https://otel.example.com", logsEnabled = true), obs)
+
+        val rendered = runtimeConfig(
+            signalingUrl = "wss://afp-dev.askaway.chat/signaling/ws",
+            issuerUrl = "https://afp-dev.askaway.chat/issuer",
+            realm = "notes@afp-dev.askaway.chat",
+            dataDir = "/data/front",
+            serviceType = "afp-dev.askaway.chat/notes@1.0.0",
+            stunUrls = emptyList(),
+            turnUrls = emptyList(),
+            trustedKeyBase64 = "a2V5",
+            verifier = null,
+            observability = obs,
+        )
+        assertEquals(
+            listOf(
+                "[observability]",
+                "tracing_enabled = true",
+                "tracing_endpoint = \"otlp+https://otel.example.com\"",
+                "tracing_service_name = \"actrium-client\"",
+                "logs_enabled = true",
+            ),
+            rendered.lines().takeLast(5),
+        )
+    }
+
+    @Test
+    fun `rejects insecure or private observability endpoints in verifiedProfileBody`() {
+        for (bad in listOf(
+            "http://otel.example.com:4318",
+            "https://localhost:4317",
+            "https://127.0.0.1:4317",
+            "https://10.0.0.5:4317",
+            "https://user:secret@otel.example.com",
+            "https://otel.example.com?token=1",
+        )) {
+            val body = JSONObject()
+                .put("observability", JSONObject().put("endpoint", bad))
+                .toString()
+            val profile = JSONObject().put("verifiedProfileBody", body)
+            assertThrows(IllegalArgumentException::class.java) { observabilityConfig(profile) }
+        }
+    }
 }

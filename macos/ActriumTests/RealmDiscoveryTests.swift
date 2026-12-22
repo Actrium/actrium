@@ -380,6 +380,54 @@ struct RealmDiscoveryTests {
         #expect(enabled != refreshed)
     }
 
+    @Test func projectsSignedObservabilityIntoRuntimeConfigurationAndRejectsInsecureEndpoints() throws {
+        let profileValue = profile(dependencies: [], sequence: 1, verifier: nil)
+        let signedBody = Data(#"""
+        {
+          "provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]},
+          "observability":{"endpoint":"otlp+https://otel.example.test","logs_enabled":true}
+        }
+        """#.utf8)
+        let binding = try RealmServiceBinding(
+            profile: profileValue,
+            verifiedProfileBody: signedBody,
+            front: Data(),
+            metadata: ActriumSessionMetadata(
+                program: ProgramRelease(publisher: "example.test", name: "service", version: "1.0.0"),
+                packageDigest: Data(),
+                guestDigest: Data(),
+                protocolFingerprint: Data(),
+                runtime: ActriumRuntime(actriumVersion: "1.0.0", frontHostApi: "1.0", keelApi: "1.0"),
+                programCapabilities: [],
+                routes: []
+            ),
+            trustedFrontKey: Data(),
+            capabilitiesJSON: #"{"hostModules":{}}"#,
+            permissions: []
+        )
+        #expect(binding.connection.observability == .init(endpoint: "otlp+https://otel.example.test", logsEnabled: true))
+        #expect(binding.configuration.contains("[observability]"))
+        #expect(binding.configuration.contains("tracing_enabled = true"))
+        #expect(binding.configuration.contains(#"tracing_endpoint = "otlp+https://otel.example.test""#))
+        #expect(binding.configuration.contains(#"tracing_service_name = "actrium-client""#))
+        #expect(binding.configuration.contains("logs_enabled = true"))
+
+        for badEndpoint in [
+            "http://otel.example.test:4318",
+            "https://localhost:4317",
+            "https://127.0.0.1:4317",
+            "https://10.0.0.8:4317",
+            "https://user:secret@otel.example.test",
+        ] {
+            let badBody = Data("""
+            {"provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]},"observability":{"endpoint":"\(badEndpoint)"}}
+            """.utf8)
+            #expect(throws: (any Error).self) {
+                try RealmServiceBinding.Connection(profile: profileValue, verifiedProfileBody: badBody)
+            }
+        }
+    }
+
     private func profile(
         dependencies: [RealmDependencyInfo], realm: String = "demo@example.test", sequence: UInt64 = 1,
         verifier: RealmVerifierInfo? = nil

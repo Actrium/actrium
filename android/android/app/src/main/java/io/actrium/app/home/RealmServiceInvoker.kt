@@ -722,6 +722,7 @@ class RealmServiceInvoker(
         turnUrls = connection.turnUrls,
         trustedKeyBase64 = profile.getString("trustedFrontKeyBase64"),
         verifier = verifierConfig(profile),
+        observability = observabilityConfig(profile),
     )
 
     private fun actrType(value: String): ActrType {
@@ -871,6 +872,88 @@ internal data class VerifierConfig(
     val profileSequence: ULong,
 )
 
+/** Effective OpenTelemetry settings signed into the App Profile. */
+internal data class ObservabilityConfig(
+    val endpoint: String,
+    val logsEnabled: Boolean,
+)
+
+internal fun validateOtlpEndpoint(endpoint: String) {
+    require(endpoint.isNotEmpty() && endpoint.length <= 512) {
+        "The verified OTLP endpoint length is invalid"
+    }
+    require(endpoint.trim() == endpoint && endpoint.none { it.isWhitespace() || it.isISOControl() }) {
+        "The verified OTLP endpoint contains whitespace or control characters"
+    }
+    val uri = java.net.URI(endpoint)
+    val scheme = uri.scheme?.lowercase()
+    require(scheme == "https" || scheme == "otlp+https" || scheme == "otlp+grpcs") {
+        "The verified OTLP endpoint must use https://, otlp+https://, or otlp+grpcs://"
+    }
+    require(uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
+        "The verified OTLP endpoint must not contain credentials, query parameters, or fragments"
+    }
+    if (uri.port != -1) {
+        require(uri.port in 1..65535) { "The verified OTLP endpoint port is invalid" }
+    }
+    val rawHost = uri.host?.trimEnd('.')?.lowercase()
+        ?: throw IllegalArgumentException("The verified OTLP endpoint has no host")
+    val unbracketed = rawHost.removeSurrounding("[", "]")
+    require(
+        unbracketed.isNotEmpty() &&
+            unbracketed != "localhost" &&
+            !unbracketed.endsWith(".localhost") &&
+            unbracketed != "local" &&
+            !unbracketed.endsWith(".local") &&
+            unbracketed != "alt" &&
+            !unbracketed.endsWith(".alt"),
+    ) {
+        "The verified OTLP endpoint must target a public host"
+    }
+    if (unbracketed.contains(':') || unbracketed.all { it.isDigit() || it == '.' }) {
+        val addr = java.net.InetAddress.getByName(unbracketed)
+        val bytes = addr.address
+        val isPrivateIpv4 = bytes.size == 4 && (
+            (bytes[0].toInt() and 0xFF) == 0 ||
+                (bytes[0].toInt() and 0xFF) == 10 ||
+                (bytes[0].toInt() and 0xFF) == 127 ||
+                ((bytes[0].toInt() and 0xFF) == 169 && (bytes[1].toInt() and 0xFF) == 254) ||
+                ((bytes[0].toInt() and 0xFF) == 172 && (bytes[1].toInt() and 0xFF) in 16..31) ||
+                ((bytes[0].toInt() and 0xFF) == 192 && (bytes[1].toInt() and 0xFF) == 168) ||
+                ((bytes[0].toInt() and 0xFF) == 100 && (bytes[1].toInt() and 0xFF) in 64..127)
+            )
+        val isPrivateIpv6 = bytes.size == 16 && (
+            addr.isLoopbackAddress ||
+                addr.isLinkLocalAddress ||
+                addr.isAnyLocalAddress ||
+                addr.isMulticastAddress ||
+                ((bytes[0].toInt() and 0xFE) == 0xFC)
+            )
+        require(!addr.isLoopbackAddress && !addr.isLinkLocalAddress && !addr.isAnyLocalAddress && !addr.isMulticastAddress && !isPrivateIpv4 && !isPrivateIpv6) {
+            "The verified OTLP endpoint must target a public IP address"
+        }
+    }
+}
+
+/**
+ * Reads optional OpenTelemetry settings from the core-verified App Profile JSON.
+ */
+internal fun observabilityConfig(profile: JSONObject): ObservabilityConfig? {
+    val body = profile.optString("verifiedProfileBody", "")
+    if (body.isEmpty()) return null
+    val document = JSONObject(body)
+    if (!document.has("observability") || document.isNull("observability")) return null
+    val observability = document.getJSONObject("observability")
+    val endpoint = observability.getString("endpoint")
+    validateOtlpEndpoint(endpoint)
+    val logsEnabled = if (observability.has("logs_enabled") && !observability.isNull("logs_enabled")) {
+        observability.getBoolean("logs_enabled")
+    } else {
+        false
+    }
+    return ObservabilityConfig(endpoint = endpoint, logsEnabled = logsEnabled)
+}
+
 /**
  * Reads the Verifier copied from the core-accepted `AppProfileInfo` into the
  * profile JSON. An incomplete object throws: starting the runtime without a
@@ -904,9 +987,10 @@ internal fun runtimeConfig(
     turnUrls: List<String>,
     trustedKeyBase64: String,
     verifier: VerifierConfig?,
+    observability: ObservabilityConfig? = null,
 ): String {
     fun array(values: List<String>) = values.joinToString(", ", "[", "]") { tomlLiteral(it) }
-    val base = """
+    var config = """
         edition = 1
         [signaling]
         url = ${tomlLiteral(signalingUrl)}
@@ -929,12 +1013,23 @@ internal fun runtimeConfig(
         kind = "static"
         pubkey_b64 = ${tomlLiteral(trustedKeyBase64)}
     """.trimIndent()
-    if (verifier == null) return base
-    return base + "\n\n" + """
-        [verifier]
-        url = ${tomlLiteral(verifier.url)}
-        public_key = ${tomlLiteral(verifier.publicKey)}
-        policy_digest = ${tomlLiteral(verifier.policyDigest)}
-        profile_sequence = ${verifier.profileSequence}
-    """.trimIndent()
+    if (verifier != null) {
+        config += "\n\n" + """
+            [verifier]
+            url = ${tomlLiteral(verifier.url)}
+            public_key = ${tomlLiteral(verifier.publicKey)}
+            policy_digest = ${tomlLiteral(verifier.policyDigest)}
+            profile_sequence = ${verifier.profileSequence}
+        """.trimIndent()
+    }
+    if (observability != null) {
+        config += "\n\n" + """
+            [observability]
+            tracing_enabled = true
+            tracing_endpoint = ${tomlLiteral(observability.endpoint)}
+            tracing_service_name = "actrium-client"
+            logs_enabled = ${observability.logsEnabled}
+        """.trimIndent()
+    }
+    return config
 }

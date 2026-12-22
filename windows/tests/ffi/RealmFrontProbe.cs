@@ -109,7 +109,38 @@ internal static class RealmFrontProbe
         CoreProbe.Equal<ActrRealmServicePlan?>(null, await ActrRealmService.ReadPlanAsync(realm,
             front with { Launch = front.Launch with { CapabilityManifest = null } }));
         await VerifyVerifierConfigurationAsync(path, root, plan);
-        Console.WriteLine("[ok] Service session metadata, verified endpoints, Verifier binding and declared RPC limits");
+        await VerifyObservabilityConfigurationAsync(path, root, plan);
+        Console.WriteLine("[ok] Service session metadata, verified endpoints, Verifier binding, OpenTelemetry projection and declared RPC limits");
+    }
+
+    private static async Task VerifyObservabilityConfigurationAsync(string path, string root, ActrRealmServicePlan plan)
+    {
+        var bodyNode = System.Text.Json.Nodes.JsonNode.Parse(plan.Realm.ProfileBody)!.AsObject();
+        bodyNode["observability"] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["endpoint"] = "otlp+https://otel.example.com",
+            ["logs_enabled"] = true,
+        };
+        var configured = plan with { Realm = plan.Realm with { ProfileBody = System.Text.Encoding.UTF8.GetBytes(bodyNode.ToJsonString()) } };
+        var configuration = configured.BuildConfiguration(root);
+        foreach (var line in new[]
+        {
+            "[observability]",
+            "tracing_enabled = true",
+            "tracing_endpoint = \"otlp+https://otel.example.com\"",
+            "tracing_service_name = \"actrium-client\"",
+            "logs_enabled = true",
+        })
+            CoreProbe.Equal(true, configuration.Split('\n').Any(candidate => candidate.Trim() == line));
+        await File.WriteAllTextAsync(path, configuration);
+        CoreProbe.Equal(plan.Realm.Profile.realmName, uniffi.actr.ActrMethods.ReadRealmRuntimeConfiguration(path).Realm);
+
+        bodyNode["observability"] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["endpoint"] = "http://127.0.0.1:4317",
+        };
+        var insecure = plan with { Realm = plan.Realm with { ProfileBody = System.Text.Encoding.UTF8.GetBytes(bodyNode.ToJsonString()) } };
+        RejectServiceCall(() => _ = insecure.BuildConfiguration(root));
     }
 
     private static async Task VerifyVerifierConfigurationAsync(string path, string root, ActrRealmServicePlan plan)

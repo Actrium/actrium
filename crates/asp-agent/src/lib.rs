@@ -2496,6 +2496,7 @@ async fn workload(
     } = runtime_deployment;
     let mut acl = None;
     let mut verifier = None;
+    let mut observability = None;
     ensure!(
         !deployment.generate_peer_acl || deployment.realm_profile.is_some(),
         "peer ACL generation requires a signed Realm Profile"
@@ -2589,6 +2590,10 @@ async fn workload(
                 config,
                 profile_sequence: profile.sequence,
             });
+        if let Some(obs) = &profile.observability {
+            obs.validate().map_err(anyhow::Error::msg)?;
+        }
+        observability = profile.observability;
     }
     fs::create_dir_all(state)?;
     let lock = fs::OpenOptions::new()
@@ -2645,6 +2650,13 @@ async fn workload(
     });
     if let Some(acl) = acl {
         config["acl"] = acl;
+    }
+    if let Some(obs) = observability {
+        config["observability"] = json!({
+            "tracing_enabled": true,
+            "tracing_endpoint": obs.endpoint,
+            "logs_enabled": obs.logs_enabled,
+        });
     }
     if deployment.package.profile == "actr.component/1" {
         let data = state.join("workload-data");
@@ -3760,6 +3772,128 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
                 assert!(config.verifier.is_none());
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workload_projects_profile_observability_into_actr_toml_and_survives_restart()
+    -> Result<()> {
+        use actr_protocol::realm_membership::RealmClientKeyFile;
+
+        let dir = tempfile::tempdir()?;
+        let state = dir.path().join("state");
+        let cache = state.join("packages");
+        fs::create_dir_all(&cache)?;
+        let (bytes, artifact) = native_package("1.0.0");
+        fs::write(cache.join(format!("{}.actr", artifact.sha256)), bytes)?;
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../contracts/actr/test-vectors/app-profile.json"
+        ))?;
+        let mut profile = vectors["profiles"]["active"]["document"].clone();
+        profile["packages"]["notes"]["sha256"] = json!(artifact.sha256);
+        profile["packages"]["notes"]["type"] = json!(artifact.actor_type);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
+        let member = RealmClientKeyFile::new(
+            profile["app"]["name"].as_str().unwrap(),
+            profile["provider"]["id"].as_str().unwrap(),
+            profile["issuer"]["url"].as_str().unwrap(),
+            &key,
+        );
+        private_write(
+            &dir.path().join("realm-client.json"),
+            &serde_json::to_vec(&member)?,
+        )?;
+
+        for (membership, observability) in [
+            ("invite-only", Some(("otlp+https://otel.example.com", true))),
+            (
+                "open",
+                Some(("https://otel.example.com:4318/v1/traces", false)),
+            ),
+            ("invite-only", None),
+        ] {
+            profile["policy"]["membership"] = json!(membership);
+            match observability {
+                Some((endpoint, logs_enabled)) => {
+                    profile["observability"] = json!({
+                        "endpoint": endpoint,
+                        "logs_enabled": logs_enabled,
+                    });
+                }
+                None => {
+                    profile.as_object_mut().unwrap().remove("observability");
+                }
+            }
+            // Simulate initial deployment followed by a restart reusing the persisted deployment JSON.
+            for _restart in 0..2 {
+                let deployment = serde_json::from_value(json!({
+                    "realm": member.realm, "realm_profile": profile.to_string(),
+                    "profile_sequence": profile["sequence"], "open_join": false,
+                    "package": {"name": "echo", "profile": "actr.native/1", "service": artifact},
+                    "signaling": "", "issuer": "", "ice_urls": [], "service_href": "",
+                    "cpu_millis": 500, "memory_bytes": 536870912, "storage_bytes": 1073741824,
+                }))?;
+                let err = workload(
+                    deployment,
+                    &state,
+                    &dir.path().join("missing-actr"),
+                    dir.path(),
+                    false,
+                    state.join("ready"),
+                    WorkloadFuelArgs::default(),
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(
+                    err.downcast_ref::<std::io::Error>().unwrap().kind(),
+                    std::io::ErrorKind::NotFound
+                );
+                let config = actr_config::RuntimeRawConfig::from_file(state.join("actr.toml"))?;
+                match observability {
+                    Some((endpoint, logs_enabled)) => {
+                        assert_eq!(config.observability.tracing_enabled, Some(true));
+                        assert_eq!(
+                            config.observability.tracing_endpoint.as_deref(),
+                            Some(endpoint)
+                        );
+                        assert_eq!(config.observability.logs_enabled, Some(logs_enabled));
+                    }
+                    None => {
+                        assert_eq!(config.observability.tracing_enabled, None);
+                        assert_eq!(config.observability.tracing_endpoint, None);
+                        assert_eq!(config.observability.logs_enabled, None);
+                    }
+                }
+            }
+        }
+
+        // Defense-in-depth: reject insecure or private OTLP endpoints before writing actr.toml.
+        fs::remove_file(state.join("actr.toml"))?;
+        profile["observability"] = json!({
+            "endpoint": "http://127.0.0.1:4317",
+            "logs_enabled": true,
+        });
+        let bad_deployment = serde_json::from_value(json!({
+            "realm": member.realm, "realm_profile": profile.to_string(),
+            "profile_sequence": profile["sequence"], "open_join": false,
+            "package": {"name": "echo", "profile": "actr.native/1", "service": artifact},
+            "signaling": "", "issuer": "", "ice_urls": [], "service_href": "",
+            "cpu_millis": 500, "memory_bytes": 536870912, "storage_bytes": 1073741824,
+        }))?;
+        let err = workload(
+            bad_deployment,
+            &state,
+            &dir.path().join("missing-actr"),
+            dir.path(),
+            false,
+            state.join("ready"),
+            WorkloadFuelArgs::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("observability.endpoint"), "{err}");
+        assert!(!state.join("actr.toml").exists());
+
         Ok(())
     }
 

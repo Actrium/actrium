@@ -8,53 +8,54 @@
 //! layer is composed alongside the platform layer so that the host can
 //! receive tracing events.
 
+use crate::error::{ActrError, ActrResult};
 use actr_config::ObservabilityConfig;
-use actr_hyper::observability::{ObservabilityGuard, init_observability_with_layer};
+use actr_hyper::observability::{
+    OtelSessionGuard, init_scoped_observability_with_layer, register_otel_session,
+};
 use std::sync::OnceLock;
 
-static GUARD: OnceLock<ObservabilityGuard> = OnceLock::new();
+static SUBSCRIBER_INIT: OnceLock<()> = OnceLock::new();
 
-pub(crate) fn init_observability(config: ObservabilityConfig) {
-    if GUARD.get().is_some() {
-        return;
-    }
-
-    let guard: Option<ObservabilityGuard> = {
+pub(crate) fn register_node_observability(
+    config: &ObservabilityConfig,
+) -> ActrResult<Option<OtelSessionGuard>> {
+    SUBSCRIBER_INIT.get_or_init(|| {
         #[cfg(target_os = "android")]
         {
-            init_android(&config)
+            init_android(&config.filter_level);
         }
 
         #[cfg(target_os = "macos")]
         {
-            init_macos(&config)
+            init_macos(&config.filter_level);
         }
 
         #[cfg(not(any(target_os = "android", target_os = "macos")))]
         {
-            init_default(&config)
+            init_default(&config.filter_level);
         }
-    };
+    });
 
-    if let Some(g) = guard {
-        let _ = GUARD.set(g);
-    }
+    register_otel_session(config).map_err(|error| ActrError::Config {
+        msg: format!("Failed to initialize OpenTelemetry exporter: {error}"),
+    })
 }
 
 #[cfg(target_os = "android")]
-fn init_android(config: &ObservabilityConfig) -> Option<ObservabilityGuard> {
+fn init_android(filter_level: &str) {
     let callback_layer = crate::log_callback::make_layer();
 
     match tracing_android::layer("actr") {
         Ok(platform_layer) => {
-            compose_and_init(config, Some(Box::new(platform_layer)), callback_layer)
+            compose_and_init(filter_level, Some(Box::new(platform_layer)), callback_layer);
         }
-        Err(_) => compose_and_init(config, None, callback_layer),
+        Err(_) => compose_and_init(filter_level, None, callback_layer),
     }
 }
 
 #[cfg(target_os = "macos")]
-fn init_macos(config: &ObservabilityConfig) -> Option<ObservabilityGuard> {
+fn init_macos(filter_level: &str) {
     let callback_layer = crate::log_callback::make_layer();
 
     #[cfg(feature = "macos-oslog")]
@@ -65,20 +66,20 @@ fn init_macos(config: &ObservabilityConfig) -> Option<ObservabilityGuard> {
     #[cfg(not(feature = "macos-oslog"))]
     let platform_layer: Option<crate::log_callback::DynLayer> = None;
 
-    compose_and_init(config, platform_layer, callback_layer)
+    compose_and_init(filter_level, platform_layer, callback_layer);
 }
 
 #[cfg(not(any(target_os = "android", target_os = "macos")))]
-fn init_default(config: &ObservabilityConfig) -> Option<ObservabilityGuard> {
+fn init_default(filter_level: &str) {
     let callback_layer = crate::log_callback::make_layer();
-    compose_and_init(config, None, callback_layer)
+    compose_and_init(filter_level, None, callback_layer);
 }
 
 fn compose_and_init(
-    config: &ObservabilityConfig,
+    filter_level: &str,
     platform: Option<crate::log_callback::DynLayer>,
     callback: Option<crate::log_callback::DynLayer>,
-) -> Option<ObservabilityGuard> {
+) {
     let composed: Option<crate::log_callback::DynLayer> = match (platform, callback) {
         (Some(p), Some(c)) => Some(Box::new(CompositeLayer(p, c))),
         (Some(p), None) => Some(p),
@@ -86,7 +87,7 @@ fn compose_and_init(
         (None, None) => None,
     };
 
-    init_observability_with_layer(config, composed).ok()
+    let _ = init_scoped_observability_with_layer(filter_level, composed);
 }
 
 struct CompositeLayer(crate::log_callback::DynLayer, crate::log_callback::DynLayer);

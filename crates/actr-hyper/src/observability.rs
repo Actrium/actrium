@@ -8,7 +8,11 @@
 use actr_config::ObservabilityConfig;
 use actr_protocol::ActrResult;
 #[cfg(feature = "opentelemetry")]
-use opentelemetry::{KeyValue, trace::TracerProvider as _};
+use opentelemetry::{
+    KeyValue,
+    metrics::MeterProvider as _,
+    trace::{Span as OtelSpanTrait, SpanBuilder, SpanContext, Status, Tracer, TracerProvider as _},
+};
 #[cfg(feature = "opentelemetry")]
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 #[cfg(feature = "opentelemetry")]
@@ -19,11 +23,23 @@ use opentelemetry_otlp::tonic_types::transport::{Certificate, ClientTlsConfig};
 use opentelemetry_otlp::{WithExportConfig, WithHttpConfig, WithTonicConfig};
 #[cfg(feature = "opentelemetry")]
 use opentelemetry_sdk::{
-    logs::SdkLoggerProvider,
+    logs::{SdkLogger, SdkLoggerProvider},
     metrics::{PeriodicReader, SdkMeterProvider},
     propagation::TraceContextPropagator,
     resource::Resource,
     trace::SdkTracerProvider,
+};
+#[cfg(not(feature = "opentelemetry"))]
+use std::cell::Cell;
+#[cfg(feature = "opentelemetry")]
+use std::cell::{Cell, RefCell};
+#[cfg(feature = "opentelemetry")]
+use std::collections::HashMap;
+use std::future::Future;
+#[cfg(feature = "opentelemetry")]
+use std::sync::{
+    Arc, LazyLock, Once, RwLock,
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 #[cfg(feature = "opentelemetry")]
 use tracing_subscriber::filter::Targets;
@@ -120,6 +136,602 @@ where
         EnvFilter::try_new(level_directive.clone()).unwrap_or_else(|_| EnvFilter::new("info"));
 
     init_subscriber_internal(cfg, env_filter, platform_layer)
+}
+
+// ============================================================================
+// Multi-session scoped OpenTelemetry (for multi-tab FFI client hosts)
+// ============================================================================
+
+tokio::task_local! {
+    static TASK_OTEL_SESSION_ID: u64;
+}
+
+thread_local! {
+    static SYNC_OTEL_SESSION_ID: Cell<Option<u64>> = const { Cell::new(None) };
+    #[cfg(feature = "opentelemetry")]
+    static ENTERED_SPAN_SESSIONS: RefCell<Vec<Option<u64>>> = const { RefCell::new(Vec::new()) };
+    #[cfg(feature = "opentelemetry")]
+    static IN_OTEL_DISPATCH: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(feature = "opentelemetry")]
+fn with_otel_reentrancy_guard<R>(f: impl FnOnce() -> R) -> Option<R> {
+    IN_OTEL_DISPATCH.with(|flag| {
+        if flag.replace(true) {
+            return None;
+        }
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                IN_OTEL_DISPATCH.with(|flag| flag.set(false));
+            }
+        }
+        let _reset = Reset;
+        Some(f())
+    })
+}
+
+#[cfg(feature = "opentelemetry")]
+#[derive(Clone, Copy, Debug)]
+struct ScopedSessionId(u64);
+
+#[cfg(feature = "opentelemetry")]
+struct ScopedOtelEntry {
+    tracer: Option<opentelemetry_sdk::trace::Tracer>,
+    targets_filter: Targets,
+    logs_bridge: Option<OpenTelemetryTracingBridge<SdkLoggerProvider, SdkLogger>>,
+    meter_provider: Option<SdkMeterProvider>,
+}
+
+#[cfg(feature = "opentelemetry")]
+static NEXT_OTEL_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+#[cfg(feature = "opentelemetry")]
+static ACTIVE_OTEL_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "opentelemetry")]
+static SCOPED_OTEL_SESSIONS: LazyLock<RwLock<HashMap<u64, Arc<ScopedOtelEntry>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+#[cfg(feature = "opentelemetry")]
+static PROPAGATOR_INIT: Once = Once::new();
+
+#[cfg(feature = "opentelemetry")]
+fn ensure_text_map_propagator() {
+    PROPAGATOR_INIT.call_once(|| {
+        opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
+    });
+}
+
+#[cfg(feature = "opentelemetry")]
+fn explicit_otel_session_id() -> Option<u64> {
+    TASK_OTEL_SESSION_ID
+        .try_with(|id| *id)
+        .ok()
+        .or_else(|| SYNC_OTEL_SESSION_ID.with(Cell::get))
+}
+
+#[cfg(feature = "opentelemetry")]
+fn current_otel_session_id() -> Option<u64> {
+    explicit_otel_session_id().or_else(|| {
+        ENTERED_SPAN_SESSIONS.with(|stack| stack.borrow().iter().rev().flatten().copied().next())
+    })
+}
+
+#[cfg(feature = "opentelemetry")]
+fn current_scoped_entry() -> Option<Arc<ScopedOtelEntry>> {
+    if ACTIVE_OTEL_SESSIONS.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    let id = current_otel_session_id()?;
+    let guard = SCOPED_OTEL_SESSIONS
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.get(&id).cloned()
+}
+
+/// Per-node OpenTelemetry session handle.
+///
+/// Cloning shares ownership of the underlying OTLP providers; dropping the last
+/// clone unregisters the session and flushes/shuts down its providers without
+/// affecting sibling tabs or nodes in the same process.
+#[derive(Clone, Default)]
+pub struct OtelSessionGuard {
+    #[cfg(feature = "opentelemetry")]
+    inner: Option<Arc<OtelSessionInner>>,
+    #[cfg(not(feature = "opentelemetry"))]
+    id: u64,
+}
+
+impl std::fmt::Debug for OtelSessionGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OtelSessionGuard")
+            .field("id", &self.id())
+            .finish()
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+struct OtelSessionInner {
+    id: u64,
+    tracer_provider: Option<SdkTracerProvider>,
+    logger_provider: Option<SdkLoggerProvider>,
+    meter_provider: Option<SdkMeterProvider>,
+}
+
+#[cfg(feature = "opentelemetry")]
+impl Drop for OtelSessionInner {
+    fn drop(&mut self) {
+        let removed = {
+            let mut guard = SCOPED_OTEL_SESSIONS
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.remove(&self.id)
+        };
+        if removed.is_some() {
+            ACTIVE_OTEL_SESSIONS.fetch_sub(1, Ordering::Relaxed);
+        }
+        drop(removed);
+        if let Some(provider) = self.tracer_provider.take() {
+            let _ = provider.shutdown();
+        }
+        if let Some(provider) = self.logger_provider.take() {
+            let _ = provider.shutdown();
+        }
+        if let Some(provider) = self.meter_provider.take() {
+            let _ = provider.shutdown();
+        }
+    }
+}
+
+impl OtelSessionGuard {
+    /// Unique non-zero identifier for an active session, or `0` for a no-op guard.
+    pub fn id(&self) -> u64 {
+        #[cfg(feature = "opentelemetry")]
+        {
+            self.inner.as_ref().map_or(0, |inner| inner.id)
+        }
+        #[cfg(not(feature = "opentelemetry"))]
+        {
+            self.id
+        }
+    }
+
+    /// Run an async future inside this node's OpenTelemetry session scope.
+    pub async fn scope<F: Future>(&self, future: F) -> F::Output {
+        let id = self.id();
+        if id == 0 {
+            return future.await;
+        }
+        TASK_OTEL_SESSION_ID.scope(id, future).await
+    }
+
+    /// Run a synchronous closure inside this node's OpenTelemetry session scope.
+    pub fn scope_sync<R>(&self, f: impl FnOnce() -> R) -> R {
+        let id = self.id();
+        if id == 0 {
+            return f();
+        }
+        struct Reset(Option<u64>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                SYNC_OTEL_SESSION_ID.with(|cell| cell.set(self.0));
+            }
+        }
+        let prev = SYNC_OTEL_SESSION_ID.with(|cell| cell.replace(Some(id)));
+        let _reset = Reset(prev);
+        f()
+    }
+}
+
+/// Run an async future inside an optional OpenTelemetry session scope.
+pub async fn scope_otel_session<F: Future>(
+    session: Option<&OtelSessionGuard>,
+    future: F,
+) -> F::Output {
+    match session {
+        Some(guard) if guard.id() != 0 => TASK_OTEL_SESSION_ID.scope(guard.id(), future).await,
+        _ => future.await,
+    }
+}
+
+/// Run a synchronous closure inside an optional OpenTelemetry session scope.
+pub fn scope_otel_session_sync<R>(session: Option<&OtelSessionGuard>, f: impl FnOnce() -> R) -> R {
+    match session {
+        Some(guard) if guard.id() != 0 => guard.scope_sync(f),
+        _ => f(),
+    }
+}
+
+/// Initialize the process-global subscriber once with a platform logging layer
+/// plus the dynamic multi-session OpenTelemetry router layers.
+///
+/// Subsequent per-node OTel exporters are attached and detached dynamically via
+/// [`register_otel_session`].
+pub fn init_scoped_observability_with_layer<L>(
+    filter_level: &str,
+    platform_layer: Option<L>,
+) -> ActrResult<()>
+where
+    L: Layer<tracing_subscriber::Registry> + Send + Sync + 'static,
+{
+    let level_directive = std::env::var("RUST_LOG")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| filter_level.to_string());
+    let env_filter = EnvFilter::try_new(level_directive).unwrap_or_else(|_| EnvFilter::new("info"));
+
+    let filtered_output_layer: BoxedLayer<tracing_subscriber::Registry> =
+        if let Some(layer) = platform_layer {
+            layer.with_filter(env_filter).boxed()
+        } else {
+            create_default_fmt_layer().with_filter(env_filter).boxed()
+        };
+
+    #[cfg(not(feature = "opentelemetry"))]
+    {
+        let _ = tracing_subscriber::registry()
+            .with(filtered_output_layer)
+            .try_init();
+    }
+
+    #[cfg(feature = "opentelemetry")]
+    {
+        ensure_text_map_propagator();
+        let otel_trace_layer = tracing_opentelemetry::layer()
+            .with_tracer(ScopedDispatchTracer)
+            .with_filter(ScopedActiveFilter);
+        let _ = tracing_subscriber::registry()
+            .with(filtered_output_layer)
+            .with(ScopedSessionInheritanceLayer)
+            .with(otel_trace_layer)
+            .with(ScopedLogsRouterLayer)
+            .try_init();
+    }
+
+    Ok(())
+}
+
+/// Register an isolated per-node OpenTelemetry session when `cfg.tracing_enabled`
+/// or `cfg.logs_enabled` is true. Returns `Ok(None)` when both are disabled.
+pub fn register_otel_session(cfg: &ObservabilityConfig) -> ActrResult<Option<OtelSessionGuard>> {
+    if !cfg.tracing_enabled && !cfg.logs_enabled {
+        return Ok(None);
+    }
+
+    #[cfg(not(feature = "opentelemetry"))]
+    {
+        let _ = cfg;
+        Ok(None)
+    }
+
+    #[cfg(feature = "opentelemetry")]
+    {
+        ensure_text_map_propagator();
+        let mut tracer_provider = None;
+        let mut tracer = None;
+        let mut meter_provider = None;
+        let mut logger_provider = None;
+        let mut logs_bridge = None;
+
+        if cfg.tracing_enabled {
+            let provider = build_otel_provider_isolated(cfg)?;
+            tracer = Some(provider.tracer("actr-runtime"));
+            tracer_provider = Some(provider);
+            meter_provider = Some(build_meter_provider(cfg)?);
+        }
+        if cfg.logs_enabled {
+            let provider = build_logs_provider(cfg)?;
+            logs_bridge = Some(OpenTelemetryTracingBridge::new(&provider));
+            logger_provider = Some(provider);
+        }
+
+        let entry = Arc::new(ScopedOtelEntry {
+            tracer,
+            targets_filter: otel_targets_filter(cfg),
+            logs_bridge,
+            meter_provider: meter_provider.clone(),
+        });
+        let id = NEXT_OTEL_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut guard = SCOPED_OTEL_SESSIONS
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.insert(id, entry);
+            ACTIVE_OTEL_SESSIONS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        Ok(Some(OtelSessionGuard {
+            inner: Some(Arc::new(OtelSessionInner {
+                id,
+                tracer_provider,
+                logger_provider,
+                meter_provider,
+            })),
+        }))
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+#[cfg(test)]
+fn register_otel_session_with_providers(
+    cfg: &ObservabilityConfig,
+    tracer_provider: Option<SdkTracerProvider>,
+    logger_provider: Option<SdkLoggerProvider>,
+    meter_provider: Option<SdkMeterProvider>,
+) -> OtelSessionGuard {
+    ensure_text_map_propagator();
+    let tracer = tracer_provider
+        .as_ref()
+        .map(|provider| provider.tracer("actr-runtime"));
+    let logs_bridge = logger_provider
+        .as_ref()
+        .map(OpenTelemetryTracingBridge::new);
+    let entry = Arc::new(ScopedOtelEntry {
+        tracer,
+        targets_filter: otel_targets_filter(cfg),
+        logs_bridge,
+        meter_provider: meter_provider.clone(),
+    });
+    let id = NEXT_OTEL_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut guard = SCOPED_OTEL_SESSIONS
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert(id, entry);
+        ACTIVE_OTEL_SESSIONS.fetch_add(1, Ordering::Relaxed);
+    }
+    OtelSessionGuard {
+        inner: Some(Arc::new(OtelSessionInner {
+            id,
+            tracer_provider,
+            logger_provider,
+            meter_provider,
+        })),
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+struct ScopedSessionInheritanceLayer;
+
+#[cfg(feature = "opentelemetry")]
+impl<S> Layer<S> for ScopedSessionInheritanceLayer
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if ACTIVE_OTEL_SESSIONS.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let inherited = explicit_otel_session_id().or_else(|| {
+            let parent = if attrs.is_root() {
+                None
+            } else if let Some(parent_id) = attrs.parent() {
+                ctx.span(parent_id)
+            } else {
+                ctx.lookup_current()
+            };
+            parent.and_then(|span| span.extensions().get::<ScopedSessionId>().map(|s| s.0))
+        });
+        if let (Some(session_id), Some(span)) = (inherited, ctx.span(id)) {
+            span.extensions_mut().insert(ScopedSessionId(session_id));
+        }
+    }
+
+    fn on_enter(&self, id: &tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        let session_id = if ACTIVE_OTEL_SESSIONS.load(Ordering::Relaxed) == 0 {
+            None
+        } else {
+            ctx.span(id)
+                .and_then(|span| span.extensions().get::<ScopedSessionId>().map(|s| s.0))
+        };
+        ENTERED_SPAN_SESSIONS.with(|stack| stack.borrow_mut().push(session_id));
+    }
+
+    fn on_exit(&self, _id: &tracing::span::Id, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+        ENTERED_SPAN_SESSIONS.with(|stack| {
+            let _ = stack.borrow_mut().pop();
+        });
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+struct ScopedActiveFilter;
+
+#[cfg(feature = "opentelemetry")]
+impl<S> tracing_subscriber::layer::Filter<S> for ScopedActiveFilter {
+    fn enabled(
+        &self,
+        meta: &tracing::Metadata<'_>,
+        _ctx: &tracing_subscriber::layer::Context<'_, S>,
+    ) -> bool {
+        if ACTIVE_OTEL_SESSIONS.load(Ordering::Relaxed) == 0 || IN_OTEL_DISPATCH.with(Cell::get) {
+            return false;
+        }
+        let Some(entry) = current_scoped_entry() else {
+            return false;
+        };
+        entry.tracer.is_some()
+            && entry
+                .targets_filter
+                .would_enable(meta.target(), meta.level())
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+struct ScopedDispatchTracer;
+
+#[cfg(feature = "opentelemetry")]
+enum ScopedSpan {
+    Exported(opentelemetry_sdk::trace::Span),
+    Noop(opentelemetry::trace::noop::NoopSpan),
+}
+
+#[cfg(feature = "opentelemetry")]
+impl OtelSpanTrait for ScopedSpan {
+    fn add_event_with_timestamp<T>(
+        &mut self,
+        name: T,
+        timestamp: std::time::SystemTime,
+        attributes: Vec<KeyValue>,
+    ) where
+        T: Into<std::borrow::Cow<'static, str>>,
+    {
+        match self {
+            Self::Exported(span) => span.add_event_with_timestamp(name, timestamp, attributes),
+            Self::Noop(span) => span.add_event_with_timestamp(name, timestamp, attributes),
+        }
+    }
+
+    fn span_context(&self) -> &SpanContext {
+        match self {
+            Self::Exported(span) => span.span_context(),
+            Self::Noop(span) => span.span_context(),
+        }
+    }
+
+    fn is_recording(&self) -> bool {
+        match self {
+            Self::Exported(span) => span.is_recording(),
+            Self::Noop(span) => span.is_recording(),
+        }
+    }
+
+    fn set_attribute(&mut self, attribute: KeyValue) {
+        match self {
+            Self::Exported(span) => span.set_attribute(attribute),
+            Self::Noop(span) => span.set_attribute(attribute),
+        }
+    }
+
+    fn set_status(&mut self, status: Status) {
+        match self {
+            Self::Exported(span) => span.set_status(status),
+            Self::Noop(span) => span.set_status(status),
+        }
+    }
+
+    fn update_name<T>(&mut self, new_name: T)
+    where
+        T: Into<std::borrow::Cow<'static, str>>,
+    {
+        match self {
+            Self::Exported(span) => span.update_name(new_name),
+            Self::Noop(span) => span.update_name(new_name),
+        }
+    }
+
+    fn add_link(&mut self, span_context: SpanContext, attributes: Vec<KeyValue>) {
+        match self {
+            Self::Exported(span) => span.add_link(span_context, attributes),
+            Self::Noop(span) => span.add_link(span_context, attributes),
+        }
+    }
+
+    fn end_with_timestamp(&mut self, timestamp: std::time::SystemTime) {
+        match self {
+            Self::Exported(span) => span.end_with_timestamp(timestamp),
+            Self::Noop(span) => span.end_with_timestamp(timestamp),
+        }
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+impl Tracer for ScopedDispatchTracer {
+    type Span = ScopedSpan;
+
+    fn build_with_context(
+        &self,
+        builder: SpanBuilder,
+        parent_cx: &opentelemetry::Context,
+    ) -> Self::Span {
+        if let Some(Some(span)) = with_otel_reentrancy_guard(|| {
+            current_scoped_entry().and_then(|entry| {
+                entry.tracer.as_ref().map(|tracer| {
+                    ScopedSpan::Exported(tracer.build_with_context(builder, parent_cx))
+                })
+            })
+        }) {
+            return span;
+        }
+        ScopedSpan::Noop(opentelemetry::trace::noop::NoopSpan::DEFAULT)
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+struct ScopedLogsRouterLayer;
+
+#[cfg(feature = "opentelemetry")]
+impl<S> Layer<S> for ScopedLogsRouterLayer
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let _ = with_otel_reentrancy_guard(|| {
+            let Some(entry) = current_scoped_entry() else {
+                return;
+            };
+            if let Some(ref bridge) = entry.logs_bridge
+                && entry
+                    .targets_filter
+                    .would_enable(attrs.metadata().target(), attrs.metadata().level())
+            {
+                bridge.on_new_span(attrs, id, ctx);
+            }
+        });
+    }
+
+    fn on_record(
+        &self,
+        id: &tracing::span::Id,
+        values: &tracing::span::Record<'_>,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let _ = with_otel_reentrancy_guard(|| {
+            let Some(entry) = current_scoped_entry() else {
+                return;
+            };
+            if let Some(ref bridge) = entry.logs_bridge {
+                bridge.on_record(id, values, ctx);
+            }
+        });
+    }
+
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        let _ = with_otel_reentrancy_guard(|| {
+            let Some(entry) = current_scoped_entry() else {
+                return;
+            };
+            if let Some(ref bridge) = entry.logs_bridge
+                && entry
+                    .targets_filter
+                    .would_enable(event.metadata().target(), event.metadata().level())
+            {
+                bridge.on_event(event, ctx);
+            }
+        });
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+fn active_meter(name: &'static str) -> opentelemetry::metrics::Meter {
+    if let Some(entry) = current_scoped_entry() {
+        return match entry.meter_provider {
+            Some(ref provider) => provider.meter(name),
+            None => opentelemetry::metrics::noop::NoopMeterProvider::new().meter(name),
+        };
+    }
+    if ACTIVE_OTEL_SESSIONS.load(Ordering::Relaxed) > 0 {
+        return opentelemetry::metrics::noop::NoopMeterProvider::new().meter(name);
+    }
+    opentelemetry::global::meter(name)
 }
 
 // ============================================================================
@@ -430,7 +1042,7 @@ fn build_http_client(config: &ObservabilityConfig) -> ActrResult<OtlpHttpClient>
 }
 
 #[cfg(feature = "opentelemetry")]
-fn build_otel_provider(config: &ObservabilityConfig) -> ActrResult<SdkTracerProvider> {
+fn build_otel_provider_isolated(config: &ObservabilityConfig) -> ActrResult<SdkTracerProvider> {
     let resolved = resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some());
     let exporter = match resolved.transport {
         OtlpTransport::Grpc => {
@@ -461,14 +1073,17 @@ fn build_otel_provider(config: &ObservabilityConfig) -> ActrResult<SdkTracerProv
         .with_attributes([KeyValue::new("telemetry.sdk.language", "rust")])
         .build();
 
-    let tracer_provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+    Ok(opentelemetry_sdk::trace::SdkTracerProvider::builder()
         .with_resource(resource)
         .with_batch_exporter(exporter)
-        .build();
+        .build())
+}
 
+#[cfg(feature = "opentelemetry")]
+fn build_otel_provider(config: &ObservabilityConfig) -> ActrResult<SdkTracerProvider> {
+    let tracer_provider = build_otel_provider_isolated(config)?;
     opentelemetry::global::set_tracer_provider(tracer_provider.clone());
-    opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
-
+    ensure_text_map_propagator();
     Ok(tracer_provider)
 }
 
@@ -568,7 +1183,7 @@ fn build_meter_provider(config: &ObservabilityConfig) -> ActrResult<SdkMeterProv
 pub(crate) fn record_attach_duration(duration_ms: f64, outcome: &'static str) {
     #[cfg(feature = "opentelemetry")]
     {
-        let meter = opentelemetry::global::meter("actr-hyper");
+        let meter = active_meter("actr-hyper");
         let hist = meter
             .f64_histogram("actr_attach_duration_ms")
             .with_unit("ms")
@@ -585,7 +1200,7 @@ pub(crate) fn record_attach_duration(duration_ms: f64, outcome: &'static str) {
 pub(crate) fn record_signaling_connect(outcome: &'static str) {
     #[cfg(feature = "opentelemetry")]
     {
-        let meter = opentelemetry::global::meter("actr-hyper");
+        let meter = active_meter("actr-hyper");
         let counter = meter.u64_counter("actr_signaling_connect_total").build();
         counter.add(1, &[KeyValue::new("outcome", outcome)]);
     }
@@ -599,7 +1214,7 @@ pub(crate) fn record_signaling_connect(outcome: &'static str) {
 pub(crate) fn record_rpc_call(route_key: &str, duration_ms: f64, outcome: &'static str) {
     #[cfg(feature = "opentelemetry")]
     {
-        let meter = opentelemetry::global::meter("actr-hyper");
+        let meter = active_meter("actr-hyper");
         let attrs = [
             KeyValue::new("route_key", route_key.to_owned()),
             KeyValue::new("outcome", outcome),
@@ -624,7 +1239,7 @@ pub(crate) fn record_rpc_call(route_key: &str, duration_ms: f64, outcome: &'stat
 pub(crate) fn record_node_start(actr_type: &str) {
     #[cfg(feature = "opentelemetry")]
     {
-        let meter = opentelemetry::global::meter("actr-hyper");
+        let meter = active_meter("actr-hyper");
         meter
             .u64_counter("actr_node_starts_total")
             .build()
@@ -685,6 +1300,23 @@ fn otel_targets_filter(cfg: &ObservabilityConfig) -> Targets {
         .unwrap_or(tracing::Level::INFO);
     Targets::new()
         .with_default(default_level)
+        .with_target(
+            "opentelemetry",
+            tracing_subscriber::filter::LevelFilter::OFF,
+        )
+        .with_target(
+            "opentelemetry_sdk",
+            tracing_subscriber::filter::LevelFilter::OFF,
+        )
+        .with_target(
+            "opentelemetry_otlp",
+            tracing_subscriber::filter::LevelFilter::OFF,
+        )
+        .with_target("h2", tracing::Level::WARN)
+        .with_target("hyper", tracing::Level::WARN)
+        .with_target("hyper_util", tracing::Level::WARN)
+        .with_target("reqwest", tracing::Level::WARN)
+        .with_target("tonic", tracing::Level::WARN)
         .with_target("tungstenite", tracing::Level::ERROR) // OFF equivalent
         .with_target("tokio_tungstenite", tracing::Level::ERROR) // OFF equivalent
         .with_target("wasmtime", tracing::Level::WARN)

@@ -150,6 +150,134 @@ async fn build_otlp_http_providers_succeed_without_ca_cert() {
 }
 
 #[cfg(feature = "opentelemetry")]
+#[tokio::test]
+async fn scoped_otel_sessions_isolate_tabs_and_inject_w3c_traceparent() {
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::trace::{SpanData, SpanExporter};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default, Debug)]
+    struct CapturingSpanExporter {
+        spans: Arc<Mutex<Vec<SpanData>>>,
+    }
+
+    impl SpanExporter for CapturingSpanExporter {
+        async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+            self.spans.lock().unwrap().extend(batch);
+            Ok(())
+        }
+    }
+
+    // Build an isolated local subscriber with the exact scoped OTel layers so
+    // this test is deterministic even if another test initialized a global subscriber.
+    ensure_text_map_propagator();
+    let otel_trace_layer = tracing_opentelemetry::layer()
+        .with_tracer(ScopedDispatchTracer)
+        .with_filter(ScopedActiveFilter);
+    let subscriber = tracing_subscriber::registry()
+        .with(ScopedSessionInheritanceLayer)
+        .with(otel_trace_layer)
+        .with(ScopedLogsRouterLayer);
+    let dispatch = tracing::Dispatch::new(subscriber);
+
+    // Tab 1: observability disabled -> returns None and exports nothing.
+    let disabled_session = register_otel_session(&cfg()).unwrap();
+    assert!(disabled_session.is_none());
+
+    // Tab 2 & Tab 3: distinct collectors in the same process.
+    let exporter_b = CapturingSpanExporter::default();
+    let provider_b = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter_b.clone())
+        .build();
+    let enabled_cfg = ObservabilityConfig {
+        tracing_enabled: true,
+        tracing_endpoint: "otlp+https://collector-b.example.com".into(),
+        tracing_service_name: "actrium-client-b".into(),
+        ..cfg()
+    };
+    let session_b =
+        register_otel_session_with_providers(&enabled_cfg, Some(provider_b), None, None);
+
+    let exporter_c = CapturingSpanExporter::default();
+    let provider_c = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter_c.clone())
+        .build();
+    let session_c = register_otel_session_with_providers(
+        &ObservabilityConfig {
+            tracing_service_name: "actrium-client-c".into(),
+            ..enabled_cfg.clone()
+        },
+        Some(provider_c),
+        None,
+        None,
+    );
+
+    // Unscoped / Tab 1 disabled RPC injects no traceparent and exports to neither collector.
+    tracing::dispatcher::with_default(&dispatch, || {
+        scope_otel_session_sync(disabled_session.as_ref(), || {
+            let span = tracing::info_span!("tab1_disabled_rpc");
+            let _enter = span.enter();
+            let mut env = actr_protocol::RpcEnvelope {
+                route_key: "demo.Echo".into(),
+                request_id: "req-1".into(),
+                timeout_ms: 1000,
+                ..Default::default()
+            };
+            crate::wire::webrtc::trace::inject_span_context_to_rpc(&span, &mut env);
+            assert!(env.traceparent.is_none());
+        });
+    });
+    assert!(exporter_b.spans.lock().unwrap().is_empty());
+    assert!(exporter_c.spans.lock().unwrap().is_empty());
+
+    // Tab 2 scoped RPC exports only to Collector B and injects a valid W3C traceparent.
+    let mut tab2_traceparent = None;
+    tracing::dispatcher::with_default(&dispatch, || {
+        session_b.scope_sync(|| {
+            let span = tracing::info_span!("tab2_traced_rpc");
+            let _enter = span.enter();
+            let mut env = actr_protocol::RpcEnvelope {
+                route_key: "demo.Echo".into(),
+                request_id: "req-2".into(),
+                timeout_ms: 1000,
+                ..Default::default()
+            };
+            crate::wire::webrtc::trace::inject_span_context_to_rpc(&span, &mut env);
+            tab2_traceparent = env.traceparent;
+        });
+    });
+    let traceparent = tab2_traceparent.expect("Tab 2 must inject W3C traceparent");
+    assert!(traceparent.starts_with("00-"), "{traceparent}");
+    {
+        let spans_b = exporter_b.spans.lock().unwrap();
+        assert_eq!(spans_b.len(), 1);
+        assert_eq!(spans_b[0].name, "tab2_traced_rpc");
+        let trace_id_hex = spans_b[0].span_context.trace_id().to_string();
+        assert!(
+            traceparent.contains(&trace_id_hex),
+            "traceparent {traceparent} should embed exported trace_id {trace_id_hex}"
+        );
+    }
+    assert!(exporter_c.spans.lock().unwrap().is_empty());
+
+    // Closing Tab 2 drops session_b without disturbing Tab 3.
+    drop(session_b);
+    tracing::dispatcher::with_default(&dispatch, || {
+        session_c.scope_sync(|| {
+            let span = tracing::info_span!("tab3_traced_rpc");
+            let _enter = span.enter();
+        });
+    });
+    assert_eq!(exporter_b.spans.lock().unwrap().len(), 1);
+    {
+        let spans_c = exporter_c.spans.lock().unwrap();
+        assert_eq!(spans_c.len(), 1);
+        assert_eq!(spans_c[0].name, "tab3_traced_rpc");
+    }
+    drop(session_c);
+}
+
+#[cfg(feature = "opentelemetry")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live smoke test against an external OTLP HTTP collector"]
 async fn smoke_export_otlp_http_to_endpoint() {
