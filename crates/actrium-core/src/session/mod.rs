@@ -36,7 +36,7 @@
 //!
 //! `VerifiedChannel` provides authenticated peer identity and channel binding.
 //! `FrontServiceSession` adds application authorization, contract compatibility,
-//! exclusive lease, and session capability ceiling.
+//! concurrent or exclusive lease management, and session capability ceiling.
 
 use serde::{Deserialize, Serialize};
 
@@ -74,7 +74,7 @@ pub use integration::{FrontSessionClient, ServiceSessionHandler, TabLifecycleInt
 pub enum SessionState {
     /// No active Front attachment. Service may still be Running.
     Idle,
-    /// Exclusive lease is held. Only state that accepts business RPC.
+    /// Lease is held (`Concurrent` or `Exclusive`). Only state that accepts business RPC.
     Active,
     /// Transient disconnect; lease still valid. Heartbeat may restore.
     Grace,
@@ -90,7 +90,7 @@ pub enum SessionState {
 // Lease
 // ---------------------------------------------------------------------------
 
-/// Exclusive lease granted as part of a successful Attach.
+/// Session lease granted as part of a successful Attach.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lease {
     pub mode: LeaseMode,
@@ -99,9 +99,16 @@ pub struct Lease {
     pub heartbeat_interval_ms: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LeaseMode {
+    /// In `AttachRequest`: defer to the Service's configured attachment policy.
+    /// Never valid in `AttachResponse.lease.mode`.
+    #[default]
+    Unspecified,
+    /// Single active interactive Front lease; explicit Service opt-in.
     Exclusive,
+    /// Default v1 policy: concurrent, individually authenticated Front sessions.
+    Concurrent,
 }
 
 // ---------------------------------------------------------------------------
@@ -376,12 +383,15 @@ pub enum AttachErrorCode {
 // domain types. See the proposal §9 for the full architecture map.
 
 /// Snapshot of a single session for status queries.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionStatus {
     pub state: SessionState,
     pub lease_epoch: u64,
     pub expires_at_epoch_secs: u64,
     pub occupant: Option<String>,
+    /// Current count of active or grace-period sessions attached to the Service.
+    #[serde(default)]
+    pub active_session_count: u32,
 }
 
 /// Status query for one session. Unknown or pruned ids return an empty

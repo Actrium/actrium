@@ -189,6 +189,7 @@ impl Fixture {
             local_runtime_instance_id: "runtime".into(),
             peer_runtime_instance_id: format!("front-runtime-{id}"),
             negotiation_digest: test_digest("negotiation"),
+            peer_actr_state_digest: test_digest("peer-state"),
         }
     }
 
@@ -285,6 +286,7 @@ fn service_config() -> ServiceConfig {
         heartbeat_interval: Duration::from_secs(10),
         grace_period: Duration::from_secs(5),
         replay_retention: Duration::from_secs(20),
+        max_active_sessions: ServiceConfig::DEFAULT_MAX_ACTIVE_SESSIONS,
         max_replay_entries: 4,
         max_completed_sessions: 2,
     }

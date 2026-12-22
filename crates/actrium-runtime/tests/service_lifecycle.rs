@@ -74,6 +74,7 @@ fn attach_request(actr_id: &str) -> (AttachRequest, VerifiedChannel) {
         local_runtime_instance_id: "runtime".into(),
         peer_runtime_instance_id: "front-runtime".into(),
         negotiation_digest: vec![7; 32],
+        peer_actr_state_digest: vec![8; 32],
     };
     (request, channel)
 }

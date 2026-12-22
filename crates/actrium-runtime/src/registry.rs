@@ -62,6 +62,7 @@ pub struct HeartbeatOutcome {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RetentionStats {
     pub sessions: usize,
+    pub active_sessions: usize,
     pub closed_sessions: usize,
     pub completed: usize,
     pub used_nonces: usize,
@@ -116,7 +117,7 @@ impl SessionEntry {
             .min(self.grace_expires_at.unwrap_or(u64::MAX))
     }
 
-    fn status(&self) -> SessionStatus {
+    fn status(&self, active_session_count: u32) -> SessionStatus {
         SessionStatus {
             state: self.record.state,
             lease_epoch: self.record.lease_epoch,
@@ -126,6 +127,7 @@ impl SessionEntry {
                 SessionState::Active | SessionState::Grace
             )
             .then(|| self.record.front_actr_id.clone()),
+            active_session_count,
         }
     }
 }
@@ -153,7 +155,7 @@ struct NonceUse {
 struct State {
     runtime_instance_id: String,
     sessions: HashMap<String, SessionEntry>,
-    active: Option<String>,
+    active_sessions: BTreeSet<String>,
     completed: HashMap<String, CompletedAttach>,
     used_nonces: HashMap<Vec<u8>, NonceUse>,
     requests: HashMap<(String, String), RequestUse>,
@@ -235,6 +237,10 @@ impl InMemorySessionRegistry {
         self.config.replay_retention.as_secs()
     }
 
+    fn active_session_count(state: &State) -> u32 {
+        u32::try_from(state.active_sessions.len()).unwrap_or(u32::MAX)
+    }
+
     fn remove_session_records(state: &mut State, session_ids: &HashSet<String>) {
         if session_ids.is_empty() {
             return;
@@ -248,13 +254,9 @@ impl InMemorySessionRegistry {
         state
             .requests
             .retain(|(session_id, _), _| !session_ids.contains(session_id));
-        if state
-            .active
-            .as_ref()
-            .is_some_and(|active| session_ids.contains(active))
-        {
-            state.active = None;
-        }
+        state
+            .active_sessions
+            .retain(|session_id| !session_ids.contains(session_id));
     }
 
     fn advance_replay_floor(state: &mut State, session_id: &str, timing: ReplayTiming, now: u64) {
@@ -299,9 +301,7 @@ impl InMemorySessionRegistry {
                 entry.grace_expires_at = None;
                 entry.closed_at = Some(now);
             }
-            if state.active.as_deref() == Some(session_id.as_str()) {
-                state.active = None;
-            }
+            state.active_sessions.remove(&session_id);
         }
 
         retain_unexpired(&mut state.completed, now, |entry| entry.timing);
@@ -366,6 +366,7 @@ impl InMemorySessionRegistry {
         self.prune(&mut state, now);
         RetentionStats {
             sessions: state.sessions.len(),
+            active_sessions: state.active_sessions.len(),
             closed_sessions: state
                 .sessions
                 .values()
@@ -409,6 +410,14 @@ impl InMemorySessionRegistry {
             return Err(SessionError::new(
                 AttachErrorCode::ChannelTranscriptMismatch,
                 "the channel transcript is not a SHA-256 digest",
+            ));
+        }
+        if channel.peer_actr_state_digest.len() != 32
+            || channel.peer_actr_state_digest.iter().all(|&byte| byte == 0)
+        {
+            return Err(SessionError::new(
+                AttachErrorCode::ChannelIdentityMismatch,
+                "the verified channel carries no valid peer Actr state digest",
             ));
         }
         // Parsing is mandatory even before signature verification; arbitrary
@@ -760,63 +769,102 @@ impl InMemorySessionRegistry {
             )
             .await?;
 
-        // Step 10: v1 admits only the configured exclusive attachment policy.
-        if request.requested_lease != LeaseMode::Exclusive
-            || self.config.attachment_policy != crate::AttachmentPolicy::Exclusive
-        {
-            return Err(SessionError::denied(
-                "attachment policy requires an exclusive lease",
-            ));
-        }
+        // Step 10: negotiate LeaseMode against the Service's attachment policy.
+        let granted_lease_mode = match (self.config.attachment_policy, request.requested_lease) {
+            (
+                crate::AttachmentPolicy::Concurrent,
+                LeaseMode::Unspecified | LeaseMode::Concurrent,
+            ) => LeaseMode::Concurrent,
+            (crate::AttachmentPolicy::Exclusive, LeaseMode::Unspecified | LeaseMode::Exclusive) => {
+                LeaseMode::Exclusive
+            }
+            (crate::AttachmentPolicy::Concurrent, LeaseMode::Exclusive) => {
+                return Err(SessionError::denied(
+                    "attachment policy is concurrent and does not grant exclusive leases",
+                ));
+            }
+            (crate::AttachmentPolicy::Exclusive, LeaseMode::Concurrent) => {
+                return Err(SessionError::denied(
+                    "attachment policy requires an exclusive lease",
+                ));
+            }
+        };
 
-        // Step 11: observe and authorize takeover while holding the lease lock.
-        // The actual old-session invalidation happens only in the final commit.
-        let active_unexpired = state.active.as_ref().and_then(|session_id| {
-            state.sessions.get(session_id).and_then(|entry| {
-                (matches!(
-                    entry.record.state,
-                    SessionState::Active | SessionState::Grace
-                ) && entry.hard_expiry() > now)
-                    .then(|| (session_id.clone(), entry.clone()))
-            })
-        });
-        let takeover_epoch = if let Some((old_session_id, old_entry)) = &active_unexpired {
-            let takeover = takeover
-                .as_ref()
-                .ok_or_else(|| SessionError::occupied(old_entry.status()))?;
-            if takeover.session_id != *old_session_id
-                || takeover.lease_epoch != old_entry.record.lease_epoch
-                || takeover.requesting_front_actr_id != request.front_actr_id
-            {
-                return Err(SessionError::new(
-                    AttachErrorCode::TakeoverDenied,
-                    "Takeover does not identify the current lease and requesting Front",
-                ));
+        // Re-prune at current time in case earlier async callbacks allowed an
+        // existing session to expire before occupancy or capacity is checked.
+        let now = self.now();
+        self.prune(&mut state, now);
+
+        // Step 11: enforce exclusive occupancy/Takeover or concurrent capacity
+        // while holding the lease lock. Old-session invalidation happens only
+        // in the final commit.
+        let (replaced_session_id, takeover_epoch) = match self.config.attachment_policy {
+            crate::AttachmentPolicy::Exclusive => {
+                let active_unexpired = state.active_sessions.iter().find_map(|session_id| {
+                    state.sessions.get(session_id).and_then(|entry| {
+                        (matches!(
+                            entry.record.state,
+                            SessionState::Active | SessionState::Grace
+                        ) && entry.hard_expiry() > now)
+                            .then(|| (session_id.clone(), entry.clone()))
+                    })
+                });
+                if let Some((old_session_id, old_entry)) = active_unexpired {
+                    let live_count = Self::active_session_count(&state);
+                    let takeover = takeover
+                        .as_ref()
+                        .ok_or_else(|| SessionError::occupied(old_entry.status(live_count)))?;
+                    if takeover.session_id != old_session_id
+                        || takeover.lease_epoch != old_entry.record.lease_epoch
+                        || takeover.requesting_front_actr_id != request.front_actr_id
+                    {
+                        return Err(SessionError::new(
+                            AttachErrorCode::TakeoverDenied,
+                            "Takeover does not identify the current lease and requesting Front",
+                        ));
+                    }
+                    let key = verifying_key(&channel.peer_actr_public_key)?;
+                    verify_takeover(takeover, &request, &key)?;
+                    let allowed = self
+                        .policies
+                        .authorize_takeover
+                        .authorize_takeover(TakeoverContext {
+                            existing_session: old_entry.record.clone(),
+                            requesting: authorization.attach_context.clone(),
+                        })
+                        .await?;
+                    if !allowed {
+                        return Err(SessionError::new(
+                            AttachErrorCode::TakeoverDenied,
+                            "the independent Takeover policy denied the request",
+                        ));
+                    }
+                    let next = state.next_epoch.max(old_entry.record.lease_epoch + 1);
+                    (Some(old_session_id), Some(next))
+                } else {
+                    if takeover.is_some() {
+                        return Err(SessionError::expired(
+                            "the Takeover target is not an active unexpired lease",
+                        ));
+                    }
+                    (None, None)
+                }
             }
-            let key = verifying_key(&channel.peer_actr_public_key)?;
-            verify_takeover(takeover, &request, &key)?;
-            let allowed = self
-                .policies
-                .authorize_takeover
-                .authorize_takeover(TakeoverContext {
-                    existing_session: old_entry.record.clone(),
-                    requesting: authorization.attach_context.clone(),
-                })
-                .await?;
-            if !allowed {
-                return Err(SessionError::new(
-                    AttachErrorCode::TakeoverDenied,
-                    "the independent Takeover policy denied the request",
-                ));
+            crate::AttachmentPolicy::Concurrent => {
+                if takeover.is_some() {
+                    return Err(SessionError::new(
+                        AttachErrorCode::TakeoverDenied,
+                        "Takeover is not supported when the Service attachment policy is concurrent",
+                    ));
+                }
+                if state.active_sessions.len() >= self.config.max_active_sessions {
+                    return Err(SessionError::new(
+                        AttachErrorCode::RateLimited,
+                        "the Service active session limit has been reached",
+                    ));
+                }
+                (None, None)
             }
-            Some(old_entry.record.lease_epoch + 1)
-        } else {
-            if takeover.is_some() {
-                return Err(SessionError::expired(
-                    "the Takeover target is not an active unexpired lease",
-                ));
-            }
-            None
         };
 
         // Step 12: current state, assurance, privacy, and protected capabilities.
@@ -830,7 +878,7 @@ impl InMemorySessionRegistry {
             .quota
             .check_attach(AttachQuotaContext {
                 front_actr_id: request.front_actr_id.clone(),
-                active_session_count: usize::from(active_unexpired.is_some()),
+                active_session_count: state.active_sessions.len(),
                 retained_session_count: state.sessions.len(),
                 requested_capabilities: ceiling.clone(),
             })
@@ -841,10 +889,19 @@ impl InMemorySessionRegistry {
         // or privacy state to expire. Revalidate at the commit instant rather
         // than granting a lease using the time sampled before those callbacks.
         let now = self.now();
+        self.prune(&mut state, now);
         self.validate_channel(channel, &state, now)?;
+        if self.config.attachment_policy == crate::AttachmentPolicy::Concurrent
+            && state.active_sessions.len() >= self.config.max_active_sessions
+        {
+            return Err(SessionError::new(
+                AttachErrorCode::RateLimited,
+                "the Service active session limit has been reached",
+            ));
+        }
 
         // Compute the final ceiling before allocating the lease, then atomically
-        // invalidate any replaced session and publish exactly one active lease.
+        // invalidate any replaced session and publish the new active lease.
         let lease_expiry = now
             .saturating_add(self.config.lease_duration.as_secs())
             .min(channel.peer_credential_expires_at_epoch_secs)
@@ -854,17 +911,18 @@ impl InMemorySessionRegistry {
         }
         let epoch = takeover_epoch.unwrap_or(state.next_epoch);
         state.next_epoch = state.next_epoch.max(epoch + 1);
-        if let Some(active_id) = state.active.take()
-            && let Some(previous) = state.sessions.get_mut(&active_id)
-        {
-            previous.record.state = SessionState::Closed;
-            previous.grace_expires_at = None;
-            previous.closed_at = Some(now);
+        if let Some(replaced_id) = replaced_session_id {
+            state.active_sessions.remove(&replaced_id);
+            if let Some(previous) = state.sessions.get_mut(&replaced_id) {
+                previous.record.state = SessionState::Closed;
+                previous.grace_expires_at = None;
+                previous.closed_at = Some(now);
+            }
         }
         let session_id = Uuid::new_v4().to_string();
         let secret = SessionSecret::random();
         let lease = Lease {
-            mode: LeaseMode::Exclusive,
+            mode: granted_lease_mode,
             expires_at_epoch_secs: lease_expiry,
             heartbeat_interval_ms: self.config.heartbeat_interval.as_millis() as u32,
         };
@@ -911,7 +969,7 @@ impl InMemorySessionRegistry {
                 used_channel_ids: HashSet::from([channel.channel_id.clone()]),
             },
         );
-        state.active = Some(session_id.clone());
+        state.active_sessions.insert(session_id.clone());
         state.used_nonces.insert(
             request.tab_session_nonce.clone(),
             NonceUse {
@@ -1052,7 +1110,7 @@ impl InMemorySessionRegistry {
                     Some(authorization.principal),
                     ceiling,
                     privacy,
-                    old.record.lease_epoch + 1,
+                    state.next_epoch.max(old.record.lease_epoch + 1),
                 )
             } else {
                 (
@@ -1197,9 +1255,9 @@ impl InMemorySessionRegistry {
                 "Resume has no positive lease lifetime",
             ));
         }
-        let epoch = old.record.lease_epoch + 1;
+        let epoch = state.next_epoch.max(old.record.lease_epoch + 1);
         let lease = Lease {
-            mode: LeaseMode::Exclusive,
+            mode: old.record.lease.mode,
             expires_at_epoch_secs: lease_expiry,
             heartbeat_interval_ms: old.record.lease.heartbeat_interval_ms,
         };
@@ -1233,7 +1291,7 @@ impl InMemorySessionRegistry {
         entry.privacy = privacy;
         entry.grace_expires_at = None;
         state.next_epoch = state.next_epoch.max(epoch + 1);
-        state.active = Some(request.session_id.clone());
+        state.active_sessions.insert(request.session_id.clone());
         self.prune(&mut state, now);
         Ok(AttachOutcome {
             response,
@@ -1273,9 +1331,7 @@ impl InMemorySessionRegistry {
         entry.record.state = SessionState::Closed;
         entry.grace_expires_at = None;
         entry.closed_at = Some(now);
-        if state.active.as_deref() == Some(request.session_id.as_str()) {
-            state.active = None;
-        }
+        state.active_sessions.remove(&request.session_id);
         self.prune(&mut state, now);
         Ok(())
     }
@@ -1322,9 +1378,7 @@ impl InMemorySessionRegistry {
         entry.record.state = SessionState::Closed;
         entry.grace_expires_at = None;
         entry.closed_at = Some(now);
-        if state.active.as_deref() == Some(session_id) {
-            state.active = None;
-        }
+        state.active_sessions.remove(session_id);
         Ok(true)
     }
 
@@ -1334,7 +1388,7 @@ impl InMemorySessionRegistry {
         let now = self.now();
         self.prune(&mut state, now);
         state.sessions.clear();
-        state.active = None;
+        state.active_sessions.clear();
         state.completed.clear();
         state.requests.clear();
         // Nonces are compact Attach tombstones. Keep the unexpired ones so an
@@ -1365,7 +1419,7 @@ impl InMemorySessionRegistry {
             entry.grace_expires_at = None;
             entry.closed_at = Some(now);
         }
-        state.active = None;
+        state.active_sessions.clear();
         state
             .runtime_instance_ids
             .insert(new_runtime_instance_id.clone());
@@ -1388,9 +1442,7 @@ impl InMemorySessionRegistry {
         entry.record.state = SessionState::Closed;
         entry.grace_expires_at = None;
         entry.closed_at = Some(now);
-        if state.active.as_deref() == Some(session_id) {
-            state.active = None;
-        }
+        state.active_sessions.remove(session_id);
     }
 
     pub async fn status(&self, session_id: &str) -> Result<SessionStatus, SessionError> {
@@ -1398,10 +1450,11 @@ impl InMemorySessionRegistry {
         let now = self.now();
         Self::close_expired(&mut state, session_id, now);
         self.prune(&mut state, now);
+        let live_count = Self::active_session_count(&state);
         state
             .sessions
             .get(session_id)
-            .map(SessionEntry::status)
+            .map(|entry| entry.status(live_count))
             .ok_or_else(|| SessionError::expired("unknown session"))
     }
 

@@ -317,11 +317,12 @@ fn make_service_config(
                 BTreeSet::from([READ.to_string()]),
             ),
         ]),
-        attachment_policy: AttachmentPolicy::Exclusive,
+        attachment_policy: AttachmentPolicy::Concurrent,
         lease_duration: Duration::from_secs(300),
         heartbeat_interval: Duration::from_secs(30),
         grace_period: Duration::from_secs(60),
         replay_retention: ServiceConfig::DEFAULT_REPLAY_RETENTION,
+        max_active_sessions: ServiceConfig::DEFAULT_MAX_ACTIVE_SESSIONS,
         max_replay_entries: ServiceConfig::DEFAULT_MAX_REPLAY_ENTRIES,
         max_completed_sessions: ServiceConfig::DEFAULT_MAX_COMPLETED_SESSIONS,
     }
@@ -1236,6 +1237,139 @@ async fn webrtc_session_lifecycle(turn_only: bool, with_wss: bool) {
     front.wait_for_shutdown().await;
     if let Some(server) = turn_server {
         turn::shutdown_turn_server(&server).await.unwrap();
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_fronts_attach_and_exchange_session_signed_calls_independently() {
+    let mut server = TestSignalingServer::start_with_relay().await.unwrap();
+    server.pause_forwarding();
+
+    let service_dir = TempDir::new().unwrap();
+    let first_dir = TempDir::new().unwrap();
+    let second_dir = TempDir::new().unwrap();
+    let reply_ready = Arc::new(tokio::sync::Notify::new());
+    let (service, service_actr_id, registry) = start_service_node(
+        &server,
+        &service_dir,
+        Default::default(),
+        Duration::from_secs(30),
+        reply_ready,
+    )
+    .await;
+    let first_front = reply_stream::start_front_node(&server, &first_dir).await;
+    let second_front = reply_stream::start_front_node(&server, &second_dir).await;
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while server.relay_connection_count() != 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("all three nodes authenticate their relay sockets");
+
+    let attach_with_retry = |front: ActrRef| {
+        let target = service_actr_id.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    match front.attach_actrium(&target, attach_params()).await {
+                        Ok(session) => return session,
+                        Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
+                    }
+                }
+            })
+            .await
+            .expect("Attach succeeds within 20s")
+        }
+    };
+    let (first_session, second_session) = tokio::join!(
+        attach_with_retry(first_front.clone()),
+        attach_with_retry(second_front.clone()),
+    );
+
+    assert_eq!(
+        first_session.lease_mode().await,
+        actrium_runtime::LeaseMode::Concurrent
+    );
+    assert_eq!(
+        second_session.lease_mode().await,
+        actrium_runtime::LeaseMode::Concurrent
+    );
+    let first_session_id = first_session.session_id().await;
+    let second_session_id = second_session.session_id().await;
+    assert_ne!(first_session_id, second_session_id);
+    assert_eq!(
+        registry
+            .status(&first_session_id)
+            .await
+            .unwrap()
+            .active_session_count,
+        2
+    );
+
+    let first_payload = b"concurrent front one".to_vec();
+    let second_payload = b"concurrent front two".to_vec();
+    let (first_reply, second_reply) = tokio::join!(
+        first_session.call("echo", READ, first_payload.clone(), Duration::from_secs(15)),
+        second_session.call(
+            "echo",
+            READ,
+            second_payload.clone(),
+            Duration::from_secs(15)
+        ),
+    );
+    assert_eq!(first_reply.unwrap(), first_payload);
+    assert_eq!(second_reply.unwrap(), second_payload);
+
+    // Takeover is rejected under Concurrent without invalidating the peer session.
+    let takeover_err = second_session
+        .takeover(&first_session_id, first_session.lease_epoch().await)
+        .await
+        .expect_err("Takeover must fail closed under concurrent attachment policy");
+    assert!(
+        takeover_err.to_string().contains("TakeoverDenied"),
+        "unexpected takeover error: {takeover_err}"
+    );
+
+    // Detaching the first Front leaves the second Front's authenticated session live.
+    first_session.detach().await.expect("first Front detaches");
+    assert_eq!(
+        registry
+            .status(&second_session_id)
+            .await
+            .unwrap()
+            .active_session_count,
+        1
+    );
+    assert!(
+        first_session
+            .call(
+                "echo",
+                READ,
+                b"after detach".to_vec(),
+                Duration::from_secs(5)
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        second_session
+            .call(
+                "echo",
+                READ,
+                b"still active".to_vec(),
+                Duration::from_secs(15)
+            )
+            .await
+            .expect("second Front stays usable after sibling detaches"),
+        b"still active"
+    );
+
+    for node in [first_front, second_front, service] {
+        node.shutdown();
+        node.wait_for_shutdown().await;
     }
     server.shutdown().await;
 }
