@@ -262,8 +262,8 @@ async fn local_vertical_slice_end_to_end() {
 
     // AC-019: foreign `.actr.alt` link is rejected with LocalRealmForeign.
     let my_id = reopened.realms().installation_id();
-    let foreign_id = if my_id.starts_with('a') {
-        format!("b{}", &my_id[1..])
+    let foreign_id = if let Some(rest) = my_id.strip_prefix('a') {
+        format!("b{rest}")
     } else {
         format!("a{}", &my_id[1..])
     };

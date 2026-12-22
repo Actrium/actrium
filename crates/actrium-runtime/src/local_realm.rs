@@ -329,7 +329,9 @@ impl LocalRealmStore {
     }
 
     fn realm_path(&self, realm_id: &str) -> PathBuf {
-        self.root.join("local-realms").join(format!("{realm_id}.json"))
+        self.root
+            .join("local-realms")
+            .join(format!("{realm_id}.json"))
     }
 
     /// Create a brand-new local Realm for a new local application instance.
@@ -429,7 +431,10 @@ impl LocalRealmStore {
     /// Resolve a Realm link strictly against this installation's local Realms.
     /// Rejects foreign `.actr.alt` links with `ActrUriError::LocalRealmForeign`
     /// and never performs DNS or network discovery.
-    pub fn resolve_local_link(&self, input: &str) -> Result<(ActrUri, LocalRealmRecord), LocalRealmError> {
+    pub fn resolve_local_link(
+        &self,
+        input: &str,
+    ) -> Result<(ActrUri, LocalRealmRecord), LocalRealmError> {
         let parsed = open_realm_link(
             input,
             self.installation_id(),
@@ -494,7 +499,8 @@ impl LocalRealmStore {
     }
 
     pub fn revoke_actr_key(&self, actr_id: &str) -> Result<(), LocalRealmError> {
-        self.key_store.delete_key(&format!("local-actr-key:{actr_id}"))
+        self.key_store
+            .delete_key(&format!("local-actr-key:{actr_id}"))
     }
 
     /// Verify a locally issued credential against this installation's root key,
@@ -513,7 +519,9 @@ impl LocalRealmStore {
         }
         let realm_uri = parse_realm_name(expected_realm_name)?;
         if !realm_uri.is_local() || realm_uri.domain() != self.local_domain() {
-            return Err(LocalRealmError::NotLocalRealm(expected_realm_name.to_owned()));
+            return Err(LocalRealmError::NotLocalRealm(
+                expected_realm_name.to_owned(),
+            ));
         }
         let realm_id = realm_uri
             .realm_id()
@@ -660,10 +668,8 @@ impl LocalEmbeddedSignaling {
                     LocalRealmError::InvalidCredential("malformed Front public key".into())
                 })?
                 .to_vec();
-        let negotiation_digest = Sha256::digest(
-            format!("local-realm:{}", service.realm_name).as_bytes(),
-        )
-        .to_vec();
+        let negotiation_digest =
+            Sha256::digest(format!("local-realm:{}", service.realm_name).as_bytes()).to_vec();
         let peer_actr_state_digest = Sha256::digest(
             format!(
                 "local-front-state:{}:{}",
@@ -730,7 +736,9 @@ fn validate_installation_id(id: &str) -> Result<(), LocalRealmError> {
     Ok(())
 }
 
-fn credential_signing_bytes(claims: &LocalActrCredentialClaims) -> Result<Vec<u8>, LocalRealmError> {
+fn credential_signing_bytes(
+    claims: &LocalActrCredentialClaims,
+) -> Result<Vec<u8>, LocalRealmError> {
     let mut out = b"actrium-local-credential-v1:".to_vec();
     out.extend_from_slice(&serde_json::to_vec(claims)?);
     Ok(out)
@@ -836,14 +844,17 @@ mod tests {
         assert_eq!(resolved.realm_name, realm.realm_name);
 
         // Foreign local Realm link fails with LocalRealmForeign (AC-019).
-        let foreign_id = if id1.starts_with('a') {
-            format!("b{}", &id1[1..])
+        let foreign_id = if let Some(rest) = id1.strip_prefix('a') {
+            format!("b{rest}")
         } else {
             format!("a{}", &id1[1..])
         };
         let foreign_link = format!("actr://{foreign_id}.actr.alt/{}", realm.realm_id);
         let err = store2.resolve_local_link(&foreign_link).unwrap_err();
-        assert!(matches!(err, LocalRealmError::Uri(ActrUriError::LocalRealmForeign(_))));
+        assert!(matches!(
+            err,
+            LocalRealmError::Uri(ActrUriError::LocalRealmForeign(_))
+        ));
         assert!(!store2.can_share_link(&foreign_link));
     }
 

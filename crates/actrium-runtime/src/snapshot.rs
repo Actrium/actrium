@@ -476,7 +476,11 @@ impl SnapshotManager {
         Ok(manifest)
     }
 
-    fn check_byte_quotas(&self, single_bytes: u64, existing_total: u64) -> Result<(), SnapshotError> {
+    fn check_byte_quotas(
+        &self,
+        single_bytes: u64,
+        existing_total: u64,
+    ) -> Result<(), SnapshotError> {
         if single_bytes > self.quota.max_single_bytes {
             return Err(SnapshotError::QuotaExceeded {
                 kind: QuotaKind::SingleSnapshotBytes,
@@ -504,12 +508,13 @@ impl SnapshotManager {
         actr_id: &str,
         snapshot_id: &str,
     ) -> Result<RestoreOutcome, SnapshotError> {
-        let instance = lifecycle
-            .instance(actr_id)
-            .map_err(|e| SnapshotError::IdentityMismatch {
-                expected: actr_id.to_owned(),
-                found: e.to_string(),
-            })?;
+        let instance =
+            lifecycle
+                .instance(actr_id)
+                .map_err(|e| SnapshotError::IdentityMismatch {
+                    expected: actr_id.to_owned(),
+                    found: e.to_string(),
+                })?;
         let snap_dir = lifecycle
             .instance_dir(actr_id)
             .join("snapshots")
@@ -563,17 +568,19 @@ impl SnapshotManager {
         }
 
         // Gate 5 & 6: Key availability + SHA-256 + AEAD integrity verification.
-        let (workload_bundle, workspace_bundle) = self.verify_and_decrypt_layers(&snap_dir, &manifest)?;
+        let (workload_bundle, workspace_bundle) =
+            self.verify_and_decrypt_layers(&snap_dir, &manifest)?;
 
         // Atomic restore into workload directories and Workspace directory.
         let instance_dir = lifecycle.instance_dir(actr_id);
         restore_workload_bundle(&instance_dir, &workload_bundle)?;
-        let restored_ws_files = if let (Some(ws_record), Some(ws_bundle)) = (&current_ws, &workspace_bundle) {
-            restore_directory_atomic(Path::new(&ws_record.locator), ws_bundle)?;
-            ws_bundle.files.len()
-        } else {
-            0
-        };
+        let restored_ws_files =
+            if let (Some(ws_record), Some(ws_bundle)) = (&current_ws, &workspace_bundle) {
+                restore_directory_atomic(Path::new(&ws_record.locator), ws_bundle)?;
+                ws_bundle.files.len()
+            } else {
+                0
+            };
 
         Ok(RestoreOutcome {
             snapshot_id: snapshot_id.to_owned(),
@@ -612,7 +619,8 @@ impl SnapshotManager {
                 found: manifest.schema_version,
             });
         }
-        let (workload_bundle, workspace_bundle) = self.verify_and_decrypt_layers(&snap_dir, &manifest)?;
+        let (workload_bundle, workspace_bundle) =
+            self.verify_and_decrypt_layers(&snap_dir, &manifest)?;
 
         // Apply workload state to target instance.
         let target_dir = lifecycle.instance_dir(&request.target_actr_id);
@@ -633,7 +641,8 @@ impl SnapshotManager {
 
         // Re-wrap into a fresh baseline snapshot under the target instance's KEK
         // so the imported state remains recoverable even after the old instance is purged.
-        let rewrapped = self.create_snapshot(lifecycle, workspaces, &request.target_actr_id, || Ok(()))?;
+        let rewrapped =
+            self.create_snapshot(lifecycle, workspaces, &request.target_actr_id, || Ok(()))?;
 
         Ok(ImportOutcome {
             target_actr_id: request.target_actr_id,
@@ -703,7 +712,10 @@ impl SnapshotManager {
             &ct,
             &manifest.layer,
             export_kek,
-            &format!("offline-export:{}:{}", manifest.workspace_id, manifest.export_id),
+            &format!(
+                "offline-export:{}:{}",
+                manifest.workspace_id, manifest.export_id
+            ),
         )?;
         let bundle: FileBundle = serde_json::from_slice(&plain)?;
         fs::create_dir_all(target_dir)?;
@@ -832,7 +844,9 @@ fn decrypt_layer(
         .decode(&meta.dek_envelope.wrapped_dek_b64)
         .map_err(|_| SnapshotError::IntegrityMismatch("invalid wrapped DEK base64".into()))?;
     if wrap_nonce.len() != 12 {
-        return Err(SnapshotError::IntegrityMismatch("invalid wrap nonce length".into()));
+        return Err(SnapshotError::IntegrityMismatch(
+            "invalid wrap nonce length".into(),
+        ));
     }
     let wrap_cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(kek));
     let dek = wrap_cipher
@@ -845,14 +859,18 @@ fn decrypt_layer(
         )
         .map_err(|_| SnapshotError::KeyUnavailable("failed to unwrap DEK with KEK".into()))?;
     if dek.len() != 32 {
-        return Err(SnapshotError::KeyUnavailable("unwrapped DEK has invalid length".into()));
+        return Err(SnapshotError::KeyUnavailable(
+            "unwrapped DEK has invalid length".into(),
+        ));
     }
 
     let data_nonce = BASE64
         .decode(&meta.nonce_b64)
         .map_err(|_| SnapshotError::IntegrityMismatch("invalid layer nonce base64".into()))?;
     if data_nonce.len() != 12 {
-        return Err(SnapshotError::IntegrityMismatch("invalid layer nonce length".into()));
+        return Err(SnapshotError::IntegrityMismatch(
+            "invalid layer nonce length".into(),
+        ));
     }
     let data_cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&dek));
     data_cipher
@@ -964,9 +982,9 @@ fn restore_directory_atomic(target: &Path, bundle: &FileBundle) -> Result<(), Sn
     let stage_result = (|| -> Result<(), SnapshotError> {
         for (rel, encoded) in &bundle.files {
             validate_relative_key(rel)?;
-            let bytes = BASE64
-                .decode(encoded)
-                .map_err(|_| SnapshotError::IntegrityMismatch(format!("invalid base64 for `{rel}`")))?;
+            let bytes = BASE64.decode(encoded).map_err(|_| {
+                SnapshotError::IntegrityMismatch(format!("invalid base64 for `{rel}`"))
+            })?;
             let dest = staging.join(rel);
             if let Some(p) = dest.parent() {
                 fs::create_dir_all(p)?;

@@ -36,7 +36,9 @@ pub enum WorkspaceError {
     NotFound(String),
     #[error("Workspace manifest requirement not satisfied: {0}")]
     ManifestMismatch(String),
-    #[error("Workspace `{workspace_id}` write lease conflict: already held by Service `{holder_actr_id}`")]
+    #[error(
+        "Workspace `{workspace_id}` write lease conflict: already held by Service `{holder_actr_id}`"
+    )]
     LeaseConflict {
         workspace_id: String,
         holder_actr_id: String,
@@ -276,15 +278,18 @@ impl WorkspaceBroker {
         let _guard = self.lock.lock().map_err(|_| WorkspaceError::LockPoisoned)?;
         let record = self.get(workspace_id)?;
         let table_path = self.lease_table_path(&record.locator);
-        let mut table = read_optional_json::<LocatorLeaseTable>(&table_path)?.unwrap_or_else(|| {
-            LocatorLeaseTable {
-                schema_version: SCHEMA_VERSION,
-                locator: record.locator.clone(),
-                leases: Vec::new(),
-            }
-        });
+        let mut table =
+            read_optional_json::<LocatorLeaseTable>(&table_path)?.unwrap_or_else(|| {
+                LocatorLeaseTable {
+                    schema_version: SCHEMA_VERSION,
+                    locator: record.locator.clone(),
+                    leases: Vec::new(),
+                }
+            });
         // Prune expired leases so crashed holders recover automatically.
-        table.leases.retain(|lease| lease.expires_at_epoch_secs > now);
+        table
+            .leases
+            .retain(|lease| lease.expires_at_epoch_secs > now);
 
         // Enforce exclusive-writer invariant across all workspaces sharing this locator.
         for existing in &table.leases {
@@ -304,11 +309,9 @@ impl WorkspaceBroker {
         }
 
         let expires_at = now.saturating_add(ttl_secs.max(1));
-        if let Some(existing) = table
-            .leases
-            .iter_mut()
-            .find(|lease| lease.holder_actr_id == holder_actr_id && lease.workspace_id == workspace_id)
-        {
+        if let Some(existing) = table.leases.iter_mut().find(|lease| {
+            lease.holder_actr_id == holder_actr_id && lease.workspace_id == workspace_id
+        }) {
             existing.expires_at_epoch_secs = expires_at;
             let updated = existing.clone();
             atomic_write_json(&table_path, &table)?;
@@ -387,7 +390,10 @@ impl WorkspaceBroker {
     }
 
     /// Return strictly sanitized Workspace metadata for a Keel Front Guest.
-    pub fn guest_context(&self, workspace_id: &str) -> Result<GuestWorkspaceContext, WorkspaceError> {
+    pub fn guest_context(
+        &self,
+        workspace_id: &str,
+    ) -> Result<GuestWorkspaceContext, WorkspaceError> {
         Ok(self.get(workspace_id)?.guest_context())
     }
 
@@ -408,10 +414,9 @@ impl WorkspaceBroker {
         let now = now_epoch_secs();
         let table_path = self.lease_table_path(&record.locator);
         if let Some(table) = read_optional_json::<LocatorLeaseTable>(&table_path)?
-            && table
-                .leases
-                .iter()
-                .any(|lease| lease.workspace_id == workspace_id && lease.expires_at_epoch_secs > now)
+            && table.leases.iter().any(|lease| {
+                lease.workspace_id == workspace_id && lease.expires_at_epoch_secs > now
+            })
         {
             return Err(WorkspaceError::InUse(workspace_id.to_owned()));
         }
@@ -439,9 +444,8 @@ fn default_lease_policy(access_mode: WorkspaceAccess) -> WorkspaceLeasePolicy {
 }
 
 fn canonicalize_safe_dir(path: &Path) -> Result<PathBuf, WorkspaceError> {
-    let canonical = fs::canonicalize(path).map_err(|err| {
-        WorkspaceError::InvalidPath(path.display().to_string(), err.to_string())
-    })?;
+    let canonical = fs::canonicalize(path)
+        .map_err(|err| WorkspaceError::InvalidPath(path.display().to_string(), err.to_string()))?;
     if !canonical.is_dir() {
         return Err(WorkspaceError::InvalidPath(
             canonical.display().to_string(),
@@ -536,12 +540,19 @@ mod tests {
 
         // Even registering a second workspace pointing to the same folder is blocked.
         let alias = broker
-            .register_local_folder("Alias Notes", Path::new(&ws.locator), WorkspaceAccess::ReadWrite)
+            .register_local_folder(
+                "Alias Notes",
+                Path::new(&ws.locator),
+                WorkspaceAccess::ReadWrite,
+            )
             .unwrap();
         let alias_conflict = broker
             .acquire_lease_at(&alias.workspace_id, "2.r2@local.actr.alt", 60, 1010)
             .unwrap_err();
-        assert!(matches!(alias_conflict, WorkspaceError::LeaseConflict { .. }));
+        assert!(matches!(
+            alias_conflict,
+            WorkspaceError::LeaseConflict { .. }
+        ));
 
         // After lease expiry (crash recovery), Service 2 can acquire cleanly.
         let lease2 = broker

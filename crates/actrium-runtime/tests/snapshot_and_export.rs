@@ -115,7 +115,11 @@ async fn snapshot_restore_roundtrip_and_six_gate_enforcement() {
     // Ciphertext blobs must never contain plaintext.
     let workload_ct = fs::read(snap_dir.join("workload.enc")).unwrap();
     let ws_ct = fs::read(snap_dir.join("workspace.enc")).unwrap();
-    assert!(!workload_ct.windows(23).any(|w| w == b"SECRET_STORE_PAYLOAD_V1"));
+    assert!(
+        !workload_ct
+            .windows(23)
+            .any(|w| w == b"SECRET_STORE_PAYLOAD_V1")
+    );
     assert!(!ws_ct.windows(25).any(|w| w == b"SECRET_WORKSPACE_NOTES_V1"));
     assert_eq!(
         snap.workload_layer.dek_envelope.kek_id,
@@ -129,7 +133,9 @@ async fn snapshot_restore_roundtrip_and_six_gate_enforcement() {
     // Mutate live state and restore via six-gate validator.
     fs::write(&store_file, b"CORRUPTED").unwrap();
     fs::write(&ws_file, b"CORRUPTED_WS").unwrap();
-    let restored = manager.restore_snapshot(&actr_id, &snap.snapshot_id).unwrap();
+    let restored = manager
+        .restore_snapshot(&actr_id, &snap.snapshot_id)
+        .unwrap();
     assert_eq!(restored.restored_workload_files, 2);
     assert_eq!(restored.restored_workspace_files, 1);
     assert_eq!(fs::read(&store_file).unwrap(), b"SECRET_STORE_PAYLOAD_V1");
@@ -246,7 +252,9 @@ async fn three_stage_quota_and_quiesce_timeout_leave_no_residue() {
         },
     );
     let err = tight_bytes
-        .create_snapshot(manager.lifecycle(), manager.workspaces(), &actr_id, || Ok(()))
+        .create_snapshot(manager.lifecycle(), manager.workspaces(), &actr_id, || {
+            Ok(())
+        })
         .unwrap_err();
     assert!(matches!(
         err,
@@ -276,7 +284,9 @@ async fn three_stage_quota_and_quiesce_timeout_leave_no_residue() {
 
     // Commit 1 snapshot, then Stage 1 pre-flight count cap blocks BEFORE quiesce runs.
     let _first: SnapshotManifest = normal
-        .create_snapshot(manager.lifecycle(), manager.workspaces(), &actr_id, || Ok(()))
+        .create_snapshot(manager.lifecycle(), manager.workspaces(), &actr_id, || {
+            Ok(())
+        })
         .unwrap();
     let quiesce_called = AtomicBool::new(false);
     let count_err = normal

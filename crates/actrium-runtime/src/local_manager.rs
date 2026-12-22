@@ -203,7 +203,10 @@ impl LocalServiceManager {
         let signaling = Arc::new(LocalEmbeddedSignaling::new(realms.clone()));
         let workspaces = Arc::new(WorkspaceBroker::open(root.join("workspace-broker"))?);
         let snapshot_keys = Arc::new(FileSnapshotKeyStore::open(root.join("snapshot-keys"))?);
-        let snapshots = Arc::new(SnapshotManager::new(snapshot_keys, SnapshotQuota::default()));
+        let snapshots = Arc::new(SnapshotManager::new(
+            snapshot_keys,
+            SnapshotQuota::default(),
+        ));
         Ok(Self {
             lifecycle,
             realms,
@@ -305,21 +308,18 @@ impl LocalServiceManager {
 
         // Idempotent replay: if this idempotency_key already committed an
         // intent, reuse its realm_name rather than allocating a second Realm.
-        let (realm_id, realm_name) = if let Some(existing) =
-            self.lifecycle.creation_intent(&request.idempotency_key)?
-        {
-            let realm_id = existing
-                .realm_name
-                .split_once('@')
-                .map(|(id, _)| id.to_owned())
-                .ok_or_else(|| {
-                    LocalRealmError::RealmNotFound(existing.realm_name.clone())
-                })?;
-            (realm_id, existing.realm_name)
-        } else {
-            let realm = self.realms.create_realm()?;
-            (realm.realm_id, realm.realm_name)
-        };
+        let (realm_id, realm_name) =
+            if let Some(existing) = self.lifecycle.creation_intent(&request.idempotency_key)? {
+                let realm_id = existing
+                    .realm_name
+                    .split_once('@')
+                    .map(|(id, _)| id.to_owned())
+                    .ok_or_else(|| LocalRealmError::RealmNotFound(existing.realm_name.clone()))?;
+                (realm_id, existing.realm_name)
+            } else {
+                let realm = self.realms.create_realm()?;
+                (realm.realm_id, realm.realm_name)
+            };
 
         let program_release = ProgramRelease {
             publisher: request.manifest.actr.publisher.clone(),
@@ -631,7 +631,10 @@ impl LocalServiceManager {
     }
 
     /// Restore a Trashed Service with its exact original `ActrId` (AC-014).
-    pub async fn restore_service(&self, actr_id: &str) -> Result<ServiceInstance, LocalManagerError> {
+    pub async fn restore_service(
+        &self,
+        actr_id: &str,
+    ) -> Result<ServiceInstance, LocalManagerError> {
         Ok(self.lifecycle.restore(actr_id).await?)
     }
 
