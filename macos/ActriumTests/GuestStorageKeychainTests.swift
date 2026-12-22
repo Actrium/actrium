@@ -1,4 +1,5 @@
 import ActriumCore
+import CryptoKit
 import Foundation
 import Security
 import Synchronization
@@ -138,6 +139,59 @@ struct GuestStorageKeychainTests {
 
         #expect(try keychain.add(key, for: account) == true)
         #expect(try keychain.key(for: account) == key)
+    }
+
+    @Test func systemKeychainFallsBackToLegacyWhenMigrationWriteLacksEntitlement() async throws {
+        let directory = try temporaryProfile()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let stores = MockKeychainStores()
+
+        let makeUnprovisionedKeychain = {
+            SystemGuestStorageKeychain(
+                copyMatching: { query, result in
+                    let dict = query as NSDictionary
+                    let useDP = (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true
+                    if useDP {
+                        // On macOS, builds without keychain-access-groups can receive
+                        // errSecItemNotFound on Data Protection lookups and only get
+                        // errSecMissingEntitlement when attempting to write.
+                        return errSecItemNotFound
+                    }
+                    let acc = dict[kSecAttrAccount as String] as? String ?? ""
+                    if let value = stores.read(account: acc, dataProtection: false) {
+                        result?.pointee = value as CFData
+                        return errSecSuccess
+                    }
+                    return errSecItemNotFound
+                },
+                addItem: { query, _ in
+                    let dict = query as NSDictionary
+                    if (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true {
+                        return errSecMissingEntitlement
+                    }
+                    let acc = dict[kSecAttrAccount as String] as? String ?? ""
+                    let value = dict[kSecValueData as String] as? Data ?? Data()
+                    return stores.add(value, account: acc, dataProtection: false)
+                }
+            )
+        }
+
+        // First launch writes a new encrypted database with the key persisted in Legacy Keychain.
+        let initial = GuestStorageDatabase(profileDirectory: directory, keychain: makeUnprovisionedKeychain())
+        try await write(initial)
+
+        // Relaunch without Data Protection entitlement reopens the existing encrypted database
+        // using the legacy key without replacing it.
+        let account = Data(SHA256.hash(data: Data(directory.resolvingSymlinksInPath().path.utf8))).base64EncodedString()
+        let savedLegacyKey = try #require(stores.read(account: account, dataProtection: false))
+
+        let reopenedKeychain = makeUnprovisionedKeychain()
+        #expect(try reopenedKeychain.key(for: account) == savedLegacyKey)
+
+        let reopened = GuestStorageDatabase(profileDirectory: directory, keychain: reopenedKeychain)
+        #expect(try await read(reopened) == "encrypted")
+        #expect(stores.read(account: account, dataProtection: false) == savedLegacyKey)
+        #expect(stores.read(account: account, dataProtection: true) == nil)
     }
 
     @Test func systemKeychainMigrationSurfacesWriteFailures() {

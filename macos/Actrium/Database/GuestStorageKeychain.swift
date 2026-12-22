@@ -95,6 +95,11 @@ nonisolated struct SystemGuestStorageKeychain: GuestStorageKeychain {
                 switch migrateStatus {
                 case errSecSuccess:
                     return key
+                case errSecMissingEntitlement:
+                    // Local builds without keychain-access-groups can receive
+                    // errSecItemNotFound on the Data Protection lookup and only
+                    // see errSecMissingEntitlement when attempting to write.
+                    return key
                 case errSecDuplicateItem:
                     let (rereadStatus, rereadData) = readKey(for: account, useDataProtection: true)
                     guard rereadStatus == errSecSuccess else {
