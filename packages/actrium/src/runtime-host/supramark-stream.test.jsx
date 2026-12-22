@@ -24,7 +24,8 @@ mock.module('@goaskaway/supramark-engines', () => ({ getSvgViewBoxSize: mock() }
 const core = await import('@goaskaway/supramark-core/rn');
 const parse = mock();
 mock.module('@goaskaway/supramark-core', () => ({ ...core, parse }));
-const { Supramark } = await import('@goaskaway/supramark-rn');
+const { Linking } = await import('react-native');
+const { Supramark, clearSupramarkRenderCache } = await import('@goaskaway/supramark-rn');
 
 mock.module('./supramark-runtime', () => ({}));
 mock.module('keel/host/preset', () => ({ InitialScrollContent: ({ children }) => children }));
@@ -47,6 +48,7 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   schedule = createMarkdownParseScheduler()();
   parse.mockReset();
+  Linking.openURL.mockClear();
 });
 
 afterEach(async () => {
@@ -100,7 +102,6 @@ test('ignores superseded failures and retries the latest failed document', async
 });
 
 test('the default video renderer loads the poster and opens the source only on press', async () => {
-  const { Linking } = await import('react-native');
   const src = 'https://example.org/movie.mp4';
   const poster = 'https://example.org/poster.png';
   parse.mockResolvedValueOnce({
@@ -217,4 +218,53 @@ test('the Windows queue still serializes native parses across mounted messages',
   await act(async () => slow.resolve(doc('First parsed')));
   expect(parse.mock.calls.map(([text]) => text)).toEqual(['First', 'Second']);
   expect(JSON.stringify(tree.toJSON())).toContain('Second parsed');
+});
+
+test.each(hosts)('%s reports a failed message only once when streaming completes', async (_, Host) => {
+  const failure = new Error('Failed to parse');
+  const onPreviewError = mock();
+  parse.mockRejectedValue(failure);
+  const view = (markdown, sourceState) => (
+    <Host markdown={markdown} sourceState={sourceState} onPreviewError={onPreviewError} />
+  );
+  await act(async () => { tree = create(view('First', 'streaming')); });
+  await act(async () => tree.update(view('First', 'complete')));
+  expect(onPreviewError.mock.calls).toEqual([[failure]]);
+  expect(JSON.stringify(tree.toJSON())).toContain('Failed to parse');
+  await act(async () => tree.update(view('Second', 'complete')));
+  expect(onPreviewError).toHaveBeenCalledTimes(2);
+  parse.mockResolvedValueOnce(doc('Recovered'));
+  await act(async () => tree.update(view('Second', 'streaming')));
+  await act(async () => tree.update(view('Second', 'complete')));
+  expect(onPreviewError).toHaveBeenCalledTimes(3);
+});
+
+test.each([283, 284])('counts UTF-8 source and node bytes against a %i-byte cache', async maxBytes => {
+  clearSupramarkRenderCache();
+  // Each document has two 64-byte nodes and two copies of seven UTF-8 bytes.
+  const config = { options: { cache: true }, diagram: { defaultCache: { maxBytes } } };
+  parse.mockImplementation(async text => doc(text));
+  for (const markdown of ['\u4e2d\u{1f600}', '\u6587\u{1f600}', '\u4e2d\u{1f600}']) {
+    const view = <Supramark markdown={markdown} sourceState="complete" config={config} />;
+    await act(async () => {
+      if (tree) tree.update(view);
+      else tree = create(view);
+    });
+  }
+  expect(parse).toHaveBeenCalledTimes(maxBytes < 284 ? 3 : 2);
+});
+
+test.each(hosts)('%s passes image URLs and custom links to native components', async (_, Host) => {
+  const url = 'https://example.org/photo.png';
+  const href = 'example-app:open';
+  parse.mockResolvedValueOnce({ type: 'root', children: [{ type: 'paragraph', children: [
+    { type: 'link', url: href, children: [{ type: 'text', value: 'Open' }] },
+    { type: 'image', url, alt: 'Photo' },
+  ] }] });
+  await act(async () => { tree = create(<Host markdown={`[Open](${href}) ![Photo](${url})`} />); });
+  expect(tree.root.findByType('image').props.source.uri).toBe(url);
+  expect(Linking.openURL).not.toHaveBeenCalled();
+  const link = tree.root.findAllByType('text').find(node => node.props.onPress);
+  await act(async () => link.props.onPress({}));
+  expect(Linking.openURL.mock.calls).toEqual([[href]]);
 });
