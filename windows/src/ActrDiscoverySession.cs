@@ -6,7 +6,7 @@ internal sealed record ActrDiscoveryDependency(string Alias, string TargetPackag
 internal sealed record ActrDiscoveryPackage(string Reference, string ActrType, ActrDiscoveryDependency[] Dependencies);
 internal sealed record ActrDiscoveryConnection(string FrontId, string ServiceId, string Kind);
 internal sealed record ActrDiscoveryInstances(
-    string ActrType, string[] ActrIds, bool LimitReached = false, string? ErrorMessage = null);
+    string ActrType, string[] ActrIds, bool LimitReached = false, string? ErrorMessage = null, bool ManagedBinding = false);
 internal sealed record ActrDiscoveryApp(string DisplayName, string ProviderId, string ProfileSequence, string? VerifierUrl);
 internal sealed record ActrDiscoverySnapshot(
     string Realm, string FrontPackage, string PrimaryPackage, ActrDiscoveryPackage[] Packages,

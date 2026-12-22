@@ -176,9 +176,12 @@ function Contents(props: Props) {
   if (!item) return null;
   const instance = item.instances.find(i => i.id === selection.id);
   const health = instance && summary.instanceHealth.get(instance.id);
+  const source = instance?.connected ? 'Authenticated endpoint'
+    : item.lookup?.managedBinding ? 'Managed deployment binding' : 'Discovered by type';
   const missing = item.shared ? 'Shared candidates · membership unconfirmed'
     : props.discovering ? 'Discovering instances…'
-    : item.lookup?.errorMessage || (item.lookup ? 'No instances discovered' : 'Instances unchecked');
+    : item.lookup?.errorMessage || (item.lookup?.managedBinding ? 'No current managed binding'
+      : item.lookup ? 'No instances discovered' : 'Instances unchecked');
   return <>
     {!instance && !item.instances.length && <Verdict health={{ status: 'UNKNOWN' }} />}
     {health && <Verdict health={health} code={health.unavailableCode ??
@@ -195,7 +198,7 @@ function Contents(props: Props) {
     <Field label="Actr type" value={item.actrType} />
     <Field label="ActrId" value={instance?.id} />
     <Field label="Topology" value={item.active ? 'Active' : 'Inactive'} />
-    <Field label="Discovery" value={instance ? (instance.connected ? 'Authenticated endpoint' : 'Discovered by type')
+    <Field label="Discovery" value={instance ? source
       : item.instances.length ? undefined : missing} />
     <Field label="Lookup" value={item.lookup?.limitReached ? 'Instance lookup limit reached' :
       item.instances.length ? item.lookup?.errorMessage : undefined} />

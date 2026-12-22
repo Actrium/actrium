@@ -1485,6 +1485,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                 lookup: { type in
                     try await reference.discoverProfileCandidates(targetType: type, count: Self.discoveryCandidateLimit)
                 },
+                lookupBinding: { type in
+                    try await reference.discoverProfileBinding(service: connection.target, targetType: type)
+                },
                 validate: { [publishedRuntimeID] in
                     guard publishedRuntimeID.withLock({ $0 }) == connection.id,
                           reference.actrId() == front else {
@@ -1523,11 +1526,11 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     func getActrAssuranceDetail(
         in snapshot: RealmDiscoverySnapshot, actrId: String, digest: String, validate: RealmDiscoveryValidation
     ) async throws -> ActrBindings.VerifierResponse {
-        guard let front = snapshot.connection?.frontId else { throw RealmDiscoveryConnectionChanged() }
+        guard let peers = snapshot.connection else { throw RealmDiscoveryConnectionChanged() }
         let connection = try await readyConnection()
         try validate()
-        let response = await connection.reference.getActrAssuranceDetail(
-            frontId: front, actrId: actrId, expectedStateDigest: digest
+        let response = await connection.reference.getProfileAssuranceDetail(
+            frontId: peers.frontId, serviceId: peers.serviceId, actrId: actrId, expectedStateDigest: digest
         )
         try validate()
         return response
@@ -1544,6 +1547,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let kind: RealmDiscoveryConnection.Kind
         let prepareService: @Sendable (ActrBindings.ActrId) async throws -> Void
         let lookup: DiscoveryLookup
+        var lookupBinding: DiscoveryLookup? = nil
         let validate: RealmDiscoveryValidation
     }
 
@@ -1582,8 +1586,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             frontId: renderActrId(connection.front), serviceId: renderActrId(connection.service), kind: connection.kind
         )
         try await publish(.connected(peers), connection.validate)
+        // Keep ordinary route discovery for the endpoints and direct peers.
+        // Never broaden a missing downstream binding to all replicas of its type.
+        let direct = Set(profile.packages.first { $0.reference == profile.frontPackage }?
+            .dependencies.map(\.targetPackage) ?? []).union([profile.frontPackage, profile.primaryPackage])
+        let indirect: Set<String> = profile.verifier == nil ? [] :
+            Set(profile.packages.filter { !direct.contains($0.reference) }.map(\.actrType))
         let instances = try await discoverInstances(
-            packages, realm: profile.realmName, publish: publish, validate: connection.validate, lookup: connection.lookup
+            packages, realm: profile.realmName, publish: publish, connection: connection, indirect: indirect
         )
         try connection.validate()
         let snapshot = RealmDiscoverySnapshot(
@@ -1595,32 +1605,57 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     private static func discoverInstances(
         _ packages: [RealmDiscoveryPackage], realm: String, publish: @escaping DiscoveryPublisher,
-        validate: @escaping RealmDiscoveryValidation, lookup: @escaping DiscoveryLookup
+        connection: DiscoveryConnection, indirect: Set<String>
     ) async throws -> [RealmDiscoveryInstances] {
         try await withThrowingTaskGroup(of: RealmDiscoveryInstances.self) { group in
             for actrType in Set(packages.map(\.actrType)) {
                 group.addTask {
+                    var binding = indirect.contains(actrType) ? connection.lookupBinding : nil
                     do {
                         let parts = try ActriumCore.parseActrType(raw: actrType)
                         let type = ActrBindings.ActrType(publisher: parts.publisher, name: parts.name, version: parts.version)
-                        let ids = try await lookup(type)
+                        let ids: [ActrBindings.ActrId]
+                        if let lookup = binding {
+                            do {
+                                ids = try await lookup(type)
+                            } catch ActrBindings.ActrError.NotImplemented {
+                                // Only a Verifier that explicitly has no ASP permits this fallback.
+                                try Task.checkCancellation()
+                                binding = nil
+                                ids = try await connection.lookup(type)
+                            }
+                        } else {
+                            ids = try await connection.lookup(type)
+                        }
                         return RealmDiscoveryInstances(
                             actrType: actrType,
                             actrIds: Set(ids.filter { $0.realm == realm }.map(renderActrId)).sorted(),
-                            limitReached: ids.count >= Int(discoveryCandidateLimit)
+                            limitReached: ids.count >= Int(discoveryCandidateLimit),
+                            managedBinding: binding == nil ? nil : true
                         )
-                    } catch ActrBindings.ActrError.NotFound(_) {
-                        return RealmDiscoveryInstances(actrType: actrType, actrIds: [])
+                    } catch ActrBindings.ActrError.NotFound {
+                        try Task.checkCancellation()
+                        return RealmDiscoveryInstances(actrType: actrType, actrIds: [], managedBinding: binding == nil ? nil : true)
                     } catch {
                         try Task.checkCancellation()
-                        return RealmDiscoveryInstances(actrType: actrType, actrIds: [], errorMessage: error.localizedDescription)
+                        let message: String
+                        if binding == nil {
+                            message = error.localizedDescription
+                        } else if case ActrBindings.ActrError.PermissionDenied = error {
+                            message = "Managed binding inspection denied"
+                        } else {
+                            message = "Managed binding lookup unavailable"
+                        }
+                        return RealmDiscoveryInstances(
+                            actrType: actrType, actrIds: [], errorMessage: message, managedBinding: binding == nil ? nil : true
+                        )
                     }
                 }
             }
             var results: [RealmDiscoveryInstances] = []
             for try await result in group {
-                try validate()
-                try await publish(.instances(result), validate)
+                try connection.validate()
+                try await publish(.instances(result), connection.validate)
                 results.append(result)
             }
             return results.sorted { $0.actrType < $1.actrType }
