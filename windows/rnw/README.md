@@ -68,6 +68,11 @@ C# generators, packages the app, runs the Core FFI probe and writes
 unsigned installer for that version without installing or publishing it.
 Keep `target/` between runs to reuse the generators and native builds.
 
+Release CI runs the same entry point from the workflow checkout against
+the selected source commit. It supplies the version and installer name,
+uses a short RNW workspace without the local incremental option, and keeps
+the payload for the install check. CI handles checksums and publication.
+
 ## Portable Windows build
 
 Run `windows/packaging/package-rnw.ps1` from an x64 developer PowerShell
