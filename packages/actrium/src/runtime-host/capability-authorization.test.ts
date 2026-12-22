@@ -405,6 +405,9 @@ test('platform support limits calls before any prompt, independently of module g
     });
     const prompts: string[] = [];
     const auth = new CapabilityAuthorizer(state, name => { prompts.push(name); }, supported);
+    const title = auth.authorize('host:tab.setTitle');
+    if (platform === 'ios') await expect(title).rejects.toMatchObject({ code: 'capability_not_implemented' });
+    else await title;
     const topology = auth.authorize('host:tab.setActiveTopology');
     if (platform === 'macos' || platform === 'windows') await topology;
     else await expect(topology).rejects.toMatchObject({ code: 'capability_not_implemented' });

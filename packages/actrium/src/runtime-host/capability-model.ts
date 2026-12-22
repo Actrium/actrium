@@ -106,6 +106,7 @@ const policies = {
     implemented: true,
   },
   'host:tab.setTitle': {
+    platforms: ['macos', 'windows', 'android'],
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: false,

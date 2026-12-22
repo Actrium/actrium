@@ -47,6 +47,17 @@ describe('runtime capability manifest verification', () => {
     expect(result).toEqual({ ok: true, details: [] });
   });
 
+  test('accepts a stream module for uploads but rejects either method alone', () => {
+    const usage = manifestJSON({
+      imports: ['host:service-stream'],
+      hostModules: { 'service-stream': { rpc: ['send', 'closeUpload'] } },
+    });
+    expect(verifyRuntimeCapabilityManifestJSON(usage, ['host:service-stream']).ok).toBe(true);
+    for (const declaration of ['host:service-stream.send', 'host:service-stream.closeUpload']) {
+      expect(verifyRuntimeCapabilityManifestJSON(usage, [declaration]).code).toBe('capability_mismatch');
+    }
+  });
+
   test('accepts an empty hostModules manifest', () => {
     const result = verifyRuntimeCapabilityManifestJSON(
       manifestJSON({ hostModules: {} }),

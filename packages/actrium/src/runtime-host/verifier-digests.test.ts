@@ -56,7 +56,7 @@ test('Bundled Keel catalogs match each client generator and its risk policy', ()
   ), 'utf8'));
   for (const [platform, name] of [
     ['macos', 'keel-host'], ['windows', 'keel-windows-host'],
-    ['android', 'keel-mobile-host'], ['ios', 'keel-mobile-host'],
+    ['android', 'keel-android-host'], ['ios', 'keel-ios-host'],
   ]) {
     const manifest = JSON.parse(readFileSync(new URL(
       `../../../../crates/loran-platform/verifier/v1/${name}.json`, import.meta.url,
