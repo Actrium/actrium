@@ -351,7 +351,11 @@ pub async fn build_authority_router(
                 profiles,
                 packages.clone(),
                 &config.sqlite_path,
-                config.services.asp.as_ref().map(|asp| asp.database.clone()),
+                config
+                    .services
+                    .asp
+                    .as_ref()
+                    .map(|asp| super::verifier::asp_provider(asp.database.clone())),
             )
             .await?,
         );

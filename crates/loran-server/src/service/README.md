@@ -95,6 +95,20 @@ Use `actr verifier realm-config echo@loran.example` to print the verified Profil
 
 Hyper submits state evidence to `POST /verifier/v1/actr-state`. Desktop Discovery reads the signed App Profile and uses the existing discovery ACL for direct peers. For downstream dependencies it requests one exact type at a time from `POST /verifier/v1/profile-binding/query`. The Host supplies the primary instance from the verified connection. The Verifier authenticates the selected Front, checks the Profile sequence and primary discovery permission, and matches the unique running managed primary in the Realm. It follows signed aliases through the actual deployment grants, checking Actr IDs, package digests, types and fresh readiness observations. Ambiguous or stale bindings provide no instance. The response carries no route or RPC grant.
 
+For hosted indirect dependencies, enable **Inspect** explicitly in the Loran server configuration. Use the actual Realm and the exact versioned types from the signed Profile. For example, to inspect the Search instance behind Qwen, add the following rule and restart Loran.
+
+```toml
+[[services.verifier.inspection]]
+realm = "chat@example.com"
+from_type = "example.com/front@0.1.5"
+to_type = "example.com/search@0.1.2"
+permission = "allow"
+```
+
+The scope is always the current managed binding. Inspect permits reading its ID, signed conclusion and digest-bound evidence (workload, capabilities and host). Omitted rules grant nothing. A matching `permission = "deny"` wins regardless of order. Explicit Realm or instance ACL denials still block inspection. A peer allowlist that only mentions Qwen does not by itself veto inspection. Update the rule when the Front or Search version changes.
+
+Without Inspect, the hosted lookup returns no ID and downstream batch and detail reads cannot return evidence. Missing coverage stays UNKNOWN. Existing direct discovery and business calls are unchanged. Do not add Front to Search's communication allowlist for this feature.
+
 `POST /verifier/v1/application-assurance/query` batches the requested IDs. The digest-bound detail endpoint `POST /verifier/v1/actr-assurance/query` accepts the same primary and Profile sequence as an optional scope. Both recheck authorization when reading a downstream conclusion or its evidence. The original ACL continues to govern direct reads. A binding identifies a deployed target. Only a current signed conclusion can establish its precheck status.
 
 Assurance validation allows a signed issue time to be up to one second ahead of the local clock. The signed expiry is enforced without a grace period.

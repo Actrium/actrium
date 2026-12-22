@@ -25,13 +25,15 @@ use platform::{
 use sqlx::{SqliteConnection, SqlitePool};
 use std::{path::Path, sync::Arc, time::Duration};
 
+mod binding_provider;
+pub(super) use binding_provider::{BindingProvider, asp_provider};
 mod package;
 pub(super) use package::record_publication;
 mod query;
 mod state;
 
 struct Verifier {
-    asp_database: Option<std::path::PathBuf>,
+    bindings: Option<Arc<dyn BindingProvider>>,
     profiles: Arc<AppProfiles>,
     policies: Arc<platform::config::verifier::VerifierPolicies>,
     pool: SqlitePool,
@@ -120,7 +122,7 @@ pub(super) async fn router(
     profiles: Arc<AppProfiles>,
     packages: Option<PackageDistributor>,
     sqlite_path: &Path,
-    asp_database: Option<std::path::PathBuf>,
+    bindings: Option<Arc<dyn BindingProvider>>,
 ) -> anyhow::Result<Router> {
     let Some(policies) = profiles.verifier().cloned() else {
         return Ok(Router::new());
@@ -128,7 +130,7 @@ pub(super) async fn router(
     let pool = get_database().get_pool().clone();
     state::init(&pool).await?;
     let state = Arc::new(Verifier {
-        asp_database,
+        bindings,
         profiles,
         policies,
         pool,

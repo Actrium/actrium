@@ -1,6 +1,6 @@
 use super::*;
 use actr_protocol::app_profile::AppPackageSelection;
-use platform::realm::acl::ActrAcl;
+use platform::realm::acl::{ActrAcl, InspectionRule};
 use std::collections::BTreeMap;
 
 fn selection_for_front<'a>(
@@ -49,8 +49,8 @@ async fn authorize_target(
 }
 
 // Separate from route authorization. The authenticated Front must already be
-// allowed to discover the exact primary; only ASP's live, pinned grants extend
-// inspection beyond it. Re-read them for each request, including evidence.
+// allowed to discover the exact primary; a live grant and an explicit Inspect rule must
+// both match the downstream instance. Re-read them for each request, including evidence.
 type Bindings = BTreeMap<String, String>;
 
 // A permissive ACL on another replica must not turn it into evidence for a
@@ -80,28 +80,48 @@ async fn managed_bindings(
     if scope.profile_sequence != context.profile.sequence {
         return Err(Error::Changed);
     }
-    let path = server.asp_database.clone().ok_or(Error::Missing)?;
-    let realm = caller.id.realm.clone();
-    let primary = target_id(&realm, &scope.service_actr_id)?;
+    let provider = server.bindings.as_ref().ok_or(Error::Missing)?;
+    let primary = target_id(&caller.id.realm, &scope.service_actr_id)?;
     let registration = identity(conn, &primary).await?.ok_or(Error::Forbidden)?;
     authorize_target(conn, selection, caller, &primary, &registration, true).await?;
-    let sequence = scope.profile_sequence;
-    let selected = selection.clone();
-    let grants = tokio::task::spawn_blocking(move || {
-        loran_asp::store::discovery::bindings(
-            &path,
-            &realm,
-            &primary.to_string_repr(),
-            sequence,
-            &selected,
-        )
-    })
+    authorized_bindings(
+        conn,
+        provider.as_ref(),
+        &server.policies.inspection,
+        &primary,
+        scope.profile_sequence,
+        selection,
+    )
     .await
-    .map_err(unavailable)?
-    .map_err(unavailable)?;
+}
+
+async fn authorized_bindings(
+    conn: &mut SqliteConnection,
+    provider: &dyn BindingProvider,
+    rules: &[InspectionRule],
+    primary: &ActrId,
+    sequence: u64,
+    selection: &AppPackageSelection,
+) -> Result<Bindings> {
+    let realm = &primary.realm;
+    // selection_for_front has already verified the caller against this exact package.
+    let from = &selection.packages[&selection.front_package].r#type;
+    if !selection.packages.values().any(|package| {
+        ActrAcl::allows_inspection(rules, realm, from, &package.r#type)
+            && indirect(selection, &package.r#type)
+    }) {
+        return Ok(Bindings::new());
+    }
+    let grants = provider
+        .resolve(primary, sequence, selection)
+        .await
+        .map_err(unavailable)?;
     let mut bindings = Bindings::new();
     for (reference, id) in grants {
-        let kind = &selection.packages[&reference].r#type;
+        let Some(package) = selection.packages.get(&reference) else {
+            continue;
+        };
+        let kind = &package.r#type;
         // Type-keyed desktop snapshots cannot safely disambiguate aliases.
         if !indirect(selection, kind)
             || selection
@@ -113,10 +133,13 @@ async fn managed_bindings(
         {
             continue;
         }
-        let target = target_id(&caller.id.realm, &id)?;
-        if identity(conn, &target)
-            .await?
-            .is_some_and(|i| i.kind.to_program_identity() == *kind)
+        let target = target_id(realm, &id)?;
+        if ActrAcl::can_inspect_actr_on(conn, rules, realm, from, &target, kind)
+            .await
+            .map_err(unavailable)?
+            && identity(conn, &target)
+                .await?
+                .is_some_and(|i| i.kind.to_program_identity() == *kind)
         {
             bindings.insert(kind.clone(), id);
         }
@@ -207,7 +230,7 @@ pub(super) async fn actr(
     let registration = identity(&mut tx, &target).await?.ok_or(Error::Missing)?;
     if let Some(selection) = selection {
         let kind = registration.kind.to_program_identity();
-        if server.asp_database.is_some() && indirect(selection, &kind) {
+        if server.bindings.is_some() && indirect(selection, &kind) {
             let scope = request.scope.as_ref().ok_or(Error::Forbidden)?;
             let bindings = managed_bindings(server, &mut tx, &context, &caller, scope).await?;
             if bindings.get(&kind) != Some(&request.actr_id) {
@@ -276,7 +299,7 @@ pub(super) async fn application(
     // degrades the Front or directly authorized Service conclusions.
     let bindings = if !request.dependency_actr_ids.is_empty()
         && let Some(service) = &request.service_actr_id
-        && server.asp_database.is_some()
+        && server.bindings.is_some()
     {
         managed_bindings(
             server,
@@ -300,11 +323,7 @@ pub(super) async fn application(
         let item = async {
             let registration = identity(&mut tx, &id).await?.ok_or(Error::Missing)?;
             let kind = registration.kind.to_program_identity();
-            if !is_front
-                && !is_service
-                && server.asp_database.is_some()
-                && indirect(selection, &kind)
-            {
+            if !is_front && !is_service && server.bindings.is_some() && indirect(selection, &kind) {
                 if bindings.get(&kind) != Some(&name) {
                     return Err(Error::Forbidden);
                 }
@@ -355,4 +374,88 @@ pub(super) async fn application(
         application_outcome: Some(outcome),
         actrs: rows,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use platform::{config::ServicesConfig, storage::db::Database};
+
+    const SEARCH: &str = "example.com/search@0.1.2";
+    const TARGET: &str = "2.chat@example.com";
+
+    struct Deployment;
+
+    #[async_trait::async_trait]
+    impl BindingProvider for Deployment {
+        async fn resolve(
+            &self,
+            primary: &ActrId,
+            sequence: u64,
+            _: &AppPackageSelection,
+        ) -> anyhow::Result<Bindings> {
+            assert_eq!(primary.to_string_repr(), "1.chat@example.com");
+            Ok(if sequence == 1 {
+                BTreeMap::from([("worker".into(), TARGET.into())])
+            } else {
+                BTreeMap::new()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn inspection_requires_a_rule_and_a_live_binding() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let database = Database::new(dir.path()).await?;
+        let mut conn = database.get_pool().acquire().await?;
+        sqlx::raw_sql("
+            INSERT INTO realm(name, created_at) VALUES ('chat@example.com', 0);
+            INSERT INTO realm_member(realm, member_id, role, status, created_at)
+                VALUES ('chat@example.com','m','owner','active',0);
+            INSERT INTO realm_client_key(realm, key_id, public_key, member_id, registered_at)
+                VALUES ('chat@example.com','k',zeroblob(32),'m',0);
+            INSERT INTO issued_actr_identity(realm,serial_number,actr_type,member_id,client_key_id,issued_at)
+                VALUES ('chat@example.com',2,'example.com/search@0.1.2','m','k',0),
+                       ('chat@example.com',3,'example.com/search@0.1.2','m','k',0);
+        ").execute(&mut *conn).await?;
+        let selection: AppPackageSelection = serde_json::from_value(serde_json::json!({
+            "front_package":"front", "primary_package":"qwen",
+            "packages":{
+                "front":{"href":"https://example.com/f","type":"example.com/front@0.1.5","sha256":"f".repeat(64),"dependencies":{"service":"qwen"}},
+                "qwen":{"href":"https://example.com/q","type":"example.com/qwen@0.1.4","sha256":"a".repeat(64),"dependencies":{"search":"worker"}},
+                "worker":{"href":"https://example.com/s","type":SEARCH,"sha256":"b".repeat(64)}
+            }
+        }))?;
+        let config: ServicesConfig = toml::from_str(
+            r#"
+            [[verifier.inspection]]
+            realm = "chat@example.com"
+            from_type = "example.com/front@0.1.5"
+            to_type = "example.com/search@0.1.2"
+            permission = "allow"
+        "#,
+        )?;
+        let primary = ActrId::from_string_repr("1.chat@example.com")?;
+        let verifier = config.verifier.unwrap();
+        let rules = verifier.inspection.as_slice();
+        for (policy, sequence, expected) in [
+            (&[][..], 1, None),
+            (rules, 1, Some(TARGET)),
+            (rules, 2, None),
+        ] {
+            let result = authorized_bindings(
+                &mut conn,
+                &Deployment,
+                policy,
+                &primary,
+                sequence,
+                &selection,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.get(SEARCH).map(String::as_str), expected);
+            assert!(!result.values().any(|id| id == "3.chat@example.com"));
+        }
+        Ok(())
+    }
 }
