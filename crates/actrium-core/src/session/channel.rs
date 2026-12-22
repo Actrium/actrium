@@ -59,8 +59,10 @@ pub struct VerifiedChannel {
     /// Peer runtime instance.
     pub peer_runtime_instance_id: String,
 
-    /// Negotiated transport and security parameters.
+    /// Negotiated transport and security parameters (`policy_digest`).
     pub negotiation_digest: Vec<u8>,
+    /// Verified peer `actr_state_digest` bound during the channel handshake.
+    pub peer_actr_state_digest: Vec<u8>,
 }
 
 impl VerifiedChannel {
@@ -182,6 +184,13 @@ pub struct ActrChannelCertificate {
 
     /// Ed25519 signature over the canonical certificate claims.
     pub signature: Vec<u8>,
+
+    /// Policy binding captured at credential issuance.
+    pub policy_digest: Vec<u8>,
+    /// Actr state digest bound into the verified peer context.
+    pub actr_state_digest: Vec<u8>,
+    /// Fresh per runtime incarnation.
+    pub runtime_instance_id: String,
 }
 
 /// Expected audience of an Actr channel certificate.
@@ -227,10 +236,17 @@ impl ActrChannelCertificate {
             && is_present_digest(&self.actr_public_key)
             && is_present_digest(&self.noise_public_key)
             && is_present_digest(&self.actr_credential_digest)
+            && is_present_digest(&self.policy_digest)
+            && is_present_digest(&self.actr_state_digest)
             && self.signature.len() == 64
-            && [&self.actr_type, &self.member, &self.client_key]
-                .iter()
-                .all(|value| !value.is_empty())
+            && [
+                &self.actr_type,
+                &self.member,
+                &self.client_key,
+                &self.runtime_instance_id,
+            ]
+            .iter()
+            .all(|value| !value.is_empty())
     }
 }
 
@@ -418,6 +434,7 @@ mod tests {
             local_runtime_instance_id: "local1".into(),
             peer_runtime_instance_id: "peer1".into(),
             negotiation_digest: vec![0; 32],
+            peer_actr_state_digest: vec![1; 32],
         };
         assert!(channel.is_valid_at(999));
         assert!(!channel.is_valid_at(1000));
@@ -440,6 +457,9 @@ mod tests {
             audience: ACTR_CHANNEL_AUDIENCE.into(),
             expires_at_epoch_secs: 2000,
             signature: vec![0; 64],
+            policy_digest: vec![4; 32],
+            actr_state_digest: vec![5; 32],
+            runtime_instance_id: "actr1-runtime".into(),
         }
     }
 
@@ -504,6 +524,27 @@ mod tests {
                 "missing signature",
                 ActrChannelCertificate {
                     signature: Vec::new(),
+                    ..valid_certificate()
+                },
+            ),
+            (
+                "zero policy digest",
+                ActrChannelCertificate {
+                    policy_digest: vec![0; 32],
+                    ..valid_certificate()
+                },
+            ),
+            (
+                "zero Actr state digest",
+                ActrChannelCertificate {
+                    actr_state_digest: vec![0; 32],
+                    ..valid_certificate()
+                },
+            ),
+            (
+                "empty runtime instance id",
+                ActrChannelCertificate {
+                    runtime_instance_id: String::new(),
                     ..valid_certificate()
                 },
             ),

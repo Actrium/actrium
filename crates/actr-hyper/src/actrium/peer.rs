@@ -153,6 +153,7 @@ impl PeerRuntime {
 struct SessionState {
     session_id: String,
     lease_epoch: u64,
+    lease_mode: LeaseMode,
     secret: SessionSecret,
     channel: Arc<VerifiedPeerContext>,
     expires_at_epoch_secs: u64,
@@ -320,6 +321,10 @@ impl ActriumPeerSession {
         self.state.lock().await.lease_epoch
     }
 
+    pub async fn lease_mode(&self) -> LeaseMode {
+        self.state.lock().await.lease_mode
+    }
+
     #[cfg(feature = "test-utils")]
     pub async fn lease_expiry_for_test(&self) -> u64 {
         self.state.lock().await.expires_at_epoch_secs
@@ -380,7 +385,7 @@ impl ActriumPeerSession {
             runtime: self.params.runtime.clone(),
             protocol_fingerprint: self.params.protocol_fingerprint.clone(),
             tab_session_nonce: rand::random::<[u8; 32]>().to_vec(),
-            requested_lease: LeaseMode::Exclusive,
+            requested_lease: LeaseMode::Unspecified,
             requested_capabilities: self.params.requested_capabilities.clone(),
             challenge_response: Vec::new(),
         }
@@ -766,9 +771,17 @@ impl ActriumPeerSession {
         request.session_proof = resume_proof(previous.secret.as_bytes(), &request);
         let response: AttachResponse = self.session_rpc("Resume", &request, &channel).await?;
         let secret = self.verify_response(&response, &resume_digest(&request), &channel)?;
+        if previous.lease_mode != LeaseMode::Unspecified
+            && response.lease.mode != previous.lease_mode
+        {
+            return Err(ActrError::PermissionDenied(
+                "Resume response changed the session lease mode".to_string(),
+            ));
+        }
         *self.state.lock().await = SessionState {
             session_id: response.session_id.clone(),
             lease_epoch: response.lease_epoch,
+            lease_mode: response.lease.mode,
             secret,
             channel: channel.clone(),
             expires_at_epoch_secs: Self::response_expiry(&response, &channel),
@@ -808,6 +821,7 @@ impl ActriumPeerSession {
         *self.state.lock().await = SessionState {
             session_id: response.session_id.clone(),
             lease_epoch: response.lease_epoch,
+            lease_mode: response.lease.mode,
             secret,
             channel: channel.clone(),
             expires_at_epoch_secs: Self::response_expiry(&response, &channel),
@@ -995,6 +1009,7 @@ impl ActrRef {
             state: Mutex::new(SessionState {
                 session_id: String::new(),
                 lease_epoch: 0,
+                lease_mode: LeaseMode::Unspecified,
                 secret: SessionSecret::from_bytes([0; 32]),
                 channel: channel.clone(),
                 expires_at_epoch_secs: u64::MAX,
@@ -1013,6 +1028,7 @@ impl ActrRef {
         *session.state.lock().await = SessionState {
             session_id: response.session_id.clone(),
             lease_epoch: response.lease_epoch,
+            lease_mode: response.lease.mode,
             secret,
             channel: channel.clone(),
             expires_at_epoch_secs: ActriumPeerSession::response_expiry(&response, &channel),

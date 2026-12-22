@@ -1,4 +1,4 @@
-//! In-memory Front–Service Attach, exclusive lease, and request authorization.
+//! In-memory Front–Service Attach, concurrent and exclusive leases, and request authorization.
 //!
 //! The transport remains responsible for producing [`VerifiedChannel`]. This
 //! crate starts at that trust boundary and implements the application session

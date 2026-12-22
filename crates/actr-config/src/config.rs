@@ -143,6 +143,15 @@ pub struct RuntimeConfig {
     pub actrium: Option<ActriumConfig>,
 }
 
+/// Attachment concurrency policy for an Actrium Service host (`[actrium]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActriumAttachmentPolicy {
+    Exclusive,
+    #[default]
+    Concurrent,
+}
+
 /// Actrium v1 Service-host settings.
 ///
 /// v1 compatibility is exact: a Service accepts Attach from one Front
@@ -153,7 +162,11 @@ pub struct RuntimeConfig {
 pub struct ActriumConfig {
     /// Verified Front package whose Guest attaches to this Service.
     pub front_package: PathBuf,
-    /// Exclusive lease duration granted by Attach.
+    /// Concurrent (v1 default) or exclusive attachment policy.
+    pub attachment_policy: ActriumAttachmentPolicy,
+    /// Maximum concurrent Active or Grace sessions under `Concurrent`.
+    pub max_active_sessions: usize,
+    /// Lease duration granted by Attach.
     pub lease_duration: std::time::Duration,
     /// Caller heartbeat interval.
     pub heartbeat_interval: std::time::Duration,
@@ -162,6 +175,7 @@ pub struct ActriumConfig {
 }
 
 impl ActriumConfig {
+    pub const DEFAULT_MAX_ACTIVE_SESSIONS: usize = 64;
     pub const DEFAULT_LEASE_DURATION: std::time::Duration = std::time::Duration::from_secs(300);
     pub const DEFAULT_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
     pub const DEFAULT_GRACE_PERIOD: std::time::Duration = std::time::Duration::from_secs(60);

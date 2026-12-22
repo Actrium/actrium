@@ -212,6 +212,7 @@ fn service() -> InMemorySessionService {
         heartbeat_interval: std::time::Duration::from_secs(5),
         grace_period: std::time::Duration::from_secs(30),
         replay_retention: ServiceConfig::DEFAULT_REPLAY_RETENTION,
+        max_active_sessions: ServiceConfig::DEFAULT_MAX_ACTIVE_SESSIONS,
         max_replay_entries: ServiceConfig::DEFAULT_MAX_REPLAY_ENTRIES,
         max_completed_sessions: ServiceConfig::DEFAULT_MAX_COMPLETED_SESSIONS,
     };
@@ -1111,4 +1112,238 @@ async fn finish_releases_admitted_request() {
             .any(|entry| entry.key == metadata::PROOF),
         "finished request is no longer admitted"
     );
+}
+
+#[tokio::test]
+async fn concurrent_live_sessions_isolate_same_request_id_admissions_and_response_proofs() {
+    let mut config = ServiceConfig {
+        service_actr_id: service_id().to_string_repr(),
+        runtime_instance_id: "runtime-1".into(),
+        service_signing_key: service_key(),
+        allowed_front_actr_types: BTreeSet::from([front_type().to_string_repr()]),
+        program: ProgramRelease {
+            publisher: "example.com".into(),
+            name: "documents".into(),
+            version: "1.0.0".into(),
+        },
+        package_digest: vec![4; 32],
+        guest_digest: vec![5; 32],
+        protocol_fingerprint: vec![6; 32],
+        supported_runtimes: vec![actrium_runtime::Runtime {
+            actrium_version: "1".into(),
+            front_host_api: "1".into(),
+            keel_api: "1".into(),
+        }],
+        program_capabilities: BTreeSet::from([READ.to_string()]),
+        routes: BTreeMap::from([(ROUTE.to_string(), BTreeSet::from([READ.to_string()]))]),
+        attachment_policy: AttachmentPolicy::Concurrent,
+        lease_duration: std::time::Duration::from_secs(60),
+        heartbeat_interval: std::time::Duration::from_secs(5),
+        grace_period: std::time::Duration::from_secs(30),
+        replay_retention: ServiceConfig::DEFAULT_REPLAY_RETENTION,
+        max_active_sessions: 4,
+        max_replay_entries: ServiceConfig::DEFAULT_MAX_REPLAY_ENTRIES,
+        max_completed_sessions: ServiceConfig::DEFAULT_MAX_COMPLETED_SESSIONS,
+    };
+    let second_front_id = ActrId {
+        realm: "test@example.com".into(),
+        serial_number: 9,
+    };
+    let second_front_key = SigningKey::from_bytes(&[33; 32]);
+    config
+        .allowed_front_actr_types
+        .insert(front_type().to_string_repr());
+    let policies = ServicePolicies {
+        membership: Arc::new(TestPolicies),
+        authorize_attach: Arc::new(TestPolicies),
+        authorize_takeover: Arc::new(TestPolicies),
+        authorize_request: Arc::new(TestPolicies),
+        privacy: Arc::new(TestPolicies),
+        quota: Arc::new(TestPolicies),
+    };
+    let session_service = InMemorySessionService::new(config, policies).unwrap();
+    let shared = Arc::new(PeerShared::default());
+    let (registry, guard) = ActriumServiceRegistry::new(session_service, shared);
+
+    let first_ctx = service_context();
+    let mut second_ctx_raw =
+        (*peer_context(&service_id(), &second_front_id, &second_front_key)).clone();
+    second_ctx_raw.channel_id = "channel-2".into();
+    second_ctx_raw.peer_member = "member-2".into();
+    second_ctx_raw.peer_client_key = "key-2".into();
+    let second_ctx = Arc::new(second_ctx_raw);
+
+    let mut first_attach = attach_request(&first_ctx);
+    first_attach.requested_lease = actrium_runtime::LeaseMode::Unspecified;
+    sign_attach_request(&mut first_attach, &front_key());
+    let first_env = RpcEnvelope {
+        request_id: "attach-1".into(),
+        route_key: "actrium.session.v1.SessionRegistry.Attach".into(),
+        direction: Some(Direction::Request as i32),
+        payload: Some(Bytes::from(serde_json::to_vec(&first_attach).unwrap())),
+        ..Default::default()
+    };
+    let first_bytes = registry
+        .dispatch(
+            crate::lifecycle::SessionMethod::Attach,
+            dispatch_request(&first_env, Some(first_ctx.clone())),
+        )
+        .await
+        .unwrap();
+    let first: AttachResponse = serde_json::from_slice(&first_bytes).unwrap();
+    let first_secret = SessionSecret::from_bytes(first.session_secret.clone().try_into().unwrap());
+
+    let mut second_attach = attach_request(&second_ctx);
+    second_attach.attach_id = "attach-2".into();
+    second_attach.front_actr_id = second_front_id.to_string_repr();
+    second_attach.tab_session_nonce = vec![99; 32];
+    second_attach.requested_lease = actrium_runtime::LeaseMode::Concurrent;
+    sign_attach_request(&mut second_attach, &second_front_key);
+    let second_env = RpcEnvelope {
+        request_id: "attach-2".into(),
+        route_key: "actrium.session.v1.SessionRegistry.Attach".into(),
+        direction: Some(Direction::Request as i32),
+        payload: Some(Bytes::from(serde_json::to_vec(&second_attach).unwrap())),
+        ..Default::default()
+    };
+    let second_bytes = registry
+        .dispatch(
+            crate::lifecycle::SessionMethod::Attach,
+            dispatch_request(&second_env, Some(second_ctx.clone())),
+        )
+        .await
+        .unwrap();
+    let second: AttachResponse = serde_json::from_slice(&second_bytes).unwrap();
+    let second_secret =
+        SessionSecret::from_bytes(second.session_secret.clone().try_into().unwrap());
+
+    assert_eq!(first.lease.mode, actrium_runtime::LeaseMode::Concurrent);
+    assert_eq!(second.lease.mode, actrium_runtime::LeaseMode::Concurrent);
+    assert_ne!(first.session_id, second.session_id);
+
+    // Both live sessions send the exact same request_id concurrently.
+    let first_call = signed_business_request_on_channel(
+        &first,
+        &first_secret,
+        ROUTE,
+        "call-1",
+        b"first payload".to_vec(),
+        &first_ctx.channel_id,
+    );
+    let second_call = signed_business_request_on_channel(
+        &second,
+        &second_secret,
+        ROUTE,
+        "call-1",
+        b"second payload".to_vec(),
+        &second_ctx.channel_id,
+    );
+    guard
+        .check(dispatch_request(&first_call, Some(first_ctx)))
+        .await
+        .expect("first concurrent session request admitted");
+    guard
+        .check(dispatch_request(&second_call, Some(second_ctx)))
+        .await
+        .expect("second concurrent session request with same request_id admitted");
+
+    let mut first_response = RpcEnvelope {
+        request_id: "call-1".into(),
+        route_key: ROUTE.into(),
+        direction: Some(Direction::Response as i32),
+        payload: Some(Bytes::from_static(b"reply-for-first")),
+        metadata: response_metadata(&first_call),
+        ..Default::default()
+    };
+    guard
+        .authenticate_response(&mut first_response)
+        .await
+        .unwrap();
+    guard
+        .finish("call-1", IncomingMetadata::new(&first_call.metadata))
+        .await
+        .unwrap();
+
+    // Finishing the first session's `call-1` leaves the second session's
+    // `call-1` response signing intact, and each proof verifies only under its
+    // own session secret.
+    let mut second_response = RpcEnvelope {
+        request_id: "call-1".into(),
+        route_key: ROUTE.into(),
+        direction: Some(Direction::Response as i32),
+        payload: Some(Bytes::from_static(b"reply-for-second")),
+        metadata: response_metadata(&second_call),
+        ..Default::default()
+    };
+    guard
+        .authenticate_response(&mut second_response)
+        .await
+        .unwrap();
+
+    let extract_proof = |env: &RpcEnvelope| -> Vec<u8> {
+        hex::decode(
+            &env.metadata
+                .iter()
+                .find(|entry| entry.key == metadata::PROOF)
+                .expect("response carries proof")
+                .value,
+        )
+        .unwrap()
+    };
+    let first_proof = extract_proof(&first_response);
+    let second_proof = extract_proof(&second_response);
+
+    let response_check =
+        |call: &RpcEnvelope, session_id: &str, epoch: u64, channel_id: &str, body: &[u8]| {
+            let meta = IncomingMetadata::new(&call.metadata);
+            BusinessRequest {
+                session_id: session_id.to_string(),
+                lease_epoch: epoch,
+                service_actr_id: service_id().to_string_repr(),
+                channel_id: channel_id.to_string(),
+                route: ROUTE.to_string(),
+                capability: READ.to_string(),
+                request_id: "call-1".to_string(),
+                issued_at: meta.get_u64(metadata::ISSUED_AT).unwrap().unwrap(),
+                deadline: meta.get_u64(metadata::DEADLINE).unwrap().unwrap(),
+                kind: MessageKind::Response,
+                idempotency_key: None,
+                payload: body.to_vec(),
+                proof: Vec::new(),
+            }
+        };
+    let first_verify_input = response_check(
+        &first_call,
+        &first.session_id,
+        first.lease_epoch,
+        "channel-1",
+        b"reply-for-first",
+    );
+    let second_verify_input = response_check(
+        &second_call,
+        &second.session_id,
+        second.lease_epoch,
+        "channel-2",
+        b"reply-for-second",
+    );
+    assert!(verify_request_proof(
+        first_secret.as_bytes(),
+        &first_verify_input,
+        &first_proof
+    ));
+    assert!(!verify_request_proof(
+        second_secret.as_bytes(),
+        &first_verify_input,
+        &first_proof
+    ));
+    assert!(verify_request_proof(
+        second_secret.as_bytes(),
+        &second_verify_input,
+        &second_proof
+    ));
+    assert!(!verify_request_proof(
+        first_secret.as_bytes(),
+        &second_verify_input,
+        &second_proof
+    ));
 }

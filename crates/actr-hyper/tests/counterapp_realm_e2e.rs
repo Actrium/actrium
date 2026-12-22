@@ -358,11 +358,12 @@ fn service_config(
         supported_runtimes: vec![metadata.runtime.clone()],
         program_capabilities: BTreeSet::from([SERVICE_CAPABILITY.to_string()]),
         routes: metadata.routes.clone(),
-        attachment_policy: AttachmentPolicy::Exclusive,
+        attachment_policy: AttachmentPolicy::Concurrent,
         lease_duration: Duration::from_secs(300),
         heartbeat_interval: Duration::from_secs(30),
         grace_period: Duration::from_secs(60),
         replay_retention: ServiceConfig::DEFAULT_REPLAY_RETENTION,
+        max_active_sessions: ServiceConfig::DEFAULT_MAX_ACTIVE_SESSIONS,
         max_replay_entries: ServiceConfig::DEFAULT_MAX_REPLAY_ENTRIES,
         max_completed_sessions: ServiceConfig::DEFAULT_MAX_COMPLETED_SESSIONS,
     }
