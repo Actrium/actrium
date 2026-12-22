@@ -147,11 +147,11 @@ Realm 用 `primary_package` 和 `front_package` 从 `packages` 中选择 Service
 ```text
 Tab 1 ── 0..1 Live Front Actr
 Live Front Actr 1 ── 1 Service
-Service 1 ── 0..1 Active Front Lease（v1 exclusive）
+Service 1 ── 0..N Active Front Leases（v1 默认 concurrent；exclusive 策略下为 0..1）
 Service 1 ── 0..1 Workspace
 ```
 
-同一个 Service 在时间上可以先后被多个 Front Actr 重连；这不是同一时刻的运行时基数。v1 默认会话策略为 `exclusive`，同一时刻只授予一个交互 Front 主租约。
+同一个 Service 在时间上可以被先后重连，在运行时也可按策略同时接受多个获授权的 Front Actr 会话。v1 默认会话策略为 `concurrent`（每个 Front 持有各自独立认证的通道与独立 HMAC 租约）；仅业务上确需单人独占操作台的 Service 显式声明 `exclusive`。
 
 ### 3.2 为什么不定义全局严格双射
 
@@ -167,15 +167,16 @@ Service 1 ── 0..1 Workspace
 
 > Front 始终只面对一个 Service；Service 独立存在，并接受经过授权的新 Front 会话。
 
-### 3.3 独占与共享
+### 3.3 并发与独占
 
-Actrium v1 的会话策略为 `exclusive`。
+Actrium v1 的默认会话策略为 `concurrent`，并支持按 Service 显式声明 `exclusive`。
 
-- 本机已打开同一 Service 时，打开相同 Realm 链接聚焦已有 Tab；
-- 另一设备请求连接时，Service 可拒绝、等待租约到期或触发用户确认的接管；
+- 在 `concurrent` 下，多个获授权 Front（跨设备、多成员，或本机显式新开 Tab / 刷新平滑交接）各自建立双向认证通道与独立的 Attach 租约（独立 `session_secret` 与按角色裁剪的 capability 上限）；唯一的 Service Actr 仍是底层 Workspace `exclusive-writer` 绑定的唯一持有者，负责串行化或仲裁业务写操作；
+- 本机已打开同一 Service 时，点击相同 Realm 链接默认仍聚焦已有 Tab；
+- 当 Service 显式声明 `exclusive` 且租约已被占用时，新连接会收到 `SESSION_OCCUPIED`，调用方可拒绝、等待租约到期或发起经授权的 `Takeover`；
 - 网络中断后有有限 lease grace period，防止瞬时断线被误判为释放。
 
-`shared` 是后续能力，需要额外定义多会话权限、并发写、焦点和协作状态，不作为 v1 隐式行为。
+`concurrent` 定义的是多 Front 独立认证准入与消息级完整性；应用层实时协同 UI 状态（如共享光标、焦点同步或 CRDT 合并）由 Service 业务逻辑自行定义，不作为 Host 隐式行为。
 
 ## 4. 身份、类型与实例
 

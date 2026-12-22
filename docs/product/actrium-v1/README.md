@@ -50,7 +50,7 @@ But it depends on three foundational capabilities that must be completed first:
 | D-001 | Every app Tab that is loading, running or foreground-suspended runs exactly one Front Actr; a dormant Tab that has been discarded by the Shell but retained can have no live Actr. |
 | D-002 | Every Front Actr, while running, is bound to exactly that instance's Service. It may be temporarily zero during creation/connection. |
 | D-003 | "1:1" is the sole binding from the live Front's point of view, not a permanent bijection between a Service and historical Tabs; a Service lives independently and can be reconnected by a new Front. |
-| D-004 | v1 defaults to an exclusive interactive session; opening the same instance's link again on this device focuses the existing Tab first. Shared sessions are a later, explicit capability. |
+| D-004 | v1 defaults to concurrent per-Front authenticated Attach sessions (`concurrent`), retaining explicit `exclusive` leases only for stateful/single-operator Services; opening the same instance's link again on this device focuses the existing Tab by default. Real-time collaborative UI state (such as shared cursors) remains application-defined. |
 | D-005 | A Service binds zero or one Workspace; a program that needs multiple Actrs has them orchestrated by the Service within the same Realm. |
 | D-006 | Actrium provides the native Front Host. The Publisher supplies the Keel Guest and Service Workloads with their resources and declarations. |
 | D-007 | In v1, third-party Front Guests only support the Keel JS Guest, and it is fixed to a QuickJS backend with a hard timeout and heap cap. |

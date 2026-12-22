@@ -204,7 +204,7 @@ Creation proceeds in the order "holder authorization → pending Realm → sign 
 4. Via the Actr Facility Provider in the App Profile, find the Service in that Realm whose Actr type matches the signed reference.
 5. Complete mutual identity and challenge verification;
 6. Negotiate the Front–Service contract;
-7. Obtain the exclusive lease;
+7. Obtain a session lease (`concurrent` by default, or `exclusive` per Service policy);
 8. Load the Keel Guest.
 
 ### 6.2 Reopening locally
@@ -212,13 +212,13 @@ Creation proceeds in the order "holder authorization → pending Realm → sign 
 If an active Tab already has this instance open:
 
 - Focus the existing Tab by default;
-- When the user explicitly chooses "open in new Tab", v1 warns that the instance is an exclusive session;
+- When the user explicitly chooses "open in new Tab", a `concurrent` Service opens a new Front Actr and independent Attach session to the same Service, whereas an `exclusive` Service warns that the instance uses an exclusive session;
 - No second Service is created;
 - It is not replaced by a Service of the same type.
 
-### 6.3 Occupied remotely
+### 6.3 Occupied remotely (`exclusive` Services)
 
-The page shows:
+When a Service configured with an `exclusive` attachment policy is already held by another Front, the page shows:
 
 - The public name of the device currently occupying the session;
 - The lease's expected expiry;

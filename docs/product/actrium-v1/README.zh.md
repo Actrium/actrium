@@ -50,7 +50,7 @@ Tab
 | D-001 | 每个处于加载、运行或前台暂停状态的应用 Tab 恰好运行一个 Front Actr；被 Shell 丢弃但仍保留的 dormant Tab 可以没有 live Actr。 |
 | D-002 | 每个 Front Actr 在运行态恰好绑定该实例的 Service。创建/连接过程中允许暂时为零。 |
 | D-003 | 「1:1」是 live Front 视角的唯一绑定，不是 Service 与历史 Tab 的永久双射；Service 独立存活并可被新 Front 重连。 |
-| D-004 | v1 默认采用独占交互会话；同一实例的链接在本机再次打开时优先聚焦已有 Tab。共享会话是后续显式能力。 |
+| D-004 | v1 默认采用每 Front 独立认证的并发 Attach 会话（`concurrent`），仅对显式需要单操作台/单写者独占的 Service 保留 `exclusive` 租约；同一实例的链接在本机再次打开时默认仍聚焦已有 Tab。应用层实时协同状态（如共享光标）由应用自行定义。 |
 | D-005 | Service 绑定零个或一个 Workspace；需要多 Actr 的程序由 Service 在同一 Realm 内编排。 |
 | D-006 | Actrium 提供原生 Front Host。Publisher 提供 Keel Guest 和 Service Workload，以及各自的资源和声明。 |
 | D-007 | v1 第三方 Front Guest 只开放 Keel JS Guest，并固定使用具备硬超时和堆上限的 QuickJS 后端。 |
