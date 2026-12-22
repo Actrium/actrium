@@ -1,7 +1,6 @@
 package io.actrium.app
 
 import android.app.Application
-import io.actrium.app.core.CellularDns
 import io.actrium.app.renderer.RendererGuestPackage
 import com.th3rdwave.safeareacontext.SafeAreaContextPackage
 import com.facebook.react.PackageList
@@ -12,7 +11,6 @@ import com.facebook.react.ReactPackage
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.load
 import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
 import com.facebook.react.defaults.DefaultReactNativeHost
-import com.facebook.react.modules.network.OkHttpClientProvider
 import com.facebook.react.soloader.OpenSourceMergedSoMapping
 import com.facebook.soloader.SoLoader
 
@@ -54,14 +52,6 @@ class MainApplication : Application(), ReactApplication {
             android.system.Os.unsetenv("ACTRIUM_HOST_APK")
         }
         SoLoader.init(this, OpenSourceMergedSoMapping)
-        // RN networking prefers IPv4 over IPv6 in every process. Installing a
-        // client factory keeps the behavior of the removed OkHttp DNS bytecode
-        // transform without a custom buildSrc plugin.
-        OkHttpClientProvider.setOkHttpClientFactory {
-            OkHttpClientProvider.createClientBuilder(applicationContext)
-                .dns(CellularDns())
-                .build()
-        }
         if (BuildConfig.IS_NEW_ARCHITECTURE_ENABLED) {
             // If you opted-in for the New Architecture, we load the native entry point for this app.
             load()
