@@ -157,6 +157,9 @@ test.each([
   '@startuml\nAlice -> Bob: <i\\\nmg:/tmp/private.png>\n@enduml',
   '@startuml\nAlice -> Bob:   \n@enduml',
   '@startuml\nAlice -> Bob: Hello: Bob\n@enduml',
+  '@startuml\nBob --> Alice\uff1a return\n@enduml',
+  '@startuml\nBob --> Alice: \uff08return\uff09 %getenv("HOME")\n@enduml',
+  '@startuml\nparticipant "Alice\uff08A\uff09"\n@enduml',
 ])('blocks unsafe PlantUML at the native adapter', code => {
   expect(() => plantuml.render(code)).toThrow('Unsupported Guest PlantUML diagram.');
   expect(nativeRender).not.toHaveBeenCalled();
@@ -166,6 +169,10 @@ test.each([
   '@startuml\nparticipant Alice\nAlice -> Bob: Hello!\n@enduml',
   '@startuml\nAlice -> Bob \t: \t Cafe\u0301 (ready)!\n@enduml',
   '@startuml\nclass Client\nclass Service\nClient --> Service\n@enduml',
+  // language-allow: Original sequence diagram with full-width parentheses in the return label.
+  '@startuml\nBob -> Alice : 同步消息\nBob --> Alice : 虚线（返回）\nBob ->> Alice : 细箭头\n@enduml',
+  // language-allow: Exercise every supported Chinese punctuation mark in a message label.
+  '@startuml\nAlice -> Bob: 【通知】“你好，世界！”‘确认’：《指南》；甲、乙（选一）…—继续？完成。\n@enduml',
 ])('renders plain PlantUML declarations and relationships', async (code) => {
   await plantuml.render(code, {});
   expect(nativeRender).toHaveBeenCalledWith(code, {});
