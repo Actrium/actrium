@@ -104,7 +104,7 @@
     },
     {
       "workload_profile": "actr.container/1",
-      "catalog_digest": "62940dc8802b35923054e41378504b1995f6faae2471e88fdec05778b51bb87e",
+      "catalog_digest": "bbe2847af332b23adf90b4302c0903c0b7b3970c862e9ad0a6942d30238d836b",
       "capability_classes": {
         "actr.call": "NO_EGRESS",
         "actr.receive": "NO_EGRESS",

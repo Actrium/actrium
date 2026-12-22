@@ -217,6 +217,25 @@ impl Context for GuestContext {
         .await
     }
 
+    async fn https_exchange(
+        &self,
+        alias: &str,
+        request: wire::HttpExchangeRequest,
+    ) -> ActrResult<wire::HttpExchangeResponse> {
+        let reply = self
+            .request(
+                HostOperation::HttpsExchange,
+                HostRequest {
+                    alias: alias.into(),
+                    payload: request.encode_to_vec(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        wire::HttpExchangeResponse::decode(reply)
+            .map_err(|_| ActrError::DecodeFailure("invalid HTTPS exchange response".into()))
+    }
+
     async fn https_stream_open(&self, alias: &str, body: Bytes) -> ActrResult<String> {
         let handle = self
             .request(

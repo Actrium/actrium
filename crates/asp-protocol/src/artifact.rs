@@ -172,13 +172,18 @@ impl NetworkGrants {
             );
             return Ok(());
         }
-        if bound_url.is_none() && rule.method == "GET" && rule.data_classes == ["public"] {
+        if rule.query_policy.is_none()
+            && bound_url.is_none()
+            && rule.method == "GET"
+            && rule.data_classes == ["public"]
+        {
             self.public_https.insert(alias.into(), rule.url.clone());
             return Ok(());
         }
         self.http_terminals.insert(
             alias.into(),
             ManagedHttpTerminal {
+                query_policy_sha256: rule.query_policy.as_ref().map(|policy| policy.digest()),
                 url: url.into(),
                 method: rule.method.clone(),
                 data_classes: rule.data_classes.clone(),

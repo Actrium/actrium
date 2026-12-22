@@ -130,6 +130,18 @@ pub trait Context: Clone + MaybeSendSync + 'static {
         ))
     }
 
+    /// Exchange an HTTP message using a signed HTTPS origin or a legacy GET query policy.
+    #[cfg(feature = "oci-guest")]
+    async fn https_exchange(
+        &self,
+        _alias: &str,
+        _request: actr_protocol::oci::HttpExchangeRequest,
+    ) -> ActrResult<actr_protocol::oci::HttpExchangeResponse> {
+        Err(ActrError::PermissionDenied(
+            "HTTPS exchange unavailable".into(),
+        ))
+    }
+
     /// Reserve an SSE response through a signed HTTPS alias and return its Host handle.
     ///
     /// The first valid read starts the upstream request. An unused handle expires

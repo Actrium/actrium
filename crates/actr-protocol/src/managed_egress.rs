@@ -66,6 +66,8 @@ pub struct ManagedActrEgress {
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManagedHttpTerminal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_policy_sha256: Option<String>,
     pub url: String,
     pub method: String,
     pub data_classes: Vec<String>,
