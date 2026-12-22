@@ -605,6 +605,7 @@ async fn transfer(
         send_https(
             &rule,
             body,
+            false,
             |may_have_side_effects| access.prepare_dispatch(may_have_side_effects),
             headers,
             #[cfg(test)]

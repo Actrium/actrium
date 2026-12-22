@@ -10,6 +10,9 @@ use crate::{
     ActrPackageManifest, COMPONENT_PROFILE_V1, PackError, PackageFileEntry, util::sha256_hex,
 };
 
+mod query;
+pub use query::QueryPolicy;
+
 pub const PRIVACY_CONTRACT_PATH: &str = "contracts/privacy.toml";
 pub const HTTPS_CAPABILITY: &str = "net.https";
 pub const HTTP_CAPABILITY: &str = "net.http";
@@ -49,12 +52,18 @@ impl EgressPermissions {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct HttpsPermission {
+    /// Opt in to JSON for a single, buffered HTTPS POST.
+    #[serde(default)]
+    pub json_body: bool,
+    #[serde(default)]
+    pub query_policy: Option<QueryPolicy>,
     #[serde(default)]
     pub url: String,
     #[serde(default)]
     pub destination: Option<DestinationMode>,
     #[serde(default)]
     pub scheme: Option<HttpScheme>,
+    #[serde(default)]
     pub method: String,
     pub required: bool,
     pub data_classes: Vec<String>,
@@ -100,7 +109,53 @@ pub enum DestinationMode {
     Deployment,
 }
 
+/// Internal grant marker. This is never sent as the HTTP request method.
+pub const ORIGIN_METHOD: &str = "*";
+
+pub fn normalize_https_origin(input: &str) -> Result<String, PackError> {
+    let url = validate_destination(input, HttpScheme::Https)?;
+    if url.scheme() != "https"
+        || url.path() != "/"
+        || url.query().is_some()
+        || input
+            .strip_prefix("https://")
+            .is_none_or(|s| s.strip_suffix('/').unwrap_or(s).contains('/'))
+    {
+        return Err(invalid("expected an HTTPS origin without path or query"));
+    }
+    Ok(url.to_string())
+}
+
 impl HttpsPermission {
+    pub fn is_origin(&self) -> bool {
+        self.method == ORIGIN_METHOD
+    }
+
+    /// Parse once and compare the entire canonical origin, including scheme and port.
+    pub fn resolve_origin_url(&self, target: &str) -> Result<String, PackError> {
+        if !self.is_origin()
+            || target.len() > 16384
+            || target.contains('\\')
+            || target.chars().any(|c| c.is_control() || c.is_whitespace())
+            || !target
+                .strip_prefix("https://")
+                .and_then(|s| s.split(['/', '?', '#']).next())
+                .is_some_and(|authority| !authority.is_empty() && !authority.contains('@'))
+        {
+            return Err(invalid("invalid HTTPS exchange target"));
+        }
+        let target = url::Url::parse(target).map_err(|_| invalid("invalid HTTPS exchange URL"))?;
+        let origin = url::Url::parse(&self.url).map_err(|_| invalid("invalid HTTPS origin"))?;
+        if target.origin() != origin.origin()
+            || target.fragment().is_some()
+            || !target.username().is_empty()
+            || target.password().is_some()
+        {
+            return Err(invalid("request outside signed HTTPS origin"));
+        }
+        Ok(target.into())
+    }
+
     pub fn http_scheme(&self) -> HttpScheme {
         self.scheme.unwrap_or_else(|| {
             if self.url.starts_with("http://") {
@@ -156,6 +211,8 @@ struct ActrEdge {
 
 #[derive(Deserialize)]
 struct HttpsTerminal {
+    #[serde(default)]
+    origin: Option<String>,
     alias: String,
     source: String,
     #[serde(flatten)]
@@ -266,8 +323,18 @@ fn parse_privacy_contract(raw: &[u8], actr_type: &str) -> Result<EgressPermissio
     let doc: ContractDocument = toml::from_str(source)
         .map_err(|error| invalid(format!("invalid Privacy Contract: {error}")))?;
     let contract = doc.privacy_contract;
-    if !matches!(contract.schema_version, 1 | 2) || contract.release_id != actr_type {
+    if !matches!(contract.schema_version, 1..=4) || contract.release_id != actr_type {
         return Err(invalid("Privacy Contract does not match selected Service"));
+    }
+    if contract.schema_version < 3
+        && contract
+            .terminals
+            .iter()
+            .any(|t| t.permission.query_policy.is_some())
+    {
+        return Err(invalid(
+            "parameterized queries require Privacy Contract schema 3",
+        ));
     }
     if contract.schema_version == 1
         && contract.terminals.iter().any(|terminal| {
@@ -340,9 +407,31 @@ impl Contract {
             }
         }
 
-        for terminal in self.terminals {
+        for mut terminal in self.terminals {
             let source = role_actr_type(&roles, &terminal.source)?;
-            validate_https(&terminal.alias, &terminal.permission)?;
+            if let Some(origin) = terminal.origin {
+                let rule = &mut terminal.permission;
+                if self.schema_version != 4
+                    || !valid_alias(&terminal.alias)
+                    || !valid_data_classes(&rule.data_classes)
+                    || !rule.url.is_empty()
+                    || !rule.method.is_empty()
+                    || rule.scheme.is_some()
+                    || rule.destination.is_some()
+                    || rule.query_policy.is_some()
+                    || rule.bearer
+                    || rule.json_body
+                    || rule.streaming
+                {
+                    return Err(invalid("HTTPS origin requires a standalone v4 terminal"));
+                }
+                // The deployment wire format already matches (URL, method) exactly.
+                // Only an origin declaration can issue the reserved wildcard grant.
+                rule.url = normalize_https_origin(&origin)?;
+                rule.method = ORIGIN_METHOD.into();
+            } else {
+                validate_https(&terminal.alias, &terminal.permission)?;
+            }
             if source == self.release_id
                 && permissions
                     .https
@@ -392,6 +481,25 @@ fn valid_data_classes(classes: &[String]) -> bool {
 }
 
 fn validate_https(alias: &str, rule: &HttpsPermission) -> Result<(), PackError> {
+    if rule.json_body
+        && (rule.method != "POST" || rule.http_scheme() != HttpScheme::Https || rule.streaming)
+    {
+        return Err(invalid("json_body requires a buffered HTTPS POST"));
+    }
+    if let Some(query) = &rule.query_policy {
+        if rule.method != "GET"
+            || rule.http_scheme() != HttpScheme::Https
+            || rule.streaming
+            || rule.bearer
+            || rule.destination.is_some()
+            || rule.url.contains('?')
+        {
+            return Err(invalid(
+                "query policy requires a fixed HTTPS GET without query or credentials",
+            ));
+        }
+        query.validate()?;
+    }
     if rule.streaming && rule.http_scheme() != HttpScheme::Https {
         return Err(invalid(format!(
             "streaming terminal {alias} requires HTTPS"
@@ -661,6 +769,123 @@ mod tests {
     use super::*;
     use crate::{ActrPackOptions, pack_actr_package, verify_actr_package};
     use ed25519_dalek::SigningKey;
+
+    #[test]
+    fn https_origin_is_exact_and_does_not_constrain_paths_or_queries() {
+        let service = "example.org/search@0.1.0";
+        let contract = r#"
+[privacy_contract]
+schema_version = 4
+release_id = "example.org/search@0.1.0"
+[[privacy_contract.actr_role]]
+role = "search"
+actr_type = "example.org/search@0.1.0"
+[[privacy_contract.terminal]]
+source = "search"
+alias = "search"
+origin = "https://search.example.org"
+data_classes = ["private"]
+required = true
+"#;
+        let rules = parse_privacy_contract(contract.as_bytes(), service).unwrap();
+        let grant = &rules.https["search"];
+        assert!(grant.is_origin());
+        assert_eq!(grant.url, "https://search.example.org/");
+        for valid in [
+            "https://search.example.org:443/api?q=*&q=2",
+            "https://SEARCH.example.org/x/y?lang=zh",
+        ] {
+            assert!(grant.resolve_origin_url(valid).is_ok());
+        }
+        for bad in [
+            "http://search.example.org/a",
+            "https://search.example.org:8443/",
+            "https://search.example.org.bad.test/",
+            "https://sub.search.example.org/",
+            "https://@search.example.org/",
+            "https://user@search.example.org/",
+            "https://search.example.org/#fragment",
+            "//search.example.org",
+        ] {
+            assert!(grant.resolve_origin_url(bad).is_err(), "{bad}");
+        }
+        for invalid in [
+            contract.replace("schema_version = 4", "schema_version = 3"),
+            contract.replace("https://", "http://"),
+            contract.replace("search.example.org", "search.example.org/path"),
+            format!("{contract}method = \"GET\""),
+            format!("{contract}bearer = true"),
+            format!("{contract}url = \"https://search.example.org/\""),
+        ] {
+            assert!(parse_privacy_contract(invalid.as_bytes(), service).is_err());
+        }
+    }
+
+    #[test]
+    fn signed_queries_require_v3_and_an_unbound_https_get() {
+        let service = "example.org/search@0.1.0";
+        let contract = r#"
+[privacy_contract]
+schema_version = 3
+release_id = "example.org/search@0.1.0"
+[[privacy_contract.actr_role]]
+role = "search"
+actr_type = "example.org/search@0.1.0"
+[[privacy_contract.terminal]]
+source = "search"
+alias = "search"
+url = "https://search.example.org/web"
+method = "GET"
+data_classes = ["private"]
+required = true
+[privacy_contract.terminal.query_policy]
+max_response_bytes = 65536
+parameters = { q = { type = "utf8", required = true, max_bytes = 64 } }
+"#;
+        let rules = parse_privacy_contract(contract.as_bytes(), service).unwrap();
+        assert!(rules.https["search"].query_policy.is_some());
+        for invalid in [
+            contract.replace("schema_version = 3", "schema_version = 2"),
+            contract.replace("GET", "POST"),
+            contract.replace("/web", "/web?q=fixed"),
+            contract.replace("https://", "http://"),
+            contract.replace("source =", "bearer = true\nsource ="),
+            contract.replace("source =", "streaming = true\nsource ="),
+            contract.replace("65536", "1048577"),
+        ] {
+            assert!(parse_privacy_contract(invalid.as_bytes(), service).is_err());
+        }
+    }
+
+    #[test]
+    fn json_body_is_limited_to_buffered_https_posts() {
+        let service = "example.org/search@0.1.0";
+        let contract = r#"
+[privacy_contract]
+schema_version = 2
+release_id = "example.org/search@0.1.0"
+[[privacy_contract.actr_role]]
+role = "search"
+actr_type = "example.org/search@0.1.0"
+[[privacy_contract.terminal]]
+source = "search"
+alias = "search"
+url = "https://search.example.org/v1/tools/search"
+method = "POST"
+data_classes = ["private"]
+required = true
+json_body = true
+"#;
+        let rules = parse_privacy_contract(contract.as_bytes(), service).unwrap();
+        assert!(rules.https["search"].json_body);
+        for invalid in [
+            contract.replace("POST", "GET"),
+            contract.replace("https://", "http://"),
+            format!("{contract}streaming = true"),
+        ] {
+            assert!(parse_privacy_contract(invalid.as_bytes(), service).is_err());
+        }
+    }
 
     #[test]
     fn fixed_https_rules_require_the_signed_capability_and_reject_invalid_targets() {

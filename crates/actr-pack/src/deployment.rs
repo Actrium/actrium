@@ -140,6 +140,11 @@ pub(crate) fn validate_terminals(
                     "workload terminal `{alias}` requires a signed Privacy Contract rule"
                 ))
             })?;
+        if rule.query_policy.is_some() || rule.is_origin() {
+            return Err(invalid(
+                "dynamic HTTPS terminal cannot use a deployment URL",
+            ));
+        }
         let scheme = rule.http_scheme();
         if url_schemes
             .insert(&binding.url_param, scheme)
@@ -363,6 +368,8 @@ url_param = "search_url"
         ))
         .unwrap();
         let terminal = |scheme, bearer| HttpsPermission {
+            json_body: false,
+            query_policy: None,
             url: String::new(),
             destination: Some(DestinationMode::Deployment),
             scheme: Some(scheme),
