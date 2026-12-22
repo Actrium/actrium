@@ -51,6 +51,23 @@ both deadlines in Discovery (node details and Show evidence). Verify that
 `Host.tsx` loads `intl-runtime` first and that `regionalLocale()` returns the
 Windows regional format.
 
+## Local Windows x64 installer
+
+Use a short checkout path to keep RNW build paths within Windows limits.
+Install the VS 2022 components above, the Windows 11 SDK (10.0.26100.0),
+Git, Rust (MSVC), protoc, .NET 8, Node.js with npm, pnpm 9.15.9, CMake,
+Perl and Inno Setup 6. Run from the repository root in PowerShell:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts/actrium/build-windows.ps1
+```
+
+The script reads the workspace version from `actrium-core`, builds the patched
+C# generators, packages the app, runs the Core FFI probe and writes
+`dist/windows/Actrium_v<version>_windows-x64-setup.exe`. It replaces the
+unsigned installer for that version without installing or publishing it.
+Keep `target/` between runs to reuse the generators and native builds.
+
 ## Portable Windows build
 
 Run `windows/packaging/package-rnw.ps1` from an x64 developer PowerShell

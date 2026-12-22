@@ -6,7 +6,8 @@ param(
     [string] $OutputDirectory,
     [string] $RendererWorkspace,
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string] $Version
+    [string] $Version,
+    [switch] $Incremental
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,7 +33,7 @@ try {
     $target = Join-Path $repo 'target'
     $helperOptions = @{ Cmake = $Cmake; WindowsSdkVersion = $WindowsSdkVersion }
     if ($RendererWorkspace) { $helperOptions.Workspace = $RendererWorkspace }
-    $helperExecutable = & (Join-Path $repo 'windows/rnw/Build.ps1') @helperOptions | Select-Object -Last 1
+    $helperExecutable = & (Join-Path $repo 'windows/rnw/Build.ps1') @helperOptions -Incremental:$Incremental | Select-Object -Last 1
     $helperOutput = Split-Path -Parent (Resolve-Path -LiteralPath $helperExecutable).Path
 
     Invoke-Checked cargo @('build', '--locked', '--release', '-p', 'actrium-core', '-p', 'libactr',
