@@ -1,4 +1,4 @@
-# 05. Program Package and HTTPS Distribution
+# 05. Actr Package and HTTPS Distribution
 
 ## 1. Three layers of identity
 
@@ -6,9 +6,9 @@ The distribution design must keep three things separate:
 
 | Layer | Identifier | What it proves |
 |---|---|---|
-| Publisher | Normalized domain name | Who currently controls the publishing entry point |
-| Program Release | `publisher/program@version` and its pinned archive digest | Which version of an Actr package was published |
-| Service | ActrId + Actr credential | Which running instance is currently being talked to |
+| Actr Publisher | Normalized domain name | Who currently controls the Actr Package publishing entry point |
+| Actr Type / Actr Package | `publisher/name@version` and its pinned archive digest | Which exact version of an Actr Package was published |
+| Service Actr | ActrId + Actr credential | Which running Actr is currently being talked to |
 
 HTTPS cannot prove a program is not malicious; Marketplace review cannot prove an Actr's identity on the network; an Actr credential cannot prove that the Guest loaded locally is the correct version either.
 
@@ -75,7 +75,7 @@ Control of a domain only determines the future publishing entry point; it must n
 
 ## 3. Where a package comes from
 
-Publishers distribute independently signed archives. When creating an App, choose the Service and Front from the Program Catalog, Marketplace, Publisher or local imports. For a networked App, record their exact types, download URLs and digests in `packages` and sign the App Profile with the domain's signing key. A local Realm stores the selection on the device. When opening a networked instance, use its [signed App Profile](../../../actr/protocols/app-profile.md#6-using-a-realm).
+Actr Publishers distribute independently signed Actr Packages. An Application Publisher combines required Actr Packages into an Application Template and creates an Application either from a template or by directly selecting Service and Front packages (which can also be saved as a template). For a networked Application, record their exact types, download URLs, and digests in `packages` and sign the App Profile with the domain's signing key. A local Realm stores the selection on the device. When opening a networked Application, use its [signed App Profile](../../../actr/protocols/app-profile.md#6-using-a-realm).
 
 ## 4. Service and Front packages
 
@@ -172,7 +172,7 @@ The v1 Marketplace still opens only WASM Services. Native Capsule is a desktop-f
 
 v1 does not introduce a special case for "a page app with no Service." The toolchain generates a platform-defined, minimal WASM Service Component for a UI-only program:
 
-- it still has the same ActrType and an independent ActrId as the Program Release;
+- it still has the same ActrType as the selected Actr Package and an independent ActrId;
 - it has no Workspace or outbound network capability by default;
 - it implements only session, health and an optional minimal key-value contract;
 - it still goes through package signing, resource limits and the Service lifecycle the same way;
@@ -362,7 +362,7 @@ Revocation tiers:
 
 A revocation record must contain:
 
-- the Program Release and the affected package digest or signing key.
+- the Actr Type (`ActrType`) and the affected package digest or signing key.
 - the reason;
 - the publication time;
 - the publisher's or marketplace's signature;
@@ -377,7 +377,7 @@ The Program Catalog may prompt about a new version, but a Service does not autom
 
 v1 upgrade:
 
-1. install the new Program Release;
+1. install the new Actr Package version (new `ActrType`);
 2. create a new Service in the same Realm, obtaining a new ActrId;
 3. the old Service produces a migration snapshot;
 4. explicitly hand off the Workspace lease;

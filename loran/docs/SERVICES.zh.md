@@ -5,8 +5,8 @@
 | 服务 | 传输 | 默认路径/端口来源 | 身份要求 |
 |---|---|---|---|
 | Realm descriptor | HTTPS | `/.well-known/actr` | 公开、只含非秘密信息；仅在启用 authority 且 Issuer 有 Signer 时提供，声明 `apps`/`realm-management`/`app_signing_keys` |
-| App Profile | HTTPS | `/actr/apps/{domain}/{app_id}` | 公开、由 Realm 签名 key 签名；`active`/`retired` 提供，其余 `404` |
-| Realm 管理请求 | HTTPS | `/actr/realm-management` | Actr 管理信封（Realm 签名 key 或 Publisher Profile 签名 key 签名） |
+| App Profile | HTTPS | `/actr/apps/{domain}/{app_id}` | 公开、由 App 签名 key 签名；`active`/`retired` 提供，其余 `404` |
+| App 管理请求 | HTTPS | `/actr/realm-management` | Actr 管理信封（App 签名 key 或 Publisher Profile 签名 key 签名） |
 | Issuer | HTTPS + protobuf | `/issuer` | Realm capability + workload proof |
 | Signaling | WSS | `/signaling/ws` | Actr credential |
 | Issuer Signer | gRPC/HTTP2 | `/signer.v1.Signer/*` | nonce-auth；建议内网或 mTLS |
@@ -82,11 +82,11 @@ database 文件。恢复演练应验证：
 - Realm issuer key：每个 Realm 同一时刻用一把签发（首把为 Signer 中的 `issuer:<realm>`），
   Signer 命名 key 不过期；按 App Profile §6.1 轮换：新 key 先列入 App Profile，被接受满
   24 小时后才签发，旧 key 以 `retired` 列到其最后一个 credential 过期 +5 分钟后移除并在 Signer
-  中退役。Actr Facility Provider 域名下的 Realm 每 90 天自动轮换，运营者可用
+  中退役。Actr Facility Provider 域名下的 App 每 90 天自动轮换，运营者可用
   `POST /admin/api/realms/{realm}/issuer-key/rotate` 发起；其他域名的 Realm 需持有方经
   `draft_profile` 签署含新 key 的 App Profile。Realm 退役时其全部 issuer key 在 Signer 中
   退役（私钥清除），此后不再签名。Issuer 没有其他签名 key。
-- Realm 签名 key：由 Realm 签名 key 持有方轮换，不在 Loran 内完成（持有方就是本 Actr Facility
+- App 签名 key：由 App 签名 key 持有方轮换，不在 Loran 内完成（持有方就是本 Actr Facility
   Provider 时除外）；Loran 周期性重新获取 `app_signing_keys`，App Profile 的签名 key 被
   移除时丢弃该 App Profile，找不到有效 App Profile 的 Realm 会被挂起；新 App Profile
   不再以 `active` 列出该 Realm 的 issuer key 时，Realm 同样被挂起，不再签发 Actr credential。

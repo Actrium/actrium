@@ -1,8 +1,8 @@
-# 04. Realm 链接与地址栏
+# 04. App 链接与地址栏
 
 ## 1. 目标
 
-一个应用实例就是一个 Realm，它的地址就是 Realm 链接。本章只讲 Actrium 怎样显示、打开、保存和
+一个应用实例就是一个 Realm，它的地址就是 App 链接。本章只讲 Actrium 怎样显示、打开、保存和
 分享这个地址；链接语法与打开流程以 [Actr URI](../../../actr/protocols/uri.zh.md) 为准，这里不重复。
 
 - 地址栏、历史、收藏和分享里出现的都是实例地址，打开它就回到同一个实例；
@@ -18,10 +18,10 @@ actr://acme.com/k7m2q9xh
 actr://acme.com/k7m2q9xh/today?view=week#item-3
 ```
 
-- `acme.com` 是 Realm 域名，也是用户看到的信任根；`k7m2q9xh` 是 RealmId；
+- `acme.com` 是 App 域名，也是用户看到的信任根；`k7m2q9xh` 是 RealmId；
 - RealmId 之后的路径、query 和 fragment 原样交给应用，用于页面内定位，不影响打开哪个实例；
 - 第一段写成 `<serial>.<realm_id>`（如 `actr://acme.com/2af01.k7m2q9xh`）时指向该实例里的某个 Actr：打开流程相同，只是直接连接这个 Actr 而不按类型查找，它的类型必须与包相同；程序升级替换 Actr 后这类链接失效，所以分享时默认用实例链接；
-- Realm 链接的输入与分享只支持 `actr://`。`https://` 地址以 `URI_SCHEME_INVALID` 拒绝，Actrium 不通过 `links` 转换；
+- App 链接的输入与分享只支持 `actr://`。`https://` 地址以 `URI_SCHEME_INVALID` 拒绝，Actrium 不通过 `links` 转换；
 - 本机 Realm 的地址形如 `actr://<installation-id>.actr.alt/h3x8p2wq`，只在本安装有效。
 
 ## 3. 打开
@@ -30,17 +30,17 @@ Actrium 验证已签名的 App Profile，从 `packages` 解析 `primary_package`
 
 产品层面的要求：
 
-- **先确认，后联网**：来自网页、二维码、邮件或其他 App 的链接，先显示 Realm 域名、
-  `display_name`，下载验证后再显示程序（Publisher、程序名、版本）；首次信任某个 Realm 域名
-  必须确认。Realm 域名等于或属于 Actr Facility Provider ID 时，信任根显示为该 Actr Facility Provider。
+- **先确认，后联网**：来自网页、二维码、邮件或其他 App 的链接，先显示 App 域名、
+  `display_name`，下载验证后再显示程序（Publisher、程序名、版本）；首次信任某个 App 域名
+  必须确认。App 域名等于或属于 Actr Facility Provider ID 时，信任根显示为该 Actr Facility Provider。
 - **失败即停。** Profile 不可用、无效或已退役，或 Front 包验证失败、Attach 失败时，停止打开。
-- **没有成员身份时**：进入加入流程（例如 Realm 邀请），不静默失败。
+- **没有成员身份时**：进入加入流程（例如 App 邀请），不静默失败。
 - 用户可以选择「在浏览器中打开」外部 https 链接；在同一域名的网页内跳转时，Actrium 不强制接管。
 - 链接不能预授任何权限；未知的 query 只交给应用，不影响安装或权限页面。
 
 ## 4. 地址栏、历史、收藏与复制链接
 
-- 地址栏显示规范化后的 `actr://` 地址（规范化规则见 Actr URI 第 6 节），并突出 Realm 域名；
+- 地址栏显示规范化后的 `actr://` 地址（规范化规则见 Actr URI 第 6 节），并突出 App 域名；
 - 新建实例成功后，地址栏用 replace（而不是 push）换成新实例的地址：后退不会回到新建确认页，
   刷新会连接新实例，历史里只有最终地址；
 - 收藏的是实例，不是程序；
@@ -74,7 +74,7 @@ Actrium 验证已签名的 App Profile，从 `packages` 解析 `primary_package`
 | 代码 | 含义 |
 |---|---|
 | `URI_SCHEME_INVALID` | 不是受支持的 scheme |
-| `URI_DOMAIN_INVALID` | Realm 域名不合法（含端口、IP literal 等） |
+| `URI_DOMAIN_INVALID` | App 域名不合法（含端口、IP literal 等） |
 | `URI_LABEL_INVALID` | RealmId 不合法 |
 | `URI_LEGACY_FORM` | 旧格式，需要迁移工具导入 |
 | `URI_LOCAL_REALM_FOREIGN` | 本机 Realm 地址不属于本安装 |
