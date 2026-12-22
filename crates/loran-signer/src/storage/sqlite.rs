@@ -331,8 +331,8 @@ impl KeyStorageBackend for SqliteBackend {
     }
 
     async fn get_key_record(&self, key_id: u32) -> SignerResult<Option<KeyRecord>> {
-        let result = sqlx::query_as::<_, (i64, String, i64)>(
-            "SELECT key_id, public_key, created_at FROM keys WHERE key_id = ?",
+        let result = sqlx::query_as::<_, (i64, String, i64, bool)>(
+            "SELECT key_id, public_key, created_at, secret_key <> '' FROM keys WHERE key_id = ?",
         )
         .bind(key_id as i64)
         .fetch_optional(&self.pool)
@@ -343,12 +343,13 @@ impl KeyStorageBackend for SqliteBackend {
             ))
         })?;
 
-        if let Some((key_id_db, public_key, created_at)) = result {
+        if let Some((key_id_db, public_key, created_at, signing_active)) = result {
             crate::recording::debug!("Found key record for key_id: {}", key_id);
             Ok(Some(KeyRecord {
                 key_id: key_id_db as u32,
                 public_key,
                 created_at: created_at as u64,
+                signing_active,
             }))
         } else {
             crate::recording::debug!("No key record found for key_id: {}", key_id);

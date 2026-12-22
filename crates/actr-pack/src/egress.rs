@@ -594,7 +594,7 @@ fn validate_actr_contracts<B: AsRef<[u8]>>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn validate_lock<B: AsRef<[u8]>>(
+pub(crate) fn validate_lock<B: AsRef<[u8]>>(
     manifest: &ActrPackageManifest,
     permissions: &EgressPermissions,
     bytes: &[u8],

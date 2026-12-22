@@ -371,6 +371,18 @@ impl Database {
         .execute(&mut *tx)
         .await?;
 
+        // An older unsigned approval lacks a binding to the staged bytes and
+        // must be reviewed once more. Existing detached signatures remain valid.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS publisher_signing_review (
+                request_id INTEGER PRIMARY KEY REFERENCES publisher_signing_request(id) ON DELETE CASCADE,
+                changes TEXT NOT NULL,
+                approved_sha256 TEXT
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
         // Rows from earlier schemas have no override and remain invite-only.
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS realm_admission (

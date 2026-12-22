@@ -77,6 +77,8 @@ pub struct KeyRecord {
     pub key_id: u32,
     /// Verifying public key (Base64-encoded Ed25519 verifying key)
     pub public_key: String,
+    /// Whether the private half is still available for new signatures.
+    pub signing_active: bool,
     /// Creation timestamp
     pub created_at: u64,
 }

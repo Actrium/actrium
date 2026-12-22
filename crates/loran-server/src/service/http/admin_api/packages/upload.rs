@@ -6,8 +6,8 @@ use std::{
 };
 
 use actr_pack::{
-    ACTR_PACKAGE_FORMAT_V2, ActrPackageManifest, MAX_ARCHIVE_BYTES, MAX_UNPACKED_BYTES,
-    ValidatedActrIdentity, release::validate_signing_payloads,
+    ACTR_PACKAGE_FORMAT_V2, ActrPackageManifest, MAX_ARCHIVE_BYTES, PackageFileEntry,
+    ValidatedActrIdentity, actr_package::validate_file_inventory,
 };
 use actr_protocol::ActrType;
 use axum::{
@@ -16,7 +16,7 @@ use axum::{
 };
 use loran_packages::{PACKAGE_TRANSFER_IDLE_TIMEOUT, PACKAGE_TRANSFER_TIMEOUT};
 use sha2::{Digest, Sha256};
-use tokio::{io::AsyncWriteExt, task::spawn_blocking, time::timeout};
+use tokio::{io::AsyncWriteExt, time::timeout};
 
 use super::{ApiError, bad_package, error, internal};
 
@@ -35,11 +35,11 @@ fn timed_out() -> ApiError {
     error(StatusCode::REQUEST_TIMEOUT, "Package upload timed out.")
 }
 
-fn invalid(message: impl Into<String>) -> ApiError {
+pub(super) fn invalid(message: impl Into<String>) -> ApiError {
     error(StatusCode::BAD_REQUEST, message)
 }
 
-fn too_large() -> ApiError {
+pub(super) fn too_large() -> ApiError {
     error(
         StatusCode::PAYLOAD_TOO_LARGE,
         "Signing upload exceeds its byte limit.",
@@ -72,6 +72,9 @@ async fn read_text_part(mut field: Field<'_>) -> Result<Vec<u8>, ApiError> {
 }
 
 pub(super) fn check_manifest(document: Vec<u8>) -> Result<Candidate, ApiError> {
+    if document.len() > MAX_MANIFEST_BYTES {
+        return Err(too_large());
+    }
     let source =
         std::str::from_utf8(&document).map_err(|_| invalid("manifest.toml must use UTF-8."))?;
     let (manifest, document) = match ActrPackageManifest::from_toml(source) {
@@ -148,21 +151,46 @@ pub(super) fn check_manifest(document: Vec<u8>) -> Result<Candidate, ApiError> {
     Ok(Candidate { manifest, document })
 }
 
+/// Only paths, sizes and hashes are needed to receive the unmodified upload.
+/// Release fields are interpreted after the entire inventory has passed.
+pub(super) struct Input {
+    pub(super) document: Vec<u8>,
+    pub(super) fields: toml::Table,
+    pub(super) files: Vec<PackageFileEntry>,
+}
+
+pub(super) fn inventory(document: Vec<u8>) -> Result<Input, ApiError> {
+    let source =
+        std::str::from_utf8(&document).map_err(|_| invalid("manifest.toml must use UTF-8."))?;
+    let fields = source
+        .parse::<toml::Table>()
+        .map_err(|cause| invalid(cause.to_string()))?;
+    if fields.get("format").and_then(toml::Value::as_str) != Some(ACTR_PACKAGE_FORMAT_V2)
+        || !fields.contains_key("files")
+    {
+        return Err(invalid(
+            "Select an actr-package/2 manifest.toml with [[files]].",
+        ));
+    }
+    let files: Vec<PackageFileEntry> = fields["files"]
+        .clone()
+        .try_into()
+        .map_err(|cause: toml::de::Error| invalid(cause.to_string()))?;
+    validate_file_inventory(&files).map_err(bad_package)?;
+    Ok(Input {
+        document,
+        fields,
+        files,
+    })
+}
+
 pub(super) async fn read_upload(
     multipart: Multipart,
     staging_parent: &Path,
-) -> Result<(Candidate, tempfile::TempDir), ApiError> {
-    let (candidate, staging) =
-        timeout(PACKAGE_TRANSFER_TIMEOUT, receive(multipart, staging_parent))
-            .await
-            .map_err(|_| timed_out())??;
-    spawn_blocking(move || {
-        validate_signing_payloads(&candidate.manifest, staging.path(), MAX_UNPACKED_BYTES)?;
-        Ok((candidate, staging))
-    })
-    .await
-    .map_err(internal)?
-    .map_err(bad_package)
+) -> Result<(Input, tempfile::TempDir), ApiError> {
+    timeout(PACKAGE_TRANSFER_TIMEOUT, receive(multipart, staging_parent))
+        .await
+        .map_err(|_| timed_out())?
 }
 
 fn payload_total(current: u64, next: u64) -> Result<u64, ApiError> {
@@ -175,13 +203,12 @@ fn payload_total(current: u64, next: u64) -> Result<u64, ApiError> {
 async fn receive(
     mut multipart: Multipart,
     staging_parent: &Path,
-) -> Result<(Candidate, tempfile::TempDir), ApiError> {
+) -> Result<(Input, tempfile::TempDir), ApiError> {
     let manifest_field = next_field(&mut multipart)
         .await?
         .filter(|field| field.name() == Some("manifest.toml"))
         .ok_or_else(|| invalid("The first upload part must be manifest.toml."))?;
-    let candidate = check_manifest(read_text_part(manifest_field).await?)?;
-    let manifest = &candidate.manifest;
+    let manifest = inventory(read_text_part(manifest_field).await?)?;
     let mut declared = BTreeMap::new();
     let mut size = 0u64;
     for entry in &manifest.files {
@@ -213,6 +240,9 @@ async fn receive(
             .await?
             .filter(|field| field.name() == Some("file"))
             .ok_or_else(|| invalid(format!("Missing file part for {name}.")))?;
+        if name == "manifest.sig" {
+            return Err(invalid("Upload unsigned files without manifest.sig."));
+        }
         let Some(entry) = declared.get(name) else {
             while next_chunk(&mut field).await?.is_some() {}
             continue;
@@ -255,7 +285,7 @@ async fn receive(
     if let Some(path) = remaining.iter().next() {
         return Err(invalid(format!("Missing payload: {path}.")));
     }
-    Ok((candidate, staging))
+    Ok((manifest, staging))
 }
 
 #[cfg(test)]

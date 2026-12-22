@@ -388,6 +388,16 @@ impl ActrPackageManifest {
                 )));
             }
         }
+        if self.actr.publisher == "$publisher"
+            || self
+                .dependencies
+                .values()
+                .any(|dep| dep.actr.starts_with("$publisher/"))
+        {
+            return Err(PackError::InvalidPackage(
+                "unresolved Publisher in package manifest".into(),
+            ));
+        }
         if self.signature.algorithm != "ed25519" {
             return Err(PackError::InvalidPackage(
                 "signature.algorithm must be `ed25519`".to_string(),
@@ -467,32 +477,7 @@ impl ActrPackageManifest {
             }
         }
 
-        if self.files.is_empty() {
-            return Err(PackError::InvalidPackage(
-                "files must declare at least the workload entry".to_string(),
-            ));
-        }
-        if self.files.len() > DEFAULT_MAX_VERIFIED_ENTRIES {
-            return Err(PackError::InvalidPackage(format!(
-                "manifest declares {} files, exceeds limit {}",
-                self.files.len(),
-                DEFAULT_MAX_VERIFIED_ENTRIES
-            )));
-        }
-        let mut file_roles = BTreeMap::new();
-        for file in &self.files {
-            validate_package_path(&file.path)?;
-            if file_roles
-                .insert(file.path.as_str(), file.role.as_str())
-                .is_some()
-            {
-                return Err(PackError::InvalidPackage(format!(
-                    "manifest declares duplicate file `{}`",
-                    file.path
-                )));
-            }
-            validate_sha256(&file.sha256)?;
-        }
+        let file_roles = validate_file_inventory(&self.files)?;
         let workload_file = self.workload_file()?;
         if workload_file.role != "workload" {
             return Err(PackError::InvalidPackage(format!(
@@ -533,6 +518,40 @@ impl ActrPackageManifest {
         validate_oci_manifest(self)?;
         Ok(())
     }
+}
+
+/// Validate the inventory before using any uploaded path, even when release
+/// identity fields have not yet been assigned.
+pub fn validate_file_inventory(
+    files: &[PackageFileEntry],
+) -> Result<BTreeMap<&str, &str>, PackError> {
+    if files.is_empty() {
+        return Err(PackError::InvalidPackage(
+            "files must declare at least the workload entry".to_string(),
+        ));
+    }
+    if files.len() > DEFAULT_MAX_VERIFIED_ENTRIES {
+        return Err(PackError::InvalidPackage(format!(
+            "manifest declares {} files, exceeds limit {}",
+            files.len(),
+            DEFAULT_MAX_VERIFIED_ENTRIES
+        )));
+    }
+    let mut file_roles = BTreeMap::new();
+    for file in files {
+        validate_package_path(&file.path)?;
+        if file_roles
+            .insert(file.path.as_str(), file.role.as_str())
+            .is_some()
+        {
+            return Err(PackError::InvalidPackage(format!(
+                "manifest declares duplicate file `{}`",
+                file.path
+            )));
+        }
+        validate_sha256(&file.sha256)?;
+    }
+    Ok(file_roles)
 }
 
 fn validate_package_path(path: &str) -> Result<(), PackError> {

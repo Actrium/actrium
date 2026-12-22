@@ -51,6 +51,20 @@ pub fn validate_signing_payloads(
             read(path).map(crate::archive::Snapshot::Memory)
         })?;
     }
-    egress::validate_privacy_contract(manifest, read)?;
+    let privacy = egress::validate_privacy_contract(manifest, read)?;
+    // Scoped egress already checked the lock, including its package pins.
+    // Fronts and other workloads can also carry a signed RPC dependency lock.
+    if privacy.is_none_or(|contract| contract.egress.actr.is_empty()) {
+        for file in &manifest.files {
+            if file.path == "manifest.lock.toml" || file.role == "lock" {
+                if file.path != "manifest.lock.toml" || file.role != "lock" {
+                    return Err(PackError::InvalidPackage(
+                        "dependency lock must be manifest.lock.toml with role lock".into(),
+                    ));
+                }
+                egress::validate_lock(manifest, &Default::default(), &read(&file.path)?, read)?;
+            }
+        }
+    }
     Ok(())
 }

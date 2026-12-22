@@ -1,3 +1,6 @@
+#[path = "support/signing_templates.rs"]
+mod signing_templates;
+
 #[path = "support/verifier.rs"]
 mod verifier;
 
@@ -100,13 +103,13 @@ impl LoranHarness {
         .await
     }
 
-    async fn start_configured(
+    async fn start_configured<'a>(
         token_ttl: u64,
         limits: Option<&str>,
         relay: bool,
         tls: bool,
         packages: bool,
-        package_publisher: Option<&str>,
+        package_publishers: impl IntoIterator<Item = &'a str>,
         configure: impl FnOnce(&Path, &Path, u16),
     ) -> Self {
         let tmp = tempfile::tempdir().expect("temp dir");
@@ -163,7 +166,7 @@ impl LoranHarness {
         let log_path = tmp.path().join("loran_fullstack.log");
         let data_dir = tmp.path().join("data");
         ensure_realm(&data_dir, TEST_REALM).await;
-        if let Some(publisher) = package_publisher {
+        for (index, publisher) in package_publishers.into_iter().enumerate() {
             let keys = signer::storage::KeyStorage::from_config(
                 &Default::default(),
                 signer::crypto::KeyEncryptor::no_encryption(),
@@ -171,7 +174,10 @@ impl LoranHarness {
             )
             .await
             .unwrap();
-            let key = keys.ensure_named_key("package-release-test").await.unwrap();
+            let key = keys
+                .ensure_named_key(&format!("package-release-test-{index}"))
+                .await
+                .unwrap();
             let key_id =
                 loran_publisher_registry::crypto::compute_key_id_from_b64(&key.verifying_key)
                     .unwrap();
@@ -211,12 +217,10 @@ impl LoranHarness {
                 .append(true)
                 .open(&config_path)
                 .unwrap();
-            writeln!(
-                file,
-                "\n[services.packages.release_signers]\n{publisher:?} = {}",
-                key.key_id
-            )
-            .unwrap();
+            if index == 0 {
+                writeln!(file, "\n[services.packages.release_signers]").unwrap();
+            }
+            writeln!(file, "{publisher:?} = {}", key.key_id).unwrap();
         }
         if relay {
             ensure_realm(&data_dir, SECOND_REALM).await;
@@ -7571,6 +7575,43 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             .join(format!("{digest}.actr"))
             .exists(),
         "the signed archive is stored only in Package Store"
+    );
+
+    // A different manifest for an existing version must be flagged before approval.
+    let conflict = client
+        .post(&requests)
+        .bearer_auth(token)
+        .multipart(form(&document, &manifest.workload.entry, payload))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let conflicting = format!("{requests}/{}", conflict["id"]);
+    let review = client
+        .get(format!("{conflicting}/review"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(review["version_conflict"], true);
+    assert_eq!(
+        client
+            .post(format!("{conflicting}/approve"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
     );
 
     // Older signed requests have a detached signature but no archive record.

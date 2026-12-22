@@ -62,6 +62,34 @@ The published catalog maps each release to immutable archive bytes. Preserve
 previous releases in the catalog and image while any deployment depends on
 their digests. For a WASM-only staging run, omit the OCI guest options.
 
+## Build unsigned Echo folders for AFP signing
+
+From the workspace root, use Rust with the `wasm32-wasip2` target, Bun and
+an `actr` CLI with `registry fingerprint`. This mode needs no domain or
+private key. Choose a new output directory.
+
+```sh
+(cd packages/keel && bun install --frozen-lockfile)
+(cd examples/actrium/echo/app && bun install)
+python3 crates/loran-asp/deploy/build-bundled-echo.py \
+  --unsigned --version 1.2.3 --output target/echo-upload
+```
+
+Follow [Publisher Releases](../loran-server/admin/web/README.md#publisher-releases)
+to upload `target/echo-upload/service` and then `target/echo-upload/front`.
+Bind the Front's `service` alias to the published EchoService in the same AFP.
+Choose a pool and supply deployment values when preparing the Service.
+
+With Node.js installed, the following integration test uploads these exact
+folders to two temporary AFPs. It verifies the published profiles and
+archives, checks the Front's lock against the selected Service, then drives
+the Front's Send button through an in-process WASM RPC host.
+
+```sh
+ACTR_ECHO_UPLOAD="$PWD/target/echo-upload" cargo test -p loran-server \
+  --features test-wasm-echo --test loran_fullstack publisher_echo -- --ignored
+```
+
 ## Enable ASP in Loran
 
 Configure `[services.asp]` in `loran.toml`. Loran starts ASP and stops it on

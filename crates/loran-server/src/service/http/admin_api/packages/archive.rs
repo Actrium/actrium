@@ -99,6 +99,7 @@ pub(super) async fn stage(
 pub(super) async fn prepare(
     directory: PathBuf,
     staged_sha256: String,
+    manifest_sha256: String,
 ) -> Result<Option<File>, ApiError> {
     spawn_blocking(move || {
         let mut source = match File::open(staged_path(&directory, &staged_sha256)) {
@@ -109,11 +110,31 @@ pub(super) async fn prepare(
         if hash_archive(&mut source)? != staged_sha256 {
             return Err(invalid_data("The reviewed package files have changed."));
         }
+        let mut archive = ZipArchive::new(&mut source)?;
+        let mut digest = Sha256::new();
+        let manifest = archive.by_name("manifest.toml")?;
+        io::copy(
+            &mut manifest.take(super::upload::MAX_MANIFEST_BYTES as u64 + 1),
+            &mut digest,
+        )?;
+        if hex::encode(digest.finalize()) != manifest_sha256 {
+            return Err(invalid_data("The staged manifest differs from the review."));
+        }
+        drop(archive);
         Ok(Some(source))
     })
     .await
     .map_err(internal)?
-    .map_err(internal)
+    .map_err(|cause| {
+        if cause.kind() == io::ErrorKind::InvalidData {
+            super::error(
+                axum::http::StatusCode::CONFLICT,
+                "The reviewed files changed. Upload and review again.",
+            )
+        } else {
+            internal(cause)
+        }
+    })
 }
 
 pub(super) async fn finish(
@@ -230,10 +251,14 @@ mod tests {
         let (_, snapshot) = stage(dir.path().to_path_buf(), candidate, upload)
             .await
             .unwrap();
-        let staged = prepare(dir.path().to_path_buf(), snapshot.clone())
-            .await
-            .unwrap()
-            .expect("staged archive must exist");
+        let staged = prepare(
+            dir.path().to_path_buf(),
+            snapshot.clone(),
+            hex::encode(Sha256::digest(&document)),
+        )
+        .await
+        .unwrap()
+        .expect("staged archive must exist");
         // A concurrent completion may already have unlinked the snapshot.
         std::fs::remove_file(staged_path(dir.path(), &snapshot)).unwrap();
         let signature = [0x5au8; 64];
