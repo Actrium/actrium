@@ -11,7 +11,7 @@ internal sealed record ActrDiscoveryApp(string DisplayName, string ProviderId, s
 internal sealed record ActrDiscoverySnapshot(
     string Realm, string FrontPackage, string PrimaryPackage, ActrDiscoveryPackage[] Packages,
     ActrDiscoveryInstances[] Instances, ActrDiscoveryConnection? Connection = null, Guid? DiscoveryId = null,
-    ActrDiscoveryApp? App = null);
+    ActrDiscoveryApp? App = null, string[][]? ActiveEdges = null);
 
 internal static class ActrDiscoveryGraph
 {
@@ -50,6 +50,7 @@ internal sealed record ActrDiscoveryAssurance(string? ValueJson, string? Unavail
 
 internal interface IActrDiscoverySource
 {
+    event Action? TopologyChanged;
     Guid BindingId { get; }
     string RealmName { get; }
     CancellationToken Lifetime { get; }
@@ -78,6 +79,7 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
 
     private Guid discoveryId;
     private Selection? selection;
+    private Action? stopWatching;
     private CancellationTokenRegistration sourceClosed;
     private IDisposable? peerSubscription;
 
@@ -87,6 +89,8 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
     {
         discoveryId = Guid.Empty;
         selection = null;
+        stopWatching?.Invoke();
+        stopWatching = null;
         sourceClosed.Dispose();
         peerSubscription?.Dispose();
         peerSubscription = null;
@@ -159,19 +163,25 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
         StopWatching();
         discoveryId = scope.DiscoveryId;
         var source = FindSource(scope) ?? throw Changed();
-        void Refresh() => ui.Post(async _ =>
+        void Refresh() => Notify(serviceChanged: true);
+        void TopologyChanged() => Notify(serviceChanged: false);
+        void Notify(bool serviceChanged) => ui.Post(async _ =>
         {
             if (!isOpen() || discoveryId != scope.DiscoveryId) return;
-            StopWatching();
+            if (serviceChanged) StopWatching();
             try
             {
-                await publish("realmDiscoveryProgress", new { sourceChanged = scope.SourceTabId });
+                await publish("realmDiscoveryProgress", serviceChanged
+                    ? new { sourceChanged = scope.SourceTabId }
+                    : new { topologyChanged = scope.SourceBindingId });
             }
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
             {
-                System.Diagnostics.Trace.TraceWarning("Could not deliver the Service change ({0}).", error.GetType().Name);
+                System.Diagnostics.Trace.TraceWarning("Could not deliver the Discovery update ({0}).", error.GetType().Name);
             }
         }, null);
+        source.TopologyChanged += TopologyChanged;
+        stopWatching = () => source.TopologyChanged -= TopologyChanged;
         sourceClosed = source.Lifetime.Register(Refresh);
         ActrDiscoverySnapshot snapshot;
         try

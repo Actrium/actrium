@@ -118,20 +118,20 @@ function useDiscoveryContent({ tabId, source, onSelect, bridge: service }: Disco
         return;
       }
       if ('topologyChanged' in event || 'reentered' in event) {
-        if ('topologyChanged' in event ? event.topologyChanged === source?.bindingId : event.reentered === tabId) {
+        if ('topologyChanged' in event ? !source || event.topologyChanged === source.bindingId : source && event.reentered === tabId) {
           active = false;
-          setState({ status: 'loading' });
+          if (source) setState({ status: 'loading' });
           setRefresh(n => n + 1);
         }
         return;
       }
-      if (event.requestId === requestId) {
+      if (source && event.requestId === requestId) {
         setState(current => applyDiscoveryProgress(current, event.update));
       }
     };
-    const progress = source && (service.subscribeToProgress
+    const progress = service.subscribeToProgress
       ? service.subscribeToProgress(onProgress)
-      : new NativeEventEmitter(NativeModules.RealmService).addListener('realmDiscoveryProgress', onProgress));
+      : new NativeEventEmitter(NativeModules.RealmService).addListener('realmDiscoveryProgress', onProgress);
     const request = source
       ? service.discover(tabId, source.tabId, source.bindingId, requestId).then<Content>(snapshot => ({
           kind: 'graph', snapshot, discovering: false,

@@ -2070,6 +2070,7 @@ internal sealed partial class MainForm : Form
     private void SwitchTabContent(BrowserTab tab)
     {
         ReleaseSurfaceFocus(webViewHost);
+        WebView2? previousWebView = null;
         // RNW can capture hidden visuals. Let the switch finish before requesting a frame.
         if (activeTab is BrowserTab outgoingTab)
         {
@@ -2080,7 +2081,13 @@ internal sealed partial class MainForm : Form
             else if (outgoingTab.LibraryContent is { } outgoingLibrary)
                 outgoingLibrary.Presentation.SetActive(false);
             else if (!outgoingTab.IsShowingStartPage)
-                outgoingTab.WebView.Hide();
+            {
+                // Keep the host covered during switches between initialized web tabs.
+                if (!tab.IsShowingStartPage && tab.RendererPresentation is null && tab.WebView.CoreWebView2 is not null)
+                    previousWebView = outgoingTab.WebView;
+                else
+                    outgoingTab.WebView.Hide();
+            }
         }
 
         startPage.Hide();
@@ -2103,6 +2110,7 @@ internal sealed partial class MainForm : Form
         else
         {
             ShowTabWebView(tab);
+            previousWebView?.Hide();
         }
         activeTab = tab;
         if (tab.LibraryContent is { IsReady: true } library)

@@ -21,15 +21,8 @@
     native <methods>;
 }
 
-# EventBus
+# Annotations
 -keepattributes *Annotation*
--keepclassmembers class * {
-    @org.greenrobot.eventbus.Subscribe <methods>;
-}
--keep enum org.greenrobot.eventbus.ThreadMode { *; }
-
-# Protobuf
--keep class com.google.protobuf.** { *; }
 
 # Coroutines
 -keep class kotlinx.coroutines.** { *; }
@@ -45,14 +38,7 @@
 -dontwarn **
 
 # Project Specific
--keep class io.actrium.app.event.** { *; }
 -keep class io.actrium.app.model.** { *; }
--keep class io.actrium.app.global.** { *; }
-
-# WeChat
--keep class com.tencent.mm.opensdk.** { *; }
--keep class com.tencent.wxop.** { *; }
--keep class com.tencent.mm.sdk.** { *; }
 
 # Coil
 -keep class coil.** { *; }

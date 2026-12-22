@@ -24,23 +24,16 @@ byte budget per path. `scripts/actrium/check-large-files.sh` rejects any new tra
 over 1,000,000 bytes and rejects growth beyond an existing budget. Use
 `scripts/actrium/check-large-files.sh --staged` before committing.
 
-External Android inputs are pinned in
-`android/android/binary-assets.lock.properties`; the JDK downloader
-verifies archives before staging and atomically replacing generated outputs.
-Large vendored sources remain pinned in `.github/actrium-vendored-assets.sha256`.
-CI validates the lock and runs both repository checks.
+Android's generated inputs are built from in-repo sources; the only
+build-time native step is `prepareActrNativeLibraries`, which cross-compiles
+the Actr JNI libraries. Large vendored sources remain pinned in
+`.github/actrium-vendored-assets.sha256`. CI runs both repository checks.
 
 ## Android generated inputs
 
-`prepareAsrModels` and `prepareActrNativeLibraries` run before their modules'
-`preBuild` tasks. Verified archives are cached in
-`$GRADLE_USER_HOME/caches/actrium-binary-assets`; a warm cache supports Gradle
-`--offline`. Clean build outputs are generated under each module's `build/`
+`prepareActrNativeLibraries` runs before the `:actr-kotlin` module's
+`preBuild` task. Clean build outputs are generated under each module's `build/`
 directory and remain ignored by Git.
-
-The app still bundles both ASR models in the APK, so first-run speech
-recognition remains offline. This change reduces repository and clone payload,
-not APK or installed-app size.
 
 ## Remaining work
 

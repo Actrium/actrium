@@ -128,6 +128,10 @@ jobs:
         shell: bash
         run: bash scripts/actrium/verify-windows.sh
 
+      - name: Verify WebView2 tab switching
+        timeout-minutes: 5
+        run: dotnet run --project windows/tests/rnw/navigation/Actrium.TabNavigationProbe.csproj -p:NuGetAudit=false -- --web-tabs
+
       - name: Build app (Release)
         run: dotnet build windows/Actrium.Windows.csproj --configuration Release -p:NuGetAudit=false
 
