@@ -2239,9 +2239,11 @@ struct MainWindowTabsView: View {
     }
 
     private func tabIdentityIcon(for tab: Tab) -> some View {
-        TabIdentityIcon(
+        let isActive = viewModel.currentTabId == tab.id
+        return TabIdentityIcon(
             tab: tab,
-            isLoading: viewModel.isCurrentTabLoading && viewModel.currentTabId == tab.id,
+            isActive: isActive,
+            isLoading: viewModel.isCurrentTabLoading && isActive,
             fallbackSymbol: tabFallbackIcon(for: tab)
         )
     }
@@ -2282,10 +2284,6 @@ struct MainWindowTabsView: View {
 
     private func activeAddressRegion(for tab: Tab) -> some View {
         HStack(spacing: 7) {
-            if case .web = tab.contentType {
-                TabSecurityBadge(state: tab.securityState)
-            }
-
             tabIdentityIcon(for: tab)
 
             activeAddressField
@@ -2674,10 +2672,16 @@ private let tabSecurityBadgeSVG = """
 
 private struct TabIdentityIcon: View {
     let tab: Tab
+    let isActive: Bool
     let isLoading: Bool
     let fallbackSymbol: String
 
     @State private var loadedFavicon: NSImage?
+    @State private var showLoadingOrbit = false
+    @State private var stopOrbitTask: Task<Void, Never>?
+    @State private var isHovered = false
+
+    private static let orbitGreen = Color(red: 0.36, green: 0.85, blue: 0.49)
 
     private var webURL: URL? {
         guard case .web(let url) = tab.contentType else { return nil }
@@ -2690,27 +2694,97 @@ private struct TabIdentityIcon: View {
         return FaviconCache.shared.getSync(for: webURL)
     }
 
+    private var isExpandedBadge: Bool {
+        isActive && !showLoadingOrbit && isHovered
+    }
+
     var body: some View {
-        ZStack {
-            if let favicon {
-                Image(nsImage: favicon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(
-                        width: isLoading ? 10 : 14,
-                        height: isLoading ? 10 : 14
-                    )
-            } else {
-                Image(systemName: fallbackSymbol)
-                    .font(.system(size: isLoading ? 9 : 12, weight: .medium))
-                    .foregroundStyle(.secondary)
+        ZStack(alignment: .leading) {
+            if isActive && !showLoadingOrbit {
+                // Morphs from an 18.5x18.5 green circle into a right-expanded
+                // capsule behind the icon while keeping the icon anchored left.
+                ZStack(alignment: .trailing) {
+                    Capsule()
+                        .fill(Self.orbitGreen.opacity(isExpandedBadge ? 0.16 : 0.0))
+                        .overlay(
+                            Capsule()
+                                .stroke(Self.orbitGreen, lineWidth: 1.4)
+                        )
+
+                    if isExpandedBadge {
+                        Text("safe")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Self.orbitGreen)
+                            .padding(.trailing, 7)
+                            .transition(.opacity)
+                    }
+                }
+                .frame(width: isExpandedBadge ? 50 : 18.5, height: 18.5)
+                .padding(.leading, 1.75)
+                .allowsHitTesting(false)
             }
 
-            if isLoading {
-                ChromeTabLoadingRing()
+            ZStack {
+                if showLoadingOrbit {
+                    OrbitalLoadingRing(layer: .back, color: Self.orbitGreen)
+                }
+
+                Group {
+                    if let favicon {
+                        Image(nsImage: favicon)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFill()
+                            .frame(
+                                width: showLoadingOrbit ? 11.5 : 13,
+                                height: showLoadingOrbit ? 11.5 : 13
+                            )
+                            .clipShape(Circle())
+                    } else {
+                        Image(systemName: fallbackSymbol)
+                            .font(.system(size: showLoadingOrbit ? 9 : 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(
+                                width: showLoadingOrbit ? 11.5 : 13,
+                                height: showLoadingOrbit ? 11.5 : 13
+                            )
+                            .clipShape(Circle())
+                    }
+                }
+
+                if showLoadingOrbit {
+                    OrbitalLoadingRing(layer: .front, color: Self.orbitGreen)
+                }
+            }
+            .frame(width: 22, height: 22)
+        }
+        .frame(width: isExpandedBadge ? 53.5 : 22, height: 22, alignment: .leading)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .animation(.spring(response: 0.24, dampingFraction: 0.82), value: isExpandedBadge)
+        .animation(.easeOut(duration: 0.25), value: showLoadingOrbit)
+        .onAppear {
+            showLoadingOrbit = isLoading
+        }
+        .onChange(of: isLoading) { _, loading in
+            stopOrbitTask?.cancel()
+            stopOrbitTask = nil
+            if loading {
+                showLoadingOrbit = true
+            } else {
+                stopOrbitTask = Task {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    guard !Task.isCancelled else { return }
+                    showLoadingOrbit = false
+                }
             }
         }
-        .frame(width: 16, height: 16)
+        .onDisappear {
+            stopOrbitTask?.cancel()
+            stopOrbitTask = nil
+        }
         .task(id: webURL?.host) {
             guard let webURL else {
                 loadedFavicon = nil
@@ -2722,28 +2796,72 @@ private struct TabIdentityIcon: View {
     }
 }
 
-private struct ChromeTabLoadingRing: View {
-    @State private var rotation = 0.0
+/// 45-degree tilted 3D orbital loading ring split into back (behind the
+/// circular favicon) and front (in front of the circular favicon) passes so
+/// the orbiting green line visibly wraps behind and in front of the icon.
+private struct OrbitalLoadingRing: View {
+    enum Layer {
+        case back
+        case front
+    }
+
+    let layer: Layer
+    let color: Color
 
     var body: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.secondary.opacity(0.22), lineWidth: 1.5)
+        TimelineView(.animation) { timeline in
+            Canvas { context, size in
+                let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                let rx = size.width * 0.48
+                let ry = size.height * 0.22
+                let tilt = -CGFloat.pi / 4 // 45-degree diagonal tilt
 
-            Circle()
-                .trim(from: 0.08, to: 0.72)
-                .stroke(
-                    Color.accentColor,
-                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
+                let period = 1.15
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let phase = (t.truncatingRemainder(dividingBy: period) / period) * 2 * .pi
+                let arcSpan = 1.35 * Double.pi
+                let steps = 48
+
+                var path = Path()
+                var penDown = false
+
+                for i in 0...steps {
+                    let frac = Double(i) / Double(steps)
+                    let theta = phase + frac * arcSpan
+                    let sinTheta = sin(theta)
+                    let isFront = sinTheta >= 0
+
+                    let matchesLayer = (layer == .front && isFront) || (layer == .back && !isFront)
+                    if matchesLayer {
+                        let lx = rx * CGFloat(cos(theta))
+                        let ly = ry * CGFloat(sinTheta)
+                        let cosTilt = cos(tilt)
+                        let sinTilt = sin(tilt)
+                        let px = center.x + lx * cosTilt - ly * sinTilt
+                        let py = center.y + lx * sinTilt + ly * cosTilt
+                        let pt = CGPoint(x: px, y: py)
+
+                        if !penDown {
+                            path.move(to: pt)
+                            penDown = true
+                        } else {
+                            path.addLine(to: pt)
+                        }
+                    } else {
+                        penDown = false
+                    }
+                }
+
+                let strokeColor = layer == .front ? color : color.opacity(0.55)
+                let lineWidth: CGFloat = layer == .front ? 1.7 : 1.35
+                context.stroke(
+                    path,
+                    with: .color(strokeColor),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
                 )
-                .rotationEffect(.degrees(rotation))
-        }
-        .frame(width: 16, height: 16)
-        .onAppear {
-            withAnimation(.linear(duration: 0.72).repeatForever(autoreverses: false)) {
-                rotation = 360
             }
         }
+        .frame(width: 22, height: 22)
         .allowsHitTesting(false)
     }
 }
