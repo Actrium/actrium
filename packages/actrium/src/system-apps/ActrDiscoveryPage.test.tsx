@@ -186,6 +186,34 @@ test('the empty discovery page explains how to open an application', async () =>
   expect(texts()).toContain('Open an application in a tab to discover its ACTRs.');
 });
 
+test('the picker lists a newly bound app without selecting it or accepting a stale list', async () => {
+  queryCount = 0;
+  let notify: ((event: DiscoveryProgressEvent) => void) | undefined;
+  let finish: (() => void) | undefined;
+  let requests = 0;
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      subscribeToProgress(listener) { notify = listener; return { remove() { notify = undefined; } }; },
+      listDiscoveryTabs: async () => {
+        requests += 1;
+        if (requests === 1) return [];
+        if (requests === 2) return new Promise<typeof sources>(resolve => { finish = () => resolve([]); });
+        return sources;
+      },
+    }} />);
+  });
+  expect(texts()).toContain('Open an application in a tab to discover its ACTRs.');
+  await act(async () => { notify?.({ topologyChanged: 'binding-a' }); });
+  await act(async () => { notify?.({ topologyChanged: 'binding-b' }); });
+  expect(requests).toBe(3);
+  await act(async () => { finish?.(); });
+  expect(texts()).toContain('Choose an application tab');
+  expect(texts()).toContain('First app');
+  expect(texts()).toContain('Second app');
+  expect(queryCount).toBe(0);
+});
+
 test('an independent macOS renderer can discover an application without a Verifier', async () => {
   await show(async scope => ({
     ...review(scope, 'UNKNOWN'),
