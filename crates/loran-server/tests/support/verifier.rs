@@ -864,6 +864,13 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             writeln!(file, "\n[[services.packages.artifacts]]\npath = {:?}\npublisher_public_key = {:?}",
                 path, base64::engine::general_purpose::STANDARD.encode(key.verifying_key().as_bytes())).unwrap();
         }
+        // A single platform setting must coexist with both Realm policies.
+        // Without a hosted ASP, existing discovery ACL checks still apply.
+        writeln!(file, r#"
+[services.verifier.inspection]
+enabled = true
+scope = "app_binding"
+"#).unwrap();
         for realm in [REALM, RED_REALM] {
             writeln!(file, "\n[services.verifier.realms.\"{realm}\"]\nrules_file = \"rules.json\"\nhost_manifest_files = [\"keel.json\", \"wasm.json\"]").unwrap();
         }

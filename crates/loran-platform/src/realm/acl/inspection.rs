@@ -1,6 +1,35 @@
 //! Read access to managed, indirect dependencies only. Never used to authorize
 //! route enumeration, relay or RPC.
 use super::*;
+use actr_protocol::app_profile::AppPackageSelection;
+
+/// The table opts into deriving grants on each read. The earlier array syntax
+/// retains its exact allowlist semantics and never enables automatic access.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum InspectionPolicy {
+    Managed {
+        enabled: bool,
+        scope: InspectionScope,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rules: Vec<InspectionRule>,
+    },
+    Explicit(Vec<InspectionRule>),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectionScope {
+    AppBinding,
+}
+
+/// A request-local Inspect rule, scoped to one actual deployment target.
+/// It never enters the discovery ACL or survives a Profile or binding change.
+pub struct BoundInspection<'a> {
+    from: &'a str,
+    target: &'a ActrId,
+    kind: &'a str,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,17 +62,20 @@ fn exact_type<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::E
     Ok(name)
 }
 
-impl ActrAcl {
-    /// A negative result lets the caller avoid opening the deployment store.
-    pub fn allows_inspection(
-        rules: &[InspectionRule],
-        realm: &str,
-        from_type: &str,
-        to_type: &str,
-    ) -> bool {
-        let mut allowed = false;
+impl InspectionPolicy {
+    /// Preflight only. The provider still has to resolve a live instance.
+    pub fn allows_type(&self, realm: &str, from: &str, to: &str) -> bool {
+        let (rules, mut allowed) = match self {
+            Self::Managed { enabled: false, .. } => return false,
+            Self::Managed {
+                enabled: true,
+                scope: InspectionScope::AppBinding,
+                rules,
+            } => (rules, true),
+            Self::Explicit(rules) => (rules, false),
+        };
         for rule in rules {
-            if rule.realm == realm && rule.from_type == from_type && rule.to_type == to_type {
+            if rule.realm == realm && rule.from_type == from && rule.to_type == to {
                 match rule.permission {
                     InspectionPermission::Deny => return false,
                     InspectionPermission::Allow => allowed = true,
@@ -53,30 +85,51 @@ impl ActrAcl {
         allowed
     }
 
-    /// Apply only to a live target resolved by the deployment provider. A missing
-    /// discovery grant is normal for an indirect dependency. Explicit denials
-    /// at the Realm or instance level remain vetoes.
+    /// Use only the authenticated Front's accepted selection and the binding
+    /// provider's current (package reference, Actr ID) pair for this primary.
+    pub fn rule_for_binding<'a>(
+        &self,
+        selection: &'a AppPackageSelection,
+        primary: &ActrId,
+        reference: &str,
+        target: &'a ActrId,
+    ) -> Option<BoundInspection<'a>> {
+        let (_, front) = selection.selected().ok()?;
+        let kind = &selection.packages.get(reference)?.r#type;
+        if primary.realm != target.realm || primary == target
+            || reference == selection.front_package || reference == selection.primary_package
+            || front.dependencies.values().any(|r| r == reference)
+            || !front.dependencies.values().any(|r| r == &selection.primary_package)
+            // Desktop snapshots are keyed by type. Ambiguous aliases are unsafe.
+            || selection.packages.values().filter(|p| p.r#type == *kind).count() != 1
+            || !self.allows_type(&primary.realm, &front.r#type, kind)
+        {
+            return None;
+        }
+        Some(BoundInspection {
+            from: &front.r#type,
+            target,
+            kind,
+        })
+    }
+}
+
+impl ActrAcl {
+    /// A missing discovery grant is normal for an indirect dependency.
+    /// Explicit denials at the Realm or instance level remain vetoes.
     pub async fn can_inspect_actr_on(
         conn: &mut SqliteConnection,
-        rules: &[InspectionRule],
-        source_realm: &str,
-        from_type: &str,
-        target: &ActrId,
-        to_type: &str,
+        rule: &BoundInspection<'_>,
     ) -> Result<bool, RealmError> {
-        if source_realm != target.realm
-            || !Self::allows_inspection(rules, source_realm, from_type, to_type)
-        {
-            return Ok(false);
-        }
+        let BoundInspection { from, target, kind } = *rule;
         if let Some(acl) = Self::instance_policy_on(conn, target).await?
-            && Self::matching_instance_rules(&acl, source_realm, from_type)
+            && Self::matching_instance_rules(&acl, &target.realm, from)
                 .any(|(rule, _)| rule.permission != acl_rule::Permission::Allow as i32)
         {
             return Ok(false);
         }
         Ok(
-            Self::get_by_types_on(conn, &target.realm, source_realm, from_type, to_type)
+            Self::get_by_types_on(conn, &target.realm, &target.realm, from, kind)
                 .await?
                 .is_none_or(|acl| acl.access()),
         )
@@ -115,8 +168,12 @@ mod tests {
         ] {
             let config: VerifierConfig = toml::from_str(config).unwrap();
             let policies = config.load(std::path::Path::new("."), String::new());
-            let allows =
-                |realm, from, to| ActrAcl::allows_inspection(&policies.inspection, realm, from, to);
+            let allows = |realm, from, to| {
+                policies
+                    .inspection
+                    .as_ref()
+                    .is_some_and(|p| p.allows_type(realm, from, to))
+            };
             assert_eq!(allows(REALM, FRONT, SEARCH), expected);
             assert!(!allows("other@example.com", FRONT, SEARCH));
             assert!(!allows(REALM, "example.com/front@0.1.6", SEARCH));
@@ -131,13 +188,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn automatic_inspection_requires_explicit_scope_and_honors_denials() {
+        let managed = r#"
+            [inspection]
+            enabled = true
+            scope = "app_binding"
+        "#;
+        let deny = ALLOW
+            .replace("allow", "deny")
+            .replace("[[inspection]]", "[[inspection.rules]]");
+        let parse = |text: &str| {
+            toml::from_str::<VerifierConfig>(text)
+                .unwrap()
+                .inspection
+                .unwrap()
+        };
+        let enabled = parse(managed);
+        assert!(enabled.allows_type(REALM, FRONT, SEARCH));
+        let disabled = parse(&managed.replace("true", "false"));
+        assert!(!disabled.allows_type(REALM, FRONT, SEARCH));
+        let denied = parse(&format!("{managed}{deny}"));
+        assert!(!denied.allows_type(REALM, FRONT, SEARCH));
+        assert!(denied.allows_type("other@example.com", FRONT, SEARCH));
+        for invalid in [
+            managed.replace("app_binding", "type"),
+            "[inspection]\nenabled = true".into(),
+            managed.replace("enabled", "on"),
+        ] {
+            assert!(toml::from_str::<VerifierConfig>(&invalid).is_err());
+        }
+    }
+
     #[tokio::test]
     #[serial]
     async fn inspect_does_not_grant_routes_or_override_denials() -> anyhow::Result<()> {
         setup_test_db().await?;
         Realm::create(REALM.into()).await?;
-        let config: VerifierConfig = toml::from_str(ALLOW)?;
-        let rules = config.inspection.as_slice();
         let mut tx = get_database().get_pool().begin().await?;
         let target = ActrId {
             realm: REALM.into(),
@@ -161,20 +248,13 @@ mod tests {
             }],
         };
         ActrAcl::save_instance_policy(&mut tx, &target, &acl).await?;
-        assert!(!ActrAcl::can_inspect_actr_on(&mut tx, &[], REALM, FRONT, &target, SEARCH).await?);
-        assert!(ActrAcl::can_inspect_actr_on(&mut tx, rules, REALM, FRONT, &target, SEARCH).await?);
+        let rule = BoundInspection {
+            from: FRONT,
+            target: &target,
+            kind: SEARCH,
+        };
+        assert!(ActrAcl::can_inspect_actr_on(&mut tx, &rule).await?);
         assert!(!ActrAcl::can_discover_actr_on(&mut tx, REALM, FRONT, &target, SEARCH).await?);
-        assert!(
-            !ActrAcl::can_inspect_actr_on(
-                &mut tx,
-                rules,
-                "other@example.com",
-                FRONT,
-                &target,
-                SEARCH
-            )
-            .await?
-        );
 
         sqlx::query(
             "INSERT INTO actr_acl (realm, source_realm, from_type, to_type, access)
@@ -186,9 +266,7 @@ mod tests {
         .bind(SEARCH)
         .execute(&mut *tx)
         .await?;
-        assert!(
-            !ActrAcl::can_inspect_actr_on(&mut tx, rules, REALM, FRONT, &target, SEARCH).await?
-        );
+        assert!(!ActrAcl::can_inspect_actr_on(&mut tx, &rule).await?);
         sqlx::query("DELETE FROM actr_acl WHERE realm = ?")
             .bind(REALM)
             .execute(&mut *tx)
@@ -203,9 +281,7 @@ mod tests {
             .bind(REALM)
             .execute(&mut *tx)
             .await?;
-        assert!(
-            !ActrAcl::can_inspect_actr_on(&mut tx, rules, REALM, FRONT, &target, SEARCH).await?
-        );
+        assert!(!ActrAcl::can_inspect_actr_on(&mut tx, &rule).await?);
         tx.rollback().await?;
         Ok(())
     }

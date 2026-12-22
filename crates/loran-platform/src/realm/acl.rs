@@ -14,7 +14,7 @@ use actr_protocol::realm_membership::Role;
 use actr_protocol::{Acl, ActrId, acl_rule};
 
 mod inspection;
-pub use inspection::InspectionRule;
+pub use inspection::{BoundInspection, InspectionPolicy};
 
 const ANONYMOUS_ACTR_TYPE: &str = "ANONCLNT";
 const VOICE_ACTR_TYPE: &str = "VOICE";

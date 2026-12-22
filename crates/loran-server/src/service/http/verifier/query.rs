@@ -1,6 +1,6 @@
 use super::*;
 use actr_protocol::app_profile::AppPackageSelection;
-use platform::realm::acl::{ActrAcl, InspectionRule};
+use platform::realm::acl::{ActrAcl, InspectionPolicy};
 use std::collections::BTreeMap;
 
 fn selection_for_front<'a>(
@@ -49,8 +49,8 @@ async fn authorize_target(
 }
 
 // Separate from route authorization. The authenticated Front must already be
-// allowed to discover the exact primary; a live grant and an explicit Inspect rule must
-// both match the downstream instance. Re-read them for each request, including evidence.
+// allowed to discover the exact primary. Derive Inspect rules afresh from its
+// current deployment for each lookup, batch and evidence request.
 type Bindings = BTreeMap<String, String>;
 
 // A permissive ACL on another replica must not turn it into evidence for a
@@ -77,6 +77,9 @@ async fn managed_bindings(
     scope: &ProfileServiceScope,
 ) -> Result<Bindings> {
     let selection = selection_for_front(context, caller)?;
+    if context.profile.app.status != actr_protocol::app_profile::AppStatus::Active {
+        return Err(Error::Forbidden);
+    }
     if scope.profile_sequence != context.profile.sequence {
         return Err(Error::Changed);
     }
@@ -87,7 +90,7 @@ async fn managed_bindings(
     authorized_bindings(
         conn,
         provider.as_ref(),
-        &server.policies.inspection,
+        server.policies.inspection.as_ref(),
         &primary,
         scope.profile_sequence,
         selection,
@@ -98,17 +101,19 @@ async fn managed_bindings(
 async fn authorized_bindings(
     conn: &mut SqliteConnection,
     provider: &dyn BindingProvider,
-    rules: &[InspectionRule],
+    policy: Option<&InspectionPolicy>,
     primary: &ActrId,
     sequence: u64,
     selection: &AppPackageSelection,
 ) -> Result<Bindings> {
+    let Some(policy) = policy else {
+        return Ok(Bindings::new());
+    };
     let realm = &primary.realm;
     // selection_for_front has already verified the caller against this exact package.
     let from = &selection.packages[&selection.front_package].r#type;
     if !selection.packages.values().any(|package| {
-        ActrAcl::allows_inspection(rules, realm, from, &package.r#type)
-            && indirect(selection, &package.r#type)
+        policy.allows_type(realm, from, &package.r#type) && indirect(selection, &package.r#type)
     }) {
         return Ok(Bindings::new());
     }
@@ -122,19 +127,11 @@ async fn authorized_bindings(
             continue;
         };
         let kind = &package.r#type;
-        // Type-keyed desktop snapshots cannot safely disambiguate aliases.
-        if !indirect(selection, kind)
-            || selection
-                .packages
-                .values()
-                .filter(|p| p.r#type == *kind)
-                .count()
-                != 1
-        {
-            continue;
-        }
         let target = target_id(realm, &id)?;
-        if ActrAcl::can_inspect_actr_on(conn, rules, realm, from, &target, kind)
+        let Some(rule) = policy.rule_for_binding(selection, primary, &reference, &target) else {
+            continue;
+        };
+        if ActrAcl::can_inspect_actr_on(conn, &rule)
             .await
             .map_err(unavailable)?
             && identity(conn, &target)
@@ -394,17 +391,18 @@ mod tests {
             sequence: u64,
             _: &AppPackageSelection,
         ) -> anyhow::Result<Bindings> {
-            assert_eq!(primary.to_string_repr(), "1.chat@example.com");
-            Ok(if sequence == 1 {
-                BTreeMap::from([("worker".into(), TARGET.into())])
-            } else {
-                BTreeMap::new()
-            })
+            let id = match (primary.to_string_repr().as_str(), sequence) {
+                ("1.chat@example.com", 1) => TARGET,
+                ("1.chat@example.com", 2) => "4.chat@example.com",
+                ("1.notes@example.com", 1) => "2.notes@example.com",
+                _ => return Ok(Bindings::new()),
+            };
+            Ok(BTreeMap::from([("worker".into(), id.into())]))
         }
     }
 
     #[tokio::test]
-    async fn inspection_requires_a_rule_and_a_live_binding() -> anyhow::Result<()> {
+    async fn inspection_follows_each_live_app_and_revision() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let database = Database::new(dir.path()).await?;
         let mut conn = database.get_pool().acquire().await?;
@@ -416,7 +414,15 @@ mod tests {
                 VALUES ('chat@example.com','k',zeroblob(32),'m',0);
             INSERT INTO issued_actr_identity(realm,serial_number,actr_type,member_id,client_key_id,issued_at)
                 VALUES ('chat@example.com',2,'example.com/search@0.1.2','m','k',0),
-                       ('chat@example.com',3,'example.com/search@0.1.2','m','k',0);
+                       ('chat@example.com',3,'example.com/search@0.1.2','m','k',0),
+                       ('chat@example.com',4,'example.com/search@0.1.3','m','k',0);
+            INSERT INTO realm(name, created_at) VALUES ('notes@example.com', 0);
+            INSERT INTO realm_member(realm, member_id, role, status, created_at)
+                VALUES ('notes@example.com','m','owner','active',0);
+            INSERT INTO realm_client_key(realm, key_id, public_key, member_id, registered_at)
+                VALUES ('notes@example.com','k',zeroblob(32),'m',0);
+            INSERT INTO issued_actr_identity(realm,serial_number,actr_type,member_id,client_key_id,issued_at)
+                VALUES ('notes@example.com',2,'example.com/indexer@1.0.0','m','k',0);
         ").execute(&mut *conn).await?;
         let selection: AppPackageSelection = serde_json::from_value(serde_json::json!({
             "front_package":"front", "primary_package":"qwen",
@@ -428,33 +434,75 @@ mod tests {
         }))?;
         let config: ServicesConfig = toml::from_str(
             r#"
-            [[verifier.inspection]]
-            realm = "chat@example.com"
-            from_type = "example.com/front@0.1.5"
-            to_type = "example.com/search@0.1.2"
-            permission = "allow"
+            [verifier.inspection]
+            enabled = true
+            scope = "app_binding"
         "#,
         )?;
-        let primary = ActrId::from_string_repr("1.chat@example.com")?;
         let verifier = config.verifier.unwrap();
-        let rules = verifier.inspection.as_slice();
-        for (policy, sequence, expected) in [
-            (&[][..], 1, None),
-            (rules, 1, Some(TARGET)),
-            (rules, 2, None),
-        ] {
-            let result = authorized_bindings(
-                &mut conn,
-                &Deployment,
+        let policy = verifier.inspection.as_ref();
+        let primary = ActrId::from_string_repr("1.chat@example.com")?;
+        let other = ActrId::from_string_repr("1.notes@example.com")?;
+        let bound = ActrId::from_string_repr(TARGET)?;
+        assert!(
+            policy
+                .unwrap()
+                .rule_for_binding(&selection, &other, "worker", &bound)
+                .is_none()
+        );
+        let mut updated = selection.clone();
+        updated.packages.get_mut("front").unwrap().r#type = "example.com/front@0.1.6".into();
+        updated.packages.get_mut("worker").unwrap().r#type = "example.com/search@0.1.3".into();
+        let mut notes = selection.clone();
+        notes.packages.get_mut("front").unwrap().r#type = "example.com/notes@1.0.0".into();
+        notes.packages.get_mut("worker").unwrap().r#type = "example.com/indexer@1.0.0".into();
+        let mut direct = selection.clone();
+        direct
+            .packages
+            .get_mut("front")
+            .unwrap()
+            .dependencies
+            .insert("direct".into(), "worker".into());
+        let mut ambiguous = selection.clone();
+        ambiguous
+            .packages
+            .insert("copy".into(), selection.packages["worker"].clone());
+
+        // Reuse the same loaded policy as applications change. Compare the
+        // entire result to ensure no old target or same-type replica leaks in.
+        for (config, root, sequence, profile, expected) in [
+            (None, &primary, 1, &selection, None),
+            (policy, &primary, 1, &selection, Some((SEARCH, TARGET))),
+            (
+                policy,
+                &other,
+                1,
+                &notes,
+                Some(("example.com/indexer@1.0.0", "2.notes@example.com")),
+            ),
+            (policy, &primary, 2, &selection, None),
+            (
                 policy,
                 &primary,
-                sequence,
-                &selection,
-            )
-            .await
-            .unwrap();
-            assert_eq!(result.get(SEARCH).map(String::as_str), expected);
-            assert!(!result.values().any(|id| id == "3.chat@example.com"));
+                2,
+                &updated,
+                Some(("example.com/search@0.1.3", "4.chat@example.com")),
+            ),
+            (policy, &primary, 3, &updated, None),
+            (policy, &primary, 1, &direct, None),
+            (policy, &primary, 1, &ambiguous, None),
+        ] {
+            let result =
+                authorized_bindings(&mut conn, &Deployment, config, root, sequence, profile)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                result,
+                expected
+                    .into_iter()
+                    .map(|(kind, id)| (kind.to_owned(), id.to_owned()))
+                    .collect::<Bindings>()
+            );
         }
         Ok(())
     }

@@ -1,5 +1,5 @@
 //! Files supplying the enabled Realm Verifier policies.
-use crate::realm::{VerifierPolicyBinding, acl::InspectionRule};
+use crate::realm::{VerifierPolicyBinding, acl::InspectionPolicy};
 use actr_protocol::verifier::{LoadedPolicy, PrecheckPolicy, parse_host_manifest};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,9 +11,9 @@ use std::{
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifierConfig {
-    /// Exact, deployment-scoped read permissions. Independent of the signed precheck policy.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub inspection: Vec<InspectionRule>,
+    /// Opt-in inspection of live managed bindings, separate from the signed precheck policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<InspectionPolicy>,
     /// Version automatically assigned to newly created Realms.
     pub default_policy: Option<String>,
     /// Deployment-owned files for the current and previously assigned versions.
@@ -34,7 +34,7 @@ pub struct VerifierRealmConfig {
 /// Invalid Realm files are isolated from the other deployments.
 #[derive(Debug)]
 pub struct VerifierPolicies {
-    pub inspection: Vec<InspectionRule>,
+    pub inspection: Option<InspectionPolicy>,
     pub url: String,
     pub realms: BTreeMap<String, Option<Arc<LoadedPolicy>>>,
     default_policy: Option<String>,
