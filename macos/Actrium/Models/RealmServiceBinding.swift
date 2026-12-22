@@ -1541,7 +1541,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         // Never broaden a missing downstream binding to all replicas of its type.
         let direct = Set(profile.packages.first { $0.reference == profile.frontPackage }?
             .dependencies.map(\.targetPackage) ?? []).union([profile.frontPackage, profile.primaryPackage])
-        let indirect = Set(profile.packages.filter { !direct.contains($0.reference) }.map(\.actrType))
+        let indirect: Set<String> = profile.verifier == nil ? [] :
+            Set(profile.packages.filter { !direct.contains($0.reference) }.map(\.actrType))
         let instances = try await discoverInstances(
             packages, realm: profile.realmName, publish: publish, connection: connection, indirect: indirect
         )
@@ -1560,22 +1561,45 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         try await withThrowingTaskGroup(of: RealmDiscoveryInstances.self) { group in
             for actrType in Set(packages.map(\.actrType)) {
                 group.addTask {
+                    var binding = indirect.contains(actrType) ? connection.lookupBinding : nil
                     do {
                         let parts = try ActriumCore.parseActrType(raw: actrType)
                         let type = ActrBindings.ActrType(publisher: parts.publisher, name: parts.name, version: parts.version)
-                        let binding = indirect.contains(actrType) ? connection.lookupBinding : nil
-                        let ids = try await (binding ?? connection.lookup)(type)
+                        let ids: [ActrBindings.ActrId]
+                        if let lookup = binding {
+                            do {
+                                ids = try await lookup(type)
+                            } catch ActrBindings.ActrError.NotImplemented {
+                                // Only a Verifier that explicitly has no ASP permits this fallback.
+                                try Task.checkCancellation()
+                                binding = nil
+                                ids = try await connection.lookup(type)
+                            }
+                        } else {
+                            ids = try await connection.lookup(type)
+                        }
                         return RealmDiscoveryInstances(
                             actrType: actrType,
                             actrIds: Set(ids.filter { $0.realm == realm }.map(renderActrId)).sorted(),
                             limitReached: ids.count >= Int(discoveryCandidateLimit),
                             managedBinding: binding == nil ? nil : true
                         )
-                    } catch ActrBindings.ActrError.NotFound(_) {
-                        return RealmDiscoveryInstances(actrType: actrType, actrIds: [])
+                    } catch ActrBindings.ActrError.NotFound {
+                        try Task.checkCancellation()
+                        return RealmDiscoveryInstances(actrType: actrType, actrIds: [], managedBinding: binding == nil ? nil : true)
                     } catch {
                         try Task.checkCancellation()
-                        return RealmDiscoveryInstances(actrType: actrType, actrIds: [], errorMessage: error.localizedDescription)
+                        let message: String
+                        if binding == nil {
+                            message = error.localizedDescription
+                        } else if case ActrBindings.ActrError.PermissionDenied = error {
+                            message = "Managed binding inspection denied"
+                        } else {
+                            message = "Managed binding lookup unavailable"
+                        }
+                        return RealmDiscoveryInstances(
+                            actrType: actrType, actrIds: [], errorMessage: message, managedBinding: binding == nil ? nil : true
+                        )
                     }
                 }
             }

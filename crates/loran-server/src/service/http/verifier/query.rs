@@ -69,58 +69,119 @@ fn indirect(selection: &AppPackageSelection, kind: &str) -> bool {
     })
 }
 
-async fn managed_bindings(
-    server: &Verifier,
-    conn: &mut SqliteConnection,
-    context: &Context,
-    caller: &Caller,
-    scope: &ProfileServiceScope,
-) -> Result<Bindings> {
-    let selection = selection_for_front(context, caller)?;
-    if context.profile.app.status != actr_protocol::app_profile::AppStatus::Active {
-        return Err(Error::Forbidden);
+/// The binding lookup is optional for a batch. Keep its error separate from
+/// failures that invalidate the caller or the entire Profile snapshot.
+struct Read {
+    tx: sqlx::Transaction<'static, sqlx::Sqlite>,
+    context: Context,
+    bindings: Result<Bindings>,
+}
+
+impl Read {
+    async fn begin(server: &Verifier, caller: &Caller, digest: &[u8]) -> Result<Self> {
+        let mut tx = server.pool.begin().await?;
+        let context = server.context(&mut tx, caller, digest).await?;
+        Ok(Self {
+            tx,
+            context,
+            bindings: Ok(Bindings::new()),
+        })
     }
-    if scope.profile_sequence != context.profile.sequence {
-        return Err(Error::Changed);
+
+    async fn primary(&mut self, caller: &Caller, scope: &ProfileServiceScope) -> Result<ActrId> {
+        let selection = selection_for_front(&self.context, caller)?;
+        if self.context.profile.app.status != actr_protocol::app_profile::AppStatus::Active {
+            return Err(Error::Forbidden);
+        }
+        if scope.profile_sequence != self.context.profile.sequence {
+            return Err(Error::Changed);
+        }
+        let primary = target_id(&caller.id.realm, &scope.service_actr_id)?;
+        let registration = identity(&mut self.tx, &primary)
+            .await?
+            .ok_or(Error::Forbidden)?;
+        authorize_target(
+            &mut self.tx,
+            selection,
+            caller,
+            &primary,
+            &registration,
+            true,
+        )
+        .await?;
+        Ok(primary)
     }
-    let provider = server.bindings.as_ref().ok_or(Error::Missing)?;
-    let primary = target_id(&caller.id.realm, &scope.service_actr_id)?;
-    let registration = identity(conn, &primary).await?.ok_or(Error::Forbidden)?;
-    authorize_target(conn, selection, caller, &primary, &registration, true).await?;
-    authorized_bindings(
-        conn,
-        provider.as_ref(),
-        server.policies.inspection.as_ref(),
-        &primary,
-        scope.profile_sequence,
-        selection,
-    )
-    .await
+
+    async fn with_bindings(
+        mut self,
+        server: &Verifier,
+        caller: &Caller,
+        digest: &[u8],
+        scope: &ProfileServiceScope,
+    ) -> Result<Self> {
+        let primary = match self.primary(caller, scope).await {
+            Ok(primary) => primary,
+            Err(error) => {
+                self.bindings = Err(error);
+                return Ok(self);
+            }
+        };
+        let provider = server
+            .bindings
+            .as_deref()
+            .ok_or(Error::BindingUnsupported)?;
+        let Some(policy) = server.policies.inspection.as_ref() else {
+            return Ok(self);
+        };
+        let selection = selection_for_front(&self.context, caller)?;
+        let from = &selection.packages[&selection.front_package].r#type;
+        if !selection.packages.values().any(|package| {
+            policy.allows_type(&primary.realm, from, &package.r#type)
+                && indirect(selection, &package.r#type)
+        }) {
+            return Ok(self);
+        }
+
+        self.tx.commit().await?;
+        let grants = provider
+            .resolve(&primary, scope.profile_sequence, selection)
+            .await
+            .map_err(unavailable);
+        // Never use the old authorization after waiting on a different database.
+        // The main transaction now covers revalidation and evidence reads only.
+        let mut fresh = Self::begin(server, caller, digest).await?;
+        if fresh.context.profile.sequence != self.context.profile.sequence
+            || fresh.context.config_digest != self.context.config_digest
+        {
+            return Err(Error::Changed);
+        }
+        fresh.bindings = async {
+            let primary = fresh.primary(caller, scope).await?;
+            let selection = selection_for_front(&fresh.context, caller)?;
+            authorized_bindings(&mut fresh.tx, policy, &primary, selection, grants?).await
+        }
+        .await;
+        Ok(fresh)
+    }
+}
+
+fn require_binding(bindings: &Result<Bindings>, kind: &str, id: &str) -> Result<()> {
+    let bindings = bindings.as_ref().map_err(|error| *error)?;
+    if bindings.get(kind).is_some_and(|bound| bound == id) {
+        Ok(())
+    } else {
+        Err(Error::Forbidden)
+    }
 }
 
 async fn authorized_bindings(
     conn: &mut SqliteConnection,
-    provider: &dyn BindingProvider,
-    policy: Option<&InspectionPolicy>,
+    policy: &InspectionPolicy,
     primary: &ActrId,
-    sequence: u64,
     selection: &AppPackageSelection,
+    grants: Bindings,
 ) -> Result<Bindings> {
-    let Some(policy) = policy else {
-        return Ok(Bindings::new());
-    };
     let realm = &primary.realm;
-    // selection_for_front has already verified the caller against this exact package.
-    let from = &selection.packages[&selection.front_package].r#type;
-    if !selection.packages.values().any(|package| {
-        policy.allows_type(realm, from, &package.r#type) && indirect(selection, &package.r#type)
-    }) {
-        return Ok(Bindings::new());
-    }
-    let grants = provider
-        .resolve(primary, sequence, selection)
-        .await
-        .map_err(unavailable)?;
     let mut bindings = Bindings::new();
     for (reference, id) in grants {
         let Some(package) = selection.packages.get(&reference) else {
@@ -150,12 +211,12 @@ pub(super) async fn binding(
     request: GetProfileBindingRequest,
 ) -> Result<GetProfileBindingResponse> {
     let scope = request.scope.ok_or(Error::Invalid)?;
-    let mut tx = server.pool.begin().await?;
-    let context = server
-        .context(&mut tx, &caller, &request.policy_digest)
+    let read = Read::begin(server, &caller, &request.policy_digest)
+        .await?
+        .with_bindings(server, &caller, &request.policy_digest, &scope)
         .await?;
-    let mut bindings = managed_bindings(server, &mut tx, &context, &caller, &scope).await?;
-    tx.commit().await?;
+    let mut bindings = read.bindings?;
+    read.tx.commit().await?;
     Ok(GetProfileBindingResponse {
         actr_id: bindings.remove(&request.target_type),
     })
@@ -215,28 +276,39 @@ pub(super) async fn actr(
     {
         return Err(Error::Invalid);
     }
-    let mut tx = server.pool.begin().await?;
-    let context = server
-        .context(&mut tx, &caller, &request.policy_digest)
-        .await?;
-    let selection = if target != caller.id {
-        Some(selection_for_front(&context, &caller)?)
-    } else {
-        None
-    };
-    let registration = identity(&mut tx, &target).await?.ok_or(Error::Missing)?;
+    let mut read = Read::begin(server, &caller, &request.policy_digest).await?;
+    let selection = (target != caller.id)
+        .then(|| selection_for_front(&read.context, &caller))
+        .transpose()?;
+    let mut registration = identity(&mut read.tx, &target)
+        .await?
+        .ok_or(Error::Missing)?;
     if let Some(selection) = selection {
         let kind = registration.kind.to_program_identity();
         if server.bindings.is_some() && indirect(selection, &kind) {
             let scope = request.scope.as_ref().ok_or(Error::Forbidden)?;
-            let bindings = managed_bindings(server, &mut tx, &context, &caller, scope).await?;
-            if bindings.get(&kind) != Some(&request.actr_id) {
-                return Err(Error::Forbidden);
-            }
+            read = read
+                .with_bindings(server, &caller, &request.policy_digest, scope)
+                .await?;
+            require_binding(&read.bindings, &kind, &request.actr_id)?;
+            registration = identity(&mut read.tx, &target)
+                .await?
+                .ok_or(Error::Missing)?;
         } else {
-            authorize_target(&mut tx, selection, &caller, &target, &registration, false).await?;
+            authorize_target(
+                &mut read.tx,
+                selection,
+                &caller,
+                &target,
+                &registration,
+                false,
+            )
+            .await?;
         }
     }
+    let Read {
+        mut tx, context, ..
+    } = read;
     let current = current(&mut tx, &target, &registration).await?;
     if let Some(expected) = request.expected_state_digest
         && expected != current.state()?.actr_state_digest
@@ -281,38 +353,33 @@ pub(super) async fn application(
     }
     ids.insert(front_id.clone(), caller.id.clone());
 
-    let mut tx = server.pool.begin().await?;
-    let context = server
-        .context(&mut tx, &caller, &request.policy_digest)
-        .await?;
-    if context.profile.sequence != request.profile_sequence {
+    let mut read = Read::begin(server, &caller, &request.policy_digest).await?;
+    if read.context.profile.sequence != request.profile_sequence {
         return Err(Error::Changed);
     }
-    let selection = selection_for_front(&context, &caller)?;
+    // Reject non-Front callers before reporting a malformed primary.
+    selection_for_front(&read.context, &caller)?;
     if request.service_actr_id.as_deref() == Some(front_id.as_str()) {
         return Err(Error::Invalid);
     }
-    // One snapshot per batch. Failure of the optional ASP lookup never
-    // degrades the Front or directly authorized Service conclusions.
-    let bindings = if !request.dependency_actr_ids.is_empty()
+    if !request.dependency_actr_ids.is_empty()
         && let Some(service) = &request.service_actr_id
         && server.bindings.is_some()
     {
-        managed_bindings(
-            server,
-            &mut tx,
-            &context,
-            &caller,
-            &ProfileServiceScope {
-                service_actr_id: service.clone(),
-                profile_sequence: request.profile_sequence,
-            },
-        )
-        .await
-        .unwrap_or_default()
-    } else {
-        Bindings::new()
-    };
+        let scope = ProfileServiceScope {
+            service_actr_id: service.clone(),
+            profile_sequence: request.profile_sequence,
+        };
+        read = read
+            .with_bindings(server, &caller, &request.policy_digest, &scope)
+            .await?;
+    }
+    let Read {
+        mut tx,
+        context,
+        bindings,
+    } = read;
+    let selection = selection_for_front(&context, &caller)?;
     let mut targets = Vec::new();
     for (name, id) in ids {
         let is_front = id == caller.id;
@@ -321,9 +388,7 @@ pub(super) async fn application(
             let registration = identity(&mut tx, &id).await?.ok_or(Error::Missing)?;
             let kind = registration.kind.to_program_identity();
             if !is_front && !is_service && server.bindings.is_some() && indirect(selection, &kind) {
-                if bindings.get(&kind) != Some(&name) {
-                    return Err(Error::Forbidden);
-                }
+                require_binding(&bindings, &kind, &name)?;
             } else if !is_front {
                 authorize_target(&mut tx, selection, &caller, &id, &registration, is_service)
                     .await?;
@@ -440,13 +505,12 @@ mod tests {
         "#,
         )?;
         let verifier = config.verifier.unwrap();
-        let policy = verifier.inspection.as_ref();
+        let policy = verifier.inspection.as_ref().unwrap();
         let primary = ActrId::from_string_repr("1.chat@example.com")?;
         let other = ActrId::from_string_repr("1.notes@example.com")?;
         let bound = ActrId::from_string_repr(TARGET)?;
         assert!(
             policy
-                .unwrap()
                 .rule_for_binding(&selection, &other, "worker", &bound)
                 .is_none()
         );
@@ -470,32 +534,29 @@ mod tests {
 
         // Reuse the same loaded policy as applications change. Compare the
         // entire result to ensure no old target or same-type replica leaks in.
-        for (config, root, sequence, profile, expected) in [
-            (None, &primary, 1, &selection, None),
-            (policy, &primary, 1, &selection, Some((SEARCH, TARGET))),
+        for (root, sequence, profile, expected) in [
+            (&primary, 1, &selection, Some((SEARCH, TARGET))),
             (
-                policy,
                 &other,
                 1,
                 &notes,
                 Some(("example.com/indexer@1.0.0", "2.notes@example.com")),
             ),
-            (policy, &primary, 2, &selection, None),
+            (&primary, 2, &selection, None),
             (
-                policy,
                 &primary,
                 2,
                 &updated,
                 Some(("example.com/search@0.1.3", "4.chat@example.com")),
             ),
-            (policy, &primary, 3, &updated, None),
-            (policy, &primary, 1, &direct, None),
-            (policy, &primary, 1, &ambiguous, None),
+            (&primary, 3, &updated, None),
+            (&primary, 1, &direct, None),
+            (&primary, 1, &ambiguous, None),
         ] {
-            let result =
-                authorized_bindings(&mut conn, &Deployment, config, root, sequence, profile)
-                    .await
-                    .unwrap();
+            let grants = Deployment.resolve(root, sequence, profile).await?;
+            let result = authorized_bindings(&mut conn, policy, root, profile, grants)
+                .await
+                .unwrap();
             assert_eq!(
                 result,
                 expected
@@ -507,3 +568,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod transactions;

@@ -95,6 +95,10 @@ Use `actr verifier realm-config echo@loran.example` to print the verified Profil
 
 Hyper submits state evidence to `POST /verifier/v1/actr-state`. Desktop Discovery reads the signed App Profile and uses the existing discovery ACL for direct peers. For downstream dependencies it requests one exact type at a time from `POST /verifier/v1/profile-binding/query`. The Host supplies the primary instance from the verified connection. The Verifier authenticates the selected Front, checks the Profile sequence and primary discovery permission, and matches the unique running managed primary in the Realm. It follows signed aliases through the actual deployment grants, checking Actr IDs, package digests, types and fresh readiness observations. Ambiguous or stale bindings provide no instance. The response carries no route or RPC grant.
 
+If the signed Profile has no Verifier, the desktop uses ordinary ACL discovery. A Verifier without a hosted ASP explicitly returns `PROFILE_BINDING_UNSUPPORTED` for an authorized binding query. Only that capability response permits the client to retry through signaling. A hosted lookup with no binding stays empty. Access denials, transient errors and generic HTTP 404 responses never trigger a fallback.
+
+Before waiting for the ASP lookup, the Verifier releases its main database transaction. It checks the caller, Profile and primary authorization again before using the result. A failed ASP read reports `VERIFIER_UNAVAILABLE` for indirect items in the batch while preserving the independent Front and primary results. A change to the signed Profile invalidates the entire stale request.
+
 To enable **Inspect** for all eligible hosted applications, add this table once to the Loran server configuration. Leave the existing Verifier policy and peer ACLs in place.
 
 ```toml

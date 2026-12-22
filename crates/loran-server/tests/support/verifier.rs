@@ -1039,6 +1039,24 @@ scope = "app_binding"
         )
         .await
     }
+    // This server has a Verifier but no hosted ASP. Only an explicit
+    // capability response permits the desktop to use ordinary discovery.
+    let lookup = GetProfileBindingRequest {
+        policy_digest: request.policy_digest.clone(),
+        scope: Some(ProfileServiceScope {
+            service_actr_id: service.id(),
+            profile_sequence: profile.sequence,
+        }),
+        target_type: format!("{PUBLISHER}/{HTTPS_SERVICE}@1.0.0"),
+    };
+    rejected(
+        front
+            .post(BINDING_PATH, front.wrap(BINDING_PATH, lookup))
+            .await,
+        StatusCode::NOT_IMPLEMENTED,
+        BINDING_UNSUPPORTED,
+    )
+    .await;
     let partial = batch(&front, &request).await;
     use get_application_assurance_response::ApplicationOutcome::*;
     assert!(

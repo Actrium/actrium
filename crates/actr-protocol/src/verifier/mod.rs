@@ -17,6 +17,8 @@ pub use policy::*;
 pub const VERIFIER_PATH: &str = "/verifier/v1";
 pub const STATE_PATH: &str = "/actr-state";
 pub const BINDING_PATH: &str = "/profile-binding/query";
+/// Only this explicit capability response permits ordinary ACL discovery.
+pub const BINDING_UNSUPPORTED: &str = "PROFILE_BINDING_UNSUPPORTED";
 pub const APPLICATION_PATH: &str = "/application-assurance/query";
 pub const ASSURANCE_PATH: &str = "/actr-assurance/query";
 pub const CONTENT_TYPE: &str = "application/x-protobuf";

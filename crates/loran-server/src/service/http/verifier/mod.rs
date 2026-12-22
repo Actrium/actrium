@@ -52,6 +52,7 @@ enum Error {
     Expired,
     Policy,
     NotConfigured,
+    BindingUnsupported,
     Trust,
     Unavailable,
 }
@@ -69,6 +70,7 @@ impl Error {
             Self::Pending => "ASSURANCE_PENDING",
             Self::Expired => "ASSURANCE_EXPIRED",
             Self::Policy => "POLICY_UNSUPPORTED",
+            Self::BindingUnsupported => BINDING_UNSUPPORTED,
             Self::NotConfigured => "VERIFIER_NOT_CONFIGURED",
             Self::Trust => "VERIFIER_TRUST_INVALID",
             Self::Unavailable => "VERIFIER_UNAVAILABLE",
@@ -94,6 +96,7 @@ impl IntoResponse for Error {
             Self::Forbidden => StatusCode::FORBIDDEN,
             Self::Invalid => StatusCode::BAD_REQUEST,
             Self::Missing => StatusCode::NOT_FOUND,
+            Self::BindingUnsupported => StatusCode::NOT_IMPLEMENTED,
             Self::Expired => StatusCode::GONE,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::CONFLICT,

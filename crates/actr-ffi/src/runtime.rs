@@ -734,6 +734,16 @@ impl Drop for RtcPeerStateSubscription {
     }
 }
 
+fn profile_binding_error(code: &str) -> ActrError {
+    let msg = code.to_owned();
+    match code {
+        actr_protocol::verifier::BINDING_UNSUPPORTED => ActrError::NotImplemented { msg },
+        "VERIFIER_NOT_CONFIGURED" | "EVIDENCE_UNAVAILABLE" => ActrError::NotFound { msg },
+        "PERMISSION_DENIED" => ActrError::PermissionDenied { msg },
+        _ => ActrError::Unavailable { msg },
+    }
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl ActrRefWrapper {
     pub fn bind_tab_topology(&self, topology: Arc<ActrTabTopology>) -> ActrResult<()> {
@@ -783,9 +793,7 @@ impl ActrRefWrapper {
             .profile_binding(&service.into(), &target_type.into())
             .await
             .map(|id| id.into_iter().map(Into::into).collect())
-            .map_err(|error| ActrError::Unavailable {
-                msg: error.code().into(),
-            })
+            .map_err(|error| profile_binding_error(error.code()))
     }
 
     pub async fn get_profile_assurance_detail(
@@ -1265,11 +1273,41 @@ fn topology_uses_profile_dependencies_and_rejects_non_edges_atomically() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::context::ContextBridge;
     use crate::workload::{ErrorEventBridge, RpcEnvelopeBridge, WorkloadLifecycleBridge};
     use actr_mock_loran::MockLoranServer;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::tempdir;
+
+    #[test]
+    fn profile_binding_errors_only_signal_fallback_for_an_unsupported_provider() {
+        assert!(matches!(
+            profile_binding_error(actr_protocol::verifier::BINDING_UNSUPPORTED),
+            ActrError::NotImplemented { .. }
+        ));
+        for code in ["VERIFIER_NOT_CONFIGURED", "EVIDENCE_UNAVAILABLE"] {
+            assert!(matches!(
+                profile_binding_error(code),
+                ActrError::NotFound { .. }
+            ));
+        }
+        assert!(matches!(
+            profile_binding_error("PERMISSION_DENIED"),
+            ActrError::PermissionDenied { .. }
+        ));
+        for code in [
+            "VERIFIER_UNAVAILABLE",
+            "STATE_CHANGED",
+            "UNAUTHENTICATED",
+            "NOT_FOUND",
+        ] {
+            assert!(matches!(
+                profile_binding_error(code),
+                ActrError::Unavailable { .. }
+            ));
+        }
+    }
 
     #[derive(Default)]
     struct TestLifecycleBridge {

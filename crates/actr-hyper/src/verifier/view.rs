@@ -115,6 +115,7 @@ pub(super) fn wire_code(code: Option<&str>) -> &'static str {
         Some("POLICY_UNSUPPORTED") => "POLICY_UNSUPPORTED",
         Some("MEMBERS_UNCONFIRMED") => "MEMBERS_UNCONFIRMED",
         Some("MEMBER_ASSURANCE_UNAVAILABLE") => "MEMBER_ASSURANCE_UNAVAILABLE",
+        Some(actr_protocol::verifier::BINDING_UNSUPPORTED) => BINDING_UNSUPPORTED,
         Some(NOT_CONFIGURED) => NOT_CONFIGURED,
         Some(TRUST_INVALID) => TRUST_INVALID,
         Some(CHANGED) => CHANGED,
@@ -379,6 +380,17 @@ impl ActrRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binding_support_is_never_inferred_from_a_generic_failure() {
+        assert_eq!(wire_code(Some(BINDING_UNSUPPORTED)), BINDING_UNSUPPORTED);
+        assert_eq!(
+            wire_code(Some("EVIDENCE_UNAVAILABLE")),
+            "EVIDENCE_UNAVAILABLE"
+        );
+        assert_eq!(wire_code(Some("NOT_FOUND")), UNAVAILABLE);
+        assert_eq!(wire_code(None), UNAVAILABLE);
+    }
 
     #[test]
     fn review_status_uses_protocol_names_and_preserves_missing_evidence() {
