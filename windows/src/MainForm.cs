@@ -342,6 +342,7 @@ internal sealed partial class MainForm : Form
         ApplyImmersiveTitleBar(theme);
         foreach (var tab in tabs)
         {
+            tab.InitializationError?.ApplyTheme(theme);
             ApplyWebViewColorScheme(tab, theme);
         }
     }
@@ -1714,33 +1715,90 @@ internal sealed partial class MainForm : Form
 
     private async Task InitializeTabAsync(BrowserTab tab, bool recordActrVisit)
     {
+        var view = tab.WebView;
+        var startingEngine = true;
+        HostMessageBridge bridge;
         try
         {
             var environment = await GetWebViewEnvironmentAsync();
+            startingEngine = false;
             if (!tabs.Contains(tab))
                 return;
-            await tab.WebView.EnsureCoreWebView2Async(environment);
+            await view.EnsureCoreWebView2Async(environment);
             if (!tabs.Contains(tab))
                 return;
-            ConfigureWebView(tab.WebView.CoreWebView2);
+            ConfigureWebView(view.CoreWebView2);
             ApplyWebViewColorScheme(tab, BrowserThemeManager.Instance.Current);
-            WireWebViewEvents(tab, tab.WebView.CoreWebView2);
-            var bridge = new HostMessageBridge(tab.Id, tab.WebView.CoreWebView2, CreateHostBridgeActions());
+            bridge = new HostMessageBridge(tab.Id, view.CoreWebView2, CreateHostBridgeActions());
+        }
+        catch (Exception error) when (IsInitializationFailure(error))
+        {
+            ShowTabInitializationError(tab, error, recordActrVisit, startingEngine);
+            return;
+        }
+        await AttachTabBridgeAsync(tab, bridge, recordActrVisit);
+    }
+
+    private static bool IsInitializationFailure(Exception error) =>
+        error is WebView2RuntimeNotFoundException or COMException or InvalidOperationException
+            or ArgumentException or IOException or UnauthorizedAccessException or OperationCanceledException;
+
+    private async Task AttachTabBridgeAsync(BrowserTab tab, HostMessageBridge bridge, bool recordActrVisit)
+    {
+        var view = tab.WebView;
+        try
+        {
             await bridge.AttachAsync();
             if (!tabs.Contains(tab))
                 return;
+            WireWebViewEvents(tab, view.CoreWebView2);
             tab.HostMessageBridge = bridge;
-            var initialAddress = tab.InitialAddress;
-            tab.InitialAddress = null;
-            if (!tab.IsShowingStartPage)
-                NavigateInitialDocument(tab, initialAddress, recordActrVisit);
-            SyncTabStrip();
         }
-        catch (Exception error) when (tab.WebView.IsDisposed &&
-            error is OperationCanceledException or InvalidOperationException or COMException)
+        catch (Exception error) when (IsInitializationFailure(error))
         {
-            // Closing the tab disposes WebView2 and cancels its pending initialization.
+            ShowTabInitializationError(tab, error, recordActrVisit, startingEngine: false);
+            return;
         }
+
+        var initialAddress = tab.InitialAddress;
+        tab.InitialAddress = null;
+        if (!tab.IsShowingStartPage)
+            NavigateInitialDocument(tab, initialAddress, recordActrVisit);
+        SyncTabStrip();
+    }
+
+    private void ShowTabInitializationError(BrowserTab tab, Exception error, bool recordActrVisit, bool startingEngine)
+    {
+        if (!tabs.Contains(tab))
+            return;
+
+        var engineError = error switch
+        {
+            WebView2RuntimeNotFoundException => BrowserStrings.Get("error.webViewRuntime"),
+            IOException or UnauthorizedAccessException when startingEngine => BrowserStrings.Get("error.webViewProfile"),
+            _ when startingEngine => BrowserStrings.Get("error.webViewEngine"),
+            _ => null,
+        };
+        Trace.TraceError("Could not initialize {0} for tab {1} ({2}, 0x{3:X8}).",
+            engineError is null ? "view" : "WebView2 engine", tab.Id, error.GetType().Name, error.HResult);
+        tab.PendingRealmAddress = null;
+        tab.FailInitialization(engineError ?? BrowserStrings.Get("tab.initializationFailed"),
+            engineError is null ? () => RetryTabInitialization(tab, recordActrVisit) : null);
+        if (engineError is not null && activeTab?.IsShowingStartPage == true)
+            ShowPinnedStatus(engineError);
+        webViewHost.Controls.Add(tab.WebView);
+        if (activeTab == tab && !tab.IsShowingStartPage && tab.RendererPresentation is null)
+            ShowTabWebView(tab);
+        SyncActiveTabUi();
+        SyncTabStrip();
+    }
+
+    private void RetryTabInitialization(BrowserTab tab, bool recordActrVisit)
+    {
+        if (tab.InitializationError is null || !tabs.Contains(tab))
+            return;
+        tab.BeginRetry();
+        _ = InitializeTabAsync(tab, recordActrVisit);
     }
 
     private async Task<CoreWebView2Environment> GetWebViewEnvironmentAsync()
@@ -2309,6 +2367,11 @@ internal sealed partial class MainForm : Form
 
     private void ReloadActiveTab()
     {
+        if (activeTab is { InitializationError: not null, IsShowingStartPage: false, RendererPresentation: null } failed)
+        {
+            RetryTabInitialization(failed, recordActrVisit: false);
+            return;
+        }
         if (activeTab is { } target
             && ActrAddressInput.IsActrInput(target.PendingRealmAddress ?? target.Address))
         {
@@ -3249,6 +3312,7 @@ internal sealed partial class MainForm : Form
         tab.InitialAddress = address;
         tab.PendingRealmAddress = ActrAddressInput.GetPendingAddress(address);
         ShowWebContent(tab);
+        RetryTabInitialization(tab, recordActrVisit);
         SyncActiveTabUi();
     }
 
@@ -3475,6 +3539,7 @@ internal sealed partial class MainForm : Form
             tab.InitialAddress = target;
             tab.Address = target;
             ShowWebContent(tab);
+            RetryTabInitialization(tab, recordActrVisit: true);
             SyncActiveTabUi();
             errorMessage = null;
             return true;

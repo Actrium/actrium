@@ -35,11 +35,16 @@ internal static partial class Program
 
         var firstPage = WritePage(profile, "initial.html");
         var nextPage = WritePage(profile, "next.html");
+        if (webTabsOnly && RunProfileFailureProbe(assembly, profile, firstPage) != 0)
+            return 1;
         return RunNavigationProbe(assembly, firstPage, async form =>
         {
             await VerifyWebTabSwitchAsync(form, firstPage, nextPage);
             if (webTabsOnly)
+            {
+                await VerifyInitializationFailureAsync(form, firstPage, nextPage);
                 return;
+            }
             await SelectedFileCapabilityProbe.RunAsync(form, profile);
             await VerifyNavigationAsync(form, new Uri(args[1]).AbsoluteUri, firstPage, nextPage);
             Console.WriteLine("[ok] Guest keeps the same active tab and address while the old WebView attempts navigation or opens a popup");
