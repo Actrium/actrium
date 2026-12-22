@@ -343,27 +343,56 @@ impl RuntimeContext {
 
     // Package callbacks send their host ABI closure through the runner queue.
     // Capture the worker's pinned graph here, before leaving its task scope.
-    pub(crate) fn stream_callback_context(&self) -> Self {
-        let mut ctx = self.clone();
-        if let Some(graph) = self.data_chunk_registry.topology.scoped() {
-            ctx.topology = graph;
-        }
-        ctx
+    pub(crate) fn stream_callback_scope(&self) -> Option<crate::topology::InvocationScope> {
+        let topology = &self.data_chunk_registry.topology;
+        topology.invocation(topology.scoped()?)
     }
 
-    fn graph(&self, target: &Dest) -> Option<Arc<crate::topology::Graph>> {
-        match target {
-            Dest::Peer(peer) => self
-                .data_chunk_registry
-                .topology
-                .outbound(peer, self.topology.as_ref()),
-            _ => self
-                .data_chunk_registry
-                .topology
+    #[cfg(all(
+        feature = "oci-engine",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn authorize_dependency(&self, target: &ActrType) -> ActrResult<()> {
+        let topology = &self.data_chunk_registry.topology;
+        if let Some(graph) = self.session_graph_for(topology)? {
+            topology.authorize_outbound(&graph, target, false)?;
+        }
+        Ok(())
+    }
+
+    async fn outbound_graph(
+        &self,
+        target: &Dest,
+        reply: bool,
+        deadline: crate::transport::RpcDeadline,
+    ) -> ActrResult<Option<Arc<crate::topology::Graph>>> {
+        let topology = &self.data_chunk_registry.topology;
+        let Dest::Peer(peer) = target else {
+            return Ok(topology
                 .inherited()
                 .or_else(|| self.topology.clone())
-                .or_else(|| self.data_chunk_registry.topology.current()),
-        }
+                .or_else(|| topology.current()));
+        };
+        let Some(graph) = self.session_graph_for(topology)? else {
+            return Ok(None);
+        };
+        let kind = match topology.peer_type(peer) {
+            Some(kind) => kind,
+            None => {
+                // A cold peer may need a transport handshake to authenticate
+                // its type. Do not pass any route, metadata or payload to it.
+                let Gate::Peer(gate) = self.select_gate(target)? else {
+                    return Err(crate::topology::denied());
+                };
+                gate.prepare_rpc_peer(peer, deadline).await?;
+                topology
+                    .peer_type(peer)
+                    .ok_or_else(crate::topology::denied)?
+            }
+        };
+        topology.authorize_outbound(&graph, &kind, reply)?;
+        Ok(Some(graph))
     }
 
     fn rpc_metadata(graph: Option<&crate::topology::Graph>) -> Vec<actr_protocol::MetadataEntry> {
@@ -378,8 +407,14 @@ impl RuntimeContext {
         .then_some(self.request_id.as_str())
     }
 
-    fn wire_track(&self, target: &Dest, id: &str) -> String {
-        crate::topology::track_id(id, self.graph(target).as_deref(), self.stream_reply(target))
+    async fn wire_track(&self, target: &Dest, id: &str) -> ActrResult<String> {
+        let reply = self.stream_reply(target);
+        let deadline =
+            crate::transport::RpcDeadline::from_duration(crate::transport::DATA_CHUNK_SEND_TIMEOUT);
+        let graph = self
+            .outbound_graph(target, reply.is_some(), deadline)
+            .await?;
+        Ok(crate::topology::track_id(id, graph.as_deref(), reply))
     }
 
     /// Select the appropriate gate based on `Dest`.
@@ -576,7 +611,7 @@ impl RuntimeContext {
         }
         let guard = scope.guard();
         let deadline = crate::transport::RpcDeadline::at(scope.deadline());
-        let graph = self.graph(target);
+        let graph = self.outbound_graph(target, false, deadline).await?;
 
         self.ensure_session_ready_until(crate::timer::ids::RUNTIME_CALL_PREFLIGHT, deadline)
             .await?;
@@ -635,6 +670,7 @@ impl RuntimeContext {
             if let Some(dispatch_id) = scoped_dispatch_id {
                 // From this point the transport may deliver the RPC.
                 let _ = dispatch_id.set(request_id.clone());
+                tracing::debug!(target: "actr_topology", %request_id, "scoped RPC entering transport");
             }
             gate.send_request_with_type(target_id, payload_type, envelope, deadline)
                 .await
@@ -707,7 +743,7 @@ impl RuntimeContext {
         scoped_dispatch_id: Option<&OnceLock<String>>,
     ) -> ActrResult<()> {
         crate::outbound::ensure_rpc_payload_type(payload_type)?;
-        let graph = self.graph(target);
+        let graph = self.outbound_graph(target, false, deadline).await?;
         self.ensure_session_ready_until(crate::timer::ids::RUNTIME_TELL_PREFLIGHT, deadline)
             .await?;
         deadline.ensure_remaining()?;
@@ -776,6 +812,10 @@ impl RuntimeContext {
             crate::transport::RpcDeadline::at(deadline.instant().min(scope.deadline()))
         });
         let prepare = async {
+            let reply = self.stream_reply(target);
+            let graph = self
+                .outbound_graph(target, reply.is_some(), deadline)
+                .await?;
             self.ensure_session_ready_until(
                 crate::timer::ids::RUNTIME_DATA_CHUNK_PREFLIGHT,
                 deadline,
@@ -785,11 +825,7 @@ impl RuntimeContext {
 
             let gate = self.select_gate(target)?;
             let target_id = self.extract_target_id(target);
-            crate::topology::stamp(
-                &mut chunk.metadata,
-                self.graph(target).as_deref(),
-                self.stream_reply(target),
-            );
+            crate::topology::stamp(&mut chunk.metadata, graph.as_deref(), reply);
             self.data_chunk_registry
                 .authenticate_outgoing_chunk(target_id, &mut chunk)
                 .await?;
@@ -1244,7 +1280,7 @@ impl Context for RuntimeContext {
 
         let deadline =
             crate::transport::RpcDeadline::from_duration(crate::transport::TELL_SEND_TIMEOUT);
-        let graph = self.graph(target);
+        let graph = self.outbound_graph(target, false, deadline).await?;
         self.ensure_session_ready_until(crate::timer::ids::RUNTIME_TELL_PREFLIGHT, deadline)
             .await?;
         deadline.ensure_remaining()?;
@@ -1439,8 +1475,13 @@ impl Context for RuntimeContext {
             .unwrap()
             .get(&(target_id.clone(), track_id.into()))
             .cloned();
-        gate.send_media_sample(target_id, wire.as_deref().unwrap_or(track_id), sample)
-            .await
+        // A negotiated track must still belong to this invocation. Never put
+        // a new tab's samples onto a track authorized under a different graph.
+        let expected = self.wire_track(target, track_id).await?;
+        if wire.as_deref().unwrap_or(track_id) != expected {
+            return Err(crate::topology::denied());
+        }
+        gate.send_media_sample(target_id, &expected, sample).await
     }
 
     async fn add_media_track(
@@ -1452,7 +1493,7 @@ impl Context for RuntimeContext {
     ) -> ActrResult<()> {
         let gate = self.select_gate(target)?;
         let target_id = self.extract_target_id(target);
-        let wire = self.wire_track(target, track_id);
+        let wire = self.wire_track(target, track_id).await?;
         gate.add_media_track(target_id, &wire, codec, media_type)
             .await?;
         if wire != track_id {

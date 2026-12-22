@@ -10343,12 +10343,13 @@ public object FfiConverterTypeAppLifecycleState : FfiConverterRustBuffer<AppLife
 
 
 /**
- * Service attachment policy. v1 only supports `Exclusive`.
+ * Service attachment policy. v1 defaults to `Concurrent`, with `Exclusive` opt-in.
  */
 
 enum class AttachmentPolicy {
     
-    EXCLUSIVE;
+    EXCLUSIVE,
+    CONCURRENT;
 
     
 

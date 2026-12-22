@@ -239,6 +239,13 @@ impl Permissions {
                 "OCI Actr target is outside the permitted Realm or is the caller",
             ));
         }
+        if matches!(operation, HostOperation::Call | HostOperation::Tell) {
+            // The signed dependency and the deployment grant already identify
+            // the peer here, before even a cold connection needs to be opened.
+            let kind = ActrType::from_string_repr(&dependency.lock.actr_type)
+                .map_err(|_| denied("Invalid bound dependency type"))?;
+            context.authorize_dependency(&kind)?;
+        }
         let operation_deadline = if request.timeout_ms > 0 {
             Instant::now() + EGRESS_TIMEOUT.min(Duration::from_millis(request.timeout_ms as u64))
         } else {

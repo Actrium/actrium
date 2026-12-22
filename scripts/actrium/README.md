@@ -39,12 +39,6 @@ the script is used across multiple top-level areas.
   snapshot and release-train Android builds; it is monotonic across the main
   branch, independent of per-workflow run numbers, and stays above the previous
   12800 developer-install baseline.
-- `PrepareAndroidBinaryAssets.java` is the JDK-only downloader used by Android
-  Gradle `prepareAsrModels`. It reads the pinned Android asset lock, verifies
-  archive SHA-256 values, safely extracts through a staging directory, and
-  atomically generates the offline Vosk assets. Verified
-  archives remain available to Gradle `--offline` builds through the Gradle user
-  cache.
 - `check-large-files.sh` rejects new tracked files over 1,000,000 bytes unless
   they have an explicit reviewed budget. `verify-vendored-assets.sh` verifies
   the remaining large vendored source bundles.
@@ -75,7 +69,7 @@ the script is used across multiple top-level areas.
 - `check-rust-boundary-hygiene.sh` protects the native RN/UI boundary files that
   have already been moved behind local Swift/Kotlin adapters. It intentionally
   does not ban `ActriumCore` imports at real package-loading, database, model,
-  ACTR, ASR, TTS, or Email native boundaries. It also keeps Windows P/Invoke
+  ACTR, or TTS native boundaries. It also keeps Windows P/Invoke
   access centralized in `windows/src/ActriumCore.cs`.
 - `check-windows-layout.sh` verifies the current Windows project contract:
   `windows/` exists, WebView2 remains the expected shell host,

@@ -46,11 +46,11 @@ impl Health {
         }
     }
 
-    fn signed(result: i32, now: u64, until: u64) -> Self {
+    fn signed(result: i32, until: u64) -> Self {
         Self {
             status: result_name(result),
             unavailable_code: None,
-            valid_until_ms: Some(until.min(now.saturating_add(PRESENTATION_TTL_MS))),
+            valid_until_ms: Some(until),
         }
     }
 }
@@ -235,7 +235,7 @@ impl ActrRef {
                                 actr_id: name.clone(),
                                 state_digest_hex: Some(hex::encode(&subject.actr_state_digest)),
                                 findings: findings(claims),
-                                health: Health::signed(claims.result, now, claims.not_after_ms),
+                                health: Health::signed(claims.result, claims.not_after_ms),
                             },
                         );
                         nodes.insert(name, assurance);
@@ -270,7 +270,7 @@ impl ActrRef {
                         now,
                     )
                     .ok()?;
-                    Some(Health::signed(claims.result, now, claims.not_after_ms))
+                    Some(Health::signed(claims.result, claims.not_after_ms))
                 });
                 verified.unwrap_or_else(|| Health::unavailable(INVALID))
             }
@@ -400,9 +400,9 @@ mod tests {
             AssuranceResult::Unknown,
             AssuranceResult::Uncontrolled,
         ] {
-            let signed = serde_json::to_value(Health::signed(result as i32, 1, 100)).unwrap();
+            let signed = serde_json::to_value(Health::signed(result as i32, 987_654)).unwrap();
             assert_eq!(signed["status"], result.as_str_name());
-            assert_eq!(signed["validUntilMs"], 100);
+            assert_eq!(signed["validUntilMs"], 987_654);
             assert!(signed.get("unavailableCode").is_none());
         }
         let missing = serde_json::to_value(Health::unavailable("ASSURANCE_PENDING")).unwrap();

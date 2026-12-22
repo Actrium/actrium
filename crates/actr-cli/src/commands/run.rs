@@ -640,11 +640,19 @@ impl RunCommand {
             supported_runtimes: vec![metadata.runtime.clone()],
             program_capabilities: metadata.program_capabilities.clone(),
             routes: metadata.routes.clone(),
-            attachment_policy: actrium_runtime::AttachmentPolicy::Exclusive,
+            attachment_policy: match actrium.attachment_policy {
+                actr_config::ActriumAttachmentPolicy::Exclusive => {
+                    actrium_runtime::AttachmentPolicy::Exclusive
+                }
+                actr_config::ActriumAttachmentPolicy::Concurrent => {
+                    actrium_runtime::AttachmentPolicy::Concurrent
+                }
+            },
             lease_duration: actrium.lease_duration,
             heartbeat_interval: actrium.heartbeat_interval,
             grace_period: actrium.grace_period,
             replay_retention: actrium_runtime::ServiceConfig::DEFAULT_REPLAY_RETENTION,
+            max_active_sessions: actrium.max_active_sessions,
             max_replay_entries: actrium_runtime::ServiceConfig::DEFAULT_MAX_REPLAY_ENTRIES,
             max_completed_sessions: actrium_runtime::ServiceConfig::DEFAULT_MAX_COMPLETED_SESSIONS,
         };

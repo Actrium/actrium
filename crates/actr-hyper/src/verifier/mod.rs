@@ -29,7 +29,6 @@ const INVALID: &str = "ASSURANCE_INVALID";
 const CHANGED: &str = "STATE_CHANGED";
 const NOT_CONFIGURED: &str = "VERIFIER_NOT_CONFIGURED";
 const TRUST_INVALID: &str = "VERIFIER_TRUST_INVALID";
-const PRESENTATION_TTL_MS: u64 = 20_000;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, thiserror::Error)]

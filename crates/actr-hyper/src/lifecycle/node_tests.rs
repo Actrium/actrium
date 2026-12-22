@@ -4342,6 +4342,7 @@ async fn topology_package_stream_host_abi_carries_first_chunk_graph_across_runne
     };
     let peers = PeerTypes::default();
     peers.record(acl_peer(1), a.clone());
+    peers.record(acl_peer(3), c.clone());
     registry.topology.init(&b, peers);
     let sink = Topology::default();
     sink.init(&c, PeerTypes::default());
@@ -4362,7 +4363,7 @@ async fn topology_package_stream_host_abi_carries_first_chunk_graph_across_runne
         );
     }
 
-    let send_tell_and_take_graph = |host: crate::workload::HostAbiFn| {
+    let send_tell_and_take_graph = |host: crate::workload::HostAbiFn, allowed: bool| {
         let lane = lane.clone();
         async move {
             let tell = HostTellV1 {
@@ -4371,10 +4372,15 @@ async fn topology_package_stream_host_abi_carries_first_chunk_graph_across_runne
                 payload_type: PayloadType::RpcReliable as i32,
                 ..Default::default()
             };
-            assert!(matches!(
-                host(HostOperation::Tell(tell)).await,
-                HostOperationResult::Done
-            ));
+            let result = host(HostOperation::Tell(tell)).await;
+            if !allowed {
+                assert!(matches!(
+                    result,
+                    HostOperationResult::Error(ActrError::PermissionDenied(_))
+                ));
+                return None;
+            }
+            assert!(matches!(result, HostOperationResult::Done));
             let mut sent = lane.recv_envelope().await.unwrap();
             let (forwarded, _) = take(&mut sent.metadata, false).unwrap();
             forwarded
@@ -4398,10 +4404,10 @@ async fn topology_package_stream_host_abi_carries_first_chunk_graph_across_runne
             .await
             .unwrap()
             .unwrap();
-        let forwarded = send_tell_and_take_graph(host).await;
-        assert_eq!(forwarded, Some(graph(&restricted)));
+        assert_eq!(send_tell_and_take_graph(host, false).await, None);
+        // Independently exercise the receiver with the same restricted graph.
         assert!(
-            sink.receive(&acl_peer(2), Some(&b), forwarded, false)
+            sink.receive(&acl_peer(2), Some(&b), Some(graph(&restricted)), false)
                 .is_err()
         );
     }
@@ -4422,7 +4428,7 @@ async fn topology_package_stream_host_abi_carries_first_chunk_graph_across_runne
             .await
             .unwrap()
             .unwrap();
-        let forwarded = send_tell_and_take_graph(host).await;
+        let forwarded = send_tell_and_take_graph(host, true).await;
         assert_eq!(forwarded, Some(graph(&full)));
         assert!(
             sink.receive(&acl_peer(2), Some(&b), forwarded, false)
@@ -4448,7 +4454,7 @@ async fn topology_package_stream_host_abi_carries_first_chunk_graph_across_runne
         .await
         .unwrap()
         .unwrap();
-    let forwarded = send_tell_and_take_graph(host).await;
+    let forwarded = send_tell_and_take_graph(host, true).await;
     assert_eq!(forwarded, None);
 
     registry.shutdown().await;
@@ -4491,6 +4497,8 @@ async fn topology_wasm_stream_callback_carries_pinned_graph_across_runner_queue(
         let registry = registration.data_chunk_registry_for_test();
         let peers = PeerTypes::default();
         peers.record(acl_peer(1), a.clone());
+        // The fixture uses its own ID as the mock outbound destination.
+        peers.record(acl_peer(2), c.clone());
         registry.topology.init(&b, peers);
         let sink = Topology::default();
         sink.init(&c, PeerTypes::default());
@@ -4535,6 +4543,14 @@ async fn topology_wasm_stream_callback_carries_pinned_graph_across_runner_queue(
 
             // The WASM guest callback runs in the separate ActrHandle runner task
             // and issues call_raw("test/stream-callback") using its captured context.
+            if !expect_b_to_c_allowed {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(250), lane.recv_envelope())
+                        .await
+                        .is_err()
+                );
+                continue;
+            }
             let mut sent = tokio::time::timeout(Duration::from_secs(5), lane.recv_envelope())
                 .await
                 .expect("timed out waiting for WASM stream callback outbound call")

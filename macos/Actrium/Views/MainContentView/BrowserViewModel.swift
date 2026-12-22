@@ -74,6 +74,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     @Published var actriumMode: ActriumMode = .overview {
         didSet {
             guard oldValue != actriumMode else { return }
+            if case .focus(let id) = actriumMode { RealmServiceBindings.shared.discoveryReentered(id) }
             if case .focus(let previous) = oldValue,
                let index = tabs.firstIndex(where: { $0.id == previous }) {
                 tabs[index].lastForegroundUse = Date()

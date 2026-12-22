@@ -53,7 +53,11 @@ fn topology_is_tab_local_directional_and_pinned_to_the_invocation() {
             .is_err()
     );
     let mut metadata = vec![];
-    stamp(&mut metadata, b.outbound(&a, Some(&old)).as_deref(), None);
+    b.authorize_outbound(&old, &kind("C"), false).unwrap();
+    assert!(b.authorize_outbound(&new, &kind("C"), false).is_err());
+    assert!(b.authorize_outbound(&new, &kind("A"), false).is_err());
+    b.authorize_outbound(&new, &kind("A"), true).unwrap();
+    stamp(&mut metadata, Some(&old), None);
     let (forwarded, _) = take(&mut metadata, false).unwrap();
     assert_eq!(forwarded.as_ref(), Some(old.as_ref()));
     assert!(c.receive(&a, Some(&kind("B")), forwarded, false).is_ok());

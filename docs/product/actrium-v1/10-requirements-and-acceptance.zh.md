@@ -11,7 +11,7 @@
 | FR-SH-003 | 刷新必须重建 Front 并连接同一 Service，不得新建 Service。 |
 | FR-SH-004 | 关闭 Tab 必须撤销 session 并销毁 Front，不得停止或删除 Service。 |
 | FR-SH-005 | 后台 Tab 必须 pause Keel Engine；恢复必须 resume 或重建后 Attach。 |
-| FR-SH-006 | 本机重复打开同一 exclusive Service 默认聚焦已有 Tab。 |
+| FR-SH-006 | 本机重复打开同一 Service 默认聚焦已有 Tab；用户显式在新 Tab 打开时，`concurrent` Service 建立独立并发会话，`exclusive` Service 提示独占会话。 |
 | FR-SH-007 | 地址栏必须分别展示 Publisher、实例、Realm 和连接安全状态。 |
 | FR-SH-008 | Guest 导航必须经 `host:navigate`，不能直接改 Shell 历史、跨实例继承 capability 或把 secret 写入 URI。 |
 
@@ -158,7 +158,7 @@
 | FR-SEC-030 | 三色内部必须保留 identity、artifact provenance、workload confinement、compute confidentiality、channel security、storage protection、egress closure 和 output control 等多维事实。 |
 | FR-SEC-031 | 每条网络 Actr edge 必须具有双向认证、机密性、完整性、前向保密和防重放；signaling、TURN 与普通 relay 不得持有 payload key。 |
 | FR-SEC-032 | Actr Secure Channel 握手必须绑定两端 ActrId、当前 `ActrStateDigest`、runtime、credential、临时 key、目标 Service、policy、attestation result、nonce 和角色，并双向认证联合 transcript。 |
-| FR-SEC-033 | transport TLS/DTLS/QUIC 成功不能单独生成 channel security pass；必须完成 Actr 身份、运行实例和 session key 绑定。 |
+| FR-SEC-033 | transport TLS/DTLS/QUIC 成功不能单独生成 channel security pass；必须完成已验证 Actr 身份（实例公钥，不得信任信令上报的 `source_type`）、`actr_state_digest`、`package_digest`、运行实例和 session key 绑定，并在同一已验证通道代次上双向认证请求与响应。 |
 | FR-SEC-034 | Workspace、snapshot、backup、cache、index 和临时文件必须按 data class 实施 envelope encryption；ActrId 不得充当密钥。 |
 | FR-SEC-035 | Data Policy 必须按数据类别和操作声明 required assurance dimensions；非 required 维度不得使公共数据无条件 unknown。 |
 | FR-SEC-036 | 远程证明必须区分 Attester、Verifier 与 Relying Party；Evidence/self-assertion 不得直接成为授权决定。 |
@@ -330,11 +330,11 @@
 **When** 完全退出并重启 Actrium<br>
 **Then** Service 用同一 ActrId恢复；收藏和历史中的 Realm 链接仍可连接。
 
-### AC-010：独占会话
+### AC-010：并发与独占会话
 
-**Given** Service 已被一个 Front 持有 exclusive lease<br>
-**When** 第二设备 Attach<br>
-**Then** Service 返回 occupied；未授权情况下不得建立第二个 active attachment。
+**Given** 采用默认 `concurrent` 策略的 Service 已被一个 Front 持有活跃会话<br>
+**When** 第二个获授权 Front 发起 Attach<br>
+**Then** Service 授予独立的会话租约、`session_secret` 与按角色裁剪的 capability 上限且不影响首个会话，并以 `TAKEOVER_DENIED` 拒绝 `Takeover`；若该 Service 显式配置为 `exclusive` 策略，则第二个 Attach 返回 `SESSION_OCCUPIED`，未经授权 `Takeover` 不得建立第二个 active attachment。
 
 ### AC-011：signaling endpoint 故障切换
 

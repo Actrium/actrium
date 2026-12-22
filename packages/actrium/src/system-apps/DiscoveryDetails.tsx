@@ -45,7 +45,7 @@ function Evidence({ row, scope, reviewId, bridge }: Pick<Props, 'row' | 'scope' 
   const [evidence, setEvidence] = useState<AssuranceEvidence>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
-  // Polls invalidate pending authorizations, not already accepted evidence.
+  // New reviews invalidate pending authorizations, not already accepted evidence.
   // Scope, ActrId and state digest are part of the component key below.
   const activeReview = useRef(reviewId);
   useLayoutEffect(() => {

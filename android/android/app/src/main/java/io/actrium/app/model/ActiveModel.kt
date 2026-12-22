@@ -15,22 +15,4 @@ data class ActiveModel(
     val isMarked: Boolean = false,
     var panelVisible: Boolean = false,
     val status: AppStatus = AppStatus.ALIVE
-) {
-    fun applyRuntimeUpdate(update: RuntimeTabUpdate): ActiveModel {
-        if (id != update.tabId) return this
-        return copy(
-            name = update.title ?: name,
-            icon = update.icon ?: icon,
-            url = update.appUrl ?: url,
-            status = update.status ?: status,
-        )
-    }
-
-    fun withUnreadStatus(payload: RuntimeTabUnread): ActiveModel {
-        return copy(hasUnread = payload.unread)
-    }
-
-    fun withBookmarkStatus(payload: RuntimeTabBookmarkStatus): ActiveModel {
-        return copy(isMarked = payload.marked)
-    }
-}
+)

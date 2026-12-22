@@ -11,7 +11,7 @@
 | FR-SH-003 | A refresh MUST rebuild the Front and reconnect to the same Service; it MUST NOT create a new Service. |
 | FR-SH-004 | Closing a Tab MUST revoke the session and destroy the Front; it MUST NOT stop or delete the Service. |
 | FR-SH-005 | A backgrounded Tab MUST pause the Keel Engine; resuming MUST either resume it or rebuild it and Attach. |
-| FR-SH-006 | Reopening the same exclusive Service on this device by default focuses the existing Tab. |
+| FR-SH-006 | Reopening the same Service on this device by default focuses the existing Tab; explicitly opening a new Tab attaches a concurrent session when the Service policy is `concurrent` and warns when it is `exclusive`. |
 | FR-SH-007 | The address bar MUST separately show the Publisher, the instance, the Realm and the connection's security state. |
 | FR-SH-008 | Guest navigation MUST go through `host:navigate`; it must not directly change Shell history, inherit capabilities across instances, or write a secret into the URI. |
 
@@ -158,7 +158,7 @@
 | FR-SEC-030 | The three colors MUST internally retain multidimensional facts, including identity, artifact provenance, workload confinement, compute confidentiality, channel security, storage protection, egress closure and output control. |
 | FR-SEC-031 | Every network Actr edge MUST have mutual authentication, confidentiality, integrity, forward secrecy and replay protection; signaling, TURN and ordinary relays MUST NOT hold the payload key. |
 | FR-SEC-032 | An Actr Secure Channel handshake MUST bind both ends' ActrId, current `ActrStateDigest`, runtime, credential, ephemeral key, target Service, policy, attestation result, nonce and role, and mutually authenticate the joint transcript. |
-| FR-SEC-033 | Transport TLS/DTLS/QUIC succeeding alone cannot produce a channel security pass; Actr identity, the running instance and the session key MUST be bound. |
+| FR-SEC-033 | Transport TLS/DTLS/QUIC succeeding alone cannot produce a channel security pass; Actr identity (verified instance public key, never Signaling-claimed `source_type`), `actr_state_digest`, `package_digest`, the running instance and the session key MUST be bound, and both requests and responses MUST be authenticated on the verified channel generation. |
 | FR-SEC-034 | Workspace, snapshot, backup, cache, index and temporary files MUST implement envelope encryption keyed by data class; the ActrId MUST NOT act as the key. |
 | FR-SEC-035 | A Data Policy MUST declare required assurance dimensions by data category and operation; a non-required dimension MUST NOT make public data unconditionally unknown. |
 | FR-SEC-036 | Remote attestation MUST distinguish the Attester, the Verifier and the Relying Party; Evidence/self-assertion MUST NOT directly become an authorization decision. |
@@ -330,11 +330,11 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 **When** Actrium fully quits and restarts<br>
 **Then** the Service recovers with the same ActrId; Realm links in favorites and history still connect.
 
-### AC-010: Exclusive session
+### AC-010: Concurrent and exclusive sessions
 
-**Given** a Service is already held under an exclusive lease by one Front<br>
-**When** a second device Attaches<br>
-**Then** the Service returns occupied; a second active attachment MUST NOT be established without authorization.
+**Given** a Service using the default `concurrent` attachment policy has one active Front session<br>
+**When** a second authorized Front Attaches<br>
+**Then** the Service grants an independent session lease, `session_secret`, and role-bounded capability ceiling without invalidating the first session, and rejects `Takeover` with `TAKEOVER_DENIED`; whereas if the Service explicitly configures an `exclusive` attachment policy, the second Attach returns `SESSION_OCCUPIED` and a second active attachment MUST NOT be established without an authorized `Takeover`.
 
 ### AC-011: Signaling endpoint failover
 

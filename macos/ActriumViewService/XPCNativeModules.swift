@@ -44,6 +44,14 @@ final class RealmService: RCTEventEmitter {
         RealmService.instance = self
     }
 
+    static func refreshDiscovery(tabId: String, source: String) {
+        DispatchQueue.main.async {
+            guard let instance, instance.hasListeners else { return }
+            let key = source == tabId ? "reentered" : "sourceChanged"
+            instance.sendEvent(withName: "realmDiscoveryProgress", body: [key: source])
+        }
+    }
+
     static func emit(_ event: RealmServiceEvent, tabId: String) {
         DispatchQueue.main.async {
             guard let instance, instance.hasListeners else { return }

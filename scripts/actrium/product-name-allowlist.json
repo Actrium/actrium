@@ -34,21 +34,11 @@
       "actro_browser_sync_credentials_test": 1,
       "configureActroBrowserSyncRoot": 1
     },
-    "android/android/app/src/main/AndroidManifest.xml": {
-      "actro": 3,
-      "io.actrium.actro": 1
-    },
-    "android/android/app/src/main/java/io/actrium/app/MainActivity.kt": {
-      "actro://chat/123": 1
-    },
     "android/android/app/src/main/java/io/actrium/app/data/sync/BrowserStorageSyncCredentialStore.kt": {
       "actro_browser_sync_credentials": 1
     },
     "android/android/app/src/main/java/io/actrium/app/generated/ActriumAndroidPersistenceContract.kt": {
       "actro_database": 1
-    },
-    "android/android/app/src/main/java/io/actrium/app/tablet/TabletActivity.kt": {
-      "actro://chat/123": 1
     },
     "crates/actrium-core/src/actr_config.rs": {
       "actro": 2
