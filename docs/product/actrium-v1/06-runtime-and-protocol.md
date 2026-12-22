@@ -376,7 +376,7 @@ actrium.session.v1.GetStatus
   },
   "protocolFingerprint": "service_semantic:...",
   "tabSessionNonce": "<random>",
-  "requestedLease": "exclusive",
+  "requestedLease": "concurrent",
   "challengeResponse": "<signed-proof>"
 }
 ```
@@ -387,7 +387,7 @@ actrium.session.v1.GetStatus
 {
   "sessionId": "<opaque>",
   "lease": {
-    "mode": "exclusive",
+    "mode": "concurrent",
     "expiresAt": "2026-07-29T12:30:00Z",
     "heartbeatIntervalMs": 15000
   },
@@ -412,23 +412,23 @@ actrium.session.v1.GetStatus
 }
 ```
 
-The Guest never touches the Actr credential, challenge key, or raw session secret.
+The Guest never touches the Actr credential, challenge key, or raw session secret. Each attached Front receives an independent `sessionId`, `leaseEpoch`, capability ceiling, and Host-only `sessionSecret`.
 
 ## 8. Attach verification
 
 The Service checks, in order:
 
-1. the sender's Actr credential;
-2. the caller ActrId against the credential claim;
-3. the Front Actr type; if policy requires a trusted runtime, it also verifies a separate platform/runtime attestation;
+1. the sender's Actr channel certificate and verified peer identity (`actr_public_key`, `policy_digest`, `actr_state_digest`, `runtime_instance_id`) from the mutually authenticated `VerifiedChannel` — Signaling-claimed `source_type` is never trusted;
+2. the caller ActrId against the verified credential claim;
+3. the Front Actr type from the verified channel; if policy requires a trusted runtime, it also verifies a separate platform/runtime attestation;
 4. the challenge/nonce, against replay;
 5. the target Service ActrId;
 6. the Service Actr type declared by the client against its accepted Realm selection;
-7. the Service package digest as a compatibility declaration. Verifying the remote code requires separate evidence.
+7. the Service package digest and Front Guest digest as compatibility declarations. Verifying the remote code requires separate evidence.
 8. the protocol fingerprint;
 9. Application permissions: the member id, Realm client key id and role (owner/editor/viewer) in the Front credential, plus the Workspace scope;
-10. the attachment policy;
-11. the current lease;
+10. the Service attachment policy (`concurrent` by default, or `exclusive` when explicitly configured by the Service) against `requestedLease` (`UNSPECIFIED` defers to the Service policy; an explicit mismatch fails closed with `PERMISSION_DENIED`);
+11. the current lease occupancy (`SESSION_OCCUPIED` unless replaced by an authorized `Takeover` under `exclusive`) or active-session quota (`RATE_LIMITED` when `concurrent` capacity is reached);
 12. the caller-required policy, the current `ActrStateDigest` / AA, and the nonce;
 13. resource and rate limits.
 
@@ -438,17 +438,22 @@ The Host API or protocol version may be negotiated within the range both sides d
 
 ## 9. Session lease
 
-v1's exclusive lease:
+v1 defines two attachment lease modes over the same mutually authenticated channel and per-message HMAC protocol:
+
+- **`concurrent` (v1 default)**: multiple authorized Front instances (across devices, members, or Tabs/handoffs) hold concurrent, independent short-lived renewable leases to the same Service. Each Front session has its own `session_id`, `session_secret`, `lease_epoch`, channel binding, and role-bounded `session_capability_ceiling`. `Heartbeat`, `Resume`, and `Detach` operate on that session alone without disturbing sibling sessions. `Takeover` is disabled (`TAKEOVER_DENIED`), and total active/grace sessions are bounded by the Service's active-session quota (`RATE_LIMITED`). Because the single Service Actr remains the sole holder of the Workspace `exclusive-writer` binding, multi-Front concurrency does not create multi-writer storage access.
+- **`exclusive` (explicit Service opt-in)**: retained for stateful or single-operator Services that require at most one active interactive Front lease at a time. A second `Attach` while an active or grace-period lease exists returns `SESSION_OCCUPIED`; replacing it requires an authorized `Takeover` with conflict-policy approval, which atomically invalidates the old session, epoch, and channel binding.
+
+Rules shared by both modes:
 
 - a short-lived, renewable lease is created after Attach succeeds;
 - a Heartbeat only renews the session, not the Actr identity;
-- a session never outlives the Front credential: after renewing its credential, the Front presents the new one when renewing the lease and the Service reads the role again; otherwise the session ends when the old credential expires;
-- a transient disconnect enters a grace period;
-- `Detach` releases it actively;
+- a session never outlives the Front credential: after renewing its credential on a new verified channel generation, the Front presents the new channel when renewing/resuming the lease and the Service reads the role again; otherwise the session ends when the old credential expires;
+- a transient disconnect enters a bounded grace period;
+- `Detach` releases that session's lease actively without stopping the Service;
 - the lease expires after a Front crash;
-- a Takeover requires permission and a conflict policy;
-- the lease id/session secret are kept only in Actr Host memory and secure IPC, never given to the Guest;
-- messages from the same expired session must be rejected.
+- the lease id and `session_secret` are kept only in Actr Host memory and secure IPC, never given to the Guest or shared across concurrent Fronts;
+- every Front-to-Service request, tell, and stream chunk, as well as every Service-to-Front response (`MESSAGE_KIND_RESPONSE`), must be authenticated by a per-session `HMAC-SHA-256(session_secret)` proof and pinned to the session's verified channel generation;
+- messages from an expired, detached, or replaced session/epoch must be rejected.
 
 ## 10. Message routing
 
@@ -467,12 +472,14 @@ Guest call
 
 The Actr Host must attach metadata the Guest cannot override:
 
-- the session id;
+- the session id and lease epoch;
+- the verified channel id;
 - a minimized principal/client id claim;
 - the program digest;
-- a trace id;
-- a deadline;
-- an idempotency key (where applicable).
+- a request/trace id;
+- an issuance timestamp and deadline;
+- an idempotency key (where applicable);
+- the per-message `HMAC-SHA-256(session_secret)` proof (verified by the Service on ingress and signed again with `MESSAGE_KIND_RESPONSE` on the outbound response along the same verified channel generation).
 
 ## 11. Lifecycle protocol
 

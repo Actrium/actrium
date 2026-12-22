@@ -267,7 +267,7 @@ flowchart LR
 - 从 Realm 链接解析 Realm 名并取得 App Profile；
 - Actr/peer handshake；
 - Attach challenge；
-- exclusive lease/takeover；
+- concurrent 与 exclusive 会话 lease（及 exclusive takeover）；
 - offline/suspended/denied 状态；
 - 元数据隐私 UI。
 
