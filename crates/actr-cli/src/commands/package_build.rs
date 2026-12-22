@@ -437,6 +437,7 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
             required_capabilities,
             optional_capabilities: Vec::new(),
         },
+        workspace: None,
         dependencies,
         extensions: PackageExtensions {
             actrium: config

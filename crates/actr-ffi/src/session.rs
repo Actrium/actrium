@@ -431,6 +431,7 @@ pub(crate) mod tests {
                 required_capabilities: Vec::new(),
                 optional_capabilities: Vec::new(),
             },
+            workspace: None,
             dependencies: BTreeMap::from([(
                 "service".into(),
                 actr_pack::ActrDependency {

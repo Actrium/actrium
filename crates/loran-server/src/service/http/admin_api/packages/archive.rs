@@ -207,6 +207,7 @@ mod tests {
                 required_capabilities: vec!["actr.call".to_string()],
                 optional_capabilities: Vec::new(),
             },
+            workspace: None,
             dependencies: BTreeMap::new(),
             extensions: PackageExtensions::default(),
             signature: SignatureDescriptor {
