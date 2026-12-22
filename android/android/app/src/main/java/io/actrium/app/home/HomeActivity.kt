@@ -1150,8 +1150,8 @@ class HomeActivity : AppCompatActivity() {
             .put("address", page.aboutUrl)
         when (page) {
             SystemPage.History -> {
-                // One list for both the start page and this page: the local
-                // shell rows plus the shared table, newest first.
+                // One list for both the start page and this page: local
+                // Realm rows plus the synced web table, newest first.
                 HistoryStore.refresh()
                 val all = HistoryStore.all()
                 val pageCount = maxOf(1, (all.size + HISTORY_PAGE_SIZE - 1) / HISTORY_PAGE_SIZE)
@@ -1261,7 +1261,7 @@ class HomeActivity : AppCompatActivity() {
         historyFor(tabId).currentAddress = url
         if (url.startsWith("http://") || url.startsWith("https://")) {
             val title = webView.title?.takeIf { it.isNotBlank() } ?: webTabTitle(url)
-            // A reload refreshes the local row without a synced visit.
+            // A reload records no visit in the synced table.
             HistoryStore.record(title, url, shared = !isReload)
         }
         updateNavButtons()

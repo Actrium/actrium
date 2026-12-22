@@ -9,17 +9,44 @@ class HistoryMergeTest {
         HistoryVisit(address, title, at)
 
     @Test
-    fun localRowsWinOverSharedCopies() {
-        val local = listOf(visit("https://example.com/", "Local title", at = 1_000))
+    fun webPagesSyncAndRealmFrontsStayLocal() {
+        assertEquals(HistoryTarget.SHARED, historyTargetForScheme("https"))
+        assertEquals(HistoryTarget.SHARED, historyTargetForScheme("HTTP"))
+        assertEquals(HistoryTarget.LOCAL, historyTargetForScheme("actr"))
+        assertEquals(HistoryTarget.NONE, historyTargetForScheme("about"))
+        assertEquals(HistoryTarget.NONE, historyTargetForScheme("file"))
+        assertEquals(HistoryTarget.NONE, historyTargetForScheme(null))
+    }
+
+    @Test
+    fun caseSensitivePathsStayDistinct() {
+        val merged = mergeHistory(
+            local = emptyList(),
+            shared = listOf(
+                visit("https://site.test/Docs", at = 2_000),
+                visit("https://site.test/docs", at = 1_000),
+            ),
+            limit = 10,
+        )
+
+        assertEquals(
+            listOf("https://site.test/Docs", "https://site.test/docs"),
+            merged.map { it.address },
+        )
+    }
+
+    @Test
+    fun exactDuplicatesKeepTheLocalRow() {
+        val local = listOf(visit("actr://realm.test/notes", "Local title", at = 1_000))
         val shared = listOf(
-            visit("https://EXAMPLE.com/", "Synced title", at = 2_000),
+            visit("actr://realm.test/notes", "Other title", at = 2_000),
             visit("https://other.example/", at = 1_500),
         )
 
         val merged = mergeHistory(local, shared, limit = 10)
 
         assertEquals(
-            listOf("https://other.example/", "https://example.com/"),
+            listOf("https://other.example/", "actr://realm.test/notes"),
             merged.map { it.address },
         )
         assertEquals("Local title", merged.last().title)
@@ -38,8 +65,8 @@ class HistoryMergeTest {
     @Test
     fun sortsNewestFirstAndHonorsLimit() {
         val local = listOf(
-            visit("https://a.example/", at = 1_000),
-            visit("https://c.example/", at = 5_000),
+            visit("actr://realm.test/a", at = 1_000),
+            visit("actr://realm.test/c", at = 5_000),
         )
         val shared = listOf(
             visit("https://b.example/", at = 3_000),
@@ -49,7 +76,7 @@ class HistoryMergeTest {
         val merged = mergeHistory(local, shared, limit = 3)
 
         assertEquals(
-            listOf("https://c.example/", "https://b.example/", "https://a.example/"),
+            listOf("actr://realm.test/c", "https://b.example/", "actr://realm.test/a"),
             merged.map { it.address },
         )
     }

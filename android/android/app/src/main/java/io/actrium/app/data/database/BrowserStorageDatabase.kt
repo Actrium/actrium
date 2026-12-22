@@ -119,9 +119,9 @@ class BrowserStorageDatabase private constructor(
         }
     }
 
-    /** The shell's local visits (web pages plus actr:// Realm fronts), newest
-     *  first. Android keeps them beside the shared `browser_history_pages`
-     *  table so both live in this database file. */
+    /** Realm fronts (`actr://`) this device visited, newest first. They sit
+     *  beside the shared `browser_history_pages` table in the same database
+     *  file; web pages stay in that shared table alone. */
     fun loadShellHistory(limit: Int = MAX_HISTORY_ITEMS): List<BrowserHistoryItem> {
         return query(
             SHELL_HISTORY_SELECT_RECENT,
@@ -1018,9 +1018,9 @@ class BrowserStorageDatabase private constructor(
         const val MAX_HISTORY_ITEMS = 500
         private const val DEFAULT_LIMIT = MAX_HISTORY_ITEMS
 
-        /** Android-only local history: web pages and actr:// Realm addresses
-         *  the shell visited. It shares [BrowserStorageDatabase]'s file with
-         *  the synced `browser_history_pages` table but never syncs. */
+        /** Android-only device-local history: `actr://` Realm addresses the
+         *  shell visited. It shares [BrowserStorageDatabase]'s file with the
+         *  synced `browser_history_pages` table but never syncs. */
         private const val SHELL_HISTORY_SCHEMA = """
             CREATE TABLE IF NOT EXISTS android_shell_history (
                 address TEXT PRIMARY KEY,

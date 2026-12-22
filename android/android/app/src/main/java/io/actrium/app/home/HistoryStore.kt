@@ -16,15 +16,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The shell's local visits, newest first: web pages and actr:// Realm fronts.
- * Rows live in `android_shell_history` inside the shared browser database
- * (the same file as the synced `browser_history_pages` table) instead of a
- * separate JSON file.
+ * The shell's visit list, newest first. Realm fronts (`actr://`) live in the
+ * Android-only `android_shell_history` table; web pages live only in the
+ * synced `browser_history_pages` table, so a delete or a newer visit that
+ * arrives from another device wins. Both tables share one database file.
  *
- * [all] is the union of the two tables: an address this device visited keeps
- * its local row, shared rows fill in what another device synced. Both the
- * start page's History section and `about:history` read this list, so the two
- * views always agree.
+ * [all] merges them, and the start page's History section and
+ * `about:history` both render that one list.
  *
  * Reads stay on the main thread from [entries]; SQLite and the shared table
  * are written on [executor] and republish the merged list through [onChanged].
@@ -62,12 +60,13 @@ object HistoryStore {
         publish(loadMerged())
     }
 
-    /** Records a settled page. Web pages and actr:// Realm addresses are
-     *  kept; about: and every other internal scheme is not. [shared] is false
-     *  for reloads, which refresh the local row without a synced visit. */
+    /** Records a settled page. Realm fronts enter the local table; web pages
+     *  enter only the synced table, so sync stays their source of truth.
+     *  [shared] is false for reloads, which record nothing. */
     fun record(title: String, address: String, shared: Boolean = true) {
-        if (!isRecordableAddress(address)) return
         val normalized = address.trim()
+        val target = historyTarget(normalized)
+        if (target == HistoryTarget.NONE || (target == HistoryTarget.SHARED && !shared)) return
         val now = System.currentTimeMillis()
         val effectiveTitle = title.ifEmpty {
             synchronized(entries) { entries.firstOrNull { it.address == normalized }?.title }
@@ -87,15 +86,16 @@ object HistoryStore {
             }
         }
         scope.launch {
-            database?.recordShellHistoryVisit(
-                BrowserHistoryItem(
-                    title = effectiveTitle,
-                    address = normalized,
-                    visitedAtUnixSeconds = now / 1000,
-                ),
-            )
-            if (shared && isBrowserPageAddress(normalized)) {
-                repository?.recordVisit(effectiveTitle, normalized)
+            when (target) {
+                HistoryTarget.LOCAL -> database?.recordShellHistoryVisit(
+                    BrowserHistoryItem(
+                        title = effectiveTitle,
+                        address = normalized,
+                        visitedAtUnixSeconds = now / 1000,
+                    ),
+                )
+                HistoryTarget.SHARED -> repository?.recordVisit(effectiveTitle, normalized)
+                HistoryTarget.NONE -> Unit
             }
             publish(loadMerged())
         }
@@ -110,15 +110,16 @@ object HistoryStore {
         if (existing.title == title) return
         existing.title = title
         scope.launch {
-            database?.updateShellHistoryTitle(title, normalized)
-            if (isBrowserPageAddress(normalized)) {
-                repository?.updateHistoryTitle(title, normalized)
+            when (historyTarget(normalized)) {
+                HistoryTarget.LOCAL -> database?.updateShellHistoryTitle(title, normalized)
+                HistoryTarget.SHARED -> repository?.updateHistoryTitle(title, normalized)
+                HistoryTarget.NONE -> Unit
             }
             publish(loadMerged())
         }
     }
 
-    /** Drops the address from both tables, e.g. a start page long-press. */
+    /** Drops the address from its table, e.g. a start page long-press. */
     fun remove(address: String) {
         scope.launch { removeNow(address) }
     }
@@ -126,22 +127,25 @@ object HistoryStore {
     /** Awaitable form for the about:history delete action. */
     suspend fun removeNow(address: String): Boolean {
         val normalized = address.trim()
+        val target = historyTarget(normalized)
         synchronized(entries) { entries.removeAll { it.address == normalized } }
         val removed = withContext(io) {
-            val removedLocal = database?.deleteShellHistory(normalized) ?: false
-            val removedShared = if (isBrowserPageAddress(normalized)) {
-                repository?.deleteHistory(normalized) ?: false
-            } else {
-                false
+            when (target) {
+                HistoryTarget.LOCAL -> database?.deleteShellHistory(normalized) ?: false
+                HistoryTarget.SHARED -> repository?.deleteHistory(normalized) ?: false
+                HistoryTarget.NONE -> false
             }
-            removedLocal || removedShared
         }
         publish(loadMerged())
         return removed
     }
 
     private suspend fun loadMerged(): List<Entry> = withContext(io) {
-        val local = database?.loadShellHistory(MAX_ENTRIES).orEmpty().map { it.toVisit() }
+        // The local table only owns Realm fronts; a web row left behind by an
+        // earlier build must not mask a synced delete or a newer visit.
+        val local = database?.loadShellHistory(MAX_ENTRIES).orEmpty()
+            .filter { historyTarget(it.address) == HistoryTarget.LOCAL }
+            .map { it.toVisit() }
         val shared = repository?.loadRecentHistory(MAX_ENTRIES).orEmpty().map { it.toVisit() }
         mergeHistory(local, shared, MAX_ENTRIES)
             .map { visit -> Entry(visit.address, visit.title, visit.visitedAtMillis) }
@@ -159,40 +163,40 @@ object HistoryStore {
         if (Looper.myLooper() == Looper.getMainLooper()) apply() else mainHandler.post(apply)
     }
 
-    /** http(s) pages and actr:// Realm pages are the only addresses the local
-     *  table lists; about: and data: pages never enter it. */
-    private fun isRecordableAddress(address: String): Boolean {
-        return when (Uri.parse(address.trim()).scheme?.lowercase()) {
-            "http", "https", "actr" -> true
-            else -> false
-        }
-    }
-
-    /** Only browser pages also belong to the synced history table. */
-    private fun isBrowserPageAddress(address: String): Boolean {
-        return when (Uri.parse(address).scheme?.lowercase()) {
-            "http", "https" -> true
-            else -> false
-        }
-    }
-
     private const val MAX_ENTRIES = BrowserStorageDatabase.MAX_HISTORY_ITEMS
+}
+
+/** Which table owns an address: Realm fronts stay local, web pages sync. */
+internal enum class HistoryTarget { LOCAL, SHARED, NONE }
+
+/** http(s) pages belong to the synced table alone; `actr://` Realm fronts
+ *  stay device-local; about: and other internal schemes record nothing. */
+internal fun historyTarget(address: String): HistoryTarget =
+    historyTargetForScheme(Uri.parse(address.trim()).scheme)
+
+internal fun historyTargetForScheme(scheme: String?): HistoryTarget {
+    return when (scheme?.lowercase()) {
+        "http", "https" -> HistoryTarget.SHARED
+        "actr" -> HistoryTarget.LOCAL
+        else -> HistoryTarget.NONE
+    }
 }
 
 /** One persisted visit, free of Android types so [mergeHistory] stays testable. */
 internal data class HistoryVisit(val address: String, val title: String, val visitedAtMillis: Long)
 
 /** Local rows win; shared rows only fill in addresses this device never
- *  visited. Both sides are deduplicated by address, newest first. */
+ *  visited. Addresses compare exactly — URL paths are case-sensitive — and
+ *  the merged list is newest first. */
 internal fun mergeHistory(
     local: List<HistoryVisit>,
     shared: List<HistoryVisit>,
     limit: Int,
 ): List<HistoryVisit> {
-    val known = local.mapTo(mutableSetOf()) { it.address.lowercase() }
+    val known = local.mapTo(mutableSetOf()) { it.address }
     val merged = local.toMutableList()
     shared.forEach { visit ->
-        if (known.add(visit.address.lowercase())) merged += visit
+        if (known.add(visit.address)) merged += visit
     }
     return merged.sortedByDescending { it.visitedAtMillis }.take(limit.coerceAtLeast(0))
 }
