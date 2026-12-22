@@ -3560,11 +3560,13 @@ impl Inner {
 
     /// Start the system behind a type-erased future boundary.
     pub fn start(self) -> NodeStartFuture {
-        let otel_session = self.otel_session.clone();
-        Box::pin(async move {
-            crate::observability::scope_otel_session(otel_session.as_ref(), self.start_inner())
-                .await
-        })
+        let id = self.otel_session.as_ref().map_or(0, |s| s.id());
+        let fut: NodeStartFuture = Box::pin(self.start_inner());
+        if id != 0 {
+            Box::pin(crate::observability::scope_otel_session_id(id, fut))
+        } else {
+            fut
+        }
     }
 
     async fn start_inner(mut self) -> ActrResult<ActrRef> {
@@ -3727,7 +3729,7 @@ impl Inner {
         // recovery engine could refresh. With the controller disabled, behavior
         // is unchanged: any connect failure aborts start.
         let mut deferred_initial_verdict: Option<crate::transport::AuthVerdict> = None;
-        match self.signaling_client.connect().await {
+        match Box::pin(self.signaling_client.connect()).await {
             Ok(()) => tracing::info!("✅ Connected to signaling server"),
             Err(e) => match e.auth_verdict() {
                 Some(verdict) if self.membership_controller_enabled => {

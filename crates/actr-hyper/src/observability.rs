@@ -221,29 +221,52 @@ fn current_otel_session_id() -> Option<u64> {
     }
 }
 
-/// Wrap a future so that when polled on a spawned background task or `JoinSet`,
-/// it inherits the caller's active per-node OpenTelemetry session scope.
-pub(crate) fn inherit_current_otel_scope<F>(future: F) -> impl Future<Output = F::Output>
+/// Future returned by [`scope_otel_session`] and [`OtelSessionGuard::scope`].
+///
+/// Using [`futures_util::future::Either`] instead of an `async fn` / `async move`
+/// avoids duplicating large inner future state machines across unoptimized
+/// coroutine variants on 2 MiB test/worker thread stacks.
+pub type OtelScopedFuture<F> =
+    futures_util::future::Either<tokio::task::futures::TaskLocalFuture<u64, F>, F>;
+
+#[inline(always)]
+pub(crate) fn scope_otel_session_id<F>(id: u64, future: F) -> OtelScopedFuture<F>
 where
     F: Future,
 {
-    let session_id = current_otel_session_id();
-    async move {
-        match session_id {
-            Some(id) if id != 0 => TASK_OTEL_SESSION_ID.scope(id, future).await,
-            _ => future.await,
-        }
+    if id != 0 {
+        futures_util::future::Either::Left(TASK_OTEL_SESSION_ID.scope(id, future))
+    } else {
+        futures_util::future::Either::Right(future)
     }
+}
+
+/// Wrap a future so that when polled on a spawned background task or `JoinSet`,
+/// it inherits the caller's active per-node OpenTelemetry session scope.
+#[inline(always)]
+pub(crate) fn inherit_current_otel_scope<F>(future: F) -> OtelScopedFuture<F>
+where
+    F: Future,
+{
+    scope_otel_session_id(current_otel_session_id().unwrap_or(0), future)
 }
 
 /// Spawn a Tokio background task carrying the caller's active per-node
 /// OpenTelemetry session scope.
+///
+/// Heap-pins `future` before wrapping in `TASK_OTEL_SESSION_ID.scope` when an
+/// OTel session is active so callers with many spawned loops (such as
+/// `Inner::start_inner`) do not duplicate large task state machines in their
+/// unoptimized stack frames.
 pub(crate) fn spawn_otel_scoped<F>(future: F) -> tokio::task::JoinHandle<F::Output>
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    tokio::spawn(inherit_current_otel_scope(future))
+    match current_otel_session_id() {
+        Some(id) if id != 0 => tokio::spawn(TASK_OTEL_SESSION_ID.scope(id, Box::pin(future))),
+        _ => tokio::spawn(future),
+    }
 }
 
 #[cfg(feature = "opentelemetry")]
@@ -385,12 +408,9 @@ impl OtelSessionGuard {
     }
 
     /// Run an async future inside this node's OpenTelemetry session scope.
-    pub async fn scope<F: Future>(&self, future: F) -> F::Output {
-        let id = self.id();
-        if id == 0 {
-            return future.await;
-        }
-        TASK_OTEL_SESSION_ID.scope(id, future).await
+    #[inline(always)]
+    pub fn scope<F: Future>(&self, future: F) -> OtelScopedFuture<F> {
+        scope_otel_session_id(self.id(), future)
     }
 
     /// Run a synchronous closure inside this node's OpenTelemetry session scope.
@@ -412,14 +432,12 @@ impl OtelSessionGuard {
 }
 
 /// Run an async future inside an optional OpenTelemetry session scope.
-pub async fn scope_otel_session<F: Future>(
+#[inline(always)]
+pub fn scope_otel_session<F: Future>(
     session: Option<&OtelSessionGuard>,
     future: F,
-) -> F::Output {
-    match session {
-        Some(guard) if guard.id() != 0 => TASK_OTEL_SESSION_ID.scope(guard.id(), future).await,
-        _ => future.await,
-    }
+) -> OtelScopedFuture<F> {
+    scope_otel_session_id(session.map_or(0, OtelSessionGuard::id), future)
 }
 
 /// Run a synchronous closure inside an optional OpenTelemetry session scope.

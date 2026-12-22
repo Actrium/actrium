@@ -183,16 +183,24 @@ impl ActrNode {
     ) -> ActrResult<Arc<Self>> {
         let actr_type: actr_protocol::ActrType = actr_type.into();
         let (init, otel_session) = load_linked_init(&config_path, &actr_type).await?;
-        let attached = scope_otel_session(otel_session.as_ref(), async {
-            init.with_actr_type(actr_type.clone())
-                .link(workload.as_ref().clone())
-                .await
-                .map_err(|e| ActrError::Internal {
-                    msg: format!("Failed to link foreign workload: {e}"),
-                })
-        })
+        let attached = scope_otel_session(
+            otel_session.as_ref(),
+            Box::pin(async move {
+                init.with_actr_type(actr_type.clone())
+                    .link(workload.as_ref().clone())
+                    .await
+                    .map_err(|e| ActrError::Internal {
+                        msg: format!("Failed to link foreign workload: {e}"),
+                    })
+            }),
+        )
         .await?;
-        register_linked_node(attached, actr_key_namespace, otel_session).await
+        Box::pin(register_linked_node(
+            attached,
+            actr_key_namespace,
+            otel_session,
+        ))
+        .await
     }
 
     /// Create a package-backed runtime using an OS-managed Realm identity.
@@ -282,16 +290,24 @@ impl ActrNode {
         run_on_tokio_runtime("linked membership bootstrap", async move {
             let actr_type: actr_protocol::ActrType = actr_type.into();
             let (init, otel_session) = load_linked_init(&config_path, &actr_type).await?;
-            let attached = scope_otel_session(otel_session.as_ref(), async {
-                init.with_actr_type(actr_type)
-                    .link(workload.as_ref().clone())
-                    .await
-                    .map_err(|_| ActrError::Internal {
-                        msg: "failed to link foreign workload".into(),
-                    })
-            })
+            let attached = scope_otel_session(
+                otel_session.as_ref(),
+                Box::pin(async move {
+                    init.with_actr_type(actr_type)
+                        .link(workload.as_ref().clone())
+                        .await
+                        .map_err(|_| ActrError::Internal {
+                            msg: "failed to link foreign workload".into(),
+                        })
+                }),
+            )
             .await?;
-            register_linked_node(membership.bind(attached)?, actr_key_namespace, otel_session).await
+            Box::pin(register_linked_node(
+                membership.bind(attached)?,
+                actr_key_namespace,
+                otel_session,
+            ))
+            .await
         })
         .await
     }

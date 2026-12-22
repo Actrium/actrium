@@ -982,65 +982,70 @@ impl ActrRef {
         params: ActriumAttachParams,
         required_transport: Option<ConnType>,
     ) -> ActrResult<Arc<ActriumPeerSession>> {
-        crate::observability::scope_otel_session(self.shared.otel_session.as_ref(), async {
-            let runtime = self.shared.peer_runtime.clone().ok_or_else(|| {
-                ActrError::InvalidArgument(
-                    "the node is not configured for Actrium sessions; call with_actrium_service before registration"
-                        .to_string(),
-                )
-            })?;
-            let (session_transport, channel) = runtime
-                .wait_for_verified_context(service, required_transport)
-                .await?;
-            let actr_signing_key =
-                ed25519_dalek::SigningKey::from_bytes(&self.shared.actr_signer.signing_key_bytes());
-            let session = Arc::new(ActriumPeerSession {
-                topology: self
-                    .shared
-                    .bootstrap_ctx_builder
-                    .data_chunk_registry
-                    .topology
-                    .clone(),
-                runtime,
-                service: service.clone(),
-                front_actr_id: self.actr_id().to_string_repr(),
-                service_actr_id: service.to_string_repr(),
-                params,
-                actr_signing_key,
-                state: Mutex::new(SessionState {
-                    session_id: String::new(),
-                    lease_epoch: 0,
-                    lease_mode: LeaseMode::Unspecified,
-                    secret: SessionSecret::from_bytes([0; 32]),
+        crate::observability::scope_otel_session(
+            self.shared.otel_session.as_ref(),
+            Box::pin(async move {
+                let runtime = self.shared.peer_runtime.clone().ok_or_else(|| {
+                    ActrError::InvalidArgument(
+                        "the node is not configured for Actrium sessions; call with_actrium_service before registration"
+                            .to_string(),
+                    )
+                })?;
+                let (session_transport, channel) = runtime
+                    .wait_for_verified_context(service, required_transport)
+                    .await?;
+                let actr_signing_key = ed25519_dalek::SigningKey::from_bytes(
+                    &self.shared.actr_signer.signing_key_bytes(),
+                );
+                let session = Arc::new(ActriumPeerSession {
+                    topology: self
+                        .shared
+                        .bootstrap_ctx_builder
+                        .data_chunk_registry
+                        .topology
+                        .clone(),
+                    runtime,
+                    service: service.clone(),
+                    front_actr_id: self.actr_id().to_string_repr(),
+                    service_actr_id: service.to_string_repr(),
+                    params,
+                    actr_signing_key,
+                    state: Mutex::new(SessionState {
+                        session_id: String::new(),
+                        lease_epoch: 0,
+                        lease_mode: LeaseMode::Unspecified,
+                        secret: SessionSecret::from_bytes([0; 32]),
+                        channel: channel.clone(),
+                        expires_at_epoch_secs: u64::MAX,
+                        recovery_required: false,
+                    }),
+                    session_transport,
+                    lease_transition: Mutex::new(()),
+                    heartbeat: Mutex::new(None),
+                    lease_migration: Mutex::new(None),
+                });
+                let mut attach = session.attach_request(&channel);
+                sign_attach_request(&mut attach, &session.actr_signing_key);
+                let response: AttachResponse =
+                    session.session_rpc("Attach", &attach, &channel).await?;
+                let secret =
+                    session.verify_response(&response, &attach_request_digest(&attach), &channel)?;
+                *session.state.lock().await = SessionState {
+                    session_id: response.session_id.clone(),
+                    lease_epoch: response.lease_epoch,
+                    lease_mode: response.lease.mode,
+                    secret,
                     channel: channel.clone(),
-                    expires_at_epoch_secs: u64::MAX,
+                    expires_at_epoch_secs: ActriumPeerSession::response_expiry(&response, &channel),
                     recovery_required: false,
-                }),
-                session_transport,
-                lease_transition: Mutex::new(()),
-                heartbeat: Mutex::new(None),
-                lease_migration: Mutex::new(None),
-            });
-            let mut attach = session.attach_request(&channel);
-            sign_attach_request(&mut attach, &session.actr_signing_key);
-            let response: AttachResponse = session.session_rpc("Attach", &attach, &channel).await?;
-            let secret =
-                session.verify_response(&response, &attach_request_digest(&attach), &channel)?;
-            *session.state.lock().await = SessionState {
-                session_id: response.session_id.clone(),
-                lease_epoch: response.lease_epoch,
-                lease_mode: response.lease.mode,
-                secret,
-                channel: channel.clone(),
-                expires_at_epoch_secs: ActriumPeerSession::response_expiry(&response, &channel),
-                recovery_required: false,
-            };
-            session
-                .start_heartbeat(response.lease.heartbeat_interval_ms)
-                .await;
-            session.start_lease_migration().await;
-            Ok(session)
-        })
+                };
+                session
+                    .start_heartbeat(response.lease.heartbeat_interval_ms)
+                    .await;
+                session.start_lease_migration().await;
+                Ok(session)
+            }),
+        )
         .await
     }
 }

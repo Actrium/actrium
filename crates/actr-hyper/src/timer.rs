@@ -1224,6 +1224,10 @@ mod tests {
                 "the instrumented webrtc Runtime must preserve upstream std::time::Instant method signatures; PolicyClock owns Actr recovery deadlines",
             ),
             (
+                "wire/webrtc/rtc/runtime.rs",
+                "OtelScopedWebRtcRuntime forwards upstream webrtc::runtime::Runtime::now(std::time::Instant) to the inner runtime and never makes an Actr lifecycle decision",
+            ),
+            (
                 "wire/webrtc/rtc/media.rs",
                 "the test-only RtpSender mock implements the upstream get_stats(std::time::Instant) signature and never gates lifecycle state",
             ),
