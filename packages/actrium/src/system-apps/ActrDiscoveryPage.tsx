@@ -103,19 +103,21 @@ function useDiscoveryContent(
     const requestId = ++nextDiscoveryRequestId;
     const onProgress = (event: DiscoveryProgressEvent) => {
       if ('topologyChanged' in event) {
-        if (active && event.topologyChanged === source?.bindingId) {
-          setState({ status: 'loading' });
+        // A newly opened Front can install its topology while the picker is empty.
+        // Keep the current list usable during a background refresh.
+        if (active && (!source || event.topologyChanged === source.bindingId)) {
+          if (source) setState({ status: 'loading' });
           setRefresh(n => n + 1);
         }
         return;
       }
-      if (active && event.requestId === requestId) {
+      if (active && source && event.requestId === requestId) {
         setState(current => applyDiscoveryProgress(current, event.update));
       }
     };
-    const progress = source && (service.subscribeToProgress
+    const progress = service.subscribeToProgress
       ? service.subscribeToProgress(onProgress)
-      : new NativeEventEmitter(NativeModules.RealmService).addListener('realmDiscoveryProgress', onProgress));
+      : new NativeEventEmitter(NativeModules.RealmService).addListener('realmDiscoveryProgress', onProgress);
     const request = source
       ? service.discover(tabId, source.tabId, source.bindingId, requestId).then<Content>(snapshot => ({
           kind: 'graph', snapshot, discovering: false,
