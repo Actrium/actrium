@@ -51,9 +51,10 @@ mock.module('@goaskaway/supramark-rn', () => ({ Supramark: Renderer }));
 mock.module('keel/host/preset', () => ({ InitialScrollContent: ({ children }) => children }));
 const { DocumentSelectionContext } = await import('./DocumentSelectionSurface');
 
-const { Supramark } = await import('./guest-markdown-renderer.supramark');
+const { GuestMarkdown, Supramark } = await import('./guest-markdown-renderer.supramark');
 const { Supramark: WindowsSupramark } = await import('../../../../windows/rnw/GuestSupramark');
 const { GuestSelectionSurface } = await import('../../../../windows/rnw/GuestSelection');
+const hosts = [['shared', Supramark], ['windows', WindowsSupramark]];
 let renderer;
 let actEnvironment;
 
@@ -70,11 +71,11 @@ afterEach(async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = actEnvironment;
 });
 
-async function render(props, surface) {
+async function render(props, surface, Component = Supramark) {
   await act(async () => {
     const tree = (
       <DocumentSelectionContext.Provider value={surface}>
-        <Supramark {...props} />
+        <Component {...props} />
       </DocumentSelectionContext.Provider>
     );
     if (renderer) renderer.update(tree);
@@ -82,8 +83,14 @@ async function render(props, surface) {
   });
 }
 
-test.each(['shared', 'windows'])('%s delegates unmodified streams and completion to Supramark', async platform => {
-  const Component = platform === 'windows' ? WindowsSupramark : Supramark;
+test('GuestMarkdown schedules parsing without a host override', async () => {
+  await render({ markdown: 'Hello' }, undefined, GuestMarkdown);
+  const { scheduleDocumentParse } = renderer.root.findByType(Renderer).props;
+  const signal = new AbortController().signal;
+  expect(await scheduleDocumentParse(async () => 'parsed', signal, 'Hello')).toBe('parsed');
+});
+
+test.each(hosts)('%s delegates unmodified streams and completion to Supramark', async (_, Component) => {
   const markdown = '  [link](https://example.org) ![image](a.png)\n:::video\n:::\n:::vison\n:::\n$x$\n';
   const onPreviewError = mock();
   const update = async (source, sourceState) => {
@@ -108,6 +115,17 @@ test.each(['shared', 'windows'])('%s delegates unmodified streams and completion
   expect(onPreviewError).toHaveBeenCalledTimes(1);
 });
 
+test('Windows preserves padding and leaves text line heights to Supramark', async () => {
+  await act(async () => {
+    renderer = create(<WindowsSupramark markdown="Inline $x$" paddingHorizontal={12} />);
+  });
+  const { styles } = renderer.root.findByType(Renderer).props;
+  expect(styles.root.paddingHorizontal).toBe(12);
+  for (const key of ['paragraph', 'listItemText', 'tableCellText']) {
+    expect(styles[key]?.lineHeight).toBeUndefined();
+  }
+});
+
 test.each(['light', 'dark'])('keeps errors selectable and literal in the %s theme', async theme => {
   const markdown = '# Failure in **request** with `code`';
   await render({ markdown, theme, variant: 'error' });
@@ -115,13 +133,25 @@ test.each(['light', 'dark'])('keeps errors selectable and literal in the %s them
   expect(renderer.root.findAllByType(Renderer)).toHaveLength(0);
 });
 
-test('applies the source length limit only to ordinary Markdown', async () => {
+test.each(hosts)('%s rejects invalid options before rendering Markdown', async (_, Component) => {
+  for (const [options, message] of [
+    [{ sourceState: 'pending' }, 'Invalid Markdown source state.'],
+    [{ paddingHorizontal: -1 }, 'Invalid Markdown padding.'],
+    [{ variant: 'unknown' }, 'Invalid Markdown variant.'],
+  ]) {
+    await render({ markdown: 'Hello', ...options }, undefined, Component);
+    expect(renderer.toJSON().children).toEqual([message]);
+    expect(renderer.root.findAllByType(Renderer)).toHaveLength(0);
+  }
+});
+
+test.each(hosts)('%s applies the source length limit only to ordinary Markdown', async (_, Component) => {
   const markdown = 'x'.repeat(64 * 1024 + 1);
-  await render({ markdown });
+  await render({ markdown }, undefined, Component);
   expect(renderer.toJSON().children).toEqual(['Invalid Markdown source.']);
-  await render({ markdown, variant: 'error' });
+  await render({ markdown, variant: 'error' }, undefined, Component);
   expect(renderer.root.findByType('text').props.children).toBe(markdown);
-  await render({ markdown: null, variant: 'error' });
+  await render({ markdown: null, variant: 'error' }, undefined, Component);
   expect(renderer.toJSON().children).toEqual(['Invalid Markdown source.']);
 });
 
@@ -134,6 +164,9 @@ test.each([
   '@startuml\nAlice -> Bob: <i\\\nmg:/tmp/private.png>\n@enduml',
   '@startuml\nAlice -> Bob:   \n@enduml',
   '@startuml\nAlice -> Bob: Hello: Bob\n@enduml',
+  '@startuml\nBob --> Alice\uff1a return\n@enduml',
+  '@startuml\nBob --> Alice: \uff08return\uff09 %getenv("HOME")\n@enduml',
+  '@startuml\nparticipant "Alice\uff08A\uff09"\n@enduml',
 ])('blocks unsafe PlantUML at the native adapter', code => {
   expect(() => plantuml.render(code)).toThrow('Unsupported Guest PlantUML diagram.');
   expect(nativeRender).not.toHaveBeenCalled();
@@ -143,6 +176,10 @@ test.each([
   '@startuml\nparticipant Alice\nAlice -> Bob: Hello!\n@enduml',
   '@startuml\nAlice -> Bob \t: \t Cafe\u0301 (ready)!\n@enduml',
   '@startuml\nclass Client\nclass Service\nClient --> Service\n@enduml',
+  // language-allow: Original sequence diagram with full-width parentheses in the return label.
+  '@startuml\nBob -> Alice : 同步消息\nBob --> Alice : 虚线（返回）\nBob ->> Alice : 细箭头\n@enduml',
+  // language-allow: Exercise every supported Chinese punctuation mark in a message label.
+  '@startuml\nAlice -> Bob: 【通知】“你好，世界！”‘确认’：《指南》；甲、乙（选一）…—继续？完成。\n@enduml',
 ])('renders plain PlantUML declarations and relationships', async (code) => {
   await plantuml.render(code, {});
   expect(nativeRender).toHaveBeenCalledWith(code, {});
@@ -223,13 +260,13 @@ test('copies toolbar selections through the Host selection surface', async () =>
   expect(copied.mock.calls).toEqual([['# First'], ['First']]);
 });
 
-test('releases the selection when switching to literal errors', async () => {
+test.each(hosts)('%s releases the selection when switching to literal errors', async (_, Component) => {
   const surface = createDocumentSelection();
   const copy = mock();
-  await render({ markdown: 'First' }, surface);
+  await render({ markdown: 'First' }, surface, Component);
   renderer.root.findByType('paragraph').props.onSelect();
   surface.copy(copy);
-  await render({ markdown: 'Error', variant: 'error' }, surface);
+  await render({ markdown: 'Error', variant: 'error' }, surface, Component);
   surface.copy(copy);
   expect(copy.mock.calls).toEqual([['First']]);
 });
