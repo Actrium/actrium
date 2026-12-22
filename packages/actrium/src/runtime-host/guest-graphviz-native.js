@@ -1,5 +1,5 @@
 import { renderDot as renderNativeDot } from '@goaskaway/graphviz-anywhere-rn';
-import { assertOfflineGraphviz } from '../../packages/actrium/src/runtime-host/guest-graphviz-policy.mjs';
+import { assertOfflineGraphviz } from './guest-graphviz-policy.mjs';
 
 export * from '@goaskaway/graphviz-anywhere-rn';
 
