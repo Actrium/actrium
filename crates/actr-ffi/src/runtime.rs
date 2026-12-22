@@ -773,6 +773,40 @@ impl ActrRefWrapper {
         )
     }
 
+    /// Read the managed binding, never falling back to type-wide route enumeration.
+    pub async fn discover_profile_binding(
+        &self,
+        service: ActrId,
+        target_type: ActrType,
+    ) -> ActrResult<Vec<ActrId>> {
+        self.inner
+            .profile_binding(&service.into(), &target_type.into())
+            .await
+            .map(|id| id.into_iter().map(Into::into).collect())
+            .map_err(|error| ActrError::Unavailable {
+                msg: error.code().into(),
+            })
+    }
+
+    pub async fn get_profile_assurance_detail(
+        &self,
+        front_id: String,
+        service_id: String,
+        actr_id: String,
+        expected_state_digest: String,
+    ) -> VerifierResponse {
+        VerifierResponse::from_result(
+            self.inner
+                .scoped_actr_assurance_detail(
+                    &front_id,
+                    Some(service_id),
+                    &actr_id,
+                    &expected_state_digest,
+                )
+                .await,
+        )
+    }
+
     /// Resolve a dependency alias to its declared `ActrType`.
     ///
     /// App-side convenience wrapper around `app_context().resolve_dependency(alias)`.

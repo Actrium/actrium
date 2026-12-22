@@ -48,8 +48,16 @@ internal sealed partial class ActrRealmService
         var type = new ActrType(parts.publisher, parts.name, parts.version);
         try
         {
-            var candidates = await reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit)
-                .WaitAsync(cancellation).ConfigureAwait(false);
+            var profile = plan.Realm.Profile;
+            var direct = profile.packages.Single(p => p.reference == profile.frontPackage)
+                .dependencies.Select(d => d.targetPackage).ToHashSet(StringComparer.Ordinal);
+            direct.Add(profile.frontPackage);
+            direct.Add(profile.primaryPackage);
+            var indirect = profile.packages.Any(p => p.actrType == actrType && !direct.Contains(p.reference));
+            var lookup = indirect
+                ? reference.DiscoverProfileBinding(target, type)
+                : reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit);
+            var candidates = await lookup.WaitAsync(cancellation).ConfigureAwait(false);
             var ids = candidates.Where(candidate => candidate.Realm == plan.Realm.Profile.realmName)
                 .Select(RenderDiscoveryId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             return new ActrDiscoveryInstances(actrType, ids, LimitReached: candidates.Length >= DiscoveryCandidateLimit);
@@ -82,7 +90,7 @@ internal sealed partial class ActrRealmService
     {
         var connection = snapshot.Connection ?? throw DiscoveryConnectionChanged();
         await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
-        var result = await reference.GetActrAssuranceDetail(connection.FrontId, actrId, digest)
+        var result = await reference.GetProfileAssuranceDetail(connection.FrontId, connection.ServiceId, actrId, digest)
             .WaitAsync(cancellation).ConfigureAwait(false);
         await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
         return new ActrDiscoveryAssurance(result.ValueJson, result.UnavailableCode);

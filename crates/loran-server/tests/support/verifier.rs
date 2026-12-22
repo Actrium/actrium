@@ -1220,6 +1220,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     denied(&graph_reply, &replica.id());
     node_assurance(&graph_reply, &worker.id());
     let denied_detail = GetActrAssuranceRequest {
+        scope: None,
         actr_id: replica.id(),
         policy_digest: graph_query.policy_digest.clone(),
         expected_state_digest: Some(replica_state_digest),
@@ -1578,6 +1579,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     service_evidence = pending;
 
     let detail = GetActrAssuranceRequest {
+        scope: None,
         actr_id: service.id(),
         policy_digest: request.policy_digest.clone(),
         include_state_data: true,
@@ -1644,6 +1646,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
 
     use actr_protocol::realm_membership::{MembershipOp, Role};
     let find_service = GetActrAssuranceRequest {
+        scope: None,
         actr_id: service.id(),
         policy_digest: request.policy_digest.clone(),
         expected_state_digest: Some(

@@ -346,8 +346,15 @@ pub async fn build_authority_router(
     let (state, packages) = authority_composition(config, profiles.clone()).await?;
     let mut router = super::admin_api::packages::distribution_router(config);
     if let Some(profiles) = profiles {
-        router = router
-            .merge(super::verifier::router(profiles, packages.clone(), &config.sqlite_path).await?);
+        router = router.merge(
+            super::verifier::router(
+                profiles,
+                packages.clone(),
+                &config.sqlite_path,
+                config.services.asp.as_ref().map(|asp| asp.database.clone()),
+            )
+            .await?,
+        );
     }
     if let Some(packages) = packages {
         platform::recording::info!("Adding Actr package hosting routes");

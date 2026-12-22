@@ -1426,6 +1426,11 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     func discover(publish: @escaping DiscoveryPublisher) async throws -> DiscoveryResult {
         guard !stopped else { throw CancellationError() }
+        // Keep ordinary route discovery for the endpoints and direct peers.
+        // Never broaden a missing downstream binding to all replicas of its type.
+        let direct = Set(profile.packages.first { $0.reference == profile.frontPackage }?
+            .dependencies.map(\.targetPackage) ?? []).union([profile.frontPackage, profile.primaryPackage])
+        let indirect = Set(profile.packages.filter { !direct.contains($0.reference) }.map(\.actrType))
         let edges = try JSONDecoder().decode([[String]].self, from: Data(topology.activeEdges().utf8))
         let snapshot = try await Self.discoverySnapshot(in: profile, activeEdges: edges, publish: publish) {
             let connection = try await self.readyConnection()
@@ -1441,7 +1446,10 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                     }
                 },
                 lookup: { type in
-                    try await reference.discoverProfileCandidates(targetType: type, count: Self.discoveryCandidateLimit)
+                    if indirect.contains("\(type.publisher)/\(type.name)@\(type.version)") {
+                        return try await reference.discoverProfileBinding(service: connection.target, targetType: type)
+                    }
+                    return try await reference.discoverProfileCandidates(targetType: type, count: Self.discoveryCandidateLimit)
                 },
                 validate: { [publishedRuntimeID] in
                     guard publishedRuntimeID.withLock({ $0 }) == connection.id,
@@ -1475,11 +1483,11 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     func getActrAssuranceDetail(
         in snapshot: RealmDiscoverySnapshot, actrId: String, digest: String, validate: RealmDiscoveryValidation
     ) async throws -> ActrBindings.VerifierResponse {
-        guard let front = snapshot.connection?.frontId else { throw RealmDiscoveryConnectionChanged() }
+        guard let peers = snapshot.connection else { throw RealmDiscoveryConnectionChanged() }
         let connection = try await readyConnection()
         try validate()
-        let response = await connection.reference.getActrAssuranceDetail(
-            frontId: front, actrId: actrId, expectedStateDigest: digest
+        let response = await connection.reference.getProfileAssuranceDetail(
+            frontId: peers.frontId, serviceId: peers.serviceId, actrId: actrId, expectedStateDigest: digest
         )
         try validate()
         return response

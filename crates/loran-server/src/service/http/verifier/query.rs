@@ -48,6 +48,99 @@ async fn authorize_target(
     Ok(())
 }
 
+// Separate from route authorization. The authenticated Front must already be
+// allowed to discover the exact primary; only ASP's live, pinned grants extend
+// inspection beyond it. Re-read them for each request, including evidence.
+type Bindings = BTreeMap<String, String>;
+
+// A permissive ACL on another replica must not turn it into evidence for a
+// downstream package. For a hosted Profile, only the declared direct peers
+// and the two endpoints use the ordinary discovery ACL.
+fn indirect(selection: &AppPackageSelection, kind: &str) -> bool {
+    let front = &selection.packages[&selection.front_package];
+    selection.packages.iter().any(|(reference, package)| {
+        package.r#type == kind
+            && reference != &selection.front_package
+            && reference != &selection.primary_package
+            && !front
+                .dependencies
+                .values()
+                .any(|target| target == reference)
+    })
+}
+
+async fn managed_bindings(
+    server: &Verifier,
+    conn: &mut SqliteConnection,
+    context: &Context,
+    caller: &Caller,
+    scope: &ProfileServiceScope,
+) -> Result<Bindings> {
+    let selection = selection_for_front(context, caller)?;
+    if scope.profile_sequence != context.profile.sequence {
+        return Err(Error::Changed);
+    }
+    let path = server.asp_database.clone().ok_or(Error::Missing)?;
+    let realm = caller.id.realm.clone();
+    let primary = target_id(&realm, &scope.service_actr_id)?;
+    let registration = identity(conn, &primary).await?.ok_or(Error::Forbidden)?;
+    authorize_target(conn, selection, caller, &primary, &registration, true).await?;
+    let sequence = scope.profile_sequence;
+    let selected = selection.clone();
+    let grants = tokio::task::spawn_blocking(move || {
+        loran_asp::store::discovery::bindings(
+            &path,
+            &realm,
+            &primary.to_string_repr(),
+            sequence,
+            &selected,
+        )
+    })
+    .await
+    .map_err(unavailable)?
+    .map_err(unavailable)?;
+    let mut bindings = Bindings::new();
+    for (reference, id) in grants {
+        let kind = &selection.packages[&reference].r#type;
+        // Type-keyed desktop snapshots cannot safely disambiguate aliases.
+        if !indirect(selection, kind)
+            || selection
+                .packages
+                .values()
+                .filter(|p| p.r#type == *kind)
+                .count()
+                != 1
+        {
+            continue;
+        }
+        let target = target_id(&caller.id.realm, &id)?;
+        if identity(conn, &target)
+            .await?
+            .is_some_and(|i| i.kind.to_program_identity() == *kind)
+        {
+            bindings.insert(kind.clone(), id);
+        }
+    }
+    Ok(bindings)
+}
+
+pub(super) async fn binding(
+    server: &Verifier,
+    caller: Caller,
+    request: GetProfileBindingRequest,
+) -> Result<GetProfileBindingResponse> {
+    let scope = request.scope.ok_or(Error::Invalid)?;
+    let mut tx = server.pool.begin().await?;
+    let context = server
+        .context(&mut tx, &caller, &request.policy_digest)
+        .await?;
+    let mut bindings = managed_bindings(server, &mut tx, &context, &caller, &scope).await?;
+    tx.commit().await?;
+    Ok(GetProfileBindingResponse {
+        actr_id: bindings.remove(&request.target_type),
+    })
+}
+
 async fn current(
     conn: &mut SqliteConnection,
     target: &ActrId,
@@ -113,7 +206,16 @@ pub(super) async fn actr(
     };
     let registration = identity(&mut tx, &target).await?.ok_or(Error::Missing)?;
     if let Some(selection) = selection {
-        authorize_target(&mut tx, selection, &caller, &target, &registration, false).await?;
+        let kind = registration.kind.to_program_identity();
+        if server.asp_database.is_some() && indirect(selection, &kind) {
+            let scope = request.scope.as_ref().ok_or(Error::Forbidden)?;
+            let bindings = managed_bindings(server, &mut tx, &context, &caller, scope).await?;
+            if bindings.get(&kind) != Some(&request.actr_id) {
+                return Err(Error::Forbidden);
+            }
+        } else {
+            authorize_target(&mut tx, selection, &caller, &target, &registration, false).await?;
+        }
     }
     let current = current(&mut tx, &target, &registration).await?;
     if let Some(expected) = request.expected_state_digest
@@ -170,13 +272,43 @@ pub(super) async fn application(
     if request.service_actr_id.as_deref() == Some(front_id.as_str()) {
         return Err(Error::Invalid);
     }
+    // One snapshot per batch. Failure of the optional ASP lookup never
+    // degrades the Front or directly authorized Service conclusions.
+    let bindings = if !request.dependency_actr_ids.is_empty()
+        && let Some(service) = &request.service_actr_id
+        && server.asp_database.is_some()
+    {
+        managed_bindings(
+            server,
+            &mut tx,
+            &context,
+            &caller,
+            &ProfileServiceScope {
+                service_actr_id: service.clone(),
+                profile_sequence: request.profile_sequence,
+            },
+        )
+        .await
+        .unwrap_or_default()
+    } else {
+        Bindings::new()
+    };
     let mut targets = Vec::new();
     for (name, id) in ids {
         let is_front = id == caller.id;
         let is_service = !is_front && request.service_actr_id.as_deref() == Some(&name);
         let item = async {
             let registration = identity(&mut tx, &id).await?.ok_or(Error::Missing)?;
-            if !is_front {
+            let kind = registration.kind.to_program_identity();
+            if !is_front
+                && !is_service
+                && server.asp_database.is_some()
+                && indirect(selection, &kind)
+            {
+                if bindings.get(&kind) != Some(&name) {
+                    return Err(Error::Forbidden);
+                }
+            } else if !is_front {
                 authorize_target(&mut tx, selection, &caller, &id, &registration, is_service)
                     .await?;
             }

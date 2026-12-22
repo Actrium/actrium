@@ -31,6 +31,7 @@ mod query;
 mod state;
 
 struct Verifier {
+    asp_database: Option<std::path::PathBuf>,
     profiles: Arc<AppProfiles>,
     policies: Arc<platform::config::verifier::VerifierPolicies>,
     pool: SqlitePool,
@@ -119,6 +120,7 @@ pub(super) async fn router(
     profiles: Arc<AppProfiles>,
     packages: Option<PackageDistributor>,
     sqlite_path: &Path,
+    asp_database: Option<std::path::PathBuf>,
 ) -> anyhow::Result<Router> {
     let Some(policies) = profiles.verifier().cloned() else {
         return Ok(Router::new());
@@ -126,6 +128,7 @@ pub(super) async fn router(
     let pool = get_database().get_pool().clone();
     state::init(&pool).await?;
     let state = Arc::new(Verifier {
+        asp_database,
         profiles,
         policies,
         pool,
@@ -137,11 +140,22 @@ pub(super) async fn router(
         VERIFIER_PATH,
         Router::new()
             .route(STATE_PATH, post(submit))
+            .route(BINDING_PATH, post(binding))
             .route(APPLICATION_PATH, post(application))
             .route(ASSURANCE_PATH, post(assurance))
             .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
             .with_state(state),
     ))
+}
+
+async fn binding(
+    State(server): State<Arc<Verifier>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let (caller, request): (_, GetProfileBindingRequest) =
+        server.authenticate(&headers, &body, BINDING_PATH).await?;
+    Ok(protobuf(query::binding(&server, caller, request).await?))
 }
 
 async fn submit(

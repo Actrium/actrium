@@ -417,6 +417,38 @@ function graphReview(scope: AssuranceScope, nodes: [string, AssuranceStatus][]):
   };
 }
 
+test('a bound downstream instance survives off → on → off without promoting missing evidence', async () => {
+  downstream = ['bound-worker'];
+  let notify: ((event: DiscoveryProgressEvent) => void) | undefined;
+  let enabled = false;
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      subscribeToProgress(listener) { notify = listener; return { remove() { notify = undefined; } }; },
+      discover: async (...args) => {
+        const snapshot = await bridge.discover(...args);
+        snapshot.activeEdges = [['Front', 'Echo']];
+        if (enabled) snapshot.activeEdges.push(['Echo', 'Worker']);
+        return snapshot;
+      },
+      getApplicationAssurance: async scope => graphReview(scope, []),
+    }} />);
+  });
+  await press('First app');
+  expect(appColor()).toBe(light);
+  expect(node('bound-worker')).toBe(yellow);
+  enabled = true;
+  await act(async () => { notify?.({ topologyChanged: 'binding-a' }); });
+  expect(appColor()).toBe(yellow);
+  expect(node('bound-worker')).toBe(yellow);
+  enabled = false;
+  await act(async () => { notify?.({ topologyChanged: 'binding-a' }); });
+  expect(appColor()).toBe(light);
+  expect(node('bound-worker')).toBe(yellow);
+  await tap('inspect-app');
+  expect(texts()).toContain('2/2 packages covered · 2/2 instances with signed conclusions');
+});
+
 test('topology refresh keeps both inactive replicas inspectable and excludes them from status', async () => {
   downstream = ['worker-one', 'worker-two'];
   let notify: ((event: DiscoveryProgressEvent) => void) | undefined;
