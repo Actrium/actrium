@@ -54,6 +54,7 @@ const { DocumentSelectionContext } = await import('./DocumentSelectionSurface');
 const { Supramark } = await import('./guest-markdown-renderer.supramark');
 const { Supramark: WindowsSupramark } = await import('../../../../windows/rnw/GuestSupramark');
 const { GuestSelectionSurface } = await import('../../../../windows/rnw/GuestSelection');
+const hosts = [['shared', Supramark], ['windows', WindowsSupramark]];
 let renderer;
 let actEnvironment;
 
@@ -70,11 +71,11 @@ afterEach(async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = actEnvironment;
 });
 
-async function render(props, surface) {
+async function render(props, surface, Component = Supramark) {
   await act(async () => {
     const tree = (
       <DocumentSelectionContext.Provider value={surface}>
-        <Supramark {...props} />
+        <Component {...props} />
       </DocumentSelectionContext.Provider>
     );
     if (renderer) renderer.update(tree);
@@ -82,8 +83,7 @@ async function render(props, surface) {
   });
 }
 
-test.each(['shared', 'windows'])('%s delegates unmodified streams and completion to Supramark', async platform => {
-  const Component = platform === 'windows' ? WindowsSupramark : Supramark;
+test.each(hosts)('%s delegates unmodified streams and completion to Supramark', async (_, Component) => {
   const markdown = '  [link](https://example.org) ![image](a.png)\n:::video\n:::\n:::vison\n:::\n$x$\n';
   const onPreviewError = mock();
   const update = async (source, sourceState) => {
@@ -108,6 +108,17 @@ test.each(['shared', 'windows'])('%s delegates unmodified streams and completion
   expect(onPreviewError).toHaveBeenCalledTimes(1);
 });
 
+test('Windows preserves padding and leaves text line heights to Supramark', async () => {
+  await act(async () => {
+    renderer = create(<WindowsSupramark markdown="Inline $x$" paddingHorizontal={12} />);
+  });
+  const { styles } = renderer.root.findByType(Renderer).props;
+  expect(styles.root.paddingHorizontal).toBe(12);
+  for (const key of ['paragraph', 'listItemText', 'tableCellText']) {
+    expect(styles[key]?.lineHeight).toBeUndefined();
+  }
+});
+
 test.each(['light', 'dark'])('keeps errors selectable and literal in the %s theme', async theme => {
   const markdown = '# Failure in **request** with `code`';
   await render({ markdown, theme, variant: 'error' });
@@ -115,13 +126,25 @@ test.each(['light', 'dark'])('keeps errors selectable and literal in the %s them
   expect(renderer.root.findAllByType(Renderer)).toHaveLength(0);
 });
 
-test('applies the source length limit only to ordinary Markdown', async () => {
+test.each(hosts)('%s rejects invalid options before rendering Markdown', async (_, Component) => {
+  for (const [options, message] of [
+    [{ sourceState: 'pending' }, 'Invalid Markdown source state.'],
+    [{ paddingHorizontal: -1 }, 'Invalid Markdown padding.'],
+    [{ variant: 'unknown' }, 'Invalid Markdown variant.'],
+  ]) {
+    await render({ markdown: 'Hello', ...options }, undefined, Component);
+    expect(renderer.toJSON().children).toEqual([message]);
+    expect(renderer.root.findAllByType(Renderer)).toHaveLength(0);
+  }
+});
+
+test.each(hosts)('%s applies the source length limit only to ordinary Markdown', async (_, Component) => {
   const markdown = 'x'.repeat(64 * 1024 + 1);
-  await render({ markdown });
+  await render({ markdown }, undefined, Component);
   expect(renderer.toJSON().children).toEqual(['Invalid Markdown source.']);
-  await render({ markdown, variant: 'error' });
+  await render({ markdown, variant: 'error' }, undefined, Component);
   expect(renderer.root.findByType('text').props.children).toBe(markdown);
-  await render({ markdown: null, variant: 'error' });
+  await render({ markdown: null, variant: 'error' }, undefined, Component);
   expect(renderer.toJSON().children).toEqual(['Invalid Markdown source.']);
 });
 
@@ -223,13 +246,13 @@ test('copies toolbar selections through the Host selection surface', async () =>
   expect(copied.mock.calls).toEqual([['# First'], ['First']]);
 });
 
-test('releases the selection when switching to literal errors', async () => {
+test.each(hosts)('%s releases the selection when switching to literal errors', async (_, Component) => {
   const surface = createDocumentSelection();
   const copy = mock();
-  await render({ markdown: 'First' }, surface);
+  await render({ markdown: 'First' }, surface, Component);
   renderer.root.findByType('paragraph').props.onSelect();
   surface.copy(copy);
-  await render({ markdown: 'Error', variant: 'error' }, surface);
+  await render({ markdown: 'Error', variant: 'error' }, surface, Component);
   surface.copy(copy);
   expect(copy.mock.calls).toEqual([['First']]);
 });
