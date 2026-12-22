@@ -565,7 +565,7 @@ struct ScopedDispatchTracer;
 
 #[cfg(feature = "opentelemetry")]
 enum ScopedSpan {
-    Exported(opentelemetry_sdk::trace::Span),
+    Exported(Box<opentelemetry_sdk::trace::Span>),
     Noop(opentelemetry::trace::noop::NoopSpan),
 }
 
@@ -650,7 +650,7 @@ impl Tracer for ScopedDispatchTracer {
         if let Some(Some(span)) = with_otel_reentrancy_guard(|| {
             current_scoped_entry().and_then(|entry| {
                 entry.tracer.as_ref().map(|tracer| {
-                    ScopedSpan::Exported(tracer.build_with_context(builder, parent_cx))
+                    ScopedSpan::Exported(Box::new(tracer.build_with_context(builder, parent_cx)))
                 })
             })
         }) {
