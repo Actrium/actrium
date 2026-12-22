@@ -136,6 +136,10 @@ jobs:
         timeout-minutes: 5
         run: dotnet run --project windows/tests/rnw/navigation/Actrium.TabNavigationProbe.csproj -p:NuGetAudit=false -- --web-tabs
 
+      - name: Verify ACTR tab lifecycle
+        timeout-minutes: 5
+        run: dotnet run --project windows/tests/rnw/navigation/Actrium.TabNavigationProbe.csproj -p:NuGetAudit=false -- --tab-lifecycle
+
       - name: Build app (Release)
         run: dotnet build windows/Actrium.Windows.csproj --configuration Release -p:NuGetAudit=false
 

@@ -11,10 +11,13 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (Environment.GetEnvironmentVariable("ACTRIUM_LIFECYCLE_TEST_CHILD") == "1")
+            return ServeRendererAsync().GetAwaiter().GetResult();
         var privateClose = args is ["--private-close"];
         var libraryPages = args is ["--library-pages", _, _];
         var webFocus = args is ["--web-focus", _];
-        var webTabsOnly = args is ["--web-tabs"];
+        var lifecycle = args is ["--tab-lifecycle"];
+        var webTabsOnly = lifecycle || args is ["--web-tabs"];
         if (!privateClose && !webFocus && !webTabsOnly && args.Length != 3)
             throw new ArgumentException("Expected a trusted profile, a signed Guest and the portable Helper path.");
         var assembly = Assembly.Load("Actrium");
@@ -34,6 +37,8 @@ internal static partial class Program
         ApplicationConfiguration.Initialize();
 
         var firstPage = WritePage(profile, "initial.html");
+        if (lifecycle)
+            return RunNavigationProbe(assembly, firstPage, VerifyLifecycleAsync);
         var nextPage = WritePage(profile, "next.html");
         if (webTabsOnly && RunProfileFailureProbe(assembly, profile, firstPage) != 0)
             return 1;
