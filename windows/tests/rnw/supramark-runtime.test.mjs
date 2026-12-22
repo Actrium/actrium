@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canRenderGuestDiagram } from '../../../packages/actrium/src/runtime-host/guest-diagram-policy.mjs';
-import { createMarkdownParseScheduler } from '../../rnw/markdown-parse-scheduler.mjs';
+import { canRenderGuestPlantuml } from '../../../packages/actrium/src/runtime-host/guest-diagram-policy.mjs';
+import { createMarkdownParseScheduler } from '../../../packages/actrium/src/runtime-host/markdown-parse-scheduler.mjs';
 
 test('replaces waiting revisions without blocking other messages or parsing closed tabs', async () => {
   const active = Promise.withResolvers();
@@ -13,13 +13,14 @@ test('replaces waiting revisions without blocking other messages or parsing clos
   const newMessage = createMarkdownParseScheduler();
   const signal = new AbortController().signal;
   const schedule = newMessage();
-  const first = assert.rejects(schedule(() => parse('Initial'), signal), /initial parse failed/);
-  const old1 = schedule(() => parse('Old one'), signal);
-  const other = newMessage()(() => parse('Other message'), signal);
-  const old2 = schedule(() => parse('Old two'), signal);
-  const final = schedule(() => parse('Final text'), signal);
+  const submit = (enqueue, text, abort = signal) => enqueue(() => parse(text), abort, text);
+  const first = assert.rejects(submit(schedule, 'Initial'), /initial parse failed/);
+  const old1 = submit(schedule, 'Old one');
+  const other = submit(newMessage(), 'Other message');
+  const old2 = submit(schedule, 'Old two');
+  const final = submit(schedule, 'Final text');
   const closed = new AbortController();
-  const cancelled = newMessage()(() => parse('Closed tab'), closed.signal);
+  const cancelled = submit(newMessage(), 'Closed tab', closed.signal);
   closed.abort();
   assert.equal(await old1, undefined);
   assert.equal(await old2, undefined);
@@ -35,9 +36,9 @@ test('replaces waiting revisions without blocking other messages or parsing clos
 
 test('accepts a PlantUML actor and retains the restriction on directives', () => {
   const code = '@startuml\nactor Alice\nparticipant Bob\nAlice -> Bob: Hello\n@enduml';
-  assert.equal(canRenderGuestDiagram({ engine: 'plantuml', code }), true);
-  assert.equal(canRenderGuestDiagram({ engine: 'plantuml', code: code.replace('actor Alice', 'actr Alice') }), false);
-  assert.equal(canRenderGuestDiagram({ engine: 'plantuml', code: code.replace('actor Alice', '!include extra.puml') }), false);
+  assert.equal(canRenderGuestPlantuml(code), true);
+  assert.equal(canRenderGuestPlantuml(code.replace('actor Alice', 'actr Alice')), false);
+  assert.equal(canRenderGuestPlantuml(code.replace('actor Alice', '!include extra.puml')), false);
 });
 
 test('Graphviz permits ordinary labels and inline tables in Guest charts', async () => {

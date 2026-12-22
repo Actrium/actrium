@@ -20,10 +20,6 @@ module.exports = mergeConfig(defaults, {
       if (platform === 'windows' && (name === 'react' || name.startsWith('react/'))) {
         return { type: 'sourceFile', filePath: require.resolve(name, { paths: [modules] }) };
       }
-      if (platform === 'windows' && name === 'react-native' &&
-          /[/\\]@goaskaway[/\\]supramark-rn[/\\]src[/\\]/.test(context.originModulePath)) {
-        return { type: 'sourceFile', filePath: path.join(root, 'windows/rnw/guest-supramark-native.js') };
-      }
       if (platform === 'windows' && (name === 'react-native' || name.startsWith('react-native/'))) {
         return context.resolveRequest(context, name.replace(/^react-native/, 'react-native-windows'), platform);
       }
