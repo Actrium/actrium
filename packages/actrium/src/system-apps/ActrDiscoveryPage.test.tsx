@@ -427,6 +427,7 @@ test('a bound downstream instance survives off → on → off without promoting 
       subscribeToProgress(listener) { notify = listener; return { remove() { notify = undefined; } }; },
       discover: async (...args) => {
         const snapshot = await bridge.discover(...args);
+        snapshot.instances.find(row => row.actrType === 'Worker')!.managedBinding = true;
         snapshot.activeEdges = [['Front', 'Echo']];
         if (enabled) snapshot.activeEdges.push(['Echo', 'Worker']);
         return snapshot;
@@ -441,6 +442,8 @@ test('a bound downstream instance survives off → on → off without promoting 
   await act(async () => { notify?.({ topologyChanged: 'binding-a' }); });
   expect(appColor()).toBe(yellow);
   expect(node('bound-worker')).toBe(yellow);
+  await tap('node-bound-worker');
+  expect(texts()).toContain('Managed deployment binding');
   enabled = false;
   await act(async () => { notify?.({ topologyChanged: 'binding-a' }); });
   expect(appColor()).toBe(light);

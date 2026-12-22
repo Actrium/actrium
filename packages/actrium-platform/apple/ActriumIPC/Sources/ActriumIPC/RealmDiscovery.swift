@@ -108,12 +108,17 @@ public struct RealmDiscoveryInstances: Codable, Equatable, Sendable {
     public let actrType: String
     public let actrIds: [String]
     public let limitReached: Bool
+    public let managedBinding: Bool?
     public let errorMessage: String?
 
-    public init(actrType: String, actrIds: [String], limitReached: Bool = false, errorMessage: String? = nil) {
+    public init(
+        actrType: String, actrIds: [String], limitReached: Bool = false, errorMessage: String? = nil,
+        managedBinding: Bool? = nil
+    ) {
         self.actrType = actrType
         self.actrIds = actrIds
         self.limitReached = limitReached
+        self.managedBinding = managedBinding
         self.errorMessage = errorMessage
     }
 }

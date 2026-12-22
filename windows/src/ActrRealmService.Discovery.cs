@@ -60,7 +60,8 @@ internal sealed partial class ActrRealmService
             var candidates = await lookup.WaitAsync(cancellation).ConfigureAwait(false);
             var ids = candidates.Where(candidate => candidate.Realm == plan.Realm.Profile.realmName)
                 .Select(RenderDiscoveryId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-            return new ActrDiscoveryInstances(actrType, ids, LimitReached: candidates.Length >= DiscoveryCandidateLimit);
+            return new ActrDiscoveryInstances(actrType, ids, LimitReached: candidates.Length >= DiscoveryCandidateLimit,
+                ManagedBinding: indirect);
         }
         catch (ActrException.NotFound)
         {
