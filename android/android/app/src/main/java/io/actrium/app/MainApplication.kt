@@ -1,7 +1,6 @@
 package io.actrium.app
 
 import android.app.Application
-import io.actrium.app.core.ActriumPackage
 import io.actrium.app.renderer.RendererGuestPackage
 import com.th3rdwave.safeareacontext.SafeAreaContextPackage
 import com.facebook.react.PackageList
@@ -23,7 +22,6 @@ class MainApplication : Application(), ReactApplication {
                 PackageList(this).packages.apply {
                     // Packages that cannot be autolinked yet can be added manually here, for example:
                     // add(MyReactNativePackage())
-                    add(ActriumPackage())
                     add(SafeAreaContextPackage())
                     // KeelSandboxNativePackage is autolinked; do not add it manually.
                     if (isRendererProcess()) {

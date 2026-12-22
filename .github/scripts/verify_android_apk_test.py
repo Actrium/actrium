@@ -31,8 +31,6 @@ class SignedApkTests(unittest.TestCase):
                 "lib/arm64-v8a/libhermes.so",
                 "lib/arm64-v8a/libfbjni.so",
                 "lib/arm64-v8a/libjsi.so",
-                "assets/model/asr/en/am/final.mdl",
-                "assets/model/asr/zh/am/final.mdl",
             ):
                 apk.writestr(name, "fixture")
         aapt = tools / "aapt"

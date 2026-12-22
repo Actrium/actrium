@@ -11,13 +11,13 @@ android/
 ├── android/                  # Android Raw shells (Kotlin)
 │   ├── app/                  #   Main application module
 │   │   └── src/main/java/com/actrium/android/
-│   │       ├── MainActivity.kt        # Entry Activity- It's a lot of management. Tab RN Containers
 │   │       ├── MainApplication.kt     # Application, Register RN Package
-│   │       ├── MainViewModel.kt       # Tab Life cycle ViewModel
+│   │       ├── home/
+│   │       │   ├── HomeActivity.kt    # Entry Activity: browser shell over guest tabs
+│   │       │   └── TabOverviewActivity.kt  # Tab overview / groups UI
 │   │       └── core/
-│   │           ├── ActrBridge.kt      # Actr SDK Bridge (Cyberage)WebRTC Letter/AI Communications)
-│   │           ├── TabModule.kt       # RN NativeModule: Tab Operation
-│   │           └── UserInfoModule.kt  # RN NativeModule: User information
+│   │           ├── actr/              # Actr SDK adapters, verifier, join/discovery
+│   │           └── log/               # AppLog facade
 │   └── settings.gradle       # Gradle Project Configuration (inclusive) autolink + Manual include)
 │
 ├── actrium-runtime -> ../../../packages/actrium

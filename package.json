@@ -12,7 +12,7 @@
     "check:generated": "bash scripts/actrium/check-generated-contracts.sh",
     "check:rust-boundary": "bash scripts/actrium/check-rust-boundary-hygiene.sh",
     "check:windows-layout": "bash scripts/actrium/check-windows-layout.sh",
-    "check:repository-assets": "java scripts/actrium/PrepareAndroidBinaryAssets.java --lock android/android/binary-assets.lock.properties --validate-only && bash scripts/actrium/check-large-files.sh && bash scripts/actrium/verify-vendored-assets.sh",
+    "check:repository-assets": "bash scripts/actrium/check-large-files.sh && bash scripts/actrium/verify-vendored-assets.sh",
     "check:bundles": "npm run bundle:ios && npm run bundle:android && npm run bundle:macos:system",
     "typecheck": "pnpm -r --if-present typecheck",
     "lint": "pnpm -r --if-present lint",

@@ -22,18 +22,6 @@ jobs:
       - name: Prevent retired product names from returning
         run: python3 scripts/actrium/check-product-names.py
 
-      - name: Set up Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Validate Android binary asset lock
-        run: >-
-          java scripts/actrium/PrepareAndroidBinaryAssets.java
-          --lock android/android/binary-assets.lock.properties
-          --validate-only
-
       - name: Enforce reviewed large-file budgets
         run: scripts/actrium/check-large-files.sh
 
