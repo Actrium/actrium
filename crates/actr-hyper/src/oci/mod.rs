@@ -6,7 +6,12 @@ mod runtime;
 mod supervisor;
 
 pub use gc::gc;
-pub use runtime::doctor;
+/// Preflight the actual unpack namespace for an explicit CLI diagnostic.
+/// Cached workload startup still uses the runtime-only checks.
+pub async fn doctor(config: &actr_config::OciRuntimeConfig) -> anyhow::Result<()> {
+    runtime::doctor(config).await?;
+    image::probe_unpack(config).await
+}
 pub use supervisor::supervisor_main;
 
 mod permissions;
