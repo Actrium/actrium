@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
 
 export type AssuranceScope = {
   tabId: string;
@@ -72,11 +71,6 @@ export const assuranceReasons: Record<string, string> = {
   UNAUTHENTICATED: 'The Front identity could not be authenticated',
 };
 
-function isVisible(state: AppStateStatus | null): boolean {
-  // The macOS renderer runs in a non-activating process.
-  return state == null || state === 'active' || state === 'unknown';
-}
-
 export function sameScope(a: AssuranceScope, b: AssuranceScope): boolean {
   return a.tabId.toLowerCase() === b.tabId.toLowerCase()
     && a.sourceTabId.toLowerCase() === b.sourceTabId.toLowerCase()
@@ -106,39 +100,20 @@ export function useAssurance(scope: AssuranceScope | undefined, bridge: Partial<
   const [error, setError] = useState<string | undefined>();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (!scope || !bridge?.getApplicationAssurance) {
-      setReview(null);
-      setError(undefined);
-      return;
-    }
+    setReview(null);
+    setError(undefined);
+    if (!scope || !bridge?.getApplicationAssurance) return;
 
-    let visible = isVisible(AppState.currentState);
-    let generation = 0;
-    const update = async () => {
-      const round = ++generation;
-      setReview(null);
-      setError(undefined);
-      if (!visible) return;
-      try {
-        const result = await bridge.getApplicationAssurance!(scope);
-        if (round === generation && result && sameScope(result.source, scope)) {
-          setReview(result);
-          setNow(Date.now());
-        }
-      } catch (failure) {
-        if (round === generation) setError(assuranceError(failure));
+    let active = true;
+    void bridge.getApplicationAssurance(scope).then(result => {
+      if (active && result && sameScope(result.source, scope)) {
+        setReview(result);
+        setNow(Date.now());
       }
-    };
-    const visibility = AppState.addEventListener('change', state => {
-      if (visible === isVisible(state)) return;
-      visible = isVisible(state);
-      void update();
+    }, failure => {
+      if (active) setError(assuranceError(failure));
     });
-    void update();
-    return () => {
-      generation += 1;
-      visibility.remove();
-    };
+    return () => { active = false; };
   }, [scope, bridge]);
 
   const current = scope && review && sameScope(review.source, scope) ? review : null;

@@ -369,7 +369,8 @@ final class RealmServiceBindings {
     var discoveryRefreshHandler: ((UUID, UUID) -> Void)?
 
     func discoveryReentered(_ tabId: UUID) {
-        if discoveryRequests[tabId] != nil { discoveryRefreshHandler?(tabId, tabId) }
+        guard openTabs().contains(where: { $0.id == tabId && $0.systemTabType == .actrDiscovery }) else { return }
+        discoveryRefreshHandler?(tabId, tabId)
     }
 
     func serviceChanged(bindingId: UUID) {

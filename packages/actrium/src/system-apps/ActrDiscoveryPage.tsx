@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { NativeEventEmitter, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, type AppStateStatus, NativeEventEmitter, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   effectiveHealth, useAssurance,
   type AssuranceBridge, type AssuranceScope,
@@ -29,6 +29,7 @@ type DiscoveryProgress =
   | { kind: 'connected'; connection: DiscoveryConnection }
   | { kind: 'instances'; instances: InstanceLookup };
 type GraphContent = {
+  source?: ApplicationTab;
   kind: 'graph';
   snapshot: DiscoverySnapshot;
   discovering: boolean;
@@ -90,64 +91,73 @@ function discoveryFailed(state: State, error: unknown): State {
   };
 }
 
+function isVisible(state: AppStateStatus | null): boolean {
+  // The macOS renderer runs in a non-activating process.
+  return state == null || state === 'active' || state === 'unknown';
+}
+
 function useDiscoveryContent({ tabId, source, onSelect, bridge: service }: DiscoveryProps) {
   const [state, setState] = useState<State>({ status: 'loading' });
   const [refresh, setRefresh] = useState(0);
+  const [visible, setVisible] = useState(() => isVisible(AppState.currentState));
 
   useEffect(() => {
+    if (!source) return;
+    const subscription = AppState.addEventListener('change', state => setVisible(isVisible(state)));
+    return () => subscription.remove();
+  }, [source]);
+
+  useEffect(() => {
+    if (source && !visible) {
+      setState({ status: 'loading' });
+      return;
+    }
     let active = true;
     if (!service?.listDiscoveryTabs || !service.discover) {
       setState({ status: 'error', message: 'ACTR discovery is unavailable in this renderer.' });
       return;
     }
     const requestId = ++nextDiscoveryRequestId;
-    let resolvingSource = false;
+    let bindingId = source?.bindingId;
     const onProgress = (event: DiscoveryProgressEvent) => {
-      if (!active || resolvingSource) return;
-      if ('sourceChanged' in event) {
-        if (event.sourceChanged === source?.tabId) {
-          // The same application tab may now own a different Service binding.
-          resolvingSource = true;
-          setState({ status: 'loading' });
-          void service.listDiscoveryTabs!(tabId).then(tabs => {
-            if (!active) return;
-            const current = tabs.find(tab => tab.tabId === source.tabId);
-            onSelect(current ? { ...current } : null);
-          }, () => { if (active) onSelect(null); });
+      if (!active) return;
+      if ('requestId' in event) {
+        if (source && event.requestId === requestId) {
+          setState(current => applyDiscoveryProgress(current, event.update));
         }
         return;
       }
-      if ('topologyChanged' in event || 'reentered' in event) {
-        if ('topologyChanged' in event ? !source || event.topologyChanged === source.bindingId : source && event.reentered === tabId) {
-          active = false;
-          if (source) setState({ status: 'loading' });
-          setRefresh(n => n + 1);
-        }
-        return;
-      }
-      if (source && event.requestId === requestId) {
-        setState(current => applyDiscoveryProgress(current, event.update));
-      }
+      if ('topologyChanged' in event && source && event.topologyChanged !== bindingId) return;
+      if ('sourceChanged' in event && event.sourceChanged !== source?.tabId) return;
+      if ('reentered' in event && (!source || event.reentered !== tabId)) return;
+      active = false;
+      // Keep the application picker usable while a new Front installs its topology.
+      if (source) setState({ status: 'loading' });
+      setRefresh(n => n + 1);
     };
     const progress = service.subscribeToProgress
       ? service.subscribeToProgress(onProgress)
       : new NativeEventEmitter(NativeModules.RealmService).addListener('realmDiscoveryProgress', onProgress);
-    const request = source
-      ? service.discover(tabId, source.tabId, source.bindingId, requestId).then<Content>(snapshot => ({
-          kind: 'graph', snapshot, discovering: false,
-        }))
-      : service.listDiscoveryTabs(tabId).then<Content>(tabs => ({ kind: 'tabs', tabs }));
-    void request.then(
-      content => { if (active && !resolvingSource) setState({ status: 'ready', content }); },
-      (error: unknown) => {
-        if (active && !resolvingSource) setState(current => discoveryFailed(current, error));
-      },
-    );
+    // A retained renderer may have missed a binding replacement.
+    void service.listDiscoveryTabs(tabId).then(async tabs => {
+      if (!active) return;
+      if (!source) {
+        setState({ status: 'ready', content: { kind: 'tabs', tabs } });
+        return;
+      }
+      const current = tabs.find(tab => tab.tabId === source.tabId);
+      if (!current) return onSelect(null);
+      bindingId = current.bindingId;
+      const snapshot = await service.discover!(tabId, current.tabId, current.bindingId, requestId);
+      if (active) setState({ status: 'ready', content: { kind: 'graph', source: current, snapshot, discovering: false } });
+    }).catch((error: unknown) => {
+      if (active) setState(current => discoveryFailed(current, error));
+    });
     return () => {
       active = false;
       progress?.remove();
     };
-  }, [tabId, source, refresh, service, onSelect]);
+  }, [tabId, source, refresh, service, onSelect, visible]);
 
   const reload = () => {
     setState({ status: 'loading' });
@@ -182,11 +192,12 @@ type DiscoveryProps = {
 };
 
 function useGraph(props: DiscoveryProps) {
-  const { tabId, source, bridge } = props;
+  const { tabId, bridge } = props;
   const { state, reload } = useDiscoveryContent(props);
   const graph = state.status === 'ready' && state.content.kind === 'graph' ? state.content : undefined;
   const loading = state.status === 'loading' || graph?.discovering === true;
   const error = state.status === 'error' ? state.message : graph?.error;
+  const source = graph?.source;
   const discoveryId = loading || error ? undefined : graph?.snapshot.discoveryId;
   const scope = useMemo<AssuranceScope | undefined>(() => source && discoveryId
     ? { tabId, sourceTabId: source.tabId, sourceBindingId: source.bindingId, discoveryId }

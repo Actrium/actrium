@@ -1132,6 +1132,41 @@ test('a pending evidence request cannot keep an expired conclusion alive', async
   expect(queryCount).toBe(1);
 });
 
+test('selection, re-entry and Refresh use the latest binding even when replacement events are lost', async () => {
+  let bindingId = 'listed';
+  const discovered: string[] = [];
+  const reviewed: string[] = [];
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      listDiscoveryTabs: async () => [{ ...sources[0], bindingId }],
+      discover: async (...args) => {
+        discovered.push(args[2]);
+        return bridge.discover(...args);
+      },
+      getApplicationAssurance: async scope => {
+        reviewed.push(scope.sourceBindingId);
+        return review(scope, scope.sourceBindingId === 'reentered' ? 'UNCONTROLLED' : 'PRECHECK_CONTROLLED');
+      },
+    }} />);
+  });
+  bindingId = 'selected';
+  await press('First app');
+  expect(node(front)).toBe(light);
+  bindingId = 'reentered';
+  await act(async () => progress({ reentered: 'system' }));
+  expect(node(front)).toBe(red);
+  bindingId = 'manual';
+  await press('Refresh');
+  expect(node(front)).toBe(light);
+  await act(async () => progress({ topologyChanged: 'manual' }));
+  await act(async () => visibility('background'));
+  bindingId = 'foreground';
+  await act(async () => visibility('active'));
+  expect(discovered).toEqual(['selected', 'reentered', 'manual', 'manual', 'foreground']);
+  expect(reviewed).toEqual(discovered);
+});
+
 test('a late review cannot replace the new binding in the same tab', async () => {
   let release!: () => void;
   await show(async scope => {

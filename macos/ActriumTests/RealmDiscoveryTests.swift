@@ -121,7 +121,7 @@ struct RealmDiscoveryTests {
     }
 
     @MainActor
-    @Test func refreshesOnlyTheSelectedSourceAndForgetsItWhenReplaced() async throws {
+    @Test func reentryStillRefreshesDiscoveryAfterBindingReplacement() async throws {
         let page = Tab(title: "Discovery", systemTabType: .actrDiscovery)
         let source = Tab(title: "Front")
         let other = Tab(title: "Other")
@@ -142,7 +142,7 @@ struct RealmDiscoveryTests {
         bindings.discoveryReentered(page.id)
         bindings.attach(try makeBinding(), to: source.id)
         bindings.discoveryReentered(page.id)
-        #expect(events == [page.id, source.id])
+        #expect(events == [page.id, source.id, page.id])
         bindings.remove(source.id)
     }
 
