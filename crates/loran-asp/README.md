@@ -232,6 +232,15 @@ have separate groups. All Workloads on the VM share the `asp-service`
 account, so use this pool only for Services trusted to run alongside one
 another.
 
+For a single VM Service with a prepositioned archive, append
+`--require-cached-package` to the existing `asp-agent workload` command in
+that instance's systemd override. Stage the complete signed archive as
+`<state>/packages/<sha256>.actr` before starting it. Every start checks the
+size, publisher, type, profile and digest. A missing or invalid file fails
+startup without a legacy migration or package download. Other instances
+retain their configured behavior. This option does not register a release,
+change placement authorization or control downloads by a separate launcher.
+
 A Component can request a fuel budget in its signed Package manifest. The Host
 caps the request at 100,000,000 by default. To raise the ceiling for a single VM
 Workload, add a drop-in to `asp-workload@<service-id>.service`.

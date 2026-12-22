@@ -79,7 +79,7 @@ enum Mode {
         #[arg(long, default_value = "/usr/local/bin/actr")]
         actr: PathBuf,
         #[command(flatten)]
-        fuel: WorkloadFuelArgs,
+        options: WorkloadOptions,
         #[arg(long)]
         systemd_notify: bool,
         #[arg(long)]
@@ -98,7 +98,11 @@ enum Mode {
 }
 
 #[derive(clap::Args, Default)]
-struct WorkloadFuelArgs {
+struct WorkloadOptions {
+    /// Require the verified digest-named Service archive in the workload cache.
+    /// Never download or migrate a legacy package for this invocation.
+    #[arg(long)]
+    require_cached_package: bool,
     /// Set a fixed fuel budget for this Workload.
     #[arg(long)]
     wasm_fuel_per_invocation: Option<NonZeroU64>,
@@ -391,7 +395,7 @@ pub async fn cli() -> Result<()> {
             deployment,
             state,
             actr,
-            fuel,
+            options,
             systemd_notify,
             monitor_resources,
         } => {
@@ -415,7 +419,7 @@ pub async fn cli() -> Result<()> {
                 std::env::var_os("ASP_WORKLOAD_READY_FILE")
                     .map(PathBuf::from)
                     .unwrap_or_else(|| state.join("ready-actor")),
-                fuel,
+                options,
             );
             #[cfg(target_os = "macos")]
             if monitor_resources {
@@ -2346,7 +2350,7 @@ async fn stage_download(
 }
 
 async fn cache_package_with_trust(
-    trust: PackageDownloadTrust<'_>,
+    download: Option<PackageDownloadTrust<'_>>,
     state: &Path,
     href: &str,
     artifact: &Artifact,
@@ -2358,6 +2362,17 @@ async fn cache_package_with_trust(
     let directory = state.join("packages");
     fs::create_dir_all(&directory)?;
     let target = directory.join(format!("{}.actr", artifact.sha256));
+    let Some(trust) = download else {
+        let metadata =
+            fs::symlink_metadata(&target).context("required cached package is missing")?;
+        ensure!(
+            metadata.is_file() && metadata.len() <= limit,
+            "required cached package is not a regular file within the size limit"
+        );
+        verify_artifact(&target, artifact, Some(profile))
+            .context("required cached package failed verification")?;
+        return Ok(target);
+    };
     if fs::metadata(&target).is_ok_and(|m| m.len() <= limit)
         && verify_artifact(&target, artifact, Some(profile)).is_ok()
     {
@@ -2385,11 +2400,11 @@ async fn cache_package(
     timeout: Duration,
 ) -> Result<PathBuf> {
     cache_package_with_trust(
-        PackageDownloadTrust {
+        Some(PackageDownloadTrust {
             client: Some(client),
             asp_origin: None,
             asp_ca: None,
-        },
+        }),
         state,
         href,
         artifact,
@@ -2486,7 +2501,7 @@ async fn workload(
     source: &Path,
     systemd_notify: bool,
     ready: PathBuf,
-    fuel: WorkloadFuelArgs,
+    options: WorkloadOptions,
 ) -> Result<()> {
     let RuntimeDeployment {
         workload_revision,
@@ -2618,11 +2633,11 @@ async fn workload(
         |(_, config)| config.max_package_bytes,
     );
     let package_path = cache_package_with_trust(
-        PackageDownloadTrust {
+        (!options.require_cached_package).then_some(PackageDownloadTrust {
             client: None,
             asp_origin: asp_url.as_deref(),
             asp_ca,
-        },
+        }),
         state,
         &deployment.service_href,
         &deployment.package.service,
@@ -2723,10 +2738,10 @@ async fn workload(
         }
         config["hyper"]["oci"] = serde_json::to_value(template)?;
     }
-    if let Some(ceiling) = fuel.wasm_max_fuel_per_invocation {
+    if let Some(ceiling) = options.wasm_max_fuel_per_invocation {
         config["hyper"]["wasm_max_fuel_per_invocation"] = json!(ceiling);
     }
-    if let Some(interval) = fuel.wasm_fuel_yield_interval {
+    if let Some(interval) = options.wasm_fuel_yield_interval {
         config["hyper"]["wasm_fuel_yield_interval"] = json!(interval);
     }
     if !deployment.workload_config.is_empty() {
@@ -2746,7 +2761,7 @@ async fn workload(
         .env_remove("NOTIFY_SOCKET")
         .env_remove("CREDENTIALS_DIRECTORY")
         .kill_on_drop(true);
-    if let Some(fuel) = fuel.wasm_fuel_per_invocation {
+    if let Some(fuel) = options.wasm_fuel_per_invocation {
         runtime
             .arg("--wasm-fuel-per-invocation")
             .arg(fuel.to_string());
@@ -3327,7 +3342,7 @@ profiles = ["actr.component/1"]
         .unwrap();
         assert!(matches!(
             cli.command,
-            Mode::Workload { fuel: WorkloadFuelArgs { wasm_fuel_per_invocation: Some(fuel), .. }, .. }
+            Mode::Workload { options: WorkloadOptions { wasm_fuel_per_invocation: Some(fuel), .. }, .. }
                 if fuel.get() == 100_000_000
         ));
         assert!(
@@ -3369,7 +3384,7 @@ profiles = ["actr.component/1"]
             assert!(matches!(
                 cli.command,
                 Mode::Workload {
-                    fuel: WorkloadFuelArgs {
+                    options: WorkloadOptions {
                         wasm_fuel_yield_interval: Some(1_000_000),
                         ..
                     },
@@ -3401,7 +3416,7 @@ profiles = ["actr.component/1"]
         assert!(matches!(
             cli.command,
             Mode::Workload {
-                fuel: WorkloadFuelArgs {
+                options: WorkloadOptions {
                     wasm_max_fuel_per_invocation: Some(100_000_000),
                     ..
                 },
@@ -3572,7 +3587,7 @@ required = true
                 state,
                 false,
                 state.join("ready"),
-                WorkloadFuelArgs::default(),
+                WorkloadOptions::default(),
             )
             .await
         };
@@ -3739,7 +3754,7 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
                 dir.path(),
                 false,
                 state.join("ready"),
-                WorkloadFuelArgs::default(),
+                WorkloadOptions::default(),
             )
             .await
             .unwrap_err();
@@ -3914,6 +3929,75 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
         .await
         .unwrap();
         assert_eq!(reused, target);
+    }
+
+    #[tokio::test]
+    async fn required_cache_verifies_exact_archive_without_fallback() {
+        let args = [
+            "asp-agent",
+            "workload",
+            "--deployment",
+            "task",
+            "--state",
+            "state",
+            "--require-cached-package",
+        ];
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert!(matches!(
+            cli.command,
+            Mode::Workload {
+                options: WorkloadOptions {
+                    require_cached_package: true,
+                    ..
+                },
+                ..
+            }
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let (bytes, artifact) = native_package("1.0.0");
+        let legacy = dir.path().join("echo.actr");
+        fs::write(&legacy, &bytes).unwrap();
+        let target = dir
+            .path()
+            .join("packages")
+            .join(format!("{}.actr", artifact.sha256));
+        let cached = |limit| {
+            cache_package_with_trust(
+                None,
+                dir.path(),
+                "invalid",
+                &artifact,
+                "actr.native/1",
+                limit,
+                Duration::from_secs(1),
+            )
+        };
+        assert!(
+            cached(u64::MAX)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("missing")
+        );
+        assert!(legacy.exists());
+        fs::write(&target, native_package("2.0.0").0).unwrap();
+        assert!(
+            cached(u64::MAX)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("verification")
+        );
+        fs::write(&target, &bytes).unwrap();
+        assert!(
+            cached(1)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("size limit")
+        );
+        assert_eq!(cached(bytes.len() as u64).await.unwrap(), target);
+        assert_eq!(fs::read(&target).unwrap(), bytes);
     }
 
     #[tokio::test]

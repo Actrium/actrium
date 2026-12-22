@@ -300,6 +300,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cache_only_verifies_signed_oci_again_on_restart() -> Result<()> {
+        let (bytes, d) = fixture();
+        let dir = tempfile::tempdir()?;
+        let target = dir
+            .path()
+            .join("packages")
+            .join(format!("{}.actr", d.package.service.sha256));
+        fs::create_dir(dir.path().join("packages"))?;
+        fs::write(&target, &bytes)?;
+        let start = || {
+            crate::cache_package_with_trust(
+                None,
+                dir.path(),
+                "invalid",
+                &d.package.service,
+                &d.package.profile,
+                bytes.len() as u64,
+                std::time::Duration::from_secs(1),
+            )
+        };
+        assert_eq!(start().await?, target);
+        assert_eq!(start().await?, target);
+        fs::write(&target, b"corrupted")?;
+        assert!(start().await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn signed_oci_download_is_private_and_never_clobbers() -> Result<()> {
         let (data, mut deployment) = fixture();
         let (pem, origin, server) = tls_package_response(data.clone(), data.len(), false).await;
