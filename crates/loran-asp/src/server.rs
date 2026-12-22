@@ -622,7 +622,13 @@ impl Server {
         let prepared_services = records
             .iter()
             .filter(|service| service.state == "available" && service.realm.is_none())
-            .map(prepared_service)
+            .map(|service| {
+                let mut item = prepared_service(service);
+                if let Some(audience) = state.asp_audience.as_deref() {
+                    item.local_package_ref = state.store.inventory_local_ref(service, audience);
+                }
+                item
+            })
             .collect();
         let services = records
             .into_iter()
@@ -1240,6 +1246,7 @@ fn application_services(
 
 fn prepared_service(service: &Service) -> PreparedService {
     PreparedService {
+        local_package_ref: None,
         id: service.id,
         name: service.name.clone(),
         profile: service.package.profile.clone(),

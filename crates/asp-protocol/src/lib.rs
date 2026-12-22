@@ -237,6 +237,10 @@ pub struct DispatchApplication {
 
 #[derive(Deserialize, Serialize)]
 pub struct PreparedService {
+    /// Signed, pool-bound Service alias. Absent for ordinary or unverified releases.
+    /// This hint never replaces the dispatch-time authorization check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_package_ref: Option<String>,
     pub id: Uuid,
     pub name: String,
     pub profile: String,

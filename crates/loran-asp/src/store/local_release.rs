@@ -323,6 +323,22 @@ impl Store {
         })
     }
 
+    // A stale approval must not block unrelated inventory listings or expose
+    // an unverified alias. Dispatch independently rechecks the entire selection.
+    pub(crate) fn inventory_local_ref(&self, service: &Service, audience: &str) -> Option<String> {
+        if service.package.profile != "actr.container/1"
+            || service.pool_id.is_none()
+            || service.state != "available"
+            || service.realm.is_some()
+        {
+            return None;
+        }
+        self.local_selection(service, audience)
+            .ok()
+            .flatten()
+            .map(|release| release.package_ref)
+    }
+
     pub(crate) fn local_selection(
         &self,
         service: &Service,
@@ -1136,6 +1152,31 @@ files = [{{ path = "worker.proto", fingerprint = "semantic:fixture" }}]
             &sig,
             lock.as_deref(),
         )?;
+        assert_eq!(
+            store
+                .inventory_local_ref(&stored, &release.audience)
+                .as_deref(),
+            Some("backend")
+        );
+        assert!(
+            store
+                .inventory_local_ref(&stored, "wrong.example")
+                .is_none()
+        );
+        let mut changed = stored.clone();
+        changed.pool_id = Some(Uuid::new_v4());
+        assert!(
+            store
+                .inventory_local_ref(&changed, &release.audience)
+                .is_none()
+        );
+        changed = stored.clone();
+        changed.package.service.sha256 = "ab".repeat(32);
+        assert!(
+            store
+                .inventory_local_ref(&changed, &release.audience)
+                .is_none()
+        );
         let selected = selection(true)?;
         assert!(
             store
