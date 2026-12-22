@@ -51,7 +51,7 @@ mock.module('@goaskaway/supramark-rn', () => ({ Supramark: Renderer }));
 mock.module('keel/host/preset', () => ({ InitialScrollContent: ({ children }) => children }));
 const { DocumentSelectionContext } = await import('./DocumentSelectionSurface');
 
-const { Supramark } = await import('./guest-markdown-renderer.supramark');
+const { GuestMarkdown, Supramark } = await import('./guest-markdown-renderer.supramark');
 const { Supramark: WindowsSupramark } = await import('../../../../windows/rnw/GuestSupramark');
 const { GuestSelectionSurface } = await import('../../../../windows/rnw/GuestSelection');
 const hosts = [['shared', Supramark], ['windows', WindowsSupramark]];
@@ -82,6 +82,13 @@ async function render(props, surface, Component = Supramark) {
     else renderer = create(tree);
   });
 }
+
+test('GuestMarkdown schedules parsing without a host override', async () => {
+  await render({ markdown: 'Hello' }, undefined, GuestMarkdown);
+  const { scheduleDocumentParse } = renderer.root.findByType(Renderer).props;
+  const signal = new AbortController().signal;
+  expect(await scheduleDocumentParse(async () => 'parsed', signal, 'Hello')).toBe('parsed');
+});
 
 test.each(hosts)('%s delegates unmodified streams and completion to Supramark', async (_, Component) => {
   const markdown = '  [link](https://example.org) ![image](a.png)\n:::video\n:::\n:::vison\n:::\n$x$\n';

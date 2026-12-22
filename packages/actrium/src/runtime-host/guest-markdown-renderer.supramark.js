@@ -55,7 +55,8 @@ function MarkdownDocument({
 }
 
 export function GuestMarkdown({
-  createMessageScheduler, markdown, sourceState = 'streaming', theme, paddingHorizontal, variant,
+  createMessageScheduler = createIndependentMessageScheduler,
+  markdown, sourceState = 'streaming', theme, paddingHorizontal, variant,
   onOpenHtmlPage, onPreviewError,
 }) {
   if (typeof markdown !== 'string' || (variant !== 'error' && markdown.length > 64 * 1024)) {
