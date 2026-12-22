@@ -9,6 +9,24 @@ internal sealed partial class ActrRealmService
     // Signaling caps the candidate response at this size.
     private const uint DiscoveryCandidateLimit = 64;
 
+    internal async Task<IDisposable?> WatchReconnectAsync(Action refresh) =>
+        await reference.SubscribeRtcPeerStatus(target, new DiscoveryPeer(refresh)).ConfigureAwait(false);
+
+    private sealed class DiscoveryPeer(Action refresh) : RtcPeerStateListener
+    {
+        private WebRtcPeerStateBridge? previous;
+
+        public Task OnState(WebRtcPeerStateBridge state)
+        {
+            var last = previous;
+            previous = state;
+            // Ignore the initial replay and changes to ICE path statistics.
+            if (last is not null && state.Sendable && (!last.Sendable || state.PcGeneration != last.PcGeneration))
+                refresh();
+            return Task.CompletedTask;
+        }
+    }
+
     private ActrDiscoveryConnection DiscoveryConnection()
     {
         lifetime.Token.ThrowIfCancellationRequested();

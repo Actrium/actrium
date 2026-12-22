@@ -121,6 +121,32 @@ struct RealmDiscoveryTests {
     }
 
     @MainActor
+    @Test func reentryStillRefreshesDiscoveryAfterBindingReplacement() async throws {
+        let page = Tab(title: "Discovery", systemTabType: .actrDiscovery)
+        let source = Tab(title: "Front")
+        let other = Tab(title: "Other")
+        let bindings = RealmServiceBindings()
+        bindings.openTabs = { [page, source, other] }
+        let binding = try makeBinding()
+        bindings.attach(binding, to: source.id)
+        bindings.attach(try makeBinding(), to: other.id)
+        var events: [UUID] = []
+        bindings.discoveryRefreshHandler = { tabId, changed in
+            #expect(tabId == page.id)
+            events.append(changed)
+        }
+        _ = try await send(
+            .discover(sourceTabId: source.id, sourceBindingId: await binding.id), from: page.id, to: bindings
+        ) { _ in throw RealmServiceError(message: "Stop before connecting") }
+        bindings.remove(other.id)
+        bindings.discoveryReentered(page.id)
+        bindings.attach(try makeBinding(), to: source.id)
+        bindings.discoveryReentered(page.id)
+        #expect(events == [page.id, source.id, page.id])
+        bindings.remove(source.id)
+    }
+
+    @MainActor
     private func send(
         _ operation: RealmDiscoveryRequest.Operation, from tabId: UUID, to bindings: RealmServiceBindings,
         publish: @escaping @MainActor (RealmDiscoveryReply.Payload) throws -> Void = { _ in }

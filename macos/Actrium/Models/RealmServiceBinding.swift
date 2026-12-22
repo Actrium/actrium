@@ -345,10 +345,11 @@ final class RealmServiceBindings {
         let scope: RealmDiscoveryAssuranceScope
         let snapshot: RealmDiscoverySnapshot
         let validate: RealmDiscoveryValidation
+        let peerSubscription: ActrBindings.RtcPeerStateSubscription?
         var review: RealmDiscoveryAssuranceReview?
         var pendingReview: UUID?
     }
-    private var discoveryRequests: [UUID: UUID] = [:]
+    private var discoveryRequests: [UUID: (id: UUID, source: UUID)] = [:]
     private var assuranceSources: [UUID: AssuranceSource] = [:]
     private var bindings: [UUID: any RealmServiceBindingHandle] = [:]
     private var replyStreams: [UUID: ReplyRegistration] = [:]
@@ -365,6 +366,21 @@ final class RealmServiceBindings {
     var topologyHandler: ((UUID, UUID) -> Void)?
     var openTabs: () -> [Tab] = { [] }
     var replyStreamHandler: ((UUID, RealmServiceEvent) async -> Void)?
+    var discoveryRefreshHandler: ((UUID, UUID) -> Void)?
+
+    func discoveryReentered(_ tabId: UUID) {
+        guard openTabs().contains(where: { $0.id == tabId && $0.systemTabType == .actrDiscovery }) else { return }
+        discoveryRefreshHandler?(tabId, tabId)
+    }
+
+    func serviceChanged(bindingId: UUID) {
+        guard let source = bindingTabs[bindingId] else { return }
+        for (page, request) in discoveryRequests where request.source == source {
+            discoveryRequests.removeValue(forKey: page)
+            assuranceSources.removeValue(forKey: page)
+            discoveryRefreshHandler?(page, source)
+        }
+    }
 
     func binding(for tabId: UUID) -> RealmServiceBinding? {
         bindings[tabId] as? RealmServiceBinding
@@ -445,7 +461,8 @@ final class RealmServiceBindings {
 
     func remove(_ tabId: UUID) {
         discoveryRequests.removeValue(forKey: tabId)
-        assuranceSources = assuranceSources.filter { $0.key != tabId && $0.value.scope.sourceTabId != tabId }
+        assuranceSources.removeValue(forKey: tabId)
+        if let binding = bindings[tabId] { serviceChanged(bindingId: binding.id) }
         retireReplyStreams(for: tabId)
         guard let binding = bindings.removeValue(forKey: tabId) else { return }
         bindingTabs.removeValue(forKey: binding.id)
@@ -539,7 +556,7 @@ final class RealmServiceBindings {
             }
             return (.tabs(sources), {})
         case .discover(let sourceTabId, let sourceBindingId):
-            discoveryRequests[tabId] = requestID
+            discoveryRequests[tabId] = (requestID, sourceTabId)
             assuranceSources.removeValue(forKey: tabId)
             guard tabs.contains(where: { $0.id == sourceTabId }), let binding = binding(for: sourceTabId) else {
                 throw RealmServiceError(message: "The source application tab is no longer available.")
@@ -547,12 +564,15 @@ final class RealmServiceBindings {
             guard binding.id == sourceBindingId else {
                 throw RealmServiceError(message: "The application changed. Return to Application Tabs and select it again.")
             }
-            let result = try await binding.discover { @MainActor update, validate in
+            let result = try await binding.discover(onReconnect: { @MainActor [weak self] in
+                guard let self, self.discoveryRequests[tabId]?.id == requestID else { return }
+                self.serviceChanged(bindingId: sourceBindingId)
+            }) { @MainActor update, validate in
                 try self.validateDiscoverySource(binding, sourceTabId: sourceTabId, discoveryTabId: tabId)
                 try await publish(update, validate)
             }
             try validateDiscoverySource(binding, sourceTabId: sourceTabId, discoveryTabId: tabId)
-            guard discoveryRequests[tabId] == requestID else { throw CancellationError() }
+            guard discoveryRequests[tabId]?.id == requestID else { throw CancellationError() }
             let graph = result.snapshot
             let snapshot = RealmDiscoverySnapshot(
                 realm: graph.realm, frontPackage: graph.frontPackage, primaryPackage: graph.primaryPackage,
@@ -562,7 +582,9 @@ final class RealmServiceBindings {
             let scope = RealmDiscoveryAssuranceScope(
                 tabId: tabId, sourceTabId: sourceTabId, sourceBindingId: sourceBindingId, discoveryId: requestID
             )
-            assuranceSources[tabId] = AssuranceSource(scope: scope, snapshot: snapshot, validate: result.validate)
+            assuranceSources[tabId] = AssuranceSource(
+                scope: scope, snapshot: snapshot, validate: result.validate, peerSubscription: result.peerSubscription
+            )
             return (.snapshot(snapshot), result.validate)
         case .getApplicationAssurance(let scope):
             return try await reviewAssurance(scope, requestID: requestID, tabId: tabId)
@@ -1424,11 +1446,31 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         guard uploads.isActive(id) else { throw CancellationError() }
     }
 
-    func discover(publish: @escaping DiscoveryPublisher) async throws -> DiscoveryResult {
+    private actor DiscoveryPeer: ActrBindings.RtcPeerStateListener {
+        let onReconnect: @Sendable () async -> Void
+        private var previous: WebRtcPeerStateBridge?
+
+        init(_ onReconnect: @escaping @Sendable () async -> Void) { self.onReconnect = onReconnect }
+
+        func onState(state: WebRtcPeerStateBridge) async {
+            let last = previous
+            previous = state
+            // The initial replay and changes to ICE path statistics are not reconnects.
+            if let last, state.sendable && (!last.sendable || last.pcGeneration != state.pcGeneration) {
+                await onReconnect()
+            }
+        }
+    }
+
+    func discover(
+        onReconnect: @escaping @Sendable () async -> Void, publish: @escaping DiscoveryPublisher
+    ) async throws -> DiscoveryResult {
         guard !stopped else { throw CancellationError() }
+        var peer: RuntimeConnection?
         let edges = try JSONDecoder().decode([[String]].self, from: Data(topology.activeEdges().utf8))
-        let snapshot = try await Self.discoverySnapshot(in: profile, activeEdges: edges, publish: publish) {
+        var snapshot = try await Self.discoverySnapshot(in: profile, activeEdges: edges, publish: publish) {
             let connection = try await self.readyConnection()
+            peer = connection
             let reference = connection.reference
             let front = reference.actrId()
             return DiscoveryConnection(
@@ -1451,7 +1493,13 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                 }
             )
         }
+        if let peer {
+            snapshot.peerSubscription = await peer.reference.subscribeRtcPeerStatus(
+                peer: peer.target, listener: DiscoveryPeer(onReconnect)
+            )
+        }
         guard !stopped else { throw CancellationError() }
+        try snapshot.validate()
         return snapshot
     }
 
@@ -1500,6 +1548,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     }
 
     struct DiscoveryResult: Sendable {
+        var peerSubscription: ActrBindings.RtcPeerStateSubscription?
         let snapshot: RealmDiscoverySnapshot
         let validate: RealmDiscoveryValidation
     }
@@ -1958,6 +2007,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             }
             if let previous, previous != connection.id {
                 uploads.invalidate { $0.id == previous }
+                Task { @MainActor [bindingId = self.id] in
+                    RealmServiceBindings.shared.serviceChanged(bindingId: bindingId)
+                }
             }
         }
     }

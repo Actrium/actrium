@@ -20,6 +20,8 @@ internal sealed class ActrTabSession : IDisposable
     private string title;
     private bool permissionUpdatesReady;
     private int disposed;
+    private bool active = true;
+    private readonly Guid? discoveryTabId;
 
     public ActrTabSession(IActrTabPresentation presentation, VerifiedActrLaunch package, string address,
         Func<JsonElement, CancellationToken, Task<object?>>? broker = null, Func<ValueTask>? closeBroker = null,
@@ -41,6 +43,7 @@ internal sealed class ActrTabSession : IDisposable
         Presentation = presentation;
         Address = NavigationPolicy.ActrDiscoveryAddress;
         title = defaultTitle = "ACTR Discovery";
+        discoveryTabId = discovery.TabId;
         broker = (request, cancellation) => discovery.ReceiveAsync(request, PublishAsync, cancellation);
         closeBroker = () => { discovery.StopWatching(); return ValueTask.CompletedTask; };
     }
@@ -60,6 +63,18 @@ internal sealed class ActrTabSession : IDisposable
     {
         if (!active) deactivate?.Invoke();
         Presentation.SetActive(active);
+        if (active && !this.active && discoveryTabId is Guid tabId)
+            _ = PublishReentryAsync(tabId);
+        this.active = active;
+    }
+
+    private async Task PublishReentryAsync(Guid tabId)
+    {
+        try { await PublishAsync("realmDiscoveryProgress", new { reentered = tabId }); }
+        catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            Trace.TraceWarning("Could not deliver Discovery re-entry ({0}).", error.GetType().Name);
+        }
     }
 
     public async Task StartAsync(Guid tabId, long generation, string profile, CancellationToken cancellation)

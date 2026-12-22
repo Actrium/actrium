@@ -5,6 +5,13 @@ internal sealed partial class ActrTabService
 {
     public Guid BindingId { get; } = Guid.NewGuid();
     public string RealmName => realm.Profile.realmName;
+    public CancellationToken Lifetime => lifetime.Token;
+
+    public async Task<IDisposable?> WatchReconnectAsync(Action refresh, CancellationToken cancellation)
+    {
+        var service = await ConnectAsync(cancellation).ConfigureAwait(false);
+        return await service.WatchReconnectAsync(refresh).ConfigureAwait(false);
+    }
 
     public async Task<ActrDiscoverySnapshot> DiscoverAsync(Func<object, Task> publish, CancellationToken cancellation)
     {

@@ -53,6 +53,8 @@ internal interface IActrDiscoverySource
     event Action? TopologyChanged;
     Guid BindingId { get; }
     string RealmName { get; }
+    CancellationToken Lifetime { get; }
+    Task<IDisposable?> WatchReconnectAsync(Action refresh, CancellationToken cancellation);
     Task<ActrDiscoverySnapshot> DiscoverAsync(Func<object, Task> publish, CancellationToken cancellation);
     Task<ActrDiscoveryAssurance> ReviewAsync(ActrDiscoverySnapshot snapshot, CancellationToken cancellation);
     Task<ActrDiscoveryAssurance> DetailAsync(
@@ -78,11 +80,20 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
     private Guid discoveryId;
     private Selection? selection;
     private Action? stopWatching;
+    private CancellationTokenRegistration sourceClosed;
+    private IDisposable? peerSubscription;
+
+    public Guid TabId => tabId;
 
     public void StopWatching()
     {
+        discoveryId = Guid.Empty;
+        selection = null;
         stopWatching?.Invoke();
         stopWatching = null;
+        sourceClosed.Dispose();
+        peerSubscription?.Dispose();
+        peerSubscription = null;
     }
 
     public Task<object?> ReceiveAsync(JsonElement request, Func<string, object, Task> publish, CancellationToken cancellation) =>
@@ -137,8 +148,6 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
     private object ListTabs()
     {
         StopWatching();
-        discoveryId = Guid.Empty;
-        selection = null;
         return openTabs().Select(tab => new
         {
             tab.TabId, tab.Source.BindingId, tab.Title, realm = tab.Source.RealmName,
@@ -153,22 +162,27 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
         var requestId = payload.GetProperty("requestId").GetInt64();
         StopWatching();
         discoveryId = scope.DiscoveryId;
-        selection = null;
         var source = FindSource(scope) ?? throw Changed();
-        void Refresh() => ui.Post(async _ =>
+        void Refresh() => Notify(serviceChanged: true);
+        void TopologyChanged() => Notify(serviceChanged: false);
+        void Notify(bool serviceChanged) => ui.Post(async _ =>
         {
             if (!isOpen() || discoveryId != scope.DiscoveryId) return;
+            if (serviceChanged) StopWatching();
             try
             {
-                await publish("realmDiscoveryProgress", new { topologyChanged = scope.SourceBindingId });
+                await publish("realmDiscoveryProgress", serviceChanged
+                    ? new { sourceChanged = scope.SourceTabId }
+                    : new { topologyChanged = scope.SourceBindingId });
             }
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
             {
-                System.Diagnostics.Trace.TraceWarning("Could not deliver the topology update ({0}).", error.GetType().Name);
+                System.Diagnostics.Trace.TraceWarning("Could not deliver the Discovery update ({0}).", error.GetType().Name);
             }
         }, null);
-        source.TopologyChanged += Refresh;
-        stopWatching = () => source.TopologyChanged -= Refresh;
+        source.TopologyChanged += TopologyChanged;
+        stopWatching = () => source.TopologyChanged -= TopologyChanged;
+        sourceClosed = source.Lifetime.Register(Refresh);
         ActrDiscoverySnapshot snapshot;
         try
         {
@@ -182,6 +196,17 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
         finally
         {
             RequireCurrent(scope, source, cancellation);
+        }
+        var subscription = await source.WatchReconnectAsync(Refresh, cancellation);
+        try
+        {
+            RequireCurrent(scope, source, cancellation);
+            peerSubscription = subscription;
+        }
+        catch
+        {
+            subscription?.Dispose();
+            throw;
         }
         snapshot = snapshot with { DiscoveryId = scope.DiscoveryId };
         selection = new Selection(scope, source, snapshot);
