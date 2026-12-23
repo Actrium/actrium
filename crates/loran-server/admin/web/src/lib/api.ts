@@ -290,7 +290,12 @@ export interface AspResources {
   memory_bytes: number;
   storage_bytes: number;
 }
+export interface PackageProbe {
+  artifact: { actor_type: string; sha256: string };
+  size: number;
+}
 export interface AspInventory {
+  pool_packages?: { pool_id: string; artifact: PackageProbe["artifact"] }[];
   provider: string;
   pools: { id: string; name: string; profiles: string[]; backend: "kubernetes" | "vm" | "macos"; storage_class: string | null; online: boolean; enabled: boolean; budget: AspResources; allocated: AspResources; available: AspResources }[];
   services: AspManagedService[];
@@ -478,6 +483,12 @@ export const api = {
   },
   listActrPublisherPackages: (id: string) =>
     request<PublishedPackage[]>(`/actr-publishers/${encodeURIComponent(id)}/packages`),
+  inspectPoolPackage: (pool_id: string, filename: string) =>
+    request<{ id: string }>("/pool-packages", { method: "POST", body: JSON.stringify({ pool_id, filename }) }),
+  packageProbe: (id: string, signal: AbortSignal) =>
+    request<PackageProbe | null>(`/pool-packages/${encodeURIComponent(id)}`, { signal, cache: "no-store" }),
+  registerPoolPackage: (id: string) =>
+    request(`/pool-packages/${encodeURIComponent(id)}`, { method: "POST" }),
   listPublisherReleases: () => request<PublisherRelease[]>("/publisher-signing-requests"),
   checkPublisherManifest: (manifest: File) =>
     request<string[]>("/publisher-signing-requests/check-manifest", {

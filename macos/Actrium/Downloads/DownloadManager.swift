@@ -181,8 +181,8 @@ class URLSessionDownloader: NSObject, URLSessionDownloadDelegate {
     /// Start a download using URLSession
     func startDownload(url: URL, item: DownloadItem) {
         var request = URLRequest(url: url)
-        // Use Safari-like user agent to avoid blocks
-        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
+        // Reuse the same Safari-compatible user agent as WebViewHolder
+        request.setValue(WebViewHolder.userAgent, forHTTPHeaderField: "User-Agent")
 
         let task = session.downloadTask(with: request)
         downloadTasks[task] = item

@@ -7,6 +7,8 @@ internal sealed class BrowserTab : IDisposable
 {
     private Image? favicon;
     private Image? snapshot;
+    private CancellationTokenSource? realmNavigation;
+    private TaskCompletionSource? navigationFinished;
 
     public BrowserTab(Guid? id = null)
     {
@@ -36,10 +38,67 @@ internal sealed class BrowserTab : IDisposable
 
     public string? InitialAddress { get; set; }
     public HostMessageBridge? HostMessageBridge { get; set; }
-    public CancellationTokenSource? RealmNavigation { get; set; }
+
+    public CancellationTokenSource? RealmNavigation
+    {
+        get => realmNavigation;
+        set
+        {
+            realmNavigation = value;
+            if (value is not null)
+                return;
+            navigationFinished?.TrySetResult();
+            navigationFinished = null;
+        }
+    }
+
+    // Only a renderer failure during navigation needs to wait for the outcome.
+    public Task? PendingNavigation
+    {
+        get
+        {
+            if (realmNavigation is null)
+                return null;
+            navigationFinished ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return navigationFinished.Task;
+        }
+    }
+
     public string? PendingRealmAddress { get; set; }
     public string? ActrOpenError { get; set; }
-    public ActrTabSession? ActrContent { get; set; }
+    private ActrTabSession? actrContent;
+    public ActrTabSession? ActrContent
+    {
+        get => actrContent;
+        set
+        {
+            if (actrContent == value) return;
+            BadgeMonitor?.Dispose();
+            BadgeMonitor = null;
+            actrContent = value;
+        }
+    }
+
+    public ActrBadgeMonitor? BadgeMonitor { get; set; }
+    public BrowserTabSecurityState WebVerdict { get; set; }
+
+    public bool IsUnavailable => IsShowingErrorPage || InitializationError is not null;
+
+    public BrowserTabSecurityState SecurityState
+    {
+        get
+        {
+            if (IsUnavailable)
+                return BrowserTabSecurityState.Unavailable;
+            if (PendingRealmAddress is not null)
+                return BrowserTabSecurityState.Unknown;
+            if (IsShowingStartPage || LibraryContent is not null || ActrContent is { Package: null })
+                return BrowserTabSecurityState.Trusted;
+            if (ActrContent is not null)
+                return BadgeMonitor?.State ?? BrowserTabSecurityState.Unknown;
+            return TabSecurity.Web(Address, WebVerdict);
+        }
+    }
     public BrowserLibrarySession? LibraryContent { get; set; }
     public IActrTabPresentation? RendererPresentation => LibraryContent?.Presentation ?? ActrContent?.Presentation;
     public long ActrGeneration { get; set; }
@@ -57,7 +116,16 @@ internal sealed class BrowserTab : IDisposable
     public bool IsNavigating => IsLoading || PendingRealmAddress is not null;
 
     public bool IsShowingErrorPage { get; set; }
-    public ulong? WebNavigationId { get; set; }
+    private ulong? webNavigationId;
+    public ulong? WebNavigationId
+    {
+        get => webNavigationId;
+        set
+        {
+            webNavigationId = value;
+            WebVerdict = BrowserTabSecurityState.Unknown;
+        }
+    }
 
     /// <summary>
     /// Set immediately before NavigateToString delivers an app-generated

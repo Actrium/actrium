@@ -540,7 +540,7 @@ async fn publisher_key(
     registry_key(&manifest.actr.publisher, &manifest.signature.key_id).await
 }
 
-async fn registry_key(publisher: &str, key_id: &str) -> Result<VerifyingKey, ApiError> {
+pub(super) async fn registry_key(publisher: &str, key_id: &str) -> Result<VerifyingKey, ApiError> {
     let manager = PublisherRegistryManager::new(get_database().get_pool().clone());
     let trusted = match manager.package_signing_key(publisher, key_id).await {
         Ok(PackageSigningKey::Trusted(info)) => info,

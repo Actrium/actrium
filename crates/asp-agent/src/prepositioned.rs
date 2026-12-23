@@ -1,0 +1,116 @@
+//! VM-only, administrator-staged archives. Never follow a path from an App Profile.
+use super::*;
+use actr_pack::oci::{CONTAINER_PROFILE, OciArchive, writer::open_resource};
+use asp_protocol::prepositioned::{
+    Inspection, MAX_METADATA, Metadata, Report as InspectionReport, check_filename,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::{cell::RefCell, io::Read};
+
+pub(super) const ROOT: &str = "/data/actr/packages";
+
+pub(super) fn inspect(root: &Path, request: &Inspection) -> Result<Metadata> {
+    check_filename(&request.filename)?;
+    let file = open_resource(root, &request.filename)?;
+    let size = file.metadata()?.len();
+    ensure!(size <= actr_pack::MAX_ARCHIVE_BYTES, "oversized archive");
+    let archive = OciArchive::snapshot(file, Default::default())?;
+    let header = archive.metadata();
+    let manifest = String::from_utf8(header.manifest_raw.clone())?;
+    let signature = STANDARD.encode(&header.signature_raw);
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&request.key)?;
+    let verified = archive.verify(&key, None)?;
+    // Retain only the signed inputs requested by the privacy validator.
+    let files = RefCell::new(BTreeMap::new());
+    verified.manifest().read_privacy_contract_with(|path| {
+        let bytes = verified.read_metadata(path)?;
+        let mut files = files.borrow_mut();
+        files.insert(path.to_owned(), STANDARD.encode(&bytes));
+        if files.values().map(String::len).sum::<usize>() > MAX_METADATA {
+            return Err(actr_pack::PackError::InvalidPackage(
+                "too much contract metadata".into(),
+            ));
+        }
+        Ok(bytes)
+    })?;
+    let metadata = Metadata {
+        sha256: hex::encode(verified.archive_digest()),
+        size,
+        manifest,
+        signature,
+        contracts: files.into_inner(),
+    };
+    metadata.verify(request)?;
+    ensure!(
+        serde_json::to_vec(&metadata)?.len() < MAX_METADATA,
+        "oversized local metadata"
+    );
+    Ok(metadata)
+}
+
+pub(super) async fn probe(client: Client, endpoint: Url) -> Result<()> {
+    let Some(request) = client
+        .get(endpoint.clone())
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Option<Inspection>>()
+        .await?
+    else {
+        return Ok(());
+    };
+    let id = request.id;
+    let result = tokio::task::spawn_blocking(move || inspect(Path::new(ROOT), &request)).await?;
+    let missing = result
+        .as_ref()
+        .err()
+        .and_then(|e| e.downcast_ref::<std::io::Error>())
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if let Err(error) = &result {
+        tracing::warn!(%id,%error,"Local package inspection failed");
+    }
+    client
+        .post(endpoint)
+        .json(&InspectionReport {
+            id,
+            metadata: result.ok(),
+            missing,
+        })
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
+}
+
+// Snapshot from a no-follow descriptor before verifying. The runtime reopens
+// only this private copy, never the operator's mutable filename.
+pub(super) fn stage(
+    root: &Path,
+    state: &Path,
+    filename: &str,
+    deployment: &Deployment,
+    limit: u64,
+) -> Result<PathBuf> {
+    check_filename(filename)?;
+    let artifact = &deployment.package.service;
+    validate_digest(&artifact.sha256)?;
+    ensure!(
+        deployment.package.profile == CONTAINER_PROFILE,
+        "expected a local OCI package"
+    );
+    let source = open_resource(root, filename).context("local package missing or unsafe")?;
+    let size = source.metadata()?.len();
+    ensure!(
+        size > 0 && size <= limit.min(actr_pack::MAX_ARCHIVE_BYTES),
+        "local package exceeds size limit"
+    );
+    let mut copy = tempfile::NamedTempFile::new_in(state)?;
+    ensure!(
+        std::io::copy(&mut source.take(size + 1), copy.as_file_mut())? == size,
+        "local package size changed"
+    );
+    verify_artifact(copy.path(), artifact, Some(CONTAINER_PROFILE))?;
+    let path = state.join(format!("local-{}.actr", artifact.sha256));
+    copy.persist(&path)?;
+    Ok(path)
+}

@@ -2,12 +2,12 @@ namespace Actrium.Windows;
 
 internal sealed partial class MainForm
 {
-    private async Task OpenActrDiscoveryAsync(BrowserTab tab)
+    private async Task OpenActrDiscoveryAsync(BrowserTab tab, string address, Guid? source)
     {
         tab.CancelRealmNavigation();
         using var navigation = new CancellationTokenSource();
         tab.RealmNavigation = navigation;
-        tab.PendingRealmAddress = NavigationPolicy.ActrDiscoveryAddress;
+        tab.PendingRealmAddress = address;
         var ui = SynchronizationContext.Current
             ?? throw new InvalidOperationException("ACTR Discovery requires the browser UI thread.");
         var presentation = new ActrChildWindowPresentation();
@@ -17,8 +17,8 @@ internal sealed partial class MainForm
         try
         {
             var discovery = new ActrDiscoverySession(tab.Id, ui,
-                () => session is not null && (IsCurrent() || tab.ActrContent == session), DiscoverySources);
-            session = new ActrTabSession(presentation, discovery);
+                () => session is not null && (IsCurrent() || tab.ActrContent == session), DiscoverySources, source);
+            session = new ActrTabSession(presentation, discovery, address);
             startingActrSessions.Add(session);
             presentation.Content.Dock = DockStyle.Fill;
             webViewHost.Controls.Add(presentation.Content);
@@ -37,7 +37,7 @@ internal sealed partial class MainForm
         catch (ActrOpenException error)
         {
             if (IsCurrent())
-                ShowActrOpenFailure(tab, NavigationPolicy.ActrDiscoveryAddress, error.Code, error);
+                ShowActrOpenFailure(tab, address, error.Code, error);
         }
         finally
         {

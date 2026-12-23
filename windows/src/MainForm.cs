@@ -220,6 +220,10 @@ internal sealed partial class MainForm : Form
         appMenu.SetRestorePreviousSession(startupSettingsSnapshot.RestorePreviousSession);
         appMenu.SetContentBlockingEnabled(contentBlockingEnabled);
         WireTabStrip();
+        Activated += (_, _) =>
+        {
+            foreach (var tab in tabs) tab.BadgeMonitor?.Refresh();
+        };
         WireOverview();
         WireToolbar();
         WireFindBar();
@@ -507,7 +511,17 @@ internal sealed partial class MainForm : Form
 
     private void WireTabStrip()
     {
-        toolbar.TabStrip.TabSelected += (_, args) => SelectTabFromStrip(args.TabId);
+        toolbar.TabStrip.TabSelected += (_, args) =>
+        {
+            if (args.IdentityClick && activeTab is { PendingRealmAddress: null, IsUnavailable: false } source
+                && source.Id == args.TabId && source.ActrContent?.DiscoverySource is not null)
+            {
+                DismissOverview();
+                _ = CreateTabAsync($"{NavigationPolicy.ActrDiscoveryAddress}/{args.TabId:D}");
+            }
+            else
+                SelectTabFromStrip(args.TabId);
+        };
         toolbar.TabStrip.TabCloseRequested += async (_, args) => await CloseTabAsync(args.TabId);
         toolbar.TabStrip.OtherTabsCloseRequested += async (_, args) => await CloseOtherTabsAsync(args.TabId);
         toolbar.TabStrip.TabMoveRequested += (_, args) => MoveTab(args.TabId, args.Index, args.TargetGroupId);
@@ -1084,6 +1098,7 @@ internal sealed partial class MainForm : Form
         coreWebView.WebResourceRequested += (_, args) =>
             HandleWebResourceRequested(coreWebView, args);
 
+        var security = new WebTabSecurity(coreWebView, tab, () => UpdateTabBadge(tab));
         coreWebView.NavigationStarting += (_, args) =>
             HandleNavigationStarting(tab, args);
 
@@ -1113,7 +1128,11 @@ internal sealed partial class MainForm : Form
             SyncActiveTabUi();
             SyncTabStrip();
             if (!tab.IsShowingErrorPage)
+            {
                 RecordHistoryVisit(tab);
+                if (coreWebView.Source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    _ = security.ObserveAsync(args.NavigationId);
+            }
             // macOS refreshes the tab's single latest snapshot on navigation
             // completion after a short render delay.
             ScheduleSnapshotCapture(tab, 500);
@@ -1531,7 +1550,8 @@ internal sealed partial class MainForm : Form
 
     private void HandleProcessFailed(BrowserTab tab, string processFailedKind)
     {
-        if (tab.IsShowingStartPage || tab.LibraryContent is not null)
+        if (!tabs.Contains(tab) || tab.IsShowingStartPage || tab.RendererPresentation is not null
+            || tab.RealmNavigation is not null || tab.PendingRealmAddress is not null)
             return;
 
         tab.IsLoading = false;
@@ -2336,8 +2356,8 @@ internal sealed partial class MainForm : Form
 
     private void NavigateSystemDocument(BrowserTab tab, string address)
     {
-        if (address == NavigationPolicy.ActrDiscoveryAddress)
-            _ = OpenActrDiscoveryAsync(tab);
+        if (NavigationPolicy.TryGetDiscoveryAddress(address, out var source))
+            _ = OpenActrDiscoveryAsync(tab, address, source);
         else
             NavigateLibraryTab(tab, address);
     }
@@ -2378,9 +2398,9 @@ internal sealed partial class MainForm : Form
             NavigateAddress(target.PendingRealmAddress ?? target.Address, recordActrVisit: target.ActrContent is null);
             return;
         }
-        if (activeTab is { Address: NavigationPolicy.ActrDiscoveryAddress } discovery)
+        if (activeTab is { } discovery && NavigationPolicy.TryGetDiscoveryAddress(discovery.Address, out var source))
         {
-            _ = OpenActrDiscoveryAsync(discovery);
+            _ = OpenActrDiscoveryAsync(discovery, discovery.Address, source);
             return;
         }
         if (activeTab?.ActrContent is { Package: { } launch } actr)
@@ -3495,9 +3515,11 @@ internal sealed partial class MainForm : Form
     private void ShowActrOpenFailure(BrowserTab tab, string? address, string code, Exception? error = null)
     {
         code = BrowserActrErrorPolicy.KnownCode(code);
-        var safeAddress = address == NavigationPolicy.ActrDiscoveryAddress ? address : ActrOpenFailure.SafeAddress(address);
+        var safeAddress = address is not null && NavigationPolicy.TryGetDiscoveryAddress(address, out _)
+            ? address : ActrOpenFailure.SafeAddress(address);
         Trace.TraceWarning("ACTR tab {0} reported {1} ({2}).", tab.Id, code, error?.GetType().Name ?? "Host");
         var sameAddress = safeAddress.Length != 0 && tab.ActrContent is { } running
+            && running.RendererStopped?.IsCompleted != true
             && ActrOpenFailure.SafeAddress(running.Address) == safeAddress;
         if (!ActrOpenFailure.ShouldReplaceRunningApp(sameAddress, code))
             return;
@@ -3565,6 +3587,8 @@ internal sealed partial class MainForm : Form
         }
 
         ShowWebContent(tab);
+        // The new address is displayed before WebView2 dispatches NavigationStarting.
+        tab.WebVerdict = BrowserTabSecurityState.Unknown;
         tab.Address = normalizedAddress;
         tab.IsShowingErrorPage = false;
         tab.ActrOpenError = null;
@@ -3649,7 +3673,8 @@ internal sealed partial class MainForm : Form
         var canOpenInDefaultBrowser = BrowserPageActionPolicy.TryGetExternalAddress(activeTab.Address, out _);
         var canBookmarkPage = BrowserBookmarkStore.TryNormalizeBookmarkAddress(activeTab.Address, out _);
         var isActivePageBookmarked = canBookmarkPage && IsAddressBookmarked(activeTab.Address);
-        toolbar.SetAddress(activeTab.Id, NavigationPolicy.GetAddressBarText(activeTab.Address, activeTab.PendingRealmAddress));
+        var appTitle = activeTab.ActrContent is null ? null : activeTab.DisplayTitle;
+        toolbar.SetAddress(activeTab.Id, activeTab.Address, appTitle, activeTab.PendingRealmAddress);
         toolbar.SetNavigationState(
             canGoBack,
             canGoForward,
@@ -3687,7 +3712,7 @@ internal sealed partial class MainForm : Form
         }
 
         return bookmarkSnapshot.Items.Any(item =>
-            string.Equals(item.Address, normalizedAddress, StringComparison.OrdinalIgnoreCase));
+            NavigationPolicy.SameNormalizedAddress(item.Address, normalizedAddress));
     }
 
     private void RecordHistoryVisit(BrowserTab tab)
@@ -3739,11 +3764,23 @@ internal sealed partial class MainForm : Form
         }
     }
 
+    private void UpdateTabBadge(BrowserTab tab)
+    {
+        if (!IsDisposed && !Disposing && tabs.Contains(tab))
+            toolbar.TabStrip.UpdateSecurityState(tab.Id, tab.SecurityState);
+    }
+
     private void SyncTabStrip()
     {
         PruneEmptyGroups();
         toolbar.TabStrip.UpdateTabs(
-            tabs.Select(tab => new BrowserTabHeader(tab.Id, tab.DisplayTitle, tab.IsNavigating, tab.Favicon, tab.GroupId)).ToList(),
+            tabs.Select(tab => new BrowserTabHeader(
+                tab.Id,
+                tab.DisplayTitle,
+                tab.IsNavigating,
+                tab.Favicon,
+                tab.GroupId,
+                tab.SecurityState)).ToList(),
             tabGroups.Select(g => new BrowserTabGroupHeader(g.Id, g.Name, g.Color, g.IsCollapsed)).ToList(),
             activeTab?.Id);
         if (overviewPanel.Visible)

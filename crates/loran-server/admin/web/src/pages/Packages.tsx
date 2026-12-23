@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, Copy } from "lucide-react";
 import { ServicePageLayout } from "../components/layout/ServicePageLayout";
+import { poolPackageLabels as labels } from "../lib/pool-package-labels";
 import { ManagementDialog } from "../components/ui/ManagementDialog";
 import { ManagementStatus, ManagementTable, managementButton, managementCard, managementCell, managementRow } from "../components/ui/ManagementControls";
 import { TablePagination, usePagination } from "../components/ui/TablePagination";
-import { api, type PublisherRelease } from "../lib/api";
+import { PoolPackageDialog } from "./PoolPackageDialog";
+import { api, type AspInventory, type PublisherRelease } from "../lib/api";
 import { copyText } from "../lib/utils";
 
 const releaseStatus = {
@@ -180,6 +182,16 @@ function CopyValuePill({
 
 export function Packages() {
   const [releases, setReleases] = useState<PublisherRelease[] | null>(null);
+  const [inventory, setInventory] = useState<AspInventory>();
+  const [registering, setRegistering] = useState(false);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    api.getAspInventory(controller.signal).then(setInventory).catch(() => {
+      if (!controller.signal.aborted && revision) setError(labels.refresh);
+    });
+    return () => controller.abort();
+  }, [revision]);
   const [uploading, setUploading] = useState(false);
   const [reviewing, setReviewing] = useState<PublisherRelease | null>(null);
   const [signing, setSigning] = useState<Set<number>>(() => new Set());
@@ -229,7 +241,10 @@ export function Packages() {
     <ServicePageLayout
       title="Actr Publisher"
       description="Review signing requests, publish packages and download signed .actr archives."
-      headerActions={<button className={managementButton.primary} type="button" disabled={!releases} onClick={() => setUploading(true)}>Upload signing files</button>}
+      headerActions={<div className="flex flex-wrap gap-2">
+        {inventory && <button type="button" className={managementButton.secondary} onClick={() => setRegistering(true)}>{labels.register}</button>}
+        <button className={managementButton.primary} type="button" disabled={!releases} onClick={() => setUploading(true)}>Upload signing files</button>
+      </div>}
     >
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {releases && (
@@ -301,6 +316,19 @@ export function Packages() {
           />
         </div>
       )}
+      {!!inventory?.pool_packages?.length && <div className={managementCard + " overflow-hidden"}>
+        <ManagementTable label={labels.packages} columns={["actr_type", labels.pool, "SHA-256"]}>
+          {inventory.pool_packages.map(({pool_id, artifact}) => (
+            <tr className={managementRow} key={pool_id + artifact.sha256}>
+              <td className={managementCell}><code className="break-all text-xs">{artifact.actor_type}</code> <ManagementStatus tone="info">{labels.local}</ManagementStatus></td>
+              <td className={managementCell}>{inventory.pools.find(pool => pool.id === pool_id)?.name ?? pool_id}</td>
+              <td className={managementCell}><CopyValuePill value={artifact.sha256} display={artifact.sha256.slice(0, 12) + "…"} label="SHA-256" /></td>
+            </tr>
+          ))}
+        </ManagementTable>
+      </div>}
+      {registering && inventory && <PoolPackageDialog pools={inventory.pools} onClose={() => setRegistering(false)}
+        onRegistered={() => { setRegistering(false); setRevision(value => value + 1); }} />}
       {uploading && <UploadDialog onClose={() => setUploading(false)} onUploaded={(item) => {
         update(item);
         setUploading(false);

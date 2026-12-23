@@ -115,10 +115,12 @@
 
             <ImageView
                 android:id="@+id/ivClear"
-                android:layout_width="22dp"
-                android:layout_height="22dp"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
                 android:layout_marginStart="4dp"
+                android:background="@drawable/bg_home_clear_button"
                 android:contentDescription="Clear"
+                android:padding="4dp"
                 android:src="@drawable/ic_close"
                 android:visibility="gone" />
 

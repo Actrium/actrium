@@ -27,54 +27,71 @@ struct SingleTabRootView: View {
     let containerSize: CGSize
     var safeAreaInsets: RuntimeSafeAreaInsets = .zero
 
+    /// Always resolve the latest tab snapshot from `viewModel.tabs` when the
+    /// tab lives in the browser list, falling back to the passed-in value for
+    /// standalone system tabs (`systemTabs`). This prevents a parent
+    /// `GeometryReader` closure from pinning a stale `Tab` copy after an
+    /// in-place Realm Front replacement.
+    private var resolvedTab: Tab {
+        viewModel.tabs.first(where: { $0.id == tab.id }) ?? tab
+    }
+
     var body: some View {
+        let activeTab = resolvedTab
         Group {
-            if tab.isWebPage {
+            if activeTab.isWebPage {
                 // Ordinary http/https pages render in WKWebView. The identity is
                 // fixed per tab id so URL/title updates never recreate the view;
                 // it also stays clear of the RN pool's fingerprint space.
                 WebTabRepresentable(
-                    tab: tab,
+                    tab: activeTab,
                     viewModel: viewModel,
                     historyVM: historyVM,
                     containerSize: containerSize
                 )
                 .id(SingleTabRootIdentity(
-                    tabId: tab.id,
+                    tabId: activeTab.id,
                     windowId: viewModel.windowId,
-                    runtimeFingerprint: "web.\(tab.id.uuidString)",
+                    runtimeFingerprint: "web.\(activeTab.id.uuidString)",
                     rebuildGeneration: 0,
                     contentVariant: "web"
                 ))
             } else {
-                let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
+                let fingerprint = RuntimeInstancePool.canonicalFingerprint(activeTab.runtimeFingerprint)
                 SingleTabRootRepresentable(
-                    tab: tab,
+                    tab: activeTab,
                     viewModel: viewModel,
                     historyVM: historyVM,
                     containerSize: containerSize,
                     safeAreaInsets: safeAreaInsets
                 )
                 .id(SingleTabRootIdentity(
-                    tabId: tab.id,
+                    tabId: activeTab.id,
                     windowId: viewModel.windowId,
                     runtimeFingerprint: fingerprint,
                     rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint),
-                    contentVariant: tab.systemTabType?.rawValue ?? "guest"
+                    contentVariant: activeTab.systemTabType?.rawValue ?? "guest"
                 ))
             }
         }
         // The cached React root outlives this SwiftUI view. Push the native
         // foreground transition so a running Guest speech session stops when
-        // the user switches tabs or leaves fullscreen.
+        // the user switches tabs or leaves fullscreen. Skip the disappear
+        // notification when this view was torn down solely because the tab
+        // swapped to a new runtime fingerprint in place.
         .onAppear { updateForeground(true) }
-        .onDisappear { updateForeground(false) }
+        .onDisappear {
+            if resolvedTab.runtimeFingerprint == tab.runtimeFingerprint {
+                updateForeground(false)
+            }
+        }
     }
 
     private func updateForeground(_ isForeground: Bool) {
-        guard !tab.isWebPage else { return }
+        let activeTab = resolvedTab
+        guard !activeTab.isWebPage else { return }
         ActriumReactNativeHost.shared.updateTabForeground(
-            tabId: tab.id,
+            tabId: activeTab.id,
             windowId: viewModel.windowId,
             isForeground: isForeground
         )

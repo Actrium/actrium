@@ -84,7 +84,7 @@ internal sealed class BrowserBookmarkStore
         var mergedItems = new List<BrowserBookmarkItemSnapshot> { newItem };
         foreach (var item in existingItems)
         {
-            if (string.Equals(item.Address, newItem.Address, StringComparison.OrdinalIgnoreCase))
+            if (NavigationPolicy.SameNormalizedAddress(item.Address, newItem.Address))
             {
                 mergedItems[0] = newItem with
                 {
@@ -120,7 +120,7 @@ internal sealed class BrowserBookmarkStore
         }
 
         return Load().Items.Any(item =>
-            string.Equals(item.Address, normalizedAddress, StringComparison.OrdinalIgnoreCase));
+            NavigationPolicy.SameNormalizedAddress(item.Address, normalizedAddress));
     }
 
     public BrowserBookmarkSnapshot CreateSnapshot(IReadOnlyList<BrowserBookmarkItemSnapshot> items)
