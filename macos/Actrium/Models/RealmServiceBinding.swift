@@ -703,6 +703,7 @@ final class RealmServiceBindings: ObservableObject {
                 throw RealmServiceError(message: "No application topology for this tab.")
             }
             try source.topology.setActiveTopology(edgesJson: edges)
+            monitors[tabId]?.topologyChanged()
             for tab in openTabs() where tab.systemTabType == .actrDiscovery {
                 topologyHandler?(tab.id, source.id)
             }
@@ -1499,6 +1500,33 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         }
     }
 
+    private nonisolated func discoveryConnection(_ connection: RuntimeConnection) -> DiscoveryConnection {
+        let reference = connection.reference
+        let front = reference.actrId()
+        return DiscoveryConnection(
+            front: front, service: connection.target,
+            kind: connection.session == nil ? .rpc : .attach,
+            prepareService: { target in
+                // An attached session has already been verified by readyConnection().
+                if connection.session == nil {
+                    try await reference.preparePeerRpc(target: target, timeoutMs: Self.peerPreparationTimeoutMs)
+                }
+            },
+            lookup: { type in
+                try await reference.discoverProfileCandidates(targetType: type, count: Self.discoveryCandidateLimit)
+            },
+            lookupBinding: { type in
+                try await reference.discoverProfileBinding(service: connection.target, targetType: type)
+            },
+            validate: { [publishedRuntimeID] in
+                guard publishedRuntimeID.withLock({ $0 }) == connection.id,
+                      reference.actrId() == front else {
+                    throw RealmDiscoveryConnectionChanged()
+                }
+            }
+        )
+    }
+
     func discover(
         onReconnect: @escaping @Sendable () async -> Void, publish: @escaping DiscoveryPublisher
     ) async throws -> DiscoveryResult {
@@ -1508,30 +1536,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         var snapshot = try await Self.discoverySnapshot(in: profile, activeEdges: edges, publish: publish) {
             let connection = try await self.readyConnection()
             peer = connection
-            let reference = connection.reference
-            let front = reference.actrId()
-            return DiscoveryConnection(
-                front: front, service: connection.target,
-                kind: connection.session == nil ? .rpc : .attach,
-                prepareService: { target in
-                    // An attached session has already been verified by readyConnection().
-                    if connection.session == nil {
-                        try await reference.preparePeerRpc(target: target, timeoutMs: Self.peerPreparationTimeoutMs)
-                    }
-                },
-                lookup: { type in
-                    try await reference.discoverProfileCandidates(targetType: type, count: Self.discoveryCandidateLimit)
-                },
-                lookupBinding: { type in
-                    try await reference.discoverProfileBinding(service: connection.target, targetType: type)
-                },
-                validate: { [publishedRuntimeID] in
-                    guard publishedRuntimeID.withLock({ $0 }) == connection.id,
-                          reference.actrId() == front else {
-                        throw RealmDiscoveryConnectionChanged()
-                    }
-                }
-            )
+            return self.discoveryConnection(connection)
         }
         if let peer {
             snapshot.peerSubscription = await peer.reference.subscribeRtcPeerStatus(
@@ -1569,7 +1574,28 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         badgePeer = (id, subscription)
     }
 
-    /// Read only the published pair. A badge refresh must not recover or retarget the Service.
+    private func badgeInstances(_ connection: RuntimeConnection) async throws -> ([RealmDiscoveryInstances], Bool) {
+        let packages = Self.discoveryPackages(profile)
+        guard let front = packages.first(where: { $0.reference == profile.frontPackage }) else {
+            throw RealmDiscoveryConnectionChanged()
+        }
+        let edges = try JSONDecoder().decode([[String]].self, from: Data(topology.activeEdges().utf8))
+        let active = RealmAssurance.reachable(front.actrType, edges)
+        let dependencies = packages.filter {
+            $0.reference != profile.frontPackage && $0.reference != profile.primaryPackage &&
+                active.contains($0.actrType.components(separatedBy: "@")[0])
+        }
+        let unambiguous = dependencies.allSatisfy { dep in
+            packages.filter { $0.actrType == dep.actrType }.count == 1
+        }
+        let instances = try await Self.discoverInstances(
+            dependencies, realm: profile.realmName, publish: { _, _ in },
+            connection: discoveryConnection(connection), indirect: Self.indirectTypes(profile)
+        )
+        return (instances, unambiguous)
+    }
+
+    /// A badge refresh must not recover or retarget the Service.
     func badgeAssurance() async throws -> RealmAssurance {
         guard !stopped, let startup, let runtime = publishedRuntimeID.withLock({ $0 }) else {
             throw RealmDiscoveryConnectionChanged()
@@ -1579,8 +1605,13 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let front = connection.reference.actrId()
         let frontId = Self.renderActrId(front)
         let serviceId = Self.renderActrId(connection.target)
+        let (instances, unambiguous) = try await badgeInstances(connection)
+        let ids = Set(instances.flatMap(\.actrIds)).subtracting([frontId, serviceId])
+        let complete = unambiguous && instances.allSatisfy { item in
+            !item.limitReached && item.errorMessage == nil && item.actrIds.contains(where: ids.contains)
+        }
         let response = try await connection.applicationAssurance(
-            frontId: frontId, serviceId: serviceId, dependencyIds: []
+            frontId: frontId, serviceId: serviceId, dependencyIds: ids.sorted()
         ) { [publishedRuntimeID] in
             try Task.checkCancellation()
             guard connection.id == runtime, publishedRuntimeID.withLock({ $0 }) == runtime,
@@ -1589,7 +1620,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         guard let json = response.valueJson else {
             return RealmAssurance(unavailable: response.unavailableCode ?? "ASSURANCE_INVALID")
         }
-        return try RealmAssurance(json: json, front: frontId, service: serviceId)
+        return try RealmAssurance(json: json, front: frontId, service: serviceId, dependencies: ids, complete: complete)
     }
 
     func getActrAssuranceDetail(
@@ -1657,12 +1688,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         try await publish(.connected(peers), connection.validate)
         // Keep ordinary route discovery for the endpoints and direct peers.
         // Never broaden a missing downstream binding to all replicas of its type.
-        let direct = Set(profile.packages.first { $0.reference == profile.frontPackage }?
-            .dependencies.map(\.targetPackage) ?? []).union([profile.frontPackage, profile.primaryPackage])
-        let indirect: Set<String> = profile.verifier == nil ? [] :
-            Set(profile.packages.filter { !direct.contains($0.reference) }.map(\.actrType))
         let instances = try await discoverInstances(
-            packages, realm: profile.realmName, publish: publish, connection: connection, indirect: indirect
+            packages, realm: profile.realmName, publish: publish, connection: connection, indirect: indirectTypes(profile)
         )
         try connection.validate()
         let snapshot = RealmDiscoverySnapshot(
@@ -1670,6 +1697,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             packages: packages, connection: peers, instances: instances, app: app, activeEdges: activeEdges
         )
         return DiscoveryResult(snapshot: snapshot, validate: connection.validate)
+    }
+
+    private static func indirectTypes(_ profile: AppProfileInfo) -> Set<String> {
+        let direct = Set(profile.packages.first { $0.reference == profile.frontPackage }?
+            .dependencies.map(\.targetPackage) ?? []).union([profile.frontPackage, profile.primaryPackage])
+        let indirect: Set<String> = profile.verifier == nil ? [] :
+            Set(profile.packages.filter { !direct.contains($0.reference) }.map(\.actrType))
+        return indirect
     }
 
     private static func discoverInstances(

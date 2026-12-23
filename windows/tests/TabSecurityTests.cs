@@ -13,7 +13,7 @@ internal static class TabSecurityTests
     public static Task Endpoints()
     {
         var pair = new ActrDiscoveryConnection("front", "service", "rpc");
-        ActrBadge Read(string front, string service, string? proof = "a") =>
+        ActrBadge Read(string front, string service, string? proof = "a", string[]? ids = null, bool complete = true) =>
             ActrBadge.Parse(pair, JsonSerializer.Serialize(new
             {
                 rows = new object[] {
@@ -21,7 +21,15 @@ internal static class TabSecurityTests
                     new { actrId = "service", status = service, stateDigestHex = "b", validUntilMs = 200 },
                     new { actrId = "front", status = front, stateDigestHex = proof, validUntilMs = 100 },
                 }
-            }));
+            }), ids, complete);
+        Expect(State.Danger, Read("UNKNOWN", "CONTROLLED", ids: ["other"]).At(0));
+        Expect(State.Unknown, Read("CONTROLLED", "CONTROLLED", ids: ["missing"]).At(0));
+        Expect(State.Unknown, Read("CONTROLLED", "CONTROLLED", complete: false).At(0));
+        Expect(State.Unknown, Read("CONTROLLED", "CONTROLLED", ids: ["other"]).At(300));
+        string[][] edges = [["front", "service"], ["service", "search"], ["search", "service"], ["idle", "other"]];
+        if (!ActrBadge.Reachable("front@1", edges).SetEquals(["front", "service", "search"]) ||
+            ActrBadge.Reachable("front@1", edges[..1]).Contains("search"))
+            throw new InvalidOperationException("Badge scope must follow active edges from the Front.");
         Expect(State.Trusted, Read("CONTROLLED", "CONTROLLED").At(99));
         Expect(State.Fair, Read("PRECHECK_CONTROLLED", "CONTROLLED").At(99));
         Expect(State.Unknown, Read("CONTROLLED", "UNKNOWN").At(0));

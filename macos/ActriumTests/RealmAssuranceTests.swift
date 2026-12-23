@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 struct RealmAssuranceTests {
-    private func result(_ front: String, _ service: String, until: UInt64 = 100) throws -> RealmAssurance {
+    private func result(_ front: String, _ service: String, until: UInt64 = 100, ids: Set<String> = [], complete: Bool = true) throws -> RealmAssurance {
         let json = """
         {"application":{"status":"UNKNOWN"},"rows":[
           {"actrId":"front","status":"\(front)","stateDigestHex":"a","validUntilMs":\(until),"findings":[]},
@@ -13,10 +13,21 @@ struct RealmAssuranceTests {
           {"actrId":"dependency","status":"UNCONTROLLED","stateDigestHex":"c","validUntilMs":300,"findings":[]}
         ]}
         """
-        return try RealmAssurance(json: json, front: "front", service: "service")
+        return try RealmAssurance(json: json, front: "front", service: "service", dependencies: ids, complete: complete)
     }
 
-    @Test func onlyLiveConnectedEndpointsDetermineTheBadge() throws {
+    @Test func badgeFollowsActiveDependencies() throws {
+        let edges = [["front", "service"], ["service", "search"], ["search", "service"], ["idle", "other"]]
+        #expect(RealmAssurance.reachable("front@1", edges) == ["front", "service", "search"])
+        #expect(!RealmAssurance.reachable("front@1", [edges[0]]).contains("search"))
+        let active = try result("UNKNOWN", "CONTROLLED", ids: ["dependency"])
+        #expect(active.state(at: 0) == .danger)
+        #expect(active.state(at: 300) == .unknown)
+        #expect(try result("CONTROLLED", "CONTROLLED", ids: ["missing"]).state(at: 0) == .unknown)
+        #expect(try result("CONTROLLED", "CONTROLLED", complete: false).state(at: 0) == .unknown)
+    }
+
+    @Test func inactiveDependenciesDoNotAffectTheBadge() throws {
         #expect(try result("CONTROLLED", "CONTROLLED").state(at: 0) == .trusted)
         #expect(try result("PRECHECK_CONTROLLED", "CONTROLLED").state(at: 0) == .fair)
         #expect(try result("CONTROLLED", "UNKNOWN").state(at: 0) == .unknown)
@@ -107,6 +118,9 @@ struct RealmAssuranceTests {
         defer { monitor.stop() }
         monitor.observe(events.stream)
         events.continuation.yield(true)
+        #expect(await badges.next() == .unknown)
+        #expect(await badges.next() == .danger)
+        monitor.topologyChanged()
         #expect(await badges.next() == .unknown)
         #expect(await badges.next() == .danger)
         monitor.resume()

@@ -46,7 +46,11 @@ internal static class ActrDiscoveryGraph
 }
 
 internal sealed record ActrDiscoverySourceTab(Guid TabId, string Title, IActrDiscoverySource Source);
-internal sealed record ActrDiscoveryAssurance(string? ValueJson, string? UnavailableCode);
+internal sealed record ActrDiscoveryAssurance(string? ValueJson, string? UnavailableCode)
+{
+    internal string[] BadgeDependencies { get; init; } = [];
+    internal bool Complete { get; init; } = true;
+}
 
 internal interface IActrDiscoverySource
 {

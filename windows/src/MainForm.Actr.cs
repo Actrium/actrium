@@ -136,7 +136,7 @@ internal sealed partial class MainForm
         if (session.DiscoverySource is ActrTabService { CanAssessBadge: true } service)
         {
             tab.BadgeMonitor = new ActrBadgeMonitor(service.BadgeAsync, () => UpdateTabBadge(tab),
-                service.WatchReconnectAsync);
+                service.WatchReconnectAsync, service);
             tab.BadgeMonitor.Refresh();
         }
 #endif
