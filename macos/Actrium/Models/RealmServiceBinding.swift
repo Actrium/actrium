@@ -1196,8 +1196,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             replyStreamsAllowed: streamRPC.contains("register")
                 && permissions.contains(where: { ["host:service-stream", "host:service-stream.register"].contains($0) }),
             uploadsAllowed: streamRPC.isSuperset(of: ["send", "closeUpload"])
-                && permissions.contains("host:service-stream.send")
-                && permissions.contains("host:service-stream.closeUpload")
+                && (permissions.contains("host:service-stream")
+                    || (permissions.contains("host:service-stream.send")
+                        && permissions.contains("host:service-stream.closeUpload")))
                 && metadata.programCapabilities.contains("host:service-stream.send")
         )
     }

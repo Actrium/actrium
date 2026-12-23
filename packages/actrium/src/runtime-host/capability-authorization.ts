@@ -1,9 +1,9 @@
 import {
+  computeFrontCapabilities,
   expandCapabilitySet,
   type FrontCapability,
 } from './capabilities';
 import {
-  computeFrontCapabilities,
   FRONT_CAPABILITY_DEFINITIONS,
   HOST_SUPPORTED_CAPABILITIES,
   type CapabilityAudience,
@@ -313,10 +313,15 @@ export class CapabilityAuthorizer {
 
   constructor(
     snapshot: NativeCapabilitySnapshot,
-    requestGrant: (capability: FrontCapability) => void | Promise<void>
+    requestGrant: (capability: FrontCapability) => void | Promise<void>,
+    private readonly hostSupported: ReadonlySet<FrontCapability> = HOST_SUPPORTED_CAPABILITIES
   ) {
     this.snapshot = snapshot;
     this.requestGrant = requestGrant;
+  }
+
+  private evaluate(capability: FrontCapability): CapabilityAccessDecision {
+    return evaluateCapabilityAccess(capability, this.snapshot, { hostSupported: this.hostSupported });
   }
 
   update(snapshot: NativeCapabilitySnapshot): void {
@@ -338,7 +343,7 @@ export class CapabilityAuthorizer {
         }
         continue;
       }
-      const decision = evaluateCapabilityAccess(capability, snapshot);
+      const decision = this.evaluate(capability);
       if (decision.allowed || decision.code !== 'permission_required') {
         this.waiters.delete(capability);
         for (const waiter of waiters) {
@@ -358,7 +363,7 @@ export class CapabilityAuthorizer {
   onRevoked(capability: FrontCapability, listener: () => void): () => void {
     if (
       this.disposed ||
-      !evaluateCapabilityAccess(capability, this.snapshot).allowed
+      !this.evaluate(capability).allowed
     ) {
       listener();
       return () => {};
@@ -377,14 +382,14 @@ export class CapabilityAuthorizer {
     if (this.disposed) {
       throw new CapabilityAccessError(capability, 'session_detached');
     }
-    const decision = evaluateCapabilityAccess(capability, this.snapshot);
+    const decision = this.evaluate(capability);
     if (decision.allowed) return;
     if (decision.code !== 'permission_required') {
       throw new CapabilityAccessError(capability, decision.code);
     }
 
     await this.waitForGrant(capability);
-    const resolved = evaluateCapabilityAccess(capability, this.snapshot);
+    const resolved = this.evaluate(capability);
     if (!resolved.allowed) {
       throw new CapabilityAccessError(capability, resolved.code ?? 'permission_denied');
     }
@@ -410,7 +415,7 @@ export class CapabilityAuthorizer {
     for (const [capability, listeners] of [...this.revocationListeners]) {
       if (
         !this.disposed &&
-        evaluateCapabilityAccess(capability, this.snapshot).allowed
+        this.evaluate(capability).allowed
       ) {
         continue;
       }

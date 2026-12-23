@@ -330,7 +330,7 @@ describe('host:service implementation', () => {
     );
   });
 
-  test('rejects service.on without the service.on capability', () => {
+  test('rejects host:service.on without the host:service.on capability', () => {
     const hostModules = createTestHostModules({
       hasServiceOnCapability: false,
       serviceEventSource: createTestServiceEventSource(['notes.v1.changed'])
@@ -338,11 +338,11 @@ describe('host:service implementation', () => {
     });
 
     expect(() => hostModules['host:service'].on(() => {})).toThrow(
-      'service.on capability'
+      'host:service.on capability'
     );
   });
 
-  test('rejects service.on when no event source is available', () => {
+  test('rejects host:service.on when no event source is available', () => {
     const hostModules = createTestHostModules({
       serviceEventSource: undefined,
     });
@@ -379,7 +379,7 @@ describe('host:service implementation', () => {
     expect(received).toHaveLength(1);
   });
 
-  test('unsubscribes the transport when service.on is revoked', async () => {
+  test('unsubscribes the transport when host:service.on is revoked', async () => {
     let subscriptions = 0;
     let revoke!: () => void;
     const hostModules = createTestHostModules({
@@ -437,7 +437,7 @@ describe('host:service implementation', () => {
     expect(transportSubscriptions).toBe(0);
   });
 
-  test('unsubscribes when service.on authorization is rejected', async () => {
+  test('unsubscribes when host:service.on authorization is rejected', async () => {
     const { source, emit, subscriberCount } = createTestServiceEventSource([
       'notes.v1.changed',
     ]);
@@ -461,7 +461,7 @@ describe('host:service implementation', () => {
     expect(received).toEqual([]);
   });
 
-  test('cancelling pending service.on authorization never opens the transport', async () => {
+  test('cancelling pending host:service.on authorization never opens the transport', async () => {
     const { source, subscriberCount } = createTestServiceEventSource([
       'notes.v1.changed',
     ]);
@@ -644,7 +644,7 @@ describe('host:clipboard implementation', () => {
     let called = false;
     const hostModules = createTestHostModules({
       authorizeCapability: async () => {
-        throw new Error('permission_required: host:clipboard.write');
+        throw new Error('permission_required: host:clipboard.writeText');
       },
       writeClipboardText: async () => {
         called = true;

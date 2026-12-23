@@ -21,10 +21,10 @@ function makeHostModules() {
       publisher: 'actrium', program: 'notes', majorVersion: 1, packageDigest: 'sha256:test',
     },
     audience: 'third_party',
-    declaredCapabilities: ['service'],
+    declaredCapabilities: ['host:service'],
     grants: {},
     platform: {},
-    session: { generation: 1, state: 'active', allowedCapabilities: ['service'] },
+    session: { generation: 1, state: 'active', allowedCapabilities: ['host:service'] },
   };
   const authorizer = new CapabilityAuthorizer(snapshot, () => {});
   const hostModules = createHostModules({
@@ -39,7 +39,7 @@ function makeHostModules() {
   return { hostModules, emit, authorizer };
 }
 
-describe('v1 service.on linkage', () => {
+describe('v1 host:service.on linkage', () => {
   test('verifyV1RuntimeGuest accepts a fixed event link', () => {
     const linkage = {
       guestEntry: 'workload/guest.js',
@@ -49,7 +49,7 @@ describe('v1 service.on linkage', () => {
     const script = writeV1Bundle(linkage, 'module.exports = {};');
 
     const result = verifyV1RuntimeGuest(script, JSON.stringify(manifest), [
-      'service.on',
+      'host:service.on',
     ]);
     expect(result.ok).toBe(true);
   });

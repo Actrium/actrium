@@ -820,7 +820,7 @@ export const hostModules = implementHostModules(contract, {
 await writeText({ text: 'hello' });
 
 // front-package.toml 还需要声明：
-// required-capabilities = ["host:clipboard.write", "ui.render"]</pre></div>
+// required-capabilities = ["host:clipboard.writeText", "ui.render"]</pre></div>
     </div>
   </div>
 
@@ -899,7 +899,7 @@ useEffect(() =&gt; {
     // 使用业务 proto 对应的 decoder 解码 payloadBase64。
   });
 }, []);</pre></div>
-  <p>此用法还需要 <code>service.on</code> package capability。完整示例见 ACTR Hub <code>lattice</code>。</p>
+  <p>此用法还需要 <code>host:service.on</code> package capability。完整示例见 ACTR Hub <code>lattice</code>。</p>
 </section>
 
 <!-- ========== 04 业务调用 ========== -->
@@ -987,7 +987,7 @@ for (let offset = 0; offset &lt; bytes.length; offset += CHUNK_BYTES) {
   <p><code>timeoutMs</code> 默认 30 秒，全局上限 300 秒；应用 contract 可以进一步收紧。示例中的 8 秒、10 秒或 120 秒是具体应用选择，不是所有 Service 的统一超时。</p>
 
   <h3>Package 声明</h3>
-  <p>业务 RPC 和事件分别需要 <code>service.call</code>、<code>service.on</code>；读取文件字节需要 <code>host:file-import</code> 对应的文件导入能力。使用 Service 的 Front 还需要 <code>[dependencies.service]</code> 和双方共用的 proto contract 文件；只写生成 manifest 不会自动获得这些授权。</p>
+  <p>业务 RPC 和事件分别需要 <code>host:service.call</code>、<code>host:service.on</code>；读取文件字节需要 <code>host:file-import</code> 对应的文件导入能力。使用 Service 的 Front 还需要 <code>[dependencies.service]</code> 和双方共用的 proto contract 文件；只写生成 manifest 不会自动获得这些授权。</p>
 
   <h2 id="svc-current">当前 Product v1 调用路径</h2>
   <div class="pipeline">
@@ -995,7 +995,7 @@ for (let offset = 0; offset &lt; bytes.length; offset += CHUNK_BYTES) {
     <div class="pipe-conn">→</div>
     <div class="pipe-step"><span class="ps-no">2</span><div class="ps-title">加载前校验</div><div class="ps-sub">bundle + v1 manifest + package 声明</div></div>
     <div class="pipe-conn">→</div>
-    <div class="pipe-step"><span class="ps-no">3</span><div class="ps-title">调用授权</div><div class="ps-sub">authorize(service.call) + 注入 route</div></div>
+    <div class="pipe-step"><span class="ps-no">3</span><div class="ps-title">调用授权</div><div class="ps-sub">authorize(host:service.call) + 注入 route</div></div>
     <div class="pipe-conn">→</div>
     <div class="pipe-step"><span class="ps-no">4</span><div class="ps-title">附着 Service</div><div class="ps-sub">原生 RealmService 或当前 Tab 的 serviceCallUrl</div></div>
   </div>
@@ -1088,9 +1088,9 @@ capabilities = "workload/capabilities.json"
 profile = "actr.host/1"
 api = "^1.0.0"
 required-capabilities = [
-  "service.call",
-  "service.on",
-  "host:clipboard.write",
+  "host:service.call",
+  "host:service.on",
+  "host:clipboard.writeText",
   "ui.render",
 ]
 
@@ -1099,7 +1099,7 @@ path = "workload/capabilities.json"
 role = "profile"
 media-type = "application/json"
 # size 与 sha256 由 packer 更新</pre></div>
-  <p>上面只演示与 JSON 示例对应的声明。实际项目按真实用量填写；自行分片上传文件时还需要读取字节的 <code>host:file-import</code> 能力、<code>service.call</code> 以及对应的业务 route，使用 Service 时还需 dependency 和 proto contract 文件。</p>
+  <p>上面只演示与 JSON 示例对应的声明。实际项目按真实用量填写；自行分片上传文件时还需要读取字节的 <code>host:file-import</code> 能力、<code>host:service.call</code> 以及对应的业务 route，使用 Service 时还需 dependency 和 proto contract 文件。</p>
 </section>
 
 <!-- ========== 06 安全与能力模型 ========== -->
@@ -1114,7 +1114,7 @@ media-type = "application/json"
   <h2 id="sec-four-layers">四层模型</h2>
   <div class="table-wrap"><table>
     <tr><th>层</th><th>回答的问题</th><th>实现依据</th></tr>
-    <tr><td><b>1. Front capability</b></td><td>哪些 Host 方法可调用（<code>service.call</code>、<code>host:*</code>）</td><td>能力定义表 + 有效集计算</td></tr>
+    <tr><td><b>1. Front capability</b></td><td>哪些 Host 方法可调用（<code>host:service.call</code>、<code>host:*</code>）</td><td>能力定义表 + 有效集计算</td></tr>
     <tr><td><b>2. Component whitelist</b></td><td>允许渲染哪些 Keel 组件</td><td>组件白名单（共 12 个）</td></tr>
     <tr><td><b>3. Platform permission</b></td><td>OS 级授权（camera / microphone / location / notifications）</td><td><code>osPermission</code> 字段，调用期核对平台授权</td></tr>
     <tr><td><b>4. Service capability</b></td><td>Workspace / network / actr / shell 等按实例授予</td><td>按实例计算有效集（declared ∩ supported ∩ policy ∩ session）</td></tr>
@@ -1150,7 +1150,7 @@ media-type = "application/json"
 
   <h2 id="sec-policy">能力属性</h2>
   <div class="codeblock"><div class="cb-head"><span class="cb-lang">text · 能力属性</span><button class="copy-btn" data-copy>复制</button></div>
-<pre>name            // 方法级能力名，如 host:clipboard.write
+<pre>key             // 方法级能力名，如 host:clipboard.writeText
 audience        = 'third_party' | 'system'
 requiresGrant   = 'none' | 'user' | 'admin' | 'elevated'
 osPermission?   = 'camera' | 'microphone' | 'location' | 'notifications'
@@ -1160,8 +1160,8 @@ requiresSandbox = boolean   // 调用期由 sandbox 消耗，不进有效集</pr
   <h3>本文涉及的第三方 Front capabilities</h3>
   <div class="table-wrap"><table>
     <tr><th>能力</th><th>grant</th><th>备注</th></tr>
-    <tr><td><code>service.call</code> / <code>service.on</code></td><td>none</td><td>沙箱内调用</td></tr>
-    <tr><td><code>host:clipboard.write</code></td><td>user</td><td>剪贴板</td></tr>
+    <tr><td><code>host:service.call</code> / <code>host:service.on</code></td><td>none</td><td>沙箱内调用</td></tr>
+    <tr><td><code>host:clipboard.writeText</code></td><td>user</td><td>剪贴板</td></tr>
     <tr><td><code>host:local-storage.getItem/setItem/removeItem/replaceItems</code></td><td>none</td><td><b>requiresBroker</b></td></tr>
     <tr><td><code>host:speech.recognize / onInterimResult / stop / onStateChange</code></td><td>user / none</td><td>录音进程内查系统权限</td></tr>
     <tr><td><code>host:file-import.pick</code></td><td>user</td><td>文件选择</td></tr>
@@ -1264,8 +1264,8 @@ requiresSandbox = boolean   // 调用期由 sandbox 消耗，不进有效集</pr
       <ul>
         <li><b>UI 没出现</b>：组件是否来自 v1 白名单？入口组件是否默认导出？是否出现 <code>component_not_allowed</code>？</li>
         <li><b>onPress 没回调</b>：函数 prop 是否已注册为回调？箭头函数每次渲染重建属正常，diff 会更新 fnId。</li>
-        <li><b>Service 事件没收到</b>：是否使用固定 <code>host:service/&lt;event&gt;</code> 的 <code>on</code>？package 是否声明 <code>service.on</code>？effect 清理是否提前退订？</li>
-        <li><b>Service 调用失败</b>：模块路由是否为点分完整名称？是否误传 <code>route</code>？生成 manifest 与 package 的 <code>service.call</code> 是否同时存在？</li>
+        <li><b>Service 事件没收到</b>：是否使用固定 <code>host:service/&lt;event&gt;</code> 的 <code>on</code>？package 是否声明 <code>host:service.on</code>？effect 清理是否提前退订？</li>
+        <li><b>Service 调用失败</b>：模块路由是否为点分完整名称？是否误传 <code>route</code>？生成 manifest 与 package 的 <code>host:service.call</code> 是否同时存在？</li>
         <li><b>manifest 校验失败</b>：是否误把 <code>--capability-manifest</code> 的通用报告当成 <code>--v1-capability-manifest</code> 的运行时文件？</li>
         <li><b>Host 侧想看 Guest 日志</b>：console 输出经 <code>__console_*</code> 全局桥接，查 Host 日志管道。</li>
       </ul>

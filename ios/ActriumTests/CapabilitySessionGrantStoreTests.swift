@@ -95,7 +95,7 @@ final class CapabilitySessionGrantStoreTests: XCTestCase {
             tab: replaced, expectedReloadNonce: 4, capability: "host:file-import.pick"
         ))
         XCTAssertFalse(BrowserViewModel.isCapabilityPermissionRequestValid(
-            tab: original, expectedReloadNonce: 4, capability: "host:clipboard.write"
+            tab: original, expectedReloadNonce: 4, capability: "host:clipboard.writeText"
         ))
         XCTAssertFalse(BrowserViewModel.isCapabilityPermissionRequestValid(
             tab: nil, expectedReloadNonce: 4, capability: "host:file-import.pick"

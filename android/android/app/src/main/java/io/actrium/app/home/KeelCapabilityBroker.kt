@@ -247,8 +247,8 @@ class KeelCapabilityBroker(
 
     private fun requiredCapability(request: KeelCapabilityRequest): String? = when {
         request.moduleId == "host:service" || request.moduleId.startsWith(SERVICE_PREFIX) -> when (request.method) {
-            "call" -> "service.call"
-            "subscribeEvents", "unsubscribeEvents" -> "service.on"
+            "call" -> "host:service.call"
+            "subscribeEvents", "unsubscribeEvents" -> "host:service.on"
             else -> null
         }
         request.moduleId == "host:service-stream" -> when (request.method) {
@@ -256,7 +256,7 @@ class KeelCapabilityBroker(
                 "${request.moduleId}.${request.method}"
             else -> null
         }
-        request.moduleId == "host:clipboard" && request.method == "writeText" -> "host:clipboard.write"
+        request.moduleId == "host:clipboard" && request.method == "writeText" -> "host:clipboard.writeText"
         request.moduleId == "host:tab" && request.method == "setTitle" -> "host:tab.setTitle"
         request.moduleId == "host:local-storage" && request.method in LOCAL_STORAGE_METHODS ->
             "${request.moduleId}.${request.method}"

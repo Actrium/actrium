@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { FRONT_CAPABILITIES, type FrontCapability } from './capabilities';
+import { computeFrontCapabilities, FRONT_CAPABILITIES, type FrontCapability } from './capabilities';
 import {
-  computeFrontCapabilities,
   computeServiceCapabilities,
   FRONT_CAPABILITY_DEFINITIONS,
   HOST_SUPPORTED_CAPABILITIES,
@@ -20,7 +19,7 @@ const allOsPermissions = new Set<OsPermission>([
 ]);
 
 const base: FrontCapabilityInput = {
-  declared: ['service', 'host:assets'],
+  declared: ['host:service', 'host:assets'],
   hostSupported: all,
   guestKind: 'js',
   grants: new Set<string>(),
@@ -40,11 +39,7 @@ function withDefinitions(
   return definitions;
 }
 
-/**
- * Policy tests need capabilities that are actually implemented; the Host's
- * real table only marks `service.call` and `host:clipboard.write` so. Override
- * a copy instead of mutating the production definitions.
- */
+// Exercise reserved methods without mutating the production policies.
 function withImplemented(
   ...capabilities: FrontCapability[]
 ): FrontCapabilityDefinitions {
@@ -59,14 +54,14 @@ describe('computeFrontCapabilities', () => {
   test('expands module shorthands to method-level capabilities', () => {
     expect(
       computeFrontCapabilities(base, withImplemented('host:assets.read'))
-    ).toEqual(['service.call', 'service.on', 'host:assets.read']);
+    ).toEqual(['host:service.call', 'host:service.on', 'host:assets.read']);
   });
 
   test('drops capabilities that require a grant until granted', () => {
-    const definitions = withImplemented('host:clipboard.write');
+    const definitions = withImplemented('host:clipboard.writeText');
     expect(
       computeFrontCapabilities(
-        { ...base, declared: ['host:clipboard.write'] },
+        { ...base, declared: ['host:clipboard.writeText'] },
         definitions
       )
     ).toEqual([]);
@@ -74,12 +69,12 @@ describe('computeFrontCapabilities', () => {
       computeFrontCapabilities(
         {
           ...base,
-          declared: ['host:clipboard.write'],
-          grants: new Set(['host:clipboard.write']),
+          declared: ['host:clipboard.writeText'],
+          grants: new Set(['host:clipboard.writeText']),
         },
         definitions
       )
-    ).toEqual(['host:clipboard.write']);
+    ).toEqual(['host:clipboard.writeText']);
     // Module grants are not expanded; only canonical method grants count.
     expect(
       computeFrontCapabilities(
@@ -98,18 +93,18 @@ describe('computeFrontCapabilities', () => {
       computeFrontCapabilities({
         ...base,
         declared: ['host:clipboard'],
-        grants: new Set(['host:clipboard.write']),
+        grants: new Set(['host:clipboard.writeText']),
       })
-    ).toEqual(['host:clipboard.write']);
+    ).toEqual(['host:clipboard.writeText']);
   });
 
   test('a grant for one method does not authorize another method', () => {
     const definitions = withDefinitions({
-      'service.tell': {
+      'host:service.tell': {
         implemented: true,
         requiresGrant: 'user',
       },
-      'service.on': {
+      'host:service.on': {
         implemented: false,
       },
     });
@@ -118,42 +113,42 @@ describe('computeFrontCapabilities', () => {
       computeFrontCapabilities(
         {
           ...base,
-          declared: ['service'],
-          grants: new Set(['service.call']),
+          declared: ['host:service'],
+          grants: new Set(['host:service.call']),
         },
         definitions
       )
-    ).toEqual(['service.call']);
+    ).toEqual(['host:service.call']);
 
     expect(
       computeFrontCapabilities(
         {
           ...base,
-          declared: ['service'],
-          grants: new Set(['service.tell']),
+          declared: ['host:service'],
+          grants: new Set(['host:service.tell']),
         },
         definitions
       )
-    ).toEqual(['service.call', 'service.tell']);
+    ).toEqual(['host:service.call', 'host:service.tell']);
 
     // A module grant must not silently cover future methods.
     expect(
       computeFrontCapabilities(
         {
           ...base,
-          declared: ['service'],
-          grants: new Set(['service']),
+          declared: ['host:service'],
+          grants: new Set(['host:service']),
         },
         definitions
       )
-    ).toEqual(['service.call']);
+    ).toEqual(['host:service.call']);
   });
 
   test('drops capabilities the host does not support', () => {
     expect(
       computeFrontCapabilities({
         ...base,
-        declared: ['service'],
+        declared: ['host:service'],
         hostSupported: new Set(['host:clipboard']),
       })
     ).toEqual([]);
@@ -175,39 +170,39 @@ describe('computeFrontCapabilities', () => {
     expect(
       computeFrontCapabilities({
         ...base,
-        declared: ['service'],
+        declared: ['host:service'],
         session: { state: 'active', allowedCapabilities: new Set(['host:assets']) },
       })
     ).toEqual([]);
     expect(
       computeFrontCapabilities({
         ...base,
-        declared: ['service'],
+        declared: ['host:service'],
         session: { state: 'detached', allowedCapabilities: all },
       })
     ).toEqual([]);
   });
 
-  test('maps the legacy actr.call alias to service.call', () => {
+  test('does not grant the legacy actr.call alias', () => {
     expect(
       computeFrontCapabilities({ ...base, declared: ['actr.call'] })
-    ).toEqual(['service.call']);
+    ).toEqual([]);
   });
 
-  test('deduplicates a capability declared through aliases', () => {
+  test('deduplicates a module and its declared methods', () => {
     expect(
-      computeFrontCapabilities({ ...base, declared: ['service.call', 'actr.call'] })
-    ).toEqual(['service.call']);
+      computeFrontCapabilities({ ...base, declared: ['host:service.call', 'host:service'] })
+    ).toEqual(['host:service.call', 'host:service.on']);
   });
 
   test('accepts contract module ids in hostSupported', () => {
     expect(
       computeFrontCapabilities({
         ...base,
-        declared: ['service'],
+        declared: ['host:service'],
         hostSupported: new Set(['host:service']),
       })
-    ).toEqual(['service.call', 'service.on']);
+    ).toEqual(['host:service.call', 'host:service.on']);
   });
 
   test('silently drops unknown capabilities', () => {
@@ -220,17 +215,17 @@ describe('computeFrontCapabilities', () => {
     expect(
       computeFrontCapabilities({
         ...base,
-        declared: ['service'],
+        declared: ['host:service'],
         audience: 'system',
       })
-    ).toEqual(['service.call', 'service.on']);
+    ).toEqual(['host:service.call', 'host:service.on']);
   });
 });
 
 describe('capability model data', () => {
-  test('every front capability has a definition', () => {
+  test('every Front method uses a canonical Host name', () => {
     for (const capability of FRONT_CAPABILITIES) {
-      expect(FRONT_CAPABILITY_DEFINITIONS[capability]?.name).toBe(capability);
+      expect(capability).toMatch(/^host:[a-z-]+\.[a-zA-Z]+$/);
     }
   });
 
@@ -245,7 +240,7 @@ describe('capability model data', () => {
 
   test('only OS-backed capabilities declare a platform permission', () => {
     expect(
-      FRONT_CAPABILITY_DEFINITIONS['host:clipboard.write'].osPermission
+      FRONT_CAPABILITY_DEFINITIONS['host:clipboard.writeText'].osPermission
     ).toBeUndefined();
     expect(
       FRONT_CAPABILITY_DEFINITIONS['host:camera.capturePhoto'].osPermission
@@ -289,14 +284,14 @@ describe('capability model data', () => {
 
   test('only implemented capabilities count as host-supported', () => {
     expect(HOST_SUPPORTED_CAPABILITIES).toEqual(new Set([
-      'service.call',
-      'service.on',
+      'host:service.call',
+      'host:service.on',
       'host:service-stream.send',
       'host:service-stream.closeUpload',
       'host:service-stream.register',
       'host:service-stream.unregister',
       'host:service-stream.onChunk',
-      'host:clipboard.write',
+      'host:clipboard.writeText',
       'host:tab.setActiveTopology',
       'host:tab.setTitle',
       'host:file-import.pick',
@@ -332,22 +327,22 @@ describe('capability model data', () => {
     expect(
       computeFrontCapabilities({
         ...base,
-        declared: [...placeholders, 'host:clipboard.write'],
+        declared: [...placeholders, 'host:clipboard.writeText'],
         hostSupported: all,
-        grants: new Set([...placeholders, 'host:clipboard.write']),
+        grants: new Set([...placeholders, 'host:clipboard.writeText']),
       })
-    ).toEqual(['host:clipboard.write']);
+    ).toEqual(['host:clipboard.writeText']);
   });
 
   test('third-party effective sets never include system capabilities', () => {
-    const definitions = withImplemented('system:diagnostics.view');
+    const definitions = withImplemented('host:system-diagnostics.view');
 
     expect(
       computeFrontCapabilities(
         {
           ...base,
-          declared: ['system:diagnostics.view', 'system:diagnostics'],
-          grants: new Set(['system:diagnostics.view']),
+          declared: ['host:system-diagnostics.view', 'host:system-diagnostics'],
+          grants: new Set(['host:system-diagnostics.view']),
         },
         definitions
       )
@@ -357,13 +352,13 @@ describe('capability model data', () => {
       computeFrontCapabilities(
         {
           ...base,
-          declared: ['system:diagnostics.view'],
-          grants: new Set(['system:diagnostics.view']),
+          declared: ['host:system-diagnostics.view'],
+          grants: new Set(['host:system-diagnostics.view']),
           audience: 'system',
         },
         definitions
       )
-    ).toEqual(['system:diagnostics.view']);
+    ).toEqual(['host:system-diagnostics.view']);
   });
 });
 

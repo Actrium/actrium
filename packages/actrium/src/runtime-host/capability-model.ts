@@ -1,17 +1,11 @@
 import { V1_COMPONENTS } from 'keel/v1';
-import {
-  expandCapabilityName,
-  expandCapabilitySet,
-  FRONT_CAPABILITIES,
-  type FrontCapability,
-} from './capabilities';
 import { validateServiceCapabilities } from './service-capabilities';
 
 /**
  * Capability layering and effective-set computation.
  *
  * The four layers follow v1 05 §7 / 06 §5.3:
- *   1. Front capability     — callable Host methods (`service.call`, `host:*`)
+ *   1. Front capability     — callable Host methods (`host:service.call`, `host:*`)
  *   2. Component whitelist  — Keel components a Guest may render
  *   3. Platform permission  — OS-level grants (camera/mic/location/notifications)
  *   4. Service capability   — workspace/network/actr/shell capabilities
@@ -26,7 +20,7 @@ export type CapabilityGrant = 'none' | 'user' | 'admin' | 'elevated';
 export type OsPermission = 'camera' | 'microphone' | 'location' | 'notifications';
 
 export type CapabilityDefinition = {
-  name: string;
+  platforms?: readonly HostPlatform[];
   audience: CapabilityAudience;
   requiresGrant: CapabilityGrant;
   /** OS permission this capability needs, or undefined for non-OS capabilities. */
@@ -43,28 +37,26 @@ export type CapabilityDefinition = {
   implemented: boolean;
 };
 
-export const FRONT_CAPABILITY_DEFINITIONS: Record<
-  FrontCapability,
-  CapabilityDefinition
-> = {
-  'service.call': {
-    name: 'service.call',
+export type HostPlatform = 'macos' | 'windows' | 'android' | 'ios';
+
+const voicePlatforms = ['macos', 'ios', 'android'] as const;
+
+const policies = {
+  'host:service.call': {
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: false,
     requiresSandbox: true,
     implemented: true,
   },
-  'service.tell': {
-    name: 'service.tell',
+  'host:service.tell': {
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: false,
     requiresSandbox: true,
     implemented: false,
   },
-  'service.on': {
-    name: 'service.on',
+  'host:service.on': {
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: false,
@@ -72,35 +64,33 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:service-stream.send': {
-    name: 'host:service-stream.send', audience: 'third_party', requiresGrant: 'none',
+    audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:service-stream.closeUpload': {
-    name: 'host:service-stream.closeUpload', audience: 'third_party', requiresGrant: 'none',
+    audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:service-stream.register': {
-    name: 'host:service-stream.register', audience: 'third_party', requiresGrant: 'none',
+    audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:service-stream.unregister': {
-    name: 'host:service-stream.unregister', audience: 'third_party', requiresGrant: 'none',
+    audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:service-stream.onChunk': {
-    name: 'host:service-stream.onChunk', audience: 'third_party', requiresGrant: 'none',
+    audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:assets.read': {
-    name: 'host:assets.read',
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: false,
     requiresSandbox: true,
     implemented: false,
   },
-  'host:clipboard.write': {
-    name: 'host:clipboard.write',
+  'host:clipboard.writeText': {
     audience: 'third_party',
     requiresGrant: 'user',
     requiresBroker: false,
@@ -108,7 +98,7 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:tab.setActiveTopology': {
-    name: 'host:tab.setActiveTopology',
+    platforms: ['macos', 'windows'],
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: false,
@@ -116,7 +106,7 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:tab.setTitle': {
-    name: 'host:tab.setTitle',
+    platforms: ['macos', 'windows', 'android'],
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: false,
@@ -124,7 +114,6 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:local-storage.getItem': {
-    name: 'host:local-storage.getItem',
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: true,
@@ -132,7 +121,6 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:local-storage.setItem': {
-    name: 'host:local-storage.setItem',
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: true,
@@ -140,7 +128,6 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:local-storage.removeItem': {
-    name: 'host:local-storage.removeItem',
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: true,
@@ -148,7 +135,6 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:local-storage.replaceItems': {
-    name: 'host:local-storage.replaceItems',
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: true,
@@ -156,7 +142,6 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:notifications.show': {
-    name: 'host:notifications.show',
     audience: 'third_party',
     requiresGrant: 'user',
     osPermission: 'notifications',
@@ -165,7 +150,6 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: false,
   },
   'host:camera.capturePhoto': {
-    name: 'host:camera.capturePhoto',
     audience: 'third_party',
     requiresGrant: 'user',
     osPermission: 'camera',
@@ -174,7 +158,6 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: false,
   },
   'host:microphone.record': {
-    name: 'host:microphone.record',
     audience: 'third_party',
     requiresGrant: 'user',
     osPermission: 'microphone',
@@ -183,7 +166,7 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: false,
   },
   'host:speech.recognize': {
-    name: 'host:speech.recognize',
+    platforms: voicePlatforms,
     audience: 'third_party',
     requiresGrant: 'user',
     // The speech adapter checks system permissions in the recording process.
@@ -192,7 +175,7 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:speech.onInterimResult': {
-    name: 'host:speech.onInterimResult',
+    platforms: voicePlatforms,
     audience: 'third_party',
     // Subscribers only receive results from their Guest's authorized recognize call.
     requiresGrant: 'none',
@@ -201,7 +184,7 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:speech.stop': {
-    name: 'host:speech.stop',
+    platforms: voicePlatforms,
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: false,
@@ -209,7 +192,7 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:speech.onStateChange': {
-    name: 'host:speech.onStateChange',
+    platforms: voicePlatforms,
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: false,
@@ -217,7 +200,7 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:tts.speak': {
-    name: 'host:tts.speak',
+    platforms: voicePlatforms,
     audience: 'third_party',
     requiresGrant: 'user',
     requiresBroker: false,
@@ -225,7 +208,7 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:tts.stop': {
-    name: 'host:tts.stop',
+    platforms: voicePlatforms,
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: false,
@@ -233,7 +216,6 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:location.getCurrentPosition': {
-    name: 'host:location.getCurrentPosition',
     audience: 'third_party',
     requiresGrant: 'user',
     osPermission: 'location',
@@ -242,7 +224,6 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: false,
   },
   'host:external-link.open': {
-    name: 'host:external-link.open',
     audience: 'third_party',
     requiresGrant: 'user',
     requiresBroker: false,
@@ -250,7 +231,6 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: false,
   },
   'host:navigate.navigate': {
-    name: 'host:navigate.navigate',
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: false,
@@ -258,7 +238,6 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: false,
   },
   'host:file-import.pick': {
-    name: 'host:file-import.pick',
     audience: 'third_party',
     requiresGrant: 'user',
     requiresBroker: false,
@@ -266,23 +245,22 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:file-import.openPreview': {
-    name: 'host:file-import.openPreview', audience: 'third_party', requiresGrant: 'none',
+    audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:file-import.release': {
-    name: 'host:file-import.release', audience: 'third_party', requiresGrant: 'none',
+    audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:file-import.read': {
-    name: 'host:file-import.read', audience: 'third_party', requiresGrant: 'none',
+    audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:file-import.thumbnail': {
-    name: 'host:file-import.thumbnail', audience: 'third_party', requiresGrant: 'none',
+    audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:file-export.save': {
-    name: 'host:file-export.save',
     audience: 'third_party',
     requiresGrant: 'user',
     requiresBroker: false,
@@ -290,7 +268,6 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: true,
   },
   'host:share.share': {
-    name: 'host:share.share',
     audience: 'third_party',
     requiresGrant: 'user',
     requiresBroker: false,
@@ -298,34 +275,35 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     implemented: false,
   },
   'host:net.request': {
-    name: 'host:net.request',
     audience: 'third_party',
     requiresGrant: 'user',
     requiresBroker: true,
     requiresSandbox: true,
     implemented: false,
   },
-  'system:diagnostics.view': {
-    name: 'system:diagnostics.view',
+  'host:system-diagnostics.view': {
     audience: 'system',
     requiresGrant: 'admin',
     requiresBroker: false,
     requiresSandbox: true,
     implemented: false,
   },
-};
+} satisfies Record<`host:${string}.${string}`, CapabilityDefinition>;
 
-/**
- * Capabilities the Host can actually serve. Placeholder capabilities are
- * declared in the contract so builds accept their imports, but they stay out
- * of the effective set until implemented (see `implemented` above).
- */
-export const HOST_SUPPORTED_CAPABILITIES: ReadonlySet<FrontCapability> =
-  new Set(
-    FRONT_CAPABILITIES.filter(
-      (capability) => FRONT_CAPABILITY_DEFINITIONS[capability].implemented
-    )
-  );
+export type FrontCapability = keyof typeof policies;
+export const FRONT_CAPABILITY_DEFINITIONS: FrontCapabilityDefinitions = policies;
+export const FRONT_CAPABILITIES = Object.keys(policies) as readonly FrontCapability[];
+
+export function supportedCapabilities(platform?: HostPlatform): ReadonlySet<FrontCapability> {
+  return new Set(FRONT_CAPABILITIES.filter(name => {
+    const { implemented, platforms } = FRONT_CAPABILITY_DEFINITIONS[name];
+    return implemented && (!platform || !platforms || platforms.includes(platform));
+  }));
+}
+
+// Shared JS implementations can be linked even when a native adapter is unavailable.
+// Per-platform authorization and exported catalogs use the narrower set above.
+export const HOST_SUPPORTED_CAPABILITIES = supportedCapabilities();
 
 // Keep the Host registry policy and the Product v1 compiler on the same list.
 export const COMPONENT_WHITELIST = V1_COMPONENTS;
@@ -335,8 +313,7 @@ export type AllowedComponent = (typeof COMPONENT_WHITELIST)[number];
 export type FrontCapabilityInput = {
   declared: readonly string[];
   /**
-   * Method-level names (`service.call`, `host:clipboard.write`), module
-   * shorthands (`service`, `host:clipboard`) and contract ids are accepted.
+   * Canonical method and module names are accepted.
    * Placeholder capabilities are filtered by `implemented` even when they
    * appear here; production callers should still pass a real support set such
    * as `HOST_SUPPORTED_CAPABILITIES`.
@@ -359,51 +336,6 @@ export type FrontCapabilityDefinitions = Record<
   FrontCapability,
   CapabilityDefinition
 >;
-
-/**
- * effective = declared ∩ host-supported ∩ audience ∩ grant ∩ platform ∩ session.
- * Parsing route names stays opaque; the result is the callable, method-level set.
- *
- * A throwing placeholder capability never enters the set: `definition.implemented`
- * is enforced here rather than trusting the caller to pass a narrow
- * `hostSupported`. `definitions` exists so policy tests can use a fixture;
- * production callers must leave it at the Host's real capability table.
- */
-export function computeFrontCapabilities(
-  input: FrontCapabilityInput,
-  definitions: FrontCapabilityDefinitions = FRONT_CAPABILITY_DEFINITIONS
-): FrontCapability[] {
-  const supported = expandCapabilitySet(input.hostSupported);
-  const session = expandCapabilitySet(input.session.allowedCapabilities);
-  const activeSession = input.session.state === 'active';
-
-  const result: FrontCapability[] = [];
-  const seen = new Set<FrontCapability>();
-
-  for (const declared of input.declared) {
-    for (const capability of expandCapabilityName(declared)) {
-      if (seen.has(capability)) continue;
-      const definition = definitions[capability];
-      if (!definition) continue;
-      if (!definition.implemented) continue;
-      if (!supported.has(capability)) continue;
-      if (definition.audience === 'system' && input.audience !== 'system') continue;
-      // Grants are persisted per canonical method. Never expand a module alias
-      // here, otherwise a future method could inherit an older module grant.
-      if (definition.requiresGrant !== 'none' && !input.grants.has(capability)) {
-        continue;
-      }
-      if (definition.osPermission && !input.platform.has(definition.osPermission)) {
-        continue;
-      }
-      if (!activeSession || !session.has(capability)) continue;
-      seen.add(capability);
-      result.push(capability);
-    }
-  }
-
-  return result;
-}
 
 export type ServiceCapabilityInput = {
   declared: readonly string[];

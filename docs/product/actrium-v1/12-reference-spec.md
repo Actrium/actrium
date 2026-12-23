@@ -199,7 +199,7 @@ contract = "contracts/notes.json"
 [host]
 profile = "actr.host/1"
 api = "^1.0.0"
-required-capabilities = ["actr.call", "ui.render"]
+required-capabilities = ["host:service.call", "host:service.on", "host:clipboard.writeText", "ui.render"]
 optional-capabilities = []
 
 [dependencies.service]
@@ -418,7 +418,7 @@ Does not include the Actr private key, a Workspace credential, or a signaling/TU
     "majorVersion": 1,
     "packageDigest": "sha256:..."
   },
-  "capability": "host:clipboard.write",
+  "capability": "host:clipboard.writeText",
   "scope": {
     "serviceActrId": "2af01.notes@acme.com",
     "workspaceId": "ws_01..."

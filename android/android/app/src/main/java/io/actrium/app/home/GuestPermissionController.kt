@@ -21,6 +21,16 @@ class GuestPermissionController(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val preferences = activity.getSharedPreferences(PREFS_NAME, Activity.MODE_PRIVATE)
+    private val supportedCapabilities by lazy {
+        runCatching { readSupportedCapabilities() }
+    }
+
+    private fun readSupportedCapabilities(): Set<String> {
+        val json = activity.assets.open("host-capability-catalog.json").bufferedReader().use { it.readText() }
+        val methods = JSONObject(json).getJSONObject("capabilities")
+        return methods.keys().asSequence().filter { methods.getBoolean(it) }.toSet()
+    }
+
     private val sessionGrants = mutableSetOf<String>()
     private val sessionDenials = mutableSetOf<String>()
     private val queue = ArrayDeque<PendingAuthorization>()
@@ -42,7 +52,11 @@ class GuestPermissionController(
                 completion(KeelCapabilityResult.failure(INACTIVE_FRONT_ERROR))
                 return@post
             }
-            if (!declaredBy(request, capability) || capability !in SUPPORTED_CAPABILITIES) {
+            val supported = supportedCapabilities.getOrElse { cause ->
+                completion(KeelCapabilityResult.failure("Cannot read the Android Host catalog: ${cause.message}"))
+                return@post
+            }
+            if (!declaredBy(request, capability) || capability !in supported) {
                 completion(KeelCapabilityResult.failure("Capability is not declared: $capability"))
                 return@post
             }
@@ -185,14 +199,7 @@ class GuestPermissionController(
     }
 
     private fun declares(declaration: String, capability: String): Boolean {
-        if (declaration == capability) return true
-        if (capability == "service.call" && declaration == "host:service.call") return true
-        if (capability == "service.on" && declaration == "host:service.on") return true
-        if (capability == "host:clipboard.write" && declaration == "host:clipboard.writeText") return true
-        // A module declaration grants its implemented methods, matching the
-        // shared capability-name expansion used by macOS.
-        val module = capability.substringBeforeLast('.', "")
-        return declaration == module || declaration == module.removePrefix("host:")
+        return declaration == capability || declaration == capability.substringBeforeLast('.')
     }
 
     private enum class Grant { SESSION, PERSISTENT, DENIED }
@@ -203,37 +210,10 @@ class GuestPermissionController(
         private const val INACTIVE_FRONT_ERROR = "The Front is no longer active"
 
         private val USER_GRANT_CAPABILITIES = setOf(
-            "host:clipboard.write",
+            "host:clipboard.writeText",
             "host:speech.recognize",
             "host:tts.speak",
             "host:file-import.pick",
-            "host:file-export.save",
-        )
-        private val SUPPORTED_CAPABILITIES = setOf(
-            "service.call",
-            "service.on",
-            "host:service-stream.register",
-            "host:service-stream.unregister",
-            "host:service-stream.onChunk",
-            "host:service-stream.send",
-            "host:service-stream.closeUpload",
-            "host:clipboard.write",
-            "host:tab.setTitle",
-            "host:local-storage.getItem",
-            "host:local-storage.setItem",
-            "host:local-storage.removeItem",
-            "host:local-storage.replaceItems",
-            "host:speech.recognize",
-            "host:speech.stop",
-            "host:tts.speak",
-            "host:tts.stop",
-            "host:file-import.pick",
-            "host:file-import.read",
-            "host:file-import.thumbnail",
-            "host:file-import.openPreview",
-            "host:file-import.release",
-            "host:file-import.read",
-            "host:file-import.thumbnail",
             "host:file-export.save",
         )
     }

@@ -447,9 +447,9 @@ details.fold .fold-body { padding: 4px 18px 16px; border-top: 1px dashed var(--l
     <table>
       <thead><tr><th>Guest 模块 / 导出</th><th>包能力名</th><th>类型</th><th>说明</th></tr></thead>
       <tbody>
-        <tr><td><code>host:service/&lt;route&gt;.call</code></td><td><code>service.call</code></td><td>RPC</td><td>固定业务路由；输入为 Base64 载荷和可选超时。</td></tr>
-        <tr><td><code>host:service/&lt;event&gt;.on</code></td><td><code>service.on</code></td><td>订阅</td><td>只接收指定固定事件；返回同步取消函数。</td></tr>
-        <tr><td><code>host:clipboard.writeText</code></td><td><code>host:clipboard.write</code></td><td>RPC</td><td>写入文本剪贴板；导出 name 与 capability name 不同。</td></tr>
+        <tr><td><code>host:service/&lt;route&gt;.call</code></td><td><code>host:service.call</code></td><td>RPC</td><td>固定业务路由；输入为 Base64 载荷和可选超时。</td></tr>
+        <tr><td><code>host:service/&lt;event&gt;.on</code></td><td><code>host:service.on</code></td><td>订阅</td><td>只接收指定固定事件；返回同步取消函数。</td></tr>
+        <tr><td><code>host:clipboard.writeText</code></td><td><code>host:clipboard.writeText</code></td><td>RPC</td><td>写入文本剪贴板。</td></tr>
         <tr><td><code>host:local-storage.getItem</code></td><td><code>host:local-storage.getItem</code></td><td>RPC</td><td>读取字符串；不存在时返回 <code>null</code>。</td></tr>
         <tr><td><code>host:local-storage.setItem</code></td><td><code>host:local-storage.setItem</code></td><td>RPC</td><td>写入字符串值。</td></tr>
         <tr><td><code>host:local-storage.removeItem</code></td><td><code>host:local-storage.removeItem</code></td><td>RPC</td><td>删除指定 key。</td></tr>
@@ -487,7 +487,7 @@ details.fold .fold-body { padding: 4px 18px 16px; border-top: 1px dashed var(--l
   </div>
 
   <h2 id="native-clipboard">剪贴板</h2>
-  <p><code>host:clipboard</code> 当前只提供文本写入。Guest 导出名是 <code>writeText</code>，package 中申请的能力名则是 <code>host:clipboard.write</code>。</p>
+  <p><code>host:clipboard</code> 当前只提供文本写入。Guest 导出名是 <code>writeText</code>，package 中申请的能力名则是 <code>host:clipboard.writeText</code>。</p>
   <div class="codeblock"><div class="cb-head"><span class="cb-lang">TypeScript</span><span class="cb-file">clipboard.ts</span><button class="copy-btn" data-copy type="button">复制</button></div><pre>import { writeText } from 'host:clipboard';
 
 await writeText({ text: '需要复制的文本' });</pre></div>
@@ -600,7 +600,7 @@ const output = await listNotes({
 const notes = decodeListNotesResponse(output.payloadBase64);</pre></div>
   <div class="callout tip">
     <div class="co-title">Guest 输入不包含 route</div>
-    <p>固定模块的公共输入是 <code>{ payloadBase64, timeoutMs? }</code>。Host 在适配层注入模块名对应的 route，再执行内部 <code>host:service.call</code> 边界校验和 <code>service.call</code> 授权。内部 wire contract 中的 <code>{ route, payloadBase64, timeoutMs? }</code> 不应照抄为 Guest 公共参数。</p>
+    <p>固定模块的公共输入是 <code>{ payloadBase64, timeoutMs? }</code>。Host 在适配层注入模块名对应的 route，再执行内部 <code>host:service.call</code> 边界校验和 <code>host:service.call</code> 授权。内部 wire contract 中的 <code>{ route, payloadBase64, timeoutMs? }</code> 不应照抄为 Guest 公共参数。</p>
   </div>
   <ul>
     <li>路由名必须是至少两段的点分名称，例如 <code>notes.NoteService.List</code>。</li>
@@ -658,7 +658,7 @@ if (file &amp;&amp; 'base64' in file) {
       <tr><td>分片与结束</td><td>序号、重试、EOS 标记与组装均由 Guest 按业务 proto 定义管理。</td></tr>
       <tr><td>内存</td><td><code>cache: false</code> 时整个文件以 base64 驻留 Guest 堆（≤7 MiB 的文件约占 9.3 MiB）。</td></tr>
       <tr><td>缓存 fileId</td><td><code>cache: true</code> 返回的 <code>fileId</code> 字节对 Guest 不透明，不能用于自行分片。</td></tr>
-      <tr><td>路由合法性</td><td>业务 route 必须是签名依赖 proto 中的 unary 方法，并在 package 能力中声明 <code>service.call</code>。</td></tr>
+      <tr><td>路由合法性</td><td>业务 route 必须是签名依赖 proto 中的 unary 方法，并在 package 能力中声明 <code>host:service.call</code>。</td></tr>
     </tbody>
   </table></div>
 
@@ -737,9 +737,9 @@ capabilities = "workload/capabilities.json"
 profile = "actr.host/1"
 api = "^1.0.0"
 required-capabilities = [
-  "service.call",
-  "service.on",
-  "host:clipboard.write",
+  "host:service.call",
+  "host:service.on",
+  "host:clipboard.writeText",
   "host:file-import.pick"
 ]
 
@@ -757,7 +757,7 @@ media-type = "application/json"</pre></div>
 
   <div class="callout warn">
     <div class="co-title">能力命名注意事项</div>
-    <p>新包推荐按照能力目录填写方法级能力名，并只声明实际使用的能力。特别注意名称差异：Guest 导出的 <code>writeText</code> 对应 package 中的 <code>host:clipboard.write</code>。固定 Service RPC 和事件分别声明 <code>service.call</code> 和 <code>service.on</code>；读取文件字节声明 <code>host:file-import.pick</code>。</p>
+    <p>包声明支持 <code>host:模块.方法</code> 和 <code>host:模块</code>。推荐只声明需要的方法。模块声明覆盖所有成员，包括尚未实现的能力。用户授权始终按方法保存。Guest 导出的 <code>writeText</code> 对应 package 中的 <code>host:clipboard.writeText</code>。固定 Service RPC 和事件分别声明 <code>host:service.call</code> 和 <code>host:service.on</code>；读取文件字节声明 <code>host:file-import.read</code>。</p>
   </div>
 </section>
 
@@ -804,7 +804,7 @@ media-type = "application/json"</pre></div>
 
   <div class="callout info">
     <div class="co-title">Service 权限粒度</div>
-    <p>固定路由用于确定业务 RPC 或事件目标，package 仍需声明对应的方法级能力：<code>service.call</code> 或 <code>service.on</code>。权限拒绝时，应同时检查这些声明和当前会话授权。</p>
+    <p>固定路由用于确定业务 RPC 或事件目标，package 仍需声明对应的方法级能力：<code>host:service.call</code> 或 <code>host:service.on</code>。权限拒绝时，应同时检查这些声明和当前会话授权。</p>
   </div>
 </section>
 

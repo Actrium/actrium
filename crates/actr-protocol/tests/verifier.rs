@@ -482,8 +482,8 @@ fn keel_components_must_match_the_reported_host_catalog() {
         workload_profile: KEEL_PROFILE.into(),
         catalog: HostCapabilityCatalog {
             capabilities: [
-                ("service.call".into(), true),
-                ("host:clipboard.write".into(), true),
+                ("host:service.call".into(), true),
+                ("host:clipboard.writeText".into(), true),
             ]
             .into(),
             aliases: Default::default(),
@@ -496,9 +496,9 @@ fn keel_components_must_match_the_reported_host_catalog() {
             workload_profile: KEEL_PROFILE.into(),
             catalog_digest: hex::encode(manifest.catalog_digest()),
             capability_classes: [
-                ("service.call".into(), CapabilityClass::NoEgress),
+                ("host:service.call".into(), CapabilityClass::NoEgress),
                 (
-                    "host:clipboard.write".into(),
+                    "host:clipboard.writeText".into(),
                     CapabilityClass::PossibleEgress,
                 ),
             ]
@@ -531,15 +531,15 @@ fn keel_components_must_match_the_reported_host_catalog() {
     };
 
     assert_eq!(
-        evaluate(&["Text"], "service.call").0,
+        evaluate(&["Text"], "host:service.call").0,
         AssuranceResult::PrecheckControlled
     );
     for components in [&["Svg"][..], &["Text", "Svg"]] {
-        let (result, findings) = evaluate(components, "service.call");
+        let (result, findings) = evaluate(components, "host:service.call");
         assert_eq!(result, AssuranceResult::Unknown);
         assert!(findings.iter().any(|f| f.code == "UNKNOWN_HOST_COMPONENT"));
     }
-    let (result, findings) = evaluate(&["Svg"], "host:clipboard.write");
+    let (result, findings) = evaluate(&["Svg"], "host:clipboard.writeText");
     assert_eq!(result, AssuranceResult::Uncontrolled);
     assert!(findings.iter().any(|f| f.code == "POSSIBLE_EGRESS"));
     assert!(findings.iter().any(|f| f.code == "UNKNOWN_HOST_COMPONENT"));

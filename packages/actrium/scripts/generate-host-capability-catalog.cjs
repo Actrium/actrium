@@ -12,17 +12,17 @@ require.extensions['.ts'] = (module, filename) => {
   module._compile(outputText, filename);
 };
 
-const { FRONT_CAPABILITY_DEFINITIONS, COMPONENT_WHITELIST } = require('../src/runtime-host/capability-model.ts');
+const { FRONT_CAPABILITIES, supportedCapabilities, COMPONENT_WHITELIST } = require('../src/runtime-host/capability-model.ts');
 const { capabilityAliases } = require('../src/runtime-host/capabilities.ts');
 
 const utf8 = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
-const [platform, output] = process.argv.slice(2);
-if (platform !== undefined && platform !== '--windows') throw new Error('Expected --windows or no arguments');
-// RNW has no Speech or TTS modules and cannot offer these capabilities.
-const isImplemented = name => FRONT_CAPABILITY_DEFINITIONS[name].implemented
-  && (platform !== '--windows' || !/^host:(speech|tts)\./.test(name));
-const capabilities = Object.fromEntries(Object.keys(FRONT_CAPABILITY_DEFINITIONS).sort(utf8)
-  .map(name => [name, isImplemented(name)]));
+const [flag = '--macos', output] = process.argv.slice(2);
+if (!['--macos', '--windows', '--android', '--ios'].includes(flag)) {
+  throw new Error(`Unsupported Keel Host platform: ${flag}`);
+}
+const supported = supportedCapabilities(flag.slice(2));
+const capabilities = Object.fromEntries([...FRONT_CAPABILITIES].sort(utf8)
+  .map(name => [name, supported.has(name)]));
 const aliases = Object.fromEntries(Object.entries(capabilityAliases()).sort(([a], [b]) => utf8(a, b))
   .map(([name, targets]) => [name, targets.sort(utf8)]));
 const components = Array.from(new Set(COMPONENT_WHITELIST)).sort(utf8);

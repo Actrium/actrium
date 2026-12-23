@@ -978,7 +978,10 @@ mod tests {
             host: HostRequirements {
                 profile: "actr.host/1".to_string(),
                 api: "^1.0.0".to_string(),
-                required_capabilities: vec!["actr.call".to_string(), "ui.render".to_string()],
+                required_capabilities: vec![
+                    "host:service.call".to_string(),
+                    "ui.render".to_string(),
+                ],
                 optional_capabilities: Vec::new(),
             },
             dependencies: BTreeMap::new(),

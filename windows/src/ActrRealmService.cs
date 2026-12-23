@@ -129,7 +129,8 @@ internal sealed partial class ActrRealmService(
         var replyStreams = streamMethods.Contains("register")
             && (permissions.Contains("host:service-stream") || permissions.Contains("host:service-stream.register"));
         var uploads = streamMethods.IsSupersetOf(["send", "closeUpload"])
-            && permissions.Contains("host:service-stream.send") && permissions.Contains("host:service-stream.closeUpload")
+            && (permissions.Contains("host:service-stream")
+                || (permissions.Contains("host:service-stream.send") && permissions.Contains("host:service-stream.closeUpload")))
             && metadata.ProgramCapabilities.Contains("host:service-stream.send");
         return new ActrRealmServicePlan(realm, front, archive, metadata.Routes.Select(route => route.Route).ToFrozenSet(StringComparer.Ordinal),
             service.Events?.Distinct(StringComparer.Ordinal).ToArray() ?? [], replyStreams, uploads);

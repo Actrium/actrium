@@ -58,16 +58,16 @@ struct FrontHostModule {
 impl FrontCapabilityManifest {
     fn program_capabilities(&self, required: &[String]) -> BTreeSet<String> {
         let mut grants = BTreeSet::from([SERVICE_CAPABILITY.to_owned()]);
-        if required
+        let declares_send = required
             .iter()
-            .any(|capability| capability == SERVICE_STREAM_SEND_CAPABILITY)
-            && ["service-stream", "host:service-stream"]
-                .into_iter()
-                .filter_map(|name| self.host_modules.get(name))
-                .filter_map(|module| module.rpc.as_deref())
-                .flatten()
-                .any(|method| method == "send")
-        {
+            .any(|name| name == SERVICE_STREAM_SEND_CAPABILITY || name == "host:service-stream");
+        let links_send = ["service-stream", "host:service-stream"]
+            .into_iter()
+            .filter_map(|name| self.host_modules.get(name))
+            .filter_map(|module| module.rpc.as_deref())
+            .flatten()
+            .any(|method| method == "send");
+        if declares_send && links_send {
             grants.insert(SERVICE_STREAM_SEND_CAPABILITY.to_owned());
         }
         grants
@@ -241,7 +241,6 @@ mod tests {
 
     #[test]
     fn stream_send_requires_both_front_declarations() {
-        let required = [SERVICE_STREAM_SEND_CAPABILITY.to_owned()];
         for (module, methods, allowed) in [
             ("service-stream", vec!["send".into()], true),
             ("host:service-stream", vec!["send".into()], true),
@@ -258,17 +257,22 @@ mod tests {
                     },
                 )]),
             };
-            assert_eq!(
-                manifest
-                    .program_capabilities(&required)
-                    .contains(SERVICE_STREAM_SEND_CAPABILITY),
-                allowed,
-            );
-            assert!(
-                !manifest
-                    .program_capabilities(&[])
-                    .contains(SERVICE_STREAM_SEND_CAPABILITY)
-            );
+            for declaration in [SERVICE_STREAM_SEND_CAPABILITY, "host:service-stream"] {
+                let grants = manifest.program_capabilities(&[declaration.to_owned()]);
+                assert_eq!(grants.contains(SERVICE_STREAM_SEND_CAPABILITY), allowed);
+                assert!(!grants.contains("host:service-stream"));
+            }
+            for denied in [
+                vec![],
+                vec!["host:service-stream.closeUpload".to_owned()],
+                vec!["service-stream".to_owned()],
+            ] {
+                assert!(
+                    !manifest
+                        .program_capabilities(&denied)
+                        .contains(SERVICE_STREAM_SEND_CAPABILITY)
+                );
+            }
         }
     }
 
