@@ -32,11 +32,7 @@ fn stream_bearer_env(package_sha256: &str, alias: &str) -> String {
     )
 }
 
-pub fn verify_artifact(
-    path: &Path,
-    expected: &Artifact,
-    expected_profile: Option<&str>,
-) -> Result<()> {
+fn publisher_key(expected: &Artifact) -> Result<VerifyingKey> {
     let key_bytes: [u8; 32] = STANDARD
         .decode(&expected.public_key)?
         .try_into()
@@ -46,6 +42,44 @@ pub fn verify_artifact(
         actr_pack::compute_key_id(&key_bytes) == expected.key_id,
         "Publisher key ID mismatch"
     );
+    Ok(key)
+}
+
+/// Verify a pre-opened OCI archive against the current deployment binding.
+pub fn verify_oci_artifact(
+    archive: actr_pack::oci::OciArchive,
+    expected: &Artifact,
+) -> Result<actr_pack::oci::VerifiedOciPackage> {
+    verify_oci(archive, expected, &publisher_key(expected)?)
+}
+
+fn verify_oci(
+    archive: actr_pack::oci::OciArchive,
+    expected: &Artifact,
+    key: &VerifyingKey,
+) -> Result<actr_pack::oci::VerifiedOciPackage> {
+    let verified = archive.verify(key, None)?;
+    ensure!(
+        hex::encode(verified.archive_digest()) == expected.sha256,
+        "archive SHA-256 mismatch"
+    );
+    ensure!(
+        verified.manifest().actr_type() == expected.actor_type,
+        "Actor type mismatch"
+    );
+    ensure!(
+        verified.manifest().workload.profile == "actr.container/1",
+        "Workload Profile mismatch"
+    );
+    Ok(verified)
+}
+
+pub fn verify_artifact(
+    path: &Path,
+    expected: &Artifact,
+    expected_profile: Option<&str>,
+) -> Result<()> {
+    let key = publisher_key(expected)?;
     let file = fs::File::open(path).with_context(|| format!("open package {}", path.display()))?;
     ensure!(
         file.metadata()?.len() <= actr_pack::MAX_ARCHIVE_BYTES,
@@ -53,19 +87,7 @@ pub fn verify_artifact(
     );
     if expected_profile == Some("actr.container/1") {
         let archive = actr_pack::oci::OciArchive::snapshot(file, Default::default())?;
-        let verified = archive.verify(&key, None)?;
-        ensure!(
-            hex::encode(verified.archive_digest()) == expected.sha256,
-            "archive SHA-256 mismatch"
-        );
-        ensure!(
-            verified.manifest().actr_type() == expected.actor_type,
-            "Actor type mismatch"
-        );
-        ensure!(
-            verified.manifest().workload.profile == "actr.container/1",
-            "Workload Profile mismatch"
-        );
+        verify_oci(archive, expected, &key)?;
         return Ok(());
     }
     let len = file.metadata()?.len();

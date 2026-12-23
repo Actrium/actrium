@@ -394,13 +394,17 @@ workloads with a protected launcher.
    through managed inventory. The filename travels only in the private
    inspection and deployment flows.
 
-Each start copies the source through a pinned file descriptor to private
+By default, each start copies the source through a pinned file descriptor to private
 workload storage, verifies that snapshot and uses it for launch. Allow space
 for the source, the private copy, temporary verification and OCI unpacking.
 The VM's package size limit and the workload storage budget must both cover
 the archive. A missing or altered source fails startup even when a previous
 copy exists. Restore the original signed file before retrying. To roll out a
 different digest, stage a separate file and update the template.
+
+Linux VM operators may instead [admit a sealed local archive](../asp-agent/deploy/verity.md)
+to avoid full copies and repeated scans of large signed resources during restart.
+The same deployment digest, Publisher trust and OCI limits still apply.
 
 ### Operator-approved confidential releases
 

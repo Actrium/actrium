@@ -289,7 +289,8 @@ mod tests {
         let mut mismatch = d.clone();
         mismatch.package.service.sha256 = "f".repeat(64);
         assert!(stage(root, root, "model.actr", &mismatch, u64::MAX).is_err());
-        let pinned = stage(root, root, "model.actr", &d, u64::MAX)?;
+        let (pinned, grants) = stage(root, root, "model.actr", &d, u64::MAX)?;
+        assert!(grants.is_none());
         fs::write(&f, b"bad")?;
         assert_eq!(fs::read(&pinned)?, bytes);
         assert!(stage(root, root, "model.actr", &d, u64::MAX).is_err());
@@ -297,6 +298,35 @@ mod tests {
         assert!(stage(root, root, "model.actr", &d, u64::MAX).is_err());
         std::os::unix::fs::symlink(pinned, &f)?;
         assert!(stage(root, root, "model.actr", &d, u64::MAX).is_err());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an operator-admitted signed OCI archive on fs-verity"]
+    fn verity_restart_checks_deployment_without_a_private_zip() -> Result<()> {
+        use crate::prepositioned::stage;
+        let cache = actr_pack::oci::verity::directory().context("missing verity directory")?;
+        let name = std::env::var("ACTR_TEST_VERITY_FILENAME")?;
+        let key = hex::decode(std::env::var("ACTR_TEST_VERITY_PUBLIC_HEX")?)?;
+        let (_, mut d) = fixture();
+        let service = &mut d.package.service;
+        service.actor_type = std::env::var("ACTR_TEST_VERITY_TYPE")?;
+        service.sha256 = std::env::var("ACTR_TEST_VERITY_SHA256")?;
+        service.key_id = actr_pack::compute_key_id(&key);
+        service.public_key = STANDARD.encode(key);
+        let state = tempfile::tempdir()?;
+        let private = state.path();
+        // The normal mutable staging root here is deliberately empty.
+        for _ in 0..2 {
+            let (file, grants) = stage(private, private, &name, &d, u64::MAX)?;
+            assert_eq!(file, cache.join(&name));
+            assert!(grants.is_some());
+            assert_eq!(fs::read_dir(private)?.count(), 0);
+        }
+        assert!(stage(private, private, &name, &d, 1).is_err());
+        d.package.service.sha256 = "0".repeat(64);
+        assert!(stage(private, private, &name, &d, u64::MAX).is_err());
         Ok(())
     }
 

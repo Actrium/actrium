@@ -1,6 +1,8 @@
 //! File-backed OCI package verification and writing.
 
 pub mod resources;
+#[cfg(target_os = "linux")]
+pub mod verity;
 pub mod writer;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -97,6 +99,7 @@ pub struct OciArchive {
     metadata: InspectedActrPackage,
     digest: [u8; 32],
     limits: OciLimits,
+    admitted: bool,
 }
 
 impl OciArchive {
@@ -120,6 +123,15 @@ impl OciArchive {
     ) -> Result<Self, PackError> {
         let limits = limits.capped();
         let (digest, _) = hash_and_copy(source, &mut file, limits.archive_bytes)?;
+        Self::from_file(file, digest, limits, false)
+    }
+
+    fn from_file(
+        mut file: File,
+        digest: [u8; 32],
+        limits: OciLimits,
+        admitted: bool,
+    ) -> Result<Self, PackError> {
         file.rewind()?;
         let reader = file.try_clone()?;
         let mut archive = open_zip(file)?;
@@ -130,6 +142,7 @@ impl OciArchive {
             metadata,
             digest,
             limits,
+            admitted,
         })
     }
 
@@ -164,7 +177,11 @@ impl OciArchive {
             // Only small resources can be requested through read_metadata.
             // Authenticate the rest in place in the private ZIP snapshot.
             if entry.role == "resource" && entry.size > MAX_MANIFEST as u64 {
-                copy_verified(source, io::sink(), entry)?;
+                // A sealed cache hit already authenticated this exact blob at
+                // admission. No deferred resource is exposed by this staging API.
+                if !self.admitted {
+                    copy_verified(source, io::sink(), entry)?;
+                }
             } else {
                 copy_verified(source, stage_file(staging.path(), &entry.path)?, entry)?;
             }

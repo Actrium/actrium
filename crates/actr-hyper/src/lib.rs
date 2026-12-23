@@ -801,7 +801,7 @@ impl Hyper {
         Ok(self)
     }
 
-    /// Verify a complete OCI package using a private file snapshot.
+    /// Verify a complete OCI package using an immutable cache entry or a private snapshot.
     pub async fn verify_oci_package(
         &self,
         path: impl AsRef<std::path::Path>,
@@ -809,6 +809,16 @@ impl Hyper {
     ) -> HyperResult<VerifiedOciPackage> {
         let path = path.as_ref().to_path_buf();
         let archive = tokio::task::spawn_blocking(move || {
+            #[cfg(target_os = "linux")]
+            if let Some(dir) = actr_pack::oci::verity::directory()
+                && path.parent() == Some(dir.as_path())
+            {
+                let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+                    actr_pack::PackError::InvalidPackage("invalid local archive name".into())
+                })?;
+                return actr_pack::oci::verity::open_cached(&dir, name, limits)
+                    .map(|(archive, _)| archive);
+            }
             actr_pack::oci::OciArchive::snapshot(std::fs::File::open(path)?, limits)
         })
         .await
