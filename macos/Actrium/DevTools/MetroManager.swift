@@ -5,7 +5,7 @@ import os.log
 private let logger = OSLog(subsystem: "com.actro.devtools", category: "Metro")
 
 enum ActriumRuntimePaths {
-    static let appGroupID = "group.io.actrium.actro"
+    static let appGroupID = "group.io.actrium"
 
     static var runtimePath: String {
         if let override = ProcessInfo.processInfo.environment["ACTRIUM_RUNTIME_PATH"],

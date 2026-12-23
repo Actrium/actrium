@@ -55,7 +55,7 @@ resolve_signing_identity() {
 }
 
 quit_actrium() {
-  swift "$repo_root/scripts/actrium/macos-app-instance.swift" quit io.actrium.actro
+  swift "$repo_root/scripts/actrium/macos-app-instance.swift" quit io.actrium.macos
 }
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -100,7 +100,7 @@ mv -f "$identity_tmp" "$identity_file"
 : > "$log_dir/stdout.log"
 : > "$log_dir/stderr.log"
 log stream --style compact --level debug \
-  --predicate 'subsystem == "io.actrium.actr" OR (subsystem == "io.actrium.actro" AND (eventMessage CONTAINS[c] "Realm Service" OR eventMessage CONTAINS[c] "DataStream"))' \
+  --predicate 'subsystem == "io.actrium.actr" OR (subsystem == "io.actrium.macos" AND (eventMessage CONTAINS[c] "Realm Service" OR eventMessage CONTAINS[c] "DataStream"))' \
   > "$log_dir/unified.log" 2>&1 &
 log_pid=$!
 trap 'kill "$log_pid" 2>/dev/null || true' EXIT
