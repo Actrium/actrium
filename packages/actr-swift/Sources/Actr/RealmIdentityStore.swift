@@ -73,23 +73,30 @@ public final class RealmIdentityStore: @unchecked Sendable {
         return id.uuidString
     }
 
-    private func adoptLegacyInstallationIfVerified() -> String? {
+    private func adoptLegacyInstallationIfVerified() throws -> String? {
         #if os(macOS)
         guard let legacyDirectory,
-              let legacyInstallation = try? readInstallationMarker(in: legacyDirectory),
-              let entries = try? FileManager.default.contentsOfDirectory(
-                  at: legacyDirectory,
-                  includingPropertiesForKeys: nil,
-                  options: [.skipsHiddenFiles]
-              ) else {
+              let legacyInstallation = try readInstallationMarker(in: legacyDirectory) else {
+            return nil
+        }
+        let entries: [URL]
+        do {
+            entries = try FileManager.default.contentsOfDirectory(
+                at: legacyDirectory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )
+        } catch {
             return nil
         }
         for entry in entries where entry.pathExtension == "identity" {
             let digest = entry.deletingPathExtension().lastPathComponent
             guard digest.count == 64,
                   let expectedPublicKey = try? Data(contentsOf: entry),
-                  expectedPublicKey.count == 32,
-                  var seed = readRawSeedForVerification(installation: legacyInstallation, digest: digest) else {
+                  expectedPublicKey.count == 32 else {
+                continue
+            }
+            guard var seed = try readRawSeedForVerification(installation: legacyInstallation, digest: digest) else {
                 continue
             }
             defer { seed.resetBytes(in: seed.startIndex..<seed.endIndex) }
@@ -102,18 +109,24 @@ public final class RealmIdentityStore: @unchecked Sendable {
         return nil
     }
 
-    private func readRawSeedForVerification(installation: String, digest: String) -> Data? {
+    private func readRawSeedForVerification(installation: String, digest: String) throws -> Data? {
         let (status, data) = readItem(account: installation + "." + digest, useDataProtection: true)
-        if status == errSecSuccess, let data, data.count == 32 {
-            return data
-        }
-        if status == errSecItemNotFound || status == errSecMissingEntitlement {
+        switch status {
+        case errSecSuccess:
+            return try validateSeed(data)
+        case errSecItemNotFound, errSecMissingEntitlement:
             let (legacyStatus, legacyData) = readItem(account: installation + "." + digest, useDataProtection: false)
-            if legacyStatus == errSecSuccess, let legacyData, legacyData.count == 32 {
-                return legacyData
+            switch legacyStatus {
+            case errSecSuccess:
+                return try validateSeed(legacyData)
+            case errSecItemNotFound:
+                return nil
+            default:
+                throw RealmMembershipError.KeyUnavailable
             }
+        default:
+            throw RealmMembershipError.KeyUnavailable
         }
-        return nil
     }
 
     private func locked<T>(_ body: (String) throws -> T) throws -> T {
@@ -129,7 +142,7 @@ public final class RealmIdentityStore: @unchecked Sendable {
         if let existing = try readInstallationMarker(in: directory) {
             installation = existing
         } else {
-            installation = adoptLegacyInstallationIfVerified() ?? UUID().uuidString
+            installation = try adoptLegacyInstallationIfVerified() ?? UUID().uuidString
             try Data(installation.utf8).write(to: marker, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             var marker = marker
             try marker.setResourceValues(values)
@@ -143,6 +156,19 @@ public final class RealmIdentityStore: @unchecked Sendable {
 
     private func record(_ realm: String) -> URL {
         directory.appendingPathComponent(realmDigest(realm) + ".identity")
+    }
+
+    private func protectedMarker(_ realm: String) -> URL {
+        directory.appendingPathComponent(realmDigest(realm) + ".protected")
+    }
+
+    private func markProtected(_ realm: String) {
+        #if os(macOS)
+        let marker = protectedMarker(realm)
+        if !FileManager.default.fileExists(atPath: marker.path) {
+            try? Data().write(to: marker, options: .atomic)
+        }
+        #endif
     }
 
     private func legacyRecord(_ realm: String) -> URL? {
@@ -202,7 +228,9 @@ public final class RealmIdentityStore: @unchecked Sendable {
         let (status, data) = readItem(installation, realm, useDataProtection: true)
         switch status {
         case errSecSuccess:
-            return try validateSeed(data)
+            let seed = try validateSeed(data)
+            markProtected(realm)
+            return seed
         case errSecItemNotFound:
             let (legacyStatus, legacyData) = readItem(installation, realm, useDataProtection: false)
             switch legacyStatus {
@@ -210,7 +238,21 @@ public final class RealmIdentityStore: @unchecked Sendable {
                 let seed = try validateSeed(legacyData)
                 let migrateStatus = addItem(seed, installation, realm, useDataProtection: true)
                 switch migrateStatus {
-                case errSecSuccess, errSecDuplicateItem, errSecMissingEntitlement:
+                case errSecSuccess:
+                    markProtected(realm)
+                    _ = keychain.deleteItem(query(installation, realm, useDataProtection: false) as CFDictionary)
+                    return seed
+                case errSecDuplicateItem:
+                    let (protectedStatus, protectedData) = readItem(installation, realm, useDataProtection: true)
+                    guard protectedStatus == errSecSuccess,
+                          let protectedSeed = try? validateSeed(protectedData),
+                          protectedSeed == seed else {
+                        throw RealmMembershipError.KeyUnavailable
+                    }
+                    markProtected(realm)
+                    _ = keychain.deleteItem(query(installation, realm, useDataProtection: false) as CFDictionary)
+                    return seed
+                case errSecMissingEntitlement:
                     return seed
                 default:
                     throw RealmMembershipError.KeyUnavailable
@@ -247,6 +289,7 @@ public final class RealmIdentityStore: @unchecked Sendable {
         let status = addItem(seed, installation, realm, useDataProtection: true)
         switch status {
         case errSecSuccess, errSecDuplicateItem:
+            markProtected(realm)
             return
         #if os(macOS)
         case errSecMissingEntitlement:
@@ -307,14 +350,22 @@ public final class RealmIdentityStore: @unchecked Sendable {
             guard status == errSecSuccess || status == errSecItemNotFound || status == errSecMissingEntitlement else {
                 throw RealmMembershipError.KeyUnavailable
             }
+            let recordExists = FileManager.default.fileExists(atPath: record(realm).path)
+            let protectedMarkerURL: URL? = protectedMarker(realm)
+            let protectedMarkerExists = protectedMarkerURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            let legacyMatchesInstallation = legacyDirectory.flatMap { try? readInstallationMarker(in: $0) } == installation
+            let legacyRecordURL = legacyMatchesInstallation ? legacyRecord(realm) : nil
+            let legacyRecordExists = legacyRecordURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            // If this identity is known to have a Data Protection Keychain copy and
+            // we cannot access Data Protection Keychain, fail before touching any
+            // legacy copy or on-disk record.
+            if status == errSecMissingEntitlement && protectedMarkerExists {
+                throw RealmMembershipError.KeyUnavailable
+            }
             let legacyStatus = keychain.deleteItem(query(installation, realm, useDataProtection: false) as CFDictionary)
             guard legacyStatus == errSecSuccess || legacyStatus == errSecItemNotFound else {
                 throw RealmMembershipError.KeyUnavailable
             }
-            let recordExists = FileManager.default.fileExists(atPath: record(realm).path)
-            let legacyMatchesInstallation = legacyDirectory.flatMap { try? readInstallationMarker(in: $0) } == installation
-            let legacyRecordURL = legacyMatchesInstallation ? legacyRecord(realm) : nil
-            let legacyRecordExists = legacyRecordURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
             // If Data Protection Keychain is inaccessible and no legacy item was
             // deleted, deletion cannot be established — preserve any on-disk record
             // and fail rather than letting a signed build later resurrect the key.
@@ -327,11 +378,16 @@ public final class RealmIdentityStore: @unchecked Sendable {
                 throw RealmMembershipError.KeyUnavailable
             }
             let recordExists = FileManager.default.fileExists(atPath: record(realm).path)
+            let protectedMarkerURL: URL? = nil
+            let protectedMarkerExists = false
             let legacyRecordURL: URL? = nil
             let legacyRecordExists = false
             #endif
             if recordExists {
                 try FileManager.default.removeItem(at: record(realm))
+            }
+            if let protectedMarkerURL, protectedMarkerExists {
+                try FileManager.default.removeItem(at: protectedMarkerURL)
             }
             if let legacyRecordURL, legacyRecordExists {
                 try FileManager.default.removeItem(at: legacyRecordURL)

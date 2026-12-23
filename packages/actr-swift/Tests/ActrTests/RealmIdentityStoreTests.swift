@@ -268,6 +268,94 @@ struct RealmIdentityStoreTests {
             realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
         )
         #expect(legacyReplacement.keyId() != legacyOriginal.keyId())
+
+        // Migrated identity (legacy-only -> opened with entitled build -> forgetForRejoin
+        // from unentitled build) must fail closed and preserve records, even if a legacy
+        // copy somehow remained alongside the protected copy.
+        let migratedBundle = "io.actrium.migrated"
+        let migratedRecordURL = support
+            .appendingPathComponent(migratedBundle)
+            .appendingPathComponent("ActrRealmIdentities")
+            .appendingPathComponent(digest + ".identity")
+        let migratedUnentitled = RealmIdentityStore(
+            supportDirectory: support,
+            bundleId: migratedBundle,
+            keychain: keychainState.backend(allowDataProtection: false)
+        )
+        let migratedOriginal = try migratedUnentitled.membership(
+            realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        let migratedEntitled = RealmIdentityStore(
+            supportDirectory: support,
+            bundleId: migratedBundle,
+            keychain: keychainState.backend(allowDataProtection: true)
+        )
+        let migratedAfterOpen = try migratedEntitled.membership(
+            realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        #expect(migratedAfterOpen.keyId() == migratedOriginal.keyId())
+        #expect(keychainState.protectedCount(service: migratedBundle + ".realm-client") == 1)
+        #expect(keychainState.legacyCount(service: migratedBundle + ".realm-client") == 0)
+
+        do {
+            try migratedUnentitled.forgetForRejoin(realm: realm)
+            Issue.record("forgetForRejoin must fail when a migrated protected key cannot be cleared")
+        } catch RealmMembershipError.KeyUnavailable { }
+        #expect(FileManager.default.fileExists(atPath: migratedRecordURL.path))
+        let migratedStillIntact = try migratedEntitled.membership(
+            realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        #expect(migratedStillIntact.keyId() == migratedOriginal.keyId())
+    }
+
+    @Test func macOSTransientKeychainErrorDuringUpgradeDoesNotBypassLegacyIdentity() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
+
+        let keychainState = MockKeychainState()
+        let bundleId = "io.actrium.upgrade-retry"
+        let realm = "retry@example.com"
+        let legacyDir = support.appendingPathComponent("ActrRealmIdentities", isDirectory: true)
+        let newMarker = support
+            .appendingPathComponent(bundleId)
+            .appendingPathComponent("ActrRealmIdentities/installation")
+
+        // Create a pre-upgrade identity in the shared legacy directory and Legacy Keychain.
+        let preUpgrade = RealmIdentityStore(
+            directory: legacyDir,
+            service: bundleId + ".realm-client",
+            legacyDirectory: nil,
+            keychain: keychainState.backend(allowDataProtection: false)
+        )
+        let original = try preUpgrade.membership(
+            realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+
+        // First upgrade attempt hits a transient Keychain access failure
+        // (errSecInteractionNotAllowed): it must fail without writing a fresh
+        // installation marker.
+        keychainState.setCopyMatchingOverride(errSecInteractionNotAllowed)
+        let upgraded = RealmIdentityStore(
+            supportDirectory: support,
+            bundleId: bundleId,
+            keychain: keychainState.backend(allowDataProtection: true)
+        )
+        do {
+            _ = try upgraded.membership(
+                realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+            )
+            Issue.record("transient Keychain failure must throw")
+        } catch RealmMembershipError.KeyUnavailable { }
+        #expect(!FileManager.default.fileExists(atPath: newMarker.path))
+
+        // Restoring Keychain access and retrying must adopt the legacy installation
+        // and preserve the original keyId.
+        keychainState.setCopyMatchingOverride(nil)
+        let recovered = try upgraded.membership(
+            realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        #expect(recovered.keyId() == original.keyId())
+        #expect(FileManager.default.fileExists(atPath: newMarker.path))
     }
     #endif
 }
@@ -282,6 +370,13 @@ private final class MockKeychainState: @unchecked Sendable {
     private let lock = NSLock()
     private var protectedItems: [Key: Data] = [:]
     private var legacyItems: [Key: Data] = [:]
+    private var copyMatchingOverride: OSStatus?
+
+    func setCopyMatchingOverride(_ status: OSStatus?) {
+        lock.lock()
+        defer { lock.unlock() }
+        copyMatchingOverride = status
+    }
 
     func protectedCount(service: String) -> Int {
         lock.lock()
@@ -300,6 +395,9 @@ private final class MockKeychainState: @unchecked Sendable {
             copyMatching: { [self] query, result in
                 lock.lock()
                 defer { lock.unlock() }
+                if let override = copyMatchingOverride {
+                    return override
+                }
                 guard let dict = query as? [String: Any],
                       let key = extractKey(dict) else { return errSecParam }
                 let isProtected = (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true
