@@ -124,7 +124,236 @@ struct RealmIdentityStoreTests {
         #expect(deleted == errSecSuccess)
         #expect(throws: (any Error).self) { try member(a) }
     }
+
+    #if os(macOS)
+    @Test func macOSSameBundleUpgradeRetainsKeyIdAndDifferentBundleStaysIsolated() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
+
+        let keychainState = MockKeychainState()
+        let oldBundle = "io.actrium.previous"
+        let newBundle = "io.actrium.macos"
+        let legacyDir = support.appendingPathComponent("ActrRealmIdentities", isDirectory: true)
+
+        // Simulate a pre-upgrade macOS install storing its identity in the shared
+        // Application Support/ActrRealmIdentities directory and Legacy Login Keychain.
+        let preUpgradeStore = RealmIdentityStore(
+            directory: legacyDir,
+            service: oldBundle + ".realm-client",
+            legacyDirectory: nil,
+            keychain: keychainState.backend(allowDataProtection: false)
+        )
+        let realmA = "alpha@example.com"
+        let realmB = "beta@example.com"
+        let originalA = try preUpgradeStore.membership(
+            realm: realmA, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        let originalB = try preUpgradeStore.membership(
+            realm: realmB, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        let legacyInstallation = try String(
+            contentsOf: legacyDir.appendingPathComponent("installation"), encoding: .utf8
+        )
+
+        // 1. Same-bundle upgrade adopts the verified legacy installation and retains keyId
+        //    for existing realms while migrating the seed to Data Protection Keychain.
+        let upgradedSameBundle = RealmIdentityStore(
+            supportDirectory: support,
+            bundleId: oldBundle,
+            keychain: keychainState.backend(allowDataProtection: true)
+        )
+        let retainedA = try upgradedSameBundle.membership(
+            realm: realmA, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        let retainedB = try upgradedSameBundle.membership(
+            realm: realmB, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        #expect(retainedA.keyId() == originalA.keyId())
+        #expect(retainedB.keyId() == originalB.keyId())
+        let adoptedInstallation = try String(
+            contentsOf: support
+                .appendingPathComponent(oldBundle)
+                .appendingPathComponent("ActrRealmIdentities/installation"),
+            encoding: .utf8
+        )
+        #expect(adoptedInstallation == legacyInstallation)
+        #expect(keychainState.protectedCount(service: oldBundle + ".realm-client") == 2)
+
+        // 2. A different bundle ID must NOT adopt the old bundle's installation or collide
+        //    with its .identity files.
+        let differentBundle = RealmIdentityStore(
+            supportDirectory: support,
+            bundleId: newBundle,
+            keychain: keychainState.backend(allowDataProtection: true)
+        )
+        let isolatedA = try differentBundle.membership(
+            realm: realmA, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        #expect(isolatedA.keyId() != originalA.keyId())
+        let newInstallation = try String(
+            contentsOf: support
+                .appendingPathComponent(newBundle)
+                .appendingPathComponent("ActrRealmIdentities/installation"),
+            encoding: .utf8
+        )
+        #expect(newInstallation != legacyInstallation)
+    }
+
+    @Test func macOSForgetForRejoinFailsClosedWhenProtectedKeyIsInaccessible() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
+
+        let keychainState = MockKeychainState()
+        let bundleId = "io.actrium.macos"
+        let realm = "protected@example.com"
+        let digest = SHA256.hash(data: Data(realm.utf8)).map { String(format: "%02x", $0) }.joined()
+        let recordURL = support
+            .appendingPathComponent(bundleId)
+            .appendingPathComponent("ActrRealmIdentities")
+            .appendingPathComponent(digest + ".identity")
+
+        // Signed build creates a Data Protection Keychain identity.
+        let signedStore = RealmIdentityStore(
+            supportDirectory: support,
+            bundleId: bundleId,
+            keychain: keychainState.backend(allowDataProtection: true)
+        )
+        let original = try signedStore.membership(
+            realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        #expect(FileManager.default.fileExists(atPath: recordURL.path))
+        #expect(keychainState.protectedCount(service: bundleId + ".realm-client") == 1)
+        #expect(keychainState.legacyCount(service: bundleId + ".realm-client") == 0)
+
+        // Unentitled build with the same bundle ID cannot delete the protected key:
+        // forgetForRejoin must fail and preserve the on-disk record.
+        let unentitledStore = RealmIdentityStore(
+            supportDirectory: support,
+            bundleId: bundleId,
+            keychain: keychainState.backend(allowDataProtection: false)
+        )
+        do {
+            try unentitledStore.forgetForRejoin(realm: realm)
+            Issue.record("forgetForRejoin must fail when protected key cannot be deleted")
+        } catch RealmMembershipError.KeyUnavailable { }
+        #expect(FileManager.default.fileExists(atPath: recordURL.path))
+
+        // Returning to the signed build sees the untouched identity.
+        let afterFailedReset = try signedStore.membership(
+            realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        #expect(afterFailedReset.keyId() == original.keyId())
+
+        // Signed build can legitimately forget and generate a new identity.
+        try signedStore.forgetForRejoin(realm: realm)
+        #expect(!FileManager.default.fileExists(atPath: recordURL.path))
+        let replacement = try signedStore.membership(
+            realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        #expect(replacement.keyId() != original.keyId())
+
+        // Legacy-only installation (created without Data Protection entitlement) can still
+        // be forgotten cleanly from an unentitled build.
+        let legacyBundle = "io.actrium.legacy-only"
+        let legacyOnlyStore = RealmIdentityStore(
+            supportDirectory: support,
+            bundleId: legacyBundle,
+            keychain: keychainState.backend(allowDataProtection: false)
+        )
+        let legacyOriginal = try legacyOnlyStore.membership(
+            realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        try legacyOnlyStore.forgetForRejoin(realm: realm)
+        let legacyReplacement = try legacyOnlyStore.membership(
+            realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        #expect(legacyReplacement.keyId() != legacyOriginal.keyId())
+    }
+    #endif
 }
+
+#if os(macOS)
+private final class MockKeychainState: @unchecked Sendable {
+    private struct Key: Hashable {
+        let service: String
+        let account: String
+    }
+
+    private let lock = NSLock()
+    private var protectedItems: [Key: Data] = [:]
+    private var legacyItems: [Key: Data] = [:]
+
+    func protectedCount(service: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return protectedItems.keys.filter { $0.service == service }.count
+    }
+
+    func legacyCount(service: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return legacyItems.keys.filter { $0.service == service }.count
+    }
+
+    func backend(allowDataProtection: Bool) -> RealmIdentityKeychain {
+        RealmIdentityKeychain(
+            copyMatching: { [self] query, result in
+                lock.lock()
+                defer { lock.unlock() }
+                guard let dict = query as? [String: Any],
+                      let key = extractKey(dict) else { return errSecParam }
+                let isProtected = (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true
+                if isProtected {
+                    guard allowDataProtection else { return errSecMissingEntitlement }
+                    guard let data = protectedItems[key] else { return errSecItemNotFound }
+                    result?.pointee = data as CFTypeRef
+                    return errSecSuccess
+                }
+                guard let data = legacyItems[key] else { return errSecItemNotFound }
+                result?.pointee = data as CFTypeRef
+                return errSecSuccess
+            },
+            addItem: { [self] query, _ in
+                lock.lock()
+                defer { lock.unlock() }
+                guard let dict = query as? [String: Any],
+                      let key = extractKey(dict),
+                      let data = dict[kSecValueData as String] as? Data else { return errSecParam }
+                let isProtected = (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true
+                if isProtected {
+                    guard allowDataProtection else { return errSecMissingEntitlement }
+                    if protectedItems[key] != nil { return errSecDuplicateItem }
+                    protectedItems[key] = data
+                    return errSecSuccess
+                }
+                if legacyItems[key] != nil { return errSecDuplicateItem }
+                legacyItems[key] = data
+                return errSecSuccess
+            },
+            deleteItem: { [self] query in
+                lock.lock()
+                defer { lock.unlock() }
+                guard let dict = query as? [String: Any],
+                      let key = extractKey(dict) else { return errSecParam }
+                let isProtected = (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true
+                if isProtected {
+                    guard allowDataProtection else { return errSecMissingEntitlement }
+                    return protectedItems.removeValue(forKey: key) != nil ? errSecSuccess : errSecItemNotFound
+                }
+                return legacyItems.removeValue(forKey: key) != nil ? errSecSuccess : errSecItemNotFound
+            }
+        )
+    }
+
+    private func extractKey(_ dict: [String: Any]) -> Key? {
+        guard let service = dict[kSecAttrService as String] as? String,
+              let account = dict[kSecAttrAccount as String] as? String else {
+            return nil
+        }
+        return Key(service: service, account: account)
+    }
+}
+#endif
 
 private final class MembershipWorkload: Workload, @unchecked Sendable {
     func onStart(ctx: Context) async throws {}
