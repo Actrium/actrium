@@ -68,6 +68,15 @@ pub(super) async fn prepare(
         .context("missing OCI metadata")?;
     let mut key = Sha256::new();
     key.update(b"actr-oci-rootfs-v1\0");
+    let gpu = package
+        .manifest()
+        .host
+        .required_capabilities
+        .iter()
+        .any(|c| c == actr_pack::oci::STANDARD_CUDA);
+    if gpu {
+        key.update(b"standard-cuda-v1");
+    }
     key.update(workload.digest.as_bytes());
     key.update(uid.to_le_bytes());
     key.update(gid.to_le_bytes());
@@ -194,6 +203,11 @@ pub(super) async fn prepare(
         let prepared = output.join("rootfs");
         for path in ["proc", "dev", "tmp", "run/actr", "data"] {
             ensure_directory(&prepared, path)?;
+        }
+        if gpu {
+            for path in ["usr", "opt", "etc", "run/driver"] {
+                ensure_directory(&prepared, path)?;
+            }
         }
         check_entry(&prepared, &workload.args[0])?;
         fs::rename(&prepared, &rootfs)?;

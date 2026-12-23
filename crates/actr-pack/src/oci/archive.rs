@@ -1075,6 +1075,21 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_cuda_is_separate_and_requires_read_only_data() {
+        use crate::oci::{DATA_READ_ONLY, GPU_CUDA, STANDARD_CUDA, validate_oci_manifest};
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = image_fixture(dir.path(), format!("sha256:{}", "a".repeat(64)));
+        m.host.required_capabilities.push(STANDARD_CUDA.into());
+        assert!(validate_oci_manifest(&m).is_err());
+        m.host.required_capabilities.push(DATA_READ_ONLY.into());
+        validate_oci_manifest(&m).unwrap();
+        m.host.required_capabilities.push(GPU_CUDA.into());
+        assert!(validate_oci_manifest(&m).is_err());
+        m.host.required_capabilities.retain(|c| c != STANDARD_CUDA);
+        validate_oci_manifest(&m).unwrap();
+    }
+
+    #[test]
     fn verifies_the_same_snapshot_and_registers_its_signed_manifest() {
         let folder = tempfile::tempdir().unwrap();
         let key = SigningKey::from_bytes(&[7; 32]);

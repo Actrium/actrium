@@ -37,6 +37,8 @@ pub struct Inspection {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Metadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard_gpu: Option<StandardGpu>,
     pub sha256: String,
     pub size: u64,
     pub manifest: String,
@@ -52,7 +54,15 @@ pub struct Report {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct StandardGpu {
+    pub model: String,
+    pub memory_mib: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PoolPackage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard_gpu: Option<StandardGpu>,
     pub size: u64,
     pub pool_id: Uuid,
     pub href: String,
@@ -78,6 +88,21 @@ impl Metadata {
         )?;
         let (m, _) = self.parse()?;
         m.validate()?;
+        let requested = m
+            .host
+            .required_capabilities
+            .iter()
+            .any(|c| c == actr_pack::oci::STANDARD_CUDA);
+        ensure!(
+            requested == self.standard_gpu.is_some(),
+            "GPU inspection does not match the manifest"
+        );
+        if let Some(gpu) = &self.standard_gpu {
+            ensure!(
+                gpu.memory_mib > 0 && !gpu.model.is_empty() && gpu.model.len() <= 96,
+                "invalid GPU inventory"
+            );
+        }
         let key_id = actr_pack::compute_key_id(&request.key);
         ensure!(
             m.signature.key_id == key_id
