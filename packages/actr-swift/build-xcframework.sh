@@ -303,7 +303,7 @@ write_framework_info_plist() {
       return 1
       ;;
   esac
-  cat > "${plist_path}" <<PLIST
+  cat > "${plist_path}" <<PLIST || return 1
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -333,10 +333,10 @@ write_framework_info_plist() {
 </dict>
 </plist>
 PLIST
-  plutil -lint "${plist_path}" >/dev/null
+  plutil -lint "${plist_path}" >/dev/null || return 1
   local actual_platform actual_min_os
-  actual_platform="$(plutil -extract CFBundleSupportedPlatforms.0 raw -o - "${plist_path}")"
-  actual_min_os="$(plutil -extract "${min_os_key}" raw -o - "${plist_path}")"
+  actual_platform="$(plutil -extract CFBundleSupportedPlatforms.0 raw -o - "${plist_path}")" || return 1
+  actual_min_os="$(plutil -extract "${min_os_key}" raw -o - "${plist_path}")" || return 1
   if [[ "${actual_platform}" != "${platform}" || "${actual_min_os}" != "${min_os_version}" ]]; then
     echo "ERROR: generated ${plist_path} failed metadata verification (platform='${actual_platform}', ${min_os_key}='${actual_min_os}')" >&2
     return 1
@@ -373,17 +373,17 @@ create_macos_dylib_framework() {
     "${fw}/Versions/A/${FRAMEWORK_NAME}"
 
   cp "${HEADERS_DIR}/actrFFI.h" "${fw}/Versions/A/Headers/"
-  write_framework_modulemap "${fw}/Versions/A/Modules/module.modulemap"
-  write_framework_info_plist "${fw}/Versions/A/Resources/Info.plist" "MacOSX"
+  write_framework_modulemap "${fw}/Versions/A/Modules/module.modulemap" || { rm -rf "${staging}"; return 1; }
+  write_framework_info_plist "${fw}/Versions/A/Resources/Info.plist" "MacOSX" || { rm -rf "${staging}"; return 1; }
 
-  (cd "${fw}/Versions" && ln -sfh A Current)
+  (cd "${fw}/Versions" && ln -sfh A Current) || { rm -rf "${staging}"; return 1; }
   (cd "${fw}" \
     && ln -sfh "Versions/Current/${FRAMEWORK_NAME}" "${FRAMEWORK_NAME}" \
     && ln -sfh Versions/Current/Headers Headers \
     && ln -sfh Versions/Current/Modules Modules \
-    && ln -sfh Versions/Current/Resources Resources)
+    && ln -sfh Versions/Current/Resources Resources) || { rm -rf "${staging}"; return 1; }
 
-  codesign --force -s - "${fw}"
+  codesign --force -s - "${fw}" || { rm -rf "${staging}"; return 1; }
   echo "${fw}"
 }
 
@@ -403,10 +403,10 @@ create_ios_dylib_framework() {
     -id "@rpath/${FRAMEWORK_NAME}.framework/${FRAMEWORK_NAME}" \
     "${fw}/${FRAMEWORK_NAME}"
   cp "${HEADERS_DIR}/actrFFI.h" "${fw}/Headers/"
-  write_framework_modulemap "${fw}/Modules/module.modulemap"
-  write_framework_info_plist "${fw}/Info.plist" "${platform}"
+  write_framework_modulemap "${fw}/Modules/module.modulemap" || { rm -rf "${staging}"; return 1; }
+  write_framework_info_plist "${fw}/Info.plist" "${platform}" || { rm -rf "${staging}"; return 1; }
 
-  codesign --force -s - "${fw}"
+  codesign --force -s - "${fw}" || { rm -rf "${staging}"; return 1; }
   echo "${fw}"
 }
 
