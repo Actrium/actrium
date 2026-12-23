@@ -67,14 +67,7 @@ struct PhoneSafariToolbar: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.top, 8)
             .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
-            .background(
-                (tab?.isPhoneStartPage == true
-                    ? ActriumTheme.workspaceBackground
-                    : Color(.systemBackground))
-                .ignoresSafeArea(edges: .bottom)
-            )
         }
         .overlay(alignment: .bottomLeading) {
             if isMenuPresented {
