@@ -279,16 +279,16 @@ Wasmtime 默认每消耗 1,000,000 fuel 让出执行权。Host 可配置
 | `profile` | Actr Host 所实现的带版本运行 Profile。 |
 | `api` | Package 可接受的 Actr Host API 版本范围。 |
 
-它还可以包含：
+以 `keel.guest/1` 为例，以下声明要求服务调用、事件订阅和界面渲染，并将本地存储列为可选能力。
 
 ```toml
 required-capabilities = [
-  "actr.call",
-  "actr.tell",
+  "host:service.call",
+  "host:service.on",
   "ui.render",
 ]
 optional-capabilities = [
-  "actr.storage",
+  "host:local-storage",
 ]
 ```
 
@@ -700,11 +700,11 @@ contract = "contracts/notes.json"
 profile = "actr.host/1"
 api = "^1.0.0"
 required-capabilities = [
-  "actr.call",
-  "actr.tell",
+  "host:service.call",
+  "host:service.on",
   "ui.render",
 ]
-optional-capabilities = ["actr.storage"]
+optional-capabilities = ["host:local-storage"]
 
 [dependencies.sync]
 actr = "acme.com/notes-sync"

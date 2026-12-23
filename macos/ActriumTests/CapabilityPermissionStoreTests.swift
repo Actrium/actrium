@@ -103,7 +103,7 @@ final class CapabilityPermissionStoreTests: XCTestCase {
                 tabId: tabId,
                 appId: appId,
                 version: "1.0.0",
-                declaredCapabilities: ["service"]
+                declaredCapabilities: ["host:service"]
             )
         )
         let data = try XCTUnwrap(json.data(using: .utf8))

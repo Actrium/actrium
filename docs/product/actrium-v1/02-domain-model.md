@@ -306,8 +306,9 @@ original business payload without a JSON wrapper. The Front workload accepts
 the event only when its authenticated caller is the Service ActrId selected by
 Realm discovery and the route is present in the Front's signed capability
 manifest. The Host then delivers `{ event, payloadBase64 }` to the Guest.
-`service.on` does not expose a general Guest-to-Service Tell capability:
-`service.tell` remains a separate, unimplemented capability.
+The Front declares `host:service.call` for RPCs and `host:service.on` for event
+subscriptions. Subscribing does not authorize outgoing Tell messages.
+The separate `host:service.tell` capability remains unimplemented.
 
 A Service normally learns a Front's ActrId from `Context::caller_id()` while
 handling one of its business RPCs. It can later publish to that Front with

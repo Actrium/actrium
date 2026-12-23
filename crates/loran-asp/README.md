@@ -38,6 +38,7 @@ cargo build --locked --release -p actr-framework --example asp_echo_oci \
   --features oci-guest --target x86_64-unknown-linux-musl
 ```
 
+Use Python 3.11 or later to read the Echo Front capabilities from its TOML manifest.
 Stage the built-in release with a Publisher identity accepted by the target
 Loran. The signing key is used only on the build host. The build script reuses
 the workspace Echo Component and Actrium Echo UI, packs each matching pair,
@@ -55,9 +56,13 @@ python3 crates/loran-asp/deploy/build-bundled-echo.py \
   --oci-architecture amd64 --output crates/loran-asp/deploy/catalog
 ```
 
+To check both generated Front manifests without signing, run
+`python3 crates/loran-asp/deploy/test_build_bundled_echo.py` after installing the Bun dependencies.
+
 Before preparing a named built-in Service, publish the same signed Service
 archive on the configured Loran origin with its Publisher release signer.
 ASP requires a matching signed Package Profile even for an empty form.
+
 The published catalog maps each release to immutable archive bytes. Preserve
 previous releases in the catalog and image while any deployment depends on
 their digests. For a WASM-only staging run, omit the OCI guest options.

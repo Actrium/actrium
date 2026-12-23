@@ -91,7 +91,7 @@ resolves the running Service Actr of the selected type over the Realm network.
 
 ```text
 Echo Keel Guest
-  -> Actrium `actr.call` Host capability
+  -> Actrium `host:service.call` Host capability
   -> loopback-only client Actr Host
   -> Loran discovery and signaling
   -> WebRTC
@@ -113,7 +113,7 @@ The runner builds all three signed `.actr` packages, starts Loran and the two Ac
 Hosts, verifies one real echo call, builds Actrium, and opens the Echo UI package.
 Use `--no-open` for a non-interactive build and end-to-end verification.
 
-The Guest package declares the `actr.call` Host capability in `app/manifest.toml`.
+The Guest package declares the `host:service.call` Host capability in `app/manifest.toml`.
 Its only Actr-specific knowledge is the Echo protobuf wire format and the
 route key `echo.EchoService.Echo`.
 
