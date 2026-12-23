@@ -3,6 +3,7 @@ name: Runtime Publisher Key Isolation
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - .github/workflows/ci-runtime-key-isolation.yml
       - tests/e2e/actr/package-runtime-echo/lib/runtime-isolation.py
@@ -12,6 +13,10 @@ on:
       - .github/workflows/ci-runtime-key-isolation.yml
       - tests/e2e/actr/package-runtime-echo/lib/runtime-isolation.py
       - tests/e2e/actr/package-runtime-echo/test_runtime_isolation.py
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

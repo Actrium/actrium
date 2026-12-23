@@ -361,6 +361,45 @@ class CiTargetsTest(unittest.TestCase):
         self.assertTrue(targets["rust_core"])
         self.assertIn(f"loran_deploy_lock:{path}", reasons)
 
+    def test_non_gate_github_paths_leave_other_paths_in_control(self) -> None:
+        exempt_paths = (
+            ".github/workflows/android-verify.yml",
+            ".github/workflows/ci-oci.yml",
+            ".github/workflows/keel-ci.yml",
+            ".github/workflows/pr-lint.yml",
+            ".github/scripts/verify_android_apk.sh",
+            ".github/scripts/verify_windows_installer.ps1",
+        )
+        macos = "macos/ActriumViewService/RendererLayerHosting.swift"
+        for path in exempt_paths:
+            for base_paths in ([], [macos]):
+                with self.subTest(path=path, base_paths=base_paths):
+                    expected = ci_targets.detect_targets(base_paths, full_run=False)
+                    self.assertEqual(ci_targets.detect_targets([path, *base_paths], full_run=False), expected)
+                    self.assertEqual(ci_targets.detect_targets([*base_paths, path], full_run=False), expected)
+
+    def test_macos_dmg_verifier_targets_only_macos_host(self) -> None:
+        path = ".github/scripts/verify_macos_dmg.sh"
+        targets, reasons = ci_targets.detect_targets([path], full_run=False)
+
+        self.assertTrue(targets["macos_host"])
+        self.assertTrue(targets["release_related"])
+        for name, enabled in targets.items():
+            if name not in ("macos_host", "release_related"):
+                self.assertFalse(enabled, f"unexpected target enabled: {name}")
+        self.assertEqual(reasons, [f"macos_host:{path}"])
+
+    def test_core_ci_paths_preserve_full_triggers(self) -> None:
+        for path in (
+            ".github/scripts/ci_targets.py",
+            ".github/scripts/ci_gate_test.py",
+            ".github/workflows/ci-gate.yml",
+        ):
+            with self.subTest(path=path):
+                targets, reasons = ci_targets.detect_targets([path], full_run=False)
+                self.assertTrue(all(targets.values()))
+                self.assertIn(f"full_trigger:{path}", reasons)
+
 
 if __name__ == "__main__":
     unittest.main()
