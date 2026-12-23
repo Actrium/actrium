@@ -2289,7 +2289,15 @@ struct MainWindowTabsView: View {
 
     private func activeAddressRegion(for tab: Tab) -> some View {
         HStack(spacing: 7) {
-            tabIdentityIcon(for: tab)
+            if viewModel.canOpenDiscovery(for: tab) {
+                Button { viewModel.openDiscovery(for: tab.id) } label: {
+                    tabIdentityIcon(for: tab)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open ACTR Discovery")
+            } else {
+                tabIdentityIcon(for: tab)
+            }
 
             activeAddressField
                 .frame(minWidth: 44, maxWidth: .infinity)
@@ -2626,9 +2634,7 @@ private struct HoverIconButton: View {
 /// Web Tabs show their favicon; while loading, Chrome-style progress rotates
 /// around the favicon instead of occupying the Tab's bottom border.
 /// Transport-security badge drawn ahead of the current tab's icon. The artwork
-/// is the design's own vector shield (outlined shield with a check), tinted per
-/// state: dark green very safe and clean, light green safe with caveats, yellow
-/// warning, grey unknown. Only the current tab renders it.
+/// uses the same four security colors as the tab ring.
 private struct TabSecurityBadge: View {
     let state: TabSecurityState
 
@@ -2670,6 +2676,8 @@ private struct TabSecurityBadge: View {
         case .trusted: "Secure connection"
         case .fair: "Secure connection with insecure content"
         case .warning: "Not secure: plain HTTP"
+        case .danger: "Danger"
+        case .unavailable: "Unavailable"
         case .unknown: "Connection security not determined yet"
         }
     }
@@ -2692,21 +2700,31 @@ private struct TabIdentityIcon: View {
     @State private var stopOrbitTask: Task<Void, Never>?
     @State private var isHovered = false
 
+    @ObservedObject private var bindings = RealmServiceBindings.shared
+
+    private var securityState: TabSecurityState {
+        tab.securityBadgeState(assurance: bindings.badges[tab.id])
+    }
+
     private var ringColor: Color {
-        AppColors.securityBadgeColor(for: tab.securityState)
+        AppColors.securityBadgeColor(for: securityState)
     }
 
     private var securityLabel: String {
-        switch tab.securityState {
+        switch securityState {
         case .trusted: "Safe"
         case .fair: "Fair"
         case .warning: "Alert"
+        case .danger: "Danger"
+        case .unavailable: "Unavailable"
         case .unknown: "Unknown"
         }
     }
 
     private var expandedCapsuleWidth: CGFloat {
-        switch tab.securityState {
+        switch securityState {
+        case .unavailable: 92
+        case .danger: 62
         case .unknown: 68
         case .warning: 52
         case .trusted, .fair: 50
