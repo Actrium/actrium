@@ -150,47 +150,8 @@
     "examples/actrium/echo/run-macos.sh": {
       "actro://": 1
     },
-    "ios/Actrium.xcodeproj/project.pbxproj": {
-      "io.actrium.actro.ios": 2
-    },
-    "ios/Actrium/App/BrowserDataModule.swift": {
-      "io.actrium.actro.browser-data-module": 1
-    },
-    "ios/Actrium/Database/BrowserDataRepository.swift": {
-      "Actro": 1,
-      "actro:": 1
-    },
-    "ios/Actrium/Database/BrowserSyncCredentialsProvider.swift": {
-      "com.actrium.actro.browserSync": 1,
-      "com.actrium.actro.browserSync.deviceId": 1,
-      "com.actrium.actro.browserSync.session": 1,
-      "io.actrium.actro": 1
-    },
-    "ios/Actrium/Database/DatabaseManager.swift": {
-      "Actro": 1,
-      "actro.db": 1
-    },
     "ios/Actrium/Info.plist": {
-      "actro": 1,
-      "io.actrium.actro.ios": 1
-    },
-    "ios/Actrium/Manager/LoginManager.swift": {
-      "Actro.globalUserInfo": 1
-    },
-    "ios/Actrium/Manager/UserInfoManager.swift": {
-      "com.actrium.actro.userInfo": 1
-    },
-    "ios/Scripts/QUICKSTART.md": {
-      "com.actrium.actro": 1
-    },
-    "ios/Scripts/QUICKSTART.zh.md": {
-      "com.actrium.actro": 1
-    },
-    "ios/Scripts/TESTFLIGHT_README.md": {
-      "com.actrium.actro": 1
-    },
-    "ios/Scripts/TESTFLIGHT_README.zh.md": {
-      "com.actrium.actro": 1
+      "actro": 1
     },
     "macos/Actrium.xcodeproj/project.pbxproj": {
       "io.actrium.actro": 2,
