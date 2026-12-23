@@ -314,6 +314,26 @@ impl Loran {
             );
             selected
         };
+        let registered = if package.href.contains(asp_protocol::prepositioned::PREFIX) {
+            ensure!(
+                local.is_none() && signed.is_some(),
+                "unexpected local package source"
+            );
+            let r = store
+                .registered(
+                    service.pool_id.context("unbound local service")?,
+                    &package.href,
+                    &package.sha256,
+                )?
+                .context("missing registration")?;
+            ensure!(
+                serde_json::to_value(r.package())? == serde_json::to_value(&service.package)?,
+                "local package mismatch"
+            );
+            Some(r)
+        } else {
+            None
+        };
         if signed.is_none() {
             ensure!(
                 package.href
@@ -363,7 +383,9 @@ impl Loran {
                 }
             }
             let key = store.service_key(service.id)?;
-            let manifest_digest = if let Some(approval) = &local {
+            let manifest_digest = if let Some(r) = &registered {
+                r.metadata.manifest_digest()
+            } else if let Some(approval) = &local {
                 actr_protocol::verifier::decode_digest(&approval.manifest_sha256)
                     .context("invalid local manifest digest")?
             } else {
@@ -419,6 +441,7 @@ impl Loran {
                     .flat_map(|endpoint| endpoint.urls)
                     .collect(),
                 service_href: package.href.clone(),
+                pool_package_file: registered.map(|r| r.filename),
                 package_ref: Some(package_ref.clone()),
                 dependencies,
                 public_https,

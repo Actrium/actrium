@@ -1,4 +1,5 @@
 //! ASP enrollment, deployment and reconciliation shared by VM compositions.
+mod prepositioned;
 pub mod vm_control;
 mod vm_packages;
 
@@ -837,6 +838,10 @@ async fn run(config: Config) -> Result<()> {
     let authorizations_endpoint = config
         .asp_url
         .join(&format!("v1/agent/{pool_id}/authorizations"))?;
+    let probe_url = config
+        .asp_url
+        .join(&format!("v1/agent/{pool_id}/pool-packages"))?;
+    let mut inspector: Option<tokio::task::JoinHandle<()>> = None;
     let mut staged_authorizations: Option<Option<u64>> = None;
     let pending_path = config.state.join("pending-report.json");
     let mut report: Option<Report> = match fs::read(&pending_path) {
@@ -865,6 +870,20 @@ async fn run(config: Config) -> Result<()> {
             next_refresh_attempt = tokio::time::Instant::now() + Duration::from_secs(60);
         }
         let client = &session.client;
+        if config.capacity.backend == Backend::Vm
+            && config.vm_control.is_none()
+            && config.oci_template.is_some()
+            && inspector.as_ref().is_none_or(|job| job.is_finished())
+        {
+            let client = client.clone();
+            let url = probe_url.clone();
+            inspector = Some(tokio::spawn(async move {
+                if let Err(error) = prepositioned::probe(client, url).await {
+                    tracing::debug!(%error,"Local package inspection unavailable");
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }));
+        }
         let capacity = match capacity(&config).await {
             Ok(capacity) => capacity,
             Err(error) => {
@@ -2617,20 +2636,45 @@ async fn workload(
         actr_pack::MAX_ARCHIVE_BYTES.min(deployment.storage_bytes),
         |(_, config)| config.max_package_bytes,
     );
-    let package_path = cache_package_with_trust(
-        PackageDownloadTrust {
-            client: None,
-            asp_origin: asp_url.as_deref(),
-            asp_ca,
-        },
-        state,
-        &deployment.service_href,
-        &deployment.package.service,
-        &deployment.package.profile,
-        service_limit,
-        PACKAGE_DOWNLOAD_TIMEOUT,
-    )
-    .await?;
+    let local = Url::parse(&deployment.service_href)
+        .ok()
+        .is_some_and(|url| url.path().starts_with(asp_protocol::prepositioned::PREFIX));
+    ensure!(
+        local == deployment.pool_package_file.is_some(),
+        "missing or unexpected local package binding"
+    );
+    let package_path = if let Some(filename) = &deployment.pool_package_file {
+        ensure!(
+            deployment.service_href.ends_with(&format!(
+                "{}{}",
+                asp_protocol::prepositioned::PREFIX,
+                deployment.package.service.sha256
+            )),
+            "local package identity mismatch"
+        );
+        prepositioned::stage(
+            Path::new(prepositioned::ROOT),
+            state,
+            filename,
+            &deployment,
+            service_limit,
+        )?
+    } else {
+        cache_package_with_trust(
+            PackageDownloadTrust {
+                client: None,
+                asp_origin: asp_url.as_deref(),
+                asp_ca,
+            },
+            state,
+            &deployment.service_href,
+            &deployment.package.service,
+            &deployment.package.profile,
+            service_limit,
+            PACKAGE_DOWNLOAD_TIMEOUT,
+        )
+        .await?
+    };
     let (stun, turn): (Vec<_>, Vec<_>) = deployment
         .ice_urls
         .iter()
@@ -4206,6 +4250,7 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
                 issuer: "https://issuer.example".into(),
                 signaling: "wss://sig.example".into(),
                 ice_urls: vec![],
+                pool_package_file: None,
                 service_href: "https://pub.example/s.actr".into(),
                 open_join: true,
                 package: asp_protocol::Package {

@@ -666,6 +666,7 @@ impl CommittedProfile<'_> {
                     .iter()
                     .any(|entry| entry.url == d.signaling)
                 && d.ice_urls == ice
+                && d.pool_package_file.is_none()
                 && d.service_href == source.href
                 && serde_json::to_value(&d.package)? == serde_json::to_value(&release.package)?
                 && Resources::from_deployment(d) == release.resources
@@ -803,6 +804,7 @@ mod tests {
             issuer: format!("https://{DOMAIN_NAME}/issuer"),
             signaling: format!("wss://{DOMAIN_NAME}/signal"),
             ice_urls: vec![],
+            pool_package_file: None,
             service_href: format!(
                 "https://asp.example:8443/packages/{}.actr",
                 r.package.service.sha256
@@ -1314,11 +1316,12 @@ files = [{{ path = "cache.proto", fingerprint = "semantic:synthetic" }}]
                 .is_err()
         );
 
-        let changes: [fn(&mut Deployment); 10] = [
+        let changes: [fn(&mut Deployment); 11] = [
             |d| d.package_ref = Some("primary".into()),
             |d| d.realm = "pool@other.example".into(),
             |d| d.profile_sequence += 1,
             |d| d.service_href.push_str("?unapproved=1"),
+            |d| d.pool_package_file = Some("other.actr".into()),
             |d| d.issuer = "https://other.example/issuer".into(),
             |d| d.signaling = "wss://other.example/signal".into(),
             |d| d.cpu_millis += 1,

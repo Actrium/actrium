@@ -1,3 +1,4 @@
+mod prepositioned;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -373,6 +374,7 @@ fn router(state: Shared) -> Router {
             "/v1/internal/application-deployments",
             post(accept_dispatch),
         )
+        .merge(prepositioned::routes())
         .route("/v1/agent/enroll", post(enroll))
         .route("/v1/agent/{id}/renew", post(renew_enrollment))
         .route("/v1/agent/{id}/poll", post(poll))
@@ -680,6 +682,7 @@ impl Server {
             })
             .collect();
         Ok(ManagedInventory {
+            pool_packages: state.store.pool_packages()?,
             provider: state.domain.clone(),
             pools,
             services,
@@ -824,9 +827,26 @@ impl Server {
             {
                 return Err(invalid("Invalid Service binding in the selected template"));
             }
-            let package = self
-                .resolve_service_package(&spec.service_digest, spec.publisher_id)
-                .await?;
+            let registered = if reference.href.contains(asp_protocol::prepositioned::PREFIX) {
+                if spec.publisher_id.is_some() {
+                    return Err(invalid("local package cannot use external publisher"));
+                }
+                let app = state.clone();
+                let href = reference.href.clone();
+                let digest = spec.service_digest.clone();
+                store_blocking(move || app.store.registered(spec.pool_id, &href, &digest)).await?
+            } else {
+                None
+            };
+            let package = if let Some(r) = &registered {
+                if spec.resources.storage_bytes < r.item.size {
+                    return Err(invalid("Storage budget is smaller than the local archive"));
+                }
+                r.package()
+            } else {
+                self.resolve_service_package(&spec.service_digest, spec.publisher_id)
+                    .await?
+            };
             if package.service.sha256 != spec.service_digest
                 || package.service.actor_type != reference.r#type
                 || !supports_dependencies(&package.profile, !reference.dependencies.is_empty())
@@ -837,8 +857,15 @@ impl Server {
             }
             let app = state.clone();
             let service = tokio::task::spawn_blocking(move || {
-                let configuration =
-                    Self::validate_configuration(&app, &package, spec.workload_config)?;
+                let configuration = if let Some(r) = registered {
+                    r.grants(&spec.workload_config)?;
+                    crate::workload_config::PreparedConfig {
+                        values: spec.workload_config,
+                        ..Default::default()
+                    }
+                } else {
+                    Self::validate_configuration(&app, &package, spec.workload_config)?
+                };
                 Ok::<_, ApiError>(crate::store::NewService {
                     package,
                     pool: spec.pool_id,
@@ -1219,6 +1246,19 @@ fn application_services(
             supports_dependencies(&prepared.package.profile, !package.dependencies.is_empty()),
             "managed dependency egress requires a WASM or OCI Service"
         );
+        if package.href.contains(asp_protocol::prepositioned::PREFIX) {
+            let r = store
+                .registered(
+                    prepared.pool_id.context("missing local pool")?,
+                    &package.href,
+                    &package.sha256,
+                )?
+                .context("missing local package")?;
+            ensure!(
+                serde_json::to_value(r.package())? == serde_json::to_value(&prepared.package)?,
+                "wrong registered package"
+            );
+        }
         if let Some(release) = store.local_application(&prepared, audience, selection)? {
             ensure!(
                 !open && release.package_ref == name,
