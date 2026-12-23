@@ -2036,6 +2036,11 @@ class HomeActivity : AppCompatActivity() {
         val favorited = FavoriteStore.contains(favoriteAddress)
         var popup: PopupWindow? = null
 
+        menu.addView(securityMenuRow(address) {
+            popup?.dismiss()
+        })
+        menu.addView(menuDivider())
+
         // System pages (`about:`) and other non-addressable targets cannot be
         // bookmarked, so they never offer an action that would do nothing.
         if (FavoriteStore.canBookmark(favoriteAddress)) {
@@ -2058,7 +2063,6 @@ class HomeActivity : AppCompatActivity() {
                     ).show()
                 }
             })
-            menu.addView(menuDivider())
         }
         menu.addView(menuRow("Open in New Tab") {
             popup?.dismiss()
@@ -2068,7 +2072,6 @@ class HomeActivity : AppCompatActivity() {
                 navigate = ::submitNavigation,
             )
         })
-        menu.addView(menuDivider())
         menu.addView(menuRow("Copy URL") {
             popup?.dismiss()
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -2086,6 +2089,56 @@ class HomeActivity : AppCompatActivity() {
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
         )
         window.showAsDropDown(anchor, 0, -(anchor.height + menu.measuredHeight + dp(8)))
+    }
+
+    private fun securityMenuRow(address: String, action: () -> Unit): LinearLayout {
+        val scheme = Uri.parse(address.trim()).scheme?.lowercase()
+        val (symbol, label, accentColor, badgeTextColor, badgeBgColor) = when (scheme) {
+            "https", "actr" -> listOf("✓", "Sealed", Color.parseColor("#09603E"), Color.WHITE, Color.parseColor("#09603E"))
+            "file" -> listOf("*", "Accepted", Color.parseColor("#93D629"), Color.parseColor("#93D629"), Color.parseColor("#1C93D629"))
+            "http" -> listOf("!", "Broken", Color.parseColor("#D92E2E"), Color.parseColor("#D92E2E"), Color.parseColor("#1CD92E2E"))
+            else -> listOf("?", "Unknown", Color.parseColor("#8E8E93"), Color.parseColor("#8E8E93"), Color.parseColor("#1C8E8E93"))
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
+            minimumHeight = dp(44)
+            setOnClickListener { action() }
+
+            addView(TextView(context).apply {
+                text = symbol as String
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(badgeTextColor as Int)
+                setPadding(dp(4), 0, dp(4), 0)
+                minWidth = dp(18)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 999f
+                    setColor(badgeBgColor as Int)
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(14)))
+
+            addView(TextView(context).apply {
+                text = label as String
+                gravity = Gravity.CENTER_VERTICAL
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(accentColor as Int)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8)
+            })
+
+            addView(TextView(context).apply {
+                text = "›"
+                gravity = Gravity.CENTER_VERTICAL
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+        }
     }
 
     private fun menuRow(title: String, action: () -> Unit): TextView = TextView(this).apply {
