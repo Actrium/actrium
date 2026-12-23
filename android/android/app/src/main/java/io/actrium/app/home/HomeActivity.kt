@@ -379,7 +379,12 @@ class HomeActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        guestSurfaceController = GuestSurfaceController(surfaceView, rendererPool, guestFileImporter::showVideosFor)
+        guestSurfaceController = GuestSurfaceController(surfaceView, rendererPool) { tabId ->
+            guestFileImporter.showVideosFor(tabId)
+            // The bar names whatever page the content area shows, so a surface
+            // commit or a blank switch repaints it.
+            renderAddressBarText()
+        }
 
         // Web pages share the content area with the guest surface; exactly
         // one of the two is visible at a time.
@@ -453,10 +458,6 @@ class HomeActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     viewModel.state.collect { state ->
-                        if (binding.etAddress.text.toString() != state.addressBarText) {
-                            binding.etAddress.setText(state.addressBarText)
-                            binding.etAddress.setSelection(state.addressBarText.length)
-                        }
                         state.guestTitles.forEach { (tabId, title) ->
                             GuestTabStore.updateTitle(tabId, title)
                             // Same as onReceivedTitle for web pages: refresh
@@ -469,6 +470,9 @@ class HomeActivity : AppCompatActivity() {
                                 ?.takeIf { it.startsWith("actr://") }
                                 ?.let { address -> HistoryStore.updateTitle(title, address) }
                         }
+                        // The guest titles above feed the resting text, so
+                        // render after applying them.
+                        renderAddressBarText(state.addressBarText)
                         updateAddressBarMode()
                     }
                 }
@@ -785,6 +789,9 @@ class HomeActivity : AppCompatActivity() {
                 // but only an actual embed may replace the user's selection.
                 if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
                 GuestTabStore.upsert(tab, activate = embedded)
+                // The tab now carries the actr program name, so the resting
+                // bar can name the page instead of the address.
+                renderAddressBarText()
                 recordNavigation(tab.tabId, tab.address, front.navigationGeneration)
                 // A Realm page is a visit like a web page: the start page
                 // lists the settled actr:// address by day. A background
@@ -1008,6 +1015,9 @@ class HomeActivity : AppCompatActivity() {
                 // only refresh the history title in place, without inserting
                 // another browser_history_visits event.
                 view.url?.let { url -> HistoryStore.updateTitle(title, url) }
+                // The resting bar names the page; the title usually arrives
+                // after the address, so repaint it here.
+                renderAddressBarText()
             }
         }
     }
@@ -1055,6 +1065,9 @@ class HomeActivity : AppCompatActivity() {
         }
         guestSurfaceController.showBlank()
         currentWebTabId = tabId
+        // The tab exists with its site name, so the bar can name the page
+        // while the document loads; onReceivedTitle refines it later.
+        renderAddressBarText()
         // This WebView change is shell-driven, not an in-page branch.
         webHistoryTraversal = true
         if (stateToRestore != null || isRestore || previousWebTabId != tabId) {
@@ -1162,6 +1175,9 @@ class HomeActivity : AppCompatActivity() {
                         frontRevision = frontRevision,
                     ),
                 )
+                // The tab now carries the page title, so the resting bar can
+                // name the page instead of its about: address.
+                renderAddressBarText()
                 recordNavigation(tabId, address, navigationGeneration)
             } else {
                 frontRevisionRegistry.closeAttachmentIfCurrent(tabId, frontRevision, attachmentId)
@@ -1294,7 +1310,10 @@ class HomeActivity : AppCompatActivity() {
             historyFor(tabId).forwardStack.clear()
         }
         webHistoryTraversal = false
-        if (!binding.etAddress.isFocused) viewModel.displayAddress(url)
+        // The address is the navigation source of truth, not the edit buffer:
+        // keep it current even while the user edits. The resting bar never
+        // overwrites a focused field, so this cannot clobber typing.
+        viewModel.displayAddress(url)
         // In-page history (links, SPA pushState) moves within the tab's
         // current entry; it never touches the tab's stacks.
         historyFor(tabId).currentAddress = url
@@ -1304,19 +1323,24 @@ class HomeActivity : AppCompatActivity() {
             HistoryStore.record(title, url, shared = !isReload)
         }
         updateNavButtons()
-        if (GuestTabStore.activeTabId != tabId) return
-        val tab = GuestTabStore.tabs().firstOrNull { it.tabId == tabId } ?: return
-        if (tab.address == url) return
-        GuestTabStore.upsert(
-            GuestTabStore.GuestTab(
-                tabId = tabId,
-                title = tab.title,
-                address = url,
-                fingerprint = null,
-                packageBytes = null,
-                profileJson = null,
-            ),
-        )
+        if (GuestTabStore.activeTabId == tabId) {
+            val tab = GuestTabStore.tabs().firstOrNull { it.tabId == tabId }
+            if (tab != null && tab.address != url) {
+                GuestTabStore.upsert(
+                    GuestTabStore.GuestTab(
+                        tabId = tabId,
+                        title = tab.title,
+                        address = url,
+                        fingerprint = null,
+                        packageBytes = null,
+                        profileJson = null,
+                    ),
+                )
+            }
+            // The tab now carries the displayed address, so the resting bar
+            // can name the page instead of the URL.
+            renderAddressBarText()
+        }
     }
 
     /** Puts a previously shown web tab back on screen after a guest
@@ -2037,7 +2061,35 @@ class HomeActivity : AppCompatActivity() {
     private fun onAddressFocusChanged(focused: Boolean) {
         if (focused == isEditingAddress) return
         isEditingAddress = focused
+        if (focused) {
+            // The resting bar names the page on screen; editing needs the
+            // address itself. Rendered here, not from the resting text, so the
+            // field never shows a name the user cannot edit.
+            val address = viewModel.state.value.addressBarText
+            if (binding.etAddress.text.toString() != address) {
+                binding.etAddress.setText(address)
+                binding.etAddress.setSelection(address.length)
+            }
+        } else {
+            renderAddressBarText()
+        }
         updateAddressBarMode()
+    }
+
+    /** Paints the bar for its current mode: the address while the field is
+     *  focused (the user's edit must survive every state update), the page
+     *  name while it rests. */
+    private fun renderAddressBarText(address: String = viewModel.state.value.addressBarText) {
+        if (isEditingAddress) return
+        val tab = displayedTab()
+        val text = AddressBarText.resting(
+            address = address,
+            displayedAddress = tab?.address,
+            displayedTitle = tab?.title,
+        )
+        if (binding.etAddress.text.toString() == text) return
+        binding.etAddress.setText(text)
+        binding.etAddress.setSelection(text.length)
     }
 
     /**
@@ -2202,7 +2254,9 @@ class HomeActivity : AppCompatActivity() {
 
     private fun pageAddress(): String? =
         GuestTabStore.activeTab()?.address?.takeIf { it.isNotEmpty() }
-            ?: binding.etAddress.text.toString().takeIf { it.isNotEmpty() }
+            // The bar names the page at rest, so the menu's address comes
+            // from the navigation state rather than the field's text.
+            ?: viewModel.state.value.addressBarText.takeIf { it.isNotEmpty() }
 
     /** The page menu, opening upward from the capsule: bookmark/unbookmark,
      *  open in a new tab, copy the URL. It never covers the address field. */
