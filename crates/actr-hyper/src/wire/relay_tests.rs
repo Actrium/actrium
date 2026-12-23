@@ -11,6 +11,22 @@ use uuid::Uuid;
 
 struct EmptyMailbox;
 
+#[test]
+fn runtime_instance_binding_is_non_nil_and_write_once() {
+    let slot = OnceLock::new();
+    assert!(bind_runtime_instance_id_to(&slot, Uuid::nil()).is_err());
+    assert!(slot.get().is_none());
+    let first = Uuid::new_v4();
+    bind_runtime_instance_id_to(&slot, first).unwrap();
+    assert_eq!(slot.get(), Some(&first.to_string()));
+    assert!(bind_runtime_instance_id_to(&slot, first).is_err());
+    assert!(bind_runtime_instance_id_to(&slot, Uuid::new_v4()).is_err());
+
+    let preinitialized = OnceLock::new();
+    preinitialized.get_or_init(|| Uuid::new_v4().to_string());
+    assert!(bind_runtime_instance_id_to(&preinitialized, first).is_err());
+}
+
 #[tokio::test]
 async fn unavailable_platform_signer_never_sends_relay_identity_request() {
     struct UnavailableSigner;
@@ -194,13 +210,14 @@ impl Fixture {
             mpsc::channel::<Outgoing>(OUTGOING_QUEUE_SLOTS + CLOSE_QUEUE_SLOTS);
         let (captured_tx, captured) = mpsc::unbounded_channel();
         tokio::spawn(async move {
+            let sink = futures_util::sink::unfold(captured_tx, |sender, message| async move {
+                sender.send(message).map_err(|_| ws_closed())?;
+                Ok::<_, WsError>(sender)
+            });
+            let mut sink = Box::pin(sink);
             while let Some(out) = outgoing.recv().await {
-                let Outgoing { message, ack, .. } = out;
-                if captured_tx.send(message).is_err() {
+                if write_outgoing(&mut sink, out).await {
                     break;
-                }
-                if let Some(ack) = ack {
-                    let _ = ack.send(Ok(()));
                 }
             }
         });
@@ -607,6 +624,119 @@ async fn shutdown_interrupts_handshake_waiting_for_ingress_mailbox() {
 }
 
 #[tokio::test]
+async fn replacement_retires_a_channel_waiting_for_ingress_mailbox() {
+    let mut fixture = Fixture::new_with_mailbox(false).await;
+    fixture
+        .client
+        .install(
+            42,
+            fixture.remote.to_string_repr(),
+            &fixture.transport,
+            false,
+        )
+        .await
+        .unwrap();
+    fixture.connected(None).await.unwrap();
+    let (_, mut old_records, old_budget) = fixture.handshake_before_confirmation(42).await;
+    let old_confirmation = old_records.pop().unwrap();
+    for record in old_records {
+        fixture
+            .client
+            .receive_secure(42, Bytes::from(record), &fixture.transport, &old_budget)
+            .await
+            .unwrap();
+    }
+    let client = fixture.client.clone();
+    let transport = fixture.transport.clone();
+    let old = tokio::spawn(async move {
+        client
+            .receive_secure(42, Bytes::from(old_confirmation), &transport, &old_budget)
+            .await
+    });
+    let old_entry = fixture.client.channels.read().await[&42].clone();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while old_entry.conn.secure_channel_state() != SecureChannelState::Verified {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let old_context = old_entry.conn.secure_cell().verified_peer().unwrap();
+
+    fixture
+        .client
+        .install(
+            43,
+            fixture.remote.to_string_repr(),
+            &fixture.transport,
+            false,
+        )
+        .await
+        .unwrap();
+    fixture
+        .client
+        .handle_control(
+            ServerControl::Connected {
+                channel: 43,
+                request: None,
+                peer: fixture.remote.to_string_repr(),
+                metadata: String::new(),
+            },
+            &fixture.transport,
+        )
+        .await
+        .unwrap();
+    let (_, mut new_records, new_budget) = fixture.handshake_before_confirmation(43).await;
+    let new_confirmation = new_records.pop().unwrap();
+    for record in new_records {
+        fixture
+            .client
+            .receive_secure(43, Bytes::from(record), &fixture.transport, &new_budget)
+            .await
+            .unwrap();
+    }
+    let client = fixture.client.clone();
+    let transport = fixture.transport.clone();
+    let new = tokio::spawn(async move {
+        client
+            .receive_secure(43, Bytes::from(new_confirmation), &transport, &new_budget)
+            .await
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), old)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    fixture
+        .client
+        .gate
+        .start_receive_loop(Arc::new(EmptyMailbox))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), new)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let new_entry = fixture.client.channels.read().await[&43].clone();
+    let new_context = new_entry.conn.secure_cell().verified_peer().unwrap();
+    assert!(
+        !fixture
+            .client
+            .gate
+            .verified_channel_is_current(&fixture.remote, &old_context)
+    );
+    assert!(
+        fixture
+            .client
+            .gate
+            .verified_channel_is_current(&fixture.remote, &new_context)
+    );
+}
+
+#[tokio::test]
 async fn matching_outbound_peer_completes_handshake_and_carries_data() {
     let mut fixture = Fixture::new().await;
     let (request, dial) = fixture.start_dial(fixture.remote.clone()).await;
@@ -640,6 +770,217 @@ async fn matching_outbound_peer_completes_handshake_and_carries_data() {
         .unwrap();
     assert_eq!(plaintext, [PayloadType::StreamReliable as u8, 0, 0, 0, 0]);
     assert!(connection.is_connected());
+}
+
+#[tokio::test]
+async fn pinned_relay_send_uses_the_verified_physical_channel_and_rejects_replacement() {
+    let mut fixture = Fixture::new().await;
+    let (request, dial) = fixture.start_dial(fixture.remote.clone()).await;
+    fixture.connected(Some(request)).await.unwrap();
+    let mut remote = fixture.handshake().await;
+    let (_, connection) = dial.await.unwrap().unwrap();
+    let entry = fixture.client.channels.read().await[&42].clone();
+    let context = connection.secure_cell().verified_peer().unwrap();
+    let sender = RelayPinnedSender::new(42, &entry);
+    assert!(sender.verified_channel_is_current(&context));
+
+    let sink = entry.conn.sink();
+    let held_sink = sink.lock().await;
+    let expiring = RpcPin {
+        channel: context.clone(),
+        not_after_ms: now_millis() + 50,
+    };
+    let blocked = tokio::time::timeout(
+        Duration::from_secs(2),
+        sender.send_pinned(
+            PayloadType::RpcReliable,
+            Bytes::from_static(b"blocked"),
+            &expiring,
+        ),
+    )
+    .await
+    .expect("pin expiry must interrupt the sink-lock wait");
+    assert!(blocked.result.is_err());
+    assert_eq!(blocked.progress, DeliveryProgress::NotAttempted);
+    drop(held_sink);
+    assert!(sender.verified_channel_is_current(&context));
+
+    let wire = RelayWire {
+        client: fixture.client.clone(),
+        peer: fixture.remote.clone(),
+        generation: 1,
+        connection: SyncRwLock::new(Some(connection)),
+    };
+    let lane = wire
+        .get_pinned_lane(PayloadType::RpcReliable, &context)
+        .await
+        .unwrap();
+    let attempt = lane
+        .send_pinned_with_progress(
+            Bytes::from_static(b"pinned request"),
+            &context,
+            now_millis() + 10_000,
+        )
+        .await;
+    assert!(attempt.result.is_ok());
+    let ciphertext = fixture.next_binary().await;
+    let plaintext = remote
+        .receive(&ciphertext, None, fixture.now)
+        .unwrap()
+        .application
+        .unwrap();
+    assert!(plaintext.ends_with(b"pinned request"));
+
+    let mut wrong = context.as_ref().clone();
+    wrong.handshake_hash[0] ^= 1;
+    assert!(
+        wire.get_pinned_lane(PayloadType::RpcReliable, &wrong)
+            .await
+            .is_err()
+    );
+    assert!(
+        lane.send_pinned_with_progress(
+            Bytes::from_static(b"expired"),
+            &context,
+            now_millis().saturating_sub(1)
+        )
+        .await
+        .result
+        .is_err()
+    );
+    assert!(sender.verified_channel_is_current(&context));
+
+    fixture
+        .client
+        .install(
+            43,
+            fixture.remote.to_string_repr(),
+            &fixture.transport,
+            false,
+        )
+        .await
+        .unwrap();
+    fixture
+        .client
+        .handle_control(
+            ServerControl::Connected {
+                channel: 43,
+                request: None,
+                peer: fixture.remote.to_string_repr(),
+                metadata: String::new(),
+            },
+            &fixture.transport,
+        )
+        .await
+        .unwrap();
+    let _replacement = fixture.handshake_on(43).await;
+    assert!(!sender.verified_channel_is_current(&context));
+    assert!(
+        lane.send_pinned_with_progress(
+            Bytes::from_static(b"stale"),
+            &context,
+            now_millis() + 10_000
+        )
+        .await
+        .result
+        .is_err()
+    );
+    let replacement = fixture.client.channels.read().await[&43].clone();
+    let new_context = replacement.conn.secure_cell().verified_peer().unwrap();
+    assert!(RelayPinnedSender::new(43, &replacement).verified_channel_is_current(&new_context));
+    assert_ne!(context.handshake_hash, new_context.handshake_hash);
+}
+
+#[tokio::test]
+async fn queued_expired_pin_is_rejected_before_the_socket_write() {
+    let context = Arc::new(crate::transport::secure_channel::test_context(1));
+    let live = Arc::new(RelayChannelLive {
+        current: AtomicBool::new(true),
+        write_gate: SyncRwLock::new(()),
+        secure: SecureCell::new_verified(context.as_ref().clone()),
+        cancel: CancellationToken::new(),
+    });
+    let pin = QueuedPin {
+        pin: RpcPin {
+            channel: context,
+            not_after_ms: now_millis().saturating_sub(1),
+        },
+        live: live.clone(),
+        cancel: CancellationToken::new(),
+    };
+    let (tx, mut captured) = mpsc::unbounded_channel();
+    let sink = futures_util::sink::unfold(tx, |sender, message| async move {
+        sender.send(message).map_err(|_| ws_closed())?;
+        Ok::<_, WsError>(sender)
+    });
+    let mut sink = Box::pin(sink);
+    let (ack, result) = oneshot::channel();
+    let slot = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
+    let queued = Outgoing {
+        message: Message::Binary(Bytes::from_static(b"ciphertext")),
+        ack: Some(ack),
+        pin: Some(pin),
+        _permit: None,
+        _slot: slot,
+        _close: None,
+    };
+    assert!(!write_outgoing(&mut sink, queued).await);
+    assert!(result.await.unwrap().is_err());
+    assert!(captured.try_recv().is_err());
+    assert_eq!(live.secure.state(), SecureChannelState::Failed);
+}
+
+#[tokio::test]
+async fn retiring_channel_interrupts_a_blocked_socket_write() {
+    let context = Arc::new(crate::transport::secure_channel::test_context(1));
+    let live = Arc::new(RelayChannelLive {
+        current: AtomicBool::new(true),
+        write_gate: SyncRwLock::new(()),
+        secure: SecureCell::new_verified(context.as_ref().clone()),
+        cancel: CancellationToken::new(),
+    });
+    let pin = QueuedPin {
+        pin: RpcPin {
+            channel: context,
+            not_after_ms: now_millis() + 10_000,
+        },
+        live: live.clone(),
+        cancel: CancellationToken::new(),
+    };
+    let (started, entered) = oneshot::channel();
+    let (tx, mut captured) = mpsc::unbounded_channel();
+    let resume = Arc::new(Notify::new());
+    let sink = futures_util::sink::unfold(
+        (Some(started), resume.clone(), tx),
+        |(mut started, resume, sender), message| async move {
+            if let Some(started) = started.take() {
+                let _ = started.send(());
+            }
+            resume.notified().await;
+            sender.send(message).map_err(|_| ws_closed())?;
+            Ok::<_, WsError>((started, resume, sender))
+        },
+    );
+    let (ack, result) = oneshot::channel();
+    let slot = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
+    let queued = Outgoing {
+        message: Message::Binary(Bytes::from_static(b"ciphertext")),
+        ack: Some(ack),
+        pin: Some(pin),
+        _permit: None,
+        _slot: slot,
+        _close: None,
+    };
+    let writer = tokio::spawn(async move {
+        let mut sink = Box::pin(sink);
+        write_outgoing(&mut sink, queued).await
+    });
+    entered.await.unwrap();
+    live.retire();
+    resume.notify_one();
+    assert!(writer.await.unwrap());
+    assert!(result.await.unwrap().is_err());
+    assert!(captured.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -750,9 +1091,30 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
     assert_eq!(context.peer_client_key, "fixture-client");
     assert_eq!(context.peer_role, "editor");
     assert_eq!(
+        context.local_actr_public_key,
+        fixture.transport.actr_identity.actr_public_key()
+    );
+    assert_eq!(
         context.peer_actr_public_key,
         remote_identity.actr_public_key()
     );
+    assert_eq!(
+        context.local_noise_public_key,
+        fixture.transport.actr_identity.noise_public_key()
+    );
+    assert_eq!(
+        context.peer_noise_public_key,
+        remote_identity.noise_public_key()
+    );
+    assert_eq!(
+        context.handshake_hash,
+        remote.verified().unwrap().handshake_hash
+    );
+    assert_eq!(
+        context.transport_binding,
+        remote.verified().unwrap().transport_binding
+    );
+    assert_eq!(context.transport_kind, "relay");
     assert_eq!(context.channel_id, "42");
     assert_eq!(context.channel_generation, 42);
     assert_eq!(context.transcript_digest.len(), 32);

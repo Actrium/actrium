@@ -237,7 +237,7 @@ struct RealmDiscoveryTests {
         let realm = "demo@example.test"
         let verifier = RealmVerifierInfo(
             url: "https://example.test/verifier/v1", publicKey: String(repeating: "11", count: 32),
-            policyDigest: String(repeating: "22", count: 32)
+            policyDigest: String(repeating: "22", count: 32), allowUnboundStreams: true
         )
         for configured in [false, true] {
             let lookup = FrontLookup(realm: realm)
@@ -408,7 +408,7 @@ struct RealmDiscoveryTests {
         let body = Data(#"{"provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]}}"#.utf8)
         let verifier = RealmVerifierInfo(
             url: "https://example.test/verifier/v1", publicKey: String(repeating: "11", count: 32),
-            policyDigest: String(repeating: "22", count: 32)
+            policyDigest: String(repeating: "22", count: 32), allowUnboundStreams: true
         )
         func connection(sequence: UInt64, verifier: RealmVerifierInfo?) throws -> RealmServiceBinding.Connection {
             try RealmServiceBinding.Connection(

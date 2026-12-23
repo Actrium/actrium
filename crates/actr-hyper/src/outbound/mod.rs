@@ -13,6 +13,7 @@ mod peer_gate;
 
 pub(crate) use crate::transport::correlation::PendingRequestsMap;
 pub use host_gate::HostGate;
+pub(crate) use peer_gate::OutboundRpcAuthorizer;
 pub use peer_gate::PeerGate;
 pub(crate) use peer_gate::data_chunk_operation_id;
 // Stream-scoped key contract: referenced by hook tests today; a stream-wide

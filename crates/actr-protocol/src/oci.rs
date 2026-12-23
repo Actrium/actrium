@@ -97,6 +97,11 @@ pub struct Invocation {
     pub envelope: Option<RpcEnvelope>,
     #[prost(message, optional, tag = "7")]
     pub observation: Option<Observation>,
+    /// Host-only authorization metadata, independent of the caller's envelope.
+    #[prost(bytes = "vec", tag = "8")]
+    pub measured_channel: Vec<u8>,
+    #[prost(uint64, tag = "9")]
+    pub measured_until_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enumeration)]

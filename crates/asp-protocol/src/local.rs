@@ -44,7 +44,7 @@ fn strict<'de, D: Deserializer<'de>, T: DeserializeOwned + Serialize>(d: D) -> R
     Ok(parsed)
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Release {
     pub audience: String,
@@ -338,15 +338,11 @@ impl SignedRelease {
     }
 }
 
-impl<'a> VerifiedRelease<'a> {
-    pub fn release(&self) -> &'a Release {
-        self.release
-    }
-
+impl Release {
     /// Use the digest and length measured from the same handle used for launch.
     pub fn verify_archive(&self, sha256: [u8; 32], size: u64) -> Result<()> {
         ensure!(
-            self.release.size == size && self.release.package.service.sha256 == hex::encode(sha256),
+            self.size == size && self.package.service.sha256 == hex::encode(sha256),
             "wrong local archive"
         );
         Ok(())
@@ -358,7 +354,7 @@ impl<'a> VerifiedRelease<'a> {
         raw_manifest: &[u8],
         manifest_sig: &[u8],
     ) -> Result<ActrPackageManifest> {
-        let r = self.release;
+        let r = self;
         let service = &r.package.service;
         ensure!(
             raw_manifest.len() <= MAX_REGISTRATION_MANIFEST_BYTES
@@ -428,7 +424,6 @@ impl<'a> VerifiedRelease<'a> {
         );
         Ok(m)
     }
-
     /// Check the signed Service manifest against the authenticated selection.
     /// This detached check is not a substitute for verifying the dependency
     /// lock and Privacy Contract from the stable, authenticated archive.
@@ -438,9 +433,9 @@ impl<'a> VerifiedRelease<'a> {
         raw_manifest: &[u8],
         manifest_sig: &[u8],
     ) -> Result<ActrPackageManifest> {
-        self.release.verify_selection(selection)?;
+        self.verify_selection(selection)?;
         let manifest = self.verify_metadata(raw_manifest, manifest_sig)?;
-        let selected = &selection.packages[&self.release.package_ref];
+        let selected = &selection.packages[&self.package_ref];
         for (alias, dependency) in &manifest.dependencies {
             ensure!(
                 !dependency.required || selected.dependencies.contains_key(alias),
@@ -449,7 +444,7 @@ impl<'a> VerifiedRelease<'a> {
         }
         actr_pack::realm::check_realm_package_dependencies(
             selection,
-            &self.release.package_ref,
+            &self.package_ref,
             &manifest,
             &Default::default(),
         )?;
@@ -467,14 +462,53 @@ impl<'a> VerifiedRelease<'a> {
     ) -> Result<ActrPackageManifest> {
         let manifest = self.verify_manifest_selection(selection, raw_manifest, manifest_sig)?;
         let lock = checked_lock(&manifest, raw_lock)?;
-        let types = locked_types(&lock, selection, &self.release.package_ref)?;
+        let types = locked_types(&lock, selection, &self.package_ref)?;
         actr_pack::realm::check_realm_package_dependencies(
             selection,
-            &self.release.package_ref,
+            &self.package_ref,
             &manifest,
             &types,
         )?;
         Ok(manifest)
+    }
+}
+
+impl<'a> VerifiedRelease<'a> {
+    pub fn release(&self) -> &'a Release {
+        self.release
+    }
+
+    pub fn verify_archive(&self, sha256: [u8; 32], size: u64) -> Result<()> {
+        self.release.verify_archive(sha256, size)
+    }
+
+    pub fn verify_metadata(
+        &self,
+        raw_manifest: &[u8],
+        manifest_sig: &[u8],
+    ) -> Result<ActrPackageManifest> {
+        self.release.verify_metadata(raw_manifest, manifest_sig)
+    }
+
+    pub fn verify_manifest_selection(
+        &self,
+        selection: &AppPackageSelection,
+        manifest: &[u8],
+        signature: &[u8],
+    ) -> Result<ActrPackageManifest> {
+        self.release
+            .verify_manifest_selection(selection, manifest, signature)
+    }
+
+    pub fn verify_manifest_lock(
+        &self,
+        selection: &AppPackageSelection,
+        manifest: &[u8],
+        signature: &[u8],
+        lock: Option<&str>,
+    ) -> Result<ActrPackageManifest> {
+        self.release
+            .verify_manifest_lock(selection, manifest, signature, lock)
     }
 
     /// Verify the target's signed Privacy Contract and dependency lock against
@@ -582,8 +616,7 @@ impl<'a> VerifiedRelease<'a> {
             profile.schema == APP_PROFILE_SCHEMA
                 && profile.app.name == deployment.realm
                 && profile.sequence == deployment.profile_sequence
-                && profile.app.status == AppStatus::Active
-                && profile.policy.membership == MembershipMode::InviteOnly,
+                && profile.app.status == AppStatus::Active,
             "unapproved Profile sequence or admission policy"
         );
         release.verify_selection(
@@ -670,7 +703,7 @@ impl CommittedProfile<'_> {
                 && d.service_href == source.href
                 && serde_json::to_value(&d.package)? == serde_json::to_value(&release.package)?
                 && Resources::from_deployment(d) == release.resources
-                && !d.open_join
+                && d.open_join == (self.profile.policy.membership == MembershipMode::Open)
                 && d.generate_peer_acl
                 && d.public_https.is_empty()
                 && d.streaming_https.is_empty()
@@ -1364,6 +1397,69 @@ files = [{{ path = "cache.proto", fingerprint = "semantic:synthetic" }}]
             release
                 .verify_committed_profile(&raw, &compute, &signature, NOW + 86_400_001)
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn open_profile_matches_only_open_join_assignment() {
+        let signed = fixture().0.sign(&operator()).unwrap();
+        let release = verify(&signed).unwrap();
+        let (invite_raw, keys, invite_compute, invite_task) = profile_fixture(release.release());
+        let mut mismatched_invite = invite_task.clone();
+        mismatched_invite.open_join = true;
+        let invite_committed = release
+            .verify_committed_profile(
+                &invite_raw,
+                &invite_compute,
+                &deployment_sig(&invite_compute),
+                NOW,
+            )
+            .unwrap();
+        assert!(
+            invite_committed
+                .verify_deployment(
+                    &mismatched_invite,
+                    invite_compute.service,
+                    invite_compute.pool
+                )
+                .is_err()
+        );
+
+        let mut open_doc: serde_json::Value = serde_json::from_slice(&invite_raw).unwrap();
+        open_doc["policy"]["membership"] = json!("open");
+        let realm_signer = SigningKey::from_bytes(&[7; 32]);
+        actr_protocol::app_profile::sign_document(&mut open_doc, "realm-1", &realm_signer);
+        let open_raw = serde_json::to_vec(&open_doc).unwrap();
+        let mut open_compute = invite_compute.clone();
+        open_compute.profile = hash_bytes(&open_raw);
+        let open_sig = deployment_sig(&open_compute);
+        let mut open_task = invite_task.clone();
+        open_task.realm_profile = Some(String::from_utf8(open_raw.clone()).unwrap());
+        open_task.open_join = false;
+        let open_profile = release
+            .verify_profile(
+                &open_raw,
+                &keys,
+                "provider.example",
+                &open_compute,
+                &open_sig,
+                NOW,
+            )
+            .unwrap();
+        assert!(
+            open_profile
+                .verify_deployment(&open_task, open_compute.service, open_compute.pool)
+                .is_err()
+        );
+        open_task.open_join = true;
+        open_profile
+            .verify_deployment(&open_task, open_compute.service, open_compute.pool)
+            .unwrap();
+        open_task.generate_peer_acl = false;
+        assert!(
+            open_profile
+                .verify_deployment(&open_task, open_compute.service, open_compute.pool)
+                .is_err()
         );
     }
 

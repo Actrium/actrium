@@ -679,6 +679,7 @@ class HomeActivity : AppCompatActivity() {
                     .put("url", verifier.url)
                     .put("publicKey", verifier.publicKey)
                     .put("policyDigest", verifier.policyDigest)
+                    .put("allowUnboundStreams", verifier.allowUnboundStreams)
             })
             .put(
                 "packages",

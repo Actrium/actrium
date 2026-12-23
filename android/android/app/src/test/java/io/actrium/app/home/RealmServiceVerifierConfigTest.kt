@@ -15,6 +15,7 @@ class RealmServiceVerifierConfigTest {
         publicKey = "90ffc2f07dfeb74ab68bbdd2a28c4db597f8201411a689383af18ec0de63e744",
         policyDigest = "dbe6321d71462ca193f2bd1f65df0cf2855c9a94597c1034c066a8142c6aa29d",
         profileSequence = 7u,
+        allowUnboundStreams = true,
     )
 
     private fun config(verifier: VerifierConfig? = this.verifier): String = runtimeConfig(
@@ -29,14 +30,15 @@ class RealmServiceVerifierConfigTest {
         verifier = verifier,
     )
 
-    private fun verifierProfile(): JSONObject = JSONObject()
+    private fun verifierProfile(allowUnboundStreams: Boolean = true): JSONObject = JSONObject()
         .put("profileSequence", "7")
         .put(
             "verifier",
             JSONObject()
                 .put("url", verifier.url)
                 .put("publicKey", verifier.publicKey)
-                .put("policyDigest", verifier.policyDigest),
+                .put("policyDigest", verifier.policyDigest)
+                .put("allowUnboundStreams", allowUnboundStreams),
         )
 
     @Test
@@ -73,9 +75,9 @@ class RealmServiceVerifierConfigTest {
     fun `appends the verifier table after the trust section`() {
         val lines = config().lines()
         assertEquals(1, lines.count { it == "[verifier]" })
-        assertEquals("[[trust]]", lines[lines.size - 9])
-        assertEquals("pubkey_b64 = \"a2V5\"", lines[lines.size - 7])
-        assertEquals("", lines[lines.size - 6])
+        assertEquals("[[trust]]", lines[lines.size - 10])
+        assertEquals("pubkey_b64 = \"a2V5\"", lines[lines.size - 8])
+        assertEquals("", lines[lines.size - 7])
         assertEquals(
             listOf(
                 "[verifier]",
@@ -83,9 +85,17 @@ class RealmServiceVerifierConfigTest {
                 "public_key = \"90ffc2f07dfeb74ab68bbdd2a28c4db597f8201411a689383af18ec0de63e744\"",
                 "policy_digest = \"dbe6321d71462ca193f2bd1f65df0cf2855c9a94597c1034c066a8142c6aa29d\"",
                 "profile_sequence = 7",
+                "allow_unbound_streams = true",
             ),
-            lines.takeLast(5),
+            lines.takeLast(6),
         )
+    }
+
+    @Test
+    fun `renders false when unbound streams are disallowed`() {
+        val closed = verifier.copy(allowUnboundStreams = false)
+        assertEquals(closed, verifierConfig(verifierProfile(allowUnboundStreams = false)))
+        assertEquals("allow_unbound_streams = false", config(verifier = closed).lines().last())
     }
 
     @Test
@@ -117,6 +127,13 @@ class RealmServiceVerifierConfigTest {
         val profile = JSONObject()
             .put("profileSequence", "7")
             .put("verifier", JSONObject().put("url", verifier.url).put("publicKey", verifier.publicKey))
+        assertThrows(JSONException::class.java) { verifierConfig(profile) }
+    }
+
+    @Test
+    fun `missing allowUnboundStreams fails closed`() {
+        val profile = verifierProfile()
+        profile.getJSONObject("verifier").remove("allowUnboundStreams")
         assertThrows(JSONException::class.java) { verifierConfig(profile) }
     }
 

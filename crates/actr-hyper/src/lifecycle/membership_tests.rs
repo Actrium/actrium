@@ -184,6 +184,34 @@ async fn soft_renew_advances_publication_revision_without_bumping_session_genera
 }
 
 #[tokio::test]
+async fn externally_reissued_credential_reaches_the_membership_watch() {
+    let actr_id = actr(1);
+    let state = session(&actr_id, 1, true);
+    let shutdown = CancellationToken::new();
+    let (controller, handle) = controller(
+        &actr_id,
+        state.clone(),
+        "http://127.0.0.1:1".into(),
+        Arc::new(|_| {}),
+        shutdown.clone(),
+    );
+    let mut published = handle.credential_rx();
+    let task = spawn_membership_controller(controller);
+    let mut replacement = state.snapshot().await;
+    replacement.generation = 2;
+    replacement.credential = credential_for_actr(&actr_id, 9, 4_000_000_000);
+    state.commit_hard_rebind(replacement).await;
+    tokio::time::timeout(Duration::from_secs(1), published.changed())
+        .await
+        .expect("reissued credential was not published")
+        .unwrap();
+    assert_eq!(published.borrow().credential.key_id, 9);
+    assert_eq!(published.borrow().revision, 2);
+    shutdown.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn concurrent_same_revision_reports_do_one_reissue() {
     let actr_id = actr(1);
     let mut server = mockito::Server::new_async().await;
@@ -361,6 +389,49 @@ async fn publish_is_visible_before_socket_wake() {
         MembershipResolution::Published
     );
     assert_eq!(observed.load(Ordering::SeqCst), 2);
+
+    shutdown.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn proactive_rate_limit_does_not_hold_controller_or_block_realm_denied() {
+    let actr_id = actr(1);
+    let mut server = mockito::Server::new_async().await;
+    let renew = server
+        .mock("POST", "/renew")
+        .with_status(429)
+        .with_header("retry-after", "3600")
+        .expect(1)
+        .create_async()
+        .await;
+
+    let shutdown = CancellationToken::new();
+    let (controller, handle) = controller(
+        &actr_id,
+        session(&actr_id, 1, true),
+        server.url(),
+        Arc::new(|_| {}),
+        shutdown.clone(),
+    );
+    let task = spawn_membership_controller(controller);
+
+    let outcome = tokio::time::timeout(Duration::from_secs(2), handle.resolve_proactive())
+        .await
+        .expect("429 Retry-After must not sleep inside MembershipController");
+    assert_eq!(
+        outcome,
+        MembershipResolution::DeferredAfter(Duration::from_secs(120))
+    );
+    renew.assert_async().await;
+
+    let denied = tokio::time::timeout(
+        Duration::from_secs(2),
+        handle.resolve(AuthVerdict::RealmDenied, 1),
+    )
+    .await
+    .expect("RealmDenied must proceed immediately after 429");
+    assert_eq!(denied, MembershipResolution::Denied);
 
     shutdown.cancel();
     task.await.unwrap();

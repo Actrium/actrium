@@ -6479,13 +6479,15 @@ public struct RealmVerifierInfo {
     public var url: String
     public var publicKey: String
     public var policyDigest: String
+    public var allowUnboundStreams: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(url: String, publicKey: String, policyDigest: String) {
+    public init(url: String, publicKey: String, policyDigest: String, allowUnboundStreams: Bool) {
         self.url = url
         self.publicKey = publicKey
         self.policyDigest = policyDigest
+        self.allowUnboundStreams = allowUnboundStreams
     }
 }
 
@@ -6505,6 +6507,9 @@ extension RealmVerifierInfo: Equatable, Hashable {
         if lhs.policyDigest != rhs.policyDigest {
             return false
         }
+        if lhs.allowUnboundStreams != rhs.allowUnboundStreams {
+            return false
+        }
         return true
     }
 
@@ -6512,6 +6517,7 @@ extension RealmVerifierInfo: Equatable, Hashable {
         hasher.combine(url)
         hasher.combine(publicKey)
         hasher.combine(policyDigest)
+        hasher.combine(allowUnboundStreams)
     }
 }
 
@@ -6526,7 +6532,8 @@ public struct FfiConverterTypeRealmVerifierInfo: FfiConverterRustBuffer {
             try RealmVerifierInfo(
                 url: FfiConverterString.read(from: &buf),
                 publicKey: FfiConverterString.read(from: &buf),
-                policyDigest: FfiConverterString.read(from: &buf)
+                policyDigest: FfiConverterString.read(from: &buf),
+                allowUnboundStreams: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -6534,6 +6541,7 @@ public struct FfiConverterTypeRealmVerifierInfo: FfiConverterRustBuffer {
         FfiConverterString.write(value.url, into: &buf)
         FfiConverterString.write(value.publicKey, into: &buf)
         FfiConverterString.write(value.policyDigest, into: &buf)
+        FfiConverterBool.write(value.allowUnboundStreams, into: &buf)
     }
 }
 

@@ -82,6 +82,7 @@ enum CachedResult {
 /// Entry stored per request_id.
 #[derive(Debug)]
 struct Entry {
+    binding: Option<[u8; 32]>,
     updated_at: Instant,
     result: CachedResult,
 }
@@ -146,7 +147,17 @@ impl DedupState {
     ///   longer than `inflight_ttl`); EXPLICIT in-flight entries are swept
     ///   only by the background [`sweep_inflight_explicit`], scoped to the
     ///   `outstanding_replies` registry.
+    #[cfg(any(test, feature = "test-utils"))]
     pub(crate) fn check_or_mark(&mut self, key: &DedupKey) -> DedupOutcome {
+        self.check_bound(key, None)
+    }
+
+    /// A reconnect cannot retrieve an earlier reply or repeat its side effect.
+    pub(crate) fn check_bound(
+        &mut self,
+        key: &DedupKey,
+        binding: Option<[u8; 32]>,
+    ) -> DedupOutcome {
         let now = Instant::now();
         self.evict_done_expired(now);
 
@@ -156,12 +167,16 @@ impl DedupState {
                 self.entries.insert(
                     key.clone(),
                     Entry {
+                        binding,
                         updated_at: now,
                         result: CachedResult::InFlight { completion_tx },
                     },
                 );
                 DedupOutcome::Fresh
             }
+            Some(entry) if entry.binding != binding => DedupOutcome::Duplicate(Err(
+                ActrError::PermissionDenied("request ID already used on another RPC scope".into()),
+            )),
             Some(entry) => match &entry.result {
                 CachedResult::InFlight { completion_tx } => {
                     DedupOutcome::InFlight(completion_tx.subscribe())

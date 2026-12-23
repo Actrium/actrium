@@ -25,11 +25,15 @@ use platform::{
 use sqlx::{SqliteConnection, SqlitePool};
 use std::{path::Path, sync::Arc, time::Duration};
 
+pub mod attestation;
+mod baseline_status;
 mod binding_provider;
 pub(super) use binding_provider::{BindingProvider, asp_provider};
 mod package;
 pub(super) use package::record_publication;
 mod query;
+mod rpc_authorization;
+mod runtime_assurance;
 mod state;
 
 struct Verifier {
@@ -39,6 +43,7 @@ struct Verifier {
     pool: SqlitePool,
     nonces: SqliteNonceStorage,
     packages: Option<PackageDistributor>,
+    runtime_assurance: Option<runtime_assurance::Source>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -132,6 +137,25 @@ pub(super) async fn router(
     };
     let pool = get_database().get_pool().clone();
     state::init(&pool).await?;
+    let runtime_assurance = policies
+        .runtime_assurance
+        .as_ref()
+        .map(|config| {
+            if config
+                .controlled_oci
+                .as_ref()
+                .is_some_and(|policy| policy.direct_test)
+            {
+                let uri = actr_protocol::uri::parse_realm_name(&config.realm)
+                    .map_err(|_| anyhow::anyhow!("invalid runtime assurance realm"))?;
+                anyhow::ensure!(
+                    uri.domain() == profiles.provider_id(),
+                    "direct Test runtime assurance realm does not match provider"
+                );
+            }
+            runtime_assurance::Source::new(config)
+        })
+        .transpose()?;
     let state = Arc::new(Verifier {
         bindings,
         profiles,
@@ -139,6 +163,7 @@ pub(super) async fn router(
         pool,
         packages,
         nonces: SqliteNonceStorage::new_async(sqlite_path).await?,
+        runtime_assurance,
     });
     platform::recording::info!("Adding HTTPS Verifier routes at {VERIFIER_PATH}");
     Ok(Router::new().nest(
@@ -148,6 +173,7 @@ pub(super) async fn router(
             .route(BINDING_PATH, post(binding))
             .route(APPLICATION_PATH, post(application))
             .route(ASSURANCE_PATH, post(assurance))
+            .route(wire::rpc::PATH, post(rpc_authorization_query))
             .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
             .with_state(state),
     ))
@@ -196,6 +222,19 @@ async fn assurance(
     Ok(protobuf(query::actr(&server, caller, request).await?))
 }
 
+async fn rpc_authorization_query(
+    State(server): State<Arc<Verifier>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let (caller, request): (_, wire::rpc::Request) = server
+        .authenticate(&headers, &body, wire::rpc::PATH)
+        .await?;
+    Ok(protobuf(
+        rpc_authorization::query(&server, caller, request).await?,
+    ))
+}
+
 struct Caller {
     id: ActrId,
     claims: IdentityClaims,
@@ -204,6 +243,7 @@ struct Caller {
 
 struct Context {
     profile: AppProfile,
+    profile_sha256: [u8; 32],
     config: RealmVerifier,
     config_digest: [u8; 32],
     policy: Arc<LoadedPolicy>,
@@ -337,6 +377,7 @@ impl Verifier {
         );
         Ok(Context {
             profile,
+            profile_sha256: hash_bytes(document.as_bytes()),
             config,
             config_digest,
             policy,
@@ -361,6 +402,7 @@ struct Identity {
     member: String,
     client: String,
     public_key: Option<Vec<u8>>,
+    owner: bool,
 }
 
 async fn identity(conn: &mut SqliteConnection, id: &ActrId) -> Result<Option<Identity>> {
@@ -370,9 +412,10 @@ async fn identity(conn: &mut SqliteConnection, id: &ActrId) -> Result<Option<Ide
         member_id: String,
         client_key_id: String,
         actr_public_key: Option<Vec<u8>>,
+        role: String,
     }
     let row = sqlx::query_as::<_, Row>(
-        "SELECT i.actr_type, i.member_id, i.client_key_id, i.actr_public_key
+        "SELECT i.actr_type, i.member_id, i.client_key_id, i.actr_public_key, m.role
          FROM issued_actr_identity i
          JOIN realm r ON r.name = i.realm AND r.enabled AND r.status = 'active'
          JOIN realm_member m ON m.realm = i.realm AND m.member_id = i.member_id AND m.status = 'active'
@@ -389,6 +432,7 @@ async fn identity(conn: &mut SqliteConnection, id: &ActrId) -> Result<Option<Ide
         member: row.member_id,
         client: row.client_key_id,
         public_key: row.actr_public_key,
+        owner: row.role == "owner",
     }))
 }
 

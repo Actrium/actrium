@@ -177,6 +177,7 @@ impl RtcPeerSnapshot {
 pub(crate) struct PeerTransportRetirement {
     pub(crate) lifecycle: WebRtcTransportLifecycle,
     pub(crate) reason: RtcUnavailableReason,
+    pub(crate) generation: Option<u64>,
 }
 
 /// Spawn a forwarder mapping an internal snapshot watch channel to the public

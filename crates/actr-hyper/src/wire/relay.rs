@@ -6,8 +6,9 @@ use crate::timer;
 use crate::{
     lifecycle::session_state::SessionState,
     transport::{
-        ConnType, DataLane, NetworkError, NetworkResult, PeerTransport, SecureChannelState,
-        VerifiedPeerContext, WireHandle, WireIdentity,
+        ConnType, DataLane, DeliveryProgress, NetworkError, NetworkResult, PeerTransport,
+        SecureCell, SecureChannelState, SendAttemptResult, VerifiedPeerContext, WireHandle,
+        WireIdentity, secure_channel::RpcPin,
     },
 };
 use actr_protocol::{ActrId, ActrType, PayloadType, prost::Message as ProstMessage};
@@ -26,6 +27,7 @@ use loran_relay_protocol::{
 use sha2::Digest as _;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    future::Future,
     sync::{
         Arc, OnceLock, RwLock as SyncRwLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -63,11 +65,30 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_DESIRED_PEERS: usize = 1024;
 
+static RUNTIME_INSTANCE_ID: OnceLock<String> = OnceLock::new();
+
 pub(crate) fn runtime_instance_id() -> &'static str {
-    static RUNTIME_INSTANCE_ID: OnceLock<String> = OnceLock::new();
     RUNTIME_INSTANCE_ID
         .get_or_init(|| uuid::Uuid::new_v4().to_string())
         .as_str()
+}
+
+fn bind_runtime_instance_id_to(
+    slot: &OnceLock<String>,
+    id: uuid::Uuid,
+) -> actr_protocol::ActrResult<()> {
+    if id.is_nil() {
+        return Err(actr_protocol::ActrError::InvalidArgument(
+            "runtime instance ID must not be nil".into(),
+        ));
+    }
+    slot.set(id.to_string()).map_err(|_| {
+        actr_protocol::ActrError::InvalidArgument("runtime instance ID is already set".into())
+    })
+}
+
+pub(crate) fn bind_runtime_instance_id(id: uuid::Uuid) -> actr_protocol::ActrResult<()> {
+    bind_runtime_instance_id_to(&RUNTIME_INSTANCE_ID, id)
 }
 
 fn closed() -> NetworkError {
@@ -85,9 +106,156 @@ fn receive_record_reservation(payload_len: usize) -> NetworkResult<u32> {
 struct Outgoing {
     message: Message,
     ack: Option<oneshot::Sender<Result<(), WsError>>>,
+    pin: Option<QueuedPin>,
     _permit: Option<OwnedSemaphorePermit>,
     _slot: OwnedSemaphorePermit,
     _close: Option<CloseTicket>,
+}
+
+/// State belonging to one physical relay channel, including its retirement.
+#[derive(Debug)]
+struct RelayChannelLive {
+    current: AtomicBool,
+    write_gate: SyncRwLock<()>,
+    secure: SecureCell,
+    cancel: CancellationToken,
+}
+
+impl RelayChannelLive {
+    fn is_current(&self, context: &VerifiedPeerContext) -> bool {
+        self.current.load(Ordering::Acquire)
+            && !self.cancel.is_cancelled()
+            && self.secure.verified_peer().as_deref() == Some(context)
+    }
+
+    fn retire(&self) {
+        let _guard = self.write_gate.write().unwrap_or_else(|p| p.into_inner());
+        self.current.store(false, Ordering::Release);
+        self.cancel.cancel();
+        self.secure.drive_terminal(SecureChannelState::Failed);
+    }
+}
+
+#[derive(Clone, Debug)]
+struct QueuedPin {
+    pin: RpcPin,
+    live: Arc<RelayChannelLive>,
+    cancel: CancellationToken,
+}
+
+impl QueuedPin {
+    fn check(&self) -> NetworkResult<()> {
+        if self.cancel.is_cancelled() || !self.live.is_current(&self.pin.channel) {
+            return Err(NetworkError::SecureChannelNotReady(
+                "Relay channel was retired".into(),
+            ));
+        }
+        self.pin.check(self.live.secure.verified_peer())
+    }
+}
+
+/// A failed or cancelled encryption must retire the channel because Noise's
+/// outbound nonce may already have advanced even when no record was submitted.
+struct PinnedAttemptGuard {
+    live: Arc<RelayChannelLive>,
+    cancel: CancellationToken,
+    encrypted: bool,
+    completed: bool,
+}
+
+impl Drop for PinnedAttemptGuard {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if self.encrypted && !self.completed {
+            self.live.retire();
+        }
+    }
+}
+
+/// Return true when the physical socket must be discarded.
+async fn write_outgoing<S>(sink: &mut S, queued: Outgoing) -> bool
+where
+    S: futures_util::Sink<Message, Error = WsError> + Unpin,
+{
+    let Outgoing {
+        message,
+        ack,
+        pin,
+        _permit,
+        _slot,
+        _close,
+    } = queued;
+    if let Some(pin) = &pin
+        && pin.check().is_err()
+    {
+        pin.live.retire();
+        if let Some(ack) = ack {
+            let _ = ack.send(Err(ws_closed()));
+        }
+        return false;
+    }
+
+    let (result, socket_corrupted) = if let Some(pin) = &pin {
+        let epoch = pin.live.secure.epoch();
+        let remaining = pin.pin.not_after_ms.saturating_sub(now_millis());
+        let deadline = IO_TIMEOUT.min(Duration::from_millis(remaining));
+        let write = sink.send(message);
+        tokio::pin!(write);
+        let write_polled = AtomicBool::new(false);
+        // Serialize each actual socket poll with replacement of this channel.
+        // Recheck the pin on every poll, including wakeups.
+        let guarded_write = std::future::poll_fn(|cx| {
+            let _guard = pin
+                .live
+                .write_gate
+                .read()
+                .unwrap_or_else(|p| p.into_inner());
+            let _transition = pin.live.secure.write_guard();
+            if pin.check().is_err() {
+                return std::task::Poll::Ready(Err(ws_closed()));
+            }
+            write_polled.store(true, Ordering::Release);
+            write.as_mut().poll(cx)
+        });
+        let result = tokio::select! {
+            biased;
+            _ = pin.cancel.cancelled() => Err(ws_closed()),
+            _ = pin.live.cancel.cancelled() => Err(ws_closed()),
+            _ = pin.live.secure.wait_after(epoch) => Err(ws_closed()),
+            result = timer::timeout(timer::ids::RELAY_SOCKET_WRITE, deadline, guarded_write) => {
+                result.unwrap_or_else(|_| Err(ws_closed()))
+            },
+        };
+        let socket_corrupted = match &result {
+            Ok(()) => false,
+            Err(_) => write_polled.load(Ordering::Acquire),
+        };
+        (result, socket_corrupted)
+    } else {
+        let result = timer::timeout(
+            timer::ids::RELAY_SOCKET_WRITE,
+            IO_TIMEOUT,
+            sink.send(message),
+        )
+        .await
+        .unwrap_or_else(|_| Err(ws_closed()));
+        let socket_corrupted = result.is_err();
+        (result, socket_corrupted)
+    };
+    let result = if let Some(pin) = &pin {
+        if result.is_err() || pin.check().is_err() {
+            pin.live.retire();
+            Err(ws_closed())
+        } else {
+            result
+        }
+    } else {
+        result
+    };
+    if let Some(ack) = ack {
+        let _ = ack.send(result);
+    }
+    socket_corrupted
 }
 
 struct CloseTicket {
@@ -115,6 +283,10 @@ struct Transport {
 
 impl Transport {
     async fn submit(&self, message: Message) -> Result<(), WsError> {
+        self.submit_inner(message, None).await
+    }
+
+    async fn submit_inner(&self, message: Message, pin: Option<QueuedPin>) -> Result<(), WsError> {
         let size = message.len().max(1);
         if size > MAX_FRAME {
             return Err(WsError::Io(std::io::Error::new(
@@ -135,11 +307,15 @@ impl Transport {
                 .acquire_owned()
                 .await
                 .map_err(|_| ws_closed())?;
+            if pin.as_ref().is_some_and(|pin| pin.check().is_err()) {
+                return Err(ws_closed());
+            }
             let (tx, rx) = oneshot::channel();
             self.tx
                 .send(Outgoing {
                     message,
                     ack: Some(tx),
+                    pin,
                     _permit: Some(permit),
                     _slot: slot,
                     _close: None,
@@ -187,6 +363,7 @@ impl Transport {
             .try_send(Outgoing {
                 message: Message::Text(message.into()),
                 ack: None,
+                pin: None,
                 _permit: None,
                 _slot: slot,
                 _close: Some(ticket),
@@ -234,6 +411,8 @@ impl Drop for PendingGuard {
 }
 struct Channel {
     security: Arc<Mutex<SecureSession>>,
+    transport: Transport,
+    live: Arc<RelayChannelLive>,
     receive_budget: Arc<Semaphore>,
     receive_permits: Mutex<Vec<OwnedSemaphorePermit>>,
     connected: AtomicBool,
@@ -264,6 +443,227 @@ impl Drop for SinkState {
     }
 }
 
+/// Sends pinned traffic through one captured relay channel and physical socket.
+pub(super) struct RelayPinnedSender {
+    channel: u64,
+    transport: Transport,
+    security: Arc<Mutex<SecureSession>>,
+    sink: crate::transport::WsSink,
+    live: Arc<RelayChannelLive>,
+    ready: watch::Receiver<bool>,
+}
+
+impl RelayPinnedSender {
+    fn new(channel: u64, entry: &Channel) -> Self {
+        Self {
+            channel,
+            transport: entry.transport.clone(),
+            security: entry.security.clone(),
+            sink: entry.conn.sink(),
+            live: entry.live.clone(),
+            ready: entry.ready.subscribe(),
+        }
+    }
+
+    pub(super) fn can_register(&self, context: &VerifiedPeerContext) -> bool {
+        context.transport_kind == "relay"
+            && context.channel_id == self.channel.to_string()
+            && self.live.is_current(context)
+    }
+
+    pub(super) fn verified_channel_is_current(&self, context: &VerifiedPeerContext) -> bool {
+        *self.ready.borrow() && self.can_register(context)
+    }
+
+    pub(super) async fn send_pinned(
+        &self,
+        payload_type: PayloadType,
+        data: Bytes,
+        pin: &RpcPin,
+    ) -> SendAttemptResult {
+        let queued = QueuedPin {
+            pin: pin.clone(),
+            live: self.live.clone(),
+            cancel: CancellationToken::new(),
+        };
+        let mut attempt = PinnedAttemptGuard {
+            live: self.live.clone(),
+            cancel: queued.cancel.clone(),
+            encrypted: false,
+            completed: false,
+        };
+        let expiry_ms = pin.not_after_ms.min(
+            pin.channel
+                .peer_credential_expires_at_epoch_secs
+                .saturating_mul(1000),
+        );
+        // Keep even an unexpectedly distant timestamp representable by the
+        // platform monotonic clock. This cap can only shorten authorization.
+        let expiry_wait =
+            Duration::from_millis(expiry_ms.saturating_sub(now_millis()).min(86_400_000));
+        let epoch = self.live.secure.epoch();
+        let send = async {
+            if !self.verified_channel_is_current(&pin.channel) {
+                return Err(NetworkError::SecureChannelNotReady(
+                    "Relay channel no longer matches the pinned session".into(),
+                ));
+            }
+            queued.check()?;
+            if payload_type == PayloadType::MediaRtp {
+                return Err(NetworkError::InvalidArgument(
+                    "Native media requires WebRTC".into(),
+                ));
+            }
+            let len = u32::try_from(data.len()).map_err(|_| {
+                NetworkError::InvalidArgument("Relay payload exceeds size limit".into())
+            })?;
+            let frame_len = data.len().checked_add(5).ok_or_else(|| {
+                NetworkError::InvalidArgument("Relay payload exceeds size limit".into())
+            })?;
+            let bytes = actr_relay_security::encrypted_bytes(frame_len).map_err(secure_error)?;
+            let mut frame = Vec::with_capacity(frame_len);
+            frame.push(payload_type as u8);
+            frame.extend_from_slice(&len.to_be_bytes());
+            frame.extend_from_slice(&data);
+
+            // All lanes and direct responses use this same physical sink lock,
+            // so record ordering remains identical to the ordinary Noise path.
+            let sink = self.sink.lock().await;
+            if sink.is_none() {
+                return Err(closed());
+            }
+            queued.check()?;
+            let encrypted = timer::timeout(
+                timer::ids::RELAY_SUBMIT,
+                IO_TIMEOUT,
+                self.transport
+                    .encryption_budget
+                    .clone()
+                    .acquire_many_owned(bytes as u32),
+            )
+            .await
+            .map_err(|_| closed())?
+            .map_err(|_| closed())?;
+            queued.check()?;
+            let mut security = self.security.lock().await;
+            let verified = security.verified_actr().cloned().ok_or_else(closed)?;
+            let current = verified_peer_context(
+                pin.channel.local_actr_id.clone(),
+                pin.channel.peer_actr_id.clone(),
+                &pin.channel.channel_id,
+                pin.channel.channel_generation,
+                verified,
+            )?;
+            if current != *pin.channel {
+                return Err(NetworkError::SecureChannelNotReady(
+                    "Noise session no longer matches the pinned context".into(),
+                ));
+            }
+            let records = {
+                let _guard = self
+                    .live
+                    .write_gate
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner());
+                queued.check()?;
+                attempt.encrypted = true;
+                security.send(&frame, now_secs()).map_err(secure_error)?
+            };
+            drop(security);
+            for record in records {
+                queued.check()?;
+                let encoded = encode_data(self.channel, &record).map_err(|_| closed())?;
+                self.transport
+                    .submit_inner(Message::Binary(encoded), Some(queued.clone()))
+                    .await
+                    .map_err(|_| closed())?;
+            }
+            queued.check()?;
+            drop(encrypted);
+            drop(sink);
+            Ok(())
+        };
+        let result = tokio::select! {
+            biased;
+            _ = self.live.cancel.cancelled() => Err(closed()),
+            _ = self.live.secure.wait_after(epoch) => Err(NetworkError::SecureChannelNotReady(
+                "Relay channel changed during pinned send".into(),
+            )),
+            _ = timer::sleep(timer::ids::RELAY_PIN_EXPIRY, expiry_wait) => Err(
+                NetworkError::CredentialExpired("Pinned relay authorization expired".into()),
+            ),
+            result = send => result,
+        };
+        match result {
+            Ok(()) => {
+                attempt.completed = true;
+                SendAttemptResult::submitted()
+            }
+            Err(error) if attempt.encrypted => {
+                let error = if matches!(error, NetworkError::SecureChannelNotReady(_)) {
+                    NetworkError::ChannelClosed(error.to_string())
+                } else {
+                    error
+                };
+                SendAttemptResult::failed(error, DeliveryProgress::Unknown)
+            }
+            Err(error) => SendAttemptResult::failed_pre_send(error),
+        }
+    }
+}
+
+struct RelayPinnedLane {
+    inner: Arc<dyn DataLane>,
+    sender: RelayPinnedSender,
+    channel: Arc<VerifiedPeerContext>,
+    payload_type: PayloadType,
+}
+
+impl std::fmt::Debug for RelayPinnedLane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayPinnedLane")
+            .field("payload_type", &self.payload_type)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DataLane for RelayPinnedLane {
+    async fn send_pinned_with_progress(
+        &self,
+        data: Bytes,
+        channel: &VerifiedPeerContext,
+        not_after_ms: u64,
+    ) -> SendAttemptResult {
+        if self.channel.as_ref() != channel {
+            return SendAttemptResult::failed_pre_send(NetworkError::SecureChannelNotReady(
+                "Pinned relay lane does not match the requested channel".into(),
+            ));
+        }
+        let pin = RpcPin {
+            channel: self.channel.clone(),
+            not_after_ms,
+        };
+        self.sender.send_pinned(self.payload_type, data, &pin).await
+    }
+
+    async fn recv(&self) -> NetworkResult<Bytes> {
+        self.inner.recv().await
+    }
+
+    async fn try_recv(&self) -> NetworkResult<Option<Bytes>> {
+        self.inner.try_recv().await
+    }
+
+    fn lane_type(&self) -> &'static str {
+        "RelayPinned"
+    }
+
+    fn is_healthy(&self) -> bool {
+        self.sender.verified_channel_is_current(&self.channel) && self.inner.is_healthy()
+    }
+}
+
 /// One WSS per node, shared by all peers. Only a peer-acknowledged channel is
 /// exposed to WirePool; opening the relay socket alone is insufficient.
 pub(crate) struct RelayClient {
@@ -289,6 +689,7 @@ pub(crate) struct RelayClient {
     retry_disabled: Notify,
     channels: RwLock<HashMap<u64, Arc<Channel>>>,
     peers: RwLock<HashMap<ActrId, u64>>,
+    active_channels: std::sync::Mutex<HashMap<ActrId, Weak<RelayChannelLive>>>,
     pending: PendingMap,
     desired: Mutex<VecDeque<ActrId>>,
     transport_manager: OnceLock<Weak<PeerTransport>>,
@@ -332,6 +733,7 @@ impl RelayClient {
             retry_disabled: Notify::new(),
             channels: RwLock::new(HashMap::new()),
             peers: RwLock::new(HashMap::new()),
+            active_channels: std::sync::Mutex::new(HashMap::new()),
             pending: Arc::new(std::sync::Mutex::new(HashMap::new())),
             desired: Mutex::new(VecDeque::new()),
             transport_manager: OnceLock::new(),
@@ -618,25 +1020,28 @@ impl RelayClient {
         };
         let writer_cancel = cancel.clone();
         let writer = tokio::spawn(async move {
+            let mut discard_socket = false;
             loop {
                 tokio::select! {
                     _ = writer_cancel.cancelled() => break,
                     queued = rx.recv() => {
                         let Some(queued) = queued else { break; };
-                        let result = timer::timeout(timer::ids::RELAY_SOCKET_WRITE, IO_TIMEOUT, sink.send(queued.message)).await.unwrap_or_else(|_| Err(ws_closed()));
-                        let failed = result.is_err();
-                        if let Some(ack) = queued.ack { let _ = ack.send(result); }
-                        if failed { break; }
+                        if write_outgoing(&mut sink, queued).await {
+                            discard_socket = true;
+                            break;
+                        }
                     }
                 }
             }
             writer_cancel.cancel();
-            let _ = timer::timeout(
-                timer::ids::RELAY_SOCKET_SHUTDOWN,
-                Duration::from_secs(1),
-                sink.close(),
-            )
-            .await;
+            if !discard_socket {
+                let _ = timer::timeout(
+                    timer::ids::RELAY_SOCKET_SHUTDOWN,
+                    Duration::from_secs(1),
+                    sink.close(),
+                )
+                .await;
+            }
         });
         self.status.send_replace(Status::Ready(transport.clone()));
         let warm = tokio::spawn(self.clone().warm(cancel.clone()));
@@ -801,8 +1206,16 @@ impl RelayClient {
         let incoming = tokio_stream::wrappers::ReceiverStream::new(rx).map(Ok);
         let conn =
             WebSocketConnection::from_encrypted_parts(Box::pin(sink), incoming, write_cancel);
+        let live = Arc::new(RelayChannelLive {
+            current: AtomicBool::new(false),
+            write_gate: SyncRwLock::new(()),
+            secure: conn.secure_cell(),
+            cancel: cancel.clone(),
+        });
         let entry = Arc::new(Channel {
             security,
+            transport: transport.clone(),
+            live,
             receive_budget: Arc::new(Semaphore::new(PEER_RECEIVE_BUDGET_BYTES)),
             receive_permits: Mutex::new(Vec::new()),
             connected: AtomicBool::new(false),
@@ -993,7 +1406,20 @@ impl RelayClient {
                 let _ = pending.reply.send(Err(closed()));
             }
         }
-        entry.cancel.cancel();
+        entry.live.retire();
+        {
+            let mut active = self
+                .active_channels
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if active
+                .get(&entry.peer)
+                .and_then(Weak::upgrade)
+                .is_some_and(|current| Arc::ptr_eq(&current, &entry.live))
+            {
+                active.remove(&entry.peer);
+            }
+        }
         entry.security.lock().await.close();
         entry.receive_permits.lock().await.clear();
         let mut peers = self.peers.write().await;
@@ -1189,6 +1615,55 @@ impl WireHandle for RelayWire {
         let connection = self.connection.read().unwrap().clone().ok_or_else(closed)?;
         connection.get_lane(payload_type).await
     }
+    async fn get_pinned_lane(
+        &self,
+        payload_type: PayloadType,
+        channel: &VerifiedPeerContext,
+    ) -> NetworkResult<Arc<dyn DataLane>> {
+        if payload_type == PayloadType::MediaRtp {
+            return Err(NetworkError::InvalidArgument(
+                "Native media requires WebRTC".into(),
+            ));
+        }
+        let connection = self.connection.read().unwrap().clone().ok_or_else(closed)?;
+        let id = channel.channel_id.parse::<u64>().map_err(|_| {
+            NetworkError::SecureChannelNotReady("Invalid pinned relay channel ID".into())
+        })?;
+        let entry = self
+            .client
+            .channels
+            .read()
+            .await
+            .get(&id)
+            .cloned()
+            .ok_or_else(closed)?;
+        let sender = RelayPinnedSender::new(id, &entry);
+        if !Arc::ptr_eq(&connection.sink(), &entry.conn.sink())
+            || !sender.verified_channel_is_current(channel)
+        {
+            return Err(NetworkError::SecureChannelNotReady(
+                "Pinned relay channel was replaced".into(),
+            ));
+        }
+        let inner = connection.get_lane(payload_type).await?;
+        let still_attached = self
+            .connection
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(&current.sink(), &connection.sink()));
+        if !still_attached || !sender.verified_channel_is_current(channel) {
+            return Err(NetworkError::SecureChannelNotReady(
+                "Pinned relay channel was replaced".into(),
+            ));
+        }
+        Ok(Arc::new(RelayPinnedLane {
+            inner,
+            sender,
+            channel: Arc::new(channel.clone()),
+            payload_type,
+        }))
+    }
     fn identity(&self) -> Option<WireIdentity> {
         Some(WireIdentity::WebSocket {
             peer_id: self.peer.clone(),
@@ -1227,6 +1702,15 @@ pub(crate) fn now_secs() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+fn now_millis() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
 pub(crate) fn secure_error(error: actr_relay_security::SecurityError) -> NetworkError {
     NetworkError::ConnectionError(error.to_string())
 }
@@ -1241,6 +1725,7 @@ pub(crate) fn verified_peer_context(
     if verified.channel_id != channel_id
         || verified.peer_claims.actr_id != peer_actr_id.to_string_repr()
         || verified.peer_claims.realm != peer_actr_id.realm
+        || !matches!(verified.transport_kind.as_str(), "relay" | "webrtc")
         || !verified.is_valid_at(now_secs())
     {
         return Err(NetworkError::ConnectionError(
@@ -1256,7 +1741,13 @@ pub(crate) fn verified_peer_context(
         peer_member: verified.peer_claims.member,
         peer_client_key: verified.peer_claims.client_key,
         peer_role: verified.peer_claims.role,
+        local_actr_public_key: verified.local_actr_public_key.to_vec(),
         peer_actr_public_key: verified.peer_actr_public_key.to_vec(),
+        local_noise_public_key: verified.local_noise_public_key.to_vec(),
+        peer_noise_public_key: verified.peer_noise_public_key.to_vec(),
+        handshake_hash: verified.handshake_hash.to_vec(),
+        transport_binding: verified.transport_binding.to_vec(),
+        transport_kind: verified.transport_kind,
         channel_id: verified.channel_id,
         channel_generation: generation,
         transcript_digest: verified.transcript_digest.to_vec(),
@@ -1724,19 +2215,50 @@ impl RelayClient {
             verified,
         )?;
         let actr_type = context.peer_actr_type.clone();
-        if !entry.conn.publish_verified(context) {
+        if !entry.conn.publish_verified(context.clone()) {
             return Err(closed());
         }
+        {
+            let mut active = self
+                .active_channels
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if entry.cancel.is_cancelled() {
+                return Err(closed());
+            }
+            if let Some(previous) = active
+                .insert(entry.peer.clone(), Arc::downgrade(&entry.live))
+                .and_then(|previous| previous.upgrade())
+                && !Arc::ptr_eq(&previous, &entry.live)
+            {
+                previous.retire();
+            }
+            entry.live.current.store(true, Ordering::Release);
+        }
+        let pinned_sender = Arc::new(RelayPinnedSender::new(id, entry));
         tokio::select! {
             _ = entry.cancel.cancelled() => return Err(closed()),
-            result = self.gate.attach_relay(entry.conn.clone(), entry.peer.clone(), actr_type) => {
+            result = self.gate.attach_relay(entry.conn.clone(), entry.peer.clone(), actr_type, pinned_sender.clone()) => {
                 result.map_err(|error| NetworkError::ConnectionError(error.to_string()))?;
             }
+        }
+        if !pinned_sender.can_register(&context) {
+            return Err(closed());
         }
         entry.ready.send_replace(true);
         self.gate.relay_ready(entry.peer.clone());
         let _ = self.remember_peer(&entry.peer).await;
-        self.peers.write().await.insert(entry.peer.clone(), id);
+        {
+            let mut peers = self.peers.write().await;
+            let _active = self
+                .active_channels
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if !pinned_sender.verified_channel_is_current(&context) {
+                return Err(closed());
+            }
+            peers.insert(entry.peer.clone(), id);
+        }
         if let Some(manager) = self.transport_manager.get().and_then(Weak::upgrade) {
             if let Some(wire) = self.existing_wire(&entry.peer).await {
                 manager.adopt_relay(entry.peer.clone(), wire).await;
@@ -2002,5 +2524,160 @@ mod identity_cache_review_tests {
         assert!(Arc::ptr_eq(&cached, &third));
         assert_eq!(requests.lock().unwrap().len(), 3);
         mock.assert_async().await;
+    }
+}
+
+#[cfg(test)]
+mod write_outgoing_tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    enum ScriptedSinkMode {
+        OkNow,
+        OkAndCancelPin(CancellationToken),
+        PendingForever,
+        ErrNow,
+    }
+
+    struct ScriptedSink {
+        mode: ScriptedSinkMode,
+        polled: Arc<AtomicBool>,
+    }
+
+    impl futures_util::Sink<Message> for ScriptedSink {
+        type Error = WsError;
+
+        fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, _item: Message) -> Result<(), WsError> {
+            self.polled.store(true, Ordering::SeqCst);
+            match &self.mode {
+                ScriptedSinkMode::OkNow => Ok(()),
+                ScriptedSinkMode::OkAndCancelPin(cancel) => {
+                    cancel.cancel();
+                    Ok(())
+                }
+                ScriptedSinkMode::PendingForever => Ok(()),
+                ScriptedSinkMode::ErrNow => Err(ws_closed()),
+            }
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+            match &self.mode {
+                ScriptedSinkMode::PendingForever => Poll::Pending,
+                ScriptedSinkMode::ErrNow => Poll::Ready(Err(ws_closed())),
+                ScriptedSinkMode::OkNow | ScriptedSinkMode::OkAndCancelPin(_) => {
+                    Poll::Ready(Ok(()))
+                }
+            }
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn queued_pin_fixture(
+        cancel: CancellationToken,
+    ) -> (
+        Outgoing,
+        Arc<RelayChannelLive>,
+        oneshot::Receiver<Result<(), WsError>>,
+    ) {
+        let context = Arc::new(crate::transport::secure_channel::test_context(1));
+        let secure = crate::transport::SecureCell::new_verified((*context).clone());
+        let live = Arc::new(RelayChannelLive {
+            current: AtomicBool::new(true),
+            write_gate: SyncRwLock::new(()),
+            secure,
+            cancel: CancellationToken::new(),
+        });
+        let sem = Arc::new(Semaphore::new(1));
+        let permit = sem.acquire_owned().await.unwrap();
+        let (ack_tx, ack_rx) = oneshot::channel();
+        let queued = Outgoing {
+            message: Message::Binary(Vec::new().into()),
+            ack: Some(ack_tx),
+            pin: Some(QueuedPin {
+                pin: RpcPin {
+                    channel: context,
+                    not_after_ms: now_millis() + 60_000,
+                },
+                live: live.clone(),
+                cancel,
+            }),
+            _permit: None,
+            _slot: permit,
+            _close: None,
+        };
+        (queued, live, ack_rx)
+    }
+
+    #[tokio::test]
+    async fn post_send_pin_retirement_keeps_shared_relay_socket() {
+        let cancel = CancellationToken::new();
+        let (queued, live, ack) = queued_pin_fixture(cancel.clone()).await;
+        let polled = Arc::new(AtomicBool::new(false));
+        let mut sink = ScriptedSink {
+            mode: ScriptedSinkMode::OkAndCancelPin(cancel),
+            polled: polled.clone(),
+        };
+        let discard = write_outgoing(&mut sink, queued).await;
+        assert!(
+            !discard,
+            "completed write with retired pin must not kill shared socket"
+        );
+        assert!(polled.load(Ordering::SeqCst));
+        assert!(ack.await.unwrap().is_err());
+        assert!(!live.current.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn pre_poll_pin_cancel_keeps_shared_relay_socket() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let (queued, live, ack) = queued_pin_fixture(cancel).await;
+        let polled = Arc::new(AtomicBool::new(false));
+        let mut sink = ScriptedSink {
+            mode: ScriptedSinkMode::OkNow,
+            polled: polled.clone(),
+        };
+        let discard = write_outgoing(&mut sink, queued).await;
+        assert!(!discard, "pre-poll cancel must not kill shared socket");
+        assert!(!polled.load(Ordering::SeqCst));
+        assert!(ack.await.unwrap().is_err());
+        assert!(!live.current.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn mid_poll_pin_cancel_and_sink_error_discard_socket() {
+        let cancel = CancellationToken::new();
+        let (queued, _live, ack) = queued_pin_fixture(cancel.clone()).await;
+        let polled = Arc::new(AtomicBool::new(false));
+        let mut sink = ScriptedSink {
+            mode: ScriptedSinkMode::PendingForever,
+            polled: polled.clone(),
+        };
+        let cancel_later = cancel.clone();
+        let polled_check = polled.clone();
+        tokio::spawn(async move {
+            while !polled_check.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+            cancel_later.cancel();
+        });
+        assert!(write_outgoing(&mut sink, queued).await);
+        assert!(ack.await.unwrap().is_err());
+
+        let (queued_err, _live_err, ack_err) = queued_pin_fixture(CancellationToken::new()).await;
+        let mut err_sink = ScriptedSink {
+            mode: ScriptedSinkMode::ErrNow,
+            polled: Arc::new(AtomicBool::new(false)),
+        };
+        assert!(write_outgoing(&mut err_sink, queued_err).await);
+        assert!(ack_err.await.unwrap().is_err());
     }
 }

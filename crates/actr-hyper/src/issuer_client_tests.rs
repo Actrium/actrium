@@ -368,3 +368,18 @@ fn actrium_front_requires_an_instance_namespace_and_separates_tab_keys() {
     .unwrap();
     assert_eq!(first.public_key(), reloaded.public_key());
 }
+
+#[test]
+fn parse_retry_after_caps_at_max_retry_after() {
+    let huge = reqwest::header::HeaderValue::from_static("86400");
+    assert_eq!(
+        parse_retry_after(Some(&huge)),
+        Some(Duration::from_secs(120))
+    );
+    let small = reqwest::header::HeaderValue::from_static("12");
+    assert_eq!(
+        parse_retry_after(Some(&small)),
+        Some(Duration::from_secs(12))
+    );
+    assert_eq!(parse_retry_after(None), None);
+}

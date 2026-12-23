@@ -110,6 +110,15 @@ pub(crate) async fn track_pump(
     let Some(registry) = &media_registry else {
         return;
     };
+    if !registry.allows_unbound_stream(&peer_id) {
+        tracing::warn!(
+            peer = %peer_id.to_string_repr(),
+            generation,
+            track_id = %meta.track_id,
+            "dropping unauthorized inbound unbound media track"
+        );
+        return;
+    }
     let Ok(graph) = registry
         .topology
         .receive(&peer_id, None, graph, reply.is_some())

@@ -271,13 +271,7 @@ impl RunCommand {
                 &hyper_dir,
             )
             .await?;
-            config.verifier =
-                profile
-                    .verifier
-                    .map(|config| actr_protocol::verifier::VerifierBinding {
-                        config,
-                        profile_sequence: profile.sequence,
-                    });
+            config.verifier = actr_protocol::verifier::VerifierBinding::from_profile(&profile);
             config.issuer_endpoint = profile.issuer.url;
             config.realm_client_key = Some(key_path);
         }

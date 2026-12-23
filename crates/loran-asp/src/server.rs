@@ -18,7 +18,9 @@ use crate::{
     },
     publishers::{ConsolePublishers, PublisherSummary, PublisherTrust, RegisterPublisher, Release},
     store::{ApplicationService, Operation, Pool, Service, Store, now},
-    tls::{Listener, PackageProgress, PeerCertificate, digest, new_client_certificate},
+    tls::{
+        Listener, PackageProgress, PeerCertificate, PeerSpkiSha256, digest, new_client_certificate,
+    },
 };
 use actr_protocol::realm_membership::MembershipRequest;
 use anyhow::{Context, Result, ensure};
@@ -375,10 +377,26 @@ fn router(state: Shared) -> Router {
             post(accept_dispatch),
         )
         .merge(prepositioned::routes())
+        .route(
+            "/v1/authority/check",
+            post(check_authority).layer(axum::extract::DefaultBodyLimit::max(1024)),
+        )
         .route("/v1/agent/enroll", post(enroll))
         .route("/v1/agent/{id}/renew", post(renew_enrollment))
         .route("/v1/agent/{id}/poll", post(poll))
         .route("/v1/agent/{id}/authorizations", get(pool_authorization))
+        .route(
+            "/v1/agent/{id}/fresh-volume",
+            post(fresh_volume_for_agent).layer(axum::extract::DefaultBodyLimit::max(2048)),
+        )
+        .route(
+            "/v1/agent/{id}/direct-deployment",
+            post(direct_deployment_for_agent).layer(axum::extract::DefaultBodyLimit::max(2048)),
+        )
+        .route(
+            "/v1/agent/{id}/accelerator/{op}",
+            post(accelerator_for_agent).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .route(
             "/v1/agent/{id}/services/{service_id}/redeem",
             post(redeem_service_invite),
@@ -1215,7 +1233,7 @@ fn application_services(
     selection: &actr_protocol::app_profile::AppPackageSelection,
     primary: Uuid,
     dependencies: &BTreeMap<String, Uuid>,
-    open: bool,
+    _open: bool,
     audience: &str,
 ) -> Result<Vec<ApplicationService>> {
     // Invite-only clients are independently scoped by signed package reference.
@@ -1261,7 +1279,7 @@ fn application_services(
         }
         if let Some(release) = store.local_application(&prepared, audience, selection)? {
             ensure!(
-                !open && release.package_ref == name,
+                release.package_ref == name,
                 "unapproved local Service binding"
             );
         }
@@ -1438,6 +1456,24 @@ async fn publish_pool_authorization(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// The client authenticates the status authority over HTTPS and checks this
+// response against its fresh nonce. The route does not disclose any grants.
+async fn check_authority(
+    State(state): State<Shared>,
+    Json(check): Json<crate::store::authority::GrantCheck>,
+) -> Api<Response> {
+    let denied = || ApiError(StatusCode::FORBIDDEN, "No current authorization".into());
+    if check.nonce.len() != 64 || !check.nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(denied());
+    }
+    let nonce = check.nonce.clone();
+    tokio::task::spawn_blocking(move || state.store.check_grants(&check))
+        .await
+        .map_err(|_| denied())?
+        .map_err(|_| denied())?;
+    Ok(([(axum::http::header::CACHE_CONTROL, "no-store")], nonce).into_response())
+}
+
 async fn pool_authorization(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
@@ -1459,6 +1495,87 @@ async fn pool_authorization(
         Json(delivery),
     )
         .into_response())
+}
+
+async fn direct_deployment_for_agent(
+    State(state): State<Shared>,
+    RoutePath(pool): RoutePath<Uuid>,
+    Extension(peer): Extension<PeerCertificate>,
+    spki: Option<Extension<PeerSpkiSha256>>,
+    Json(query): Json<asp_protocol::authorization::DirectDeploymentQuery>,
+) -> Api<Json<asp_protocol::authorization::DirectDeploymentResponse>> {
+    let denied = || {
+        ApiError(
+            StatusCode::FORBIDDEN,
+            "No current deployment approval".into(),
+        )
+    };
+    let (Some(fingerprint), Some(Extension(spki))) = (peer.0, spki) else {
+        return Err(denied());
+    };
+    let approval = tokio::task::spawn_blocking(move || {
+        state
+            .store
+            .direct_test_deployment_for_agent(pool, &fingerprint, spki.0, query)
+    })
+    .await
+    .map_err(|_| denied())?
+    .map_err(|_| denied())?;
+    Ok(Json(approval))
+}
+
+async fn accelerator_for_agent(
+    State(state): State<Shared>,
+    RoutePath((pool, op)): RoutePath<(Uuid, String)>,
+    Extension(peer): Extension<PeerCertificate>,
+    spki: Option<Extension<PeerSpkiSha256>>,
+    Json(request): Json<asp_protocol::accelerator::AgentSlotRequest>,
+) -> Api<Json<asp_protocol::accelerator::AgentSlotResponse>> {
+    let denied = || {
+        ApiError(
+            StatusCode::FORBIDDEN,
+            "Accelerator transition refused".into(),
+        )
+    };
+    let (Some(fingerprint), Some(Extension(spki))) = (peer.0, spki) else {
+        return Err(denied());
+    };
+    let response = tokio::task::spawn_blocking(move || {
+        state
+            .store
+            .accelerator_for_agent(pool, &fingerprint, spki.0, &op, request)
+    })
+    .await
+    .map_err(|_| denied())?
+    .map_err(|_| denied())?;
+    Ok(Json(response))
+}
+
+async fn fresh_volume_for_agent(
+    State(state): State<Shared>,
+    RoutePath(pool): RoutePath<Uuid>,
+    Extension(peer): Extension<PeerCertificate>,
+    spki: Option<Extension<PeerSpkiSha256>>,
+    Json(query): Json<asp_protocol::authorization::FreshVolumeQuery>,
+) -> Api<Json<asp_protocol::authorization::FreshVolumeResponse>> {
+    let denied = || {
+        ApiError(
+            StatusCode::FORBIDDEN,
+            "No current fresh volume approval".into(),
+        )
+    };
+    let (Some(fingerprint), Some(Extension(spki))) = (peer.0, spki) else {
+        return Err(denied());
+    };
+    let approval = tokio::task::spawn_blocking(move || {
+        state
+            .store
+            .fresh_test_volume_for_agent(pool, &fingerprint, spki.0, query)
+    })
+    .await
+    .map_err(|_| denied())?
+    .map_err(|_| denied())?;
+    Ok(Json(approval))
 }
 
 #[derive(Deserialize)]
@@ -1848,6 +1965,7 @@ async fn poll(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
     Extension(peer): Extension<PeerCertificate>,
+    spki: Option<Extension<PeerSpkiSha256>>,
     Json(input): Json<Poll>,
 ) -> Api<Json<Option<DeliveredTask>>> {
     let certificate = peer.0.ok_or_else(|| {
@@ -1859,13 +1977,17 @@ async fn poll(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let busy = input.busy;
     let invite_capable = input.managed_service_invite_v1;
+    let direct_capable = input.fresh_asp_deployment_v1;
     {
         let state = state.clone();
         let certificate = certificate.clone();
-        tokio::task::spawn_blocking(move || state.store.record_poll(id, &certificate, &input))
-            .await
-            .map_err(anyhow::Error::from)?
-            .map_err(agent_access_error)?;
+        let spki = spki.map(|Extension(key)| key.0);
+        tokio::task::spawn_blocking(move || {
+            state.store.record_poll(id, &certificate, spki, &input)
+        })
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(agent_access_error)?;
     }
     if busy {
         return Ok(Json(None));
@@ -1881,6 +2003,7 @@ async fn poll(
                     id,
                     &certificate,
                     invite_capable,
+                    direct_capable,
                     state.asp_audience.as_deref(),
                     |task| runtime.block_on(state.admission.offer(task)),
                     |deployment| apply_network_grants(&state.catalog, deployment),
@@ -2271,5 +2394,160 @@ mod tests {
             "asp-demo.example"
         ));
         assert!(!is_local_publisher_origin(&other, "asp-demo.example"));
+    }
+
+    #[test]
+    fn local_release_allows_open_and_closed_with_matching_ref_only() -> Result<()> {
+        use actr_pack::{
+            ActrPackageManifest,
+            egress::PRIVACY_CONTRACT_PATH,
+            oci::{ACTR_RECEIVE, DATA_READ_ONLY, GPU_CUDA},
+        };
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use ed25519_dalek::{Signer, SigningKey};
+        use sha2::{Digest, Sha256};
+
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(&directory.path().join("asp.db"))?;
+        let capacity = crate::protocol::Capacity {
+            backend: crate::protocol::Backend::Vm,
+            architecture: "x86_64".into(),
+            cpu_millis: 8000,
+            memory_bytes: 16 << 30,
+            storage_bytes: 16 << 30,
+            profiles: vec!["actr.container/1".into()],
+            storage_class: None,
+            kubernetes: None,
+        };
+        store.invite("Local pool", "local-invitation")?;
+        let pool = store
+            .enroll("local-invitation", "csr", &capacity, None, |_| {
+                Ok(("certificate".into(), "fingerprint".into()))
+            })?
+            .pool_id;
+        store.enable_pool(pool, true)?;
+        store.poll(pool, "fingerprint", &capacity, &[], &[], true)?;
+
+        let entry = |path: &str, role: &str, media: &str, bytes: &[u8]| {
+            json!({
+                "path": path,
+                "role": role,
+                "media-type": media,
+                "size": bytes.len(),
+                "sha256": hex::encode(Sha256::digest(bytes)),
+            })
+        };
+        let publisher = SigningKey::from_bytes(&[42; 32]);
+        let pk = publisher.verifying_key().to_bytes();
+        let operator = SigningKey::from_bytes(&[21; 32]);
+        let key_id = actr_pack::compute_key_id(&pk);
+        let oci_hex = "04".repeat(32);
+        let digest = "01".repeat(32);
+        let manifest: ActrPackageManifest = serde_json::from_value(json!({
+            "format": "actr-package/2",
+            "actr": {"publisher": "example.org", "name": "model", "version": "1.0.0"},
+            "workload": {
+                "profile": "actr.container/1",
+                "entry": "bin/model.oci.tar",
+                "rpc-contract": "proto/model.proto",
+                "oci": {
+                    "digest": format!("sha256:{oci_hex}"),
+                    "platform": "linux/amd64",
+                    "ipc": "actr.oci-ipc/1",
+                    "args": ["/app/model"]
+                }
+            },
+            "host": {
+                "profile": "actr.oci-host/1",
+                "api": "1.0.0",
+                "required-capabilities": [GPU_CUDA, DATA_READ_ONLY, ACTR_RECEIVE]
+            },
+            "dependencies": {},
+            "signature": {"algorithm": "ed25519", "key-id": key_id},
+            "files": [
+                entry("bin/model.oci.tar", "workload", "application/x-tar", b"oci"),
+                entry("proto/model.proto", "contract", "text/plain", b"model"),
+                entry(PRIVACY_CONTRACT_PATH, "contract", "application/toml", b"privacy"),
+                entry("resources/model.index", "resource", "application/octet-stream", b"index"),
+                entry("resources/model/config.json", "resource", "application/octet-stream", b"config"),
+            ]
+        }))?;
+        let raw = manifest.to_toml()?;
+        let sig = publisher.sign(raw.as_bytes()).to_bytes().to_vec();
+        let service_id = Uuid::new_v4();
+        let audience = "pool.example";
+        let release = asp_protocol::local::Release {
+            package_ref: "model".into(),
+            service_id,
+            pool_id: pool,
+            audience: audience.into(),
+            policy: actr_protocol::verifier::compute::POLICY_VERSION.into(),
+            public_only: true,
+            guest_log: false,
+            issued_ms: actr_protocol::verifier::now_ms() - 1000,
+            generation: 1,
+            package: crate::protocol::Package {
+                name: "demo-model".into(),
+                profile: "actr.container/1".into(),
+                publisher_id: None,
+                front: None,
+                service: crate::protocol::Artifact {
+                    actor_type: "example.org/model@1.0.0".into(),
+                    public_key: STANDARD.encode(pk),
+                    key_id,
+                    sha256: digest.clone(),
+                },
+            },
+            size: 32768,
+            resources: crate::protocol::Resources::for_profile("actr.container/1"),
+            manifest_sha256: hex::encode(Sha256::digest(raw.as_bytes())),
+            rpc_sha256: hex::encode(Sha256::digest(b"model")),
+            oci_sha256: oci_hex,
+            model_sha256: hex::encode(Sha256::digest(b"index")),
+            hardware_profile_sha256: "06".repeat(32),
+        };
+        store.prepare_local(
+            &release.sign(&operator)?,
+            &operator.verifying_key(),
+            &raw,
+            &sig,
+            None,
+        )?;
+        let matching: actr_protocol::app_profile::AppPackageSelection = serde_json::from_value(
+            json!({
+                "primary_package": "model",
+                "front_package": "ui",
+                "packages": {
+                    "ui": {"href": "https://pool.example/ui.actr", "type": "example.org/ui@1.0.0", "sha256": "03".repeat(32)},
+                    "model": {"href": format!("https://pool.example/packages/{digest}.actr"), "type": "example.org/model@1.0.0", "sha256": digest}
+                }
+            }),
+        )?;
+        let deps = BTreeMap::new();
+        assert_eq!(
+            application_services(&store, &matching, service_id, &deps, false, audience)?.len(),
+            1
+        );
+        assert_eq!(
+            application_services(&store, &matching, service_id, &deps, true, audience)?.len(),
+            1
+        );
+        let mismatched: actr_protocol::app_profile::AppPackageSelection = serde_json::from_value(
+            json!({
+                "primary_package": "other",
+                "front_package": "ui",
+                "packages": {
+                    "ui": {"href": "https://pool.example/ui.actr", "type": "example.org/ui@1.0.0", "sha256": "03".repeat(32)},
+                    "other": {"href": format!("https://pool.example/packages/{digest}.actr"), "type": "example.org/model@1.0.0", "sha256": digest}
+                }
+            }),
+        )?;
+        assert!(
+            application_services(&store, &mismatched, service_id, &deps, true, audience).is_err()
+        );
+        assert!(
+            application_services(&store, &mismatched, service_id, &deps, false, audience).is_err()
+        );
+        Ok(())
     }
 }
