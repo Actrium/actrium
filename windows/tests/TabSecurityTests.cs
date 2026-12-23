@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Text.Json;
 using Actrium.Windows;
 using State = Actrium.Windows.BrowserTabSecurityState;
@@ -32,6 +33,36 @@ internal static class TabSecurityTests
         Expect(State.Unknown, Read("CONTROLLED", "UNCONTROLLED").At(200));
         Expect(State.Unknown, ActrBadge.Parse(pair, null).At(0));
         return Task.CompletedTask;
+    }
+
+    public static Task BadgeContrast()
+    {
+        foreach (var theme in new[] { BrowserTheme.Light, BrowserTheme.Dark })
+        foreach (var state in Enum.GetValues<State>())
+        {
+            var (text, fill) = TabSecurity.BadgeColors(state, theme);
+            if (state == State.Unknown && fill.ToArgb() != TabSecurity.ColorFor(State.Unknown).ToArgb())
+                throw new InvalidOperationException($"{theme.Name} Unknown must use the Discovery yellow fill.");
+            if (state == State.Unavailable && fill.ToArgb() == TabSecurity.ColorFor(State.Unknown).ToArgb())
+                throw new InvalidOperationException("An unavailable web page must keep its neutral badge.");
+            foreach (var surface in new[] { theme.TabActiveBackground, theme.SidebarBackground, theme.ControlHover })
+            {
+                int Blend(int fg, int bg) => (fg * fill.A + bg * (255 - fill.A) + 127) / 255;
+                var background = Color.FromArgb(Blend(fill.R, surface.R), Blend(fill.G, surface.G), Blend(fill.B, surface.B));
+                var a = Luminance(text) + 0.05;
+                var b = Luminance(background) + 0.05;
+                var ratio = Math.Max(a, b) / Math.Min(a, b);
+                if (ratio < 4.5)
+                    throw new InvalidOperationException($"{theme.Name} {state} badge contrast is only {ratio:F2} on {surface}.");
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    private static double Luminance(Color color)
+    {
+        static double Linear(double c) => c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        return 0.2126 * Linear(color.R / 255d) + 0.7152 * Linear(color.G / 255d) + 0.0722 * Linear(color.B / 255d);
     }
 
     public static Task Web()

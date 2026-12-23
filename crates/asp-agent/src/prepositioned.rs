@@ -33,7 +33,20 @@ pub(super) fn inspect(root: &Path, request: &Inspection) -> Result<Metadata> {
         }
         Ok(bytes)
     })?;
+    let standard_gpu = if verified
+        .manifest()
+        .host
+        .required_capabilities
+        .iter()
+        .any(|c| c == actr_pack::oci::GPU_CUDA)
+    {
+        let (model, memory_mib) = actr_config::standard_cuda::inventory()?;
+        Some(asp_protocol::prepositioned::StandardGpu { model, memory_mib })
+    } else {
+        None
+    };
     let metadata = Metadata {
+        standard_gpu,
         sha256: hex::encode(verified.archive_digest()),
         size,
         manifest,
@@ -48,7 +61,7 @@ pub(super) fn inspect(root: &Path, request: &Inspection) -> Result<Metadata> {
     Ok(metadata)
 }
 
-pub(super) async fn probe(client: Client, endpoint: Url) -> Result<()> {
+pub(super) async fn probe(client: Client, endpoint: Url, template: Option<PathBuf>) -> Result<()> {
     let Some(request) = client
         .get(endpoint.clone())
         .send()
@@ -60,7 +73,26 @@ pub(super) async fn probe(client: Client, endpoint: Url) -> Result<()> {
         return Ok(());
     };
     let id = request.id;
-    let result = tokio::task::spawn_blocking(move || inspect(Path::new(ROOT), &request)).await?;
+    let result = tokio::task::spawn_blocking(move || {
+        let meta = inspect(Path::new(ROOT), &request)?;
+        if meta.standard_gpu.is_some() {
+            let (_, config) = oci_configuration(
+                template.as_deref().context("missing OCI grant")?,
+                &meta.sha256,
+                actr_pack::MAX_ARCHIVE_BYTES,
+            )?;
+            ensure!(
+                config
+                    .allowed_capabilities
+                    .iter()
+                    .any(|c| c == actr_pack::oci::GPU_CUDA)
+                    && config.max_package_bytes >= meta.size,
+                "GPU not granted or package too large"
+            );
+        }
+        Ok::<_, anyhow::Error>(meta)
+    })
+    .await?;
     let missing = result
         .as_ref()
         .err()

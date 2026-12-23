@@ -777,7 +777,7 @@ class TabOverviewActivity : AppCompatActivity() {
                     )
                 }
                 val radio = RadioButton(this).apply {
-                    text = groupTitle(group)
+                    text = groupPillLabel(group)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
                     isChecked = group.id == activeId
                     isClickable = false
@@ -850,11 +850,13 @@ class TabOverviewActivity : AppCompatActivity() {
     }
 
     private fun confirmDeleteGroup(group: GuestTabStore.TabGroup, onDeleted: () -> Unit) {
+        val destination = GuestTabStore.groups()
+            .first { it.id == GuestTabStore.DEFAULT_GROUP_ID }
         AlertDialog.Builder(this)
             .setTitle("Delete Tab Group?")
             .setMessage(
                 "Tabs in \"${groupTitle(group)}\" will move to " +
-                    "${getString(R.string.tab_overview_no_group)}.",
+                    "${groupPillLabel(destination)}.",
             )
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->

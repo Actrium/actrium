@@ -118,6 +118,11 @@ WinForms app from the repository root in its Debug configuration:
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts/actrium/run-windows.ps1
 ```
 
+On first launch or after pulling dependency or patch changes, pass `--init`
+before any app arguments. This uses `npx.cmd` to install the locked runtime
+dependencies with pnpm 9.15.9 and forces a local Helper and bundle rebuild,
+even when `ACTRIUM_WINDOWS_RNW_HELPER` is set. Portable builds cannot use `--init`.
+
 Restart the launcher after editing source. Cargo and .NET use incremental
 builds. The launcher builds the native Helper when its inputs change and
 regenerates the Host bundle when its JavaScript inputs change. Use
@@ -132,7 +137,7 @@ Git Bash supports the same source launch and `--portable-dir` for an existing
 build.
 
 ```sh
-sh scripts/actrium/run-windows.sh
+sh scripts/actrium/run-windows.sh --init
 sh scripts/actrium/run-windows.sh --portable-dir target/actrium-portable -- --url about:history
 ```
 

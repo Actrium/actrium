@@ -85,9 +85,25 @@ enum CompactToolbarLayout {
     static let tabMaxWidth: CGFloat = 230
     static let inactiveTabMaxWidth: CGFloat = tabMaxWidth
     static let activeTabMinWidth: CGFloat = 230
-    static let activeTabCompressedMinWidth: CGFloat = 220
-    static let activeTabMaxWidth: CGFloat = tabMaxWidth
-    static let activeTabPreferredWidth: CGFloat = tabMaxWidth
+    static let activeTabCompressedMinWidth: CGFloat = 230
+    static let activeTabMaxWidth: CGFloat = 310
+    static let activeTabPreferredWidth: CGFloat = 310
+
+    static let badgeSpacing: CGFloat = 5
+    static let inactiveBadgeWidth: CGFloat = 17
+
+    static func inactiveTabWidths(titleWidth: CGFloat, hasBadge: Bool) -> (preferred: CGFloat, minimum: CGFloat) {
+        let badgeWidth = hasBadge ? badgeSpacing + inactiveBadgeWidth : 0
+        let minimum = inactiveTabCompressedMinWidth + badgeWidth
+        // Keep the existing allowance for padding, favicon and title spacing.
+        let contentWidth = titleWidth + 46 + badgeWidth
+        let preferred = min(inactiveTabMaxWidth, max(inactiveTabMinWidth, minimum, contentWidth))
+        return (preferred, minimum)
+    }
+
+    static func showsAddressActions(tabHovered: Bool, badgeHovered: Bool, panelOpen: Bool) -> Bool {
+        !badgeHovered && (tabHovered || panelOpen)
+    }
 
     static func leadingReserve(isFullScreen: Bool) -> CGFloat {
         isFullScreen ? fullScreenLeadingReserve : compactTrafficLightReserve
@@ -651,6 +667,7 @@ struct MainWindowTabsView: View {
     @ObservedObject var layoutState: SidebarLayoutState
     @ObservedObject var interaction: ToolbarTabInteractionCoordinator
     @ObservedObject private var windowChrome = WindowChromeManager.shared
+    @ObservedObject private var bindings = RealmServiceBindings.shared
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var addressText: String = ""
@@ -662,7 +679,7 @@ struct MainWindowTabsView: View {
     @State private var editingGroupID: UUID?
     @State private var groupNameDraft: String = ""
     @State private var hoveredTabID: UUID?
-    @State private var isAddressFieldHovered = false
+    @State private var hoveredBadgeTabID: UUID?
     @State private var activeTabRevealTask: Task<Void, Never>?
     @State private var addressPresentationTask: Task<Void, Never>?
     @State private var addressPresentationPhase: AddressEditingPresentationPhase = .backgroundOnly
@@ -717,6 +734,7 @@ struct MainWindowTabsView: View {
         .onChange(of: viewModel.currentTab?.url) { _, _ in updateDisplayText() }
         .onChange(of: viewModel.currentTab?.title) { _, _ in updateDisplayText() }
         .onChange(of: viewModel.currentTabId) { _, _ in
+            hoveredBadgeTabID = nil
             interaction.activeTabChanged(to: viewModel.currentTabId)
             updateDisplayText()
         }
@@ -1048,7 +1066,7 @@ struct MainWindowTabsView: View {
     private func preferredTabWidth(for tab: Tab) -> CGFloat {
         viewModel.currentTabId == tab.id
             ? activeTabWidth
-            : inactivePreferredTabWidth(for: tab)
+            : inactiveTabWidths(for: tab).preferred
     }
 
     private var activeTabWidth: CGFloat {
@@ -1058,18 +1076,16 @@ struct MainWindowTabsView: View {
         )
     }
 
-    /// The width this Tab takes as a normal, inactive Tab.
-    private func inactivePreferredTabWidth(for tab: Tab) -> CGFloat {
+    /// Preferred and compressed widths for the inactive presentation.
+    private func inactiveTabWidths(for tab: Tab) -> (preferred: CGFloat, minimum: CGFloat) {
         let title = tab.title.isEmpty ? "New Tab" : tab.title
         let titleWidth = ceil(
             (title as NSString).size(
                 withAttributes: [.font: NSFont.systemFont(ofSize: 12.5)]
             ).width
         )
-        return min(
-            CompactToolbarLayout.inactiveTabMaxWidth,
-            max(CompactToolbarLayout.inactiveTabMinWidth, titleWidth + 46)
-        )
+        let state = tab.securityBadgeState(assurance: bindings.badges[tab.id])
+        return CompactToolbarLayout.inactiveTabWidths(titleWidth: titleWidth, hasBadge: state.securitySymbol != nil)
     }
 
     private func adaptiveTabWidths(
@@ -1091,14 +1107,11 @@ struct MainWindowTabsView: View {
         )
         let inputs = visibleTabs.map { tab in
             let isCurrent = !treatingCurrentTabAsInactive && viewModel.currentTabId == tab.id
+            let widths = isCurrent
+                ? (preferred: activeTabWidth, minimum: CompactToolbarLayout.activeTabCompressedMinWidth)
+                : inactiveTabWidths(for: tab)
             return ToolbarAdaptiveTabWidthInput(
-                id: tab.id,
-                preferredWidth: isCurrent
-                    ? activeTabWidth
-                    : inactivePreferredTabWidth(for: tab),
-                minimumWidth: isCurrent
-                    ? CompactToolbarLayout.activeTabCompressedMinWidth
-                    : CompactToolbarLayout.inactiveTabCompressedMinWidth
+                id: tab.id, preferredWidth: widths.preferred, minimumWidth: widths.minimum
             )
         }
         return toolbarAdaptiveTabWidths(
@@ -1913,7 +1926,7 @@ struct MainWindowTabsView: View {
         accordionPresentation: ToolbarAccordionTabPresentation
     ) -> some View {
         HStack(spacing: 7) {
-            tabIdentityIcon(for: tab)
+            tabIdentityIcon(for: tab, expanded: false)
 
             Text(tab.title.isEmpty ? "New Tab" : tab.title)
                 .font(.system(size: 12.5))
@@ -1941,9 +1954,11 @@ struct MainWindowTabsView: View {
             tabToolbarButton("chevron.left", help: "Back", disabled: !viewModel.canGoBack) {
                 viewModel.goBack()
             }
+            .fixedSize()
             tabToolbarButton("chevron.right", help: "Forward", disabled: !viewModel.canGoForward) {
                 viewModel.goForward()
             }
+            .fixedSize()
 
             Rectangle()
                 .fill(Color.primary.opacity(AppColors.usesDarkAppearance ? 0.24 : 0.16))
@@ -2243,114 +2258,67 @@ struct MainWindowTabsView: View {
         return "doc.text"
     }
 
-    private func tabIdentityIcon(for tab: Tab) -> some View {
-        TabIdentityIcon(
+    private func tabIdentityIcon(for tab: Tab, expanded: Bool) -> some View {
+        let isCurrent = viewModel.currentTabId == tab.id
+        return TabIdentityIcon(
             tab: tab,
-            isLoading: viewModel.isCurrentTabLoading && viewModel.currentTabId == tab.id,
-            fallbackSymbol: tabFallbackIcon(for: tab)
+            isCurrent: isCurrent,
+            isExpanded: expanded,
+            isLoading: viewModel.isCurrentTabLoading && isCurrent,
+            fallbackSymbol: tabFallbackIcon(for: tab),
+            securityState: tab.securityBadgeState(assurance: bindings.badges[tab.id])
         )
     }
 
     // MARK: - Address Bar
 
-    private var activeAddressField: some View {
-        Group {
-            if addressText.isEmpty {
-                Text("Search or enter website name")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(
-                        isAddressFieldHovered
-                            ? AppColors.tabSecondaryInteractiveHoverColor
-                            : Color.secondary
-                    )
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            } else {
-                Text(addressText)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(
-                        isAddressFieldHovered
-                            ? AppColors.tabPrimaryInteractiveHoverColor
-                            : Color.primary
-                    )
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .onHover { isInside in
-            isAddressFieldHovered = isInside
-        }
-        .onTapGesture { enterEditingMode() }
-    }
-
     private func activeAddressRegion(for tab: Tab) -> some View {
         HStack(spacing: 7) {
-            if case .web = tab.contentType {
-                TabSecurityBadge(state: tab.securityState)
+            Group {
+                if viewModel.canOpenDiscovery(for: tab) {
+                    Button { viewModel.openDiscovery(for: tab.id) } label: {
+                        tabIdentityIcon(for: tab, expanded: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open ACTR Discovery")
+                } else {
+                    tabIdentityIcon(for: tab, expanded: true)
+                }
+            }
+            .onHover { inside in
+                if inside { hoveredBadgeTabID = tab.id }
+                else if hoveredBadgeTabID == tab.id { hoveredBadgeTabID = nil }
             }
 
-            tabIdentityIcon(for: tab)
-
-            activeAddressField
-                .frame(minWidth: 44, maxWidth: .infinity)
+            TabAddressField(
+                addressText: addressText,
+                actions: showsAddressActions(for: tab) ? addressActions(for: tab) : nil,
+                edit: { enterEditingMode() }
+            )
         }
         .frame(maxWidth: .infinity)
-        .overlay(alignment: .trailing) {
-            if showsAddressActions(for: tab) {
-                HStack(spacing: 0) {
-                    tabToolbarButton("arrow.clockwise", help: "Reload") {
-                        viewModel.reloadCurrentTab()
-                    }
-                    tabToolbarButton(
-                        isBookmarked ? "star.fill" : "star",
-                        help: isBookmarked ? "Remove Bookmark" : "Add Bookmark",
-                        disabled: viewModel.bookmarkableTab == nil
-                    ) {
-                        toggleBookmark()
-                    }
-                    activeShareButton(for: tab)
-                    HoverIconButton(
-                        symbol: "xmark",
-                        help: "Close Tab"
-                    ) {
-                        viewModel.closeTab(id: tab.id)
-                    }
-                }
-                .padding(.leading, 6)
-                .background {
-                    // The action plate fades in from the trailing address text:
-                    // transparent at the leading edge, fully the active Tab plate
-                    // color from 10% onward. Sitting above the address field, it
-                    // also occludes the text when the Tab is narrow.
-                    LinearGradient(
-                        stops: [
-                            .init(
-                                color: AppColors.windowChromeActiveTabPlateColor.opacity(0),
-                                location: 0
-                            ),
-                            .init(
-                                color: AppColors.windowChromeActiveTabPlateColor,
-                                location: 0.1
-                            ),
-                            .init(
-                                color: AppColors.windowChromeActiveTabPlateColor,
-                                location: 1
-                            ),
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                }
-            }
-        }
         .contentShape(Rectangle())
+    }
+
+    private func addressActions(for tab: Tab) -> TabAddressActions {
+        TabAddressActions(
+            isBookmarked: isBookmarked,
+            canBookmark: viewModel.bookmarkableTab != nil,
+            reload: { viewModel.reloadCurrentTab() },
+            bookmark: toggleBookmark,
+            share: tab.url.map { url in
+                { addressPanelPresentation.showSharePicker(for: url, anchoredTo: tab.id) }
+            },
+            close: { viewModel.closeTab(id: tab.id) }
+        )
     }
 
     private func showsAddressActions(for tab: Tab) -> Bool {
-        hoveredTabID == tab.id
-            || addressPanelPresentation.isPresentingPanel(anchoredTo: tab.id)
+        CompactToolbarLayout.showsAddressActions(
+            tabHovered: hoveredTabID == tab.id,
+            badgeHovered: hoveredBadgeTabID == tab.id,
+            panelOpen: addressPanelPresentation.isPresentingPanel(anchoredTo: tab.id)
+        )
     }
 
     // MARK: - Address Bar Helpers
@@ -2388,7 +2356,6 @@ struct MainWindowTabsView: View {
         if interaction.isAddressEditing,
            interaction.interactionTabID == currentTabID {
             addressPresentationPhase = presentationPhase
-            isAddressFieldHovered = false
             addressText = editingText(for: viewModel.currentTab)
             return
         }
@@ -2398,7 +2365,6 @@ struct MainWindowTabsView: View {
                   activeTabID: viewModel.currentTabId
               ) else { return }
         addressPresentationPhase = presentationPhase
-        isAddressFieldHovered = false
         addressText = editingText(for: viewModel.currentTab)
     }
 
@@ -2523,22 +2489,6 @@ struct MainWindowTabsView: View {
         }
     }
 
-    private func activeShareButton(for tab: Tab) -> some View {
-        Group {
-            if let url = viewModel.currentTab?.url {
-                HoverIconButton(
-                    symbol: "square.and.arrow.up",
-                    help: "Share"
-                ) {
-                    addressPanelPresentation.showSharePicker(
-                        for: url,
-                        anchoredTo: tab.id
-                    )
-                }
-            }
-        }
-    }
-
     private func tabToolbarButton(
         _ symbol: String,
         help: String,
@@ -2569,7 +2519,7 @@ struct MainWindowTabsView: View {
     }
 }
 
-private enum HoverIconButtonMetrics {
+enum HoverIconButtonMetrics {
     case tabEmbedded
     case header
 
@@ -2590,7 +2540,7 @@ private enum HoverIconButtonMetrics {
 
 /// Shared line-only hover treatment for Header and Tab actions. Metrics are
 /// selected by semantic role so adjacent controls cannot drift in size.
-private struct HoverIconButton: View {
+struct HoverIconButton: View {
     let symbol: String
     let help: String
     var metrics: HoverIconButtonMetrics = .tabEmbedded
@@ -2605,7 +2555,11 @@ private struct HoverIconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: metrics.glyphSize, weight: .medium))
-                .frame(width: metrics.controlSize, height: metrics.controlSize)
+                .frame(
+                    minWidth: metrics == .tabEmbedded ? 0 : metrics.controlSize,
+                    idealWidth: metrics.controlSize, maxWidth: metrics.controlSize,
+                    minHeight: metrics.controlSize, maxHeight: metrics.controlSize
+                )
                 .foregroundStyle(
                     isHovered && !disabled
                         ? AppColors.tabSecondaryInteractiveHoverColor
@@ -2628,9 +2582,7 @@ private struct HoverIconButton: View {
 /// Web Tabs show their favicon; while loading, Chrome-style progress rotates
 /// around the favicon instead of occupying the Tab's bottom border.
 /// Transport-security badge drawn ahead of the current tab's icon. The artwork
-/// is the design's own vector shield (outlined shield with a check), tinted per
-/// state: dark green very safe and clean, light green safe with caveats, yellow
-/// warning, grey unknown. Only the current tab renders it.
+/// uses the same four security colors as the tab ring.
 private struct TabSecurityBadge: View {
     let state: TabSecurityState
 
@@ -2672,6 +2624,8 @@ private struct TabSecurityBadge: View {
         case .trusted: "Secure connection"
         case .fair: "Secure connection with insecure content"
         case .warning: "Not secure: plain HTTP"
+        case .danger: "Danger"
+        case .unavailable: "Unavailable"
         case .unknown: "Connection security not determined yet"
         }
     }
@@ -2683,12 +2637,57 @@ private let tabSecurityBadgeSVG = """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28.35 28.35"><path d="M20.71,4.82c-.13.15-1.47,1.13-1.63,1.16-.33.06-1.01-.28-1.34-.42-.53-.24-1.1-.54-1.62-.81-.49-.26-1.44-.93-1.87-1.07-.13-.04-.25-.08-.39-.05-2.63,1.56-5.43,2.88-8.42,3.61l-.37.4c0,4.28.57,8.45,3.04,12.03,1.25,1.82,3.55,4.13,5.39,5.35.45.3.45.31.91.03,2.37-1.49,5.37-4.83,6.6-7.34.96-1.95,1.1-3.42,1.58-5.46.22-.92,1.54-1.92,2.13-2.67.22-.05.16.47.16.61-.29,7.21-3.72,12.64-9.51,16.71-1.04.73-1.17,1.08-2.34.32-2.93-1.9-6.15-5.19-7.75-8.3s-2.17-6.75-2.27-10.26c-.02-.61-.08-1.86.03-2.4.05-.25.28-.53.5-.65.59-.31,2.04-.51,2.78-.74,1.54-.48,3.2-1.21,4.62-1.97.81-.43,1.79-1.19,2.55-1.54.35-.16.67-.16,1.02,0,.52.25,1.21.81,1.75,1.12.65.37,1.39.75,2.07,1.07.81.38,1.68.66,2.45,1.07,0,.07-.03.14-.08.2Z"/><path d="M26.6,3.42c.07.05-.32.5-.38.56-1.29,1.37-2.77,2.61-4.05,4.02-3.15,3.47-4.95,6.58-7.02,10.62-.61,1.19-1.36,1.51-2.24.32-1.54-2.07-2.79-4.57-4.27-6.7-.11-.45.06-.76.5-.96.34-.16,1.49-.57,1.82-.55s.61.17.81.41c.68.81,1.19,2.1,1.87,2.87.08.09.18.23.32.17.58-.62,1.06-1.34,1.62-1.98,2.65-3.03,6.18-6.15,9.78-8.2.18-.1,1.13-.66,1.24-.59Z"/></svg>
 """
 
-private struct TabIdentityIcon: View {
+private extension TabSecurityState {
+    var securitySymbol: String? {
+        switch self {
+        case .trusted: "✓"
+        case .fair: "*"
+        case .warning, .danger: "!"
+        case .unavailable, .unknown: nil
+        }
+    }
+}
+
+struct TabIdentityIcon: View {
     let tab: Tab
+    let isCurrent: Bool
+    let isExpanded: Bool
     let isLoading: Bool
     let fallbackSymbol: String
+    let securityState: TabSecurityState
 
     @State private var loadedFavicon: NSImage?
+
+    private var badgeColor: Color {
+        switch securityState {
+        case .trusted: Color(red: 0x09 / 255.0, green: 0x60 / 255.0, blue: 0x3E / 255.0)
+        case .fair: Color(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0)
+        case .warning, .danger: Color(red: 0.85, green: 0.18, blue: 0.18)
+        case .unavailable, .unknown: AppColors.securityBadgeColor(for: securityState)
+        }
+    }
+
+    private var securityLabel: String {
+        switch securityState {
+        case .trusted: "Sealed"
+        case .fair: "Accepted"
+        case .warning: "Broken"
+        case .danger: "Danger"
+        case .unavailable: "Unavailable"
+        case .unknown: "Unknown"
+        }
+    }
+
+    private var securityAccessibilityDescription: String {
+        guard case .web = tab.contentType else { return securityLabel }
+        return switch securityState {
+        case .trusted: "Secure connection"
+        case .fair: "Secure connection with insecure content"
+        case .warning: "Not secure: plain HTTP"
+        case .unknown: "Connection security not determined yet"
+        case .danger, .unavailable: securityLabel
+        }
+    }
 
     private var webURL: URL? {
         guard case .web(let url) = tab.contentType else { return nil }
@@ -2702,26 +2701,63 @@ private struct TabIdentityIcon: View {
     }
 
     var body: some View {
-        ZStack {
-            if let favicon {
-                Image(nsImage: favicon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(
-                        width: isLoading ? 10 : 14,
-                        height: isLoading ? 10 : 14
-                    )
-            } else {
-                Image(systemName: fallbackSymbol)
-                    .font(.system(size: isLoading ? 9 : 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
+        HStack(spacing: CompactToolbarLayout.badgeSpacing) {
+            ZStack {
+                if let favicon {
+                    Image(nsImage: favicon)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(
+                            width: isLoading ? 10 : 14,
+                            height: isLoading ? 10 : 14
+                        )
+                        .clipShape(Circle())
+                } else {
+                    Image(systemName: fallbackSymbol)
+                        .font(.system(size: isLoading ? 9 : 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
 
-            if isLoading {
-                ChromeTabLoadingRing()
+                if isLoading {
+                    ChromeTabLoadingRing()
+                }
+            }
+            .frame(width: 16, height: 16)
+
+            if isExpanded || securityState.securitySymbol != nil {
+                HStack(spacing: 2) {
+                    if let symbol = securityState.securitySymbol {
+                        Text(symbol)
+                            .font(.system(
+                                size: securityState == .fair ? 11 : 8.5,
+                                weight: .semibold
+                            ))
+                            .offset(y: securityState == .fair ? 1.5 : 0)
+                    }
+                    if isExpanded {
+                        Text(securityLabel)
+                            .font(.system(size: 8.5, weight: .medium))
+                    }
+                }
+                .foregroundStyle(
+                    securityState == .trusted
+                        ? Color.white
+                        : (securityState == .fair ? badgeColor : badgeColor.opacity(0.85))
+                )
+                .padding(.horizontal, isExpanded ? 3.5 : 4)
+                .frame(minWidth: isExpanded ? nil : CompactToolbarLayout.inactiveBadgeWidth, minHeight: 13, maxHeight: 13)
+                .background(
+                    Capsule()
+                        .fill(
+                            securityState == .trusted
+                                ? badgeColor
+                                : badgeColor.opacity(0.11)
+                        )
+                )
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
-        .frame(width: 16, height: 16)
         .task(id: webURL?.host) {
             guard let webURL else {
                 loadedFavicon = nil
@@ -2729,7 +2765,11 @@ private struct TabIdentityIcon: View {
             }
             loadedFavicon = await FaviconCache.shared.image(for: webURL)
         }
-        .accessibilityHidden(true)
+        .help(isCurrent ? securityAccessibilityDescription : "")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Connection security")
+        .accessibilityValue(securityAccessibilityDescription)
+        .accessibilityHidden(!isCurrent)
     }
 }
 

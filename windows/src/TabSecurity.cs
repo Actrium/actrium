@@ -17,6 +17,25 @@ internal static class TabSecurity
         _ => throw new ArgumentOutOfRangeException(nameof(state))
     };
 
+    public static (Color Text, Color Fill) BadgeColors(BrowserTabSecurityState state, BrowserTheme theme)
+    {
+        var green = Color.FromArgb(0x93, 0xD6, 0x29);
+        var red = Color.FromArgb(0xD9, 0x2E, 0x2E);
+        return state switch
+        {
+            BrowserTabSecurityState.Trusted => (Color.White, Color.FromArgb(0x09, 0x60, 0x3E)),
+            BrowserTabSecurityState.Fair =>
+                (theme.IsDark ? green : Color.FromArgb(0x38, 0x60, 0x09), Color.FromArgb(28, green)),
+            BrowserTabSecurityState.Warning or BrowserTabSecurityState.Danger =>
+                (theme.IsDark ? Color.FromArgb(0xFF, 0xA6, 0xA6) : Color.FromArgb(0xAD, 0x1C, 0x1C), Color.FromArgb(28, red)),
+            BrowserTabSecurityState.Unknown =>
+                (Color.FromArgb(0x40, 0x35, 0x23), ColorFor(state)),
+            BrowserTabSecurityState.Unavailable =>
+                (theme.BarForeground, Color.FromArgb(28, theme.BarForegroundMuted)),
+            _ => throw new ArgumentOutOfRangeException(nameof(state))
+        };
+    }
+
     public static BrowserTabSecurityState Web(string address, BrowserTabSecurityState verdict)
     {
         if (!Uri.TryCreate(address, UriKind.Absolute, out var uri))

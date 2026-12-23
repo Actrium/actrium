@@ -1997,10 +1997,18 @@ fn check_pool(tx: &Transaction<'_>, pool: Uuid, selected: &Service) -> Result<()
     let mut query = tx.prepare("SELECT document FROM services WHERE id <> ?1")?;
     let rows = query.query_map([selected.id.to_string()], |row| row.get::<_, String>(0))?;
     let mut allocated = Resources::default();
+    let needs_gpu = prepositioned::standard_gpu(tx, pool, &selected.package.service.sha256)?;
     for row in rows {
         let mut service: Service = serde_json::from_str(&row?)?;
         expire(&mut service);
         if service.pool_id == Some(pool) && service.state != "deleted" {
+            if needs_gpu && prepositioned::standard_gpu(tx, pool, &service.package.service.sha256)?
+            {
+                return Err(PlacementUnavailable(
+                    "dedicated standard GPU slot already reserved".into(),
+                )
+                .into());
+            }
             allocated.reserve(service.resources());
         }
     }

@@ -6,57 +6,117 @@ internal static partial class Program
 {
     private static async Task VerifyTabBadgeAsync(Form form, BrowserTab tab)
     {
-        var toolbar = (BrowserToolbar)form.GetType().GetField("toolbar", PrivateInstance)!.GetValue(form)!;
-        var strip = toolbar.TabStrip;
-        var editor = (Control)typeof(BrowserToolbar).GetField("addressPanel", PrivateInstance)!.GetValue(toolbar)!;
         await Task.Delay(350);
-        var box = strip.ActiveIconBounds;
-        if (box.IsEmpty || tab.SecurityState != State.Unknown)
-            throw new InvalidOperationException("The local test document must have an unknown badge.");
-        void Mouse(string method, MouseButtons button, Point point) =>
-            typeof(BrowserTabStrip).GetMethod(method, PrivateInstance)!.Invoke(strip,
-                [new MouseEventArgs(button, 1, point.X, point.Y, 0)]);
-        Mouse("OnMouseMove", MouseButtons.None, new Point(box.Left + 5, box.Top + 5));
-        var expanded = strip.ActiveIconBounds;
-        if (expanded.Left != box.Left || expanded.Width <= box.Width || editor.Left < expanded.Right)
-            throw new InvalidOperationException("The address editor overlaps the expanded badge.");
-        var hit = false;
-        void Selected(object? sender, BrowserTabRequestedEventArgs e) => hit = e.IdentityClick;
-        strip.TabSelected += Selected;
-        try
-        {
-            var text = new Point(expanded.Right - 6, expanded.Top + expanded.Height / 2);
-            Mouse("OnMouseDown", MouseButtons.Left, text);
-            Mouse("OnMouseUp", MouseButtons.Left, text);
-            if (!hit || tab.ActrContent is not null)
-                throw new InvalidOperationException("The expanded text must be an icon click without opening Discovery for a web tab.");
-        }
-        finally { strip.TabSelected -= Selected; }
-        tab.IsShowingErrorPage = true;
-        form.GetType().GetMethod("SyncTabStrip", PrivateInstance)!.Invoke(form, null);
-        try
-        {
-            var failed = strip.ActiveIconBounds;
-            if (failed.Width <= expanded.Width || editor.Left < failed.Right)
-                throw new InvalidOperationException("Unavailable must fit ahead of the address editor.");
-            hit = false;
-            strip.TabSelected += Selected;
-            var point = new Point(failed.Right - 6, failed.Top + failed.Height / 2);
-            Mouse("OnMouseDown", MouseButtons.Left, point);
-            Mouse("OnMouseUp", MouseButtons.Left, point);
-            if (hit) throw new InvalidOperationException("A failed page emitted an icon click.");
-        }
-        finally
-        {
-            strip.TabSelected -= Selected;
-            tab.IsShowingErrorPage = false;
-            form.GetType().GetMethod("SyncTabStrip", PrivateInstance)!.Invoke(form, null);
-        }
+        VerifyActiveBadgeLayout(form, tab);
+        VerifyInactiveBadgeRepaint();
         VerifySecurityOwnership();
         await VerifyBadgeExpiryAsync();
         await VerifyBadgeReconnectAsync();
         await VerifyInvalidReportRecoveryAsync();
         Console.WriteLine("[ok] Active tab capsule, address layout, hit testing and expiry");
+    }
+
+    private static void VerifyInactiveBadgeRepaint()
+    {
+        using var strip = new BrowserTabStrip { Size = new Size(1200, 100) };
+        strip.CreateControl();
+        var background = new BrowserTabHeader(Guid.NewGuid(), "Background", false, null, SecurityState: State.Trusted);
+        var active = new BrowserTabHeader(Guid.NewGuid(), "Active", false, null);
+        strip.UpdateTabs([background, active], active.Id);
+        var invalidated = Rectangle.Empty;
+        strip.Invalidated += (_, args) => invalidated = args.InvalidRect;
+        foreach (var state in new[] { State.Danger, State.Unknown })
+        {
+            invalidated = Rectangle.Empty;
+            strip.UpdateSecurityState(background.Id, state);
+            if (!invalidated.Contains(0, strip.Height / 2) || invalidated.IntersectsWith(strip.ActiveBounds))
+                throw new InvalidOperationException($"Expected only the background tab to be invalidated for {state}.");
+        }
+    }
+
+    private static void VerifyActiveBadgeLayout(Form form, BrowserTab tab)
+    {
+        var toolbar = (BrowserToolbar)form.GetType().GetField("toolbar", PrivateInstance)!.GetValue(form)!;
+        var strip = toolbar.TabStrip;
+        var editor = (Control)typeof(BrowserToolbar).GetField("addressPanel", PrivateInstance)!.GetValue(toolbar)!;
+        var box = strip.ActiveIconBounds;
+        if (box.IsEmpty || tab.SecurityState != State.Unknown)
+            throw new InvalidOperationException("The local test document must have an unknown badge.");
+        typeof(BrowserTabStrip).GetMethod("OnMouseMove", PrivateInstance)!.Invoke(strip,
+            [new MouseEventArgs(MouseButtons.None, 1, box.Left + 5, box.Top + 5, 0)]);
+        VerifyBadgeSpacing(strip, editor, tab.Id);
+        strip.UpdateSecurityState(tab.Id, tab.SecurityState);
+        var expanded = strip.ActiveIconBounds;
+        if (expanded.Left != box.Left || editor.Left < expanded.Right)
+            throw new InvalidOperationException("The address editor overlaps the security badge.");
+        if (!ClickBadge(strip, expanded) || tab.ActrContent is not null)
+            throw new InvalidOperationException("The expanded text must be an icon click without opening Discovery for a web tab.");
+        tab.IsShowingErrorPage = true;
+        try
+        {
+            foreach (var error in new[] { null, ActrOpenFailure.DownloadFailed })
+            {
+                tab.ActrOpenError = error;
+                form.GetType().GetMethod("SyncTabStrip", PrivateInstance)!.Invoke(form, null);
+                var failed = strip.ActiveIconBounds;
+                if (editor.Left < failed.Right)
+                    throw new InvalidOperationException("The error badge overlaps the address editor.");
+                if (error is null && failed.Width <= expanded.Width)
+                    throw new InvalidOperationException("A failed web page must show Unavailable.");
+                if (error is not null && (tab.SecurityState != State.Unknown || failed.Width != expanded.Width))
+                    throw new InvalidOperationException("A failed ACTR launch must show Unknown without a session.");
+                if (ClickBadge(strip, failed))
+                    throw new InvalidOperationException("A failed page emitted an icon click.");
+            }
+        }
+        finally
+        {
+            tab.ActrOpenError = null;
+            tab.IsShowingErrorPage = false;
+            form.GetType().GetMethod("SyncTabStrip", PrivateInstance)!.Invoke(form, null);
+        }
+    }
+
+    private static bool ClickBadge(BrowserTabStrip strip, Rectangle bounds)
+    {
+        var hit = false;
+        void Selected(object? sender, BrowserTabRequestedEventArgs e) => hit = e.IdentityClick;
+        strip.TabSelected += Selected;
+        try
+        {
+            var point = new Point(bounds.Right - 6, bounds.Top + bounds.Height / 2);
+            foreach (var method in new[] { "OnMouseDown", "OnMouseUp" })
+                typeof(BrowserTabStrip).GetMethod(method, PrivateInstance)!.Invoke(strip,
+                    [new MouseEventArgs(MouseButtons.Left, 1, point.X, point.Y, 0)]);
+            return hit;
+        }
+        finally { strip.TabSelected -= Selected; }
+    }
+
+    private static void VerifyBadgeSpacing(BrowserTabStrip strip, Control editor, Guid id)
+    {
+        using var graphics = strip.CreateGraphics();
+        using var font = new Font(strip.Font.FontFamily, 6.8f, FontStyle.Bold);
+        var iconWidth = BrowserTheme.Metrics.Scale(16, strip.DeviceDpi);
+        var gap = BrowserTheme.Metrics.Scale(4, strip.DeviceDpi);
+        var hPad = BrowserTheme.Metrics.Scale(4, strip.DeviceDpi);
+        (State State, string Label)[] labels =
+        [
+            (State.Trusted, "✓ Sealed"), (State.Fair, "* Accepted"), (State.Warning, "! Broken"),
+            (State.Danger, "! Danger"), (State.Unavailable, "Unavailable"), (State.Unknown, "Unknown")
+        ];
+        foreach (var (state, label) in labels)
+        {
+            strip.UpdateSecurityState(id, state);
+            var expanded = strip.ActiveIconBounds;
+            var width = TextRenderer.MeasureText(graphics, label, font, Size.Empty,
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            var expectedWidth = iconWidth + gap + width + 2 * hPad;
+            if (expanded.Width != expectedWidth)
+                throw new InvalidOperationException($"{label} has width {expanded.Width}px, expected {expectedWidth}px.");
+            if (editor.Left < expanded.Right)
+                throw new InvalidOperationException($"The address editor covers {label}.");
+        }
     }
 
     private static void VerifySecurityOwnership()
@@ -74,13 +134,18 @@ internal static partial class Program
         if (tab.SecurityState != State.Trusted) throw new InvalidOperationException("Recovery retained the error badge.");
         tab.IsShowingStartPage = false;
         tab.WebVerdict = State.Trusted;
-        tab.ActrContent = CreateSession(new TestPresentation());
+        using var session = CreateSession(new TestPresentation());
+        tab.ActrContent = session;
         if (tab.SecurityState != State.Unknown) throw new InvalidOperationException("An unbound Guest inherited HTTPS trust.");
         tab.IsShowingErrorPage = true;
-        if (tab.SecurityState != State.Unavailable) throw new InvalidOperationException("Failed Guest did not turn grey.");
+        if (tab.SecurityState != State.Unknown) throw new InvalidOperationException("Failed Guest must show Unknown.");
         tab.IsShowingErrorPage = false;
         tab.FailInitialization("test", null);
-        if (tab.SecurityState != State.Unavailable) throw new InvalidOperationException("Missing initialization error badge.");
+        if (tab.SecurityState != State.Unknown) throw new InvalidOperationException("Failed Guest initialization must show Unknown.");
+        tab.ActrContent = null;
+        if (tab.SecurityState != State.Unavailable) throw new InvalidOperationException("Web initialization must stay unavailable.");
+        tab.InitialAddress = "actr://test/initial";
+        if (tab.SecurityState != State.Unknown) throw new InvalidOperationException("Initial ACTR navigation must show Unknown.");
     }
 
     private static async Task VerifyBadgeReconnectAsync()
