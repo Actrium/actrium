@@ -8,11 +8,30 @@ internal static partial class Program
     {
         await Task.Delay(350);
         VerifyActiveBadgeLayout(form, tab);
+        VerifyInactiveBadgeRepaint();
         VerifySecurityOwnership();
         await VerifyBadgeExpiryAsync();
         await VerifyBadgeReconnectAsync();
         await VerifyInvalidReportRecoveryAsync();
         Console.WriteLine("[ok] Active tab capsule, address layout, hit testing and expiry");
+    }
+
+    private static void VerifyInactiveBadgeRepaint()
+    {
+        using var strip = new BrowserTabStrip { Size = new Size(1200, 100) };
+        strip.CreateControl();
+        var background = new BrowserTabHeader(Guid.NewGuid(), "Background", false, null, SecurityState: State.Trusted);
+        var active = new BrowserTabHeader(Guid.NewGuid(), "Active", false, null);
+        strip.UpdateTabs([background, active], active.Id);
+        var invalidated = Rectangle.Empty;
+        strip.Invalidated += (_, args) => invalidated = args.InvalidRect;
+        foreach (var state in new[] { State.Danger, State.Unknown })
+        {
+            invalidated = Rectangle.Empty;
+            strip.UpdateSecurityState(background.Id, state);
+            if (!invalidated.Contains(0, strip.Height / 2) || invalidated.IntersectsWith(strip.ActiveBounds))
+                throw new InvalidOperationException($"Expected only the background tab to be invalidated for {state}.");
+        }
     }
 
     private static void VerifyActiveBadgeLayout(Form form, BrowserTab tab)
