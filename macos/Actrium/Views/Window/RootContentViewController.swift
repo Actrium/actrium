@@ -85,9 +85,9 @@ enum CompactToolbarLayout {
     static let tabMaxWidth: CGFloat = 230
     static let inactiveTabMaxWidth: CGFloat = tabMaxWidth
     static let activeTabMinWidth: CGFloat = 230
-    static let activeTabCompressedMinWidth: CGFloat = 220
-    static let activeTabMaxWidth: CGFloat = tabMaxWidth
-    static let activeTabPreferredWidth: CGFloat = tabMaxWidth
+    static let activeTabCompressedMinWidth: CGFloat = 230
+    static let activeTabMaxWidth: CGFloat = 310
+    static let activeTabPreferredWidth: CGFloat = 310
 
     static func leadingReserve(isFullScreen: Bool) -> CGFloat {
         isFullScreen ? fullScreenLeadingReserve : compactTrafficLightReserve
@@ -2681,7 +2681,26 @@ private struct TabIdentityIcon: View {
     @State private var stopOrbitTask: Task<Void, Never>?
     @State private var isHovered = false
 
-    private static let orbitGreen = Color(red: 0.36, green: 0.85, blue: 0.49)
+    private var ringColor: Color {
+        AppColors.securityBadgeColor(for: tab.securityState)
+    }
+
+    private var securityLabel: String {
+        switch tab.securityState {
+        case .trusted: "Safe"
+        case .fair: "Fair"
+        case .warning: "Alert"
+        case .unknown: "Unknown"
+        }
+    }
+
+    private var expandedCapsuleWidth: CGFloat {
+        switch tab.securityState {
+        case .unknown: 68
+        case .warning: 52
+        case .trusted, .fair: 50
+        }
+    }
 
     private var webURL: URL? {
         guard case .web(let url) = tab.contentType else { return nil }
@@ -2701,32 +2720,32 @@ private struct TabIdentityIcon: View {
     var body: some View {
         ZStack(alignment: .leading) {
             if isActive && !showLoadingOrbit {
-                // Morphs from an 18.5x18.5 green circle into a right-expanded
-                // capsule behind the icon while keeping the icon anchored left.
+                // Morphs from an 18.5x18.5 ring into a right-expanded capsule
+                // behind the icon while keeping the icon anchored left.
                 ZStack(alignment: .trailing) {
                     Capsule()
-                        .fill(Self.orbitGreen.opacity(isExpandedBadge ? 0.16 : 0.0))
+                        .fill(ringColor.opacity(isExpandedBadge ? 0.16 : 0.0))
                         .overlay(
                             Capsule()
-                                .stroke(Self.orbitGreen, lineWidth: 1.4)
+                                .stroke(ringColor, lineWidth: 1.4)
                         )
 
                     if isExpandedBadge {
-                        Text("safe")
+                        Text(securityLabel)
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Self.orbitGreen)
+                            .foregroundStyle(ringColor)
                             .padding(.trailing, 7)
                             .transition(.opacity)
                     }
                 }
-                .frame(width: isExpandedBadge ? 50 : 18.5, height: 18.5)
+                .frame(width: isExpandedBadge ? expandedCapsuleWidth : 18.5, height: 18.5)
                 .padding(.leading, 1.75)
                 .allowsHitTesting(false)
             }
 
             ZStack {
                 if showLoadingOrbit {
-                    OrbitalLoadingRing(layer: .back, color: Self.orbitGreen)
+                    OrbitalLoadingRing(layer: .back, color: ringColor)
                 }
 
                 Group {
@@ -2753,12 +2772,12 @@ private struct TabIdentityIcon: View {
                 }
 
                 if showLoadingOrbit {
-                    OrbitalLoadingRing(layer: .front, color: Self.orbitGreen)
+                    OrbitalLoadingRing(layer: .front, color: ringColor)
                 }
             }
             .frame(width: 22, height: 22)
         }
-        .frame(width: isExpandedBadge ? 53.5 : 22, height: 22, alignment: .leading)
+        .frame(width: isExpandedBadge ? expandedCapsuleWidth + 3.5 : 22, height: 22, alignment: .leading)
         .contentShape(Rectangle())
         .onHover { hovering in
             isHovered = hovering
