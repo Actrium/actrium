@@ -2,7 +2,7 @@
 //! accepted state. The caller authenticates the Profile and deployment pins.
 use actr_protocol::{
     AIdCredential, ActrId, KeyStatus, MemberRole, RegisterAuthMode,
-    app_profile::AppProfile,
+    app_profile::{AppProfile, MembershipMode},
     prost::Message,
     realm_membership::client_key_id,
     signed_json,
@@ -176,27 +176,84 @@ pub(super) async fn authenticate(
             && identity.public_key.as_deref() == Some(bytes.as_slice()),
         "issued identity changed"
     );
-    let auth = Authorization::load(&mut *db, &id.realm, &claims.client_key)
-        .await?
-        .context("managed Service authorization missing")?;
-    let selection = auth.selection(&id.realm).map_err(anyhow::Error::msg)?;
-    ensure!(
-        signed_json::parse(auth.document.as_bytes())? == signed_json::parse(profile.document())?
-            && profile.selection.as_ref() == Some(&selection)
-            && auth.package_ref == expected.package_ref
-            && auth.actr_type == claims.actr_type.to_string_repr()
-            && auth.profile_sequence > 0
-            && auth.package_digest == hex::encode(expected.archive_sha256)
-            && auth.manifest_digest == expected.manifest_sha256
-            && auth.actr_public_key.as_deref() == Some(bytes.as_slice()),
-        "managed Service no longer matches the approved Profile or artifact"
-    );
+    let expected_package_digest = hex::encode(expected.archive_sha256);
+    let (selection, profile_digest, package_digest, auth_mode, managed_service) =
+        match Authorization::load(&mut *db, &id.realm, &claims.client_key).await? {
+            Some(auth) => {
+                let selection = auth.selection(&id.realm).map_err(anyhow::Error::msg)?;
+                ensure!(
+                    signed_json::parse(auth.document.as_bytes())?
+                        == signed_json::parse(profile.document())?
+                        && profile.selection.as_ref() == Some(&selection)
+                        && auth.package_ref == expected.package_ref
+                        && auth.actr_type == claims.actr_type.to_string_repr()
+                        && auth.profile_sequence > 0
+                        && auth.package_digest == expected_package_digest
+                        && auth.manifest_digest == expected.manifest_sha256
+                        && auth.actr_public_key.as_deref() == Some(bytes.as_slice()),
+                    "managed Service no longer matches the approved Profile or artifact"
+                );
+                (
+                    selection,
+                    hex::encode(hash_bytes(auth.document.as_bytes())),
+                    auth.package_digest,
+                    RegisterAuthMode::Package as i32,
+                    1i64,
+                )
+            }
+            None if profile.policy.membership == MembershipMode::Open => {
+                let selection = profile
+                    .selection
+                    .as_ref()
+                    .context("missing protected package selection")?
+                    .clone();
+                selection.check().map_err(anyhow::Error::msg)?;
+                let package = selection
+                    .packages
+                    .get(expected.package_ref)
+                    .context("missing approved Service reference")?;
+                ensure!(
+                    expected.package_ref != selection.front_package
+                        && package.r#type == claims.actr_type.to_string_repr()
+                        && package.fixed_digest() == Some(expected_package_digest.as_str())
+                        && selection
+                            .packages
+                            .values()
+                            .filter(|p| p.r#type == package.r#type)
+                            .count()
+                            == 1,
+                    "open Service no longer matches the approved Profile or artifact"
+                );
+                let (document, digest): (String, String) = sqlx::query_as(
+                    "SELECT document, digest FROM realm_profile WHERE realm=?1 AND sequence=?2",
+                )
+                .bind(&id.realm)
+                .bind(i64::try_from(profile.sequence)?)
+                .fetch_optional(&mut *db)
+                .await?
+                .context("missing live Realm Profile")?;
+                ensure!(
+                    hex::encode(hash_bytes(document.as_bytes())) == digest
+                        && signed_json::parse(document.as_bytes())?
+                            == signed_json::parse(profile.document())?,
+                    "live Realm Profile changed"
+                );
+                (
+                    selection,
+                    digest,
+                    expected_package_digest,
+                    RegisterAuthMode::OpenService as i32,
+                    0i64,
+                )
+            }
+            None => anyhow::bail!("managed Service authorization missing"),
+        };
 
     let client: Vec<u8> = sqlx::query_scalar(
         "SELECT k.public_key FROM issued_actr_identity i
          JOIN managed_actr_registration a ON a.realm=i.realm AND a.serial_number=i.serial_number
             AND a.client_key_id=i.client_key_id AND a.actr_public_key=i.actr_public_key
-            AND a.managed_service=1
+            AND a.managed_service=?10
          JOIN realm_client_key k ON k.realm=i.realm AND k.key_id=i.client_key_id
          JOIN realm_profile p ON p.realm=i.realm AND p.sequence=?3 AND p.digest=?4
          JOIN realm_issuer_key s ON s.realm=i.realm AND s.key_id=?5
@@ -207,12 +264,13 @@ pub(super) async fn authenticate(
     .bind(&id.realm)
     .bind(id.serial_number as i64)
     .bind(i64::try_from(profile.sequence)?)
-    .bind(hex::encode(hash_bytes(auth.document.as_bytes())))
+    .bind(&profile_digest)
     .bind(i64::from(aid.key_id))
     .bind(&issuer.public_key)
-    .bind(&auth.package_digest)
-    .bind(RegisterAuthMode::Package as i32)
+    .bind(&package_digest)
+    .bind(auth_mode)
     .bind(development)
+    .bind(managed_service)
     .fetch_optional(&mut *db)
     .await?
     .context("missing live registration or conflicting release")?;
@@ -307,6 +365,10 @@ mod tests {
         }
 
         async fn with_caller(has_caller: bool) -> Result<Self> {
+            Self::with_mode(has_caller, MembershipMode::InviteOnly).await
+        }
+
+        async fn with_mode(has_caller: bool, membership: MembershipMode) -> Result<Self> {
             let signer = SigningKey::from_bytes(&[1; 32]);
             let issuer = SigningKey::from_bytes(&[2; 32]);
             let issuer_key = issuer.verifying_key();
@@ -345,7 +407,7 @@ mod tests {
                 },
                 "issuer":{"url":"https://provider.example/issuer","keys":[{"id":"7","algorithm":"Ed25519","public_key":published,"status":"active"}]},
                 "provider":{"id":PROVIDER,"signaling":[],"ice":[]},
-                "policy":{"membership":"invite-only"},"issued_at":"2026-01-01T00:00:00Z"
+                "policy":{"membership":membership.as_str()},"issued_at":"2026-01-01T00:00:00Z"
             });
             if !has_caller {
                 document["packages"]["primary"]["dependencies"] = json!({});
@@ -404,12 +466,17 @@ mod tests {
                 .execute(&db)
                 .await?;
             let pk = actor.verifying_key().to_bytes().to_vec();
-            sqlx::query("INSERT INTO issued_actr_identity VALUES (?,?,?,'member',?,?,1,1)")
+            let (auth_mode, managed_service) = match membership {
+                MembershipMode::InviteOnly => (RegisterAuthMode::Package as i32, 1i64),
+                MembershipMode::Open => (RegisterAuthMode::OpenService as i32, 0i64),
+            };
+            sqlx::query("INSERT INTO issued_actr_identity VALUES (?,?,?,'member',?,?,?,1)")
                 .bind(REALM)
                 .bind(serial)
                 .bind(TYPE)
                 .bind(&client_id)
                 .bind(&pk)
+                .bind(auth_mode)
                 .execute(&db)
                 .await?;
             sqlx::query("INSERT INTO realm_profile VALUES (?,9,?,?)")
@@ -423,20 +490,23 @@ mod tests {
                 .bind(published)
                 .execute(&db)
                 .await?;
-            sqlx::query("INSERT INTO managed_service_client VALUES (?,?,9,?,?,?,'service',?)")
-                .bind(REALM)
-                .bind(&client_id)
-                .bind(TYPE)
-                .bind(vec![7u8; 32])
-                .bind(&pk)
-                .bind(&archive)
-                .execute(&db)
-                .await?;
-            sqlx::query("INSERT INTO managed_actr_registration VALUES (?,?,?,?,1)")
+            if membership == MembershipMode::InviteOnly {
+                sqlx::query("INSERT INTO managed_service_client VALUES (?,?,9,?,?,?,'service',?)")
+                    .bind(REALM)
+                    .bind(&client_id)
+                    .bind(TYPE)
+                    .bind(vec![7u8; 32])
+                    .bind(&pk)
+                    .bind(&archive)
+                    .execute(&db)
+                    .await?;
+            }
+            sqlx::query("INSERT INTO managed_actr_registration VALUES (?,?,?,?,?)")
                 .bind(REALM)
                 .bind(&client_id)
                 .bind(pk)
                 .bind(serial)
+                .bind(managed_service)
                 .execute(&db)
                 .await?;
             sqlx::query("INSERT INTO realm_package_digest VALUES (?,?,?)")
@@ -471,6 +541,48 @@ mod tests {
                 issuer_key,
             })
         }
+    }
+
+    #[tokio::test]
+    async fn open_service_requires_open_profile_and_matching_registration() -> Result<()> {
+        let f = Fixture::with_mode(true, MembershipMode::Open).await?;
+        let live = f.auth().await?;
+        assert_eq!(live.actor_id, ID);
+        assert_eq!(live.public_key, f.actor.verifying_key());
+        for mutation in [
+            "UPDATE issued_actr_identity SET auth_mode=1",
+            "UPDATE managed_actr_registration SET managed_service=1",
+            "UPDATE realm_profile SET document='{}'",
+            "UPDATE realm_package_digest SET sha256='wrong'",
+            "UPDATE realm_client_key SET revoked_at=1",
+        ] {
+            let f = Fixture::with_mode(true, MembershipMode::Open).await?;
+            f.auth().await?;
+            sqlx::query(mutation).execute(&f.db).await?;
+            assert!(f.auth().await.is_err(), "accepted {mutation}");
+        }
+        let mut wrong_ref = f.expected();
+        wrong_ref.package_ref = "front";
+        assert!(
+            authenticate(&f.db, &f.credential(&f.claims), &wrong_ref)
+                .await
+                .is_err()
+        );
+
+        // Invite-only must reject OpenService registrations without managed_service_client.
+        let invite_only = Fixture::new().await?;
+        sqlx::query("DELETE FROM managed_service_client")
+            .execute(&invite_only.db)
+            .await?;
+        sqlx::query("UPDATE issued_actr_identity SET auth_mode=?1")
+            .bind(RegisterAuthMode::OpenService as i32)
+            .execute(&invite_only.db)
+            .await?;
+        sqlx::query("UPDATE managed_actr_registration SET managed_service=0")
+            .execute(&invite_only.db)
+            .await?;
+        assert!(invite_only.auth().await.is_err());
+        Ok(())
     }
 
     #[tokio::test]
