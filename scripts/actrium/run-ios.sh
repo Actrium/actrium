@@ -113,7 +113,7 @@ signing=()
 if [[ $sdk == iphoneos ]]; then
   signing=(-allowProvisioningUpdates)
 else
-  signing=(CODE_SIGNING_ALLOWED=NO)
+  signing=(CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO)
 fi
 if ! xcodebuild -workspace ios/Actrium.xcworkspace -scheme Actrium -configuration Debug \
     -destination "id=$target" -derivedDataPath "$derived" "${signing[@]}" build >"$log_dir/build.log" 2>&1; then

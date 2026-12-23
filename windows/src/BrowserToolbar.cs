@@ -96,7 +96,11 @@ internal sealed class BrowserToolbar : Panel
         reloadStopButton.Click += (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty);
         bookmarkButton.Click += (_, _) => BookmarkRequested?.Invoke(this, EventArgs.Empty);
         addressBox.KeyDown += OnAddressKeyDown;
-        addressBox.GotFocus += (_, _) => TabStrip.SetAddressFocused(true);
+        addressBox.GotFocus += (_, _) =>
+        {
+            TabStrip.SetAddressFocused(true);
+            RenderAddress();
+        };
         addressBox.TextChanged += (_, _) =>
         {
             if (!writingAddress && AddressFocused)
@@ -156,9 +160,9 @@ internal sealed class BrowserToolbar : Panel
     public bool OverviewButtonFocused => overviewButton.Focused || FindForm()?.ActiveControl == overviewButton;
     public bool IsComposing => addressEdit.IsComposing;
 
-    public void SetAddress(Guid? tabId, string address)
+    public void SetAddress(Guid? tabId, string address, string? appTitle = null, string? pendingAddress = null)
     {
-        addressEdit.Bind(tabId, address);
+        addressEdit.Bind(tabId, address, appTitle, pendingAddress);
         RenderAddress();
     }
 
@@ -203,14 +207,15 @@ internal sealed class BrowserToolbar : Panel
 
     private void RenderAddress()
     {
-        if (IsComposing || addressBox.Text == addressEdit.Text)
+        var text = addressEdit.GetText(AddressFocused);
+        if (IsComposing || addressBox.Text == text)
             return;
         var selectAll = AddressFocused && addressBox.TextLength > 0 &&
             addressBox.SelectionLength == addressBox.TextLength;
         writingAddress = true;
         try
         {
-            addressBox.Text = addressEdit.Text;
+            addressBox.Text = text;
             if (selectAll)
                 addressBox.SelectAll();
         }

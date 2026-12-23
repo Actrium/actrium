@@ -1531,7 +1531,8 @@ internal sealed partial class MainForm : Form
 
     private void HandleProcessFailed(BrowserTab tab, string processFailedKind)
     {
-        if (tab.IsShowingStartPage || tab.LibraryContent is not null)
+        if (!tabs.Contains(tab) || tab.IsShowingStartPage || tab.RendererPresentation is not null
+            || tab.RealmNavigation is not null || tab.PendingRealmAddress is not null)
             return;
 
         tab.IsLoading = false;
@@ -3498,6 +3499,7 @@ internal sealed partial class MainForm : Form
         var safeAddress = address == NavigationPolicy.ActrDiscoveryAddress ? address : ActrOpenFailure.SafeAddress(address);
         Trace.TraceWarning("ACTR tab {0} reported {1} ({2}).", tab.Id, code, error?.GetType().Name ?? "Host");
         var sameAddress = safeAddress.Length != 0 && tab.ActrContent is { } running
+            && running.RendererStopped?.IsCompleted != true
             && ActrOpenFailure.SafeAddress(running.Address) == safeAddress;
         if (!ActrOpenFailure.ShouldReplaceRunningApp(sameAddress, code))
             return;
@@ -3649,7 +3651,8 @@ internal sealed partial class MainForm : Form
         var canOpenInDefaultBrowser = BrowserPageActionPolicy.TryGetExternalAddress(activeTab.Address, out _);
         var canBookmarkPage = BrowserBookmarkStore.TryNormalizeBookmarkAddress(activeTab.Address, out _);
         var isActivePageBookmarked = canBookmarkPage && IsAddressBookmarked(activeTab.Address);
-        toolbar.SetAddress(activeTab.Id, NavigationPolicy.GetAddressBarText(activeTab.Address, activeTab.PendingRealmAddress));
+        var appTitle = activeTab.ActrContent is null ? null : activeTab.DisplayTitle;
+        toolbar.SetAddress(activeTab.Id, activeTab.Address, appTitle, activeTab.PendingRealmAddress);
         toolbar.SetNavigationState(
             canGoBack,
             canGoForward,
@@ -3687,7 +3690,7 @@ internal sealed partial class MainForm : Form
         }
 
         return bookmarkSnapshot.Items.Any(item =>
-            string.Equals(item.Address, normalizedAddress, StringComparison.OrdinalIgnoreCase));
+            NavigationPolicy.SameNormalizedAddress(item.Address, normalizedAddress));
     }
 
     private void RecordHistoryVisit(BrowserTab tab)

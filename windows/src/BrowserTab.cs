@@ -7,6 +7,8 @@ internal sealed class BrowserTab : IDisposable
 {
     private Image? favicon;
     private Image? snapshot;
+    private CancellationTokenSource? realmNavigation;
+    private TaskCompletionSource? navigationFinished;
 
     public BrowserTab(Guid? id = null)
     {
@@ -36,7 +38,32 @@ internal sealed class BrowserTab : IDisposable
 
     public string? InitialAddress { get; set; }
     public HostMessageBridge? HostMessageBridge { get; set; }
-    public CancellationTokenSource? RealmNavigation { get; set; }
+
+    public CancellationTokenSource? RealmNavigation
+    {
+        get => realmNavigation;
+        set
+        {
+            realmNavigation = value;
+            if (value is not null)
+                return;
+            navigationFinished?.TrySetResult();
+            navigationFinished = null;
+        }
+    }
+
+    // Only a renderer failure during navigation needs to wait for the outcome.
+    public Task? PendingNavigation
+    {
+        get
+        {
+            if (realmNavigation is null)
+                return null;
+            navigationFinished ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return navigationFinished.Task;
+        }
+    }
+
     public string? PendingRealmAddress { get; set; }
     public string? ActrOpenError { get; set; }
     public ActrTabSession? ActrContent { get; set; }
