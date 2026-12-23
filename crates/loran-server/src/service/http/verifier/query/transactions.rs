@@ -134,6 +134,7 @@ async fn releases_pool_preserves_batch_errors_and_rechecks_authorization() -> an
             signaling: vec![],
             ice: vec![],
             apps_base: String::new(),
+            observability_defaults: Default::default(),
         },
         create_signer_client(&Default::default(), "").await?,
         60,
