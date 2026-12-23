@@ -1981,8 +1981,8 @@ check_pattern_in_each_file \
   scripts/actrium/package-windows.sh
 
 if rg -q 'SetCurrentProcessExplicitAppUserModelID\("io\.actrium\.windows"\)' windows/src/Program.cs &&
-   rg -q '^#define WindowsAppId "io\.actrium\.windows"$' windows/packaging/actrium-installer.iss &&
-   rg -q '^AppId=\{#WindowsAppId\}$' windows/packaging/actrium-installer.iss &&
+   rg --crlf -q '^#define WindowsAppId "io\.actrium\.windows"$' windows/packaging/actrium-installer.iss &&
+   rg --crlf -q '^AppId=\{#WindowsAppId\}$' windows/packaging/actrium-installer.iss &&
    rg -q '^Name: "\{autoprograms\}.*AppUserModelID: "\{#WindowsAppId\}"' windows/packaging/actrium-installer.iss; then
   print_ok "Windows process, Start menu shortcut and installer share the same identity"
 else
