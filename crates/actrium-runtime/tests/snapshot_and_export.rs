@@ -424,7 +424,7 @@ async fn cross_identity_import_rewraps_keys_and_offline_export_survives_purge() 
     );
 
     // Host-driven offline export works on ws_v1 even though v1 is Deleted (never Running).
-    let export_kek = [0x42u8; 32];
+    let export_kek: [u8; 32] = rand::Rng::r#gen(&mut rand::rngs::OsRng);
     let export_dir = dir.path().join("offline-export");
     let export_manifest = manager
         .export_workspace_offline(&ws_v1.workspace_id, &export_kek, &export_dir)

@@ -17,7 +17,7 @@ use actr_pack::{
     HostRequirements, PackageExtensions, PackageFileEntry, SignatureDescriptor, WorkloadDescriptor,
     WorkspaceAccess, WorkspaceRequirement, WorkspaceRequirements,
 };
-use actr_protocol::uri::ActrUriError;
+use actrium_core::realm_link::ActrUriError;
 use actrium_runtime::{
     AttachRequest, CreateLocalInstanceRequest, FileKeyStore, LeaseMode, LifecycleState,
     LocalManagerError, LocalOpenOutcome, LocalRealmError, LocalServiceManager, LocalSessionSpec,

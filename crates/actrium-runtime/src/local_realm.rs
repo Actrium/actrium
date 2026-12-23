@@ -16,9 +16,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use actr_protocol::uri::{ActrUri, ActrUriError, LOCAL_REALM_SUFFIX, parse_realm_name};
 use actrium_core::{
-    realm_link::{can_share_realm_link, open_realm_link},
+    realm_link::{
+        ActrUri, ActrUriError, LOCAL_REALM_SUFFIX, can_share_realm_link, open_realm_link,
+        parse_realm_name,
+    },
     session::{MemberRole, VerifiedChannel},
 };
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -765,16 +767,9 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn hex_decode_fixed<const N: usize>(hex: &str) -> Result<[u8; N], ()> {
-    if hex.len() != N * 2 {
-        return Err(());
-    }
-    let mut out = [0u8; N];
-    for (i, chunk) in hex.as_bytes().chunks_exact(2).enumerate() {
-        let s = std::str::from_utf8(chunk).map_err(|_| ())?;
-        out[i] = u8::from_str_radix(s, 16).map_err(|_| ())?;
-    }
-    Ok(out)
+fn hex_decode_fixed<const N: usize>(hex_str: &str) -> Result<[u8; N], ()> {
+    let bytes = hex::decode(hex_str).map_err(|_| ())?;
+    bytes.try_into().map_err(|_| ())
 }
 
 fn read_optional_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, LocalRealmError> {

@@ -10,14 +10,12 @@ description = "Actrium actor assurance and session runtime"
 
 [dependencies]
 actr-pack.workspace = true
-actr-protocol.workspace = true
 actrium-core.workspace = true
 aes-gcm = "0.10"
 async-trait.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
-hkdf.workspace = true
 hmac.workspace = true
 rand.workspace = true
 serde.workspace = true

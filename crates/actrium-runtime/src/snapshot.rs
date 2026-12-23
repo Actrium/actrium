@@ -19,10 +19,10 @@ use std::{
 use actrium_core::session::ProgramRelease;
 use aes_gcm::{
     Aes256Gcm, Key, Nonce,
-    aead::{Aead, KeyInit, Payload},
+    aead::{Aead, AeadCore, KeyInit, Payload},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -151,8 +151,7 @@ impl SnapshotKeyStore for FileSnapshotKeyStore {
                 .try_into()
                 .map_err(|_| SnapshotError::KeyStore(format!("corrupt KEK `{key_id}`")));
         }
-        let mut kek = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut kek);
+        let kek: [u8; 32] = rand::rngs::OsRng.r#gen();
         atomic_write_bytes(&path, &kek)?;
         Ok(kek)
     }
@@ -781,17 +780,14 @@ fn encrypt_layer(
     blob_file: &str,
     aad: &str,
 ) -> Result<(Vec<u8>, EncryptedLayerMeta), SnapshotError> {
-    let mut dek = [0u8; 32];
-    let mut data_nonce_bytes = [0u8; 12];
-    let mut wrap_nonce_bytes = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut dek);
-    rand::rngs::OsRng.fill_bytes(&mut data_nonce_bytes);
-    rand::rngs::OsRng.fill_bytes(&mut wrap_nonce_bytes);
+    let dek = Aes256Gcm::generate_key(&mut rand::rngs::OsRng);
+    let data_nonce = Aes256Gcm::generate_nonce(&mut rand::rngs::OsRng);
+    let wrap_nonce = Aes256Gcm::generate_nonce(&mut rand::rngs::OsRng);
 
-    let data_cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&dek));
+    let data_cipher = Aes256Gcm::new(&dek);
     let ciphertext = data_cipher
         .encrypt(
-            Nonce::from_slice(&data_nonce_bytes),
+            &data_nonce,
             Payload {
                 msg: plaintext,
                 aad: aad.as_bytes(),
@@ -802,9 +798,9 @@ fn encrypt_layer(
     let wrap_cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(kek));
     let wrapped_dek = wrap_cipher
         .encrypt(
-            Nonce::from_slice(&wrap_nonce_bytes),
+            &wrap_nonce,
             Payload {
-                msg: &dek,
+                msg: dek.as_slice(),
                 aad: kek_id.as_bytes(),
             },
         )
@@ -812,12 +808,12 @@ fn encrypt_layer(
 
     let meta = EncryptedLayerMeta {
         blob_file: blob_file.to_owned(),
-        nonce_b64: BASE64.encode(data_nonce_bytes),
+        nonce_b64: BASE64.encode(data_nonce.as_slice()),
         ciphertext_sha256: hex_sha256(&ciphertext),
         ciphertext_bytes: ciphertext.len() as u64,
         dek_envelope: WrappedDekEnvelope {
             kek_id: kek_id.to_owned(),
-            nonce_b64: BASE64.encode(wrap_nonce_bytes),
+            nonce_b64: BASE64.encode(wrap_nonce.as_slice()),
             wrapped_dek_b64: BASE64.encode(wrapped_dek),
         },
     };
