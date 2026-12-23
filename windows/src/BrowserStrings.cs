@@ -23,6 +23,11 @@ internal static class BrowserStrings
             ["window.title.documentFormat"] = "{0} - {1}",
 
             // Tabs
+            ["tab.initializationFailed"] = "This tab could not start.",
+            ["error.webViewRuntime"] = "Install or repair the Microsoft Edge WebView2 Runtime, then restart Actrium.",
+            ["error.webViewProfile"] = "Actrium cannot open the WebView2 data folder. Check folder access and close other instances using it.",
+            ["error.webViewEngine"] = "Actrium could not start the WebView2 browser engine. Check the runtime and data folder.",
+            ["tab.retry"] = "Try again",
             ["tab.defaultTitle"] = "New Tab",
             ["tab.list"] = "Tabs",
 
@@ -111,7 +116,6 @@ internal static class BrowserStrings
             ["status.newWindowBlocked"] = "Blocked unsafe new window",
             ["status.addressInvalid"] = "Enter a valid URL or search query",
             ["status.addressNotNormalizable"] = "Enter a valid URL",
-            ["status.tabNotReady"] = "Tab is not ready",
 
             // Windows and tabs
             ["status.newWindowUnavailable"] = "Opened a new tab because window management is unavailable",

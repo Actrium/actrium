@@ -180,7 +180,15 @@ pub struct RawActriumConfig {
     #[serde(default)]
     pub front_package: Option<std::path::PathBuf>,
 
-    /// Exclusive lease duration granted by Attach.
+    /// Attachment concurrency policy: `"concurrent"` (default) or `"exclusive"`.
+    #[serde(default)]
+    pub attachment_policy: Option<crate::config::ActriumAttachmentPolicy>,
+
+    /// Maximum concurrent Active or Grace sessions under `"concurrent"`.
+    #[serde(default)]
+    pub max_active_sessions: Option<usize>,
+
+    /// Lease duration granted by Attach.
     #[serde(default)]
     pub lease_duration_secs: Option<u64>,
 
@@ -278,6 +286,10 @@ pub struct RawHyperConfig {
     /// Host ceiling for fuel per packaged Component invocation.
     #[serde(default)]
     pub wasm_max_fuel_per_invocation: Option<NonZeroU64>,
+
+    /// Fuel spent between cooperative WASM yields within the total invocation budget.
+    #[serde(default)]
+    pub wasm_fuel_yield_interval: Option<NonZeroU64>,
 
     /// OCI execution settings supplied by the deployment.
     #[serde(default)]

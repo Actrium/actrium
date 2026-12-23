@@ -65,13 +65,14 @@ fn managed_wasm_fuel_override_preserves_other_limits() {
         original
     );
     let updated = configure_wasm_fuel(
-        make_config(),
-        NonZeroU64::new(100_000_000),
+        make_config().with_wasm_fuel_yield_interval(NonZeroU64::new(500_000).unwrap()),
+        NonZeroU64::new(10_000_000_000),
         NonZeroU64::new(1),
     )
     .resolved_wasm_limits();
     let mut expected = original;
-    expected.fuel_per_invocation = 100_000_000;
+    expected.fuel_per_invocation = 10_000_000_000;
+    expected.fuel_async_yield_interval = Some(500_000);
     assert_eq!(updated, expected);
     let ceiling = NonZeroU64::new(2_000_000);
     let configured = configure_wasm_fuel(make_config(), None, ceiling);
@@ -79,7 +80,9 @@ fn managed_wasm_fuel_override_preserves_other_limits() {
         configured.wasm_fuel_policy,
         ceiling.map(actr_hyper::WasmFuelPolicy::PackageCapped)
     );
-    assert_eq!(configured.resolved_wasm_limits(), original);
+    expected = original;
+    expected.fuel_per_invocation = ceiling.unwrap().get();
+    assert_eq!(configured.resolved_wasm_limits(), expected);
 }
 
 #[test]

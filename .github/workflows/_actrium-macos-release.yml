@@ -13,8 +13,9 @@ on:
       MACOS_SIGNING_P12_PASSWORD: { required: false }
       MACOS_HOST_PROFILE_BASE64: { required: false }
       MACOS_RENDERER_PROFILE_BASE64: { required: false }
-      MACOS_NOTARY_APPLE_ID: { required: false }
-      MACOS_NOTARY_APP_PASSWORD: { required: false }
+      MACOS_NOTARY_KEY_BASE64: { required: false }
+      MACOS_NOTARY_KEY_ID: { required: false }
+      MACOS_NOTARY_ISSUER_ID: { required: false }
 
 permissions:
   contents: read
@@ -92,7 +93,7 @@ jobs:
         if: inputs.publish || inputs.signed_dry_run
         env:
           SIGNING_CONFIGURED: ${{ secrets.MACOS_SIGNING_P12_BASE64 != '' && secrets.MACOS_SIGNING_P12_PASSWORD != '' && secrets.MACOS_HOST_PROFILE_BASE64 != '' && secrets.MACOS_RENDERER_PROFILE_BASE64 != '' }}
-          NOTARY_CONFIGURED: ${{ secrets.MACOS_NOTARY_APPLE_ID != '' && secrets.MACOS_NOTARY_APP_PASSWORD != '' }}
+          NOTARY_CONFIGURED: ${{ secrets.MACOS_NOTARY_KEY_BASE64 != '' && secrets.MACOS_NOTARY_KEY_ID != '' && secrets.MACOS_NOTARY_ISSUER_ID != '' }}
           IDENTITY_NAME: ${{ vars.MACOS_SIGNING_IDENTITY }}
         run: |
           if [[ "$SIGNING_CONFIGURED" != true || "$IDENTITY_NAME" != "Developer ID Application: "* ||
@@ -102,7 +103,7 @@ jobs:
           fi
 
           if [[ "$NOTARIZE_DMG" == true && "$NOTARY_CONFIGURED" != true ]]; then
-            echo '::error::Configure the Apple notarization credentials.'
+            echo '::error::Configure MACOS_NOTARY_KEY_BASE64, MACOS_NOTARY_KEY_ID and MACOS_NOTARY_ISSUER_ID for Apple notarization.'
             exit 1
           fi
 
@@ -151,8 +152,9 @@ jobs:
           P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
           HOST_PROFILE_BASE64: ${{ secrets.MACOS_HOST_PROFILE_BASE64 }}
           RENDERER_PROFILE_BASE64: ${{ secrets.MACOS_RENDERER_PROFILE_BASE64 }}
-          USER_NAME: ${{ !inputs.internal_test && secrets.MACOS_NOTARY_APPLE_ID || '' }}
-          ACCOUNT_PASSWORD: ${{ !inputs.internal_test && secrets.MACOS_NOTARY_APP_PASSWORD || '' }}
+          NOTARY_KEY_BASE64: ${{ !inputs.internal_test && secrets.MACOS_NOTARY_KEY_BASE64 || '' }}
+          NOTARY_KEY_ID: ${{ !inputs.internal_test && secrets.MACOS_NOTARY_KEY_ID || '' }}
+          NOTARY_ISSUER_ID: ${{ !inputs.internal_test && secrets.MACOS_NOTARY_ISSUER_ID || '' }}
           IDENTITY_NAME: ${{ vars.MACOS_SIGNING_IDENTITY }}
           TEAM_ID: ${{ vars.MACOS_NOTARY_TEAM_ID }}
         run: |

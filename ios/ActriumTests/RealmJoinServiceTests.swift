@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import ActriumCore
 @testable import Actrium
 
 /// Invite-address round trip and the cross-tab invite reservation ledger.
@@ -91,5 +92,70 @@ final class RealmJoinServiceTests: XCTestCase {
         pending.register(load, code: "ri_one", for: realmName)
         pending.cancelBeforeExchange(load)
         XCTAssertFalse(pending.contains(code: "ri_one"))
+    }
+
+    // MARK: - joinOpen
+
+    @MainActor
+    private func makeVerifiedProfile(membership: String) throws -> RealmJoinService.VerifiedProfile {
+        let info = AppProfileInfo(
+            realmName: realmName,
+            applicationTemplateId: "echo",
+            displayName: "Echo",
+            status: "active",
+            sequence: 1,
+            primaryPackage: "service",
+            frontPackage: "ui",
+            packages: [],
+            packageHref: "https://cdn.example/front.actr",
+            packageSha256: String(repeating: "a", count: 64),
+            packageType: "pub/front@1.0.0",
+            serviceHref: "https://cdn.example/service.actr",
+            serviceSha256: String(repeating: "b", count: 64),
+            serviceType: "pub/service@1.0.0",
+            issuerUrl: "https://issuer.example",
+            providerId: "provider.example",
+            verifier: nil
+        )
+        let accepted = RealmProfileStore.AcceptedRealm(info: info, signingKeyId: "k1")
+        let body = try JSONSerialization.data(withJSONObject: [
+            "policy": ["membership": membership]
+        ])
+        return try RealmJoinService.VerifiedProfile(body: body, accepted: accepted)
+    }
+
+    @MainActor
+    func testJoinOpenSubmitsEmptyInviteForOpenRealm() async throws {
+        let profile = try makeVerifiedProfile(membership: "open")
+        var capturedInvite: String?
+        var capturedLabel: String?
+        var capturedAllowInsecure: Bool?
+
+        try await RealmJoinService.joinOpen(profile, label: "iPhone") { _, invite, label, allowInsecure in
+            capturedInvite = invite
+            capturedLabel = label
+            capturedAllowInsecure = allowInsecure
+            return "{}"
+        }
+
+        XCTAssertEqual(capturedInvite, "")
+        XCTAssertEqual(capturedLabel, "iPhone")
+        XCTAssertEqual(capturedAllowInsecure, false)
+    }
+
+    @MainActor
+    func testJoinOpenRejectsInviteOnlyRealm() async throws {
+        let profile = try makeVerifiedProfile(membership: "invite-only")
+        var called = false
+
+        do {
+            try await RealmJoinService.joinOpen(profile, label: "iPhone") { _, _, _, _ in
+                called = true
+                return "{}"
+            }
+            XCTFail("Expected joinOpen to reject an invite-only Realm.")
+        } catch {
+            XCTAssertFalse(called)
+        }
     }
 }

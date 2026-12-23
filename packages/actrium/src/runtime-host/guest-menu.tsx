@@ -1,10 +1,9 @@
 import React, { useEffect, useRef } from 'react';
-import { NativeModules, Text, View, useColorScheme, type ViewStyle } from 'react-native';
+import { NativeModules, Pressable, Text, View, useColorScheme, type ViewStyle } from 'react-native';
 import type { MenuOption, MenuProps, SelectProps } from 'keel/guest';
 import { Svg } from './guest-svg-renderer';
 import { guestMenuEntries, isGuestMenuOption } from './guest-menu-options';
 import { completeGuestMenu } from './guest-menu-selection';
-import { GuestPressable } from './GuestPressable';
 
 export const guestMenuNames = ['Select', 'Menu'] as const;
 type Component = typeof guestMenuNames[number];
@@ -34,7 +33,7 @@ type TriggerProps = {
 };
 
 function useMenuTrigger(props: TriggerProps) {
-  const trigger = useRef<React.ElementRef<typeof GuestPressable>>(null);
+  const trigger = useRef<React.ElementRef<typeof Pressable>>(null);
   const pending = useRef(false);
   const mounted = useRef(false);
   const current = useRef(props);
@@ -79,7 +78,7 @@ function MenuTrigger(props: TriggerProps) {
   const select = component === 'Select';
   const color = dark ? '#f5f5f5' : '#0f1115';
   return (
-    <GuestPressable ref={trigger} collapsable={false} accessibilityRole={select ? 'combobox' : 'button'}
+    <Pressable ref={trigger} collapsable={false} accessibilityRole={select ? 'combobox' : 'button'}
       accessibilityLabel={accessibilityLabel ?? title} accessibilityValue={select ? { text: title } : undefined}
       disabled={unavailable} testID={testID} onPress={open}
       style={[{
@@ -93,7 +92,7 @@ function MenuTrigger(props: TriggerProps) {
         {title}
       </Text>}
       {select ? <SelectChevron color={dark ? '#b3b7bd' : '#62666b'} /> : null}
-    </GuestPressable>
+    </Pressable>
   );
 }
 

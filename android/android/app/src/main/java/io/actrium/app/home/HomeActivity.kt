@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
@@ -46,12 +47,12 @@ import io.actrium.app.core.actr.RealmFrontResolver
 import io.actrium.app.core.actr.RealmJoinService
 import io.actrium.app.core.log.AppLog
 import io.actrium.app.data.database.BrowserBookmarkItem
-import io.actrium.app.data.database.BrowserHistoryItem
 import io.actrium.app.data.repository.AppBookmarkRepository
 import io.actrium.app.data.repository.BrowserDataRepository
 import io.actrium.app.data.sync.BrowserSyncStack
 import io.actrium.app.databinding.ActivityHomeBinding
 import io.actrium.app.renderer.RendererAttachResult
+import io.actrium.app.renderer.RendererExitKind
 import io.actrium.app.renderer.RendererProcessPool
 import io.actrium.app.renderer.RendererTabAttachment
 import io.actrium.app.renderer.KeelCapabilityResult
@@ -152,13 +153,34 @@ class HomeActivity : AppCompatActivity() {
     private val rendererPool: RendererProcessPool by lazy {
         RendererProcessPool(
             context = applicationContext,
-            onRendererCrashed = { fingerprint, attachments ->
+            onRendererExited = { fingerprint, attachments, exitKind ->
                 attachments.forEach(::closeInvalidatedGuestSession)
-                presentError(
-                    "Renderer Crashed",
-                    "The renderer process for $fingerprint exited unexpectedly " +
-                        "(tabs: ${attachments.joinToString { it.tabId }}). Reload the address to retry.",
-                )
+                val now = SystemClock.elapsedRealtime()
+                lastSilentReloadAtMs.entries.removeIf { now - it.value >= SILENT_RELOAD_WINDOW_MS }
+                // One silent reload per tab per window: a guest that crashes
+                // (or is reclaimed) again immediately shows the crash dialog
+                // instead of reloading forever.
+                val silentAttachments = if (exitKind == RendererExitKind.RECLAIMED) {
+                    attachments.filterNot { hadRecentSilentReload(it.tabId, now) }
+                } else {
+                    emptyList()
+                }
+                if (silentAttachments.isNotEmpty()) {
+                    silentAttachments.forEach { attachment ->
+                        lastSilentReloadAtMs[attachment.tabId] = now
+                        reclaimedTabs[attachment.tabId] = attachment.attachmentId
+                    }
+                    resumeReclaimedTabs()
+                }
+                val silentTabIds = silentAttachments.map { it.tabId }.toSet()
+                val crashedTabIds = attachments.map { it.tabId }.filterNot { it in silentTabIds }
+                if (crashedTabIds.isNotEmpty()) {
+                    presentError(
+                        "Renderer Crashed",
+                        "The renderer process for $fingerprint exited unexpectedly " +
+                            "(tabs: ${crashedTabIds.joinToString()}). Reload the address to retry.",
+                    )
+                }
             },
             capabilityHandler = capabilityBroker,
             onTabClosed = { tabId -> closeGuestSessions(setOf(tabId)) },
@@ -236,6 +258,11 @@ class HomeActivity : AppCompatActivity() {
     private var inviteDialog: AlertDialog? = null
     private var errorDialog: AlertDialog? = null
     private var latestGuestAttachRevision: String? = null
+    /** Reclaimed tabs mapped to the attachment whose renderer died. The
+     *  active one reattaches on resume; the others restore lazily. */
+    private val reclaimedTabs = mutableMapOf<String, String>()
+    /** Last silent reload per tab, to stop a crash loop from reloading forever. */
+    private val lastSilentReloadAtMs = mutableMapOf<String, Long>()
     private var awaitingOverviewResult = false
     private var overviewSelectionVersion = 0L
     private lateinit var startPageView: StartPageView
@@ -257,8 +284,10 @@ class HomeActivity : AppCompatActivity() {
         override fun open(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit) {
             lifecycleScope.launch {
                 val address = when (tabId) {
-                    SystemPage.History.tabId -> browserDataRepository.loadRecentHistory(HISTORY_FETCH_LIMIT)
-                        .firstOrNull { it.address == id }?.address
+                    SystemPage.History.tabId -> {
+                        HistoryStore.refresh()
+                        HistoryStore.all().firstOrNull { it.address == id }?.address
+                    }
                     SystemPage.Bookmarks.tabId -> mergedBookmarks()
                         .firstOrNull { it.id == id }?.address
                     else -> null
@@ -276,7 +305,7 @@ class HomeActivity : AppCompatActivity() {
         override fun remove(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit) {
             lifecycleScope.launch {
                 val removed = when (tabId) {
-                    SystemPage.History.tabId -> browserDataRepository.deleteHistory(id)
+                    SystemPage.History.tabId -> HistoryStore.removeNow(id)
                     SystemPage.Bookmarks.tabId -> {
                         val bookmark = mergedBookmarks().firstOrNull { it.id == id }
                         bookmark?.let { FavoriteStore.removePersisted(it.address) } ?: false
@@ -351,6 +380,11 @@ class HomeActivity : AppCompatActivity() {
         startPageView = StartPageView(this).apply {
             visibility = View.GONE
             onOpen = { address -> submitNavigation(address) }
+        }
+        // The merged history list republishes after every local write or
+        // shared refresh; redraw only while the start page is on screen.
+        HistoryStore.onChanged = {
+            if (startPageView.visibility == View.VISIBLE) startPageView.refresh()
         }
         binding.flGuestContent.addView(
             startPageView,
@@ -468,6 +502,93 @@ class HomeActivity : AppCompatActivity() {
     }
 
     /**
+     * Silently restores the visible guest after the OS reclaimed its renderer
+     * process. Runs on resume: respawning a renderer while the app is hidden
+     * would only invite another reclaim. Other evicted tabs stay loaded in
+     * [GuestTabStore] and reattach lazily when the user selects them.
+     */
+    private fun resumeReclaimedTabs(
+        isResumed: Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+    ) {
+        if (reclaimedTabs.isEmpty()) return
+        if (!isResumed) return
+        // Only the user's current selection may be restored automatically. A
+        // tab the user has since switched away from stays lazy: selecting it
+        // reattaches from the loaded package through the normal path.
+        val tabId = GuestTabStore.activeTabId?.takeIf { it in reclaimedTabs } ?: run {
+            reclaimedTabs.clear()
+            return
+        }
+        if (currentWebTabId != null) {
+            // The content area shows a web tab; the evicted guest is not
+            // visible and restores when the user selects it again.
+            reclaimedTabs.clear()
+            return
+        }
+        if (startPageView.visibility == View.VISIBLE) {
+            // The user asked for the start page; the tab restores on selection.
+            reclaimedTabs.clear()
+            return
+        }
+        if (viewModel.state.value.loading) {
+            // A navigation is in flight and owns the content area.
+            reclaimedTabs.clear()
+            return
+        }
+        val tab = GuestTabStore.tabs().firstOrNull { it.tabId == tabId } ?: run {
+            reclaimedTabs.clear()
+            return
+        }
+        val deadAttachmentId = reclaimedTabs[tab.tabId]
+        val pendingTabId = guestSurfaceController.pendingTabId
+        if (pendingTabId != null) {
+            val pendingIsDeadOwner = pendingTabId == tab.tabId &&
+                deadAttachmentId != null &&
+                guestSurfaceController.pendingAttachmentId == deadAttachmentId
+            if (!pendingIsDeadOwner) {
+                // A newer attach owns the content area; never cancel it.
+                if (pendingTabId == tab.tabId) reclaimedTabs.remove(tab.tabId)
+                return
+            }
+        }
+        val showingTabId = guestSurfaceController.showingTabId
+        if (showingTabId != null && showingTabId != tab.tabId) {
+            // A different, healthy guest owns the content area; the reclaimed
+            // tab restores when the user selects it again.
+            reclaimedTabs.clear()
+            return
+        }
+        if (showingTabId == tab.tabId &&
+            guestSurfaceController.displayedAttachmentId != deadAttachmentId
+        ) {
+            // A newer attach already restored this tab.
+            reclaimedTabs.remove(tab.tabId)
+            return
+        }
+        AppLog.i(TAG) { "reloading reclaimed renderer tab ${tab.tabId} (${tab.address})" }
+        reclaimedTabs.clear()
+        if (showingTabId == tab.tabId || pendingTabId != null) {
+            // Drop only this tab's dead owner (or its own attach that can
+            // never complete) before the new attachment.
+            guestSurfaceController.showBlank()
+        }
+        if (!tab.isLoaded) {
+            // A tab restored from disk has no verified package: resolve its
+            // address through the normal navigation path.
+            submitNavigation(tab.address)
+            return
+        }
+        reattachLoadedGuest(tab)
+        viewModel.displayAddress(tab.address)
+        syncCurrentEntry(tab.tabId, tab.address)
+    }
+
+    private fun hadRecentSilentReload(tabId: String, now: Long): Boolean {
+        val last = lastSilentReloadAtMs[tabId] ?: return false
+        return now - last < SILENT_RELOAD_WINDOW_MS
+    }
+
+    /**
      * Presents a guest surface in the content area. Every guest attach goes
      * through here: the start page view is the last child of the content
      * stack and would paint above the surface, so it is dismissed before the
@@ -532,6 +653,14 @@ class HomeActivity : AppCompatActivity() {
             .put("verifierConfigured", resolved.profile.verifier != null)
             .put("profileSequence", resolved.profile.sequence.toString())
             .put("verifierUrl", resolved.profile.verifier?.url)
+            // The accepted Verifier itself: the runtime config and
+            // `verifierConfigured` must read one source, not re-parse the body.
+            .put("verifier", resolved.profile.verifier?.let { verifier ->
+                JSONObject()
+                    .put("url", verifier.url)
+                    .put("publicKey", verifier.publicKey)
+                    .put("policyDigest", verifier.policyDigest)
+            })
             .put(
                 "packages",
                 JSONArray().apply {
@@ -841,12 +970,9 @@ class HomeActivity : AppCompatActivity() {
                 if (title.isNullOrBlank()) return
                 GuestTabStore.updateTitle(tabId, title)
                 // The visit was already recorded in doUpdateVisitedHistory;
-                // only refresh the history page title, without inserting
+                // only refresh the history title in place, without inserting
                 // another browser_history_visits event.
-                view.url?.let { url ->
-                    lifecycleScope.launch { browserDataRepository.updateHistoryTitle(title, url) }
-                    HistoryStore.updateTitle(title, url)
-                }
+                view.url?.let { url -> HistoryStore.updateTitle(title, url) }
             }
         }
     }
@@ -1024,7 +1150,10 @@ class HomeActivity : AppCompatActivity() {
             .put("address", page.aboutUrl)
         when (page) {
             SystemPage.History -> {
-                val all = browserDataRepository.loadRecentHistory(HISTORY_FETCH_LIMIT)
+                // One list for both the start page and this page: local
+                // Realm rows plus the synced web table, newest first.
+                HistoryStore.refresh()
+                val all = HistoryStore.all()
                 val pageCount = maxOf(1, (all.size + HISTORY_PAGE_SIZE - 1) / HISTORY_PAGE_SIZE)
                 val index = (historyPageIndices[page.tabId] ?: 0).coerceIn(0, pageCount - 1)
                 historyPageIndices[page.tabId] = index
@@ -1032,13 +1161,13 @@ class HomeActivity : AppCompatActivity() {
                 root.put(
                     "historyItems",
                     JSONArray().apply {
-                        slice.forEach { item: BrowserHistoryItem ->
+                        slice.forEach { item: HistoryStore.Entry ->
                             put(
                                 JSONObject()
                                     .put("id", item.address)
                                     .put("title", item.title)
                                     .put("appURL", item.address)
-                                    .put("visitTime", item.visitedAtUnixSeconds * 1000),
+                                    .put("visitTime", item.visitedAt),
                             )
                         }
                     },
@@ -1119,11 +1248,6 @@ class HomeActivity : AppCompatActivity() {
     private fun updateWebAddress(url: String?, isReload: Boolean) {
         val tabId = currentWebTabId ?: return
         if (url.isNullOrEmpty()) return
-        if (!isReload) {
-            val title = GuestTabStore.tabs().firstOrNull { it.tabId == tabId }?.title
-                ?.takeIf { it.isNotBlank() } ?: webTabTitle(url)
-            lifecycleScope.launch { browserDataRepository.recordVisit(title, url) }
-        }
         if (!webHistoryTraversal && !isReload) {
             // A new in-page branch (link, redirect, SPA pushState) discards
             // the shell's forward entries; history traversals, reloads, and
@@ -1136,7 +1260,9 @@ class HomeActivity : AppCompatActivity() {
         // current entry; it never touches the tab's stacks.
         historyFor(tabId).currentAddress = url
         if (url.startsWith("http://") || url.startsWith("https://")) {
-            HistoryStore.record(webView.title?.takeIf { it.isNotBlank() } ?: webTabTitle(url), url)
+            val title = webView.title?.takeIf { it.isNotBlank() } ?: webTabTitle(url)
+            // A reload records no visit in the synced table.
+            HistoryStore.record(title, url, shared = !isReload)
         }
         updateNavButtons()
         if (GuestTabStore.activeTabId != tabId) return
@@ -1191,6 +1317,14 @@ class HomeActivity : AppCompatActivity() {
             awaitingOverviewResult = false
             applyOverviewChanges()
         }
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        // The lifecycle registry reaches RESUMED only after onResume has
+        // returned, so the silent renderer reload belongs here, where the
+        // activity is definitely resumed.
+        resumeReclaimedTabs(isResumed = true)
     }
 
     /** Applies what the tab overview changed while this activity was stopped:
@@ -1338,7 +1472,10 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        HistoryStore.onChanged = null
         latestGuestAttachRevision = null
+        reclaimedTabs.clear()
+        lastSilentReloadAtMs.clear()
         binding.flGuestContent.removeView(webView)
         webView.destroy()
         guestFileExporter.close()
@@ -1427,6 +1564,7 @@ class HomeActivity : AppCompatActivity() {
         realmDiscovery.closeTabs(tabIds)
         frontRevisionRegistry.closeTabs(tabIds)
         tabIds.forEach { tabId ->
+            reclaimedTabs.remove(tabId)
             guestFileExporter.closeTab(tabId)
             guestFileImporter.closeTab(tabId)
             guestSpeech.closeTab(tabId)
@@ -1668,6 +1806,8 @@ class HomeActivity : AppCompatActivity() {
         navAreaExpanded = false
         updateNavButtons()
         updateAddressBarMode()
+        // Pick up visits other devices synced into the shared table.
+        lifecycleScope.launch { HistoryStore.refresh() }
     }
 
     private fun hideStartPage() {
@@ -1697,8 +1837,8 @@ class HomeActivity : AppCompatActivity() {
         if (editing) {
             binding.ivAddressLeading.visibility = View.GONE
             binding.ivAddressTrailing.visibility = View.GONE
-            // The clear button belongs to the focused field only; the white
-            // circle matches the address text, the glyph the pill behind it.
+            // The clear button belongs to the focused field only; it draws
+            // the dark glyph directly inside the white capsule.
             binding.ivClear.visibility =
                 if (binding.etAddress.hasFocus() && binding.etAddress.text.isNotEmpty()) {
                     View.VISIBLE
@@ -1866,7 +2006,7 @@ class HomeActivity : AppCompatActivity() {
         // System pages (`about:`) and other non-addressable targets cannot be
         // bookmarked, so they never offer an action that would do nothing.
         if (FavoriteStore.canBookmark(favoriteAddress)) {
-            menu.addView(menuRow(if (favorited) "Remove Bookmark" else "Bookmark") {
+            menu.addView(menuRow(if (favorited) "Remove Bookmark" else "Add Bookmark") {
                 popup?.dismiss()
                 if (favorited) {
                     FavoriteStore.remove(favoriteAddress)
@@ -2083,7 +2223,9 @@ class HomeActivity : AppCompatActivity() {
         private const val SNAPSHOT_MAX_WIDTH = 540
         private const val SNAPSHOT_TIMEOUT_MS = 1000L
         private const val HISTORY_PAGE_SIZE = 200
-        private const val HISTORY_FETCH_LIMIT = 500
+        /** One silent reload per tab within this window; a second exit shows
+         *  the crash dialog instead of reloading a crash loop forever. */
+        private const val SILENT_RELOAD_WINDOW_MS = 30_000L
 
         /** Fresh tabs opened from the blank state get this prefix. A web
          *  address submitted inside an existing tab converts that tab in

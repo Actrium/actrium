@@ -193,6 +193,10 @@ impl RunCommand {
             .hyper
             .as_ref()
             .and_then(|hyper| hyper.wasm_max_fuel_per_invocation);
+        let wasm_yield_interval = raw_config
+            .hyper
+            .as_ref()
+            .and_then(|hyper| hyper.wasm_fuel_yield_interval);
         let mut config =
             actr_config::ConfigParser::parse_runtime(raw_config, &config_path, package_info)?;
         if authorization.is_some() && config.actrium.is_some() {
@@ -215,6 +219,7 @@ impl RunCommand {
                 &hyper_dir,
                 trust.clone(),
                 wasm_max_fuel,
+                wasm_yield_interval,
                 egress.as_ref(),
             )
             .await?;
@@ -473,6 +478,7 @@ impl RunCommand {
         hyper_dir: &Path,
         trust: Arc<dyn actr_hyper::TrustProvider>,
         wasm_max_fuel: Option<NonZeroU64>,
+        wasm_yield_interval: Option<NonZeroU64>,
         egress: Option<&actr_protocol::managed_egress::ManagedActrEgress>,
     ) -> Result<actr_hyper::Hyper> {
         use actr_hyper::{Hyper, HyperConfig};
@@ -495,6 +501,9 @@ impl RunCommand {
         }
         let configure_hyper = |mut cfg: HyperConfig| {
             cfg = configure_wasm_fuel(cfg, self.wasm_fuel_per_invocation, wasm_max_fuel);
+            if let Some(interval) = wasm_yield_interval {
+                cfg = cfg.with_wasm_fuel_yield_interval(interval);
+            }
             #[cfg(any(
                 feature = "wasm-engine",
                 all(
@@ -631,11 +640,19 @@ impl RunCommand {
             supported_runtimes: vec![metadata.runtime.clone()],
             program_capabilities: metadata.program_capabilities.clone(),
             routes: metadata.routes.clone(),
-            attachment_policy: actrium_runtime::AttachmentPolicy::Exclusive,
+            attachment_policy: match actrium.attachment_policy {
+                actr_config::ActriumAttachmentPolicy::Exclusive => {
+                    actrium_runtime::AttachmentPolicy::Exclusive
+                }
+                actr_config::ActriumAttachmentPolicy::Concurrent => {
+                    actrium_runtime::AttachmentPolicy::Concurrent
+                }
+            },
             lease_duration: actrium.lease_duration,
             heartbeat_interval: actrium.heartbeat_interval,
             grace_period: actrium.grace_period,
             replay_retention: actrium_runtime::ServiceConfig::DEFAULT_REPLAY_RETENTION,
+            max_active_sessions: actrium.max_active_sessions,
             max_replay_entries: actrium_runtime::ServiceConfig::DEFAULT_MAX_REPLAY_ENTRIES,
             max_completed_sessions: actrium_runtime::ServiceConfig::DEFAULT_MAX_COMPLETED_SESSIONS,
         };

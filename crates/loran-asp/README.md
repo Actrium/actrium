@@ -233,13 +233,13 @@ account, so use this pool only for Services trusted to run alongside one
 another.
 
 A Component can request a fuel budget in its signed Package manifest. The Host
-caps the request at 1,000,000 by default. To raise the ceiling for a single VM
+caps the request at 100,000,000 by default. To raise the ceiling for a single VM
 Workload, add a drop-in to `asp-workload@<service-id>.service`.
 
 ```ini
 [Service]
 ExecStart=
-ExecStart=/usr/local/bin/asp-agent workload --deployment %d/deployment.json --state /var/lib/asp-workloads/%i --systemd-notify --wasm-max-fuel-per-invocation 100000000
+ExecStart=/usr/local/bin/asp-agent workload --deployment %d/deployment.json --state /var/lib/asp-workloads/%i --systemd-notify --wasm-max-fuel-per-invocation 1000000000
 ```
 
 Reload systemd and restart that Workload to apply the change. Workloads without
@@ -247,6 +247,15 @@ a signed request use the smaller of the default budget and the configured
 ceiling. Use `--wasm-fuel-per-invocation` in place of the ceiling flag to set
 a fixed budget. Hyper logs when it caps or replaces a Package request. Size
 the pool for the ceilings and fixed budgets you grant to concurrent Workloads.
+
+For example, on a development VM, use
+`--wasm-fuel-per-invocation 10000000000 --wasm-fuel-yield-interval 1000000`
+on the Workload command. The first option sets a total budget of 10 billion
+fuel per guest entry. The second schedules cooperative yields at one million
+fuel. A yield keeps the same Store and does not extend its deadline or grant
+extra budget. The yield interval also works with a signed Package budget and
+a Host ceiling. The default total budget is 100,000,000 fuel and the default
+cooperative yield interval is 1,000,000 fuel.
 
 When replacing the earlier user units, stop and disable those units first.
 To retain an enrolled pool, move its Agent key, enrollment and journal to
@@ -297,11 +306,26 @@ the original source IDs.
 In Loran Admin, open **Services → ASP** and click **Prepare Service** for
 each Service in the application template. Choose a supported online pool and
 resource budget for each Service. Preparation verifies and caches the release
-and reserves that pool's ASP budget. In **Applications**, choose **Create with
-prepared Service**, select the template, and match each Service package to a
+and reserves that pool's ASP budget. In **Applications**, choose **Create app**,
+select the template and match each Service package to a
 prepared Service. Each Service runs in its own selected pool; multiple Services
-may use different pools. Applications with multiple managed Services require
-an Open Realm.
+may use different pools. Both join policies support multiple Services.
+Pool-local confidential releases require invite-only membership.
+
+When `/admin/api/capabilities` advertises `managed_application_open_join`,
+Console sends `open: true`, `owner_device_public_key` and `owner_device_signature`.
+The signature is standard Base64 of the Ed25519 signature over the UTF-8
+bytes of `actr.open-owner/v1\n{realm}\n{template_id}` with LF separators.
+The Realm includes the operation UUID and provider domain. Retries with
+resolved Service IDs carry the same proof. The AFP verifies it before
+reservation and registers the Owner device in the Realm creation transaction,
+before publishing the first Profile. Canceling deployment preserves this Owner.
+
+Omitting `open` on inline creation keeps the invitation-based Owner claim.
+In both modes the Owner separately signs the frozen deployment plan. For
+Open Join, the Owner submits an empty `service_invites` map. Services use Open Join
+against the signed App Profile. Visitors can join as Viewers using the
+application address without an invitation.
 
 Creating an Application atomically claims the selected prepared Services
 before publishing the Realm, without reserving their budgets a second time.
@@ -337,8 +361,52 @@ credentials travel in a separate field.
 The Agent starts the selected Service package. Actrium loads the Front
 identified by the Profile. For newly created managed Applications, each
 Service's runtime ACL allows same-Realm peers at both ends of every direct
-dependency edge. Managed WASM Services use their signed egress contracts
-and the assigned dependency Actr IDs to constrain outbound business calls.
+dependency edge. Managed WASM and OCI Services use their signed egress
+contracts and the assigned dependency Actr IDs to constrain outbound business
+calls.
+
+A pool-local confidential Service can be prepared without a Front archive or
+model download on the ASP host. The protected management router accepts an
+operator-signed local release, its publisher-signed manifest and detached
+manifest signature. If that manifest declares dependencies, the request also
+carries `manifest_lock`, the exact UTF-8 contents of its signed
+`manifest.lock.toml`. ASP verifies its path, role, size and digest against the
+manifest, persists the authenticated metadata, and checks every selected direct
+dependency against the signed lock. Any submitted lock must be declared and
+hashed by the manifest, including an empty lock for a package without dependencies.
+
+A local release identifies the target package reference, Service ID, pool and
+resources. The release audience must match the configured ASP public URL's
+domain; it is independent of the Realm provider domain. A public URL without a
+domain cannot authenticate a local release. Preparing it does not start the
+Service or authorize an application. The managed application must supply an active, invite-only signed Realm Profile
+that selects the same target; that target can be a non-primary Service. Each
+protected Service needs its own approval. The worker must still verify the
+complete archive, its Privacy Contract and dependency contents before launch;
+a detached manifest or a cache entry is not an authorization to run. The
+application's Front runs separately and is not fetched or launched by the
+local Service preparation path.
+
+For an already deployed, operator-approved pool-local Service, the management
+API accepts `PUT /services/{id}/desired-state` with a body containing `state`
+(`running` or `stopped`) and a nonzero UUID `request_id`. ASP keeps the
+original signed pool and resource allocation and queues the usual Agent
+Start or Stop task. The first desired-state request dedicates the pool to
+that Service. Existing other placements prevent dedication, and other
+Services cannot subsequently be placed or started on that pool. Repeated
+requests for the same in-flight or satisfied state return the existing
+operation. The response separates the requested state from observed health
+and readiness. A new running request restarts an explicitly unhealthy
+instance. Stale health reports are unknown and do not trigger a restart.
+A stop supersedes a queued or claimed start. The higher revision fences
+late reports and the current-authority endpoint denies the draining workload. A failed
+operation can be retried with a new request ID. A signed approval must still
+be current to start the Service, and a revoked approval can still be used
+to identify and stop the original placement.
+
+Pool-local packages use the verified release metadata and are verified again
+by the Agent on the target pool, including on a cache hit. ASP does not need
+to stage an archive solely to derive HTTP grants for these deployments.
 
 For managed WASM and OCI Services, ASP derives network grants at launch from
 the signed Privacy Contract and validated workload parameters. These cover
@@ -378,3 +446,43 @@ The managed Issuer endpoint replays the same signed registration body with a
 fresh Realm proof to recover the same Actr ID. Use the Actrium CLI built with
 this workspace so managed workloads use this endpoint. The regular
 registration endpoint continues to allocate new Actr identities.
+
+### Dedicated Service authority
+
+Mount the independent administrator-managed version store read-only at
+`/var/lib/nahwa-verifier/authority/<service UUID>/` for the embedded ASP and
+Compute Verifier. The control host owns these files outside the rollback
+domain of the Guest, ASP database and deployment. Replacing a database or
+Guest cannot authorize a previous document. Never restore the version store
+from those snapshots. Use Nahwa's `scripts/authorization_admin.py` to update
+the records under an exclusive lock.
+
+The per-Service `authority.json` contains the exact `pool` and `service`
+UUIDs, plus `storage`, `workload`, `release` and `deployment` pins. Each
+pin has a positive `generation` below 2^53, a lowercase SHA-256 in `sha256`
+and an `active` or `revoked` state. Grant digests cover signed envelopes.
+Release and deployment digests cover their canonical signing inputs under
+`actrium/asp-local-release/5` and `actrium/compute-deployment/4`. The
+independent baseline uses a separate `baseline.json` pin. Revoke by marking
+the selected pin revoked. Reinstatement requires a greater generation.
+Static dates never extend runtime tickets or GPU leases.
+
+Upload signed deliveries using authenticated `PUT /pools/{id}/authorizations`.
+Same-host Verifiers check live authorization currency via `Store::open_read_only`
+and `Store::current_authority_digest` (missing state, denial or a timeout blocks
+admission). The stopped Service can rotate hardware policy and issuance under the
+original operator, package and allocation using a newer signed release after GPU
+drain.
+
+### Independent version witness
+
+Provision the Service UUID directory in both
+`/var/lib/nahwa-verifier/authority` and `/var/lib/nahwa-verifier/floors`.
+The administrator must place these directories on distinct persistent devices
+in independent recovery domains. Bind both read-only into the ASP and Verifier
+with root ownership, search permission on parent directories and readable
+records. The publication tool locks the witness and advances it first.
+A mismatch, missing record, shared device or interrupted update denies access.
+After an interrupted rotation, rerun the same approved update. Never initialize
+from a Guest or an ASP database. A simultaneous rollback of both devices is
+outside the trust model and requires independent recovery evidence.

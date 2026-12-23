@@ -24,7 +24,7 @@ internal sealed partial class MainForm
             webViewHost.Controls.Add(presentation.Content);
             presentation.Content.SendToBack();
             var profile = isPrivateWindow ? userDataFolder : WindowsAppPaths.GetLocalAppDataRoot();
-            SyncActiveTabUi(replaceAddressInput: true);
+            SyncActiveTabUi();
             SyncTabStrip();
             await session.StartAsync(tab.Id, ++tab.ActrGeneration, profile, navigation.Token);
             if (IsCurrent())
@@ -55,7 +55,7 @@ internal sealed partial class MainForm
             {
                 tab.RealmNavigation = null;
                 tab.PendingRealmAddress = null;
-                SyncActiveTabUi(replaceAddressInput: true);
+                SyncActiveTabUi();
                 SyncTabStrip();
             }
         }

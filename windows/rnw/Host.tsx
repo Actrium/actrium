@@ -7,7 +7,6 @@ import { StandaloneGuestApp } from '../../packages/actrium/src/runtime-host/Stan
 import type { TabConfig } from '../../packages/actrium/src/runtime-host/types';
 import { LibraryTab, type LibraryTabConfig } from './LibraryTab';
 import { GuestSelectionSurface } from './GuestSelection';
-import './supramark-runtime';
 
 interface RendererModule extends TurboModule {
   installSandbox(): boolean;
@@ -104,6 +103,7 @@ function GuestRuntimeApp({ view, tab }: Props) {
         request('file.save', JSON.parse(input)),
     },
     RealmService: {
+      setActiveTopology: (_tab: string, edges: string) => request('service.topology', { edges }),
       call: (_tab: string, route: string, payloadBase64: string, timeoutMs: number) =>
         request('service.call', { route, payloadBase64, timeoutMs }),
       upload: (_tab: string, payload: object) => request('service.upload', payload),

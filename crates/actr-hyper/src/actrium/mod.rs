@@ -1,7 +1,8 @@
 //! Actrium peer-to-peer session wiring for the Hyper host.
 //!
-//! This module connects `actrium-runtime` (Attach, exclusive lease, request
-//! proofs) to the transport's verified channels and inbound delivery:
+//! This module connects `actrium-runtime` (Attach, concurrent and exclusive
+//! leases, request proofs) to the transport's verified channels and inbound
+//! delivery:
 //!
 //! - [`ActriumServiceRegistry`] dispatches the exact `actrium.session.v1`
 //!   system routes to an [`InMemorySessionService`].
@@ -49,7 +50,7 @@ pub mod policies;
 pub mod service;
 
 pub use manifest::{FrontSessionMetadata, front_session_metadata};
-pub use peer::{ActriumAttachParams, ActriumPeerSession};
+pub use peer::{ActriumAttachParams, ActriumPeerSession, ScopedActriumPeerSession};
 pub use policies::allow_all_service_policies;
 pub use service::{ActriumServiceGuard, ActriumServiceRegistry};
 
@@ -90,6 +91,7 @@ pub(crate) fn verified_channel(
         local_runtime_instance_id: context.local_runtime_instance_id.clone(),
         peer_runtime_instance_id: context.peer_runtime_instance_id.clone(),
         negotiation_digest: context.current_policy_binding.clone(),
+        peer_actr_state_digest: context.current_state_binding.clone(),
     })
 }
 

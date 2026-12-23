@@ -15,6 +15,28 @@ var tests = new (string Name, Func<Task> Run)[]
     ("queries every signed App Profile type once and keeps replicas and missing packages", ActrDiscoverySessionTests.FindsAllProfileInstanceTypesAsync),
     ("keeps large selected files scoped to their document and reads bounded chunks", ActrFileReferenceTests.RunAsync),
     ("persists Guest permission decisions within the verified package and Realm scope", ActrGuestPermissionTests.RunAsync),
+    ("routes foreground and background tab focus independently of loading", () =>
+    {
+        AssertEqual(TabActivation.Background, BrowserFocusPolicy.ForPopup(false, true, true));
+        AssertEqual(TabActivation.Background, BrowserFocusPolicy.ForPopup(true, false, false));
+        AssertEqual(TabActivation.Select, BrowserFocusPolicy.ForPopup(true, true, false));
+        AssertEqual(TabActivation.Select, BrowserFocusPolicy.ForPopup(true, false, true));
+        AssertEqual(BrowserFocusTarget.Address, BrowserFocusPolicy.OnActivation(TabActivation.NewBlank, false, true));
+        AssertEqual(BrowserFocusTarget.Content, BrowserFocusPolicy.OnActivation(TabActivation.Select, false, true));
+        AssertEqual(BrowserFocusTarget.Preserve, BrowserFocusPolicy.OnActivation(TabActivation.Background, false, true));
+        AssertEqual(BrowserFocusTarget.Preserve, BrowserFocusPolicy.OnActivation(TabActivation.Select, true, true));
+        AssertEqual(BrowserFocusTarget.Preserve, BrowserFocusPolicy.OnActivation(TabActivation.Select, false, false));
+        return Task.CompletedTask;
+    }),
+    ("restores only a valid focus region from the same tab", () =>
+    {
+        var tab = Guid.NewGuid();
+        var before = new BrowserFocusOrigin(tab, BrowserFocusTarget.Find);
+        AssertEqual(BrowserFocusTarget.Find, before.Resolve(tab, findVisible: true));
+        AssertEqual(BrowserFocusTarget.Content, before.Resolve(tab, findVisible: false));
+        AssertEqual(BrowserFocusTarget.Content, before.Resolve(Guid.NewGuid(), findVisible: true));
+        return Task.CompletedTask;
+    }),
     ("compresses the top tab strip before overflowing it", () =>
     {
         AssertEqual(1204, BrowserToolbarLayoutPolicy.TabStripWidth(1296, 96));
@@ -364,6 +386,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertFalse(NavigationPolicy.TryGetSystemPageAddress("https://example.com/about:actr-discovery", out _));
         return Task.CompletedTask;
     }),
+    ("protects address edits and IME composition while tracking navigation", BrowserAddressEditStateTests.RunAsync),
     ("resolves address bar urls without search", () =>
     {
         AssertTrue(BrowserAddressInputPolicy.TryResolveAddressInput("example.com/docs", out var resolved, out var isSearch));
@@ -1192,6 +1215,75 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(1, restoredBookmarks.Items.Count);
         AssertEqual("https://example.com/private", restoredBookmarks.Items[0].Address);
         DeleteBrowserStoreFiles(bookmarkPath);
+        return Task.CompletedTask;
+    }),
+    ("keeps web bookmark paths, queries and fragments case-sensitive across upgrades", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            var store = new BrowserBookmarkStore(filePath);
+            var now = DateTimeOffset.FromUnixTimeSeconds(100);
+            const string original = "https://example.com/Doc?q=abc#part";
+            AssertTrue(store.AddOrUpdate("Original", original, now));
+            AssertTrue(store.ContainsAddress("HTTPS://EXAMPLE.COM:443/Doc?q=abc#part"));
+
+            var path = BrowserStorageDatabase.GetDatabasePathForLegacyFile(filePath);
+            var hash = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(original.ToLowerInvariant()));
+            var legacyId = $"bookmark-{Convert.ToHexString(hash).ToLowerInvariant()}";
+            using (var connection = OpenSqlite(path))
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "UPDATE browser_bookmarks SET id = $id WHERE address = $address";
+                command.Parameters.AddWithValue("$id", legacyId);
+                command.Parameters.AddWithValue("$address", original);
+                AssertEqual(1, command.ExecuteNonQuery());
+            }
+
+            string[] variants = ["https://example.com/doc?q=abc#part",
+                "https://example.com/Doc?q=ABC#part", "https://example.com/Doc?q=abc#Part"];
+            foreach (var variant in variants)
+            {
+                AssertFalse(store.ContainsAddress(variant));
+                AssertFalse(store.RemoveAddress(variant));
+                AssertTrue(store.AddOrUpdate("Variant", variant, now));
+            }
+            AssertEqual(4, store.Load().Items.Count);
+            foreach (var variant in variants)
+                AssertTrue(store.RemoveAddress(variant));
+            AssertEqual(original, store.Load().Items.Single().Address);
+            AssertEqual(legacyId, QueryScalarString(path, "SELECT id FROM browser_bookmarks WHERE is_deleted = 0"));
+            AssertTrue(store.RemoveAddress("HTTPS://EXAMPLE.COM:443/Doc?q=abc#part"));
+            AssertFalse(store.ContainsAddress(original));
+            AssertTrue(store.AddOrUpdate("Local", "file:///C:/Doc", now));
+            AssertTrue(store.RemoveAddress("file:///C:/doc"));
+        }
+        finally
+        {
+            DeleteBrowserStoreFiles(filePath);
+        }
+        return Task.CompletedTask;
+    }),
+    ("deleting one web history address preserves case-distinct visits", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            var store = new BrowserHistoryStore(filePath);
+            var now = DateTimeOffset.FromUnixTimeSeconds(100);
+            AssertTrue(store.AddVisit("First", "http://example.com/Doc", now));
+            AssertTrue(store.AddVisit("Second", "http://example.com/Doc", now.AddSeconds(1)));
+            AssertTrue(store.AddVisit("Other", "http://example.com/doc", now.AddSeconds(2)));
+            AssertEqual(2, store.Load().Items.Count);
+            AssertTrue(store.RemoveAddress("HTTP://EXAMPLE.COM:80/doc"));
+            var visits = store.LoadVisits();
+            AssertEqual(2, visits.Count);
+            AssertTrue(visits.All(visit => visit.Id != null && visit.Address == "http://example.com/Doc"));
+        }
+        finally
+        {
+            DeleteBrowserStoreFiles(filePath);
+        }
         return Task.CompletedTask;
     }),
     ("records browser bookmarks", () =>

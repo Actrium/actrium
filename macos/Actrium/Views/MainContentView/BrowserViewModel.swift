@@ -74,6 +74,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     @Published var actriumMode: ActriumMode = .overview {
         didSet {
             guard oldValue != actriumMode else { return }
+            if case .focus(let id) = actriumMode { RealmServiceBindings.shared.discoveryReentered(id) }
             if case .focus(let previous) = oldValue,
                let index = tabs.firstIndex(where: { $0.id == previous }) {
                 tabs[index].lastForegroundUse = Date()
@@ -100,6 +101,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     /// Current tab loading progress (0.0 to 1.0)
     @Published var loadingProgress: Double = 0
+
+    @Published var bookmarkToEdit: Bookmark?
 
     // MARK: - Package Direct-Link Download (15-B B1)
     // Confirm-before-connect flow: confirm → download (size cap) → SHA-256 → import.
@@ -2863,7 +2866,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             // like toolbar Back/Forward. Script-driven location.reload()
             // never reaches this path, so it cannot cancel the load.
             webTabDidActivateLink(id)
-            WebViewHolderManager.shared.existingHolder(for: id)?.reload()
+            WebViewHolderManager.shared.existingHolder(for: id)?.reload(fallbackURL: sourceURL)
             return
         }
 

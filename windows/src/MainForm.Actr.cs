@@ -6,27 +6,18 @@ internal sealed partial class MainForm
 {
     private readonly HashSet<ActrTabSession> startingActrSessions = [];
 
-    private void FocusActiveContent()
-    {
-        if (activeTab?.RendererPresentation is { } presentation)
-            presentation.RequestFocus();
-        else if (activeTab?.IsShowingStartPage == true)
-            startPage.Focus();
-        else
-            activeTab?.WebView.Focus();
-    }
-
     private void ShowTabWebView(BrowserTab tab)
     {
         // Keep the WebView2 controller attached as tabs come in and out of view.
         if (tab.WebView.Parent != webViewHost)
             webViewHost.Controls.Add(tab.WebView);
-        tab.WebView.BringToFront();
         tab.WebView.Show();
+        tab.WebView.BringToFront();
     }
 
     private void ShowWebContent(BrowserTab tab)
     {
+        var transferFocus = (tab.RendererPresentation is not null || tab.IsShowingStartPage) && ContentHasFocus(tab);
         if (tab.RendererPresentation is not null)
         {
             CancelSnapshotCapture(tab);
@@ -39,6 +30,8 @@ internal sealed partial class MainForm
         {
             startPage.Hide();
             ShowTabWebView(tab);
+            if (transferFocus)
+                DirectFocus(BrowserFocusTarget.Content);
         }
     }
 
@@ -134,6 +127,7 @@ internal sealed partial class MainForm
 
     private void CommitActrPresentation(BrowserTab tab, ActrTabSession session, bool recordVisit)
     {
+        var transferFocus = ContentHasFocus(tab) || (activeTab == tab && findBar.ContainsFocus);
         var previous = tab.ActrContent;
         tab.CloseLibrary();
         var wasLoading = tab.IsLoading;
@@ -161,8 +155,11 @@ internal sealed partial class MainForm
         }
         if (activeTab == tab)
         {
+            DismissFindBar();
             startPage.Hide();
             session.Presentation.Content.BringToFront();
+            if (transferFocus)
+                DirectFocus(BrowserFocusTarget.Content);
         }
         else
         {
@@ -222,12 +219,21 @@ internal sealed partial class MainForm
 
     private async Task WatchActrRendererAsync(BrowserTab tab, ActrTabSession session, Task<ActrRendererFailure> stopped)
     {
+        var opening = tab.RealmNavigation;
         var failure = await stopped;
-        if (IsDisposed || Disposing || tab.ActrContent != session)
+        // The outgoing view stays visible while its replacement starts. Only the
+        // new navigation may commit a page or publish an error during that time.
+        var superseded = false;
+        while (tab.ActrContent == session && tab.PendingNavigation is { } pending)
+        {
+            superseded |= tab.RealmNavigation != opening;
+            await pending;
+        }
+        if (IsDisposed || Disposing || !tabs.Contains(tab) || tab.ActrContent != session)
             return;
         ShowWebContent(tab);
         ShowActrOpenFailure(tab, session.Address, failure.Code);
-        if (session.Package is { } package && failure.RetryRenderer && !tab.RetriedActrRenderer
+        if (!superseded && session.Package is { } package && failure.RetryRenderer && !tab.RetriedActrRenderer
             && ActrAddressInput.TryGetRestoreAddress(session.Address, out var address))
         {
             tab.RetriedActrRenderer = true;

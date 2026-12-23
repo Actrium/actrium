@@ -1277,9 +1277,7 @@ mod management {
     #[tokio::test]
     #[serial]
     async fn default_verifier_is_offered_in_external_drafts_for_the_holder_to_sign() {
-        use actr_protocol::verifier::{
-            HostArtifact, HostManifest, HostPolicy, KEEL_PROFILE, PrecheckPolicy,
-        };
+        use actr_protocol::verifier::{HostManifest, HostPolicy, KEEL_PROFILE, PrecheckPolicy};
         use platform::{
             config::verifier::VerifierConfig,
             realm::{RealmDomain, VerifierPolicyBinding},
@@ -1288,13 +1286,6 @@ mod management {
         let (profiles, dir) = setup().await;
         let host = HostManifest {
             workload_profile: KEEL_PROFILE.into(),
-            artifacts: [(
-                "Contents/MacOS/Actrium".into(),
-                HostArtifact::File {
-                    sha256: "aa".repeat(32),
-                },
-            )]
-            .into(),
             catalog: serde_json::from_value(
                 json!({"capabilities": {}, "aliases": {}, "components": []}),
             )
@@ -1304,7 +1295,6 @@ mod management {
             assurance_ttl_ms: "10000".into(),
             host_catalogs: vec![HostPolicy {
                 workload_profile: KEEL_PROFILE.into(),
-                host_build_digest: hex::encode(host.build_digest()),
                 catalog_digest: hex::encode(host.catalog_digest()),
                 capability_classes: Default::default(),
             }],

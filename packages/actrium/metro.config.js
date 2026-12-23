@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
+const { resolveDiagramModule } = require('../../scripts/actrium/metro/shared-resolver.cjs');
 
 const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, '../..');
@@ -10,7 +11,6 @@ const projectNodeModules = path.resolve(projectRoot, 'node_modules');
 const keelRoot = path.resolve(workspacePackagesRoot, 'keel');
 const appSdkRoot = path.resolve(workspacePackagesRoot, 'actrium-app-sdk');
 const tslibShimPath = path.resolve(projectRoot, 'src/runtime-host/shims/tslib.js');
-const vegaLoaderShimPath = path.resolve(projectRoot, 'src/runtime-host/shims/vega-loader.js');
 const reactNativeMetroConfigRoot = path.dirname(
   require.resolve('@react-native/metro-config/package.json'),
 );
@@ -76,11 +76,8 @@ const customConfig = {
           filePath: path.join(projectRoot, 'src/runtime-host/guest-svg-renderer.rnsvg.js'),
         };
       }
-      if ((
-        moduleName === 'react-native-svg' || moduleName === 'react-native-svg/lib/commonjs/xml'
-      ) && usesSupramarkRenderer(platform)) {
-        return { type: 'sourceFile', filePath: path.join(projectRoot, 'src/runtime-host/guest-diagram-svg.js') };
-      }
+      const diagram = resolveDiagramModule(moduleName, platform, context.originModulePath);
+      if (diagram) return diagram;
       if (moduleName === './guest-markdown-renderer' && usesSupramarkRenderer(platform)) {
         return {
           type: 'sourceFile',
@@ -150,10 +147,6 @@ const customConfig = {
 
       if (moduleName === 'tslib' && context.originModulePath !== tslibShimPath) {
         return { type: 'sourceFile', filePath: tslibShimPath };
-      }
-      if ((platform === 'macos' || platform === 'windows') && moduleName === 'vega-loader' &&
-          context.originModulePath !== vegaLoaderShimPath) {
-        return { type: 'sourceFile', filePath: vegaLoaderShimPath };
       }
 
       return resolveWithDefault(context, moduleName, platform);

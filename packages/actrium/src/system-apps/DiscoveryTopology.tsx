@@ -1,33 +1,24 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { EdgeOverlay, EdgeStroke } from './DiscoveryWires';
-import type { AssuranceStatus, Health } from './discovery-assurance';
+import { assuranceStatuses, type AssuranceStatus, type Health } from './discovery-assurance';
 import {
   cardHeight, cardWidth, edgeSegments, linksAt, topologyLayout,
   type DiscoveredPackage, type DiscoveryConnection, type Inspection, type Summary,
 } from './discovery-graph';
 
-// A missing conclusion and a negative one share the warning color, never
-// the underlying Verifier result or the explanation in the inspector.
-const warning = { color: '#ff837a', fill: '#3c242a' };
 export const appearance = {
-  VERIFIED_GREEN: { color: '#17ad70', fill: '#103d30', label: 'Verified controlled' },
-  PRECHECK_GREEN: { color: '#adf2b9', fill: '#253e32', label: 'Package precheck passed (Host unverified)' },
-  PRECHECK_YELLOW: { color: '#ffd36c', fill: '#403523', label: 'Native workload' },
-  PRECHECK_RED: { ...warning, label: 'Permission precheck failed' },
-  UNVERIFIED: { ...warning, label: 'Unverified' },
-};
+  CONTROLLED: { color: '#17ad70', fill: '#103d30', label: 'Controlled' },
+  PRECHECK_CONTROLLED: { color: '#adf2b9', fill: '#253e32', label: 'Precheck Controlled' },
+  UNKNOWN: { color: '#ffd36c', fill: '#403523', label: 'Unknown' },
+  UNCONTROLLED: { color: '#ff837a', fill: '#3c242a', label: 'Uncontrolled' },
+} satisfies Record<AssuranceStatus, { color: string; fill: string; label: string }>;
 
 export function Indicator({ health, id }: { health?: Health; id: string }) {
-  const tone = appearance[health?.status ?? 'UNVERIFIED'] ?? appearance.UNVERIFIED;
+  const tone = appearance[health?.status ?? 'UNKNOWN'] ?? appearance.UNKNOWN;
   return <View testID={id} accessibilityLabel={tone.label}
     style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: tone.color }} />;
 }
-
-const legend: [AssuranceStatus, string][] = [
-  ['VERIFIED_GREEN', 'Verified'], ['PRECHECK_GREEN', 'Prechecked'],
-  ['PRECHECK_YELLOW', 'Native'], ['PRECHECK_RED', 'Risk or unverified'],
-];
 
 type Props = {
   packages: DiscoveredPackage[];
@@ -43,8 +34,8 @@ function Edges({ paths, zoom, inspect }: Pick<ReturnType<typeof topologyLayout>,
     {segments.map(({ link, rect, vertical, last, index }) => {
       const label = link.connected ? 'Authenticated connection' : link.source + ' → ' + link.target;
       return (
-        <Pressable key={JSON.stringify([link.source, link.target, index])} accessible={last} accessibilityRole="button"
-          accessibilityLabel={label} onPress={event => {
+        <Pressable key={JSON.stringify([link.source, link.target, link.sourceIndex, link.targetIndex, index])} accessible={last} accessibilityRole="button"
+          accessibilityLabel={link.active ? label : label + ' · Inactive'} onPress={event => {
             // Resolve all paths under the pointer, including those occluded
             // by this segment. Keyboard activation selects the named edge.
             const point = event?.nativeEvent;
@@ -53,8 +44,8 @@ function Edges({ paths, zoom, inspect }: Pick<ReturnType<typeof topologyLayout>,
             inspect(hits.length > 1 ? { kind: 'Links', links: hits }
               : { kind: 'Link', source: link.source, target: link.target });
           }}
-          testID={last ? 'edge-' + link.source + '-' + link.target : undefined}
-          style={[styles.segment, rect]}>
+          testID={last ? 'edge-' + link.source + '-' + link.target + (link.sourceIndex || link.targetIndex ? '-' + link.sourceIndex + '-' + link.targetIndex : '') : undefined}
+          style={[styles.segment, rect, !link.active && styles.inactive]}>
           <EdgeStroke vertical={vertical} connected={link.connected} />
         </Pressable>
       );
@@ -64,6 +55,7 @@ function Edges({ paths, zoom, inspect }: Pick<ReturnType<typeof topologyLayout>,
 }
 
 export function DiscoveryTopology({ packages, connection, summary, inspect }: Props) {
+  const { activeIds } = summary;
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [manual, setManual] = useState<number>();
   const graph = useMemo(() => topologyLayout(packages, connection), [packages, connection]);
@@ -109,17 +101,17 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
                     {nodes.map((instance, index) => {
                       const id = instance?.id;
                       const health = id ? summary.instanceHealth.get(id) : undefined;
-                      const tone = appearance[health?.status ?? 'UNVERIFIED'] ?? appearance.UNVERIFIED;
+                      const tone = appearance[health?.status ?? 'UNKNOWN'] ?? appearance.UNKNOWN;
                       const title = !id && item.shared ? item.reference : many ? name + ' · ' + (index + 1) : name;
                       const key = id ?? 'missing-' + item.reference;
                       return (
                         <Pressable key={key} testID={'node-' + key} accessibilityRole="button"
-                          accessibilityLabel={[title, item.role, id, tone.label].filter(Boolean).join(', ')}
+                          accessibilityLabel={[title, item.role, id, tone.label, !item.active && 'Inactive'].filter(Boolean).join(', ')}
                           onPress={() => inspect({ kind: 'Node', reference: item.reference, id })}
-                          style={[styles.card, { width: cardWidth * zoom, height: cardHeight * zoom,
+                          style={[styles.card, !item.active && styles.inactive, { width: cardWidth * zoom, height: cardHeight * zoom,
                             borderStyle: id ? 'solid' : 'dashed', borderColor: tone.color, backgroundColor: tone.fill }]}>
                           <Indicator id={'status-' + key} health={health} />
-                          <Text numberOfLines={2} style={[styles.name, { fontSize: Math.max(11, 15 * zoom) }]}>{title}</Text>
+                          <Text numberOfLines={2} style={[styles.name, { fontSize: Math.max(11, 15 * zoom) }]}>{item.active ? title : 'Inactive · ' + title}</Text>
                         </Pressable>
                       );
                     })}
@@ -138,7 +130,7 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
                     <Pressable key={id} accessibilityRole="button" accessibilityLabel={'Shared candidate ' + id}
                       testID={'node-' + id} style={styles.row} onPress={() => inspect({ kind: 'Candidate', id })}>
                       <Indicator id={'status-' + id} health={health} />
-                      <Text style={styles.caption}>Candidate {index + 1}</Text>
+                      <Text style={styles.caption}>{activeIds.has(id) ? 'Candidate' : 'Inactive · Candidate'} {index + 1}</Text>
                     </Pressable>
                   );
                 })}
@@ -149,10 +141,10 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
       </View>
       <View style={styles.tools}>
         <View style={styles.legend}>
-          {legend.map(([status, label]) => (
+          {assuranceStatuses.map(status => (
             <View key={status} style={styles.row}>
               <Indicator health={{ status }} id={'key-' + status} />
-              <Text style={styles.caption}>{label}</Text>
+              <Text style={styles.caption}>{appearance[status].label}</Text>
             </View>
           ))}
         </View>
@@ -170,6 +162,7 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
 }
 
 const styles = StyleSheet.create({
+  inactive: { opacity: 0.45 },
   canvas: { flex: 1, minWidth: 0, minHeight: 0 },
   vertical: { flexGrow: 1, justifyContent: 'center' },
   center: { flexGrow: 1, justifyContent: 'center', alignItems: 'center' },

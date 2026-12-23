@@ -91,16 +91,16 @@ if [[ -z "$sdk_root" ]]; then
     echo "error: ANDROID_SDK_ROOT or ANDROID_HOME must point at the Android SDK" >&2
     exit 1
 fi
-build_tools="$(
-    find "$sdk_root/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null |
-        sort -V | tail -n 1
-)"
+build_tools_version="37.0.0"
+build_tools="$sdk_root/build-tools/$build_tools_version"
 aapt="$build_tools/aapt"
 apksigner="$build_tools/apksigner"
 if [[ ! -x "$aapt" || ! -x "$apksigner" ]]; then
     echo "error: aapt/apksigner not found under ${sdk_root}/build-tools" >&2
     exit 1
 fi
+echo "Android Build Tools: $build_tools_version ($build_tools)"
+"$apksigner" version
 
 badging="$("$aapt" dump badging "$apk")"
 actual_package="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<<"$badging")"
@@ -158,8 +158,6 @@ require_entry "lib/arm64-v8a/libreactnative.so"
 require_entry "lib/arm64-v8a/libhermes.so"
 require_entry "lib/arm64-v8a/libfbjni.so"
 require_entry "lib/arm64-v8a/libjsi.so"
-require_entry "assets/model/asr/en/am/final.mdl"
-require_entry "assets/model/asr/zh/am/final.mdl"
 
 forbid_entry "lib/arm64-v8a/libreact_featureflagsjni.so"
 forbid_entry "lib/arm64-v8a/librninstance.so"
@@ -182,27 +180,46 @@ PY
 }
 
 if [[ "$expect_signed" == true ]]; then
-    if ! "$apksigner" verify --verbose --min-sdk-version 30 "$apk" >/dev/null; then
+    if ! signer_output="$("$apksigner" verify --verbose --print-certs --min-sdk-version 30 "$apk" 2>&1)"; then
         echo "error: release APK is not correctly signed" >&2
+        printf '%s\n' "$signer_output" >&2
         exit 1
     fi
-    signer_sha="$("$apksigner" verify --print-certs "$apk" |
-        sed -n 's/^Signer #1 certificate SHA-256 digest: //p' |
-        head -n1 | tr -d '[:space:]:' | tr 'A-F' 'a-f')"
-    if [[ -z "$signer_sha" ]]; then
+    signer_shas="$(printf '%s\n' "$signer_output" | python3 -c '
+import re, sys
+
+pattern = re.compile(r"^(?:Signer (?:#[0-9]+|\(minSdkVersion=[^\n]*\))|V(?:2|3\.0|3\.1) Signer:(?: \(minSdkVersion=[^\n]*\))?) certificate SHA-256 digest:\s*([0-9a-fA-F:]+)\s*$")
+for line in sys.stdin:
+    line = line.strip()
+    if " in lineage " in line or " certificate SHA-256 digest:" not in line:
+        continue
+    if not (line.startswith("Signer ") or re.match(r"^V[0-9.]+ Signer:", line)):
+        continue
+    match = pattern.fullmatch(line)
+    if match:
+        digest = match.group(1).replace(":", "").lower()
+        if re.fullmatch(r"[0-9a-f]{64}", digest):
+            print(digest)
+            continue
+    sys.exit("error: unrecognized or malformed signer certificate digest")
+')"
+    if [[ -z "$signer_shas" ]]; then
         echo "error: could not read the signer certificate" >&2
+        printf '%s\n' "$signer_output" >&2
         exit 1
     fi
     if [[ -n "$expected_signer_sha256" ]]; then
         expected_sha="$(
             printf '%s' "$expected_signer_sha256" | tr -d '[:space:]:' | tr 'A-F' 'a-f'
         )"
-        if [[ "$signer_sha" != "$expected_sha" ]]; then
-            echo "error: signer certificate mismatch: ${signer_sha} != ${expected_sha}" >&2
-            exit 1
-        fi
+        while IFS= read -r signer_sha; do
+            if [[ "$signer_sha" != "$expected_sha" ]]; then
+                echo "error: signer certificate mismatch: ${signer_sha} != ${expected_sha}" >&2
+                exit 1
+            fi
+        done <<<"$signer_shas"
     fi
-    echo "Signer: ${signer_sha}"
+    printf 'Signer: %s\n' "$signer_shas"
 else
     set +e
     verify_output="$("$apksigner" verify --verbose --print-certs "$apk" 2>&1)"

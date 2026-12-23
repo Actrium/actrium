@@ -35,7 +35,7 @@ function Verdict({ health, code }: { health: Health; code?: string }) {
   return <>
     <View style={styles.row}>
       <Indicator id="detail-status" health={health} />
-      <Text style={styles.text}>{(appearance[health.status] ?? appearance.UNVERIFIED).label}</Text>
+      <Text style={styles.text}>{(appearance[health.status] ?? appearance.UNKNOWN).label}</Text>
     </View>
     {reason && <Text selectable style={styles.text}>{assuranceReasons[reason] ?? reason}</Text>}
   </>;
@@ -45,7 +45,7 @@ function Evidence({ row, scope, reviewId, bridge }: Pick<Props, 'row' | 'scope' 
   const [evidence, setEvidence] = useState<AssuranceEvidence>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
-  // Polls invalidate pending authorizations, not already accepted evidence.
+  // New reviews invalidate pending authorizations, not already accepted evidence.
   // Scope, ActrId and state digest are part of the component key below.
   const activeReview = useRef(reviewId);
   useLayoutEffect(() => {
@@ -108,9 +108,9 @@ function Contents(props: Props) {
     <Text style={styles.label}>Local summary of verified node results</Text>
     <Verdict health={summary.health} />
     <Text style={styles.text}>
-      {summary.coveredPackages}/{packages.length} packages covered · {summary.currentConclusions}/{summary.totalInstances} instances with signed conclusions
+      {summary.coveredPackages}/{summary.totalPackages} packages covered · {summary.currentConclusions}/{summary.totalInstances} instances with signed conclusions
     </Text>
-    {summary.red.map(({ id, packageReference }) => (
+    {summary.uncontrolled.map(({ id, packageReference }) => (
       <Pressable key={id} accessibilityRole="button"
         onPress={() => inspect({ kind: 'Node', reference: packageReference, id })}>
         <Text style={styles.action}>View finding · {packageReference} · {id}</Text>
@@ -143,6 +143,7 @@ function Contents(props: Props) {
     const connected = selection.source === snapshot.frontPackage && selection.target === snapshot.primaryPackage;
     return <>
       <Field label="Packages" value={selection.source + ' → ' + selection.target} />
+      <Field label="Topology" value={source?.active && (source.activeTargets?.has(selection.target) ?? true) ? 'Active' : 'Inactive'} />
       <Field label="Declared dependencies" value={aliases?.join(', ')} />
       {connected && connection ? <>
         <Field label="Authenticated channel" value={connection.kind === 'rpc' ? 'RPC' : 'Attach'} />
@@ -175,13 +176,16 @@ function Contents(props: Props) {
   if (!item) return null;
   const instance = item.instances.find(i => i.id === selection.id);
   const health = instance && summary.instanceHealth.get(instance.id);
+  const source = instance?.connected ? 'Authenticated endpoint'
+    : item.lookup?.managedBinding ? 'Managed deployment binding' : 'Discovered by type';
   const missing = item.shared ? 'Shared candidates · membership unconfirmed'
     : props.discovering ? 'Discovering instances…'
-    : item.lookup?.errorMessage || (item.lookup ? 'No instances discovered' : 'Instances unchecked');
+    : item.lookup?.errorMessage || (item.lookup?.managedBinding ? 'No current managed binding'
+      : item.lookup ? 'No instances discovered' : 'Instances unchecked');
   return <>
-    {!instance && !item.instances.length && <Verdict health={{ status: 'UNVERIFIED' }} />}
+    {!instance && !item.instances.length && <Verdict health={{ status: 'UNKNOWN' }} />}
     {health && <Verdict health={health} code={health.unavailableCode ??
-      (health.status === 'UNVERIFIED' && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined)} />}
+      (!row && health.status === 'UNKNOWN' && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined)} />}
     {findings}
     {item.shared?.ids.map(id => (
       <Pressable key={id} accessibilityRole="button" onPress={() => inspect({ kind: 'Candidate', id })}>
@@ -193,7 +197,8 @@ function Contents(props: Props) {
     <Field label="Role" value={item.role ?? 'Service'} />
     <Field label="Actr type" value={item.actrType} />
     <Field label="ActrId" value={instance?.id} />
-    <Field label="Discovery" value={instance ? (instance.connected ? 'Authenticated endpoint' : 'Discovered by type')
+    <Field label="Topology" value={item.active ? 'Active' : 'Inactive'} />
+    <Field label="Discovery" value={instance ? source
       : item.instances.length ? undefined : missing} />
     <Field label="Lookup" value={item.lookup?.limitReached ? 'Instance lookup limit reached' :
       item.instances.length ? item.lookup?.errorMessage : undefined} />

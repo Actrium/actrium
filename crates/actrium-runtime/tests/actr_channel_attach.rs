@@ -235,6 +235,7 @@ fn verified_channel(verified: &VerifiedActrChannel) -> VerifiedChannel {
         local_runtime_instance_id: verified.local_runtime_instance_id.clone(),
         peer_runtime_instance_id: verified.peer_runtime_instance_id.clone(),
         negotiation_digest: verified.peer_claims.policy_digest.to_vec(),
+        peer_actr_state_digest: verified.peer_claims.actr_state_digest.to_vec(),
     }
 }
 
@@ -267,6 +268,7 @@ fn service_config(service_key: SigningKey) -> ServiceConfig {
         heartbeat_interval: Duration::from_secs(10),
         grace_period: Duration::from_secs(5),
         replay_retention: ServiceConfig::DEFAULT_REPLAY_RETENTION,
+        max_active_sessions: ServiceConfig::DEFAULT_MAX_ACTIVE_SESSIONS,
         max_replay_entries: ServiceConfig::DEFAULT_MAX_REPLAY_ENTRIES,
         max_completed_sessions: ServiceConfig::DEFAULT_MAX_COMPLETED_SESSIONS,
     }

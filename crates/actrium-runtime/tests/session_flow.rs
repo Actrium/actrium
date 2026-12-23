@@ -308,6 +308,7 @@ fn service_config(service_signing_key: SigningKey) -> ServiceConfig {
         heartbeat_interval: Duration::from_secs(10),
         grace_period: Duration::from_secs(5),
         replay_retention: ServiceConfig::DEFAULT_REPLAY_RETENTION,
+        max_active_sessions: ServiceConfig::DEFAULT_MAX_ACTIVE_SESSIONS,
         max_replay_entries: ServiceConfig::DEFAULT_MAX_REPLAY_ENTRIES,
         max_completed_sessions: ServiceConfig::DEFAULT_MAX_COMPLETED_SESSIONS,
     }
@@ -360,6 +361,7 @@ fn channel_with_runtime(
         local_runtime_instance_id: runtime_instance.into(),
         peer_runtime_instance_id: format!("{id}-front-runtime"),
         negotiation_digest: test_digest("negotiation"),
+        peer_actr_state_digest: test_digest("peer-state"),
     }
 }
 
@@ -943,6 +945,13 @@ async fn guard_rejects_transcript_runtime_and_expiry_forgery() {
             AttachErrorCode::ChannelIdentityMismatch,
             |channel| {
                 channel.peer_credential_expires_at_epoch_secs += 1;
+            },
+        ),
+        (
+            "peer-state-digest",
+            AttachErrorCode::ChannelIdentityMismatch,
+            |channel| {
+                channel.peer_actr_state_digest[0] ^= 1;
             },
         ),
     ];
@@ -2046,6 +2055,471 @@ async fn dequeue_rechecks_reduced_role_capability() {
                 &channel,
             )
             .await,
+        AttachErrorCode::PermissionDenied,
+    );
+}
+
+fn concurrent_fixture(fronts: &[Front], max_active_sessions: usize) -> Fixture {
+    let policies = Policies::new(fronts);
+    let clock = Arc::new(ManualClock::new(1_000));
+    let service_key = test_key("service");
+    let mut config = service_config(service_key.clone());
+    config.attachment_policy = AttachmentPolicy::Concurrent;
+    config.max_active_sessions = max_active_sessions;
+    let service =
+        InMemorySessionService::new_with_clock(config, policies.erased(), clock.clone()).unwrap();
+    Fixture {
+        service,
+        policies,
+        clock,
+        service_key,
+    }
+}
+
+fn attach_request_with_lease(
+    front: &Front,
+    channel: &VerifiedChannel,
+    attach_id: &str,
+    requested_lease: LeaseMode,
+    requested_capabilities: Vec<String>,
+) -> AttachRequest {
+    let mut request = attach_request(front, channel, attach_id);
+    request.requested_lease = requested_lease;
+    request.requested_capabilities = requested_capabilities;
+    sign_attach_request(&mut request, &front.key);
+    request
+}
+
+#[tokio::test]
+async fn concurrent_fronts_hold_independent_sessions_secrets_and_role_ceilings() {
+    let alice = Front::new("alice");
+    let bob = Front::new("bob");
+    let carol = Front::new("carol");
+    let fixture = concurrent_fixture(
+        &[alice.clone(), bob.clone(), carol.clone()],
+        ServiceConfig::DEFAULT_MAX_ACTIVE_SESSIONS,
+    );
+    fixture
+        .policies
+        .membership
+        .set_role(&bob, MemberRole::Viewer);
+    fixture
+        .policies
+        .membership
+        .set_role(&carol, MemberRole::Editor);
+
+    let alice_channel = make_channel(&alice, "ch-alice", 2_000);
+    let bob_channel = make_channel(&bob, "ch-bob", 2_000);
+    let carol_channel = make_channel(&carol, "ch-carol", 2_000);
+
+    let alice_outcome = fixture
+        .service
+        .attach(
+            attach_request_with_lease(
+                &alice,
+                &alice_channel,
+                "attach-alice",
+                LeaseMode::Unspecified,
+                Vec::new(),
+            ),
+            &alice_channel,
+        )
+        .await
+        .unwrap();
+    let bob_outcome = fixture
+        .service
+        .attach(
+            attach_request_with_lease(
+                &bob,
+                &bob_channel,
+                "attach-bob",
+                LeaseMode::Concurrent,
+                Vec::new(),
+            ),
+            &bob_channel,
+        )
+        .await
+        .unwrap();
+    let carol_outcome = fixture
+        .service
+        .attach(
+            attach_request_with_lease(
+                &carol,
+                &carol_channel,
+                "attach-carol",
+                LeaseMode::Unspecified,
+                Vec::new(),
+            ),
+            &carol_channel,
+        )
+        .await
+        .unwrap();
+
+    for outcome in [&alice_outcome, &bob_outcome, &carol_outcome] {
+        assert_eq!(outcome.response.lease.mode, LeaseMode::Concurrent);
+    }
+    assert_ne!(
+        alice_outcome.response.session_id,
+        bob_outcome.response.session_id
+    );
+    assert_ne!(
+        bob_outcome.response.session_id,
+        carol_outcome.response.session_id
+    );
+    assert_ne!(
+        alice_outcome.session_secret.as_bytes(),
+        bob_outcome.session_secret.as_bytes()
+    );
+    assert_ne!(
+        bob_outcome.session_secret.as_bytes(),
+        carol_outcome.session_secret.as_bytes()
+    );
+    assert!(alice_outcome.response.lease_epoch < bob_outcome.response.lease_epoch);
+    assert!(bob_outcome.response.lease_epoch < carol_outcome.response.lease_epoch);
+    assert_eq!(
+        alice_outcome.response.session_capability_ceiling,
+        [READ, WRITE]
+    );
+    assert_eq!(bob_outcome.response.session_capability_ceiling, [READ]);
+    assert_eq!(
+        carol_outcome.response.session_capability_ceiling,
+        [READ, WRITE]
+    );
+
+    let alice_status = fixture
+        .service
+        .status(&alice_outcome.response.session_id)
+        .await
+        .unwrap();
+    assert_eq!(alice_status.active_session_count, 3);
+    assert_eq!(
+        alice_status.occupant.as_deref(),
+        Some(alice.actr_id.as_str())
+    );
+
+    // Concurrent business traffic is authorized per session, role, and channel.
+    let guard = fixture.service.guard();
+    guard
+        .authorize(
+            business(&alice_outcome, &alice_channel, "req-1", WRITE),
+            &alice_channel,
+        )
+        .await
+        .unwrap();
+    guard
+        .authorize(
+            business(&bob_outcome, &bob_channel, "req-1", READ),
+            &bob_channel,
+        )
+        .await
+        .unwrap();
+    assert_code(
+        guard
+            .authorize(
+                business(&bob_outcome, &bob_channel, "bob-write", WRITE),
+                &bob_channel,
+            )
+            .await,
+        AttachErrorCode::PermissionDenied,
+    );
+    // Cross-session secret or channel substitution fails closed.
+    let mut cross_secret = business(&alice_outcome, &alice_channel, "cross-secret", READ);
+    cross_secret.sign(&bob_outcome.session_secret);
+    assert_code(
+        guard.authorize(cross_secret, &alice_channel).await,
+        AttachErrorCode::PermissionDenied,
+    );
+    assert_code(
+        guard
+            .authorize(
+                business(&alice_outcome, &alice_channel, "cross-channel", READ),
+                &bob_channel,
+            )
+            .await,
+        AttachErrorCode::ChannelIdentityMismatch,
+    );
+
+    // Detaching Bob leaves Alice and Carol active, and Alice can Resume onto a
+    // fresh channel generation while preserving LeaseMode::Concurrent.
+    fixture
+        .service
+        .detach(
+            DetachRequest {
+                session_id: bob_outcome.response.session_id.clone(),
+                lease_epoch: bob_outcome.response.lease_epoch,
+            },
+            &bob_channel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .service
+            .status(&alice_outcome.response.session_id)
+            .await
+            .unwrap()
+            .active_session_count,
+        2
+    );
+
+    let alice_channel_2 = make_channel(&alice, "ch-alice-2", 2_000);
+    let resumed_alice = fixture
+        .service
+        .resume(
+            resume_request(&alice_outcome, &alice_channel_2),
+            &alice_channel_2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(resumed_alice.response.lease.mode, LeaseMode::Concurrent);
+    assert!(resumed_alice.response.lease_epoch > carol_outcome.response.lease_epoch);
+    guard
+        .authorize(
+            business(&carol_outcome, &carol_channel, "carol-still-live", WRITE),
+            &carol_channel,
+        )
+        .await
+        .unwrap();
+    guard
+        .authorize(
+            business(&resumed_alice, &alice_channel_2, "alice-resumed", WRITE),
+            &alice_channel_2,
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_policy_rejects_takeover_and_mode_mismatches_and_enforces_active_cap() {
+    let alice = Front::new("alice");
+    let bob = Front::new("bob");
+    let carol = Front::new("carol");
+    let fixture = concurrent_fixture(&[alice.clone(), bob.clone(), carol.clone()], 2);
+    fixture.policies.takeover.0.store(true, Ordering::SeqCst);
+
+    let alice_channel = make_channel(&alice, "ch-a", 2_000);
+    let bob_channel = make_channel(&bob, "ch-b", 2_000);
+    let carol_channel = make_channel(&carol, "ch-c", 2_000);
+
+    // Explicit Exclusive request against a Concurrent Service fails closed.
+    assert_code(
+        fixture
+            .service
+            .attach(
+                attach_request_with_lease(
+                    &alice,
+                    &alice_channel,
+                    "explicit-exclusive",
+                    LeaseMode::Exclusive,
+                    vec![READ.into()],
+                ),
+                &alice_channel,
+            )
+            .await,
+        AttachErrorCode::PermissionDenied,
+    );
+
+    // Conversely, on an Exclusive Service, Unspecified grants Exclusive while
+    // explicit Concurrent fails closed.
+    let exclusive_fixture = Fixture::new(std::slice::from_ref(&alice));
+    assert_code(
+        exclusive_fixture
+            .service
+            .attach(
+                attach_request_with_lease(
+                    &alice,
+                    &alice_channel,
+                    "explicit-concurrent",
+                    LeaseMode::Concurrent,
+                    vec![READ.into()],
+                ),
+                &alice_channel,
+            )
+            .await,
+        AttachErrorCode::PermissionDenied,
+    );
+    let unspecified_on_exclusive = exclusive_fixture
+        .service
+        .attach(
+            attach_request_with_lease(
+                &alice,
+                &alice_channel,
+                "unspecified-on-exclusive",
+                LeaseMode::Unspecified,
+                vec![READ.into()],
+            ),
+            &alice_channel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        unspecified_on_exclusive.response.lease.mode,
+        LeaseMode::Exclusive
+    );
+
+    let first = fixture
+        .service
+        .attach(
+            attach_request_with_lease(
+                &alice,
+                &alice_channel,
+                "a-1",
+                LeaseMode::Concurrent,
+                vec![READ.into()],
+            ),
+            &alice_channel,
+        )
+        .await
+        .unwrap();
+
+    // Takeover is disabled under Concurrent even when the Takeover policy returns true.
+    let takeover_attach = attach_request_with_lease(
+        &bob,
+        &bob_channel,
+        "b-takeover",
+        LeaseMode::Concurrent,
+        vec![READ.into()],
+    );
+    let mut takeover = TakeoverRequest {
+        session_id: first.response.session_id.clone(),
+        lease_epoch: first.response.lease_epoch,
+        requesting_front_actr_id: bob.actr_id.clone(),
+        takeover_proof: Vec::new(),
+    };
+    takeover.takeover_proof = bob
+        .key
+        .sign(&takeover_signing_bytes(&takeover, &takeover_attach))
+        .to_bytes()
+        .to_vec();
+    assert_code(
+        fixture
+            .service
+            .takeover(takeover, takeover_attach, &bob_channel)
+            .await,
+        AttachErrorCode::TakeoverDenied,
+    );
+    assert_eq!(
+        fixture
+            .service
+            .status(&first.response.session_id)
+            .await
+            .unwrap()
+            .state,
+        SessionState::Active
+    );
+
+    // Second Front reaches max_active_sessions = 2; third Front hits RateLimited.
+    let second = fixture
+        .service
+        .attach(
+            attach_request_with_lease(
+                &bob,
+                &bob_channel,
+                "b-1",
+                LeaseMode::Unspecified,
+                vec![READ.into()],
+            ),
+            &bob_channel,
+        )
+        .await
+        .unwrap();
+    assert_code(
+        fixture
+            .service
+            .attach(
+                attach_request_with_lease(
+                    &carol,
+                    &carol_channel,
+                    "c-over-cap",
+                    LeaseMode::Unspecified,
+                    vec![READ.into()],
+                ),
+                &carol_channel,
+            )
+            .await,
+        AttachErrorCode::RateLimited,
+    );
+
+    // Releasing one slot admits Carol immediately.
+    fixture
+        .service
+        .detach(
+            DetachRequest {
+                session_id: second.response.session_id,
+                lease_epoch: second.response.lease_epoch,
+            },
+            &bob_channel,
+        )
+        .await
+        .unwrap();
+    let third = fixture
+        .service
+        .attach(
+            attach_request_with_lease(
+                &carol,
+                &carol_channel,
+                "c-admitted",
+                LeaseMode::Unspecified,
+                vec![READ.into()],
+            ),
+            &carol_channel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .service
+            .status(&third.response.session_id)
+            .await
+            .unwrap()
+            .active_session_count,
+        2
+    );
+}
+
+#[tokio::test]
+async fn channel_requires_non_zero_peer_state_digest_and_response_rejects_unspecified_mode() {
+    let front = Front::new("alice");
+    let fixture = concurrent_fixture(std::slice::from_ref(&front), 4);
+    for invalid_state_digest in [Vec::new(), vec![0; 32], vec![7; 31]] {
+        let mut bad_channel = make_channel(&front, "bad-state", 2_000);
+        bad_channel.peer_actr_state_digest = invalid_state_digest;
+        let request = attach_request_with_lease(
+            &front,
+            &bad_channel,
+            "bad-state-attach",
+            LeaseMode::Unspecified,
+            vec![READ.into()],
+        );
+        assert_code(
+            fixture.service.attach(request, &bad_channel).await,
+            AttachErrorCode::ChannelIdentityMismatch,
+        );
+    }
+
+    let channel = make_channel(&front, "valid", 2_000);
+    let request = attach_request_with_lease(
+        &front,
+        &channel,
+        "valid-attach",
+        LeaseMode::Unspecified,
+        vec![READ.into()],
+    );
+    let request_digest = attach_request_digest(&request);
+    let mut response = fixture
+        .service
+        .attach(request, &channel)
+        .await
+        .unwrap()
+        .response;
+    response.lease.mode = LeaseMode::Unspecified;
+    sign_attach_response(&mut response, &request_digest, &fixture.service_key);
+    assert_code(
+        verify_attach_response(
+            &response,
+            &request_digest,
+            &fixture.service_key.verifying_key().to_bytes(),
+        ),
         AttachErrorCode::PermissionDenied,
     );
 }

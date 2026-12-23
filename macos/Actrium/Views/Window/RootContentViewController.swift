@@ -651,6 +651,7 @@ struct MainWindowTabsView: View {
     @ObservedObject var layoutState: SidebarLayoutState
     @ObservedObject var interaction: ToolbarTabInteractionCoordinator
     @ObservedObject private var windowChrome = WindowChromeManager.shared
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var addressText: String = ""
     @State private var hasInputActivity: Bool = false
@@ -671,6 +672,10 @@ struct MainWindowTabsView: View {
     private let itemSpacing = CompactToolbarLayout.itemSpacing
 
     var body: some View {
+        // Subscribe to colorScheme so AppColors / WindowChromeStyle values
+        // backed by NSApp.effectiveAppearance re-evaluate immediately on
+        // appearance changes without waiting for user interaction.
+        let _ = colorScheme
         GeometryReader { geo in
             let resolvedTabStripWidth = tabStripWidth(in: geo.size.width)
 
@@ -2300,7 +2305,8 @@ struct MainWindowTabsView: View {
                     }
                     tabToolbarButton(
                         isBookmarked ? "star.fill" : "star",
-                        help: isBookmarked ? "Remove Bookmark" : "Add Bookmark"
+                        help: isBookmarked ? "Remove Bookmark" : "Add Bookmark",
+                        disabled: viewModel.bookmarkableTab == nil
                     ) {
                         toggleBookmark()
                     }
@@ -2472,7 +2478,7 @@ struct MainWindowTabsView: View {
     }
 
     private func toggleBookmark() {
-        guard let tab = viewModel.currentTab else { return }
+        guard let tab = viewModel.bookmarkableTab else { return }
 
         if isBookmarked {
             if let url = tab.url,
@@ -2591,9 +2597,11 @@ private struct HoverIconButton: View {
     var disabled = false
     let action: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
     var body: some View {
+        let _ = colorScheme
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: metrics.glyphSize, weight: .medium))
@@ -2635,7 +2643,10 @@ private struct TabSecurityBadge: View {
         return image
     }()
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let _ = colorScheme
         Group {
             if let glyph = Self.glyph {
                 Image(nsImage: glyph)

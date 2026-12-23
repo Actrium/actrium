@@ -220,6 +220,15 @@ impl ParserV1 {
                 let front_package = actrium
                     .front_package
                     .ok_or(ConfigError::MissingField("actrium.front_package"))?;
+                let attachment_policy = actrium.attachment_policy.unwrap_or_default();
+                let max_active_sessions = actrium
+                    .max_active_sessions
+                    .unwrap_or(crate::config::ActriumConfig::DEFAULT_MAX_ACTIVE_SESSIONS);
+                if max_active_sessions == 0 {
+                    return Err(ConfigError::InvalidConfig(
+                        "`actrium.max_active_sessions` must be positive".to_string(),
+                    ));
+                }
                 let lease_duration = actrium
                     .lease_duration_secs
                     .map(std::time::Duration::from_secs)
@@ -241,6 +250,8 @@ impl ParserV1 {
                 }
                 Some(crate::config::ActriumConfig {
                     front_package: self.resolve_manifest_path(&front_package),
+                    attachment_policy,
+                    max_active_sessions,
                     lease_duration,
                     heartbeat_interval,
                     grace_period,
@@ -1251,6 +1262,7 @@ realm = "k7m2q9xh@example.com"
         let path = Path::new("/etc/actrium/actr.toml");
         let body = format!(
             "{RUNTIME_BASE}\n[actrium]\nfront_package = \"dist/front.actr\"\n\
+             attachment_policy = \"exclusive\"\nmax_active_sessions = 16\n\
              lease_duration_secs = 120\nheartbeat_interval_secs = 10\ngrace_period_secs = 5\n"
         );
         let config = parse_runtime_str(path, &body).unwrap();
@@ -1259,6 +1271,11 @@ realm = "k7m2q9xh@example.com"
             actrium.front_package,
             Path::new("/etc/actrium/dist/front.actr")
         );
+        assert_eq!(
+            actrium.attachment_policy,
+            crate::config::ActriumAttachmentPolicy::Exclusive
+        );
+        assert_eq!(actrium.max_active_sessions, 16);
         assert_eq!(actrium.lease_duration, std::time::Duration::from_secs(120));
         assert_eq!(
             actrium.heartbeat_interval,
@@ -1274,6 +1291,14 @@ realm = "k7m2q9xh@example.com"
         .unwrap()
         .actrium
         .expect("[actrium] is present");
+        assert_eq!(
+            defaults.attachment_policy,
+            crate::config::ActriumAttachmentPolicy::Concurrent
+        );
+        assert_eq!(
+            defaults.max_active_sessions,
+            crate::config::ActriumConfig::DEFAULT_MAX_ACTIVE_SESSIONS
+        );
         assert_eq!(
             defaults.lease_duration,
             crate::config::ActriumConfig::DEFAULT_LEASE_DURATION
@@ -1298,6 +1323,16 @@ realm = "k7m2q9xh@example.com"
                 &format!(
                     "{RUNTIME_BASE}\n[actrium]\nfront_package = \"f.actr\"\n\
                      lease_duration_secs = 0\n"
+                ),
+            )
+            .is_err()
+        );
+        assert!(
+            parse_runtime_str(
+                path,
+                &format!(
+                    "{RUNTIME_BASE}\n[actrium]\nfront_package = \"f.actr\"\n\
+                     max_active_sessions = 0\n"
                 ),
             )
             .is_err()

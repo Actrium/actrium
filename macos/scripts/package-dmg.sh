@@ -39,13 +39,18 @@
 #
 # Notarization (required unless skipped):
 #   NOTARY_PROFILE     Default actrium
-#   USER_NAME          Apple ID
-#   TEAM_ID            Apple Developer Team ID
-#   ACCOUNT_PASSWORD   App-specific password
+#   TEAM_ID            Apple Developer Team ID for signing
+#   NOTARY_KEY_BASE64  Base64-encoded App Store Connect team private key
+#   NOTARY_KEY_ID      Team API key ID
+#   NOTARY_ISSUER_ID   App Store Connect issuer UUID
+#   USER_NAME and ACCOUNT_PASSWORD  Local Apple ID alternative
 #
 # GitHub release (optional):
 #   GITHUB_REPOSITORY  owner/repo, inferred from origin by default
 set -euo pipefail
+
+# Keep the team key out of Xcode build phases and all other child processes.
+export -n NOTARY_KEY_BASE64 NOTARY_KEY_ID NOTARY_ISSUER_ID
 
 die() {
   echo "ERROR: $*" >&2
@@ -76,7 +81,7 @@ generate_password() {
 }
 
 usage() {
-  sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,47p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 SKIP_SIGNING=0
@@ -311,16 +316,24 @@ fi
 
 if [ "${SKIP_NOTARY_APP}" -eq 0 ] || { [ "${SKIP_DMG}" -eq 0 ] && [ "${SKIP_NOTARY_DMG}" -eq 0 ]; }; then
   [ "${SKIP_SIGNING}" -eq 0 ] || die "notarization requires signing; drop --skip-signing/--unsigned or use --skip-notary*."
-  [ -n "${USER_NAME:-}" ] || die "notarization requires USER_NAME"
-  [ -n "${TEAM_ID:-}" ] || die "notarization requires TEAM_ID"
-  [ -n "${ACCOUNT_PASSWORD:-}" ] || die "notarization requires ACCOUNT_PASSWORD"
+  if [[ -n "${NOTARY_KEY_BASE64:-}${NOTARY_KEY_ID:-}${NOTARY_ISSUER_ID:-}" ]]; then
+    [[ -n "${NOTARY_KEY_BASE64:-}" && -n "${NOTARY_KEY_ID:-}" && -n "${NOTARY_ISSUER_ID:-}" ]] ||
+      die "team notarization requires NOTARY_KEY_BASE64, NOTARY_KEY_ID and NOTARY_ISSUER_ID"
+    notary_key="${TMP_DIR}/notary.p8"
+    (umask 077; printf '%s' "${NOTARY_KEY_BASE64}" | base64 --decode > "${notary_key}")
+    unset NOTARY_KEY_BASE64
+    NOTARY_AUTH=(--key "${notary_key}" --key-id "${NOTARY_KEY_ID}" --issuer "${NOTARY_ISSUER_ID}")
+  else
+    [ -n "${USER_NAME:-}" ] || die "notarization requires USER_NAME"
+    [ -n "${ACCOUNT_PASSWORD:-}" ] || die "notarization requires ACCOUNT_PASSWORD"
+    NOTARY_AUTH=(--apple-id "${USER_NAME}" --team-id "${TEAM_ID}" --password "${ACCOUNT_PASSWORD}")
+  fi
 
   echo "==> Storing the notarization credentials (profile: ${NOTARY_PROFILE})"
-  xcrun notarytool store-credentials "${NOTARY_PROFILE}" \
-    --apple-id "${USER_NAME}" \
-    --team-id "${TEAM_ID}" \
-    --password "${ACCOUNT_PASSWORD}" \
+  xcrun notarytool store-credentials "${NOTARY_PROFILE}" "${NOTARY_AUTH[@]}" \
     ${NOTARY_KEYCHAIN_ARGS[@]+"${NOTARY_KEYCHAIN_ARGS[@]}"}
+  unset NOTARY_AUTH
+  rm -f "${TMP_DIR}/notary.p8"
 fi
 
 if [ "${SKIP_NOTARY_APP}" -eq 0 ]; then

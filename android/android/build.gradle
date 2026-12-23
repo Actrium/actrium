@@ -1,6 +1,6 @@
 buildscript {
     ext {
-        buildToolsVersion = "35.0.0"
+        buildToolsVersion = "37.0.0"
         minSdkVersion = 30
         compileSdkVersion = 35
         targetSdkVersion = 35
@@ -31,8 +31,6 @@ buildscript {
         classpath("com.android.tools.build:gradle:8.8.2")
         classpath("com.facebook.react:react-native-gradle-plugin")
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin")
-        classpath("com.google.protobuf:protobuf-gradle-plugin:0.9.4")
-        classpath("com.google.devtools.ksp:symbol-processing-gradle-plugin:2.0.21-1.0.28")
         // actr-kotlin module applies kover via plugins {} without a version;
         // provide it on the buildscript classpath like the other shared plugins.
         classpath("org.jetbrains.kotlinx:kover-gradle-plugin:0.9.1")

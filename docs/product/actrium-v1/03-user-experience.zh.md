@@ -204,7 +204,7 @@ Host 按实例保存选定的 Provider、位置、实际授权和租约。
 4. 经 App Profile 指定的 Actr Facility Provider，在该 Realm 内找到 Actr 类型与已签名引用匹配的 Service。
 5. 完成双方身份和 challenge 验证；
 6. 协商 Front–Service contract；
-7. 获取独占 lease；
+7. 获取会话 lease（默认为 `concurrent`，或按 Service 策略获取 `exclusive`）；
 8. 加载 Keel Guest。
 
 ### 6.2 本机重复打开
@@ -212,13 +212,13 @@ Host 按实例保存选定的 Provider、位置、实际授权和租约。
 如果已有活跃 Tab 打开了同一实例：
 
 - 默认聚焦已有 Tab；
-- 用户显式选择「在新 Tab 打开」时，v1 提示该实例为独占会话；
+- 用户显式选择「在新 Tab 打开」时，`concurrent` Service 新建独立 Front Actr 与独立 Attach 会话连接同一 Service，`exclusive` Service 则提示该实例为独占会话；
 - 不创建第二个 Service；
 - 不以同类型 Service 替代。
 
-### 6.3 远端已占用
+### 6.3 远端已占用（`exclusive` Service）
 
-页面显示：
+当配置为 `exclusive` 策略的 Service 已被其他 Front 占用时，页面显示：
 
 - 当前会话占用设备的可公开名称；
 - lease 预计到期时间；

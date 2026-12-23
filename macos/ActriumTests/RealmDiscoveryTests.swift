@@ -121,6 +121,32 @@ struct RealmDiscoveryTests {
     }
 
     @MainActor
+    @Test func reentryStillRefreshesDiscoveryAfterBindingReplacement() async throws {
+        let page = Tab(title: "Discovery", systemTabType: .actrDiscovery)
+        let source = Tab(title: "Front")
+        let other = Tab(title: "Other")
+        let bindings = RealmServiceBindings()
+        bindings.openTabs = { [page, source, other] }
+        let binding = try makeBinding()
+        bindings.attach(binding, to: source.id)
+        bindings.attach(try makeBinding(), to: other.id)
+        var events: [UUID] = []
+        bindings.discoveryRefreshHandler = { tabId, changed in
+            #expect(tabId == page.id)
+            events.append(changed)
+        }
+        _ = try await send(
+            .discover(sourceTabId: source.id, sourceBindingId: await binding.id), from: page.id, to: bindings
+        ) { _ in throw RealmServiceError(message: "Stop before connecting") }
+        bindings.remove(other.id)
+        bindings.discoveryReentered(page.id)
+        bindings.attach(try makeBinding(), to: source.id)
+        bindings.discoveryReentered(page.id)
+        #expect(events == [page.id, source.id, page.id])
+        bindings.remove(source.id)
+    }
+
+    @MainActor
     private func send(
         _ operation: RealmDiscoveryRequest.Operation, from tabId: UUID, to bindings: RealmServiceBindings,
         publish: @escaping @MainActor (RealmDiscoveryReply.Payload) throws -> Void = { _ in }
@@ -203,6 +229,48 @@ struct RealmDiscoveryTests {
 
         let encoded = try JSONEncoder().encode(snapshot)
         #expect(try JSONDecoder().decode(RealmDiscoverySnapshot.self, from: encoded) == snapshot)
+    }
+
+    @Test func bindingLookupFallsBackOnlyWhenUnsupported() async throws {
+        let realm = "demo@example.test"
+        let verifier = RealmVerifierInfo(
+            url: "https://example.test/verifier/v1", publicKey: String(repeating: "11", count: 32),
+            policyDigest: String(repeating: "22", count: 32)
+        )
+        for configured in [false, true] {
+            let lookup = FrontLookup(realm: realm)
+            let profile = profile(dependencies: [.init(alias: "worker", targetPackage: "worker")],
+                                  verifier: configured ? verifier : nil)
+            let result = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { _, _ in }) {
+                RealmServiceBinding.DiscoveryConnection(
+                    front: ActrId(realm: realm, serialNumber: 1), service: ActrId(realm: realm, serialNumber: 2),
+                    kind: .rpc, prepareService: { _ in }, lookup: { try await lookup.discover($0) },
+                    lookupBinding: { type in
+                        switch type.name {
+                        case "worker": return []
+                        case "nested": throw ActrError.NotImplemented(msg: "PROFILE_BINDING_UNSUPPORTED")
+                        case "cache": throw ActrError.NotFound(msg: "VERIFIER_NOT_CONFIGURED")
+                        case "blocked": throw ActrError.Unavailable(msg: "VERIFIER_UNAVAILABLE")
+                        default: throw ActrError.PermissionDenied(msg: "unexpected indirect lookup")
+                        }
+                    }, validate: {}
+                )
+            }
+            let rows = Dictionary(uniqueKeysWithValues: result.snapshot.instances.map { ($0.actrType, $0) })
+            let requests = await lookup.requests.sorted()
+            #expect(rows["example.test/nested@1.0.0"]?.actrIds == ["2c.\(realm)"])
+            #expect(rows["example.test/nested@1.0.0"]?.managedBinding != true)
+            if configured {
+                #expect(requests == ["front", "nested", "service"])
+                #expect(rows["example.test/worker@1.0.0"]?.actrIds == [])
+                #expect(rows["example.test/worker@1.0.0"]?.managedBinding == true)
+                #expect(rows["example.test/cache@1.0.0"]?.managedBinding == true)
+                #expect(rows["example.test/cache@1.0.0"]?.errorMessage == nil)
+                #expect(rows["example.test/blocked@1.0.0"]?.errorMessage == "Managed binding lookup unavailable")
+            } else {
+                #expect(requests == ["blocked", "cache", "front", "nested", "service", "worker"])
+            }
+        }
     }
 
     @Test func displaysTheConnectedServiceWhenDiscoveryWouldReturnADifferentService() async throws {

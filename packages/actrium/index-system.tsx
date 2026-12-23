@@ -291,6 +291,7 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
               containerWidth={containerWidth}
               containerHeight={containerHeight}
               safeAreaInsets={props.safeAreaInsets}
+              nativeServiceCallReplyGraceMs={Platform.OS === 'macos' ? 5_000 : undefined}
             />
           </React.Suspense>
         </ErrorBoundary>

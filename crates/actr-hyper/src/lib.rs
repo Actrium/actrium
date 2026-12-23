@@ -157,6 +157,8 @@ pub(crate) mod request_scope;
 // Context (native-only, depends on transport/wire)
 #[cfg(not(target_arch = "wasm32"))]
 pub mod context;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod topology;
 
 // Service lookup rules for opening an instance
 pub mod service_lookup;
@@ -1149,16 +1151,11 @@ impl Node<Init> {
                 return Err(err);
             }
         };
-        let precheck = runtime_config.verifier.as_ref().map(|_| {
-            let RuntimePackageManifest::V2(manifest) = &loaded.verified.manifest;
-            verifier::Snapshot::package(
-                manifest,
-                actr_protocol::verifier::hash_bytes(package.bytes()),
-                None,
-                loaded.scoped_egress,
-            )
-        });
-        let result = self.finish_package_attach(loaded, precheck).await;
+        let result = self
+            .finish_package_attach(loaded, || {
+                actr_protocol::verifier::hash_bytes(package.bytes())
+            })
+            .await;
         crate::observability::record_attach_duration(
             started.elapsed().as_secs_f64() * 1000.0,
             if result.is_ok() { "ok" } else { "error" },
@@ -1211,8 +1208,9 @@ impl Node<Init> {
                 .expect("Node<Init> without pending runtime config")
                 .workload_config
                 .clone();
+            let digest = verified.archive_digest();
             let loaded = load_oci_workload(&self.hyper, config, verified.package, values).await?;
-            self.finish_package_attach(loaded, None).await
+            self.finish_package_attach(loaded, || digest).await
         }
         #[cfg(not(all(
             feature = "oci-engine",
@@ -1254,11 +1252,15 @@ impl Node<Init> {
     async fn finish_package_attach(
         self,
         loaded: LoadedWorkload,
-        precheck: Option<verifier::Snapshot>,
+        archive_digest: impl FnOnce() -> [u8; 32],
     ) -> HyperResult<Node<Attached>> {
         let mut runtime_config = self
             .pending_runtime_config
             .expect("Node<Init> without pending runtime config");
+        let precheck = runtime_config.verifier.as_ref().map(|_| {
+            let RuntimePackageManifest::V2(manifest) = &loaded.verified.manifest;
+            verifier::Snapshot::package(manifest, archive_digest(), None, loaded.scoped_egress)
+        });
         let conflict_keys = self.pending_conflict_keys;
         #[cfg(feature = "test-utils")]
         let test_faults = self.pending_test_faults;

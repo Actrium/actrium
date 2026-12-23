@@ -1,8 +1,10 @@
 import Foundation
 
 public struct RealmDiscoveryRequest: Codable, Sendable {
+    public static let topologyEvent = "com.actrium.realmDiscovery.topologyChanged"
     public static let requestEvent = "com.actrium.realmDiscovery.request"
     public static let responseEvent = "com.actrium.realmDiscovery.response"
+    public static let refreshEvent = "com.actrium.realmDiscovery.refresh"
     public static let timeout: TimeInterval = 30
     public static let graphTimeout: TimeInterval = 60
     public static let assuranceTimeout: TimeInterval = 9
@@ -59,6 +61,7 @@ public struct RealmDiscoverySnapshot: Codable, Equatable, Sendable {
     public let frontPackage: String
     public let primaryPackage: String
     public let packages: [RealmDiscoveryPackage]
+    public let activeEdges: [[String]]?
     public let connection: RealmDiscoveryConnection?
     public let instances: [RealmDiscoveryInstances]
     public let discoveryId: UUID?
@@ -66,13 +69,14 @@ public struct RealmDiscoverySnapshot: Codable, Equatable, Sendable {
     public init(
         realm: String, frontPackage: String, primaryPackage: String, packages: [RealmDiscoveryPackage],
         connection: RealmDiscoveryConnection? = nil, instances: [RealmDiscoveryInstances] = [],
-        discoveryId: UUID? = nil, app: RealmDiscoveryApp? = nil
+        discoveryId: UUID? = nil, app: RealmDiscoveryApp? = nil, activeEdges: [[String]]? = nil
     ) {
         self.app = app
         self.realm = realm
         self.frontPackage = frontPackage
         self.primaryPackage = primaryPackage
         self.packages = packages
+        self.activeEdges = activeEdges
         self.connection = connection
         self.instances = instances
         self.discoveryId = discoveryId
@@ -105,12 +109,17 @@ public struct RealmDiscoveryInstances: Codable, Equatable, Sendable {
     public let actrType: String
     public let actrIds: [String]
     public let limitReached: Bool
+    public let managedBinding: Bool?
     public let errorMessage: String?
 
-    public init(actrType: String, actrIds: [String], limitReached: Bool = false, errorMessage: String? = nil) {
+    public init(
+        actrType: String, actrIds: [String], limitReached: Bool = false, errorMessage: String? = nil,
+        managedBinding: Bool? = nil
+    ) {
         self.actrType = actrType
         self.actrIds = actrIds
         self.limitReached = limitReached
+        self.managedBinding = managedBinding
         self.errorMessage = errorMessage
     }
 }
@@ -183,7 +192,7 @@ public struct RealmDiscoveryApplicationHealth: Codable, Sendable {
     public let validUntilMs: UInt64?
 
     public init(unavailableCode: String) {
-        self.status = "UNVERIFIED"
+        self.status = "UNKNOWN"
         self.unavailableCode = unavailableCode
         self.validUntilMs = nil
     }

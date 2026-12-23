@@ -35,6 +35,22 @@ hoc identities rather than silently producing an interactive unsigned app.
 Changing from an old ad hoc build to a signed build can still require one-time
 authorization of the existing Realm credential.
 
+### Text-only Debug builds without a shared attachment cache
+
+When macOS prompts for access to an application group owned by another
+signing team, the Host may wait in the attachment cache lock during renderer
+startup. For a text-only test, add this line to a local Xcode build settings
+file and point `XCODE_XCCONFIG_FILE` at it before running `npm run build:macos`.
+
+```xcconfig
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) ACTRIUM_NO_SHARED_ATTACHMENT_CACHE
+```
+
+Use this file only with the Debug configuration. The Host skips attachment
+cache recovery and passes no shared cache directory to new renderers.
+Use the normal build for testing attachments. This flag does not isolate
+the browser profile or change Keychain access.
+
 Guest local storage uses SQLCipher and a per-profile key in the macOS login
 Keychain. Keep the Host's signing identity stable so macOS grants the rebuilt
 app access to the existing key. A different signing identity may require
@@ -122,7 +138,7 @@ or newer. For an artifact-only validation run of the signed DMG, set
 For a signed internal build, select the branch to test and enable `internal_test`.
 This mode verifies the Developer ID signatures and both embedded profiles and stores
 the DMG and checksum as Actions artifacts. It skips Apple notarization and overrides
-`publish`. Only notarized modes need the Apple ID and app-specific password.
+`publish`. Only notarized builds require the App Store Connect team key.
 
 Configure these Actions secrets in the release repository.
 
@@ -130,8 +146,13 @@ Configure these Actions secrets in the release repository.
   `MACOS_SIGNING_P12_PASSWORD`.
 - Base64-encoded Developer ID profiles in `MACOS_HOST_PROFILE_BASE64` and
   `MACOS_RENDERER_PROFILE_BASE64`.
-- Notarization credentials in `MACOS_NOTARY_APPLE_ID` and
-  `MACOS_NOTARY_APP_PASSWORD`.
+- App Store Connect team API key with the Developer role for notarization.
+  Set `MACOS_NOTARY_KEY_BASE64` to the base64-encoded contents of its private
+  `.p8` file, `MACOS_NOTARY_KEY_ID` to the key ID and `MACOS_NOTARY_ISSUER_ID`
+  to the issuer UUID. The issuer UUID differs from the Apple Team ID.
+  The workflow uses these credentials for both the app and the DMG.
+  For local builds, set the same three names without the `MACOS_` prefix
+  in place of `USER_NAME` and `ACCOUNT_PASSWORD`.
 
 Set the Actions variables `MACOS_SIGNING_IDENTITY` to the full Developer ID Application
 identity and `MACOS_NOTARY_TEAM_ID` to the corresponding Apple Team ID. Keep

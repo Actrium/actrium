@@ -273,6 +273,7 @@ async fn get_admin_capabilities(State(state): State<Arc<AdminApiState>>) -> impl
             "owner_device_registration":state.app_management.is_some(),
             "package_verifier_available":package_verifier_available,
             "managed_application_inline_services": inline_services,
+            "managed_application_open_join": inline_services,
             "managed_application_inline_publishers": inline_services,
             "managed_application_invite_only_multi_service": state.realm_writes_enabled
                 && state.asp.is_some() && state.app_management.is_some(),

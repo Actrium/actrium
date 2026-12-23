@@ -10,6 +10,11 @@ for script in build-app.sh sign-app.sh package-dmg.sh; do
   bash -n "${SCRIPT_DIR}/${script}"
 done
 python3 "${SCRIPT_DIR}/tests/test_sign_app.py"
+xcrun swiftc -swift-version 5 \
+  "${PROJECT_ROOT}/Actrium/Views/Bookmarks/AddBookmarkCommand.swift" \
+  "${PROJECT_ROOT}/Tests/BookmarkCommandRegression.swift" \
+  -o "${TEST_DIR}/bookmark-command"
+"${TEST_DIR}/bookmark-command"
 xcrun swiftc -swift-version 5 -framework AppKit -framework QuartzCore \
   "${PROJECT_ROOT}/ActriumViewService/RendererLayerHosting.swift" \
   "${PROJECT_ROOT}/Tests/RendererLayerHostingRegression.swift" \

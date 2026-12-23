@@ -10,7 +10,9 @@
     <DefineConstants>$(DefineConstants);ACTRIUM_CORE_BINDINGS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../../Actrium.Windows.csproj" />
+    <ProjectReference Include="../../../Actrium.Windows.csproj" Aliases="host" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PortableDirectory)' != ''">
     <None Include="$(PortableDirectory)/actrium_core.dll" Link="actrium_core.dll" CopyToOutputDirectory="Always" />
     <None Include="$(PortableDirectory)/actr.dll" Link="actr.dll" CopyToOutputDirectory="Always" />
   </ItemGroup>

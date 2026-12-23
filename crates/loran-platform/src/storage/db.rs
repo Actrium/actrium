@@ -298,6 +298,19 @@ impl Database {
                 .await?;
         }
 
+        // Only verified archives populate this binding. The package store's
+        // transport index remains the publication marker.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS verified_package_manifest (
+                archive_sha256 TEXT PRIMARY KEY NOT NULL,
+                archive_size INTEGER NOT NULL,
+                signing_public_key TEXT NOT NULL,
+                metadata BLOB NOT NULL
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS publisher_release (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

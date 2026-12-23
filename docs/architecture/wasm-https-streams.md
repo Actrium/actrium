@@ -22,8 +22,10 @@ Components with the current SDK, including those that do not use HTTPS.
 The WIT replaces `https-request` with `https-request-once` for buffered
 responses and adds typed imports for opening, reading, and closing streams.
 
-The signed package must request `net.https` and declare an exact terminal in
-its Privacy Contract. For example:
+## Fixed URL and Host environment
+
+The signed package must request `net.https` and declare a terminal in its
+Privacy Contract. This example fixes the URL in the signed contract.
 
 ```toml
 [[privacy_contract.terminal]]
@@ -60,7 +62,7 @@ Replace the placeholder digest with the SHA-256 of the entire signed package.
 Set `MODEL_API_KEY` in the Host process environment, then run
 `actr run --config actr.toml` with a WASM-enabled binary.
 
-For ASP deployments the Agent writes this section automatically. The variable
+For unbound ASP streams the Agent writes this section automatically. The variable
 name for a signed Bearer stream is `ACTR_BEARER_<package-sha256>_<alias-sha256>`
 using lowercase hex digests of the archive and the UTF-8 alias. Set its value
 in the workload Host environment. Repacking the archive changes this name.
@@ -69,6 +71,44 @@ The Host reads and injects the bearer credential; it is not passed to the
 Guest. For an endpoint without authentication, sign the terminal with
 `bearer = false` and omit `bearer_token_env` from the Host grant. A mismatch
 between the signed terminal and Host grant is rejected.
+
+## Deployment-bound HTTPS streams
+
+Use the same `model` alias and stream imports. To choose the endpoint at
+deployment, set `schema_version = 2` in the Privacy Contract and replace the
+terminal's `url` with `destination = "deployment"` and `scheme = "https"`.
+Keep `streaming = true`. To restrict deployments to a single URL, keep the
+signed `url` instead. The submitted URL must then match it.
+
+Declare the following fields in the package manifest.
+
+```toml
+[workload.config]
+model_url = { type = "string", required = true }
+model_key = { type = "string", required = true, sensitive = true }
+
+[workload.http.model]
+url_param = "model_url"
+credential_param = "model_key"
+```
+
+Enter the complete request URL, including its path, and the token in Prepare
+Service. The Host removes both bound values from the Guest configuration.
+ASP issues a `streaming_https` grant for the resolved URL. It carries
+`stream_binding = "url_and_bearer"` and no token or environment variable.
+For an anonymous stream, set `bearer = false`, omit the key field and
+`credential_param`, and use `stream_binding = "url_only"`.
+
+For foreground deployments, provide the values in `[hyper.workload_config]`
+and set the matching `stream_binding` in `[hyper.egress.streaming_https.model]`.
+Omit `bearer_token_env`. A missing deployment credential fails the request
+without consulting the Host environment. Embedded policies must explicitly
+authorize the binding through `EgressPolicy::authorize_bound_stream`.
+
+Upgrade the Host, Agent, ASP and packaging tools before deploying a bound
+stream. Existing fixed streams and buffered requests keep their configuration.
+
+## Stream limits
 
 Requests are limited to 3 MiB. The Host bounds concurrent streams, buffered
 chunks, total response bytes, idle time, and lifetime; a policy can impose an

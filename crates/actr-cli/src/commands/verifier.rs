@@ -1,7 +1,8 @@
 //! Generate and inspect Verifier deployment inputs.
 use crate::core::{Command, CommandContext, CommandResult, ComponentType};
 use actr_hyper::verifier::{
-    keel_host_manifest, keel_windows_host_manifest, wasm_catalog, wasm_host_manifest,
+    keel_host_manifest, keel_windows_host_manifest, oci_catalog, oci_host_manifest, wasm_catalog,
+    wasm_host_manifest,
 };
 use actr_protocol::verifier::{PrecheckPolicy, VerifierBinding};
 use anyhow::Context as _;
@@ -17,10 +18,15 @@ pub struct VerifierArgs {
 
 #[derive(Subcommand)]
 enum VerifierCommand {
-    /// Export the running actr's WASM Host capability catalog.
-    HostCatalog,
+    /// Export the running actr's WASM or OCI Host capability catalog.
+    HostCatalog {
+        #[arg(long)]
+        oci: bool,
+    },
     /// Export the precheck manifest from the running actr or a built Actrium app.
     HostManifest {
+        #[arg(long, conflicts_with_all = ["actrium_app", "actrium_windows_dir"])]
+        oci: bool,
         #[arg(long)]
         actrium_app: Option<PathBuf>,
         #[arg(long, conflicts_with = "actrium_app")]
@@ -40,17 +46,20 @@ enum VerifierCommand {
 impl Command for VerifierArgs {
     async fn execute(&self, _: &CommandContext) -> anyhow::Result<CommandResult> {
         match &self.operation {
-            VerifierCommand::HostCatalog => {
-                println!("{}", serde_json::to_string_pretty(&wasm_catalog())?)
+            VerifierCommand::HostCatalog { oci } => {
+                let catalog = if *oci { oci_catalog() } else { wasm_catalog() };
+                println!("{}", serde_json::to_string_pretty(&catalog)?)
             }
             VerifierCommand::HostManifest {
+                oci,
                 actrium_app,
                 actrium_windows_dir,
             } => {
                 let manifest = match (actrium_app, actrium_windows_dir) {
                     (Some(app), _) => keel_host_manifest(app)?,
                     (_, Some(directory)) => keel_windows_host_manifest(directory)?,
-                    (None, None) => wasm_host_manifest(&std::env::current_exe()?)?,
+                    (None, None) if *oci => oci_host_manifest(),
+                    (None, None) => wasm_host_manifest(),
                 };
                 println!("{}", serde_json::to_string_pretty(&manifest)?);
             }

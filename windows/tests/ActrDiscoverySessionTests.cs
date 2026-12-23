@@ -14,10 +14,15 @@ internal static class ActrDiscoverySessionTests
         var tabs = new List<ActrDiscoverySourceTab> { new(tab, "Test Realm", source) };
         var session = new ActrDiscoverySession(page, new SynchronizationContext(), () => open, () => tabs);
         var progress = new List<JsonElement>();
+        var reconnected = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var changed = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
         Task Publish(string kind, object value)
         {
             Equal("realmDiscoveryProgress", kind);
-            progress.Add(JsonSerializer.SerializeToElement(value, Json));
+            var update = JsonSerializer.SerializeToElement(value, Json);
+            if (update.TryGetProperty("sourceChanged", out var id)) reconnected.TrySetResult(id.GetGuid());
+            else if (update.TryGetProperty("topologyChanged", out var binding)) changed.TrySetResult(binding.GetGuid());
+            else progress.Add(update);
             return Task.CompletedTask;
         }
         async Task<JsonElement> Send(string operation, object payload) => JsonSerializer.SerializeToElement(
@@ -37,9 +42,12 @@ internal static class ActrDiscoverySessionTests
         Equal("worker", graph.GetProperty("packages")[1].GetProperty("dependencies")[0].GetProperty("targetPackage").GetString());
         Equal(2, graph.GetProperty("instances")[0].GetProperty("actrIds").GetArrayLength());
         Equal(41, progress.Single().GetProperty("requestId").GetInt32());
+        source.SelectTopology();
+        Equal(source.BindingId, await changed.Task.WaitAsync(TimeSpan.FromSeconds(2)));
         var discoveryId = graph.GetProperty("discoveryId").GetGuid();
         var scope = new { tabId = page, sourceTabId = tab, sourceBindingId = source.BindingId, discoveryId };
         var review = await Send("discovery.assurance", scope);
+        Equal("PRECHECK_CONTROLLED", review.GetProperty("application").GetProperty("status").GetString());
         var reviewId = review.GetProperty("reviewId").GetGuid();
         var detail = new
         {
@@ -58,6 +66,11 @@ internal static class ActrDiscoverySessionTests
         Equal("STATE_CHANGED", ErrorCode(await Send("discovery.detail", detail with { reviewId = review.GetProperty("reviewId").GetGuid() })));
         Equal(1, source.DetailCalls);
 
+        source.Reconnect!();
+        Equal(tab, await reconnected.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+        Equal("discovery_service_changed", ErrorCode(await Send("discovery.assurance", scope)));
+        graph = await Send("discovery.graph", new { tabId = page, sourceTabId = tab, sourceBindingId = source.BindingId, requestId = 42 });
+        scope = scope with { discoveryId = graph.GetProperty("discoveryId").GetGuid() };
         source.BeforeReviewReturns = () => tabs[0] = new ActrDiscoverySourceTab(tab, "Replaced Realm", new Source());
         Equal("discovery_service_changed", ErrorCode(await Send("discovery.assurance", scope)));
         Equal("discovery_service_changed", ErrorCode(await Send("discovery.detail", detail)));
@@ -110,8 +123,18 @@ internal static class ActrDiscoverySessionTests
 
     private sealed class Source : IActrDiscoverySource
     {
+        public event Action? TopologyChanged;
+        public void SelectTopology() => TopologyChanged?.Invoke();
         public Guid BindingId { get; } = Guid.NewGuid();
         public string RealmName => "test@realm.example";
+        public CancellationToken Lifetime => CancellationToken.None;
+        public Action? Reconnect { get; private set; }
+        public Task<IDisposable?> WatchReconnectAsync(Action refresh, CancellationToken cancellation)
+        {
+            Reconnect = refresh;
+            return Task.FromResult<IDisposable?>(null);
+        }
+
         public int DetailCalls { get; private set; }
         public long Expiry { get; set; } = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds();
         public Action? BeforeReviewReturns { get; set; }
@@ -139,7 +162,7 @@ internal static class ActrDiscoverySessionTests
             BeforeReviewReturns?.Invoke();
             var report = JsonSerializer.Serialize(new
             {
-                application = new { status = "PRECHECK_GREEN" },
+                application = new { status = "PRECHECK_CONTROLLED" },
                 rows = new[] { new { actrId = snapshot.Connection?.FrontId, stateDigestHex = "state", validUntilMs = Expiry } },
             });
             return Task.FromResult(new ActrDiscoveryAssurance(report, null));

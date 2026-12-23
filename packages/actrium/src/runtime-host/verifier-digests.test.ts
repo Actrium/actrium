@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'bun:test';
@@ -38,11 +40,23 @@ test('Actr state digest matches the Rust V1 vector', () => {
 test('Realm policy digest matches the Rust V1 vector after Host ordering', () => {
   const policy = fixture('policy');
   const key = (host: Record<string, string>) => [
-    host.workload_profile, host.host_build_digest, host.catalog_digest,
+    host.workload_profile, host.catalog_digest,
   ].join('\0');
   policy.host_catalogs.reverse();
   policy.host_catalogs.sort((a: Record<string, string>, b: Record<string, string>) =>
     Buffer.compare(Buffer.from(key(a)), Buffer.from(key(b))));
   expect(hash('actrium/actr-precheck-policy/1', policy))
-    .toBe('32cc5b1aeac18435733d776a71fe6ac9c0c0883cfec051cdf4c32fb82f5696b9');
+    .toBe('ca46f2ea4d74d97e9d58b3ca81f60f780c42d426c0f6d9cc690f8f4023778006');
+});
+
+test('Bundled Keel catalogs match the macOS and Windows client generators', () => {
+  const generator = fileURLToPath(new URL('../../scripts/generate-host-capability-catalog.cjs', import.meta.url));
+  for (const name of ['keel-host', 'keel-windows-host']) {
+    const manifest = JSON.parse(readFileSync(new URL(
+      `../../../../crates/loran-platform/verifier/v1/${name}.json`, import.meta.url,
+    ), 'utf8'));
+    const args = name === 'keel-host' ? [] : ['--windows'];
+    const catalog = JSON.parse(execFileSync('node', [generator, ...args], { encoding: 'utf8' }));
+    expect(manifest).toEqual({ workload_profile: 'keel.guest/1', catalog });
+  }
 });

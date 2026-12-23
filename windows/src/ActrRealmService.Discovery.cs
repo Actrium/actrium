@@ -9,6 +9,24 @@ internal sealed partial class ActrRealmService
     // Signaling caps the candidate response at this size.
     private const uint DiscoveryCandidateLimit = 64;
 
+    internal async Task<IDisposable?> WatchReconnectAsync(Action refresh) =>
+        await reference.SubscribeRtcPeerStatus(target, new DiscoveryPeer(refresh)).ConfigureAwait(false);
+
+    private sealed class DiscoveryPeer(Action refresh) : RtcPeerStateListener
+    {
+        private WebRtcPeerStateBridge? previous;
+
+        public Task OnState(WebRtcPeerStateBridge state)
+        {
+            var last = previous;
+            previous = state;
+            // Ignore the initial replay and changes to ICE path statistics.
+            if (last is not null && state.Sendable && (!last.Sendable || state.PcGeneration != last.PcGeneration))
+                refresh();
+            return Task.CompletedTask;
+        }
+    }
+
     private ActrDiscoveryConnection DiscoveryConnection()
     {
         lifetime.Token.ThrowIfCancellationRequested();
@@ -46,23 +64,53 @@ internal sealed partial class ActrRealmService
     {
         var parts = Core.ParseActrType(actrType);
         var type = new ActrType(parts.publisher, parts.name, parts.version);
+        var profile = plan.Realm.Profile;
+        var direct = profile.packages.Single(p => p.reference == profile.frontPackage)
+            .dependencies.Select(d => d.targetPackage).ToHashSet(StringComparer.Ordinal);
+        direct.Add(profile.frontPackage);
+        direct.Add(profile.primaryPackage);
+        var managed = profile.verifier is not null &&
+            profile.packages.Any(p => p.actrType == actrType && !direct.Contains(p.reference));
         try
         {
-            var candidates = await reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit)
-                .WaitAsync(cancellation).ConfigureAwait(false);
+            ActrId[] candidates;
+            if (managed)
+            {
+                try
+                {
+                    candidates = await reference.DiscoverProfileBinding(target, type)
+                        .WaitAsync(cancellation).ConfigureAwait(false);
+                }
+                catch (ActrException.NotImplemented)
+                {
+                    // Only an explicit non-ASP response permits ordinary ACL discovery.
+                    cancellation.ThrowIfCancellationRequested();
+                    managed = false;
+                    candidates = await reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit)
+                        .WaitAsync(cancellation).ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                candidates = await reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit)
+                    .WaitAsync(cancellation).ConfigureAwait(false);
+            }
             var ids = candidates.Where(candidate => candidate.Realm == plan.Realm.Profile.realmName)
                 .Select(RenderDiscoveryId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-            return new ActrDiscoveryInstances(actrType, ids, LimitReached: candidates.Length >= DiscoveryCandidateLimit);
+            return new ActrDiscoveryInstances(actrType, ids, LimitReached: candidates.Length >= DiscoveryCandidateLimit,
+                ManagedBinding: managed);
         }
         catch (ActrException.NotFound)
         {
             cancellation.ThrowIfCancellationRequested();
-            return new ActrDiscoveryInstances(actrType, []);
+            return new ActrDiscoveryInstances(actrType, [], ManagedBinding: managed);
         }
         catch (ActrException error)
         {
             cancellation.ThrowIfCancellationRequested();
-            return new ActrDiscoveryInstances(actrType, [], ErrorMessage: error.Message);
+            var message = !managed ? error.Message : error is ActrException.PermissionDenied
+                ? "Managed binding inspection denied" : "Managed binding lookup unavailable";
+            return new ActrDiscoveryInstances(actrType, [], ErrorMessage: message, ManagedBinding: managed);
         }
     }
 
@@ -82,7 +130,7 @@ internal sealed partial class ActrRealmService
     {
         var connection = snapshot.Connection ?? throw DiscoveryConnectionChanged();
         await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
-        var result = await reference.GetActrAssuranceDetail(connection.FrontId, actrId, digest)
+        var result = await reference.GetProfileAssuranceDetail(connection.FrontId, connection.ServiceId, actrId, digest)
             .WaitAsync(cancellation).ConfigureAwait(false);
         await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
         return new ActrDiscoveryAssurance(result.ValueJson, result.UnavailableCode);
