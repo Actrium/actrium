@@ -3687,7 +3687,7 @@ internal sealed partial class MainForm : Form
         }
 
         return bookmarkSnapshot.Items.Any(item =>
-            string.Equals(item.Address, normalizedAddress, StringComparison.OrdinalIgnoreCase));
+            NavigationPolicy.SameNormalizedAddress(item.Address, normalizedAddress));
     }
 
     private void RecordHistoryVisit(BrowserTab tab)

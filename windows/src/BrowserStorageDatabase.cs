@@ -264,8 +264,9 @@ internal sealed partial class BrowserStorageDatabase
         using var transaction = connection.BeginTransaction();
         using var command = CreateCommand(connection, transaction, Contract.Sql.DeleteHistoryByAddress, address);
         var removed = command.ExecuteNonQuery() > 0;
-        using var visits = CreateCommand(connection, transaction,
-            TombstoneHistoryVisits + " AND address = ? COLLATE NOCASE", address);
+        var filter = NavigationPolicy.IsNormalizedWebAddress(address)
+            ? " AND address = ?" : " AND address = ? COLLATE NOCASE";
+        using var visits = CreateCommand(connection, transaction, TombstoneHistoryVisits + filter, address);
         visits.ExecuteNonQuery();
         transaction.Commit();
         return removed;
@@ -1081,7 +1082,7 @@ internal sealed partial class BrowserStorageDatabase
             connection,
             transaction,
             Contract.Sql.UpsertBookmark,
-            StableId("bookmark", item.Address),
+            BookmarkId(item.Address),
             null,
             item.Title,
             item.Address,
@@ -1303,9 +1304,13 @@ internal sealed partial class BrowserStorageDatabase
         return builder.ToString();
     }
 
-    private static string StableId(string prefix, string value)
+    private static string BookmarkId(string address)
     {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(value.ToLowerInvariant()));
+        // Legacy IDs hashed lowercase URLs. Keep new web IDs separate so /doc
+        // cannot collide with a pre-upgrade /Doc. Upserts retain existing IDs.
+        var web = NavigationPolicy.IsNormalizedWebAddress(address);
+        var prefix = web ? "bookmark-web" : "bookmark";
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(web ? address : address.ToLowerInvariant()));
         return $"{prefix}-{Convert.ToHexString(bytes).ToLowerInvariant()}";
     }
 

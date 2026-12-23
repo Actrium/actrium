@@ -1217,6 +1217,71 @@ var tests = new (string Name, Func<Task> Run)[]
         DeleteBrowserStoreFiles(bookmarkPath);
         return Task.CompletedTask;
     }),
+    ("keeps web bookmark paths, queries and fragments case-sensitive across upgrades", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            var store = new BrowserBookmarkStore(filePath);
+            var now = DateTimeOffset.FromUnixTimeSeconds(100);
+            const string original = "https://example.com/Doc?q=abc#part";
+            AssertTrue(store.AddOrUpdate("Original", original, now));
+            AssertTrue(store.ContainsAddress("HTTPS://EXAMPLE.COM:443/Doc?q=abc#part"));
+
+            var path = BrowserStorageDatabase.GetDatabasePathForLegacyFile(filePath);
+            var hash = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(original.ToLowerInvariant()));
+            var legacyId = $"bookmark-{Convert.ToHexString(hash).ToLowerInvariant()}";
+            using (var connection = OpenSqlite(path))
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "UPDATE browser_bookmarks SET id = $id WHERE address = $address";
+                command.Parameters.AddWithValue("$id", legacyId);
+                command.Parameters.AddWithValue("$address", original);
+                AssertEqual(1, command.ExecuteNonQuery());
+            }
+
+            string[] variants = ["https://example.com/doc?q=abc#part",
+                "https://example.com/Doc?q=ABC#part", "https://example.com/Doc?q=abc#Part"];
+            foreach (var variant in variants)
+            {
+                AssertFalse(store.ContainsAddress(variant));
+                AssertFalse(store.RemoveAddress(variant));
+                AssertTrue(store.AddOrUpdate("Variant", variant, now));
+            }
+            AssertEqual(4, store.Load().Items.Count);
+            foreach (var variant in variants)
+                AssertTrue(store.RemoveAddress(variant));
+            AssertEqual(original, store.Load().Items.Single().Address);
+            AssertEqual(legacyId, QueryScalarString(path, "SELECT id FROM browser_bookmarks WHERE is_deleted = 0"));
+        }
+        finally
+        {
+            DeleteBrowserStoreFiles(filePath);
+        }
+        return Task.CompletedTask;
+    }),
+    ("deleting one web history address preserves case-distinct visits", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            var store = new BrowserHistoryStore(filePath);
+            var now = DateTimeOffset.FromUnixTimeSeconds(100);
+            AssertTrue(store.AddVisit("First", "http://example.com/Doc", now));
+            AssertTrue(store.AddVisit("Second", "http://example.com/Doc", now.AddSeconds(1)));
+            AssertTrue(store.AddVisit("Other", "http://example.com/doc", now.AddSeconds(2)));
+            AssertEqual(2, store.Load().Items.Count);
+            AssertTrue(store.RemoveAddress("HTTP://EXAMPLE.COM:80/doc"));
+            var visits = store.LoadVisits();
+            AssertEqual(2, visits.Count);
+            AssertTrue(visits.All(visit => visit.Id != null && visit.Address == "http://example.com/Doc"));
+        }
+        finally
+        {
+            DeleteBrowserStoreFiles(filePath);
+        }
+        return Task.CompletedTask;
+    }),
     ("records browser bookmarks", () =>
     {
         var filePath = CreateTempPath();
