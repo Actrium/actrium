@@ -48,7 +48,6 @@ NON_GATE_GITHUB_PATHS = (
     ".github/scripts/macos_snapshot_notes.py",
     ".github/scripts/verify_android_apk.sh",
     ".github/scripts/verify_android_apk_test.py",
-    ".github/scripts/verify_macos_dmg.sh",
     ".github/scripts/verify_windows_installer.ps1",
 )
 
@@ -150,6 +149,14 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
         # Standalone workflows and platform verifier helpers are not part of
         # CI Gate's domain matrix and trigger on their own changes.
         if path in NON_GATE_GITHUB_PATHS:
+            continue
+
+        # macOS Host runs macos/scripts/tests/test_sign_app.py, which invokes
+        # verify_macos_dmg.sh directly. Route it to macos_host instead of
+        # triggering the full matrix via .github/scripts/**.
+        if path == ".github/scripts/verify_macos_dmg.sh":
+            targets["macos_host"] = True
+            reasons.append(f"macos_host:{path}")
             continue
 
         if matches_any(path, FULL_TRIGGER_PATTERNS):
