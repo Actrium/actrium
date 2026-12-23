@@ -62,6 +62,12 @@ enum SystemTabType: String, Codable {
         }
     }
 
+    static func discoverySource(in url: URL?) -> UUID? {
+        let prefix = SystemTabType.actrDiscovery.aboutURL.absoluteString + "/"
+        guard let address = url?.absoluteString, address.hasPrefix(prefix) else { return nil }
+        return UUID(uuidString: String(address.dropFirst(prefix.count)))
+    }
+
     static func from(url: URL) -> SystemTabType? {
         guard url.scheme?.lowercased() == "about",
               url.query == nil,
@@ -74,6 +80,7 @@ enum SystemTabType: String, Codable {
             guard !url.path.hasPrefix("/") else { return nil }
             path = url.path
         }
+        if path.lowercased().hasPrefix("actr-discovery/") { return .actrDiscovery }
         return from(path: path)
     }
 
@@ -92,6 +99,37 @@ enum SystemTabType: String, Codable {
         case "globalsearch": return .globalSearch
         case "actr-discovery": return .actrDiscovery
         default: return nil
+        }
+    }
+}
+
+/// Transport and Verifier security verdict for a tab (mirrors Android
+/// `TabSecurityState` and macOS `TabSecurityState`).
+enum TabSecurityState: Equatable, Sendable {
+    /// Address bar only: the tab is displaying an error page.
+    case unavailable
+    /// A built-in page, an HTTPS page carrying only secure content, or a
+    /// Verifier-sealed ACTR application.
+    case trusted
+    /// HTTPS with mixed content, or an ACTR application with a precheck-controlled endpoint.
+    case fair
+    /// Plain HTTP.
+    case warning
+    /// An authenticated ACTR endpoint reported UNCONTROLLED.
+    case danger
+    /// Nothing settled yet, or the address carries no verdict.
+    case unknown
+
+    static func resolve(url: URL?, hasOnlySecureContent: Bool? = nil) -> TabSecurityState {
+        guard let scheme = url?.scheme?.lowercased() else { return .unknown }
+        switch scheme {
+        case "https":
+            guard let hasOnlySecureContent else { return .unknown }
+            return hasOnlySecureContent ? .trusted : .fair
+        case "http":
+            return .warning
+        default:
+            return .unknown
         }
     }
 }

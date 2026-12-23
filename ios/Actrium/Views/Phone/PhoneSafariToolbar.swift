@@ -9,6 +9,7 @@ import SwiftUI
 struct PhoneSafariToolbar: View {
     let tab: Tab?
     @ObservedObject var viewModel: BrowserViewModel
+    @ObservedObject private var realmBindings = RealmServiceBindings.shared
     /// Opens the tab switcher (the view-switching button).
     var onTabs: () -> Void
 
@@ -237,14 +238,27 @@ struct PhoneSafariToolbar: View {
         .onTapGesture(perform: beginEditingAddress)
     }
 
+    /// Security verdict for the current tab (mirrors Android `TabSecurityPolicy`
+    /// and macOS `Tab.securityBadgeState`): built-in `about:` pages are `.trusted`,
+    /// web pages use scheme + `WKWebView.hasOnlySecureContent`, and ACTR apps
+    /// follow their live Verifier assurance verdict.
+    private var currentSecurityState: TabSecurityState {
+        guard let tab else { return .unknown }
+        if tab.systemTabType != nil { return .trusted }
+        if tab.isWebPage {
+            let hasOnlySecureContent = viewModel.webNavigationState[tab.id]?.hasOnlySecureContent
+            return TabSecurityState.resolve(url: tab.url, hasOnlySecureContent: hasOnlySecureContent)
+        }
+        if tab.url?.scheme?.lowercased() == "actr" {
+            return realmBindings.badges[tab.id] ?? .unknown
+        }
+        return .unknown
+    }
+
     /// The capsule's leading control: displays the page menu glyph paired with
     /// a compact symbol-only security capsule for pages with a resolved verdict.
     private var menuButton: some View {
-        let hasOnlySecureContent = tab.flatMap { viewModel.webNavigationState[$0.id]?.hasOnlySecureContent }
-        let tier = PhoneTabSecurityTier.resolve(
-            url: tab?.url,
-            hasOnlySecureContent: hasOnlySecureContent
-        )
+        let state = currentSecurityState
         return Button {
             withAnimation(.easeOut(duration: 0.16)) {
                 isMenuPresented.toggle()
@@ -252,13 +266,13 @@ struct PhoneSafariToolbar: View {
         } label: {
             PhoneAddressMenuIdentityIcon(
                 url: tab?.url,
-                securityTier: tier
+                securityState: state
             )
         }
         .buttonStyle(.plain)
         .disabled(tab == nil)
         .accessibilityLabel("Page menu")
-        .accessibilityValue(tab?.url != nil ? tier.accessibilityDescription : "")
+        .accessibilityValue(tab?.url != nil ? state.phoneAccessibilityDescription : "")
     }
 
     /// A static magnifier for the resting cursor-less state: it carries no
@@ -288,30 +302,27 @@ struct PhoneSafariToolbar: View {
     private var pageMenuCapsule: some View {
         let isBookmarked = tab?.isBookmarked ?? false
         let hasPage = tab?.url != nil
-        let hasOnlySecureContent = tab.flatMap { viewModel.webNavigationState[$0.id]?.hasOnlySecureContent }
-        let securityTier = PhoneTabSecurityTier.resolve(
-            url: tab?.url,
-            hasOnlySecureContent: hasOnlySecureContent
-        )
+        let securityState = currentSecurityState
+        let canOpenDiscovery = viewModel.canOpenDiscovery(for: tab)
         return VStack(spacing: 0) {
             if hasPage {
-                HStack(spacing: 12) {
-                    Image(systemName: securityTier.iconName)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(securityTier.color)
-                        .frame(width: 20)
-
-                    Text(securityTier.label)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(securityTier.color)
-
-                    Spacer()
+                if canOpenDiscovery, let tabId = tab?.id {
+                    Button {
+                        isMenuPresented = false
+                        viewModel.openDiscovery(for: tabId)
+                    } label: {
+                        securityMenuRowContent(securityState, showChevron: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Connection security")
+                    .accessibilityValue(securityState.phoneAccessibilityDescription)
+                    .accessibilityHint("Opens ACTR Discovery")
+                } else {
+                    securityMenuRowContent(securityState, showChevron: false)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Connection security")
+                        .accessibilityValue(securityState.phoneAccessibilityDescription)
                 }
-                .padding(.horizontal, 16)
-                .frame(height: 44)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Connection security")
-                .accessibilityValue(securityTier.accessibilityDescription)
 
                 Divider()
             }
@@ -360,6 +371,30 @@ struct PhoneSafariToolbar: View {
                 .strokeBorder(ActriumTheme.separator, lineWidth: 0.5)
         )
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func securityMenuRowContent(_ state: TabSecurityState, showChevron: Bool) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: state.phoneIconName)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(state.phoneColor)
+                .frame(width: 20)
+
+            Text(state.phoneLabel)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(state.phoneColor)
+
+            Spacer()
+
+            if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ActriumTheme.secondaryLabel)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+        .contentShape(Rectangle())
     }
 
     private func menuRow(
@@ -615,28 +650,8 @@ private struct PhoneAddBookmarkSheet: View {
     }
 }
 
-private enum PhoneTabSecurityTier {
-    case trusted
-    case fair
-    case warning
-    case unknown
-
-    static func resolve(url: URL?, hasOnlySecureContent: Bool? = nil) -> PhoneTabSecurityTier {
-        guard let scheme = url?.scheme?.lowercased() else { return .unknown }
-        switch scheme {
-        case "https":
-            guard let hasOnlySecureContent else { return .unknown }
-            return hasOnlySecureContent ? .trusted : .fair
-        case "http":
-            return .warning
-        default:
-            // actr:// apps require a live Verifier assurance verdict before
-            // showing Sealed; report .unknown until live verdicts are wired.
-            return .unknown
-        }
-    }
-
-    var color: Color {
+private extension TabSecurityState {
+    var phoneColor: Color {
         switch self {
         case .trusted: Color(red: 0x09 / 255.0, green: 0x60 / 255.0, blue: 0x3E / 255.0)
         case .fair: Color(UIColor { traits in
@@ -644,47 +659,51 @@ private enum PhoneTabSecurityTier {
                 ? UIColor(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0, alpha: 1)
                 : UIColor(red: 0x38 / 255.0, green: 0x60 / 255.0, blue: 0x09 / 255.0, alpha: 1)
         })
-        case .warning: Color(UIColor { traits in
+        case .warning, .danger: Color(UIColor { traits in
             traits.userInterfaceStyle == .dark
                 ? UIColor(red: 1.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1)
                 : UIColor(red: 0xC6 / 255.0, green: 0x28 / 255.0, blue: 0x28 / 255.0, alpha: 1)
         })
-        case .unknown: Color(red: 142 / 255.0, green: 142 / 255.0, blue: 147 / 255.0)
+        case .unavailable, .unknown: Color(red: 142 / 255.0, green: 142 / 255.0, blue: 147 / 255.0)
         }
     }
 
-    var symbol: String? {
+    var phoneSymbol: String? {
         switch self {
         case .trusted: "✓"
         case .fair: "*"
-        case .warning: "!"
-        case .unknown: nil
+        case .warning, .danger: "!"
+        case .unavailable, .unknown: nil
         }
     }
 
-    var iconName: String {
+    var phoneIconName: String {
         switch self {
         case .trusted: "checkmark.shield.fill"
         case .fair: "checkmark.shield"
-        case .warning: "exclamationmark.shield.fill"
-        case .unknown: "shield"
+        case .warning, .danger: "exclamationmark.shield.fill"
+        case .unavailable, .unknown: "shield"
         }
     }
 
-    var label: String {
+    var phoneLabel: String {
         switch self {
         case .trusted: "Sealed"
         case .fair: "Accepted"
         case .warning: "Broken"
+        case .danger: "Danger"
+        case .unavailable: "Unavailable"
         case .unknown: "Unknown"
         }
     }
 
-    var accessibilityDescription: String {
+    var phoneAccessibilityDescription: String {
         switch self {
         case .trusted: "Secure connection"
         case .fair: "Secure connection with insecure content"
         case .warning: "Not secure: plain HTTP"
+        case .danger: "Danger"
+        case .unavailable: "Unavailable"
         case .unknown: "Connection security not determined yet"
         }
     }
@@ -692,7 +711,7 @@ private enum PhoneTabSecurityTier {
 
 private struct PhoneAddressMenuIdentityIcon: View {
     let url: URL?
-    let securityTier: PhoneTabSecurityTier
+    let securityState: TabSecurityState
 
     private var hasPage: Bool { url != nil }
 
@@ -701,26 +720,26 @@ private struct PhoneAddressMenuIdentityIcon: View {
             iconContent
                 .frame(width: 18, height: 18)
 
-            if hasPage, let symbol = securityTier.symbol {
+            if hasPage, let symbol = securityState.phoneSymbol {
                 Text(symbol)
                     .font(.system(
-                        size: securityTier == .fair ? 11 : 8.5,
+                        size: securityState == .fair ? 11 : 8.5,
                         weight: .semibold
                     ))
-                    .offset(y: securityTier == .fair ? 1.5 : 0)
+                    .offset(y: securityState == .fair ? 1.5 : 0)
                     .foregroundStyle(
-                        securityTier == .trusted
+                        securityState == .trusted
                             ? Color.white
-                            : (securityTier == .fair ? securityTier.color : securityTier.color.opacity(0.85))
+                            : (securityState == .fair ? securityState.phoneColor : securityState.phoneColor.opacity(0.85))
                     )
                     .padding(.horizontal, 4)
                     .frame(minWidth: 17, minHeight: 13, maxHeight: 13)
                     .background(
                         Capsule()
                             .fill(
-                                securityTier == .trusted
-                                    ? securityTier.color
-                                    : securityTier.color.opacity(0.11)
+                                securityState == .trusted
+                                    ? securityState.phoneColor
+                                    : securityState.phoneColor.opacity(0.11)
                             )
                     )
                     .fixedSize(horizontal: true, vertical: false)

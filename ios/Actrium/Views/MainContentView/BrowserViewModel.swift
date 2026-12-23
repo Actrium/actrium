@@ -3033,12 +3033,26 @@ extension BrowserViewModel {
         scheduleSaveTabs()
     }
 
-    /// What the address pill shows: the settled address, else the page title.
+    /// What the address pill shows at rest, mirroring macOS `displayText(for:)`:
+    /// - System pages (`about:`): their `about:` address.
+    /// - Start page: empty (the toolbar renders the placeholder instead).
+    /// - Web pages: the host with a leading `www.` stripped.
+    /// - ACTR instances and other guest apps: the tab title (instance name).
     func addressDisplayText(for tab: Tab) -> String {
-        if let url = tab.url, !url.absoluteString.isEmpty {
-            return url.absoluteString
+        if let systemType = tab.systemTabType {
+            return (tab.url ?? systemType.aboutURL).absoluteString
         }
-        return tab.title
+        if tab.isPhoneStartPage {
+            return ""
+        }
+        if tab.isWebPage, let url = tab.url {
+            let host = (url.host?.isEmpty == false ? url.host : nil) ?? url.absoluteString
+            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }
+        if !tab.title.isEmpty {
+            return tab.title
+        }
+        return tab.url?.absoluteString ?? ""
     }
 
     static func resolveAddress(_ input: String) -> URL? {
@@ -3125,13 +3139,24 @@ extension BrowserViewModel {
         scheduleSaveTabs()
     }
 
+    func canOpenDiscovery(for tab: Tab?) -> Bool {
+        tab?.url?.scheme?.lowercased() == "actr"
+    }
+
+    func openDiscovery(for sourceTabId: UUID) {
+        guard let tab = currentTab, tab.id == sourceTabId, canOpenDiscovery(for: tab) else { return }
+        let newTab = addNewTab()
+        let discoveryURL = URL(string: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(sourceTabId.uuidString)")
+        navigateCurrentTabToSystemPage(.actrDiscovery, url: discoveryURL, tabId: newTab.id)
+    }
+
     /// Converts the tab in place into a tab-backed `about:` system page,
     /// detaching any Guest runtime or WKWebView state previously hosted by it.
-    func navigateCurrentTabToSystemPage(_ type: SystemTabType, tabId: UUID? = nil) {
+    func navigateCurrentTabToSystemPage(_ type: SystemTabType, url customURL: URL? = nil, tabId: UUID? = nil) {
         guard let tabId = tabId ?? currentTabId,
               let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
 
-        let url = type.aboutURL
+        let url = customURL ?? type.aboutURL
 
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
         deferredRealmAddresses.removeValue(forKey: tabId)
