@@ -349,6 +349,37 @@ async fn all_four_lanes_send_business_data_over_real_pcs() {
         .await
         .expect("A has a controller for B");
 
+    // Exercise the authenticated write boundary on real DTLS/SCTP peers.
+    let secure = handle_b.secure_cell();
+    let channel = secure.verified_peer().unwrap();
+    let pin = crate::transport::RpcPin {
+        channel: channel.clone(),
+        not_after_ms: actr_protocol::verifier::now_ms() + 5000,
+    };
+    assert_eq!(channel.transport_kind, "webrtc");
+    let attempt = handle_b
+        .send_pinned_with_progress(
+            LaneKind::RpcReliable,
+            channel.channel_generation,
+            bytes::Bytes::from_static(b"verified RPC"),
+            false,
+            &pin,
+        )
+        .await;
+    assert!(attempt.result.is_ok(), "{:?}", attempt.result);
+    timeout(WAIT, async {
+        while !log_b
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, _, p)| p.as_ref() == b"verified RPC")
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
     // Reliable lanes via send() (blocking); latency-first via try_send(). Send
     // each lane's payload and confirm its delivery before moving to the next —
     // confirming per-lane removes the SCTP ordering race between lazily-created

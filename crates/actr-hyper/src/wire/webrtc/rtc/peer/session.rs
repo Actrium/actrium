@@ -674,19 +674,19 @@ pub(super) async fn lane_pump(
 
     // Per-lane reassembly state for multi-fragment messages. The pump is the
     // sole consumer of this DataChannel's messages, so local state is safe.
-    let mut reassembly = ReassemblyBuffer::with_limits_and_label(
-        reassembly_limits,
-        format!(
-            "peer={} generation={} lane={lane:?}",
-            peer_id.to_string_repr(),
-            generation,
-        ),
+    let reassembly_label = format!(
+        "peer={} generation={} lane={lane:?}",
+        peer_id.to_string_repr(),
+        generation,
     );
+    let mut reassembly =
+        ReassemblyBuffer::with_limits_and_label(reassembly_limits, reassembly_label.clone());
     let mut admission = inbound_generation.subscribe();
     let mut admission_deadline = None;
     let mut message_admissions = InboundAdmissionCache::new(reassembly_limits.max_messages);
 
     let secure = inbound_generation.security(generation);
+    let mut reassembly_epoch = secure.epoch();
     let mut authentication = authentication;
     // Set when the lane opens: the proof cannot start before then, so budgeting
     // it from the pump spawn would charge the ICE/DTLS/SCTP stages against it.
@@ -890,6 +890,25 @@ pub(super) async fn lane_pump(
                 else {
                     continue;
                 };
+                let ingress_epoch = secure.epoch();
+                if peer_context.channel_generation != generation
+                    || !secure
+                        .verified_peer()
+                        .is_some_and(|current| Arc::ptr_eq(&current, &peer_context))
+                    || secure.epoch() != ingress_epoch
+                {
+                    continue;
+                }
+                if reassembly_epoch != ingress_epoch {
+                    // A message cannot be assembled across authenticated
+                    // channel rotations, even if its fragment ID is reused.
+                    reassembly = ReassemblyBuffer::with_limits_and_label(
+                        reassembly_limits,
+                        reassembly_label.clone(),
+                    );
+                    message_admissions = InboundAdmissionCache::new(reassembly_limits.max_messages);
+                    reassembly_epoch = ingress_epoch;
+                }
                 let (msg_id, frag_index, total_frags, payload) = match decode_fragment_header(raw) {
                     Ok(fragment) => fragment,
                     Err(e) => {
@@ -936,7 +955,12 @@ pub(super) async fn lane_pump(
 
                 match admitted {
                     InboundAdmission::Admitted => {
-                        if !secure.is_io_sendable() {
+                        if *admission.borrow() != Some(generation)
+                            || secure.epoch() != ingress_epoch
+                            || !secure
+                                .verified_peer()
+                                .is_some_and(|current| Arc::ptr_eq(&current, &peer_context))
+                        {
                             continue;
                         }
                         if total_frags == 1 {
@@ -1381,3 +1405,7 @@ impl PeerConnectionSession {
         close_result
     }
 }
+
+#[cfg(test)]
+#[path = "authenticated_ingress_tests.rs"]
+mod authenticated_ingress_tests;

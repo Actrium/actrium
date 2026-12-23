@@ -16,28 +16,54 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 mod facts;
+mod rpc_gate;
+#[cfg(all(
+    feature = "external-oci",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) use rpc_gate::measured_inbound;
+pub(crate) use rpc_gate::{InboundPermit, OutboundPermit, RpcAuthority, dispatch};
+mod possession;
 mod view;
 pub use facts::{
     CATALOG_FILE, keel_host_manifest, keel_windows_host_manifest, oci_catalog, oci_host_manifest,
     wasm_catalog, wasm_host_manifest,
 };
 pub(crate) use facts::{Snapshot, keel_components};
+pub use possession::ComputeProof;
 pub use view::{ActrAssuranceDetail, AssuranceReview};
 
 const UNAVAILABLE: &str = "VERIFIER_UNAVAILABLE";
+const TRANSPORT_INTERRUPTED: &str = "TRANSPORT_INTERRUPTED";
 const INVALID: &str = "ASSURANCE_INVALID";
 const CHANGED: &str = "STATE_CHANGED";
 const NOT_CONFIGURED: &str = "VERIFIER_NOT_CONFIGURED";
 const TRUST_INVALID: &str = "VERIFIER_TRUST_INVALID";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
+#[derive(Debug)]
 pub struct VerifierError(&'static str);
+
+impl std::fmt::Display for VerifierError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.code())
+    }
+}
+
+impl std::error::Error for VerifierError {}
 
 impl VerifierError {
     pub fn code(&self) -> &'static str {
-        self.0
+        if self.is_transport_interrupted() {
+            UNAVAILABLE
+        } else {
+            self.0
+        }
+    }
+
+    fn is_transport_interrupted(&self) -> bool {
+        self.0 == TRANSPORT_INTERRUPTED
     }
 }
 
@@ -45,21 +71,77 @@ pub(crate) struct Client {
     binding: VerifierBinding,
     http: reqwest::Client,
     latest_proof_expiry: AtomicU64,
+    last_report: Mutex<Option<(String, u64, u64)>>,
     high_water: Mutex<BTreeMap<String, (u64, u64, bytes::Bytes)>>,
 }
 
 fn request_error(error: reqwest::Error) -> VerifierError {
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
-    while let Some(current) = cause {
-        if matches!(
-            current.downcast_ref::<rustls::Error>(),
-            Some(rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented)
-        ) {
+    classify_transport_error(&error)
+}
+
+fn classify_transport_error(error: &(dyn std::error::Error + 'static)) -> VerifierError {
+    let mut causes = vec![error];
+    let mut visited = Vec::new();
+    let mut interrupted = false;
+    while let Some(current) = causes.pop() {
+        let address = current as *const dyn std::error::Error as *const ();
+        if visited.contains(&address) {
+            continue;
+        }
+        // An unusually deep or cyclic chain is not an affirmative diagnosis
+        // of an interrupted transport.
+        if visited.len() >= 64 {
+            return VerifierError(UNAVAILABLE);
+        }
+        visited.push(address);
+        if current.downcast_ref::<rustls::Error>().is_some() {
             return VerifierError(TRUST_INVALID);
         }
-        cause = current.source();
+        if let Some(error) = current.downcast_ref::<std::io::Error>() {
+            use std::io::ErrorKind;
+            interrupted |= matches!(
+                error.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::BrokenPipe
+            );
+            // `io::Error::source` may skip the wrapped error itself. Inspect
+            // the inner value as well before classifying its I/O kind.
+            if let Some(inner) = error.get_ref() {
+                causes.push(inner);
+            }
+        }
+        if let Some(cause) = current.source() {
+            causes.push(cause);
+        }
     }
-    VerifierError(UNAVAILABLE)
+    if interrupted {
+        VerifierError(TRANSPORT_INTERRUPTED)
+    } else {
+        VerifierError(UNAVAILABLE)
+    }
+}
+
+fn validate_response_headers(
+    path: &str,
+    status: reqwest::StatusCode,
+    content: Option<&str>,
+) -> Result<(), VerifierError> {
+    if status.is_redirection() {
+        return Err(VerifierError(TRUST_INVALID));
+    }
+    // A received denial must terminate an active RPC immediately, even if the
+    // peer withholds its body. Other endpoints keep their detailed wire codes.
+    if path == rpc::PATH && status != reqwest::StatusCode::OK {
+        return Err(VerifierError(INVALID));
+    }
+    if status == reqwest::StatusCode::OK && content != Some(CONTENT_TYPE) {
+        return Err(VerifierError(INVALID));
+    }
+    Ok(())
 }
 
 struct Identity {
@@ -74,10 +156,16 @@ async fn identity(shared: &ActrRefShared) -> Result<Identity, VerifierError> {
         .session_state
         .as_ref()
         .ok_or(VerifierError(UNAVAILABLE))?;
+    if session.phase().await != crate::lifecycle::SessionPhase::Active {
+        return Err(VerifierError(CHANGED));
+    }
     let snapshot = session.snapshot().await;
     let claims = IdentityClaims::decode(snapshot.credential.claims.clone())
         .map_err(|_| VerifierError(UNAVAILABLE))?;
     let id = snapshot.actr_id.to_string_repr();
+    if session.phase().await != crate::lifecycle::SessionPhase::Active {
+        return Err(VerifierError(CHANGED));
+    }
     if id != claims.actr_id
         || claims.actr_public_key.as_deref() != Some(&shared.actr_signer.public_key())
     {
@@ -118,6 +206,11 @@ fn next_proof_expiry(
     }
 }
 
+fn report_expiry(assurance_expiry: u64, credential_expiry: u64, now: u64) -> Option<u64> {
+    let deadline = assurance_expiry.min(credential_expiry.saturating_mul(1000));
+    (deadline > now).then_some(deadline)
+}
+
 impl Client {
     fn new(binding: VerifierBinding) -> Result<Self, VerifierError> {
         binding
@@ -133,6 +226,7 @@ impl Client {
         );
         let http = reqwest::Client::builder()
             .https_only(true)
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(REQUEST_TIMEOUT)
             .build()
@@ -141,6 +235,7 @@ impl Client {
             binding,
             http,
             latest_proof_expiry: AtomicU64::new(0),
+            last_report: Mutex::new(None),
             high_water: Mutex::default(),
         })
     }
@@ -204,12 +299,7 @@ impl Client {
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok());
-        if status.is_redirection() {
-            return Err(VerifierError(TRUST_INVALID));
-        }
-        if status == 200 && content != Some(CONTENT_TYPE) {
-            return Err(VerifierError(INVALID));
-        }
+        validate_response_headers(path, status, content)?;
         let mut raw = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -228,7 +318,10 @@ impl Client {
             )));
         }
         let after = identity(shared).await?;
-        if identity_before.id != after.id || identity_before.generation != after.generation {
+        if identity_before.id != after.id
+            || identity_before.generation != after.generation
+            || identity_before.credential != after.credential
+        {
             return Err(VerifierError(CHANGED));
         }
         M::decode(raw.as_slice()).map_err(|_| VerifierError(INVALID))
@@ -275,11 +368,35 @@ impl Client {
         if claims.subject.as_ref() != Some(&state) {
             return Err(VerifierError(CHANGED));
         }
-        let remaining = claims.not_after_ms - now;
+        let deadline = report_expiry(claims.not_after_ms, identity.claims.expires_at, now)
+            .ok_or(VerifierError("UNAUTHENTICATED"))?;
+        let mut last = self
+            .last_report
+            .lock()
+            .map_err(|_| VerifierError(UNAVAILABLE))?;
+        // Runtime admission requires a nondecreasing report deadline. Keep an
+        // already verified live report until a newer report can advance it.
+        if last.as_ref().is_some_and(|(id, previous, generation)| {
+            id == &identity.id
+                && *generation == identity.generation
+                && *previous > deadline
+                && *previous > now
+        }) {
+            return Ok(1_000);
+        }
+        *last = Some((identity.id, deadline, identity.generation));
+        let remaining = deadline - now;
         let renew = (claims.not_after_ms - claims.issued_at_ms)
             .div_ceil(3)
             .min(60_000);
         Ok(remaining.saturating_sub(renew).max(100))
+    }
+
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn report_deadline(&self, actor: &str, generation: u64) -> Option<u64> {
+        let report = self.last_report.lock().ok()?;
+        let (id, expires, issued_generation) = report.as_ref()?;
+        (id == actor && generation == *issued_generation && now_ms() < *expires).then_some(*expires)
     }
 
     fn check_current(&self, state: &ActrStateRef, issued: u64) -> Result<(), VerifierError> {
@@ -401,6 +518,9 @@ pub(crate) fn start(
         let mut readiness = session
             .as_ref()
             .map(|session| session.subscribe_readiness());
+        let mut credentials = session
+            .as_ref()
+            .map(|session| session.subscribe_credentials());
         loop {
             let Some(shared) = shared.upgrade() else {
                 return;
@@ -425,6 +545,12 @@ pub(crate) fn start(
                         None => std::future::pending().await,
                     }
                 } => if changed.is_err() { return },
+                changed = async {
+                    match &mut credentials {
+                        Some(credentials) => credentials.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => if changed.is_err() { return },
             }
         }
     });
@@ -433,6 +559,60 @@ pub(crate) fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verifier_report_never_outlives_its_signed_identity() {
+        assert_eq!(report_expiry(50_000, 30, 20_000), Some(30_000));
+        assert_eq!(report_expiry(25_000, 30, 20_000), Some(25_000));
+        assert_eq!(report_expiry(50_000, 20, 20_000), None);
+    }
+
+    #[test]
+    fn verifier_retries_only_classified_transport_interruptions() {
+        use std::io::{Error, ErrorKind};
+        let fault = classify_transport_error(&Error::from(ErrorKind::ConnectionReset));
+        assert!(fault.is_transport_interrupted());
+        assert_eq!(fault.code(), UNAVAILABLE);
+        assert_eq!(fault.to_string(), UNAVAILABLE);
+        let tls = Error::other(rustls::Error::General("handshake refused".into()));
+        let fault = classify_transport_error(&tls);
+        assert!(!fault.is_transport_interrupted());
+        assert_eq!(fault.code(), TRUST_INVALID);
+        let reset_with_tls = Error::new(
+            ErrorKind::ConnectionReset,
+            rustls::Error::General("handshake refused".into()),
+        );
+        let fault = classify_transport_error(&reset_with_tls);
+        assert!(!fault.is_transport_interrupted());
+        assert_eq!(fault.code(), TRUST_INVALID);
+        assert!(
+            !classify_transport_error(&Error::from(ErrorKind::TimedOut)).is_transport_interrupted()
+        );
+        assert!(!VerifierError(UNAVAILABLE).is_transport_interrupted());
+    }
+
+    #[test]
+    fn rpc_rejection_is_decided_from_headers_without_waiting_for_a_body() {
+        use reqwest::StatusCode;
+        for status in [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ] {
+            let error = validate_response_headers(rpc::PATH, status, None).unwrap_err();
+            assert!(!error.is_transport_interrupted());
+            assert_eq!(error.code(), INVALID);
+            assert!(validate_response_headers(STATE_PATH, status, None).is_ok());
+        }
+        assert!(validate_response_headers(rpc::PATH, StatusCode::OK, Some(CONTENT_TYPE)).is_ok());
+        assert!(validate_response_headers(rpc::PATH, StatusCode::OK, None).is_err());
+        assert_eq!(
+            validate_response_headers(rpc::PATH, StatusCode::FOUND, None)
+                .unwrap_err()
+                .code(),
+            TRUST_INVALID
+        );
+    }
 
     #[test]
     fn restoring_the_same_actr_reuses_its_revision_and_changes_increment_it() {

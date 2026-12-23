@@ -47,7 +47,13 @@ pub struct VerifiedPeerContext {
     pub peer_client_key: String,
     /// Opaque role claim from the verified credential. Hyper has no role enum.
     pub peer_role: String,
+    pub local_actr_public_key: Vec<u8>,
     pub peer_actr_public_key: Vec<u8>,
+    pub local_noise_public_key: Vec<u8>,
+    pub peer_noise_public_key: Vec<u8>,
+    pub handshake_hash: Vec<u8>,
+    pub transport_binding: Vec<u8>,
+    pub transport_kind: String,
     pub channel_id: String,
     pub channel_generation: u64,
     pub transcript_digest: Vec<u8>,
@@ -57,6 +63,39 @@ pub struct VerifiedPeerContext {
     /// Current policy and state bindings captured by the same verification.
     pub current_policy_binding: Vec<u8>,
     pub current_state_binding: Vec<u8>,
+}
+
+/// A locally verified grant applies only to the exact handshake and generation.
+#[derive(Clone, Debug)]
+pub(crate) struct RpcPin {
+    pub(crate) channel: Arc<VerifiedPeerContext>,
+    pub(crate) not_after_ms: u64,
+}
+impl RpcPin {
+    pub(crate) fn check(&self, current: Option<Arc<VerifiedPeerContext>>) -> NetworkResult<()> {
+        let now = actr_protocol::verifier::now_ms();
+        if std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .is_err()
+            || now == 0
+            || now >= self.not_after_ms
+            || now
+                >= self
+                    .channel
+                    .peer_credential_expires_at_epoch_secs
+                    .saturating_mul(1000)
+        {
+            return Err(NetworkError::CredentialExpired(
+                "RPC channel authorization expired".into(),
+            ));
+        }
+        if current.as_deref() != Some(self.channel.as_ref()) {
+            return Err(NetworkError::PermissionError(
+                "RPC physical channel changed".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Secure-channel state for a physical `WireHandle` session. See RFC-0563 §1.
@@ -156,6 +195,7 @@ impl SecureChannelState {
 /// keys are.
 #[derive(Clone, Debug)]
 pub(crate) struct SecureCell {
+    transitions: Arc<RwLock<()>>,
     state: Arc<AtomicU8>,
     secure_epoch: Arc<AtomicU64>,
     changed: Arc<tokio::sync::Notify>,
@@ -166,6 +206,7 @@ impl SecureCell {
     pub(crate) fn new(initial: SecureChannelState) -> Self {
         assert_ne!(initial, SecureChannelState::Verified);
         Self {
+            transitions: Arc::default(),
             state: Arc::new(AtomicU8::new(initial.as_u8())),
             secure_epoch: Arc::new(AtomicU64::new(0)),
             changed: Arc::new(tokio::sync::Notify::new()),
@@ -223,6 +264,7 @@ impl SecureCell {
             return false;
         }
 
+        let _transition = self.transitions.write().unwrap_or_else(|p| p.into_inner());
         let mut slot = self
             .verified_peer
             .write()
@@ -264,6 +306,7 @@ impl SecureCell {
         {
             return false;
         }
+        let _transition = self.transitions.write().unwrap_or_else(|p| p.into_inner());
         let prev = self.state.compare_exchange(
             from.as_u8(),
             to.as_u8(),
@@ -276,6 +319,40 @@ impl SecureCell {
         self.secure_epoch.fetch_add(1, Ordering::AcqRel);
         self.changed.notify_waiters();
         true
+    }
+
+    /// Soft ICE recovery may keep DTLS alive. Require a new verifier grant
+    /// even when the authenticated certificate and PC generation stay fixed.
+    pub(crate) fn rotate_path(&self, transport_epoch: u64, ice_generation: u64) {
+        let _transition = self.transitions.write().unwrap_or_else(|p| p.into_inner());
+        let mut slot = self
+            .verified_peer
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(channel) = slot.as_mut()
+            && self.state() == SecureChannelState::Verified
+        {
+            let context = Arc::make_mut(channel);
+            let next = self.epoch().saturating_add(1);
+            context.transport_binding = actr_protocol::verifier::hash_bytes(
+                &[
+                    b"actrium/webrtc-ice-path/1".as_slice(),
+                    &context.transport_binding,
+                    &transport_epoch.to_be_bytes(),
+                    &ice_generation.to_be_bytes(),
+                    &next.to_be_bytes(),
+                ]
+                .concat(),
+            )
+            .to_vec();
+            self.secure_epoch.fetch_add(1, Ordering::AcqRel);
+            self.changed.notify_waiters();
+        }
+    }
+
+    /// Serialize a single nonblocking socket poll against retirement and rekey.
+    pub(crate) fn write_guard(&self) -> std::sync::RwLockReadGuard<'_, ()> {
+        self.transitions.read().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Drive the secure state to a terminal state regardless of the current
@@ -384,6 +461,26 @@ impl SecureDataLane {
 
 #[async_trait]
 impl DataLane for SecureDataLane {
+    async fn send_pinned_with_progress(
+        &self,
+        data: Bytes,
+        channel: &VerifiedPeerContext,
+        not_after_ms: u64,
+    ) -> SendAttemptResult {
+        if let Err(e) = self.gate().and_then(|()| {
+            RpcPin {
+                channel: Arc::new(channel.clone()),
+                not_after_ms,
+            }
+            .check(self.cell.verified_peer())
+        }) {
+            return SendAttemptResult::failed_pre_send(e);
+        }
+        self.inner
+            .send_pinned_with_progress(data, channel, not_after_ms)
+            .await
+    }
+
     async fn send(&self, data: Bytes) -> NetworkResult<()> {
         self.send_with_progress(data).await.into_result()
     }
@@ -475,7 +572,13 @@ pub(crate) fn test_context(channel_generation: u64) -> VerifiedPeerContext {
         peer_member: "member-1".into(),
         peer_client_key: "client-1".into(),
         peer_role: "opaque-verified-role".into(),
+        local_actr_public_key: vec![4; 32],
         peer_actr_public_key: vec![7; 32],
+        local_noise_public_key: vec![5; 32],
+        peer_noise_public_key: vec![6; 32],
+        handshake_hash: vec![11; 32],
+        transport_binding: vec![12; 32],
+        transport_kind: "relay".into(),
         channel_id: "channel-1".into(),
         channel_generation,
         transcript_digest: vec![8; 32],
@@ -596,6 +699,22 @@ mod tests {
             matches!(lane.recv().await, Err(NetworkError::InvalidOperation(_))),
             "a verified receive must reach the inner lane rather than stop at the secure gate"
         );
+    }
+
+    #[test]
+    fn soft_ice_recovery_invalidates_the_previous_rpc_grant() {
+        let cell = SecureCell::new_verified(test_context(2));
+        let old = cell.verified_peer().unwrap();
+        let pin = RpcPin {
+            channel: old.clone(),
+            not_after_ms: actr_protocol::verifier::now_ms() + 5000,
+        };
+        pin.check(cell.verified_peer()).unwrap();
+        cell.rotate_path(1, 2);
+        let new = cell.verified_peer().unwrap();
+        assert_eq!(old.channel_generation, new.channel_generation);
+        assert_ne!(old.transport_binding, new.transport_binding);
+        assert!(pin.check(Some(new)).is_err());
     }
 
     #[test]

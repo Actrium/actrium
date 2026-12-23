@@ -12,6 +12,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub use crate::generated::privacy_v1::*;
 pub mod compute;
 mod policy;
+pub mod rpc;
 pub use policy::*;
 
 pub const VERIFIER_PATH: &str = "/verifier/v1";

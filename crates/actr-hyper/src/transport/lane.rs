@@ -636,6 +636,17 @@ pub(crate) fn observed_delivery_progress(cell: &DeliveryProgressCell) -> Option<
 /// implement this trait to provide concrete transport behavior.
 #[async_trait]
 pub trait DataLane: Send + Sync + std::fmt::Debug {
+    async fn send_pinned_with_progress(
+        &self,
+        _data: bytes::Bytes,
+        _channel: &super::VerifiedPeerContext,
+        _not_after_ms: u64,
+    ) -> SendAttemptResult {
+        SendAttemptResult::failed_pre_send(NetworkError::PermissionError(
+            "lane cannot bind a verified RPC".into(),
+        ))
+    }
+
     /// Send raw bytes (network lanes).
     ///
     /// Default implementation returns `InvalidOperation` error.

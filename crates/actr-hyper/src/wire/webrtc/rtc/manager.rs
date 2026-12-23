@@ -1002,6 +1002,7 @@ impl RtcConnectionManager {
                             transport_epoch: snapshot.transport_epoch,
                         },
                         reason,
+                        generation: None,
                     })
             })
             .collect()

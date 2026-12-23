@@ -26,6 +26,7 @@ pub(super) struct Launch {
     pub cgroup: PathBuf,
     pub instance: String,
     pub image_lock: PathBuf,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guest_log: bool,
 }
 
@@ -369,12 +370,30 @@ fn configure_guest_output(
         }
         cmd.stdout(stdout).stderr(stderr);
     } else {
-        // Keep both descriptors allocated but make writes fail, without a
-        // Guest-to-host log channel or a writable null device.
-        let null = File::open("/dev/null")?;
+        // Keep Guest output writable while discarding it without a log channel.
+        let null = open_discard_device(Path::new("/dev/null"))?;
         cmd.stdout(null.try_clone()?).stderr(null);
     }
     Ok(())
+}
+
+fn open_discard_device(path: &Path) -> Result<File> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+
+    // Open nonblocking so an unexpected FIFO cannot stall the supervisor.
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .context("open Guest output null device")?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.file_type().is_char_device()
+            && libc::major(metadata.rdev()) == 1
+            && libc::minor(metadata.rdev()) == 3,
+        "unexpected Guest output null device"
+    );
+    Ok(file)
 }
 
 fn drain_log(
@@ -425,13 +444,72 @@ mod tests {
     }
 
     #[test]
-    fn guest_output_requires_a_grant() {
+    fn ungranted_output_is_discarded() {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+        let (tx, rx) = mpsc::sync_channel(LOG_QUEUE);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("printf guest-output; printf guest-error >&2; IFS= read -r ready")
+            .stdin(Stdio::piped());
+        configure_guest_output(&mut cmd, false, Some((&tx, &dropped))).unwrap();
+        let mut child = cmd.spawn().unwrap();
         for fd in [1, 2] {
-            let mut cmd = Command::new("/bin/sh");
-            cmd.arg("-c").arg(format!("printf denied >&{fd}"));
-            configure_guest_output(&mut cmd, false, None).unwrap();
-            assert!(!cmd.status().unwrap().success());
+            let root = format!("/proc/{}/", child.id());
+            let metadata = fs::metadata(format!("{root}fd/{fd}")).unwrap();
+            assert!(metadata.file_type().is_char_device());
+            assert_eq!(
+                (libc::major(metadata.rdev()), libc::minor(metadata.rdev())),
+                (1, 3)
+            );
+            let info = fs::read_to_string(format!("{root}fdinfo/{fd}")).unwrap();
+            let flags = info
+                .lines()
+                .find_map(|line| line.strip_prefix("flags:"))
+                .unwrap();
+            let flags = i32::from_str_radix(flags.trim(), 8).unwrap();
+            assert_eq!(flags & libc::O_ACCMODE, libc::O_WRONLY);
         }
+        child.stdin.take().unwrap().write_all(b"done\n").unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn output_device_must_be_writable_linux_null() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+        use std::os::unix::net::UnixListener;
+
+        let null = open_discard_device(Path::new("/dev/null")).unwrap();
+        // F_GETFL only reads the flags of this live descriptor.
+        let flags = unsafe { libc::fcntl(null.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0);
+        assert_eq!(flags & libc::O_ACCMODE, libc::O_WRONLY);
+
+        let temp = tempfile::tempdir().unwrap();
+        let regular = temp.path().join("regular");
+        fs::write(&regular, b"unchanged").unwrap();
+        assert!(open_discard_device(&regular).is_err());
+        assert_eq!(fs::read(&regular).unwrap(), b"unchanged");
+
+        let link = temp.path().join("link");
+        symlink("/dev/null", &link).unwrap();
+        assert!(open_discard_device(&link).is_err());
+        assert!(open_discard_device(Path::new("/dev/zero")).is_err());
+
+        let socket = temp.path().join("socket");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        assert!(open_discard_device(&socket).is_err());
+
+        let fifo = temp.path().join("fifo");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // The temporary directory is private and the pathname contains no NUL.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(open_discard_device(&fifo).is_err());
     }
 
     #[test]

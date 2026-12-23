@@ -181,6 +181,14 @@ impl AppProfilePackage {
         {
             return Err("package.sha256 is not lowercase hex SHA-256".into());
         }
+        if let Some(required) = self.extensions.get("measured_rpc")
+            && (!required.is_boolean()
+                || (required.as_bool() == Some(true) && self.local_path.is_some()))
+        {
+            return Err(
+                "measured_rpc needs an explicit boolean and a fixed Service package".into(),
+            );
+        }
         let actr = self.actr_type()?;
         semver::Version::parse(&actr.version)
             .map_err(|e| format!("package.type needs an exact version: {e}"))?;
@@ -699,6 +707,24 @@ impl AppProfile {
             && self.app.status == AppStatus::Active
         {
             return Err("active Realm needs primary_package, front_package and packages".into());
+        }
+        if let Some(selection) = &self.selection {
+            for (name, package) in &selection.packages {
+                if package
+                    .extensions
+                    .get("measured_rpc")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                    && (self.verifier.is_none()
+                        || *name == selection.front_package
+                        || package.fixed_digest().is_none())
+                {
+                    return Err(
+                        "measured RPC requires a fixed Service and a signed Verifier binding"
+                            .into(),
+                    );
+                }
+            }
         }
         if let Some(verifier) = &self.verifier {
             verifier.validate()?;

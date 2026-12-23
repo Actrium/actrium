@@ -1,0 +1,624 @@
+//! Durable administrator approval for explicitly provisioned fresh Test pools.
+//! Legacy Operator-managed releases never use this approval path.
+
+use super::{
+    Connection, OptionalExtension, Phase, Service, Store, Task, authenticated_pool_key,
+    load_operation, load_service,
+};
+use crate::protocol::Action;
+use anyhow::{Context, Result, ensure};
+use asp_protocol::authorization::{
+    DirectDeploymentApproval, DirectDeploymentQuery, DirectDeploymentResponse, FreshVolumeBinding,
+    FreshVolumeQuery, FreshVolumeResponse,
+};
+use rusqlite::params;
+use uuid::Uuid;
+
+pub(super) fn ensure_schema(db: &Connection) -> Result<()> {
+    Ok(db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS fresh_test_pools (
+            pool_id TEXT PRIMARY KEY REFERENCES pools(id),
+            partition_uuid TEXT NOT NULL UNIQUE,
+            filesystem_uuid TEXT NOT NULL UNIQUE,
+            boot_identity BLOB NOT NULL UNIQUE CHECK(length(boot_identity)=32),
+            binding TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS direct_deployment_approvals (
+            service_id TEXT PRIMARY KEY REFERENCES services(id),
+            pool_id TEXT NOT NULL UNIQUE REFERENCES pools(id),
+            generation INTEGER NOT NULL CHECK(generation>0),
+            previous_revision INTEGER NOT NULL CHECK(previous_revision>=0),
+            digest BLOB NOT NULL CHECK(length(digest)=32),
+            document TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('active','revoked'))
+        );
+        CREATE TABLE IF NOT EXISTS direct_deployment_metadata (
+            service_id TEXT PRIMARY KEY REFERENCES direct_deployment_approvals(service_id),
+            manifest TEXT NOT NULL,
+            signature BLOB NOT NULL CHECK(length(signature)=64),
+            manifest_lock TEXT
+        );",
+    )?)
+}
+
+pub(super) fn fresh_test_pool(db: &Connection, pool: Uuid) -> Result<Option<FreshVolumeBinding>> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT binding FROM fresh_test_pools WHERE pool_id=?1",
+            [pool.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    raw.map(|raw| {
+        let binding: FreshVolumeBinding = serde_json::from_str(&raw)?;
+        binding.check().map_err(anyhow::Error::msg)?;
+        ensure!(binding.pool_id == pool, "wrong fresh pool binding");
+        Ok(binding)
+    })
+    .transpose()
+}
+
+pub(super) fn check_agent(
+    db: &Connection,
+    pool: Uuid,
+    certificate: &str,
+    spki: [u8; 32],
+) -> Result<()> {
+    let registered: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pools WHERE id=?1 AND certificate_hash=?2 AND enabled=1)",
+        params![pool.to_string(), certificate],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        registered && authenticated_pool_key(db, pool)? == spki,
+        "unrelated Agent certificate"
+    );
+    Ok(())
+}
+
+struct ApprovalRecord {
+    approval: DirectDeploymentApproval,
+    active: bool,
+    previous_revision: u64,
+}
+
+pub struct DirectDeploymentMetadata {
+    pub approval: DirectDeploymentApproval,
+    pub manifest: String,
+    pub signature: Vec<u8>,
+    pub manifest_lock: Option<String>,
+}
+
+fn current_row(db: &Connection, service: Uuid) -> Result<Option<ApprovalRecord>> {
+    let row = db.query_row(
+        "SELECT generation,digest,document,state,previous_revision FROM direct_deployment_approvals WHERE service_id=?1",
+        [service.to_string()],
+        |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Vec<u8>>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, u64>(4)?)),
+    ).optional()?;
+    let Some((generation, digest, raw, state, previous_revision)) = row else {
+        return Ok(None);
+    };
+    let approval: DirectDeploymentApproval = serde_json::from_str(&raw)?;
+    ensure!(
+        approval.volume.service_id == service
+            && generation == approval.deployment.generation
+            && digest == approval.digest().map_err(anyhow::Error::msg)?
+            && matches!(state.as_str(), "active" | "revoked"),
+        "inconsistent direct deployment approval"
+    );
+    Ok(Some(ApprovalRecord {
+        approval,
+        active: state == "active",
+        previous_revision,
+    }))
+}
+
+fn check_assignment(
+    db: &Connection,
+    service: &Service,
+    approval: &DirectDeploymentApproval,
+) -> Result<()> {
+    let approved = &approval.deployment;
+    ensure!(
+        fresh_test_pool(db, approved.pool)?.as_ref() == Some(&approval.volume)
+            && authenticated_pool_key(db, approved.pool)? == approval.volume.agent_spki_sha256
+            && service.id == approved.service
+            && service.pool_id == Some(approved.pool)
+            && service.package.profile == "actr.container/1"
+            && service.package.service.sha256 == hex::encode(approved.archive)
+            && service.realm.as_deref() == Some(approved.realm.as_str())
+            && actr_protocol::uri::parse_realm_name(&approved.realm).is_ok(),
+        "direct deployment approval does not match current placement"
+    );
+    let assignment = service
+        .deployment
+        .as_ref()
+        .context("missing prepared deployment")?;
+    ensure!(
+        approval.matches_assignment(assignment),
+        "direct deployment approval does not match current application"
+    );
+    Ok(())
+}
+
+pub(super) fn approved_dispatch(
+    db: &Connection,
+    service: &Service,
+    task: &Task,
+) -> Result<Option<DirectDeploymentApproval>> {
+    let Some(record) = current_row(db, service.id)? else {
+        return Ok(None);
+    };
+    if !record.active
+        || task.revision <= record.previous_revision
+        || !record.approval.matches_task(task)
+    {
+        return Ok(None);
+    }
+    check_assignment(db, service, &record.approval)?;
+    Ok(Some(record.approval))
+}
+
+pub(super) fn current_approval(
+    tx: &rusqlite::Transaction<'_>,
+    service_id: Uuid,
+    operation_id: Uuid,
+    revision: u64,
+) -> Result<(DirectDeploymentApproval, Action)> {
+    let record = current_row(tx, service_id)?.context("deployment not approved")?;
+    let service = load_service(tx, service_id)?;
+    let operation = load_operation(tx, operation_id)?;
+    ensure!(
+        record.active
+            && revision > record.previous_revision
+            && operation.id == operation_id
+            && operation.service_id == service_id
+            && operation.revision == revision
+            && service.revision == revision
+            && matches!(operation.action, Action::Start | Action::Restart)
+            && operation.claimed
+            && !operation.needs_realm
+            && !operation.cancel_deployment
+            && matches!(
+                (operation.phase, service.state.as_str()),
+                (Phase::Running, "pending") | (Phase::Succeeded, "running")
+            ),
+        "no current direct deployment approval for this operation"
+    );
+    check_assignment(tx, &service, &record.approval)?;
+    Ok((record.approval, operation.action))
+}
+
+impl Store {
+    /// Read the exact current approval for an independently pinned deployment.
+    /// This does not authorize a runtime instance, operation or accelerator.
+    pub fn require_current_direct_test_approval(
+        &self,
+        expected: &DirectDeploymentApproval,
+    ) -> Result<[u8; 32]> {
+        self.read_tx(|tx| {
+            let service = load_service(tx, expected.volume.service_id)?;
+            let record = current_row(tx, service.id)?.context("deployment not approved")?;
+            ensure!(
+                record.active && &record.approval == expected,
+                "direct approval expired or changed"
+            );
+            check_assignment(tx, &service, expected)?;
+            expected.digest().map_err(anyhow::Error::msg)
+        })
+    }
+
+    /// Associate the new pool with independently authenticated bootstrap facts,
+    /// before queuing any task. A new boot must use a new enrollment.
+    pub fn register_fresh_test_pool(&self, binding: &FreshVolumeBinding) -> Result<()> {
+        binding.check().map_err(anyhow::Error::msg)?;
+        self.placement_tx(|tx| {
+            ensure!(authenticated_pool_key(tx, binding.pool_id)? == binding.agent_spki_sha256,
+                "fresh pool identity is not authenticated");
+            if let Some(prior) = fresh_test_pool(tx, binding.pool_id)? {
+                ensure!(&prior == binding, "a pool cannot be reused for another boot or volume");
+                return Ok(());
+            }
+            ensure!(!tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pool_authorizations WHERE pool_id=?1)
+                     OR EXISTS(SELECT 1 FROM fixed_pool_services WHERE pool_id=?1)
+                     OR EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?1)",
+                [binding.pool_id.to_string()], |row| row.get::<_, bool>(0),
+            )?, "only a newly enrolled pool may use direct Test approval");
+            tx.execute(
+                "INSERT INTO fresh_test_pools(pool_id,partition_uuid,filesystem_uuid,boot_identity,binding)
+                 VALUES(?1,?2,?3,?4,?5)",
+                params![binding.pool_id.to_string(), binding.partition_uuid.to_string(), binding.filesystem_uuid.to_string(),
+                        binding.host_identity_sha256.as_slice(), serde_json::to_string(binding)?],
+            )?;
+            Ok(())
+        })
+    }
+    /// Record the intended deployment after the Test administrator and the
+    /// approved host/volume facts have been authenticated by the caller.
+    pub fn approve_direct_test_deployment(
+        &self,
+        approval: &DirectDeploymentApproval,
+        manifest: &str,
+        signature: &[u8],
+        lock: Option<&str>,
+    ) -> Result<()> {
+        let verified = approval
+            .release
+            .verify_metadata(manifest.as_bytes(), signature)?;
+        asp_protocol::local::checked_lock(&verified, lock)?;
+        self.record_approval(approval, Some((manifest, signature, lock)))
+    }
+
+    fn record_approval(
+        &self,
+        approval: &DirectDeploymentApproval,
+        metadata: Option<(&str, &[u8], Option<&str>)>,
+    ) -> Result<()> {
+        let digest = approval.digest().map_err(anyhow::Error::msg)?;
+        self.placement_tx(|tx| {
+            let service = load_service(tx, approval.volume.service_id)?;
+            check_assignment(tx, &service, approval)?;
+            ensure!(!tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_releases WHERE service_id=?1)
+                     OR EXISTS(SELECT 1 FROM pool_authorizations WHERE pool_id=?2)",
+                params![service.id.to_string(), approval.volume.pool_id.to_string()],
+                |row| row.get::<_, bool>(0),
+            )?, "legacy authorization cannot be replaced by direct Test approval");
+            if let Some(prior) = current_row(tx, service.id)? {
+                if approval == &prior.approval && prior.active {
+                    if let Some((_, _, lock)) = metadata {
+                        let existing_lock: Option<String> = tx.query_row(
+                            "SELECT manifest_lock FROM direct_deployment_metadata WHERE service_id=?1",
+                            [service.id.to_string()],
+                            |row| row.get(0),
+                        ).optional()?.flatten();
+                        ensure!(
+                            existing_lock.as_deref() == lock,
+                            "direct deployment metadata differs from current approval"
+                        );
+                    }
+                    return Ok(());
+                }
+                ensure!(
+                    approval.deployment.generation > prior.approval.deployment.generation
+                        && prior.approval.volume == approval.volume,
+                    "stale approval or different fresh volume binding"
+                );
+            }
+            ensure!(matches!(service.state.as_str(), "stopped" | "available"),
+                "stop the Service before changing direct approval");
+            ensure!(!tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?1 AND state!='released')",
+                [approval.volume.pool_id.to_string()],
+                |row| row.get::<_, bool>(0),
+            )?, "drain the current accelerator before changing approval");
+            tx.execute(
+                "INSERT INTO direct_deployment_approvals(service_id,pool_id,generation,digest,document,state,previous_revision)
+                 VALUES(?1,?2,?3,?4,?5,'active',?6)
+                 ON CONFLICT(service_id) DO UPDATE SET generation=excluded.generation,digest=excluded.digest,
+                     document=excluded.document,state='active',previous_revision=excluded.previous_revision",
+                params![service.id.to_string(), approval.volume.pool_id.to_string(), approval.deployment.generation,
+                    digest.as_slice(), serde_json::to_string(approval)?, service.revision],
+            )?;
+            if let Some((manifest, signature, lock)) = metadata {
+                tx.execute(
+                    "INSERT INTO direct_deployment_metadata(service_id,manifest,signature,manifest_lock)
+                     VALUES(?1,?2,?3,?4) ON CONFLICT(service_id) DO UPDATE SET manifest=excluded.manifest,
+                     signature=excluded.signature,manifest_lock=excluded.manifest_lock",
+                    params![service.id.to_string(), manifest, signature, lock],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn direct_test_runtime_metadata(
+        &self,
+        service: Uuid,
+        operation: Uuid,
+        revision: u64,
+    ) -> Result<DirectDeploymentMetadata> {
+        self.read_tx(|tx| {
+            let (approval, _) = current_approval(tx, service, operation, revision)?;
+            let (manifest, signature, manifest_lock) = tx.query_row(
+                "SELECT manifest,signature,manifest_lock FROM direct_deployment_metadata WHERE service_id=?1",
+                [service.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            Ok(DirectDeploymentMetadata { approval, manifest, signature, manifest_lock })
+        })
+    }
+
+    /// Recheck approval, assignment and operation against one authority snapshot.
+    pub fn current_direct_test_deployment(&self, task: &Task) -> Result<DirectDeploymentApproval> {
+        self.read_tx(|tx| {
+            let (approval, action) =
+                current_approval(tx, task.service_id, task.operation_id, task.revision)?;
+            ensure!(
+                approval.matches_task(task) && action == task.action,
+                "no current direct deployment approval for this operation"
+            );
+            Ok(approval)
+        })
+    }
+
+    pub(crate) fn direct_test_deployment_for_agent(
+        &self,
+        pool: Uuid,
+        fingerprint: &str,
+        spki: [u8; 32],
+        query: DirectDeploymentQuery,
+    ) -> Result<DirectDeploymentResponse> {
+        query.check().map_err(anyhow::Error::msg)?;
+        self.read_tx(|tx| {
+            check_agent(tx, pool, fingerprint, spki)?;
+            let (approval, _) =
+                current_approval(tx, query.service_id, query.operation_id, query.revision)?;
+            ensure!(
+                approval.volume.pool_id == pool && approval.volume.agent_spki_sha256 == spki,
+                "unrelated direct deployment scope"
+            );
+            Ok(DirectDeploymentResponse { approval, query })
+        })
+    }
+
+    pub(crate) fn fresh_test_volume_for_agent(
+        &self,
+        pool: Uuid,
+        certificate: &str,
+        spki: [u8; 32],
+        query: FreshVolumeQuery,
+    ) -> Result<FreshVolumeResponse> {
+        self.read_tx(|tx| {
+            check_agent(tx, pool, certificate, spki)?;
+            let binding = fresh_test_pool(tx, pool)?.context("fresh volume not approved")?;
+            let response = FreshVolumeResponse {
+                query: query.clone(),
+                binding,
+            };
+            ensure!(
+                response.matches_query(&query, pool, spki),
+                "unrelated fresh volume scope"
+            );
+            Ok(response)
+        })
+    }
+
+    /// Fence the exact approved generation without reviving any older one.
+    pub fn revoke_direct_test_deployment(&self, service: Uuid, digest: [u8; 32]) -> Result<()> {
+        self.placement_tx(|tx| {
+            ensure!(tx.execute(
+                "UPDATE direct_deployment_approvals SET state='revoked' WHERE service_id=?1 AND digest=?2",
+                params![service.to_string(), digest.as_slice()],
+            )? == 1, "unknown direct deployment approval");
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{
+        Action, Artifact, Backend, Capacity, Deployment, Package, Poll, Resources,
+    };
+    use crate::store::{begin_operation, insert_service, now, save_operation, save_service};
+    use actr_protocol::verifier::{
+        compute::execution::Deployment as ComputeDeployment, hash_bytes,
+    };
+    use asp_protocol::authorization::FreshVolumeBinding;
+    use asp_protocol::local::Release;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use ed25519_dalek::SigningKey;
+
+    fn fixture() -> Result<(tempfile::TempDir, Store, DirectDeploymentApproval)> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(&directory.path().join("store.db"))?;
+        let pool = Uuid::new_v4();
+        let resources = Resources::for_profile("actr.container/1");
+        let capacity = Capacity {
+            backend: Backend::Vm,
+            architecture: "x86_64".into(),
+            cpu_millis: resources.cpu_millis,
+            memory_bytes: resources.memory_bytes,
+            storage_bytes: resources.storage_bytes,
+            profiles: vec!["actr.container/1".into()],
+            storage_class: None,
+            kubernetes: None,
+        };
+        let archive = [7; 32];
+        let publisher = SigningKey::from_bytes(&[15; 32]).verifying_key().to_bytes();
+        let service = store.placement_tx(|tx| {
+            tx.execute("INSERT INTO pools VALUES (?1,'Test pool','certificate',1,?2,?3)",
+                params![pool.to_string(), serde_json::to_string(&capacity)?, now()])?;
+            let package = Package {
+                name: "Service".into(), profile: "actr.container/1".into(), front: None, publisher_id: None,
+                service: Artifact { sha256: hex::encode(archive), actor_type: "test.example/service@1.0.0".into(),
+                    public_key: STANDARD.encode(publisher), key_id: actr_pack::compute_key_id(&publisher) },
+            };
+            let mut service = insert_service(tx, package.clone(), "Service".into())?;
+            let deployment: Deployment = serde_json::from_value(serde_json::json!({
+                "package": package, "package_ref":"backend", "realm":"app-1@test.example",
+                "issuer":"https://test.example/issuer", "signaling":"wss://test.example/signal",
+                "ice_urls":[], "service_href":"https://test.example/service.actr", "open_join":false,
+                "profile_sequence":1, "realm_profile":"approved fixture profile",
+                "cpu_millis":resources.cpu_millis, "memory_bytes":resources.memory_bytes,
+                "storage_bytes":resources.storage_bytes,
+            }))?;
+            service.deployment = Some(deployment.clone());
+            service.pool_id = Some(pool);
+            service.realm = Some(deployment.realm.clone());
+            service.state = "stopped".into();
+            save_service(tx, &service)?;
+            Ok(service.id)
+        })?;
+        let poll = Poll {
+            capacity,
+            reports: vec![],
+            observations: vec![],
+            busy: true,
+            managed_service_invite_v1: false,
+            fresh_asp_deployment_v1: false,
+        };
+        store.record_poll(pool, "certificate", Some([3; 32]), &poll)?;
+        let mut deployment = ComputeDeployment {
+            package_ref: "backend".into(),
+            realm: "app-1@test.example".into(),
+            service,
+            pool,
+            release: [4; 32],
+            profile: hash_bytes(b"approved fixture profile"),
+            profile_sequence: 1,
+            archive,
+            manifest: [5; 32],
+            model: [6; 32],
+            guest: [8; 32],
+            reference: [9; 32],
+            hardware_profile: [10; 32],
+            inventory: [11; 32],
+            device: [12; 32],
+            launcher: SigningKey::from_bytes(&[13; 32]).verifying_key().to_bytes(),
+            verifier: SigningKey::from_bytes(&[14; 32]).verifying_key().to_bytes(),
+            generation: 1,
+        };
+        let release = Release {
+            audience: "test.example".into(),
+            pool_id: pool,
+            service_id: service,
+            package_ref: deployment.package_ref.clone(),
+            issued_ms: 1,
+            generation: deployment.generation,
+            policy: actr_protocol::verifier::compute::POLICY_VERSION.into(),
+            public_only: true,
+            guest_log: false,
+            package: store.service(service)?.package,
+            size: 1 << 20,
+            resources,
+            manifest_sha256: hex::encode(deployment.manifest),
+            oci_sha256: hex::encode([18; 32]),
+            rpc_sha256: hex::encode([19; 32]),
+            model_sha256: hex::encode(deployment.model),
+            hardware_profile_sha256: hex::encode(deployment.hardware_profile),
+        };
+        deployment.release = release.digest()?;
+        let volume = FreshVolumeBinding {
+            pool_id: pool,
+            service_id: service,
+            agent_spki_sha256: [3; 32],
+            host_identity_sha256: [2; 32],
+            rootfs_sha256: [1; 32],
+            filesystem_uuid: Uuid::new_v4(),
+            partition_uuid: Uuid::new_v4(),
+            bytes: resources.storage_bytes,
+            free_bytes: resources.storage_bytes,
+        };
+        store.register_fresh_test_pool(&volume)?;
+        Ok((
+            directory,
+            store,
+            DirectDeploymentApproval {
+                volume,
+                deployment,
+                release,
+            },
+        ))
+    }
+
+    fn claim(store: &Store, service: Uuid) -> Result<Task> {
+        store.placement_tx(|tx| {
+            let mut service = load_service(tx, service)?;
+            let mut operation = begin_operation(tx, &mut service, Action::Start)?;
+            operation.claimed = true;
+            operation.phase = Phase::Running;
+            save_operation(tx, &operation)?;
+            Ok(Task {
+                operation_id: operation.id,
+                pool_id: service.pool_id.unwrap(),
+                service_id: service.id,
+                revision: operation.revision,
+                action: Action::Start,
+                deployment: service.deployment.unwrap(),
+                realm_client: None,
+                agent_redeems_invite: false,
+            })
+        })
+    }
+
+    fn stop(store: &Store, service: Uuid) -> Result<()> {
+        store.placement_tx(|tx| {
+            let mut service = load_service(tx, service)?;
+            let mut operation = begin_operation(tx, &mut service, Action::Stop)?;
+            operation.phase = Phase::Succeeded;
+            save_operation(tx, &operation)?;
+            service.state = "stopped".into();
+            save_service(tx, &service)
+        })
+    }
+
+    #[test]
+    fn direct_approval_is_current_only_for_the_bound_placement_and_operation() -> Result<()> {
+        let (directory, store, approval) = fixture()?;
+        let service = approval.volume.service_id;
+        let unapproved = claim(&store, service)?;
+        assert!(store.current_direct_test_deployment(&unapproved).is_err());
+        stop(&store, service)?;
+        let mut wrong = approval.clone();
+        wrong.volume.agent_spki_sha256 = [2; 32];
+        assert!(store.record_approval(&wrong, None).is_err());
+        let legacy = asp_protocol::authorization::PoolAuthorization {
+            sequence: 1,
+            storage: "e30=".into(),
+            workload: None,
+            deployment: None,
+        };
+        assert!(
+            store
+                .publish_pool_authorization(approval.volume.pool_id, &legacy)
+                .is_err()
+        );
+        store.record_approval(&approval, None)?;
+        let task = claim(&store, service)?;
+        let reader = Store::open_read_only(&directory.path().join("store.db"))?;
+        assert_eq!(reader.current_direct_test_deployment(&task)?, approval);
+        for stale in [
+            Task {
+                revision: task.revision + 1,
+                ..task.clone()
+            },
+            Task {
+                operation_id: Uuid::new_v4(),
+                ..task.clone()
+            },
+            Task {
+                action: Action::Restart,
+                ..task.clone()
+            },
+        ] {
+            assert!(reader.current_direct_test_deployment(&stale).is_err());
+        }
+        assert!(
+            store
+                .revoke_direct_test_deployment(task.service_id, [8; 32])
+                .is_err()
+        );
+        store.revoke_direct_test_deployment(
+            task.service_id,
+            approval.digest().map_err(anyhow::Error::msg)?,
+        )?;
+        assert!(reader.current_direct_test_deployment(&task).is_err());
+        assert!(store.record_approval(&approval, None).is_err());
+        stop(&store, service)?;
+        let mut replacement = approval;
+        replacement.deployment.generation += 1;
+        replacement.release.generation = replacement.deployment.generation;
+        replacement.deployment.release = replacement.release.digest()?;
+        let mut other_volume = replacement.clone();
+        other_volume.volume.partition_uuid = Uuid::new_v4();
+        assert!(store.record_approval(&other_volume, None).is_err());
+        store.record_approval(&replacement, None)?;
+        assert!(reader.current_direct_test_deployment(&task).is_err());
+        let next = claim(&store, service)?;
+        assert_eq!(reader.current_direct_test_deployment(&next)?, replacement);
+        Ok(())
+    }
+}

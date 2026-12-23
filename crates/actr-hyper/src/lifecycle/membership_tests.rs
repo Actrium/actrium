@@ -184,6 +184,34 @@ async fn soft_renew_advances_publication_revision_without_bumping_session_genera
 }
 
 #[tokio::test]
+async fn externally_reissued_credential_reaches_the_membership_watch() {
+    let actr_id = actr(1);
+    let state = session(&actr_id, 1, true);
+    let shutdown = CancellationToken::new();
+    let (controller, handle) = controller(
+        &actr_id,
+        state.clone(),
+        "http://127.0.0.1:1".into(),
+        Arc::new(|_| {}),
+        shutdown.clone(),
+    );
+    let mut published = handle.credential_rx();
+    let task = spawn_membership_controller(controller);
+    let mut replacement = state.snapshot().await;
+    replacement.generation = 2;
+    replacement.credential = credential_for_actr(&actr_id, 9, 4_000_000_000);
+    state.commit_hard_rebind(replacement).await;
+    tokio::time::timeout(Duration::from_secs(1), published.changed())
+        .await
+        .expect("reissued credential was not published")
+        .unwrap();
+    assert_eq!(published.borrow().credential.key_id, 9);
+    assert_eq!(published.borrow().revision, 2);
+    shutdown.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn concurrent_same_revision_reports_do_one_reissue() {
     let actr_id = actr(1);
     let mut server = mockito::Server::new_async().await;

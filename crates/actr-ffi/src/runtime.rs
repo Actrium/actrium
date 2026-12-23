@@ -907,10 +907,12 @@ impl ActrRefWrapper {
 
     /// Prepare a reliable RPC channel without invoking a business operation.
     pub async fn prepare_peer_rpc(&self, target: ActrId, timeout_ms: i64) -> ActrResult<()> {
+        let peer = target.into();
         self.inner
-            .prepare_peer_rpc(&target.into(), timeout_ms)
+            .prepare_peer_rpc(&peer, timeout_ms)
             .await
-            .map_err(ActrError::from)
+            .map_err(ActrError::from)?;
+        Ok(())
     }
 
     /// Trigger shutdown.
@@ -1020,12 +1022,13 @@ impl ActrRefWrapper {
         request_payload: Vec<u8>,
         timeout_ms: i64,
     ) -> ActrResult<Vec<u8>> {
+        let peer = target.into();
         let response = self
             .inner
             .app_context()
             .await
             .call_raw(
-                &Dest::Peer(target.into()),
+                &Dest::Peer(peer),
                 route_key,
                 actr_protocol::PayloadType::RpcReliable,
                 Bytes::from(request_payload),
@@ -1199,9 +1202,10 @@ async fn new_from_front_inner(
             .await
             .map_err(|e| ActrError::Config { msg: e.to_string() })?;
         crate::logger::init_observability(init.runtime_config().observability.clone());
+        let service_type: actr_protocol::ActrType = service_type.into();
         let attached = Box::pin(init.attach_front_with_events(
             &WorkloadPackage::new(front_archive),
-            &service_type.into(),
+            &service_type,
             event_router.clone(),
         ))
         .await

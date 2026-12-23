@@ -11,6 +11,8 @@
 mod backoff;
 pub(crate) mod correlation;
 mod dest_transport;
+pub(crate) use dest_transport::DestTransport;
+pub(crate) use secure_channel::RpcPin;
 mod error;
 pub(crate) mod handover;
 mod host_transport;

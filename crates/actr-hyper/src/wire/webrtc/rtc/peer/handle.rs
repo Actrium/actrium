@@ -35,6 +35,102 @@ pub(crate) enum ControllerGone {
 
 type OutboundMediaWriters = HashMap<String, (u64, Arc<OutboundTrackWriter>)>;
 
+#[derive(Clone, Copy)]
+struct PinnedRtcTransport {
+    transport_epoch: u64,
+    pc_generation: u64,
+    ice_generation: u64,
+}
+
+impl PinnedRtcTransport {
+    fn capture(snapshot: &RtcPeerSnapshot) -> Self {
+        Self {
+            transport_epoch: snapshot.transport_epoch,
+            pc_generation: snapshot.pc_generation,
+            ice_generation: snapshot.ice_generation,
+        }
+    }
+
+    fn matches(self, snapshot: &RtcPeerSnapshot) -> bool {
+        snapshot.sendable
+            && snapshot.transport_epoch == self.transport_epoch
+            && snapshot.pc_generation == self.pc_generation
+            && snapshot.ice_generation == self.ice_generation
+    }
+}
+
+fn pin_failure(error: crate::transport::NetworkError, uncertain: bool) -> RtcSendError {
+    match (error, uncertain) {
+        (crate::transport::NetworkError::CredentialExpired(_), false) => {
+            RtcSendError::PinnedExpired
+        }
+        (crate::transport::NetworkError::CredentialExpired(_), true) => {
+            RtcSendError::PinnedExpiredUncertain
+        }
+        (_, false) => RtcSendError::PinnedRejected,
+        (_, true) => RtcSendError::PinnedRejectedUncertain,
+    }
+}
+
+fn check_rtc_pin(
+    pin: &crate::transport::RpcPin,
+    secure: &crate::transport::SecureCell,
+    expected_epoch: u64,
+    uncertain: bool,
+) -> Result<(), RtcSendError> {
+    let rejected = || {
+        if uncertain {
+            RtcSendError::PinnedRejectedUncertain
+        } else {
+            RtcSendError::PinnedRejected
+        }
+    };
+    if secure.epoch() != expected_epoch {
+        return Err(rejected());
+    }
+    pin.check(secure.verified_peer())
+        .map_err(|error| pin_failure(error, uncertain))?;
+    if secure.epoch() != expected_epoch {
+        return Err(rejected());
+    }
+    Ok(())
+}
+
+fn rtc_pin_remaining(
+    pin: &crate::transport::RpcPin,
+    uncertain: bool,
+) -> Result<std::time::Duration, RtcSendError> {
+    // Keep the deadline on the same nondecreasing clock as RpcPin::check,
+    // but fail closed if wall time cannot be represented at all.
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| {
+            if uncertain {
+                RtcSendError::PinnedRejectedUncertain
+            } else {
+                RtcSendError::PinnedRejected
+            }
+        })?;
+    let now = actr_protocol::verifier::now_ms();
+    pin.not_after_ms
+        .min(
+            pin.channel
+                .peer_credential_expires_at_epoch_secs
+                .saturating_mul(1000),
+        )
+        .checked_sub(now)
+        .filter(|remaining| *remaining > 0)
+        .map(std::time::Duration::from_millis)
+        // An untrusted extreme deadline must not overflow the audited timer's
+        // Instant arithmetic. The timer may reject early but never extends a pin.
+        .map(|remaining| remaining.min(std::time::Duration::from_secs(24 * 60 * 60)))
+        .ok_or(if uncertain {
+            RtcSendError::PinnedExpiredUncertain
+        } else {
+            RtcSendError::PinnedExpired
+        })
+}
+
 /// A cheap, cloneable handle to one peer's controller.
 #[derive(Clone)]
 pub(crate) struct RtcPeerControllerHandle {
@@ -273,7 +369,7 @@ impl RtcPeerControllerHandle {
         payload: bytes::Bytes,
     ) -> Result<(), RtcSendError> {
         let permit = self.permit_for(lane, self.snapshot().pc_generation).await?;
-        self.send_with_permit(&permit, payload, false).await
+        self.send_with_permit(&permit, payload, false, None).await
     }
 
     /// Latency-first non-blocking send (RFC: "the latency-first Lane MAY fail
@@ -286,7 +382,7 @@ impl RtcPeerControllerHandle {
         payload: bytes::Bytes,
     ) -> Result<(), RtcSendError> {
         let permit = self.permit_for(lane, self.snapshot().pc_generation).await?;
-        self.send_with_permit(&permit, payload, true).await
+        self.send_with_permit(&permit, payload, true, None).await
     }
 
     /// Internal send seam carrying delivery progress to the transport layer.
@@ -300,10 +396,75 @@ impl RtcPeerControllerHandle {
         non_blocking: bool,
     ) -> RtcSendAttempt {
         let result = match self.permit_for(lane, generation).await {
-            Ok(permit) => self.send_with_permit(&permit, payload, non_blocking).await,
+            Ok(permit) => {
+                self.send_with_permit(&permit, payload, non_blocking, None)
+                    .await
+            }
             Err(error) => Err(error),
         };
         RtcSendAttempt::from_result(result)
+    }
+
+    /// Send only on the authenticated PC and evidence captured by the caller.
+    /// Waiting for a lazy lane and writing every fragment share one deadline.
+    pub(crate) async fn send_pinned_with_progress(
+        &self,
+        lane: LaneKind,
+        generation: u64,
+        payload: bytes::Bytes,
+        non_blocking: bool,
+        pin: &crate::transport::RpcPin,
+    ) -> RtcSendAttempt {
+        let channel = pin.channel.as_ref();
+        let secure = self.security.security(generation);
+        let epoch = secure.epoch();
+        let transport = PinnedRtcTransport::capture(&self.snapshot());
+        let result = async {
+            if channel.channel_generation != generation
+                || channel.transport_kind != "webrtc"
+                || transport.pc_generation != generation
+                || !transport.matches(&self.snapshot())
+            {
+                return Err(RtcSendError::PinnedRejected);
+            }
+            check_rtc_pin(pin, &secure, epoch, false)?;
+            let remaining = rtc_pin_remaining(pin, false)?;
+            let permit = tokio::select! {
+                biased;
+                _ = secure.wait_after(epoch) => return Err(RtcSendError::PinnedRejected),
+                _ = self.wait_for_pinned_transport_change(transport) => return Err(RtcSendError::PinnedRejected),
+                _ = crate::timer::sleep(crate::timer::ids::RTC_PINNED_SEND_DEADLINE, remaining) => {
+                    return Err(RtcSendError::PinnedExpired);
+                }
+                result = self.permit_for(lane, generation) => match result {
+                    Ok(permit) => permit,
+                    Err(error) => {
+                        check_rtc_pin(pin, &secure, epoch, false)?;
+                        return Err(error);
+                    }
+                },
+            };
+            check_rtc_pin(pin, &secure, epoch, false)?;
+            if !transport.matches(&self.snapshot()) {
+                return Err(RtcSendError::PinnedRejected);
+            }
+            self.send_with_permit(&permit, payload, non_blocking, Some((pin, epoch, transport)))
+                .await
+        }
+        .await;
+        RtcSendAttempt::from_result(result)
+    }
+
+    async fn wait_for_pinned_transport_change(&self, expected: PinnedRtcTransport) {
+        let mut snapshots = self.subscribe();
+        loop {
+            if !expected.matches(&snapshots.borrow_and_update()) {
+                return;
+            }
+            if snapshots.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     /// Run a send against a validated permit: `send`/`try_send`, mapping a
@@ -321,12 +482,23 @@ impl RtcPeerControllerHandle {
         permit: &super::send::SendPermit,
         payload: bytes::Bytes,
         non_blocking: bool,
+        pin: Option<(&crate::transport::RpcPin, u64, PinnedRtcTransport)>,
     ) -> Result<(), RtcSendError> {
         use crate::transport::{DC_MAX_PAYLOAD_SIZE, FRAGMENT_HEADER_SIZE, encode_fragment_header};
         let secure = self.security.security(permit.generation());
         let epoch = secure.epoch();
         if !secure.is_io_sendable() || !permit.is_valid(self.snapshot().pc_generation) {
-            return Err(RtcSendError::ConnectionNotReady);
+            return Err(if pin.is_some() {
+                RtcSendError::PinnedRejected
+            } else {
+                RtcSendError::ConnectionNotReady
+            });
+        }
+        if let Some((pin, expected_epoch, transport)) = pin {
+            check_rtc_pin(pin, &secure, expected_epoch, false)?;
+            if !transport.matches(&self.snapshot()) {
+                return Err(RtcSendError::PinnedRejected);
+            }
         }
 
         // Shared outbound cap: the receiver's reassembly rejects anything
@@ -336,17 +508,35 @@ impl RtcPeerControllerHandle {
             return Err(RtcSendError::MessageTooLarge);
         }
 
-        let send_frame = |frame| async {
-            tokio::select! {
-                biased;
-                _ = secure.wait_after(epoch) => Err(RtcSendError::DataChunkDeliveryUncertain),
-                result = async {
+        let send_frame = |frame, sent_any| {
+            let secure = &secure;
+            async move {
+                let send = async {
                     if non_blocking {
                         permit.channel().try_send(frame).await
                     } else {
                         permit.channel().send(frame).await
                     }
-                } => Ok(result),
+                };
+                if let Some((pin, _, transport)) = pin {
+                    let remaining = rtc_pin_remaining(pin, sent_any)?;
+                    tokio::select! {
+                        biased;
+                        _ = secure.wait_after(epoch) => Err(RtcSendError::PinnedRejectedUncertain),
+                        _ = self.wait_for_pinned_transport_change(transport) => Err(RtcSendError::PinnedRejectedUncertain),
+                        _ = permit.cancelled() => Err(RtcSendError::PinnedRejectedUncertain),
+                        _ = crate::timer::sleep(crate::timer::ids::RTC_PINNED_SEND_DEADLINE, remaining) => {
+                            Err(RtcSendError::PinnedExpiredUncertain)
+                        }
+                        result = send => Ok(result),
+                    }
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = secure.wait_after(epoch) => Err(RtcSendError::DataChunkDeliveryUncertain),
+                        result = send => Ok(result),
+                    }
+                }
             }
         };
         let msg_id = self.msg_id_counter.fetch_add(1, Ordering::Relaxed);
@@ -358,7 +548,15 @@ impl RtcPeerControllerHandle {
             encode_fragment_header(&mut buf, msg_id, 0, 1);
             buf.extend_from_slice(&payload);
             let frame = bytes::BytesMut::from(&buf[..]);
-            let result = send_frame(frame).await?;
+            if let Some((pin, expected_epoch, transport)) = pin {
+                check_rtc_pin(pin, &secure, expected_epoch, false)?;
+                if !permit.is_valid(self.snapshot().pc_generation)
+                    || !transport.matches(&self.snapshot())
+                {
+                    return Err(RtcSendError::PinnedRejected);
+                }
+            }
+            let result = send_frame(frame, false).await?;
             match result {
                 Ok(()) => Ok(()),
                 Err(e) => Err(self.map_send_outcome(permit, e, false).await),
@@ -381,10 +579,57 @@ impl RtcPeerControllerHandle {
                 "RTC fragmenting message"
             );
             for (frag_index, chunk) in payload.chunks(DC_MAX_PAYLOAD_SIZE).enumerate() {
-                let ready_state = permit.channel().ready_state().await;
+                let ready_state = if let Some((pin, expected_epoch, transport)) = pin {
+                    check_rtc_pin(pin, &secure, expected_epoch, sent_any)?;
+                    let remaining = rtc_pin_remaining(pin, sent_any)?;
+                    tokio::select! {
+                        biased;
+                        _ = secure.wait_after(epoch) => {
+                            return Err(if sent_any {
+                                RtcSendError::PinnedRejectedUncertain
+                            } else {
+                                RtcSendError::PinnedRejected
+                            });
+                        }
+                        _ = self.wait_for_pinned_transport_change(transport) => {
+                            return Err(if sent_any {
+                                RtcSendError::PinnedRejectedUncertain
+                            } else {
+                                RtcSendError::PinnedRejected
+                            });
+                        }
+                        _ = permit.cancelled() => {
+                            return Err(if sent_any {
+                                RtcSendError::PinnedRejectedUncertain
+                            } else {
+                                RtcSendError::PinnedRejected
+                            });
+                        }
+                        _ = crate::timer::sleep(crate::timer::ids::RTC_PINNED_SEND_DEADLINE, remaining) => {
+                            return Err(if sent_any {
+                                RtcSendError::PinnedExpiredUncertain
+                            } else {
+                                RtcSendError::PinnedExpired
+                            });
+                        }
+                        state = permit.channel().ready_state() => state,
+                    }
+                } else {
+                    permit.channel().ready_state().await
+                };
                 let generation_current = permit.is_valid(self.snapshot().pc_generation)
                     && secure.epoch() == epoch
                     && secure.is_io_sendable();
+                if let Some((pin, expected_epoch, transport)) = pin {
+                    check_rtc_pin(pin, &secure, expected_epoch, sent_any)?;
+                    if !generation_current || !transport.matches(&self.snapshot()) {
+                        return Err(if sent_any {
+                            RtcSendError::PinnedRejectedUncertain
+                        } else {
+                            RtcSendError::PinnedRejected
+                        });
+                    }
+                }
                 let channel_open = matches!(
                     ready_state,
                     Ok(webrtc::data_channel::RTCDataChannelState::Open)
@@ -419,7 +664,7 @@ impl RtcPeerControllerHandle {
                 encode_fragment_header(&mut buf, msg_id, frag_index as u16, total_frags);
                 buf.extend_from_slice(chunk);
                 let frame = bytes::BytesMut::from(&buf[..]);
-                let result = send_frame(frame).await?;
+                let result = send_frame(frame, sent_any).await?;
                 if let Err(e) = result {
                     return Err(self.map_send_outcome(permit, e, sent_any).await);
                 }

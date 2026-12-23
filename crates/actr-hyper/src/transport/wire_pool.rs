@@ -701,6 +701,39 @@ impl WirePool {
         self.webrtc_lifecycle.read().await.as_ref() == Some(expected)
     }
 
+    /// Retire a settled RTC slot while keeping an independent WebSocket.
+    /// A stale event or an unsettled RTC attempt leaves the pool untouched.
+    pub(crate) async fn keep_websocket_on_webrtc_retirement(
+        &self,
+        expected: &WebRtcTransportLifecycle,
+    ) -> bool {
+        let mut slots = self.connections.write().await;
+        let fallback_live = match &slots[ConnType::WebSocket.as_index()] {
+            Some(WireStatus::Ready(wire)) => !wire.is_transport_terminal(),
+            Some(WireStatus::Connecting(_)) => true,
+            _ => false,
+        };
+        if !fallback_live {
+            return false;
+        }
+        let index = ConnType::WebRTC.as_index();
+        let handle = match &slots[index] {
+            Some(WireStatus::Ready(handle) | WireStatus::Failed(handle)) => handle,
+            _ => return false,
+        };
+        let lifecycle = match handle.webrtc_transport_lifecycle() {
+            Some(live) => Some(live),
+            None => self.webrtc_lifecycle.read().await.clone(),
+        };
+        if lifecycle.as_ref() != Some(expected) {
+            return false;
+        }
+        slots[index] = Some(WireStatus::Failed(handle.clone()));
+        drop(slots);
+        Self::broadcast_ready_connections(&self.connections, &self.ready_tx).await;
+        true
+    }
+
     /// Compare-and-swap close: mark a connection as Failed **only if** the
     /// current ready wire still carries the expected identity.
     ///

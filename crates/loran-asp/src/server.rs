@@ -18,7 +18,9 @@ use crate::{
     },
     publishers::{ConsolePublishers, PublisherSummary, PublisherTrust, RegisterPublisher, Release},
     store::{ApplicationService, Operation, Pool, Service, Store, now},
-    tls::{Listener, PackageProgress, PeerCertificate, digest, new_client_certificate},
+    tls::{
+        Listener, PackageProgress, PeerCertificate, PeerSpkiSha256, digest, new_client_certificate,
+    },
 };
 use actr_protocol::realm_membership::MembershipRequest;
 use anyhow::{Context, Result, ensure};
@@ -375,10 +377,26 @@ fn router(state: Shared) -> Router {
             post(accept_dispatch),
         )
         .merge(prepositioned::routes())
+        .route(
+            "/v1/authority/check",
+            post(check_authority).layer(axum::extract::DefaultBodyLimit::max(1024)),
+        )
         .route("/v1/agent/enroll", post(enroll))
         .route("/v1/agent/{id}/renew", post(renew_enrollment))
         .route("/v1/agent/{id}/poll", post(poll))
         .route("/v1/agent/{id}/authorizations", get(pool_authorization))
+        .route(
+            "/v1/agent/{id}/fresh-volume",
+            post(fresh_volume_for_agent).layer(axum::extract::DefaultBodyLimit::max(2048)),
+        )
+        .route(
+            "/v1/agent/{id}/direct-deployment",
+            post(direct_deployment_for_agent).layer(axum::extract::DefaultBodyLimit::max(2048)),
+        )
+        .route(
+            "/v1/agent/{id}/accelerator/{op}",
+            post(accelerator_for_agent).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .route(
             "/v1/agent/{id}/services/{service_id}/redeem",
             post(redeem_service_invite),
@@ -1438,6 +1456,24 @@ async fn publish_pool_authorization(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// The client authenticates the status authority over HTTPS and checks this
+// response against its fresh nonce. The route does not disclose any grants.
+async fn check_authority(
+    State(state): State<Shared>,
+    Json(check): Json<crate::store::authority::GrantCheck>,
+) -> Api<Response> {
+    let denied = || ApiError(StatusCode::FORBIDDEN, "No current authorization".into());
+    if check.nonce.len() != 64 || !check.nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(denied());
+    }
+    let nonce = check.nonce.clone();
+    tokio::task::spawn_blocking(move || state.store.check_grants(&check))
+        .await
+        .map_err(|_| denied())?
+        .map_err(|_| denied())?;
+    Ok(([(axum::http::header::CACHE_CONTROL, "no-store")], nonce).into_response())
+}
+
 async fn pool_authorization(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
@@ -1459,6 +1495,87 @@ async fn pool_authorization(
         Json(delivery),
     )
         .into_response())
+}
+
+async fn direct_deployment_for_agent(
+    State(state): State<Shared>,
+    RoutePath(pool): RoutePath<Uuid>,
+    Extension(peer): Extension<PeerCertificate>,
+    spki: Option<Extension<PeerSpkiSha256>>,
+    Json(query): Json<asp_protocol::authorization::DirectDeploymentQuery>,
+) -> Api<Json<asp_protocol::authorization::DirectDeploymentResponse>> {
+    let denied = || {
+        ApiError(
+            StatusCode::FORBIDDEN,
+            "No current deployment approval".into(),
+        )
+    };
+    let (Some(fingerprint), Some(Extension(spki))) = (peer.0, spki) else {
+        return Err(denied());
+    };
+    let approval = tokio::task::spawn_blocking(move || {
+        state
+            .store
+            .direct_test_deployment_for_agent(pool, &fingerprint, spki.0, query)
+    })
+    .await
+    .map_err(|_| denied())?
+    .map_err(|_| denied())?;
+    Ok(Json(approval))
+}
+
+async fn accelerator_for_agent(
+    State(state): State<Shared>,
+    RoutePath((pool, op)): RoutePath<(Uuid, String)>,
+    Extension(peer): Extension<PeerCertificate>,
+    spki: Option<Extension<PeerSpkiSha256>>,
+    Json(request): Json<asp_protocol::accelerator::AgentSlotRequest>,
+) -> Api<Json<asp_protocol::accelerator::AgentSlotResponse>> {
+    let denied = || {
+        ApiError(
+            StatusCode::FORBIDDEN,
+            "Accelerator transition refused".into(),
+        )
+    };
+    let (Some(fingerprint), Some(Extension(spki))) = (peer.0, spki) else {
+        return Err(denied());
+    };
+    let response = tokio::task::spawn_blocking(move || {
+        state
+            .store
+            .accelerator_for_agent(pool, &fingerprint, spki.0, &op, request)
+    })
+    .await
+    .map_err(|_| denied())?
+    .map_err(|_| denied())?;
+    Ok(Json(response))
+}
+
+async fn fresh_volume_for_agent(
+    State(state): State<Shared>,
+    RoutePath(pool): RoutePath<Uuid>,
+    Extension(peer): Extension<PeerCertificate>,
+    spki: Option<Extension<PeerSpkiSha256>>,
+    Json(query): Json<asp_protocol::authorization::FreshVolumeQuery>,
+) -> Api<Json<asp_protocol::authorization::FreshVolumeResponse>> {
+    let denied = || {
+        ApiError(
+            StatusCode::FORBIDDEN,
+            "No current fresh volume approval".into(),
+        )
+    };
+    let (Some(fingerprint), Some(Extension(spki))) = (peer.0, spki) else {
+        return Err(denied());
+    };
+    let approval = tokio::task::spawn_blocking(move || {
+        state
+            .store
+            .fresh_test_volume_for_agent(pool, &fingerprint, spki.0, query)
+    })
+    .await
+    .map_err(|_| denied())?
+    .map_err(|_| denied())?;
+    Ok(Json(approval))
 }
 
 #[derive(Deserialize)]
@@ -1848,6 +1965,7 @@ async fn poll(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
     Extension(peer): Extension<PeerCertificate>,
+    spki: Option<Extension<PeerSpkiSha256>>,
     Json(input): Json<Poll>,
 ) -> Api<Json<Option<DeliveredTask>>> {
     let certificate = peer.0.ok_or_else(|| {
@@ -1859,13 +1977,17 @@ async fn poll(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let busy = input.busy;
     let invite_capable = input.managed_service_invite_v1;
+    let direct_capable = input.fresh_asp_deployment_v1;
     {
         let state = state.clone();
         let certificate = certificate.clone();
-        tokio::task::spawn_blocking(move || state.store.record_poll(id, &certificate, &input))
-            .await
-            .map_err(anyhow::Error::from)?
-            .map_err(agent_access_error)?;
+        let spki = spki.map(|Extension(key)| key.0);
+        tokio::task::spawn_blocking(move || {
+            state.store.record_poll(id, &certificate, spki, &input)
+        })
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(agent_access_error)?;
     }
     if busy {
         return Ok(Json(None));
@@ -1881,6 +2003,7 @@ async fn poll(
                     id,
                     &certificate,
                     invite_capable,
+                    direct_capable,
                     state.asp_audience.as_deref(),
                     |task| runtime.block_on(state.admission.offer(task)),
                     |deployment| apply_network_grants(&state.catalog, deployment),

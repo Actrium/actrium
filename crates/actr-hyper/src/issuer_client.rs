@@ -615,25 +615,32 @@ impl IssuerClient {
             }
             let pending = builder.body(body.clone()).send();
 
-            let response = match tokio::task::spawn(pending).await {
-                Ok(Ok(response)) => response,
-                Ok(Err(error)) => {
-                    last_transport_error = Some(format!("HTTP request failed: {error}"));
-                    if retry_control_attempt(deadline, control_attempt_backoff(retry_count)).await {
-                        retry_count = retry_count.saturating_add(1);
-                        continue;
+            // Cancellation must also stop the spawned request; otherwise an
+            // expired proactive attempt can continue sending in the background.
+            let response =
+                match tokio_util::task::AbortOnDropHandle::new(tokio::task::spawn(pending)).await {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(error)) => {
+                        last_transport_error = Some(format!("HTTP request failed: {error}"));
+                        if retry_control_attempt(deadline, control_attempt_backoff(retry_count))
+                            .await
+                        {
+                            retry_count = retry_count.saturating_add(1);
+                            continue;
+                        }
+                        break;
                     }
-                    break;
-                }
-                Err(error) => {
-                    last_transport_error = Some(format!("spawn failed: {error}"));
-                    if retry_control_attempt(deadline, control_attempt_backoff(retry_count)).await {
-                        retry_count = retry_count.saturating_add(1);
-                        continue;
+                    Err(error) => {
+                        last_transport_error = Some(format!("spawn failed: {error}"));
+                        if retry_control_attempt(deadline, control_attempt_backoff(retry_count))
+                            .await
+                        {
+                            retry_count = retry_count.saturating_add(1);
+                            continue;
+                        }
+                        break;
                     }
-                    break;
-                }
-            };
+                };
 
             let status = response.status();
             let retry_after =

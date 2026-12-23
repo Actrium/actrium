@@ -368,6 +368,115 @@ async fn rejected(response: reqwest::Response, status: StatusCode, code: &str) {
     assert_eq!(response.json::<Value>().await.unwrap()["code"], code);
 }
 
+async fn check_rpc_authorization(
+    front: &Reporter,
+    service: &Reporter,
+    profile_sequence: u64,
+    config: &RealmVerifier,
+) {
+    use actr_protocol::verifier::rpc::{self, Channel, Grant, Request};
+
+    let channel = Channel {
+        caller: front.id(),
+        service: service.id(),
+        caller_runtime: "front-instance".into(),
+        service_runtime: "service-instance".into(),
+        transport: "relay".into(),
+        channel_id: "channel-1".into(),
+        caller_key: front.key.verifying_key().to_bytes().to_vec(),
+        service_key: service.key.verifying_key().to_bytes().to_vec(),
+        caller_noise: vec![3; 32],
+        service_noise: vec![4; 32],
+        handshake_hash: vec![5; 32],
+        transcript_digest: vec![6; 32],
+        transport_binding: vec![7; 32],
+        generation: 1,
+    };
+    let mut request = Request {
+        policy_digest: config.policy_bytes().unwrap().to_vec(),
+        profile_sequence,
+        channel: Some(channel),
+        route: "check.Echo.Ping".into(),
+        nonce: vec![8; 32],
+        requester: front.id(),
+        invocation_digest: vec![10; 32],
+    };
+    for (index, endpoint) in [front, service].into_iter().enumerate() {
+        request.nonce[0] = 8 + index as u8;
+        request.requester = endpoint.id();
+        let grant: Grant = decode(
+            endpoint
+                .post(rpc::PATH, endpoint.wrap(rpc::PATH, request.clone()))
+                .await,
+        )
+        .await;
+        let claims = grant.claims.as_ref().unwrap();
+        assert_eq!(claims.request_digest, request.digest().to_vec());
+        assert!(!claims.measured);
+        assert_eq!(claims.authority_digest, claims.profile_digest);
+        assert!(claims.not_after_ms - claims.issued_at_ms <= rpc::MAX_TTL_MS);
+        check_proof(
+            &config.key().unwrap(),
+            &rpc::signing_input(claims).unwrap(),
+            &grant.signature,
+        )
+        .unwrap();
+        assert!(grant.verify(config, &request, claims.issued_at_ms).is_ok());
+        for change in [
+            |value: &mut Request| value.invocation_digest[0] ^= 1,
+            |value: &mut Request| value.channel.as_mut().unwrap().transcript_digest[0] ^= 1,
+            |value: &mut Request| value.route.push('x'),
+        ] {
+            let mut changed = request.clone();
+            change(&mut changed);
+            assert!(grant.verify(config, &changed, claims.issued_at_ms).is_err());
+        }
+    }
+    // A fresh HTTPS envelope cannot replay the previous RPC nonce.
+    rejected(
+        service
+            .post(rpc::PATH, service.wrap(rpc::PATH, request.clone()))
+            .await,
+        StatusCode::UNAUTHORIZED,
+        "UNAUTHENTICATED",
+    )
+    .await;
+    request.nonce[0] += 1;
+    request.requester = front.id();
+    rejected(
+        service
+            .post(rpc::PATH, service.wrap(rpc::PATH, request.clone()))
+            .await,
+        StatusCode::FORBIDDEN,
+        "PERMISSION_DENIED",
+    )
+    .await;
+    request.nonce[0] += 1;
+    request.channel.as_mut().unwrap().service_key[0] ^= 1;
+    rejected(
+        front
+            .post(rpc::PATH, front.wrap(rpc::PATH, request.clone()))
+            .await,
+        StatusCode::CONFLICT,
+        "STATE_CHANGED",
+    )
+    .await;
+    request.nonce[0] += 1;
+    request.requester = service.id();
+    let channel = request.channel.as_mut().unwrap();
+    channel.service_key = service.key.verifying_key().to_bytes().to_vec();
+    std::mem::swap(&mut channel.caller, &mut channel.service);
+    std::mem::swap(&mut channel.caller_key, &mut channel.service_key);
+    rejected(
+        service
+            .post(rpc::PATH, service.wrap(rpc::PATH, request))
+            .await,
+        StatusCode::FORBIDDEN,
+        "PERMISSION_DENIED",
+    )
+    .await;
+}
+
 fn assert_unverified_package(assurance: &ActrAssurance) {
     let claims = assurance.claims.as_ref().unwrap();
     assert_eq!(claims.result, AssuranceResult::Unknown as i32, "{claims:?}");
@@ -967,6 +1076,7 @@ scope = "app_binding"
     let profile = AppProfile::verify(&raw, REALM, &keys).unwrap();
     let config = profile.verifier.unwrap();
     assert_eq!(config.policy_bytes().unwrap(), rules.digest());
+    check_rpc_authorization(&front, &service, profile.sequence, &config).await;
 
     let front_evidence = front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
     // Malicious scoped WASM omitting the effective `host:wasm.data-stream` capability
@@ -1165,27 +1275,39 @@ scope = "app_binding"
     assert_eq!(batch_front, front_ok);
     assert_eq!(batch_service, service_ok);
 
-    // Both instances of the transitively selected worker have independent
-    // signed conclusions. The unlisted instance has a discovery grant but
-    // cannot enter the Verifier batch.
+    // The Service can query a directly selected worker when its ACL permits
+    // the Service. A Front can query a selected replica with its own ACL grant.
     let worker = Reporter::register_with_access(
         &harness,
         REALM,
         &https_service_archive,
         &key,
         label,
-        Some(FRONT),
+        Some(SERVICE),
     )
     .await;
-    let replica = Reporter::register_with_access(
-        &harness,
-        REALM,
-        &https_service_archive,
-        &key,
-        label,
-        Some(FRONT),
+    // Package registration writes the type-wide ACL. Give the replica an
+    // instance rule so it cannot overwrite the worker's Service grant.
+    let replica = Reporter::register(&harness, REALM, &https_service_archive, &key, label).await;
+    let db = platform::storage::db::Database::new(&harness.data_dir)
+        .await
+        .unwrap();
+    let mut tx = db.get_pool().begin().await.unwrap();
+    platform::realm::acl::ActrAcl::save_instance_policy(
+        &mut tx,
+        &replica.identity.actr_id,
+        &Acl {
+            rules: vec![AclRule {
+                from_type: ActrType::from_program_identity(&format!("{PUBLISHER}/{FRONT}@1.0.0"))
+                    .unwrap(),
+                permission: actr_protocol::acl_rule::Permission::Allow as i32,
+                source_realm: Some(actr_protocol::acl_rule::SourceRealm::Realm(REALM.into())),
+            }],
+        },
     )
-    .await;
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
     assert_ne!(worker.id(), replica.id());
     for peer in [&worker, &replica] {
         peer.submit(&peer.evidence(
@@ -1211,16 +1333,14 @@ scope = "app_binding"
     assert_eq!(graph_reply.actrs.len(), 5);
     assert!(matches!(&graph_reply.application_outcome,
         Some(ApplicationUnavailableCode(code)) if code == "MEMBERS_UNCONFIRMED"));
-    for peer in [&worker, &replica] {
-        let assurance = node_assurance(&graph_reply, &peer.id());
-        assert_eq!(
-            verify_actr_assurance(&config, &assurance, &peer.id(), now_ms())
-                .unwrap()
-                .result,
-            AssuranceResult::Uncontrolled as i32,
-        );
-    }
-    let replica_state_digest = node_assurance(&graph_reply, &replica.id())
+    let replica_assurance = node_assurance(&graph_reply, &replica.id());
+    assert_eq!(
+        verify_actr_assurance(&config, &replica_assurance, &replica.id(), now_ms())
+            .unwrap()
+            .result,
+        AssuranceResult::Uncontrolled as i32,
+    );
+    let replica_state_digest = replica_assurance
         .claims
         .unwrap()
         .subject
@@ -1230,20 +1350,38 @@ scope = "app_binding"
         assert!(reply.actrs.iter().any(|row| row.actr_id == id && matches!(&row.outcome,
             Some(actr_assurance_item::Outcome::UnavailableCode(code)) if code == "PERMISSION_DENIED")));
     };
+    denied(&graph_reply, &worker.id());
     denied(&graph_reply, &unscoped_service.id());
-    let db = platform::storage::db::Database::new(&harness.data_dir)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO actr_instance_acl (realm, serial_number, acl) VALUES (?, ?, ?)")
-        .bind(REALM)
-        .bind(replica.identity.actr_id.serial_number as i64)
-        .bind(Acl::default().encode_to_vec())
-        .execute(db.get_pool())
-        .await
-        .unwrap();
+    let service_query = GetApplicationAssuranceRequest {
+        service_actr_id: Some(worker.id()),
+        dependency_actr_ids: vec![replica.id()],
+        ..request.clone()
+    };
+    let service_reply = batch(&service, &service_query).await;
+    assert_eq!(
+        verify_actr_assurance(
+            &config,
+            &node_assurance(&service_reply, &worker.id()),
+            &worker.id(),
+            now_ms()
+        )
+        .unwrap()
+        .result,
+        AssuranceResult::Uncontrolled as i32,
+    );
+    denied(&service_reply, &replica.id());
+    let revoked =
+        sqlx::query("UPDATE actr_instance_acl SET acl = ? WHERE realm = ? AND serial_number = ?")
+            .bind(Acl::default().encode_to_vec())
+            .bind(REALM)
+            .bind(replica.identity.actr_id.serial_number as i64)
+            .execute(db.get_pool())
+            .await
+            .unwrap();
+    assert_eq!(revoked.rows_affected(), 1);
     let graph_reply = batch(&front, &graph_query).await;
     denied(&graph_reply, &replica.id());
-    node_assurance(&graph_reply, &worker.id());
+    denied(&graph_reply, &worker.id());
     let denied_detail = GetActrAssuranceRequest {
         scope: None,
         actr_id: replica.id(),
@@ -1375,9 +1513,11 @@ scope = "app_binding"
 
     // Text alone permits a light-green Front, while net.https makes the Service red.
     // Both declarations must still match their signed packages.
+    let mut red_front_package = selected(UI_FRONT, &ui_front_archive);
+    red_front_package["dependencies"] = json!({"service":"service"});
     let red_created = create_provider_realm_with(&client, &base, token, json!({
         "app_id": RED_REALM, "application_template_id": "precheck-red", "front_package": "front", "primary_package": "service", "packages": {
-            "front": selected(UI_FRONT, &ui_front_archive),
+            "front": red_front_package,
             "service": selected(HTTPS_SERVICE, &https_service_archive),
         }
     })).await;
@@ -1660,8 +1800,8 @@ scope = "app_binding"
                 service.wrap(APPLICATION_PATH, request.clone()),
             )
             .await,
-        StatusCode::FORBIDDEN,
-        "PERMISSION_DENIED",
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
     )
     .await;
     request.service_actr_id = None;

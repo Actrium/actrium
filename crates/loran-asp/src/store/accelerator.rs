@@ -7,7 +7,7 @@ use super::{
 };
 use crate::protocol::{
     Backend,
-    accelerator::{Lease, MAX_LEASE_MS, Owner},
+    accelerator::{AgentSlotRequest, AgentSlotResponse, Lease, MAX_LEASE_MS, Observation, Owner},
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -32,6 +32,7 @@ enum Lookup {
     Status,
     Acquire(Owner),
     Token(Lease),
+    Generation(Lease),
 }
 
 fn deadline(at_ms: u64, ttl_ms: u64) -> Result<u64> {
@@ -50,16 +51,31 @@ fn deadline(at_ms: u64, ttl_ms: u64) -> Result<u64> {
 fn assigned(tx: &Transaction<'_>, owner: &Owner, at_ms: u64) -> Result<bool> {
     let service = load_service_at(tx, owner.service_id, at_ms / 1000)?;
     let operation = load_operation(tx, owner.operation_id)?;
-    let Some(deployment) = &service.deployment else {
+    if service.deployment.is_none() {
         return Ok(false);
-    };
+    }
     let (enabled, capacity): (bool, String) = tx.query_row(
         "SELECT enabled, capacity FROM pools WHERE id=?1",
         [owner.pool_id.to_string()],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let capacity: Capacity = serde_json::from_str(&capacity)?;
-    Ok(enabled
+    Ok(assigned_documents(
+        &service, &operation, enabled, &capacity, owner,
+    ))
+}
+
+pub(super) fn assigned_documents(
+    service: &super::Service,
+    operation: &super::Operation,
+    enabled: bool,
+    capacity: &Capacity,
+    owner: &Owner,
+) -> bool {
+    let Some(deployment) = &service.deployment else {
+        return false;
+    };
+    enabled
         && capacity.backend == Backend::Vm
         && capacity.profiles.contains(&service.package.profile)
         && service.id == owner.service_id
@@ -79,7 +95,7 @@ fn assigned(tx: &Transaction<'_>, owner: &Owner, at_ms: u64) -> Result<bool> {
         && matches!(
             (operation.phase, service.state.as_str()),
             (Phase::Running, "pending") | (Phase::Succeeded, "running")
-        ))
+        )
 }
 
 pub(super) fn ensure_schema(db: &rusqlite::Connection) -> Result<()> {
@@ -102,7 +118,12 @@ pub(super) fn ensure_schema(db: &rusqlite::Connection) -> Result<()> {
         CREATE UNIQUE INDEX IF NOT EXISTS accelerator_exclusive
           ON accelerator_leases(pool_id,slot) WHERE state != 'released';
         CREATE UNIQUE INDEX IF NOT EXISTS accelerator_service
-          ON accelerator_leases(json_extract(owner,'$.service_id')) WHERE state != 'released';",
+          ON accelerator_leases(json_extract(owner,'$.service_id')) WHERE state != 'released';
+        CREATE TABLE IF NOT EXISTS accelerator_cleanup_fences (
+            generation INTEGER PRIMARY KEY REFERENCES accelerator_leases(generation),
+            scope BLOB NOT NULL CHECK(length(scope)=32),
+            challenge BLOB NOT NULL CHECK(length(challenge)=32)
+        );",
     )?;
     Ok(())
 }
@@ -157,7 +178,9 @@ fn latest(
     );
     // Delayed calls about a retired token must never advance or roll back the
     // clock of a newer token. Compare the full lease before changing any state.
-    if matches!(lookup, Lookup::Token(token) if token != lease) {
+    if matches!(lookup, Lookup::Token(token) if token != lease)
+        || matches!(lookup, Lookup::Generation(token) if token.owner != lease.owner || token.generation != lease.generation)
+    {
         return Ok(None);
     }
     let mut state = match state.as_str() {
@@ -270,6 +293,7 @@ pub fn acquire(store: &Store, owner: Owner, at_ms: u64, ttl_ms: u64) -> Result<L
 }
 
 /// The supplied lease is a compare-and-swap token including the old deadline.
+#[cfg(test)]
 pub fn renew(store: &Store, lease: Lease, at_ms: u64, ttl_ms: u64) -> Result<Lease> {
     lease.validate()?;
     let expires_at_ms = deadline(at_ms, ttl_ms)?;
@@ -298,11 +322,35 @@ pub fn renew(store: &Store, lease: Lease, at_ms: u64, ttl_ms: u64) -> Result<Lea
 }
 
 /// Only an exact match to an active token is eligible for authorization.
+#[cfg(test)]
 pub fn current(store: &Store, lease: Lease, at_ms: u64) -> Result<bool> {
     lease.validate()?;
     store.placement_tx(|tx| {
         Ok(matching(tx, lease, at_ms)?.is_some_and(|r| r.state == State::Active))
     })
+}
+
+/// Observe the current token after an admission may have advanced its
+/// deadline. This cannot change the slot lifetime or move a caller to a
+/// different generation.
+pub fn current_generation(store: &Store, prior: Lease, at_ms: u64) -> Result<Lease> {
+    prior.validate()?;
+    store
+        .placement_tx(|tx| {
+            Ok(latest(
+                tx,
+                prior.owner.pool_id,
+                prior.owner.slot,
+                at_ms,
+                Lookup::Generation(prior),
+            )?
+            .filter(|row| {
+                row.state == State::Active
+                    && (row.lease == prior || row.lease.issued_at_ms > prior.issued_at_ms)
+            })
+            .map(|row| row.lease))
+        })?
+        .context("inactive accelerator generation")
 }
 
 pub fn status(store: &Store, pool: Uuid, slot: u32, at_ms: u64) -> Result<Option<(Lease, State)>> {
@@ -311,37 +359,107 @@ pub fn status(store: &Store, pool: Uuid, slot: u32, at_ms: u64) -> Result<Option
     })
 }
 
-/// Fencing alone never returns the device to the pool.
-pub fn revoke(store: &Store, lease: Lease, at_ms: u64) -> Result<()> {
-    lease.validate()?;
-    let matched = store.placement_tx(|tx| {
-        let Some(row) = matching(tx, lease, at_ms)? else {
-            return Ok(false);
-        };
-        if row.state == State::Active {
-            transition(tx, lease.generation, State::Fenced, at_ms)?;
-        }
-        Ok(true)
-    })?;
-    ensure!(matched, "stale accelerator revocation");
-    Ok(())
+#[derive(Clone, Copy)]
+pub struct CleanupProof {
+    pub scope: [u8; 32],
+    pub challenge: [u8; 32],
 }
 
-/// Only an authenticated cleanup authority may report an observed clean device.
-/// A failed or ambiguous cleanup enters durable quarantine immediately.
-pub fn cleanup(store: &Store, lease: Lease, at_ms: u64, clean: bool) -> Result<()> {
+impl CleanupProof {
+    fn valid(self) -> bool {
+        self.scope != [0; 32] && self.challenge != [0; 32]
+    }
+}
+
+/// Fencing alone never returns the device to the pool.
+pub fn revoke(store: &Store, lease: Lease, at_ms: u64, proof: CleanupProof) -> Result<()> {
+    fence(store, lease, at_ms, proof, Lookup::Token(lease)).map(|_| ())
+}
+
+/// Recover the current token only for fencing the same owner and generation.
+pub fn fence_generation(
+    store: &Store,
+    prior: Lease,
+    at_ms: u64,
+    proof: CleanupProof,
+) -> Result<Lease> {
+    fence(store, prior, at_ms, proof, Lookup::Generation(prior))
+}
+
+fn fence(
+    store: &Store,
+    lease: Lease,
+    at_ms: u64,
+    proof: CleanupProof,
+    lookup: Lookup,
+) -> Result<Lease> {
+    lease.validate()?;
+    ensure!(proof.valid(), "invalid accelerator fence challenge");
+    store
+        .placement_tx(|tx| {
+            let row = latest(tx, lease.owner.pool_id, lease.owner.slot, at_ms, lookup)?;
+            let Some(row) = row else { return Ok(None) };
+            if row.state == State::Active {
+                transition(tx, row.lease.generation, State::Fenced, at_ms)?;
+            }
+            // Preserve the signed deployment and device binding across a
+            // restart, and require a separate challenge to finish cleanup.
+            ensure!(
+                tx.execute(
+                    "INSERT INTO accelerator_cleanup_fences(generation,scope,challenge) VALUES(?1,?2,?3)
+                     ON CONFLICT(generation) DO UPDATE SET challenge=excluded.challenge
+                     WHERE accelerator_cleanup_fences.scope=excluded.scope",
+                    params![row.lease.generation, proof.scope.as_slice(), proof.challenge.as_slice()],
+                )? == 1,
+                "accelerator cleanup scope changed"
+            );
+            Ok(Some(row.lease))
+        })?
+        .context("stale accelerator fence")
+}
+
+pub enum Cleanup {
+    Quarantine,
+    Release(CleanupProof),
+}
+
+/// An authenticated release requires a separate persisted fence and complete
+/// local cleanup. Ambiguous cleanup holds the assignment in quarantine.
+pub fn cleanup(store: &Store, lease: Lease, at_ms: u64, cleanup: Cleanup) -> Result<()> {
     lease.validate()?;
     let matched = store.placement_tx(|tx| {
         let Some(row) = matching(tx, lease, at_ms)? else {
             return Ok(false);
         };
-        let state = match (row.state, clean) {
-            (State::Released, _) => return Ok(clean),
-            (State::Active, true) => return Ok(false),
-            (_, false) => State::Quarantined,
-            (_, true) if at_ms < row.observed_ms => return Ok(false),
-            (State::Quarantined, true) if at_ms == row.observed_ms => return Ok(false),
-            (_, true) => State::Released,
+        let state = match cleanup {
+            Cleanup::Quarantine if row.state == State::Released => return Ok(false),
+            Cleanup::Quarantine => State::Quarantined,
+            Cleanup::Release(proof) => {
+                let fenced: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM accelerator_cleanup_fences
+                     WHERE generation=?1 AND scope=?2 AND challenge!=?3)",
+                    params![
+                        lease.generation,
+                        proof.scope.as_slice(),
+                        proof.challenge.as_slice()
+                    ],
+                    |row| row.get(0),
+                )?;
+                if !fenced || !proof.valid() || row.state == State::Active {
+                    return Ok(false);
+                }
+                // A lost reply can be fetched again only while this owner
+                // and generation are still current.
+                if row.state == State::Released {
+                    return Ok(true);
+                }
+                if at_ms < row.observed_ms
+                    || (row.state == State::Quarantined && at_ms == row.observed_ms)
+                {
+                    return Ok(false);
+                }
+                State::Released
+            }
         };
         transition(tx, lease.generation, state, at_ms)?;
         Ok(true)
@@ -353,6 +471,104 @@ pub fn cleanup(store: &Store, lease: Lease, at_ms: u64, clean: bool) -> Result<(
     Ok(())
 }
 
+impl Store {
+    /// Allocate, observe, fence, quarantine, or release a pool's accelerator
+    /// directly over the registered Agent's mTLS channel (no Verifier mutation).
+    pub(crate) fn accelerator_for_agent(
+        &self,
+        pool: Uuid,
+        certificate: &str,
+        spki: [u8; 32],
+        op: &str,
+        request: AgentSlotRequest,
+    ) -> Result<AgentSlotResponse> {
+        request.owner.validate()?;
+        ensure!(
+            request.owner.pool_id == pool
+                && request.device_digest != [0; 32]
+                && request.deployment_digest != [0; 32]
+                && request.challenge != [0; 32]
+                && (op == "release") == request.cleanup.is_some()
+                && request
+                    .lease
+                    .is_none_or(|lease| lease.owner == request.owner),
+            "inconsistent accelerator request"
+        );
+        let revoked = matches!(op, "revoke" | "fence-generation" | "quarantine" | "release");
+        self.read_tx(|tx| {
+            super::direct_deployment::check_agent(tx, pool, certificate, spki)?;
+            if !revoked && super::direct_deployment::fresh_test_pool(tx, pool)?.is_some() {
+                let (approval, _) = super::direct_deployment::current_approval(
+                    tx,
+                    request.owner.service_id,
+                    request.owner.operation_id,
+                    request.owner.revision,
+                )?;
+                ensure!(
+                    approval.volume.pool_id == pool
+                        && approval.volume.agent_spki_sha256 == spki
+                        && approval.deployment.archive == request.owner.release_digest
+                        && approval.deployment.digest().map_err(anyhow::Error::msg)?
+                            == request.deployment_digest,
+                    "accelerator request does not match direct deployment approval"
+                );
+            }
+            Ok(())
+        })?;
+        let now = actr_protocol::verifier::now_ms();
+        let proof = CleanupProof {
+            scope: actr_protocol::verifier::hash_bytes(
+                &[
+                    b"actrium/device-cleanup-scope/1".as_slice(),
+                    &request.device_digest,
+                    &request.deployment_digest,
+                ]
+                .concat(),
+            ),
+            challenge: request.challenge,
+        };
+        let lease = match (op, request.lease) {
+            ("acquire", None) => acquire(self, request.owner, now, MAX_LEASE_MS)?,
+            ("status", Some(lease)) => current_generation(self, lease, now)?,
+            ("revoke", Some(lease)) => {
+                revoke(self, lease, now, proof)?;
+                lease
+            }
+            ("fence-generation", Some(lease)) => fence_generation(self, lease, now, proof)?,
+            ("quarantine", Some(lease)) => {
+                cleanup(self, lease, now, Cleanup::Quarantine)?;
+                lease
+            }
+            ("release", Some(lease)) => {
+                let confirmed = request.cleanup.context("missing cleanup")?;
+                ensure!(
+                    confirmed.cgroup_drained && confirmed.nodes_removed && confirmed.engine_idle,
+                    "release requires complete cleanup"
+                );
+                cleanup(self, lease, now, Cleanup::Release(proof))?;
+                lease
+            }
+            _ => anyhow::bail!("invalid accelerator operation or token"),
+        };
+        let observation = Observation {
+            lease,
+            observed_at_ms: now,
+            device_digest: request.device_digest,
+            deployment_digest: request.deployment_digest,
+            challenge: request.challenge,
+            revoked,
+        };
+        observation.verify_authenticated(
+            &request.owner,
+            request.device_digest,
+            request.deployment_digest,
+            request.challenge,
+            actr_protocol::verifier::now_ms(),
+        )?;
+        Ok(AgentSlotResponse { observation })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +577,13 @@ mod tests {
 
     const AT: u64 = 1_000;
     const TTL: u64 = 500;
+
+    fn proof(challenge: u8) -> CleanupProof {
+        CleanupProof {
+            scope: [90; 32],
+            challenge: [challenge; 32],
+        }
+    }
 
     fn fixture() -> Result<(tempfile::TempDir, Store, Owner)> {
         let dir = tempfile::tempdir()?;
@@ -555,8 +778,8 @@ mod tests {
         ] {
             assert!(!current(&store, bad, AT + 4)?);
             assert!(renew(&store, bad, AT + 4, TTL).is_err());
-            assert!(revoke(&store, bad, AT + 4).is_err());
-            assert!(cleanup(&store, bad, AT + 4, false).is_err());
+            assert!(revoke(&store, bad, AT + 4, proof(1)).is_err());
+            assert!(cleanup(&store, bad, AT + 4, Cleanup::Quarantine).is_err());
         }
         let renewed = renew(&store, lease, AT + 5, TTL)?;
         assert_eq!(renewed.generation, lease.generation);
@@ -591,10 +814,12 @@ mod tests {
             Some((lease, State::Fenced))
         );
         assert!(!current(&store, lease, end - 1)?);
-        assert!(cleanup(&store, lease, end - 1, true).is_err());
+        assert!(cleanup(&store, lease, end - 1, Cleanup::Release(proof(2))).is_err());
         let b = restart(&store, a)?;
         assert!(acquire(&store, b, end + 1, TTL).is_err());
-        cleanup(&store, lease, end + 2, true)?;
+        assert!(cleanup(&store, lease, end + 2, Cleanup::Release(proof(2))).is_err());
+        revoke(&store, lease, end + 2, proof(1))?;
+        cleanup(&store, lease, end + 2, Cleanup::Release(proof(2)))?;
         assert!(
             acquire(
                 &store,
@@ -611,10 +836,10 @@ mod tests {
         assert!(fresh.generation > lease.generation);
         assert!(acquire(&store, a, AT, TTL).is_err());
         assert!(!current(&store, lease, AT)?);
-        assert!(revoke(&store, lease, AT).is_err());
-        assert!(cleanup(&store, lease, AT, false).is_err());
-        assert!(revoke(&store, lease, end + 5).is_err());
-        assert!(cleanup(&store, lease, end + 5, true).is_err());
+        assert!(revoke(&store, lease, AT, proof(1)).is_err());
+        assert!(cleanup(&store, lease, AT, Cleanup::Quarantine).is_err());
+        assert!(revoke(&store, lease, end + 5, proof(1)).is_err());
+        assert!(cleanup(&store, lease, end + 5, Cleanup::Release(proof(2))).is_err());
         assert!(current(&store, fresh, end + 5)?);
         Ok(())
     }
@@ -623,11 +848,11 @@ mod tests {
     fn uncertain_cleanup_holds_the_slot_until_reconciliation() -> Result<()> {
         let (dir, store, a) = fixture()?;
         let lease = acquire(&store, a, AT, TTL)?;
-        assert!(cleanup(&store, lease, AT + 1, true).is_err());
-        revoke(&store, lease, AT + 2)?;
-        revoke(&store, lease, AT + 2)?;
-        cleanup(&store, lease, AT + 3, false)?;
-        assert!(cleanup(&store, lease, AT + 3, true).is_err());
+        assert!(cleanup(&store, lease, AT + 1, Cleanup::Release(proof(2))).is_err());
+        revoke(&store, lease, AT + 2, proof(1))?;
+        revoke(&store, lease, AT + 2, proof(1))?;
+        cleanup(&store, lease, AT + 3, Cleanup::Quarantine)?;
+        assert!(cleanup(&store, lease, AT + 3, Cleanup::Release(proof(2))).is_err());
         assert!(renew(&store, lease, AT + 4, TTL).is_err());
         drop(store);
         let store = Store::open(&dir.path().join("asp.db"))?;
@@ -636,8 +861,11 @@ mod tests {
             Some((lease, State::Quarantined))
         );
         assert!(acquire(&store, a, AT + 6, TTL).is_err());
-        cleanup(&store, lease, AT + 7, true)?;
-        cleanup(&store, lease, AT + 7, true)?;
+        assert!(cleanup(&store, lease, AT + 7, Cleanup::Release(proof(1))).is_err());
+        cleanup(&store, lease, AT + 7, Cleanup::Release(proof(2)))?;
+        drop(store);
+        let store = Store::open(&dir.path().join("asp.db"))?;
+        cleanup(&store, lease, AT + 7, Cleanup::Release(proof(3)))?;
         assert_eq!(
             status(&store, a.pool_id, 0, AT + 8)?,
             Some((lease, State::Released))
@@ -730,6 +958,137 @@ mod tests {
         let store = Store::open(&dir.path().join("asp.db"))?;
         assert!(renew(&store, lease, AT + 1, TTL).is_err());
         assert!(current(&store, winners[0], AT + 21)?);
+        Ok(())
+    }
+
+    #[test]
+    fn lost_renewal_can_only_recover_the_same_fenced_generation() -> Result<()> {
+        let (_dir, store, owner) = fixture()?;
+        let old = acquire(&store, owner, AT, TTL)?;
+        let renewed = renew(&store, old, AT + 10, TTL)?;
+        let wrong = Lease {
+            generation: old.generation + 1,
+            ..old
+        };
+        assert!(fence_generation(&store, wrong, AT + 11, proof(1)).is_err());
+        assert!(revoke(&store, old, AT + 12, proof(1)).is_err());
+        assert!(current(&store, renewed, AT + 13)?);
+        assert_eq!(fence_generation(&store, old, AT + 14, proof(1))?, renewed);
+        assert!(!current(&store, renewed, AT + 15)?);
+        assert!(cleanup(&store, old, AT + 16, Cleanup::Release(proof(2))).is_err());
+        cleanup(&store, renewed, AT + 17, Cleanup::Quarantine)?;
+        assert_eq!(
+            status(&store, owner.pool_id, owner.slot, AT + 18)?,
+            Some((renewed, State::Quarantined))
+        );
+        cleanup(&store, renewed, AT + 19, Cleanup::Release(proof(2)))?;
+        assert_eq!(fence_generation(&store, old, AT + 20, proof(1))?, renewed);
+        assert_eq!(
+            status(&store, owner.pool_id, owner.slot, AT + 21)?,
+            Some((renewed, State::Released))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn agent_mtls_slot_lifecycle_without_verifier() -> Result<()> {
+        let (_dir, store, owner) = fixture()?;
+        let capacity = store.pools()?.remove(0).capacity;
+        store.record_poll(
+            owner.pool_id,
+            "certificate",
+            Some([7; 32]),
+            &crate::protocol::Poll {
+                capacity,
+                reports: vec![],
+                observations: vec![],
+                busy: true,
+                managed_service_invite_v1: false,
+                fresh_asp_deployment_v1: false,
+            },
+        )?;
+        let req = |lease, challenge: u8, cleanup| AgentSlotRequest {
+            owner,
+            lease,
+            device_digest: [3; 32],
+            deployment_digest: [4; 32],
+            challenge: [challenge; 32],
+            cleanup,
+        };
+        assert!(
+            store
+                .accelerator_for_agent(
+                    owner.pool_id,
+                    "certificate",
+                    [9; 32],
+                    "acquire",
+                    req(None, 1, None),
+                )
+                .is_err()
+        );
+        let acquired = store.accelerator_for_agent(
+            owner.pool_id,
+            "certificate",
+            [7; 32],
+            "acquire",
+            req(None, 1, None),
+        )?;
+        assert!(!acquired.observation.revoked);
+        let lease = acquired.observation.lease;
+        let observed = store.accelerator_for_agent(
+            owner.pool_id,
+            "certificate",
+            [7; 32],
+            "status",
+            req(Some(lease), 2, None),
+        )?;
+        assert_eq!(observed.observation.lease.generation, lease.generation);
+        let incomplete = Some(crate::protocol::accelerator::AgentSlotCleanup {
+            cgroup_drained: true,
+            nodes_removed: false,
+            engine_idle: true,
+        });
+        assert!(
+            store
+                .accelerator_for_agent(
+                    owner.pool_id,
+                    "certificate",
+                    [7; 32],
+                    "release",
+                    req(Some(lease), 3, incomplete),
+                )
+                .is_err()
+        );
+        let revoked = store.accelerator_for_agent(
+            owner.pool_id,
+            "certificate",
+            [7; 32],
+            "revoke",
+            req(Some(lease), 4, None),
+        )?;
+        assert!(revoked.observation.revoked);
+        let complete = Some(crate::protocol::accelerator::AgentSlotCleanup {
+            cgroup_drained: true,
+            nodes_removed: true,
+            engine_idle: true,
+        });
+        let released = store.accelerator_for_agent(
+            owner.pool_id,
+            "certificate",
+            [7; 32],
+            "release",
+            req(Some(lease), 5, complete),
+        )?;
+        assert!(released.observation.revoked);
+        assert!(
+            status(
+                &store,
+                owner.pool_id,
+                owner.slot,
+                actr_protocol::verifier::now_ms(),
+            )?
+            .is_some_and(|(_, s)| s == State::Released)
+        );
         Ok(())
     }
 }

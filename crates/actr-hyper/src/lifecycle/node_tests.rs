@@ -1491,11 +1491,65 @@ async fn session_response_cannot_fall_back_to_a_different_verified_channel() {
         "session-response",
         "test.Response",
         Some(&retired),
+        None,
     )
     .await;
     assert!(matches!(
         sent.try_recv(),
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
+async fn measured_response_never_falls_back_to_an_unpinned_sink() {
+    let original = crate::transport::secure_channel::test_context(1);
+    let peer = original.peer_actr_id.clone();
+    let (gate, mut sent) = response_route_test_gate(&peer).await;
+
+    // The test sink is not an authenticated relay writer, even when its
+    // context matches. A retired generation is rejected for the same reason.
+    for generation in [1, 2] {
+        let channel = Arc::new(crate::transport::secure_channel::test_context(generation));
+        let pin = crate::transport::secure_channel::RpcPin {
+            channel: channel.clone(),
+            not_after_ms: u64::MAX,
+        };
+        send_envelope_to_caller(
+            &gate,
+            &None,
+            &peer,
+            RpcEnvelope::default(),
+            "protected-reply",
+            "test.Response",
+            Some(channel.as_ref()),
+            Some(&pin),
+        )
+        .await;
+        assert!(matches!(
+            sent.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn measured_mailbox_evidence_requires_a_current_physical_channel() {
+    let context = Arc::new(crate::transport::secure_channel::test_context(1));
+    let caller = context.peer_actr_id.clone();
+    let (gate, _sent) = response_route_test_gate(&caller).await;
+    assert!(
+        measured_channel_liveness(&gate, &None, &caller, context.clone())
+            .await
+            .is_err()
+    );
+
+    let other = ActrId {
+        realm: caller.realm.clone(),
+        serial_number: caller.serial_number + 1,
+    };
+    assert!(matches!(
+        measured_channel_liveness(&gate, &None, &other, context).await,
+        Err(ActrError::PermissionDenied(_))
     ));
 }
 
@@ -1754,6 +1808,7 @@ async fn response_send_timeout_submits_recovery_hint_to_current_peer() {
             },
             "response-timeout-hint",
             "test.Response",
+            None,
             None,
         )
         .await;
@@ -2293,6 +2348,7 @@ async fn component_explicit_boundary_non_empty_return_falls_back_to_return() {
         caller: Err("test-caller".to_string()),
         msg_id: uuid::Uuid::new_v4(),
         span: tracing::Span::none(),
+        authorization: None,
     };
     let outcome = inner
         .handle_incoming(
@@ -2326,6 +2382,7 @@ async fn explicit_deferred_balances_outstanding_counter_on_deliver() {
         caller: Err("test-caller".to_string()),
         msg_id: uuid::Uuid::new_v4(),
         span: tracing::Span::none(),
+        authorization: None,
     };
     let outcome = inner
         .handle_incoming(
@@ -2398,6 +2455,7 @@ async fn legacy_dotted_route_alias_uses_explicit_reply_mode() {
         caller: Err("test-caller".to_string()),
         msg_id: uuid::Uuid::new_v4(),
         span: tracing::Span::none(),
+        authorization: None,
     };
     let mut envelope = explicit_envelope("explicit-dotted-route");
     envelope.route_key = ".pkg.Svc.ExplicitMethod".to_string();
@@ -2469,6 +2527,7 @@ async fn explicit_handler_err_routes_through_deliver_and_defers() {
         caller: Err("test-caller".to_string()),
         msg_id: uuid::Uuid::new_v4(),
         span: tracing::Span::none(),
+        authorization: None,
     };
     let outcome = inner
         .handle_incoming(
@@ -2561,6 +2620,7 @@ async fn explicit_handler_err_wins_against_late_send_first_write_wins() {
         caller: Err("test-caller".to_string()),
         msg_id: uuid::Uuid::new_v4(),
         span: tracing::Span::none(),
+        authorization: None,
     };
     let outcome = inner
         .handle_incoming(
@@ -3556,6 +3616,138 @@ async fn incoming_guard_runs_before_dedup_cache_lookup() {
     );
 }
 
+#[cfg(feature = "test-utils")]
+struct NoConnectionBuilder;
+
+#[cfg(feature = "test-utils")]
+#[async_trait::async_trait]
+impl crate::transport::WireBuilder for NoConnectionBuilder {
+    async fn create_connections(
+        &self,
+        _dest: &crate::transport::Dest,
+    ) -> crate::transport::NetworkResult<Vec<Arc<dyn crate::transport::WireHandle>>> {
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(feature = "test-utils")]
+struct ProtectedInboundAuthorizer {
+    calls: AtomicUsize,
+}
+
+#[cfg(feature = "test-utils")]
+#[async_trait::async_trait]
+impl crate::outbound::OutboundRpcAuthorizer for ProtectedInboundAuthorizer {
+    fn requires_authorization(&self, _peer: &ActrId, _envelope: &RpcEnvelope) -> bool {
+        true
+    }
+
+    async fn authorize(
+        &self,
+        _peer: &ActrId,
+        _envelope: &RpcEnvelope,
+        _channel: Arc<VerifiedPeerContext>,
+    ) -> ActrResult<crate::verifier::OutboundPermit> {
+        unreachable!("this test does not send outbound requests")
+    }
+
+    async fn authorize_inbound(
+        &self,
+        _peer: &ActrId,
+        _envelope: &RpcEnvelope,
+        _channel: Arc<VerifiedPeerContext>,
+    ) -> ActrResult<crate::verifier::InboundPermit> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(ActrError::PermissionDenied("revoked".into()))
+    }
+}
+
+#[cfg(feature = "test-utils")]
+#[tokio::test]
+async fn measured_admission_rejects_missing_or_retired_channel_before_dedup() {
+    let mut h = tell_dedup_harness(|| Ok(FrameworkBytes::from_static(b"unexpected"))).await;
+    h.release_tx.send(true).unwrap();
+    let authorizer = Arc::new(ProtectedInboundAuthorizer {
+        calls: AtomicUsize::new(0),
+    });
+    let inner = Arc::get_mut(&mut h.inner).unwrap();
+    let transport = Arc::new(crate::transport::PeerTransport::new(
+        inner.actr_id.clone().unwrap(),
+        Arc::new(NoConnectionBuilder),
+    ));
+    let gate = Arc::new(crate::outbound::PeerGate::for_test(transport));
+    gate.install_rpc_authorizer(authorizer.clone()).unwrap();
+    inner.outproc_gate = Some(Gate::Peer(gate));
+
+    let caller = acl_peer(42);
+    let envelope = tell_envelope("measured-before-dedup");
+    let key = DedupKey {
+        caller: Some(caller.clone()),
+        route_key: envelope.route_key.clone(),
+        request_id: envelope.request_id.clone(),
+        is_tell: true,
+    };
+    {
+        let mut dedup = inner.dedup_state.lock().await;
+        assert!(matches!(dedup.check_or_mark(&key), DedupOutcome::Fresh));
+        dedup.complete(&key, Ok(FrameworkBytes::from_static(b"cached")));
+    }
+
+    for channel in [None, Some(verified_peer(&caller, 1))] {
+        let outcome = inner
+            .handle_incoming_with_context(
+                envelope.clone(),
+                Some((&caller, None)),
+                channel,
+                None,
+                None,
+            )
+            .await;
+        assert!(matches!(outcome, IncomingOutcome::Replied(Err(_))));
+    }
+    assert_eq!(authorizer.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(h.runs.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(feature = "test-utils")]
+#[tokio::test]
+async fn measured_reply_rejects_unadmitted_expired_and_replaced_pins() {
+    let authorizer = Arc::new(ProtectedInboundAuthorizer {
+        calls: AtomicUsize::new(0),
+    });
+    let caller = acl_peer(42);
+    let channel = verified_peer(&caller, 2);
+    let make_reply = || MeasuredReplyAuthorization {
+        authorizer: authorizer.clone(),
+        caller: Some(caller.clone()),
+        request: tell_envelope("protected-reply"),
+        channel: Some(channel.clone()),
+        admitted_permit: OnceLock::new(),
+    };
+
+    let unadmitted = make_reply();
+    assert!(unadmitted.pin_for_reply(&None, &None).await.is_err());
+
+    let expired = make_reply();
+    let permit = crate::verifier::InboundPermit::for_test(crate::transport::RpcPin {
+        channel: channel.clone(),
+        not_after_ms: 0,
+    })
+    .with_liveness(Arc::new(|| true));
+    expired.admitted_permit.set(permit).unwrap();
+    assert!(expired.pin_for_reply(&None, &None).await.is_err());
+
+    let replaced = make_reply();
+    let permit = crate::verifier::InboundPermit::for_test(crate::transport::RpcPin {
+        channel: verified_peer(&caller, 1),
+        not_after_ms: u64::MAX,
+    })
+    .with_liveness(Arc::new(|| true));
+    replaced.admitted_permit.set(permit).unwrap();
+    assert!(replaced.pin_for_reply(&None, &None).await.is_err());
+    assert_eq!(authorizer.calls.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn incoming_guard_rechecks_a_message_queued_before_revocation() {
     let mut h = tell_dedup_harness(|| Ok(FrameworkBytes::from_static(b"ok"))).await;
@@ -3599,7 +3791,13 @@ fn verified_peer(
         peer_member: "member".to_string(),
         peer_client_key: "client-key".to_string(),
         peer_role: "owner".to_string(),
+        local_actr_public_key: binding("local-actr-public-key"),
         peer_actr_public_key: binding("actr-public-key"),
+        local_noise_public_key: binding("local-noise-public-key"),
+        peer_noise_public_key: binding("peer-noise-public-key"),
+        handshake_hash: binding(&format!("handshake-{channel_generation}")),
+        transport_binding: binding("transport"),
+        transport_kind: "relay".to_string(),
         channel_id: format!("channel-{channel_generation}"),
         channel_generation,
         transcript_digest: binding(&format!("transcript-{channel_generation}")),

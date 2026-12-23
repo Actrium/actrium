@@ -2,9 +2,9 @@
 
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -19,14 +19,44 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use super::image::ImageLease;
-use super::supervisor::{Event, GuestExit, Launch, LogStream, guest_peer};
+use super::supervisor::{Event, GuestExit, Launch, guest_peer};
 
 pub(super) const START_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const EXIT_REPORT_GRACE: Duration = Duration::from_millis(300);
 const POLICY_MAX_BYTES: u64 = 64 * 1024;
+const GUEST_LOG_LIMIT: usize = 1024 * 1024;
+
+fn local_guest_log(directory: &Path) -> Result<mpsc::Sender<Event>> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(directory.join("guest.log"))?;
+    let (sender, mut receiver) = mpsc::channel::<Event>(64);
+    std::thread::spawn(move || {
+        let mut remaining = GUEST_LOG_LIMIT;
+        while let Some(event) = receiver.blocking_recv() {
+            let Ok(line) = serde_json::to_vec(&event) else {
+                break;
+            };
+            if line.len() + 1 > remaining {
+                break;
+            }
+            if file
+                .write_all(&line)
+                .and_then(|()| file.write_all(b"\n"))
+                .is_err()
+            {
+                break;
+            }
+            remaining -= line.len() + 1;
+        }
+    });
+    Ok(sender)
+}
 
 /// Check the configured Linux host without launching a workload.
 pub async fn doctor(config: &OciRuntimeConfig) -> Result<()> {
@@ -203,7 +233,7 @@ impl Container {
             runtime: host.syd_oci.clone(),
             bundle: directory.clone(),
             cgroup: cgroup.clone(),
-            instance: instance.clone(),
+            instance,
             image_lock: image.lock_path.clone(),
             guest_log: capabilities
                 .iter()
@@ -213,6 +243,10 @@ impl Container {
         serde_json::to_writer(launch_file.as_file_mut(), &launch)?;
         launch_file.as_file().sync_all()?;
         launch_file.persist_noclobber(directory.join("launch.json"))?;
+        let logs = launch
+            .guest_log
+            .then(|| local_guest_log(&directory))
+            .transpose()?;
 
         let mut task = Command::new(&host.supervisor)
             .arg(directory.join("launch.json"))
@@ -255,7 +289,6 @@ impl Container {
                     anyhow::bail!("OCI supervisor sent logs before the Guest started");
                 }
             };
-            let guest_log = launch.guest_log;
             tokio::spawn(async move {
                 loop {
                     match read_supervisor_event(&mut state).await {
@@ -263,16 +296,10 @@ impl Container {
                             send_exit.send_replace(Some(report));
                             break;
                         }
-                        Ok(Event::Log { stream, message }) if guest_log => match stream {
-                            LogStream::Stdout => {
-                                tracing::info!(%instance, stream = "stdout", guest_output = ?message, "OCI Guest log")
-                            }
-                            LogStream::Stderr => {
-                                tracing::warn!(%instance, stream = "stderr", guest_output = ?message, "OCI Guest log")
-                            }
-                        },
-                        Ok(Event::LogsDropped { count }) if guest_log => {
-                            tracing::warn!(%instance, count, "OCI Guest log chunks dropped");
+                        Ok(event @ (Event::Log { .. } | Event::LogsDropped { .. })) => {
+                            // Guest output is deliberately outside the tracing pipeline.
+                            let Some(logs) = &logs else { break };
+                            let _ = logs.try_send(event);
                         }
                         _ => break,
                     }
@@ -565,3 +592,7 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
     file.sync_all()?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "runtime_tests.rs"]
+mod guest_log_tests;

@@ -228,11 +228,17 @@ pub(super) fn allow_start(db: &Connection, r: &Release) -> Result<()> {
     Ok(())
 }
 
-fn ensure_service_active(tx: &rusqlite::Transaction<'_>, service_id: Uuid) -> Result<()> {
+fn ensure_service_active(
+    tx: &rusqlite::Transaction<'_>,
+    service_id: Uuid,
+    pool: Uuid,
+) -> Result<()> {
     let service = super::load_service(tx, service_id)?;
     let latest = super::latest_service_operation(tx, service_id)?;
     ensure!(
-        matches!(service.state.as_str(), "pending" | "running")
+        service.pool_id == Some(pool)
+            && latest.revision == service.revision
+            && matches!(service.state.as_str(), "pending" | "running")
             && !latest.cancel_deployment
             && matches!(
                 latest.action,
@@ -248,7 +254,40 @@ fn ensure_service_active(tx: &rusqlite::Transaction<'_>, service_id: Uuid) -> Re
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrantCheck {
+    pub nonce: String,
+    service: Uuid,
+    pool: Uuid,
+    storage: String,
+    workload: Option<String>,
+}
+
 impl Store {
+    /// Confirm the approved delivery without returning its contents.
+    pub(crate) fn check_grants(&self, check: &GrantCheck) -> Result<()> {
+        self.read_tx(|tx| {
+            let authority = read(tx, check.service, check.pool)?;
+            let delivered = delivery(tx, check.pool)?;
+            ensure!(check.storage == authority.storage.sha256, "wrong storage");
+            if let Some(workload) = &check.workload {
+                ensure!(
+                    authority
+                        .workload
+                        .as_ref()
+                        .is_some_and(|pin| pin.sha256 == *workload),
+                    "wrong workload"
+                );
+                ensure_service_active(tx, check.service, check.pool)?;
+                authority.complete(&delivered)?;
+            } else {
+                authority.storage(&delivered)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Check live, independently pinned versions after authenticating the signed inputs.
     pub fn require_current_authority(&self, d: &Deployment, signed: &SignedRelease) -> Result<()> {
         self.current_authority_digest(d, signed).map(|_| ())
@@ -286,7 +325,7 @@ impl Store {
                 stored.release.digest()? == d.release && stored.signature == signed.signature,
                 "local release changed"
             );
-            ensure_service_active(tx, d.service)?;
+            ensure_service_active(tx, d.service, d.pool)?;
             Ok(digest)
         })
     }
@@ -481,6 +520,92 @@ mod tests {
                 )?;
                 Ok(svc.id)
             })?;
+        let (storage, storage_pin) = grant(json!({
+            "format": "actrium.storage-grant/2", "service": service_id, "pool": pool,
+            "generation": 1,
+        }));
+        let deployment = Deployment {
+            service: service_id,
+            pool,
+            package_ref: "svc".into(),
+            realm: "test@pool.example".into(),
+            release: [1; 32],
+            profile: [2; 32],
+            profile_sequence: 1,
+            archive: [3; 32],
+            manifest: [4; 32],
+            model: [5; 32],
+            guest: [6; 32],
+            reference: [7; 32],
+            hardware_profile: [8; 32],
+            inventory: [9; 32],
+            device: [10; 32],
+            launcher: ed25519_dalek::SigningKey::from_bytes(&[11; 32])
+                .verifying_key()
+                .to_bytes(),
+            verifier: ed25519_dalek::SigningKey::from_bytes(&[12; 32])
+                .verifying_key()
+                .to_bytes(),
+            generation: 1,
+        };
+        let raw = serde_json::to_vec(&deployment)?;
+        let (workload, workload_pin) = grant(json!({
+            "format": "actrium.workload-grant/2", "service": service_id, "generation": 1,
+            "storage_grant_sha256": storage_pin.sha256,
+            "deployment_sha256": hex::encode(hash_bytes(&raw)),
+            "archive_sha256": hex::encode(deployment.archive),
+        }));
+        let mut check = GrantCheck {
+            nonce: "ab".repeat(32),
+            service: service_id,
+            pool,
+            storage: storage_pin.sha256.clone(),
+            workload: None,
+        };
+        let approved = Authority {
+            service: service_id,
+            pool,
+            storage: storage_pin,
+            workload: Some(workload_pin),
+            release: Some(Pin {
+                generation: 1,
+                sha256: hex::encode(deployment.release),
+                state: "active".into(),
+            }),
+            deployment: Some(Pin {
+                generation: 1,
+                sha256: hex::encode(deployment.digest().map_err(anyhow::Error::msg)?),
+                state: "active".into(),
+            }),
+        };
+        store.tx(|tx| {
+            tx.execute_batch(
+                "CREATE TEMP TABLE fixture_authority(service TEXT PRIMARY KEY,pins TEXT NOT NULL)",
+            )?;
+            tx.execute(
+                "INSERT INTO temp.fixture_authority VALUES (?1,?2)",
+                params![service_id.to_string(), serde_json::to_string(&approved)?],
+            )?;
+            Ok(())
+        })?;
+        assert!(store.publish_pool_authorization(
+            pool,
+            &PoolAuthorization {
+                sequence: 1,
+                storage,
+                workload: Some(workload),
+                deployment: Some(STANDARD.encode(raw)),
+            }
+        )?);
+        assert!(store.check_grants(&check).is_ok());
+        check.pool = Uuid::new_v4();
+        assert!(store.check_grants(&check).is_err());
+        check.pool = pool;
+        check.storage = "00".repeat(32);
+        assert!(store.check_grants(&check).is_err());
+        check.storage = approved.storage.sha256.clone();
+        check.workload = Some(approved.workload.as_ref().unwrap().sha256.clone());
+        assert!(store.check_grants(&check).is_err());
         let cases = [
             ("pending", Action::Start, Phase::Running, false, true),
             ("running", Action::Start, Phase::Succeeded, false, true),
@@ -494,6 +619,7 @@ mod tests {
         for (state, action, phase, cancel, expected_ok) in cases {
             store.tx(|tx| {
                 let mut svc = super::super::load_service(tx, service_id)?;
+                svc.pool_id = Some(pool);
                 let mut op = begin_operation(tx, &mut svc, action)?;
                 op.phase = phase;
                 op.cancel_deployment = cancel;
@@ -501,12 +627,13 @@ mod tests {
                 save_service(tx, &svc)?;
                 save_operation(tx, &op)?;
                 assert_eq!(
-                    ensure_service_active(tx, service_id).is_ok(),
+                    ensure_service_active(tx, service_id, pool).is_ok(),
                     expected_ok,
                     "{state} {action:?} {phase:?} cancel={cancel}"
                 );
                 Ok(())
             })?;
+            assert_eq!(store.check_grants(&check).is_ok(), expected_ok);
         }
         Ok(())
     }

@@ -174,6 +174,21 @@ impl AppPackageSelection {
             .filter_map(|p| p.fixed_digest().map(|digest| (&p.r#type, digest)))
             .collect();
         for p in next.packages.values() {
+            if self.packages.values().any(|old| {
+                old.same_program(p).unwrap_or(false)
+                    && old
+                        .extensions
+                        .get("measured_rpc")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+            }) && p
+                .extensions
+                .get("measured_rpc")
+                .and_then(serde_json::Value::as_bool)
+                != Some(true)
+            {
+                return Err("cannot downgrade an accepted measured Service".into());
+            }
             if let Some(digest) = p.fixed_digest()
                 && digests.get(&p.r#type).is_some_and(|old| *old != digest)
             {
@@ -259,6 +274,27 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn measured_service_cannot_be_downgraded_or_ambiguously_marked() {
+        let mut signed = selection();
+        signed
+            .packages
+            .get_mut("service")
+            .unwrap()
+            .extensions
+            .insert("measured_rpc".into(), json!(true));
+        signed.check().unwrap();
+        assert!(signed.check_successor(&selection()).is_err());
+        let mut wrong = signed.clone();
+        wrong
+            .packages
+            .get_mut("service")
+            .unwrap()
+            .extensions
+            .insert("measured_rpc".into(), json!("true"));
+        assert!(wrong.check().is_err());
     }
 
     #[test]

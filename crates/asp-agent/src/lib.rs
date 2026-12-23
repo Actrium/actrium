@@ -894,6 +894,10 @@ async fn run(config: Config) -> Result<()> {
                 capacity
             }
         };
+        let fresh_asp_deployment_v1 = config
+            .vm_control
+            .as_ref()
+            .is_some_and(|control| control.accepts_direct_deployments());
         let response = client
             .post(endpoint.clone())
             .json(&Poll {
@@ -902,6 +906,7 @@ async fn run(config: Config) -> Result<()> {
                 observations: fresh_observations(&mut observations, &mut completed_starts),
                 busy: false,
                 managed_service_invite_v1: true,
+                fresh_asp_deployment_v1,
             })
             .send()
             .await;
@@ -923,6 +928,7 @@ async fn run(config: Config) -> Result<()> {
         };
         if let Some(control) = &config.vm_control
             && control.accepts_authorizations()
+            && !fresh_asp_deployment_v1
             && refresh_authorizations(task.as_ref().map(|d| d.task.action))
         {
             let stage = async {
@@ -953,12 +959,22 @@ async fn run(config: Config) -> Result<()> {
         if let Some(DeliveredTask {
             mut task,
             service_admission,
+            direct_deployment,
         }) = task
         {
             ensure!(
                 task.pool_id == pool_id,
                 "task is assigned to a different resource pool"
             );
+            if matches!(task.action, Action::Start | Action::Restart) {
+                ensure!(
+                    fresh_asp_deployment_v1 == direct_deployment.is_some()
+                        && direct_deployment
+                            .as_ref()
+                            .is_none_or(|approval| approval.matches_task(&task)),
+                    "task does not match the Agent deployment authority"
+                );
+            }
             match admit_service(&config, client, &mut task, service_admission).await {
                 Ok(true) => {}
                 Ok(false) => {
@@ -991,6 +1007,7 @@ async fn run(config: Config) -> Result<()> {
                             capacity: current, reports: Vec::new(),
                             observations: fresh_observations(&mut observations, &mut completed_starts), busy: true,
                             managed_service_invite_v1: true,
+                            fresh_asp_deployment_v1,
                         }).send();
                         if let Ok(Err(error)) = tokio::time::timeout(Duration::from_secs(5), heartbeat).await {
                             tracing::warn!(%error, "Agent heartbeat failed while executing an operation");

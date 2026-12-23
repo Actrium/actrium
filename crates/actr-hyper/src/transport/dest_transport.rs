@@ -313,12 +313,23 @@ impl DestTransport {
         data: &[u8],
         progress_sink: Option<&DeliveryProgressCell>,
     ) -> DestSendAttempt {
+        self.send_pinned_with_progress(payload_type, data, progress_sink, None)
+            .await
+    }
+    pub(crate) async fn send_pinned_with_progress(
+        &self,
+        payload_type: PayloadType,
+        data: &[u8],
+        progress_sink: Option<&DeliveryProgressCell>,
+        pin: Option<&super::RpcPin>,
+    ) -> DestSendAttempt {
         let bound_channel = channel_binding(payload_type, data);
         let matches_channel = |wire: &dyn WireHandle| {
-            bound_channel.as_ref().is_none_or(|channel| {
-                wire.verified_peer_context()
-                    .is_some_and(|context| &context.channel_id == channel)
-            })
+            pin.is_none_or(|p| p.check(wire.verified_peer_context()).is_ok())
+                && bound_channel.as_ref().is_none_or(|channel| {
+                    wire.verified_peer_context()
+                        .is_some_and(|context| &context.channel_id == channel)
+                })
         };
         let mut reliable = if payload_type == PayloadType::StreamReliable {
             Some(self.reliable.lock().await)
@@ -346,6 +357,11 @@ impl DestTransport {
         let mut conn_watcher = self.conn_mgr.watch_ready();
 
         'send: loop {
+            if let Some(p) = pin
+                && let Err(e) = p.check(Some(p.channel.clone()))
+            {
+                return DestSendAttempt::failed_pre_send(e);
+            }
             // 3. Check currently available connections (clone to avoid borrowing across await)
             let ready_connections = {
                 let ready = conn_watcher.borrow_and_update();
@@ -409,7 +425,11 @@ impl DestTransport {
                     let wire_identity = conn.identity();
 
                     // Use original payload_type to create DataLane
-                    match conn.get_lane(payload_type).await {
+                    match if let Some(p) = pin {
+                        conn.get_pinned_lane(payload_type, &p.channel).await
+                    } else {
+                        conn.get_lane(payload_type).await
+                    } {
                         Ok(lane) => {
                             // A physical wire can remain in WirePool's
                             // ready-set while its concrete lane is no longer
@@ -442,7 +462,16 @@ impl DestTransport {
                             if let Some(cell) = progress_sink {
                                 mark_delivery_write_in_flight(cell);
                             }
-                            let attempt = lane.send_with_progress(payload.clone()).await;
+                            let attempt = if let Some(p) = pin {
+                                lane.send_pinned_with_progress(
+                                    payload.clone(),
+                                    &p.channel,
+                                    p.not_after_ms,
+                                )
+                                .await
+                            } else {
+                                lane.send_with_progress(payload.clone()).await
+                            };
                             let progress = attempt.progress;
                             if let Some(cell) = progress_sink {
                                 record_delivery_progress(cell, progress);
@@ -497,7 +526,11 @@ impl DestTransport {
                                         e,
                                     );
                                     conn.invalidate_lane(payload_type).await;
-                                    match conn.get_lane(payload_type).await {
+                                    match if let Some(p) = pin {
+                                        conn.get_pinned_lane(payload_type, &p.channel).await
+                                    } else {
+                                        conn.get_lane(payload_type).await
+                                    } {
                                         Ok(new_lane) => {
                                             if !matches_channel(conn.as_ref()) {
                                                 continue 'send;
@@ -505,7 +538,17 @@ impl DestTransport {
                                             if let Some(cell) = progress_sink {
                                                 mark_delivery_write_in_flight(cell);
                                             }
-                                            let retry = new_lane.send_with_progress(payload).await;
+                                            let retry = if let Some(p) = pin {
+                                                new_lane
+                                                    .send_pinned_with_progress(
+                                                        payload,
+                                                        &p.channel,
+                                                        p.not_after_ms,
+                                                    )
+                                                    .await
+                                            } else {
+                                                new_lane.send_with_progress(payload).await
+                                            };
                                             let retry_progress = retry.progress;
                                             if let Some(cell) = progress_sink {
                                                 record_delivery_progress(cell, retry_progress);
@@ -632,7 +675,7 @@ impl DestTransport {
                 }
             }
 
-            if bound_channel.is_some() {
+            if bound_channel.is_some() || pin.is_some() {
                 let mut bound_channel_live = false;
                 for conn_type in &candidate_conn_types {
                     if let Some(conn) = self.conn_mgr.get_connection(*conn_type).await {
@@ -864,13 +907,27 @@ impl DestTransport {
     }
 
     pub(crate) async fn wait_for_rpc_lane(&self) -> NetworkResult<()> {
+        self.wait_for_rpc_payload_lane(PayloadType::RpcReliable)
+            .await
+    }
+
+    /// Wait for a lane for the actual RPC payload, including RpcSignal.
+    pub(crate) async fn wait_for_rpc_payload_lane(
+        &self,
+        payload_type: PayloadType,
+    ) -> NetworkResult<()> {
+        if !payload_type.is_rpc() {
+            return Err(NetworkError::InvalidArgument(
+                "verified RPC selection requires an RPC payload".into(),
+            ));
+        }
         let mut ready = self.conn_mgr.watch_ready();
         loop {
             let ready_connections = ready.borrow_and_update().clone();
             for conn_type in [ConnType::WebRTC, ConnType::WebSocket] {
                 if ready_connections.contains(&conn_type)
                     && let Some(wire) = self.conn_mgr.get_connection(conn_type).await
-                    && let Ok(lane) = wire.get_lane(PayloadType::RpcReliable).await
+                    && let Ok(lane) = wire.get_lane(payload_type).await
                     && lane.is_healthy()
                 {
                     return Ok(());
@@ -912,6 +969,79 @@ impl DestTransport {
         preferred.map(|(_, conn_type, context)| (conn_type, context))
     }
 
+    /// Select the same eligible physical RPC lane as the send path. A
+    /// legacy wire or an adapter that cannot bind a pinned lane is excluded.
+    pub(crate) async fn verified_rpc_context(
+        &self,
+        payload_type: PayloadType,
+        required: Option<ConnType>,
+    ) -> Option<(ConnType, Arc<crate::transport::VerifiedPeerContext>)> {
+        if !payload_type.is_rpc() {
+            return None;
+        }
+        let mut ordered_lanes = payload_type.data_lane_types().to_vec();
+        let rtc_priority = self
+            .conn_mgr
+            .get_connection(ConnType::WebRTC)
+            .await
+            .map_or(0, |wire| wire.priority());
+        let relay_priority = self
+            .conn_mgr
+            .get_connection(ConnType::WebSocket)
+            .await
+            .map_or(0, |wire| wire.priority());
+        if relay_priority > rtc_priority {
+            ordered_lanes.sort_by_key(|lane| lane.needs_webrtc());
+        }
+        let ready = self.conn_mgr.watch_ready().borrow().clone();
+        for lane_type in ordered_lanes {
+            let conn_type = if lane_type.needs_webrtc() {
+                ConnType::WebRTC
+            } else {
+                ConnType::WebSocket
+            };
+            if required.is_some_and(|required| required != conn_type) || !ready.contains(&conn_type)
+            {
+                continue;
+            }
+            let Some(wire) = self.conn_mgr.get_connection(conn_type).await else {
+                continue;
+            };
+            if !wire.is_connected() || !wire.secure_channel_state().is_sendable() {
+                continue;
+            }
+            let Some(context) = wire.verified_peer_context() else {
+                continue;
+            };
+            let credential = super::RpcPin {
+                channel: context.clone(),
+                not_after_ms: context
+                    .peer_credential_expires_at_epoch_secs
+                    .saturating_mul(1_000),
+            };
+            if credential.check(Some(context.clone())).is_err() {
+                continue;
+            }
+            let Ok(lane) = wire.get_pinned_lane(payload_type, &context).await else {
+                continue;
+            };
+            let current = self.conn_mgr.get_connection(conn_type).await;
+            if lane.is_healthy()
+                && credential.check(Some(context.clone())).is_ok()
+                && self.conn_mgr.watch_ready().borrow().contains(&conn_type)
+                && current
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &wire))
+                && wire.is_connected()
+                && wire.secure_channel_state().is_sendable()
+                && wire.verified_peer_context().as_deref() == Some(context.as_ref())
+            {
+                return Some((conn_type, context));
+            }
+        }
+        None
+    }
+
     pub(crate) async fn adopt_ready(&self, connection: Arc<dyn WireHandle>) {
         self.conn_mgr.adopt_ready(connection).await;
     }
@@ -950,6 +1080,33 @@ impl DestTransport {
         self.conn_mgr
             .connection_matches_webrtc_lifecycle(expected)
             .await
+    }
+
+    pub(crate) async fn keep_websocket_on_webrtc_retirement(
+        &self,
+        expected: &WebRtcTransportLifecycle,
+    ) -> bool {
+        self.conn_mgr
+            .keep_websocket_on_webrtc_retirement(expected)
+            .await
+    }
+
+    pub(crate) async fn keep_websocket_on_session_close(
+        &self,
+        peer_id: &actr_protocol::ActrId,
+        session_id: u64,
+    ) -> bool {
+        let identity = WireIdentity::WebRtc {
+            peer_id: peer_id.clone(),
+            session_id,
+        };
+        self.conn_mgr
+            .has_live_candidate(&[ConnType::WebSocket])
+            .await
+            && self
+                .conn_mgr
+                .mark_connection_closed_if_same(ConnType::WebRTC, &identity)
+                .await
     }
 }
 

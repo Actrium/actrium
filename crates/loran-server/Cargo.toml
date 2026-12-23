@@ -12,6 +12,7 @@ name = "loran"
 path = "src/main.rs"
 
 [features]
+compute-verifier = []
 default = ["admin-ui"]
 admin-ui = ["dep:mime_guess"]
 opentelemetry = [
@@ -26,7 +27,7 @@ opentelemetry = [
 ]
 
 [dependencies]
-loran-asp.workspace = true
+loran-asp = { workspace = true, features = ["runtime-projection"] }
 uuid = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing = { workspace = true }
