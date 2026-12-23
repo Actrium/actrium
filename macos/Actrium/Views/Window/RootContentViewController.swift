@@ -1927,7 +1927,7 @@ struct MainWindowTabsView: View {
         accordionPresentation: ToolbarAccordionTabPresentation
     ) -> some View {
         HStack(spacing: 7) {
-            tabIdentityIcon(for: tab)
+            tabIdentityIcon(for: tab, expanded: false)
 
             Text(tab.title.isEmpty ? "New Tab" : tab.title)
                 .font(.system(size: 12.5))
@@ -1955,9 +1955,11 @@ struct MainWindowTabsView: View {
             tabToolbarButton("chevron.left", help: "Back", disabled: !viewModel.canGoBack) {
                 viewModel.goBack()
             }
+            .fixedSize()
             tabToolbarButton("chevron.right", help: "Forward", disabled: !viewModel.canGoForward) {
                 viewModel.goForward()
             }
+            .fixedSize()
 
             Rectangle()
                 .fill(Color.primary.opacity(AppColors.usesDarkAppearance ? 0.24 : 0.16))
@@ -2257,12 +2259,13 @@ struct MainWindowTabsView: View {
         return "doc.text"
     }
 
-    private func tabIdentityIcon(for tab: Tab) -> some View {
-        let isActive = viewModel.currentTabId == tab.id
+    private func tabIdentityIcon(for tab: Tab, expanded: Bool) -> some View {
+        let isCurrent = viewModel.currentTabId == tab.id
         return TabIdentityIcon(
             tab: tab,
-            isActive: isActive,
-            isLoading: viewModel.isCurrentTabLoading && isActive,
+            isCurrent: isCurrent,
+            isExpanded: expanded,
+            isLoading: viewModel.isCurrentTabLoading && isCurrent,
             fallbackSymbol: tabFallbackIcon(for: tab),
             securityState: tab.securityBadgeState(assurance: bindings.badges[tab.id])
         )
@@ -2307,12 +2310,12 @@ struct MainWindowTabsView: View {
             Group {
                 if viewModel.canOpenDiscovery(for: tab) {
                     Button { viewModel.openDiscovery(for: tab.id) } label: {
-                        tabIdentityIcon(for: tab)
+                        tabIdentityIcon(for: tab, expanded: true)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open ACTR Discovery")
                 } else {
-                    tabIdentityIcon(for: tab)
+                    tabIdentityIcon(for: tab, expanded: true)
                 }
             }
             .onHover { inside in
@@ -2322,57 +2325,58 @@ struct MainWindowTabsView: View {
 
             activeAddressField
                 .frame(minWidth: 44, maxWidth: .infinity)
+                .overlay(alignment: .trailing) {
+                    if showsAddressActions(for: tab) {
+                        addressActions(for: tab)
+                    }
+                }
         }
         .frame(maxWidth: .infinity)
-        .overlay(alignment: .trailing) {
-            if showsAddressActions(for: tab) {
-                HStack(spacing: 0) {
-                    tabToolbarButton("arrow.clockwise", help: "Reload") {
-                        viewModel.reloadCurrentTab()
-                    }
-                    tabToolbarButton(
-                        isBookmarked ? "star.fill" : "star",
-                        help: isBookmarked ? "Remove Bookmark" : "Add Bookmark",
-                        disabled: viewModel.bookmarkableTab == nil
-                    ) {
-                        toggleBookmark()
-                    }
-                    activeShareButton(for: tab)
-                    HoverIconButton(
-                        symbol: "xmark",
-                        help: "Close Tab"
-                    ) {
-                        viewModel.closeTab(id: tab.id)
-                    }
-                }
-                .padding(.leading, 6)
-                .background {
-                    // The action plate fades in from the trailing address text:
-                    // transparent at the leading edge, fully the active Tab plate
-                    // color from 10% onward. Sitting above the address field, it
-                    // also occludes the text when the Tab is narrow.
-                    LinearGradient(
-                        stops: [
-                            .init(
-                                color: AppColors.windowChromeActiveTabPlateColor.opacity(0),
-                                location: 0
-                            ),
-                            .init(
-                                color: AppColors.windowChromeActiveTabPlateColor,
-                                location: 0.1
-                            ),
-                            .init(
-                                color: AppColors.windowChromeActiveTabPlateColor,
-                                location: 1
-                            ),
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                }
+        .contentShape(Rectangle())
+    }
+
+    private func addressActions(for tab: Tab) -> some View {
+        HStack(spacing: 0) {
+            tabToolbarButton("arrow.clockwise", help: "Reload") {
+                viewModel.reloadCurrentTab()
+            }
+            tabToolbarButton(
+                isBookmarked ? "star.fill" : "star",
+                help: isBookmarked ? "Remove Bookmark" : "Add Bookmark",
+                disabled: viewModel.bookmarkableTab == nil
+            ) {
+                toggleBookmark()
+            }
+            activeShareButton(for: tab)
+            HoverIconButton(
+                symbol: "xmark",
+                help: "Close Tab"
+            ) {
+                viewModel.closeTab(id: tab.id)
             }
         }
-        .contentShape(Rectangle())
+        .padding(.leading, 6)
+        .background {
+            // Fade over the address text while keeping the badge outside the overlay.
+            LinearGradient(
+                stops: [
+                    .init(
+                        color: AppColors.windowChromeActiveTabPlateColor.opacity(0),
+                        location: 0
+                    ),
+                    .init(
+                        color: AppColors.windowChromeActiveTabPlateColor,
+                        location: 0.1
+                    ),
+                    .init(
+                        color: AppColors.windowChromeActiveTabPlateColor,
+                        location: 1
+                    ),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        }
     }
 
     private func showsAddressActions(for tab: Tab) -> Bool {
@@ -2599,7 +2603,7 @@ struct MainWindowTabsView: View {
     }
 }
 
-private enum HoverIconButtonMetrics {
+enum HoverIconButtonMetrics {
     case tabEmbedded
     case header
 
@@ -2620,7 +2624,7 @@ private enum HoverIconButtonMetrics {
 
 /// Shared line-only hover treatment for Header and Tab actions. Metrics are
 /// selected by semantic role so adjacent controls cannot drift in size.
-private struct HoverIconButton: View {
+struct HoverIconButton: View {
     let symbol: String
     let help: String
     var metrics: HoverIconButtonMetrics = .tabEmbedded
@@ -2635,7 +2639,11 @@ private struct HoverIconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: metrics.glyphSize, weight: .medium))
-                .frame(width: metrics.controlSize, height: metrics.controlSize)
+                .frame(
+                    minWidth: metrics == .tabEmbedded ? 0 : metrics.controlSize,
+                    idealWidth: metrics.controlSize, maxWidth: metrics.controlSize,
+                    minHeight: metrics.controlSize, maxHeight: metrics.controlSize
+                )
                 .foregroundStyle(
                     isHovered && !disabled
                         ? AppColors.tabSecondaryInteractiveHoverColor
@@ -2724,9 +2732,10 @@ private extension TabSecurityState {
     }
 }
 
-private struct TabIdentityIcon: View {
+struct TabIdentityIcon: View {
     let tab: Tab
-    let isActive: Bool
+    let isCurrent: Bool
+    let isExpanded: Bool
     let isLoading: Bool
     let fallbackSymbol: String
     let securityState: TabSecurityState
@@ -2800,7 +2809,7 @@ private struct TabIdentityIcon: View {
             }
             .frame(width: 16, height: 16)
 
-            if isActive || securityState.securitySymbol != nil {
+            if isExpanded || securityState.securitySymbol != nil {
                 HStack(spacing: 2) {
                     if let symbol = securityState.securitySymbol {
                         Text(symbol)
@@ -2810,7 +2819,7 @@ private struct TabIdentityIcon: View {
                             ))
                             .offset(y: securityState == .fair ? 1.5 : 0)
                     }
-                    if isActive {
+                    if isExpanded {
                         Text(securityLabel)
                             .font(.system(size: 8.5, weight: .medium))
                     }
@@ -2820,8 +2829,8 @@ private struct TabIdentityIcon: View {
                         ? Color.white
                         : (securityState == .fair ? badgeColor : badgeColor.opacity(0.85))
                 )
-                .padding(.horizontal, isActive ? 3.5 : 4)
-                .frame(minWidth: isActive ? nil : CompactToolbarLayout.inactiveBadgeWidth, minHeight: 13, maxHeight: 13)
+                .padding(.horizontal, isExpanded ? 3.5 : 4)
+                .frame(minWidth: isExpanded ? nil : CompactToolbarLayout.inactiveBadgeWidth, minHeight: 13, maxHeight: 13)
                 .background(
                     Capsule()
                         .fill(
@@ -2840,11 +2849,11 @@ private struct TabIdentityIcon: View {
             }
             loadedFavicon = await FaviconCache.shared.image(for: webURL)
         }
-        .help(isActive ? securityAccessibilityDescription : "")
+        .help(isCurrent ? securityAccessibilityDescription : "")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Connection security")
         .accessibilityValue(securityAccessibilityDescription)
-        .accessibilityHidden(!isActive)
+        .accessibilityHidden(!isCurrent)
     }
 }
 

@@ -1,10 +1,42 @@
 import CoreFoundation
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
 @testable import Actrium
 
 struct CompactTabLayoutTests {
+    @Test @MainActor func addressActionsFitBesideTheExpandedBadge() {
+        let actions = HStack(spacing: 0) {
+            ForEach(["arrow.clockwise", "star", "square.and.arrow.up", "xmark"], id: \.self) { symbol in
+                HoverIconButton(symbol: symbol, help: symbol) {}
+            }
+        }
+        let host = NSHostingController(rootView: actions)
+        for state: TabSecurityState in [.trusted, .fair, .warning, .danger, .unknown, .unavailable] {
+            let icon = TabIdentityIcon(
+                tab: Tab(title: "Page"), isCurrent: true, isExpanded: true, isLoading: false,
+                fallbackSymbol: "globe", securityState: state
+            )
+            let identityWidth = NSHostingView(rootView: icon).fittingSize.width
+            // Navigation, outer padding and divider take 74 pt. Allow 7 pt for the gap and 6 pt for the fade.
+            let available = CompactToolbarLayout.activeTabCompressedMinWidth - 74 - identityWidth - 7 - 6
+            let width = host.sizeThatFits(in: CGSize(width: available, height: 32)).width
+            #expect(width <= available)
+            #expect(width >= 4 * 16)
+        }
+        #expect(host.sizeThatFits(in: CGSize(width: 160, height: 32)).width == 96)
+    }
+
+    @Test @MainActor func foldedCurrentTabUsesCompactBadgeEvenWhileLoading() {
+        let icon = TabIdentityIcon(
+            tab: Tab(title: "Page"), isCurrent: true, isExpanded: false, isLoading: true,
+            fallbackSymbol: "globe", securityState: .fair
+        )
+        let width = NSHostingView(rootView: icon).fittingSize.width
+        #expect(width == 16 + CompactToolbarLayout.badgeSpacing + CompactToolbarLayout.inactiveBadgeWidth)
+    }
+
     @Test func hoveringTheBadgeKeepsAddressActionsOffTheBadge() {
         #expect(!CompactToolbarLayout.showsAddressActions(tabHovered: true, badgeHovered: true, panelOpen: false))
         #expect(!CompactToolbarLayout.showsAddressActions(tabHovered: true, badgeHovered: true, panelOpen: true))
