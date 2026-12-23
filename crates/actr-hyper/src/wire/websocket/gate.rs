@@ -34,9 +34,9 @@ use actr_protocol::{
 };
 use actr_protocol::{ActrError, ActrResult};
 use actr_runtime_mailbox::{Mailbox, MessagePriority};
+use dashmap::DashMap;
 use ed25519_dalek::{Signature, Verifier as Ed25519Verifier};
 use futures_util::SinkExt;
-use dashmap::DashMap;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -303,7 +303,10 @@ impl WebSocketGate {
         mut envelope: RpcEnvelope,
         expected: Option<&VerifiedPeerContext>,
     ) -> ActrResult<bool> {
-        let entry_opt = self.inbound_sinks.get(peer).map(|entry| entry.value().clone());
+        let entry_opt = self
+            .inbound_sinks
+            .get(peer)
+            .map(|entry| entry.value().clone());
 
         let (sink, secure, _) = match entry_opt {
             Some(entry) => entry,

@@ -347,11 +347,7 @@ pub fn current_generation(store: &Store, prior: Lease, at_ms: u64) -> Result<Lea
         .context("inactive accelerator generation")
 }
 
-fn current_generation_tx(
-    tx: &Transaction<'_>,
-    prior: Lease,
-    at_ms: u64,
-) -> Result<Option<Lease>> {
+fn current_generation_tx(tx: &Transaction<'_>, prior: Lease, at_ms: u64) -> Result<Option<Lease>> {
     prior.validate()?;
     Ok(latest(
         tx,
@@ -460,12 +456,7 @@ pub fn cleanup(store: &Store, lease: Lease, at_ms: u64, cleanup: Cleanup) -> Res
     Ok(())
 }
 
-fn cleanup_tx(
-    tx: &Transaction<'_>,
-    lease: Lease,
-    at_ms: u64,
-    cleanup: Cleanup,
-) -> Result<bool> {
+fn cleanup_tx(tx: &Transaction<'_>, lease: Lease, at_ms: u64, cleanup: Cleanup) -> Result<bool> {
     lease.validate()?;
     let Some(row) = matching(tx, lease, at_ms)? else {
         return Ok(false);
@@ -587,7 +578,9 @@ impl Store {
                 ("release", Some(lease)) => {
                     let confirmed = request.cleanup.context("missing cleanup")?;
                     ensure!(
-                        confirmed.cgroup_drained && confirmed.nodes_removed && confirmed.engine_idle,
+                        confirmed.cgroup_drained
+                            && confirmed.nodes_removed
+                            && confirmed.engine_idle,
                         "release requires complete cleanup"
                     );
                     cleanup_tx(tx, lease, now, Cleanup::Release(proof))?.then_some(lease)

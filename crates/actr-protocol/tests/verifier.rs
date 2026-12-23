@@ -565,9 +565,10 @@ fn verifier_binding_defaults_fail_closed_and_projects_profile_stream_policy() {
     let encoded = serde_json::to_value(&legacy).unwrap();
     assert!(encoded.get("allow_unbound_streams").is_none());
 
-    let vectors: Value =
-        serde_json::from_str(include_str!("../../../contracts/actr/test-vectors/app-profile.json"))
-            .unwrap();
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../contracts/actr/test-vectors/app-profile.json"
+    ))
+    .unwrap();
     let mut doc = vectors["profiles"]["active"]["document"].clone();
 
     // No verifier in profile => None.

@@ -743,7 +743,10 @@ mod tests {
         cell.rotate_path(1, 3);
         assert_eq!(cell.epoch(), epoch_before);
         let after_second = cell.verified_peer().unwrap();
-        assert_ne!(after_first.transport_binding, after_second.transport_binding);
+        assert_ne!(
+            after_first.transport_binding,
+            after_second.transport_binding
+        );
         assert!(futures_util::poll!(wait.as_mut()).is_pending());
     }
 

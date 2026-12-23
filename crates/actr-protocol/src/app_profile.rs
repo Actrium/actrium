@@ -1560,8 +1560,8 @@ mod tests {
         for f in ["packages", "primary_package", "front_package"] {
             old.as_object_mut().unwrap().remove(f);
         }
-        let baseline = AppProfile::verify_stored_baseline(&sign(old, "rs-1", &key), NAME, &keys)
-            .unwrap();
+        let baseline =
+            AppProfile::verify_stored_baseline(&sign(old, "rs-1", &key), NAME, &keys).unwrap();
         let mut plain_next = unsigned(11);
         plain_next["verifier"] = test_verifier();
         let error = baseline.check_successor(&verify(plain_next)).unwrap_err();

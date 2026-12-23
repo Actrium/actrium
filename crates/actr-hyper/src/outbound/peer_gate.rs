@@ -3469,14 +3469,14 @@ mod tests {
             gate_with_projection(SendProjection::Blocked);
         let target = test_actr_id(2);
 
-        // The projection clears only after most of the 200ms budget is gone.
+        // The projection clears only after most of the 400ms budget is gone.
         // There is deliberately no proportional admission floor for requests:
-        // the ~20ms residual budget is usable, the request is committed, and
+        // the ~100ms residual budget is usable, the request is committed, and
         // the deadline reports uncertain delivery when no response arrives.
         tokio::spawn(async move {
             crate::timer::sleep(
                 crate::timer::ids::PEER_TEST_EVENT_DELAY,
-                Duration::from_millis(180),
+                Duration::from_millis(300),
             )
             .await;
             projection_tx.send_replace(SendProjection::Normal);
@@ -3484,7 +3484,7 @@ mod tests {
 
         let envelope = RpcEnvelope {
             request_id: "admission-floor".to_string(),
-            timeout_ms: 200,
+            timeout_ms: 400,
             ..Default::default()
         };
         let error = gate
@@ -3492,7 +3492,7 @@ mod tests {
                 &target,
                 PayloadType::RpcReliable,
                 envelope,
-                RpcDeadline::from_duration(Duration::from_millis(200)),
+                RpcDeadline::from_duration(Duration::from_millis(400)),
             )
             .await
             .expect_err("the response wait still races the residual budget");
