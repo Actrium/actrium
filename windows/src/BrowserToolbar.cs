@@ -433,7 +433,7 @@ internal sealed class BrowserToolbar : Panel
             reloadStopButton.SetBounds(bookmarkButton.Left - buttonWidth, top, buttonWidth, height);
             right = reloadStopButton.Left;
         }
-        var left = bounds.Left + BrowserTheme.Metrics.Scale(74, dpi);
+        var left = TabStrip.ActiveIconBounds.Right + BrowserTheme.Metrics.Scale(2, dpi);
         addressPanel.SetBounds(left, top, Math.Max(0, right - left), height);
     }
 

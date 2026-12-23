@@ -11,6 +11,8 @@ const string LegacyBookmarksAddress = "actro://bookmarks";
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("rates only live connected ACTR endpoints", TabSecurityTests.Endpoints),
+    ("uses the four badge colors and verified web state", TabSecurityTests.Web),
     ("keeps Discovery graph and Verifier responses bound to the live Realm source", ActrDiscoverySessionTests.RunAsync),
     ("queries every signed App Profile type once and keeps replicas and missing packages", ActrDiscoverySessionTests.FindsAllProfileInstanceTypesAsync),
     ("keeps large selected files scoped to their document and reads bounded chunks", ActrFileReferenceTests.RunAsync),
@@ -41,12 +43,12 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         AssertEqual(1204, BrowserToolbarLayoutPolicy.TabStripWidth(1296, 96));
         AssertEqual(0, BrowserToolbarLayoutPolicy.TabStripWidth(100, 192));
-        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 700, 96).SequenceEqual([150, 230, 150]));
+        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 700, 96).SequenceEqual([150, 310, 150]));
         var compact = BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 410, 96);
         AssertEqual(410 - 2 * BrowserToolbarLayoutPolicy.TabGap(96), compact.Sum());
         AssertTrue(compact[0] == compact[2] || Math.Abs(compact[0] - compact[2]) == 1);
-        AssertTrue(compact[1] >= 220);
-        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 120, 144).SequenceEqual([102, 330, 102]));
+        AssertTrue(compact[1] >= 230);
+        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 120, 144).SequenceEqual([102, 345, 102]));
         return Task.CompletedTask;
     }),
     ("reveals the selected tab and resolves horizontal drag insertion by midpoint", () =>
@@ -382,6 +384,15 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertTrue(NavigationPolicy.TryGetSystemPageAddress(" ABOUT:ACTR-DISCOVERY ", out var canonical));
         AssertEqual(url, canonical);
         AssertTrue(NavigationPolicy.IsInternalAddress(url));
+        var id = Guid.NewGuid();
+        var detail = $"{url}/{id:D}";
+        AssertTrue(NavigationPolicy.TryGetSystemPageAddress(detail, out canonical));
+        AssertEqual(detail, canonical);
+        AssertTrue(NavigationPolicy.TryGetDiscoveryAddress(detail, out var source));
+        AssertEqual(id, source!.Value);
+        AssertTrue(NavigationPolicy.TryGetSystemPageAddress(url + "/invalid", out canonical));
+        AssertEqual(url, canonical);
+        AssertFalse(NavigationPolicy.TryGetSystemPageAddress(url + "-other", out _));
         AssertFalse(NavigationPolicy.TryGetLibraryAddress(url, out _));
         AssertFalse(NavigationPolicy.TryGetSystemPageAddress("https://example.com/about:actr-discovery", out _));
         return Task.CompletedTask;

@@ -67,7 +67,7 @@ internal sealed class ActrDiscoveryException(string code, string message, Except
 }
 
 internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui,
-    Func<bool> isOpen, Func<IReadOnlyList<ActrDiscoverySourceTab>> openTabs)
+    Func<bool> isOpen, Func<IReadOnlyList<ActrDiscoverySourceTab>> openTabs, Guid? initialSourceId)
 {
     private sealed record Scope(Guid TabId, Guid SourceTabId, Guid SourceBindingId, Guid DiscoveryId);
     private sealed record Review(Guid Id, JsonElement Rows);
@@ -151,6 +151,7 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
         return openTabs().Select(tab => new
         {
             tab.TabId, tab.Source.BindingId, tab.Title, realm = tab.Source.RealmName,
+            initialSource = tab.TabId == initialSourceId,
         }).ToArray();
     }
 

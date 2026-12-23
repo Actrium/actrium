@@ -12,7 +12,7 @@ internal static class ActrDiscoverySessionTests
         var tab = Guid.NewGuid();
         var open = true;
         var tabs = new List<ActrDiscoverySourceTab> { new(tab, "Test Realm", source) };
-        var session = new ActrDiscoverySession(page, new SynchronizationContext(), () => open, () => tabs);
+        var session = new ActrDiscoverySession(page, new SynchronizationContext(), () => open, () => tabs, tab);
         var progress = new List<JsonElement>();
         var reconnected = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
         var changed = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -30,6 +30,7 @@ internal static class ActrDiscoverySessionTests
                 Publish, CancellationToken.None), Json);
 
         var list = await Send("discovery.list", new { tabId = page });
+        Equal(true, list[0].GetProperty("initialSource").GetBoolean());
         Equal(tab, list[0].GetProperty("tabId").GetGuid());
         Equal(source.BindingId, list[0].GetProperty("bindingId").GetGuid());
         Equal("discovery_service_changed", ErrorCode(await Send("discovery.list", new { tabId = Guid.NewGuid() })));

@@ -132,6 +132,14 @@ internal sealed partial class MainForm
         tab.CloseLibrary();
         var wasLoading = tab.IsLoading;
         tab.ActrContent = session;
+#if ACTRIUM_CORE_BINDINGS && ACTRIUM_RUNTIME_BINDINGS
+        if (session.DiscoverySource is ActrTabService { CanAssessBadge: true } service)
+        {
+            tab.BadgeMonitor = new ActrBadgeMonitor(service.BadgeAsync, () => UpdateTabBadge(tab),
+                service.WatchReconnectAsync);
+            tab.BadgeMonitor.Refresh();
+        }
+#endif
         tab.IsShowingStartPage = false;
         tab.Address = session.Address;
         tab.Title = session.Title;

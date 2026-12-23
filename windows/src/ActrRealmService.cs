@@ -103,6 +103,19 @@ internal sealed partial class ActrRealmService(
 
     public ChannelReader<ServiceEventBridge> Events { get; } = events.Reader;
 
+    internal static bool DeclaresService(VerifiedActrLaunch launch)
+    {
+        if (launch.CapabilityManifestJson is not { } json) return false;
+        var modules = JsonSerializer.Deserialize<CapabilityDocument>(json)?.HostModules;
+        return modules is not null && DeclaredService(modules) is not null;
+    }
+
+    private static ServiceModule? DeclaredService(Dictionary<string, ServiceModule> modules)
+    {
+        var service = modules.GetValueOrDefault("service") ?? modules.GetValueOrDefault("host:service");
+        return service?.Rpc is { Length: > 0 } || service?.Events is { Length: > 0 } ? service : null;
+    }
+
     public static async Task<ActrRealmServicePlan?> ReadPlanAsync(
         DiscoveredRealm realm, VerifiedRealmFront front, CancellationToken cancellation = default)
     {
@@ -118,8 +131,8 @@ internal sealed partial class ActrRealmService(
             .ConfigureAwait(false) ?? throw new InvalidDataException("The signed capability manifest is invalid.");
         var modules = capabilities.HostModules
             ?? throw new InvalidDataException("The signed capability manifest has no Host module map.");
-        var service = modules.GetValueOrDefault("service") ?? modules.GetValueOrDefault("host:service");
-        if (service?.Rpc is not { Length: > 0 } && service?.Events is not { Length: > 0 })
+        var service = DeclaredService(modules);
+        if (service is null)
             return null;
         var key = Convert.FromBase64String(front.SigningKey.publicKeyBase64);
         var metadata = Runtime.ActriumSessionMetadataForFront(archive, key, front.ServiceType, realm.Profile.serviceSha256);
