@@ -12,3 +12,25 @@ Provision release.json with these keys.
 The private user and network namespaces remain mandatory. A fixed createContainer hook invokes iproute2 in the container namespaces before pivot_root to bring up only lo. No external interface is added. Signed Guest settings may use /jit. Ensure the Syd policy applies the appropriate Landlock and path rules on that mount. The adapter checks the deployment, launch and policy bindings before delegating to Syd. It does not grant GPU admission or replace the supervisor's lease, policy or socket checks.
 
 Run python3 -B -m unittest in this directory. Also test actual namespace creation, isolated IPC, incorrect bindings, cleanup, and cold and warm startup on an idle dedicated VM before opening scheduling.
+
+## Preflight the package directory
+
+For both systemd identities, grant read and traverse on the staging directory itself and read-only access to the selected package. The secure file opener first opens the directory read-only with O_DIRECTORY and O_NOFOLLOW. Being able to read a file by name with a traverse-only directory ACL does not establish that inspection will work. Keep writes exclusive to the operator and use a regular, single-link file.
+
+From an operator shell, substitute the approved filename and check both accounts before requesting inspection.
+
+```sh
+set -eu
+for account in asp-agent asp-service; do
+    runuser -u "$account" -- python3 -IB - approved.actr <<'PY'
+import os, stat, sys
+root = "/data/actr/packages"
+assert not os.access(root, os.W_OK)
+directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+info = os.fstat(fd)
+assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+assert not os.access(sys.argv[1], os.W_OK, dir_fd=directory)
+PY
+done
+```
