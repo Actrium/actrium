@@ -1085,7 +1085,8 @@ struct MainWindowTabsView: View {
             ).width
         )
         let state = tab.securityBadgeState(assurance: bindings.badges[tab.id])
-        return CompactToolbarLayout.inactiveTabWidths(titleWidth: titleWidth, hasBadge: state.securitySymbol != nil)
+        let hasBadge = !tab.isShowingStartPage && state.securitySymbol != nil
+        return CompactToolbarLayout.inactiveTabWidths(titleWidth: titleWidth, hasBadge: hasBadge)
     }
 
     private func adaptiveTabWidths(
@@ -2701,6 +2702,8 @@ struct TabIdentityIcon: View {
     }
 
     var body: some View {
+        let isHome = tab.isShowingStartPage
+        let exposesSecurity = isCurrent && !isHome
         HStack(spacing: CompactToolbarLayout.badgeSpacing) {
             ZStack {
                 if let favicon {
@@ -2725,7 +2728,7 @@ struct TabIdentityIcon: View {
             }
             .frame(width: 16, height: 16)
 
-            if isExpanded || securityState.securitySymbol != nil {
+            if !isHome && (isExpanded || securityState.securitySymbol != nil) {
                 HStack(spacing: 2) {
                     if let symbol = securityState.securitySymbol {
                         Text(symbol)
@@ -2765,11 +2768,11 @@ struct TabIdentityIcon: View {
             }
             loadedFavicon = await FaviconCache.shared.image(for: webURL)
         }
-        .help(isCurrent ? securityAccessibilityDescription : "")
+        .help(exposesSecurity ? securityAccessibilityDescription : "")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Connection security")
         .accessibilityValue(securityAccessibilityDescription)
-        .accessibilityHidden(!isCurrent)
+        .accessibilityHidden(!exposesSecurity)
     }
 }
 

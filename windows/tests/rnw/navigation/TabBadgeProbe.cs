@@ -7,6 +7,7 @@ internal static partial class Program
     private static async Task VerifyTabBadgeAsync(Form form, BrowserTab tab)
     {
         await Task.Delay(350);
+        VerifyHomeBadge(form, tab);
         VerifyActiveBadgeLayout(form, tab);
         VerifyInactiveBadgeRepaint();
         VerifySecurityOwnership();
@@ -14,6 +15,43 @@ internal static partial class Program
         await VerifyBadgeReconnectAsync();
         await VerifyInvalidReportRecoveryAsync();
         Console.WriteLine("[ok] Active tab capsule, address layout, hit testing and expiry");
+    }
+
+    private static void VerifyHomeBadge(Form form, BrowserTab tab)
+    {
+        var toolbar = (BrowserToolbar)form.GetType().GetField("toolbar", PrivateInstance)!.GetValue(form)!;
+        var strip = toolbar.TabStrip;
+        var sync = form.GetType().GetMethod("SyncTabStrip", PrivateInstance)!;
+        var editor = (Control)typeof(BrowserToolbar).GetField("addressPanel", PrivateInstance)!.GetValue(toolbar)!;
+        var original = strip.ActiveIconBounds;
+        var originalLeft = editor.Left;
+        var size = BrowserTheme.Metrics.Scale(16, strip.DeviceDpi);
+        try
+        {
+            tab.IsShowingStartPage = true;
+            sync.Invoke(form, null);
+            if (strip.ActiveIconBounds.Width != size)
+                throw new InvalidOperationException("The active Home tab must reserve only the icon width.");
+            if (editor.Left != originalLeft - (original.Width - size))
+                throw new InvalidOperationException("The Home address editor must reclaim the entire badge width.");
+            var headers = (IReadOnlyList<BrowserTabHeader>)typeof(BrowserTabStrip)
+                .GetField("tabs", PrivateInstance)!.GetValue(strip)!;
+            var home = headers.Single(header => header.Id == tab.Id);
+            var icon = new Rectangle(0, 0, size, size);
+            using var image = new Bitmap(size * 4, size);
+            using var graphics = Graphics.FromImage(image);
+            var bounds = (Rectangle)typeof(BrowserTabStrip).GetMethod("DrawIdentity", PrivateInstance)!
+                .Invoke(strip, [graphics, home, icon, false])!;
+            if (bounds != icon)
+                throw new InvalidOperationException("An inactive Home tab must not reserve capsule spacing.");
+        }
+        finally
+        {
+            tab.IsShowingStartPage = false;
+            sync.Invoke(form, null);
+        }
+        if (strip.ActiveIconBounds != original || original.Width <= size || editor.Left != originalLeft)
+            throw new InvalidOperationException("Leaving Home must restore the page badge.");
     }
 
     private static void VerifyInactiveBadgeRepaint()

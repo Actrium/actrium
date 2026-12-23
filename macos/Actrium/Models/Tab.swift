@@ -341,6 +341,10 @@ struct Tab: Identifiable {
         return result
     }
 
+    var isShowingStartPage: Bool {
+        contentType == .native(type: .startPage)
+    }
+
     var showsGuest: Bool {
         guard case .reactNative = contentType else { return false }
         return actrOpenFailure == nil && bundleFingerprint != nil
