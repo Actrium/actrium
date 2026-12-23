@@ -40,6 +40,7 @@ final class BrowserSyncProviderSettingsStore {
     static let shared = BrowserSyncProviderSettingsStore()
 
     static let localFolderProviderKind = "localFolder"
+    static let legacyBundleIdentifier = "io.actrium.actro"
 
     private static let currentVersion = 1
     private static let defaultScope = "default"
@@ -58,16 +59,23 @@ final class BrowserSyncProviderSettingsStore {
 
     private let fileURL: URL
     private let bookmarkKey = "com.actrium.actro.browserSync.providerFolderBookmark"
-    private let userDefaults = UserDefaults.standard
+    private let userDefaults: UserDefaults
+    private let legacyBookmarkDefaults: UserDefaults?
     private let deviceIdentifierProvider: () -> String
 
-    private init(
+    init(
         fileURL: URL = BrowserSyncProviderSettingsStore.defaultFileURL(),
+        userDefaults: UserDefaults = .standard,
+        legacyBookmarkDefaults: UserDefaults? = UserDefaults(
+            suiteName: BrowserSyncProviderSettingsStore.legacyBundleIdentifier
+        ),
         deviceIdentifierProvider: @escaping () -> String = {
             BrowserSyncCredentialsProvider.shared.deviceIdentifier()
         }
     ) {
         self.fileURL = fileURL
+        self.userDefaults = userDefaults
+        self.legacyBookmarkDefaults = legacyBookmarkDefaults
         self.deviceIdentifierProvider = deviceIdentifierProvider
     }
 
@@ -159,6 +167,7 @@ final class BrowserSyncProviderSettingsStore {
     @discardableResult
     func disconnect() -> BrowserSyncProviderSettingsSnapshot {
         userDefaults.removeObject(forKey: bookmarkKey)
+        legacyBookmarkDefaults?.removeObject(forKey: bookmarkKey)
         var snapshot = load()
         snapshot.providerKind = nil
         snapshot.localFolderRootPath = nil
@@ -169,11 +178,26 @@ final class BrowserSyncProviderSettingsStore {
 
     // MARK: - Security-scoped access
 
+    // Carries an existing folder bookmark forward from the pre-rename
+    // `io.actrium.actro` UserDefaults domain before the first sync attempt.
+    @discardableResult
+    func migrateLegacyBookmarkIfNeeded() -> Bool {
+        guard userDefaults.data(forKey: bookmarkKey) == nil,
+              let legacyData = legacyBookmarkDefaults?.data(forKey: bookmarkKey)
+        else {
+            return false
+        }
+        userDefaults.set(legacyData, forKey: bookmarkKey)
+        Self.logger.notice("Migrated local-folder browser sync bookmark from legacy defaults domain")
+        return true
+    }
+
     // Resolves the persisted security-scoped bookmark into a folder URL,
     // re-saving it when the system reports it stale. The caller must bracket
     // its file IO with start/stopAccessingSecurityScopedResource() on the
     // returned URL, because the Rust local-folder round does real IO on it.
     func resolveRootURL() -> URL? {
+        migrateLegacyBookmarkIfNeeded()
         guard let data = userDefaults.data(forKey: bookmarkKey) else { return nil }
         do {
             var isStale = false

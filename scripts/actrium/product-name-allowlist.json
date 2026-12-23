@@ -34,6 +34,9 @@
     "android/android/app/src/main/java/io/actrium/app/generated/ActriumAndroidPersistenceContract.kt": {
       "actro_database": 1
     },
+    "crates/actr-protocol/src/uri.rs": {
+      "actro://acme.com": 1
+    },
     "crates/actrium-core/src/actr_config.rs": {
       "actro": 2
     },
@@ -122,6 +125,9 @@
     "crates/actrium-core/src/persistence.rs": {
       "actro_database": 2
     },
+    "docs/GLOSSARY.zh.md": {
+      "Actro": 1
+    },
     "docs/architecture/actrium/browser-sync-cloud-drive.md": {
       "Actro/BrowserSync": 1,
       "Actro/BrowserSync/recovery/...": 1
@@ -185,6 +191,9 @@
     },
     "ios/Scripts/TESTFLIGHT_README.zh.md": {
       "com.actrium.actro": 1
+    },
+    "macos/Actrium/Actrium.entitlements": {
+      "io.actrium.actro": 2
     },
     "macos/Actrium/App/ActriumApp.swift": {
       "Actro:": 2,
@@ -272,7 +281,8 @@
     },
     "macos/Actrium/Settings/Sync/BrowserSyncProviderSettingsStore.swift": {
       "Actro": 1,
-      "com.actrium.actro.browserSync.providerFolderBookmark": 1
+      "com.actrium.actro.browserSync.providerFolderBookmark": 1,
+      "io.actrium.actro": 2
     },
     "macos/Actrium/Views/Bookmarks/BookmarkEditSheet.swift": {
       "actro://bookmarks/tags/": 2,
@@ -302,6 +312,10 @@
     "macos/Actrium/Views/WorkspaceMainView.swift": {
       "com.actro.dismissAddressBarFocus": 1,
       "com.actro.pinchToOverview": 1
+    },
+    "macos/ActriumTests/BrowserSyncProviderUpgradeTests.swift": {
+      "com.actrium.actro.browserSync.providerFolderBookmark": 1,
+      "io.actrium.actro": 1
     },
     "macos/ActriumTests/URLParsingTests.swift": {
       "actro:///tmp/example.actr": 2,
@@ -403,6 +417,9 @@
       "io.actrium.actro.rctviewservice1": 1,
       "io.actrium.actro.rctviewservice2": 1,
       "io.actrium.actro.rctviewservice3": 1
+    },
+    "macos/scripts/tests/test_sign_app.py": {
+      "io.actrium.actro": 3
     },
     "packages/actrium-platform/apple/ActriumCore/Sources/ActriumCore/AppleBrowserStorageDatabase.swift": {
       "actro": 1,
@@ -544,12 +561,6 @@
       "configureActroBrowserSyncRoot": 2,
       "https://actro.example//about:history": 1,
       "https://actro//about:history": 2
-    },
-    "crates/actr-protocol/src/uri.rs": {
-      "actro://acme.com": 1
-    },
-    "docs/GLOSSARY.zh.md": {
-      "Actro": 1
     }
   }
 }
