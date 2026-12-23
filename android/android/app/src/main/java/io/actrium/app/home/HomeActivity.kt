@@ -56,7 +56,11 @@ import io.actrium.app.renderer.RendererExitKind
 import io.actrium.app.renderer.RendererProcessPool
 import io.actrium.app.renderer.RendererTabAttachment
 import io.actrium.app.renderer.KeelCapabilityResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -109,6 +113,13 @@ class HomeActivity : AppCompatActivity() {
             openSources = ::discoverySources,
             isDiscoveryTabOpen = { tabId ->
                 tabId == SystemPage.ActrDiscovery.tabId && GuestTabStore.tabs().any { it.tabId == tabId }
+            },
+            // A Discovery page opened from a tab's page menu names that tab in
+            // its address; the page selects it instead of the picker.
+            discoverySourceTabId = { tabId ->
+                GuestTabStore.tabs()
+                    .firstOrNull { it.tabId == tabId }
+                    ?.let { SystemPage.discoverySource(it.address) }
             },
             connect = ::connectDiscoverySource,
             publish = { tabId, payload ->
@@ -229,6 +240,14 @@ class HomeActivity : AppCompatActivity() {
     )
 
     private var pendingRestore: PendingRestore? = null
+
+    /** The last Verifier verdict per tab, keyed by the Front revision it judged. */
+    private class AssuranceVerdict(val frontRevision: String, val state: TabSecurityState)
+
+    private val assuranceVerdicts = mutableMapOf<String, AssuranceVerdict>()
+    private var assuranceTabId: String? = null
+    private var assuranceFrontRevision: String? = null
+    private var assurancePoll: Job? = null
 
     /** True while the WebView's next history callback comes from a shell
      *  navigation or a back/forward traversal, not a new in-page branch. */
@@ -1079,12 +1098,13 @@ class HomeActivity : AppCompatActivity() {
                 }
                 return@launch
             }
-            attachSystemPage(page, profileJson, navigation.navigationGeneration)
+            attachSystemPage(page, navigation.address, profileJson, navigation.navigationGeneration)
         }
     }
 
     private fun attachSystemPage(
         page: SystemPage,
+        address: String,
         profileJson: String,
         navigationGeneration: Int,
     ) {
@@ -1128,14 +1148,14 @@ class HomeActivity : AppCompatActivity() {
                     GuestTabStore.GuestTab(
                         tabId = tabId,
                         title = page.title,
-                        address = page.aboutUrl,
+                        address = address,
                         fingerprint = SystemPage.SYSTEM_PAGE_FINGERPRINT,
                         packageBytes = null,
                         profileJson = null,
                         frontRevision = frontRevision,
                     ),
                 )
-                recordNavigation(tabId, page.aboutUrl, navigationGeneration)
+                recordNavigation(tabId, address, navigationGeneration)
             } else {
                 frontRevisionRegistry.closeAttachmentIfCurrent(tabId, frontRevision, attachmentId)
                 restorePreviousRegistration(previousRegistration)
@@ -1147,8 +1167,11 @@ class HomeActivity : AppCompatActivity() {
     private suspend fun refreshSystemPage(tabId: String) {
         if (GuestTabStore.activeTabId != tabId || guestSurfaceController.showingTabId != tabId) return
         val page = SystemPage.entries.firstOrNull { it.tabId == tabId } ?: return
+        // A Discovery page keeps the source tab in its address; a refresh must
+        // not drop it or the page forgets what it was opened for.
+        val address = GuestTabStore.tabs().firstOrNull { it.tabId == tabId }?.address ?: page.aboutUrl
         val profileJson = buildSystemPageProfile(page)
-        attachSystemPage(page, profileJson, viewModel.currentGeneration())
+        attachSystemPage(page, address, profileJson, viewModel.currentGeneration())
     }
 
     /** Mirrors macOS LibraryTabData.configuration: timestamps in milliseconds,
@@ -1326,6 +1349,8 @@ class HomeActivity : AppCompatActivity() {
             awaitingOverviewResult = false
             applyOverviewChanges()
         }
+        // Polling stops on pause; the badge resumes with the Verifier verdict.
+        syncAssurance()
     }
 
     override fun onPostResume() {
@@ -1475,6 +1500,11 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        // The badge's Verifier polling only runs while the bar is on screen.
+        assurancePoll?.cancel()
+        assurancePoll = null
+        assuranceTabId = null
+        assuranceFrontRevision = null
         guestFileImporter.showVideosFor(null)
         webView.onPause()
         super.onPause()
@@ -1825,31 +1855,176 @@ class HomeActivity : AppCompatActivity() {
         updateAddressBarMode()
     }
 
-    private fun updateSecurityBadge(address: String) {
-        val trimmed = address.trim()
-        val scheme = Uri.parse(trimmed).scheme?.lowercase()
+    /** The tab owning the content area, whatever is showing it. */
+    private fun displayedTab(): GuestTabStore.GuestTab? =
+        displayedContentTabId?.let { tabId -> GuestTabStore.tabs().firstOrNull { it.tabId == tabId } }
+
+    /** The badge verdict for the tab on screen, with its cached Verifier answer. */
+    private fun displayedSecurityState(): TabSecurityState {
+        val tab = displayedTab() ?: return TabSecurityState.Unknown
+        val assurance = assuranceVerdicts[tab.tabId]
+            ?.takeIf { it.frontRevision == tab.frontRevision }
+            ?.state
+        return TabSecurityPolicy.state(tab.address, assurance)
+    }
+
+    /** Symbol, label and colors for one verdict (macOS badge labels + colors). */
+    private class SecurityStyle(
+        val symbol: String?,
+        val label: String,
+        val badgeText: Int,
+        val badgeFill: Int,
+        val accent: Int,
+        val description: String,
+    )
+
+    private fun securityStyle(state: TabSecurityState): SecurityStyle = when (state) {
+        TabSecurityState.Trusted -> SecurityStyle(
+            symbol = "✓",
+            label = "Sealed",
+            badgeText = Color.WHITE,
+            badgeFill = Color.parseColor("#09603E"),
+            accent = Color.parseColor("#09603E"),
+            description = "Secure connection",
+        )
+        TabSecurityState.Fair -> SecurityStyle(
+            symbol = "*",
+            label = "Accepted",
+            badgeText = Color.parseColor("#93D629"),
+            badgeFill = Color.parseColor("#1C93D629"),
+            accent = Color.parseColor("#93D629"),
+            description = "Secure connection with insecure content",
+        )
+        TabSecurityState.Warning -> SecurityStyle(
+            symbol = "!",
+            label = "Broken",
+            badgeText = Color.parseColor("#D92E2E"),
+            badgeFill = Color.parseColor("#1CD92E2E"),
+            accent = Color.parseColor("#D92E2E"),
+            description = "Not secure: plain HTTP",
+        )
+        TabSecurityState.Danger -> SecurityStyle(
+            symbol = "!",
+            label = "Danger",
+            badgeText = Color.parseColor("#D92E2E"),
+            badgeFill = Color.parseColor("#1CD92E2E"),
+            accent = Color.parseColor("#D92E2E"),
+            description = "Danger",
+        )
+        TabSecurityState.Unavailable -> SecurityStyle(
+            symbol = null,
+            label = "Unavailable",
+            badgeText = Color.parseColor("#8E8E93"),
+            badgeFill = Color.parseColor("#1C8E8E93"),
+            accent = Color.parseColor("#8E8E93"),
+            description = "Unavailable",
+        )
+        TabSecurityState.Unknown -> SecurityStyle(
+            symbol = null,
+            label = "Unknown",
+            badgeText = Color.parseColor("#8E8E93"),
+            badgeFill = Color.parseColor("#1C8E8E93"),
+            accent = Color.parseColor("#8E8E93"),
+            description = "Connection security not determined yet",
+        )
+    }
+
+    /**
+     * Draws the resting address bar's security capsule. Editing and the start
+     * page hide it; a verdict without a symbol (unknown, unavailable) leaves
+     * the bar clean, like the macOS identity badge without a symbol.
+     */
+    private fun updateSecurityBadge() {
         val badge = binding.tvSecurityBadge
-        if (trimmed.isEmpty() || scheme == null) {
+        val style = if (isEditingAddress || isStartPageVisible()) {
+            null
+        } else {
+            securityStyle(displayedSecurityState())
+        }
+        val symbol = style?.symbol
+        if (style == null || symbol == null) {
             badge.visibility = View.GONE
             return
         }
-        val (label, textColor, bgColor) = when (scheme) {
-            "https", "actr" -> Triple("✓", Color.WHITE, Color.parseColor("#09603E"))
-            "file" -> Triple("*", Color.parseColor("#93D629"), Color.parseColor("#1C93D629"))
-            "http" -> Triple("!", Color.parseColor("#D92E2E"), Color.parseColor("#1CD92E2E"))
-            else -> {
-                badge.visibility = View.GONE
-                return
-            }
-        }
-        badge.text = label
-        badge.setTextColor(textColor)
-        badge.background = android.graphics.drawable.GradientDrawable().apply {
-            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+        badge.text = symbol
+        badge.setTextColor(style.badgeText)
+        badge.contentDescription = style.description
+        badge.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
             cornerRadius = 999f
-            setColor(bgColor)
+            setColor(style.badgeFill)
         }
         badge.visibility = View.VISIBLE
+    }
+
+    /**
+     * Keeps the badge's Verifier verdict in step with the tab on screen
+     * (macOS RealmAssuranceMonitor): polls only that tab's Front and Service,
+     * and drops the verdict as soon as the address is no longer an ACTR
+     * application or another tab owns the content area.
+     */
+    private fun syncAssurance() {
+        val tab = displayedTab()?.takeIf(::canPollAssurance)
+        if (tab?.tabId == assuranceTabId && tab?.frontRevision == assuranceFrontRevision) return
+        assurancePoll?.cancel()
+        assurancePoll = null
+        assuranceTabId = tab?.tabId
+        assuranceFrontRevision = tab?.frontRevision
+        val revision = tab?.frontRevision
+        if (tab != null && revision != null) {
+            assurancePoll = lifecycleScope.launch {
+                while (isActive) {
+                    val verdict = queryAssurance(tab, revision)
+                    if (assuranceTabId == tab.tabId && assuranceFrontRevision == revision) {
+                        assuranceVerdicts[tab.tabId] = AssuranceVerdict(revision, verdict)
+                        updateSecurityBadge()
+                    }
+                    delay(ASSURANCE_POLL_MS)
+                }
+            }
+        }
+        updateSecurityBadge()
+    }
+
+    /** A loaded ACTR application whose App Profile carries a Verifier. */
+    private fun canPollAssurance(tab: GuestTabStore.GuestTab): Boolean {
+        if (!tab.isLoaded || !TabSecurityPolicy.canOpenDiscovery(tab.address)) return false
+        val profileJson = tab.profileJson ?: return false
+        return runCatching { JSONObject(profileJson).optJSONObject("verifier") }.getOrNull() != null
+    }
+
+    /**
+     * One Verifier round over the application's Front and Service. The
+     * Service runtime is shared with the Guest and Discovery, so an already
+     * open one is reused (macOS `badgeAssurance`).
+     */
+    private suspend fun queryAssurance(
+        tab: GuestTabStore.GuestTab,
+        frontRevision: String,
+    ): TabSecurityState {
+        return try {
+            val profileJson = tab.profileJson ?: return TabSecurityState.Unknown
+            val packageBytes = tab.packageBytes ?: return TabSecurityState.Unknown
+            val endpoint = withContext(Dispatchers.IO) {
+                realmServiceInvoker.discoveryEndpoint(
+                    tabId = tab.tabId,
+                    frontRevision = frontRevision,
+                    profileJson = profileJson,
+                    packageBytes = packageBytes,
+                )
+            }
+            val response = withContext(Dispatchers.IO) {
+                endpoint.applicationAssurance(endpoint.frontId, endpoint.serviceId, emptyList())
+            }
+            val json = response.valueJson ?: return TabSecurityState.Unknown
+            RealmAssurance.parse(json, endpoint.frontId, endpoint.serviceId)
+                .stateAt(System.currentTimeMillis())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w(TAG, e) { "ACTR badge assurance query failed for ${tab.tabId}" }
+            TabSecurityState.Unknown
+        }
     }
 
     private fun onAddressFocusChanged(focused: Boolean) {
@@ -1872,7 +2047,6 @@ class HomeActivity : AppCompatActivity() {
 
         if (editing) {
             binding.ivAddressLeading.visibility = View.GONE
-            binding.tvSecurityBadge.visibility = View.GONE
             binding.ivAddressTrailing.visibility = View.GONE
             // The clear button belongs to the focused field only; the dark
             // circle matches the address text, the glyph the white capsule.
@@ -1887,6 +2061,7 @@ class HomeActivity : AppCompatActivity() {
             binding.llNavButtons.visibility = View.GONE
             binding.ivTabs.setImageResource(R.drawable.ic_close)
             binding.ivTabs.setColorFilter(Color.parseColor("#1D1D1F"))
+            updateSecurityBadge()
             return
         }
 
@@ -1900,11 +2075,7 @@ class HomeActivity : AppCompatActivity() {
         binding.ivAddressLeading.contentDescription =
             getString(if (startPage) R.string.home_address_search else R.string.home_page_menu)
         binding.ivAddressLeading.setColorFilter(Color.parseColor("#8E8E93"))
-        if (startPage) {
-            binding.tvSecurityBadge.visibility = View.GONE
-        } else {
-            updateSecurityBadge(binding.etAddress.text.toString())
-        }
+        updateSecurityBadge()
         binding.ivAddressTrailing.visibility = if (startPage) View.GONE else View.VISIBLE
         binding.ivAddressTrailing.setImageResource(R.drawable.ic_home_refresh)
         binding.ivAddressTrailing.setColorFilter(Color.parseColor("#8E8E93"))
@@ -2045,9 +2216,14 @@ class HomeActivity : AppCompatActivity() {
         val favorited = FavoriteStore.contains(favoriteAddress)
         var popup: PopupWindow? = null
 
-        menu.addView(securityMenuRow(address) {
-            popup?.dismiss()
-        })
+        val source = displayedTab()?.takeIf(::canOpenDiscovery)
+        val jump = source?.let { tab ->
+            {
+                popup?.dismiss()
+                openDiscovery(tab)
+            }
+        }
+        menu.addView(securityMenuRow(displayedSecurityState(), jump))
         menu.addView(menuDivider())
 
         // System pages (`about:`) and other non-addressable targets cannot be
@@ -2100,54 +2276,67 @@ class HomeActivity : AppCompatActivity() {
         window.showAsDropDown(anchor, 0, -(anchor.height + menu.measuredHeight + dp(8)))
     }
 
-    private fun securityMenuRow(address: String, action: () -> Unit): LinearLayout {
-        val scheme = Uri.parse(address.trim()).scheme?.lowercase()
-        val (symbol, label, accentColor, badgeTextColor, badgeBgColor) = when (scheme) {
-            "https", "actr" -> listOf("✓", "Sealed", Color.parseColor("#09603E"), Color.WHITE, Color.parseColor("#09603E"))
-            "file" -> listOf("*", "Accepted", Color.parseColor("#93D629"), Color.parseColor("#93D629"), Color.parseColor("#1C93D629"))
-            "http" -> listOf("!", "Broken", Color.parseColor("#D92E2E"), Color.parseColor("#D92E2E"), Color.parseColor("#1CD92E2E"))
-            else -> listOf("?", "Unknown", Color.parseColor("#8E8E93"), Color.parseColor("#8E8E93"), Color.parseColor("#1C8E8E93"))
-        }
+    /**
+     * The page menu's first row: the badge verdict in full, and — for the ACTR
+     * application on screen — the jump into its Discovery graph, the same page
+     * macOS opens from the tab's identity badge.
+     */
+    private fun securityMenuRow(state: TabSecurityState, jump: (() -> Unit)?): LinearLayout {
+        val style = securityStyle(state)
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), 0, dp(16), 0)
             minimumHeight = dp(44)
-            setOnClickListener { action() }
+            if (jump != null) setOnClickListener { jump() }
 
             addView(TextView(context).apply {
-                text = symbol as String
+                text = style.symbol ?: "?"
                 gravity = Gravity.CENTER
                 includeFontPadding = false
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
-                setTextColor(badgeTextColor as Int)
+                setTextColor(style.badgeText)
                 setPadding(dp(4), 0, dp(4), 0)
                 minWidth = dp(18)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 999f
-                    setColor(badgeBgColor as Int)
+                    setColor(style.badgeFill)
                 }
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(14)))
 
             addView(TextView(context).apply {
-                text = label as String
+                text = style.label
                 gravity = Gravity.CENTER_VERTICAL
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
-                setTextColor(accentColor as Int)
+                setTextColor(style.accent)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = dp(8)
             })
 
-            addView(TextView(context).apply {
-                text = "›"
-                gravity = Gravity.CENTER_VERTICAL
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                setTextColor(Color.parseColor("#8E8E93"))
-            })
+            if (jump != null) {
+                addView(TextView(context).apply {
+                    text = "›"
+                    gravity = Gravity.CENTER_VERTICAL
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                    setTextColor(Color.parseColor("#8E8E93"))
+                })
+            }
         }
+    }
+
+    /** macOS `canOpenDiscovery`: the loaded ACTR application on screen. */
+    private fun canOpenDiscovery(tab: GuestTabStore.GuestTab): Boolean =
+        tab.isLoaded &&
+            tab.tabId == displayedContentTabId &&
+            guestSurfaceController.showingTabId == tab.tabId &&
+            TabSecurityPolicy.canOpenDiscovery(tab.address)
+
+    /** Opens the Discovery graph for [source], keeping its tab open. */
+    private fun openDiscovery(source: GuestTabStore.GuestTab) {
+        submitNavigation(TabSecurityPolicy.discoveryAddress(source.tabId))
     }
 
     private fun menuRow(title: String, action: () -> Unit): TextView = TextView(this).apply {
@@ -2314,6 +2503,7 @@ class HomeActivity : AppCompatActivity() {
         binding.ivNavForward.isEnabled = forwardEnabled
         binding.ivNavBack.alpha = if (backEnabled) 1f else DISABLED_NAV_ALPHA
         binding.ivNavForward.alpha = if (forwardEnabled) 1f else DISABLED_NAV_ALPHA
+        syncAssurance()
     }
 
     companion object {
@@ -2327,6 +2517,9 @@ class HomeActivity : AppCompatActivity() {
 
         /** Opacity of a nav glyph with no history in that direction. */
         private const val DISABLED_NAV_ALPHA = 0.35f
+
+        /** How often the displayed application's Verifier verdict refreshes. */
+        private const val ASSURANCE_POLL_MS = 10_000L
 
         /** Fresh tabs opened from the blank state get this prefix. A web
          *  address submitted inside an existing tab converts that tab in
