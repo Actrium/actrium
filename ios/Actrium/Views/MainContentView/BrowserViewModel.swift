@@ -3033,12 +3033,48 @@ extension BrowserViewModel {
         scheduleSaveTabs()
     }
 
-    /// What the address pill shows: the settled address, else the page title.
+    /// What the address pill shows at rest, mirroring macOS `displayText(for:)`:
+    /// - System pages (`about:`): their `about:` address.
+    /// - Start page: empty (the toolbar renders the placeholder instead).
+    /// - Web pages: the host with a leading `www.` stripped, preserving any
+    ///   non-default port and IPv6 brackets.
+    /// - ACTR instances and other guest apps: the tab title (instance name).
     func addressDisplayText(for tab: Tab) -> String {
-        if let url = tab.url, !url.absoluteString.isEmpty {
+        if let systemType = tab.systemTabType {
+            return (tab.url ?? systemType.aboutURL).absoluteString
+        }
+        if tab.isPhoneStartPage {
+            return ""
+        }
+        if tab.isWebPage, let url = tab.url {
+            return Self.formattedWebHost(for: url)
+        }
+        if !tab.title.isEmpty {
+            return tab.title
+        }
+        return tab.url?.absoluteString ?? ""
+    }
+
+    private static func formattedWebHost(for url: URL) -> String {
+        guard let rawHost = url.host, !rawHost.isEmpty else {
             return url.absoluteString
         }
-        return tab.title
+        let strippedHost: String
+        if rawHost.lowercased().hasPrefix("www."), rawHost.count > 4 {
+            strippedHost = String(rawHost.dropFirst(4))
+        } else {
+            strippedHost = rawHost
+        }
+        let displayHost = strippedHost.contains(":") && !strippedHost.hasPrefix("[")
+            ? "[\(strippedHost)]"
+            : strippedHost
+        if let port = url.port {
+            let defaultPort = url.scheme?.lowercased() == "https" ? 443 : 80
+            if port != defaultPort {
+                return "\(displayHost):\(port)"
+            }
+        }
+        return displayHost
     }
 
     static func resolveAddress(_ input: String) -> URL? {
