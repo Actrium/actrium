@@ -407,6 +407,8 @@ async fn guest_cannot_make_host_requests() {
         connection: Some(client),
         token: vec![4; 16],
         sequence: 6,
+        dependencies: BTreeMap::new(),
+        last_guest_sequence: None,
     };
     let task = tokio::spawn(async move {
         let mut frame = oci::read_frame(&mut server).await.unwrap();
@@ -432,6 +434,8 @@ async fn wrong_sequence_irrevocably_closes_a_session() {
         connection: Some(client),
         token: vec![4; 16],
         sequence: 6,
+        dependencies: BTreeMap::new(),
+        last_guest_sequence: None,
     };
     let task = tokio::spawn(async move {
         let mut call = oci::read_frame(&mut server).await.unwrap();
@@ -452,6 +456,8 @@ async fn wrong_session_token_irrevocably_closes_a_session() {
         connection: Some(client),
         token: vec![4; 16],
         sequence: 6,
+        dependencies: BTreeMap::new(),
+        last_guest_sequence: None,
     };
     let task = tokio::spawn(async move {
         let mut call = oci::read_frame(&mut server).await.unwrap();
@@ -565,7 +571,7 @@ impl actr_framework::Context for RecordingCallContext {
         F: Fn(
                 actr_framework::MediaSample,
                 ActrId,
-            ) -> futures::future::BoxFuture<'static, ActrResult<()>>
+            ) -> futures_util::future::BoxFuture<'static, ActrResult<()>>
             + Send
             + Sync
             + 'static,
@@ -600,7 +606,7 @@ impl actr_framework::Context for RecordingCallContext {
 }
 
 fn search_deps() -> (ActrId, BTreeMap<String, ExternalDependencyGrant>) {
-    let target = ActrId::from_string_repr("4.search@example.test").unwrap();
+    let target = ActrId::from_string_repr("4.service@example.test").unwrap();
     let deps = BTreeMap::from([(
         "search".to_owned(),
         ExternalDependencyGrant {
