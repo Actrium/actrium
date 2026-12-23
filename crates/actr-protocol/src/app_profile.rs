@@ -634,7 +634,7 @@ impl AppProfile {
         &self.document
     }
 
-    pub(crate) fn has_measured_rpc(&self) -> bool {
+    pub fn has_measured_rpc(&self) -> bool {
         self.selection
             .as_ref()
             .is_some_and(|selection| selection.packages.values().any(is_measured_rpc))

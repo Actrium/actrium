@@ -1592,6 +1592,7 @@ impl Store {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn poll_with_grants(
         &self,
         pool: Uuid,
@@ -2207,6 +2208,7 @@ fn current_task_matches(task: &Task, operation: &Operation, service: &Service, p
         && task.action == operation.action
 }
 
+#[allow(clippy::too_many_arguments)]
 fn claim_next_task(
     tx: &Transaction<'_>,
     pool: Uuid,

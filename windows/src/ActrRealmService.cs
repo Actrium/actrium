@@ -86,6 +86,7 @@ internal sealed record ActrRealmServicePlan(
             public_key = {Literal(verifier.publicKey)}
             policy_digest = {Literal(verifier.policyDigest)}
             profile_sequence = {Realm.Profile.sequence.ToString(System.Globalization.CultureInfo.InvariantCulture)}
+            allow_unbound_streams = {(verifier.allowUnboundStreams ? "true" : "false")}
             """;
     }
 }

@@ -1233,7 +1233,7 @@ fn application_services(
     selection: &actr_protocol::app_profile::AppPackageSelection,
     primary: Uuid,
     dependencies: &BTreeMap<String, Uuid>,
-    open: bool,
+    _open: bool,
     audience: &str,
 ) -> Result<Vec<ApplicationService>> {
     // Invite-only clients are independently scoped by signed package reference.
@@ -1279,7 +1279,7 @@ fn application_services(
         }
         if let Some(release) = store.local_application(&prepared, audience, selection)? {
             ensure!(
-                !open && release.package_ref == name,
+                release.package_ref == name,
                 "unapproved local Service binding"
             );
         }
@@ -2394,5 +2394,160 @@ mod tests {
             "asp-demo.example"
         ));
         assert!(!is_local_publisher_origin(&other, "asp-demo.example"));
+    }
+
+    #[test]
+    fn local_release_allows_open_and_closed_with_matching_ref_only() -> Result<()> {
+        use actr_pack::{
+            ActrPackageManifest,
+            egress::PRIVACY_CONTRACT_PATH,
+            oci::{ACTR_RECEIVE, DATA_READ_ONLY, GPU_CUDA},
+        };
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use ed25519_dalek::{Signer, SigningKey};
+        use sha2::{Digest, Sha256};
+
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(&directory.path().join("asp.db"))?;
+        let capacity = crate::protocol::Capacity {
+            backend: crate::protocol::Backend::Vm,
+            architecture: "x86_64".into(),
+            cpu_millis: 8000,
+            memory_bytes: 16 << 30,
+            storage_bytes: 16 << 30,
+            profiles: vec!["actr.container/1".into()],
+            storage_class: None,
+            kubernetes: None,
+        };
+        store.invite("Local pool", "local-invitation")?;
+        let pool = store
+            .enroll("local-invitation", "csr", &capacity, None, |_| {
+                Ok(("certificate".into(), "fingerprint".into()))
+            })?
+            .pool_id;
+        store.enable_pool(pool, true)?;
+        store.poll(pool, "fingerprint", &capacity, &[], &[], true)?;
+
+        let entry = |path: &str, role: &str, media: &str, bytes: &[u8]| {
+            json!({
+                "path": path,
+                "role": role,
+                "media-type": media,
+                "size": bytes.len(),
+                "sha256": hex::encode(Sha256::digest(bytes)),
+            })
+        };
+        let publisher = SigningKey::from_bytes(&[42; 32]);
+        let pk = publisher.verifying_key().to_bytes();
+        let operator = SigningKey::from_bytes(&[21; 32]);
+        let key_id = actr_pack::compute_key_id(&pk);
+        let oci_hex = "04".repeat(32);
+        let digest = "01".repeat(32);
+        let manifest: ActrPackageManifest = serde_json::from_value(json!({
+            "format": "actr-package/2",
+            "actr": {"publisher": "example.org", "name": "model", "version": "1.0.0"},
+            "workload": {
+                "profile": "actr.container/1",
+                "entry": "bin/model.oci.tar",
+                "rpc-contract": "proto/model.proto",
+                "oci": {
+                    "digest": format!("sha256:{oci_hex}"),
+                    "platform": "linux/amd64",
+                    "ipc": "actr.oci-ipc/1",
+                    "args": ["/app/model"]
+                }
+            },
+            "host": {
+                "profile": "actr.oci-host/1",
+                "api": "1.0.0",
+                "required-capabilities": [GPU_CUDA, DATA_READ_ONLY, ACTR_RECEIVE]
+            },
+            "dependencies": {},
+            "signature": {"algorithm": "ed25519", "key-id": key_id},
+            "files": [
+                entry("bin/model.oci.tar", "workload", "application/x-tar", b"oci"),
+                entry("proto/model.proto", "contract", "text/plain", b"model"),
+                entry(PRIVACY_CONTRACT_PATH, "contract", "application/toml", b"privacy"),
+                entry("resources/model.index", "resource", "application/octet-stream", b"index"),
+                entry("resources/model/config.json", "resource", "application/octet-stream", b"config"),
+            ]
+        }))?;
+        let raw = manifest.to_toml()?;
+        let sig = publisher.sign(raw.as_bytes()).to_bytes().to_vec();
+        let service_id = Uuid::new_v4();
+        let audience = "pool.example";
+        let release = asp_protocol::local::Release {
+            package_ref: "model".into(),
+            service_id,
+            pool_id: pool,
+            audience: audience.into(),
+            policy: actr_protocol::verifier::compute::POLICY_VERSION.into(),
+            public_only: true,
+            guest_log: false,
+            issued_ms: actr_protocol::verifier::now_ms() - 1000,
+            generation: 1,
+            package: crate::protocol::Package {
+                name: "demo-model".into(),
+                profile: "actr.container/1".into(),
+                publisher_id: None,
+                front: None,
+                service: crate::protocol::Artifact {
+                    actor_type: "example.org/model@1.0.0".into(),
+                    public_key: STANDARD.encode(pk),
+                    key_id,
+                    sha256: digest.clone(),
+                },
+            },
+            size: 32768,
+            resources: crate::protocol::Resources::for_profile("actr.container/1"),
+            manifest_sha256: hex::encode(Sha256::digest(raw.as_bytes())),
+            rpc_sha256: hex::encode(Sha256::digest(b"model")),
+            oci_sha256: oci_hex,
+            model_sha256: hex::encode(Sha256::digest(b"index")),
+            hardware_profile_sha256: "06".repeat(32),
+        };
+        store.prepare_local(
+            &release.sign(&operator)?,
+            &operator.verifying_key(),
+            &raw,
+            &sig,
+            None,
+        )?;
+        let matching: actr_protocol::app_profile::AppPackageSelection = serde_json::from_value(
+            json!({
+                "primary_package": "model",
+                "front_package": "ui",
+                "packages": {
+                    "ui": {"href": "https://pool.example/ui.actr", "type": "example.org/ui@1.0.0", "sha256": "03".repeat(32)},
+                    "model": {"href": format!("https://pool.example/packages/{digest}.actr"), "type": "example.org/model@1.0.0", "sha256": digest}
+                }
+            }),
+        )?;
+        let deps = BTreeMap::new();
+        assert_eq!(
+            application_services(&store, &matching, service_id, &deps, false, audience)?.len(),
+            1
+        );
+        assert_eq!(
+            application_services(&store, &matching, service_id, &deps, true, audience)?.len(),
+            1
+        );
+        let mismatched: actr_protocol::app_profile::AppPackageSelection = serde_json::from_value(
+            json!({
+                "primary_package": "other",
+                "front_package": "ui",
+                "packages": {
+                    "ui": {"href": "https://pool.example/ui.actr", "type": "example.org/ui@1.0.0", "sha256": "03".repeat(32)},
+                    "other": {"href": format!("https://pool.example/packages/{digest}.actr"), "type": "example.org/model@1.0.0", "sha256": digest}
+                }
+            }),
+        )?;
+        assert!(
+            application_services(&store, &mismatched, service_id, &deps, true, audience).is_err()
+        );
+        assert!(
+            application_services(&store, &mismatched, service_id, &deps, false, audience).is_err()
+        );
+        Ok(())
     }
 }

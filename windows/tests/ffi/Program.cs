@@ -82,7 +82,7 @@ internal sealed class CoreProbe(string fixtures)
         var snapshot = ActrDiscoveryGraph.FromProfile(profile with
         {
             sequence = 9_007_199_254_740_993UL,
-            verifier = new RealmVerifierInfo(url, new string('a', 64), new string('b', 64)),
+            verifier = new RealmVerifierInfo(url, new string('a', 64), new string('b', 64), true),
         });
         var json = JsonSerializer.SerializeToElement(snapshot, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         var app = json.GetProperty("app");
