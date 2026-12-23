@@ -184,4 +184,37 @@ final class SessionPersistenceOwnershipTests: XCTestCase {
             "Reopened window must own session persistence"
         )
     }
+
+    func testUnrestorableSessionKeepsDefaultStartPage() throws {
+        let suiteName = "io.actrium.tests.empty-restore.\(UUID().uuidString)"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { preferences.removePersistentDomain(forName: suiteName) }
+
+        let recorder = SessionRecorder()
+        let viewModel = BrowserViewModel(
+            realmPreferences: preferences,
+            saveBrowserSession: recorder.save
+        )
+        defer { viewModel.invalidateRealmNavigationForWindowClose() }
+
+        // Saved session contains only an unredeemed actr:// tab and an unsupported
+        // scheme; neither can be restored on this device.
+        viewModel.restoreSessionIfNeeded {
+            BrowserDataRepository.RestoredSession(
+                tabs: [
+                    .init(id: UUID(), title: "Unredeemed Realm", address: "actr://realm.example/app-one"),
+                    .init(id: UUID(), title: "Unsupported", address: "about:blank")
+                ],
+                activeTabIndex: 0
+            )
+        }
+
+        XCTAssertEqual(viewModel.tabs.count, 1)
+        let tab = try XCTUnwrap(viewModel.tabs.first)
+        XCTAssertEqual(tab.systemTabType, .startPage)
+        XCTAssertEqual(viewModel.currentTabId, tab.id)
+        XCTAssertEqual(viewModel.actriumMode, .focus(tabId: tab.id))
+        XCTAssertEqual(viewModel.tabSlotPositions[tab.id], 0)
+        XCTAssertTrue(recorder.snapshots.isEmpty)
+    }
 }
