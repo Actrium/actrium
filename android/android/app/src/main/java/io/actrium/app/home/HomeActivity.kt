@@ -35,6 +35,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -272,6 +273,8 @@ class HomeActivity : AppCompatActivity() {
     private var addressKeyboardVisible = false
     /** Tallest content height seen, the baseline for keyboard detection. */
     private var addressRootHeight = 0
+    /** Whether the edge-to-edge status bar has been restyled for the shell. */
+    private var statusBarConfigured = false
     /** Whether the back circle was expanded into the back/forward pair. */
     private var navAreaExpanded = false
     private val guestFileExporter = GuestFileExporter(this, guestFileImporter, ::isFrontRevisionLive) { request, capability ->
@@ -832,16 +835,37 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
-    /** Keeps both the native address bar and the embedded guest viewport above
-     *  the IME. Resizing the root also shrinks the SurfaceView, whose changed
-     *  callback forwards the new dimensions to the renderer process. */
+    /** The shell is white; once the window draws edge-to-edge, the status bar
+     *  is the padded window background and needs dark icons to stay readable. */
+    private fun configureStatusBar() {
+        if (statusBarConfigured) return
+        statusBarConfigured = true
+        // Android 15+ draws edge-to-edge and ignores statusBarColor, so the
+        // white background behind the padded status bar is what shows. Older
+        // edge-to-edge windows still paint this color.
+        window.statusBarColor = Color.WHITE
+        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = true
+    }
+
+    /** Applies the window insets: the content area stays below the status bar,
+     *  and both the native address bar and the embedded guest viewport stay
+     *  above the IME. Resizing the root also shrinks the SurfaceView, whose
+     *  changed callback forwards the new dimensions to the renderer process. */
     private fun configureKeyboardAvoidance() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val statusBar = insets.getInsets(WindowInsetsCompat.Type.statusBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             // Only the keyboard pushes the content up. The system navigation
             // bar no longer reserves a bottom strip: pages and the start page
             // extend behind it, so no black band sits under the bottom bar.
+            // The status bar is different: an edge-to-edge window (Android 15)
+            // would put the page under the clock and the battery, so the
+            // content area starts below it.
+            binding.flGuestContent.setPadding(0, statusBar.top, 0, 0)
+            // A nonzero status bar inset is the edge-to-edge case: the bar is
+            // this window's own background, not a system-painted strip.
+            if (statusBar.top > 0) configureStatusBar()
             view.setPadding(
                 systemBars.left,
                 0,

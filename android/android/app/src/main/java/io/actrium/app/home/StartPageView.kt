@@ -18,8 +18,6 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -80,15 +78,6 @@ class StartPageView(context: Context) : FrameLayout(context) {
 
         favoritesTab.setOnClickListener { select(Section.Favorites) }
         historyTab.setOnClickListener { select(Section.History) }
-
-        // The host draws edge-to-edge, so the start page keeps the segment
-        // clear of the status bar itself.
-        ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
-            val top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
-            view.setPadding(0, top, 0, 0)
-            insets
-        }
-        ViewCompat.requestApplyInsets(this)
 
         refresh()
     }
