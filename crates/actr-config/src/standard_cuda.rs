@@ -61,19 +61,34 @@ fn trusted(path: &std::path::Path, directory: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// The operator authorizes an exact release by installing its verified tree.
-/// One pool and one exclusive GPU per VM. Hold the returned file until cleanup.
+#[cfg(target_os = "linux")]
+pub fn check_directory(path: &std::path::Path) -> io::Result<()> {
+    trusted(path, true)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn check_vm_approval(value: &str, digest: &str) -> io::Result<()> {
+    if value.trim() != format!("ordinary-vm:{digest}") {
+        return Err(Error::other(
+            "missing ordinary VM approval for this release",
+        ));
+    }
+    Ok(())
+}
+
+/// A generic GPU grant or a previous confidential release is not VM consent.
+#[cfg(target_os = "linux")]
+pub fn authorize_vm(digest: &str) -> io::Result<()> {
+    let marker = release(digest)?.join("approved");
+    trusted(&marker, false)?;
+    check_vm_approval(&std::fs::read_to_string(marker)?, digest)
+}
+
+/// Only the workload account needs access to the private tree and slot lock.
 #[cfg(target_os = "linux")]
 pub fn acquire(digest: &str) -> io::Result<(std::fs::File, String, u64)> {
-    use std::{fs, os::unix::fs::FileTypeExt, path::Path, process::Command};
-    let dir = release(digest)?;
-    for sub in ["runtime/usr", "runtime/opt", "runtime/etc", "data/model"] {
-        trusted(&dir.join(sub), true)?;
-    }
-    trusted(&dir.join("approved"), false)?;
-    if fs::read_to_string(dir.join("approved"))?.trim() != digest {
-        return Err(Error::other("standard CUDA package not provisioned"));
-    }
+    use std::{fs, os::unix::fs::FileTypeExt, path::Path};
+    authorize_vm(digest)?;
     let lock = Path::new(ROOT).join("gpu0.lock");
     trusted(&lock, false)?;
     trusted(&Path::new(ROOT).join("driver"), true)?;
@@ -89,6 +104,15 @@ pub fn acquire(digest: &str) -> io::Result<(std::fs::File, String, u64)> {
             return Err(Error::other("missing GPU character device"));
         }
     }
+    let (name, mib) = inventory()?;
+    Ok((lease, name, mib))
+}
+
+/// Inspection uses the agent account. It reports hardware only and never
+/// acquires the workload lease or accesses its private resource directory.
+#[cfg(target_os = "linux")]
+pub fn inventory() -> io::Result<(String, u64)> {
+    use std::process::Command;
     let query = |arg: &str| -> io::Result<String> {
         let out = Command::new("/usr/bin/timeout")
             .env_clear()
@@ -106,11 +130,15 @@ pub fn acquire(digest: &str) -> io::Result<(std::fs::File, String, u64)> {
         }
         String::from_utf8(out.stdout).map_err(Error::other)
     };
-    let (name, mib) = idle_device(
+    idle_device(
         &query("--query-gpu=index,name,memory.total,memory.used")?,
         &query("--query-compute-apps=pid")?,
-    )?;
-    Ok((lease, name, mib))
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn inventory() -> io::Result<(String, u64)> {
+    Err(Error::other("ordinary CUDA requires Linux"))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -121,6 +149,14 @@ pub fn acquire(_: &str) -> io::Result<(std::fs::File, String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vm_approval_is_explicit_and_digest_bound() {
+        let digest = "a".repeat(64);
+        assert!(check_vm_approval(&digest, &digest).is_err());
+        assert!(check_vm_approval(&format!("ordinary-vm:{digest}"), &"b".repeat(64)).is_err());
+        check_vm_approval(&format!("ordinary-vm:{digest}\n"), &digest).unwrap();
+    }
+
     #[test]
     fn no_shared_or_ambiguous_assignment() {
         let idle = "0, NVIDIA H20, 97871, 73";

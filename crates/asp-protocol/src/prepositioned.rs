@@ -92,7 +92,7 @@ impl Metadata {
             .host
             .required_capabilities
             .iter()
-            .any(|c| c == actr_pack::oci::STANDARD_CUDA);
+            .any(|c| c == actr_pack::oci::GPU_CUDA);
         ensure!(
             requested == self.standard_gpu.is_some(),
             "GPU inspection does not match the manifest"

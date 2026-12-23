@@ -1,87 +1,71 @@
-# Standard CUDA for one ordinary VM pool
+# CUDA on an ordinary single-card VM
 
-The signed capability `gpu.cuda.standard` is for non-confidential Linux amd64
-workloads. It is mutually exclusive with `gpu.cuda`. The latter still requires
-the confidential runtime. Ordinary CUDA does not attest the device, encrypt
-Guest memory, or provide an inner confidential RPC session.
+Use `gpu.cuda` to request CUDA device access for any OCI Guest. This does
+not grant file, network, stream or RPC access. Declare those separately.
+The Verifier checks confidential compute evidence, policy and admission
+independently. A device grant carries no hardware assurance. A protected
+deployment must retain its protected launcher, approval and session checks.
+Never retry a failed protected admission as an ordinary deployment.
 
-## Operator prerequisites
+## Ordinary VM prerequisites
 
-Dedicate one Linux VM, one pool and the entire NVIDIA card at index 0.
-Do not share the VM with non-cooperating GPU schedulers, MIG partitions
-or other users of that device. The ASP reservation covers the service until
-deletion. The host lock covers cooperating supervisors through cleanup.
-A check of compute clients and a 256 MiB maximum baseline allocation
-cannot prevent an unrelated CUDA application starting after the check.
+Dedicate one Linux amd64 VM and one pool to a single NVIDIA GPU at index 0.
+The ASP reserves the slot until Service deletion. The supervisor holds a
+host lock through cleanup. It checks for existing compute clients and a
+maximum 256 MiB idle allocation. This cannot exclude non-cooperating users
+or schedulers. Do not use this configuration for MIG or a shared device.
+Fence the node after failed cleanup until an operator checks it.
 
-Use matching versions of the Agent, workload, OCI host and supervisor.
-Provide working rootless Syd, user namespaces, cgroup delegation, a private
-quota-limited image volume and a host-managed policy. Test on a dedicated
-node before enabling scheduling. Do not disable host security controls.
-The workload must have access to the four specified GPU character devices,
-the inventory command and the reviewed read-only directories. Limit that
-access to its dedicated service account. Confirm NVIDIA driver compatibility
-and the runtime's user namespace and device bind support on the actual host.
+Use matching versions of the Agent, workload host and supervisor. Provision
+rootless Syd, user namespaces, cgroup delegation, an image volume with hard
+limits, and a reviewed application policy. The 4 GiB /tmp and /dev/shm
+limits consume the Service memory budget. Confirm actual driver, namespace
+and device bind compatibility on a dedicated node before scheduling.
 
-## Prepare one signed release
+## Prepare and register a release
 
-1. Build a static amd64 Guest with the standard CUDA capability,
-   `fs.data.read-only`, and an empty OCI environment. Use the Publisher
-   signing process. Review all executable code, driver ABI and extracted
-   resources. Never authorize a digest reported by an untrusted client.
-2. Place the signed regular archive in `/data/actr/packages/` as documented
-   in the [ASP instructions](../../crates/loran-asp/README.md). Keep a
-   copy available for every start. Increase the **dedicated** template's
-   package limit and storage reservation to cover its full signed size.
-3. In an isolated unprivileged builder validate the signed archive digest,
-   manifest, signature, per-file hashes and safe entry names before extracting.
-   For the Qwen4 Office variant use the paired hub's prepare_standard.py.
-   Review the staged output. Install a fresh independent operator-controlled
-   copy. Never promote a user-writable directory, writable link or existing
-   user file descriptor into a trusted mount. Do not modify assets in place.
-4. Use this exact layout. Root owns the tree, including every parent,
-   and only root may write. All nested content must be immutable to the
-   workload. Use regular files for the lock and approval, with no links.
-   Create the lock once per host and never replace it while in use.
-   Install the approved marker last. Its contents are the final signed
-   archive SHA-256 as lowercase hex followed by a newline.
+1. Build a static Guest. Applications may supply their own signed
+   `[workload.oci.env]` (for example `RENDER_SAMPLES = "64"`). The Host owns
+   the ACTR_OCI_ namespace and GPU visibility settings. Put framework paths,
+   offline flags and thread settings in the application. Keep private keys
+   and credentials out of the manifest.
+2. Sign the archive with the current Publisher and verify the final digest.
+   Install a regular file under `/data/actr/packages/` as described in the
+   [ASP instructions](../../crates/loran-asp/README.md). Allow read access
+   to both systemd identities (`asp-agent` and `asp-service`) via a dedicated
+   read group or equivalent ACL. Budget for the source, private copy,
+   verification space, optional resources and unpacking.
+3. Add `gpu.cuda` to the dedicated VM's host allowlist. The Agent removes
+   the grant for remote packages. Register the local file from Loran Admin.
+   Under `asp-agent`, inspection verifies the signed package, template and
+   inventory with `/usr/bin/nvidia-smi`. Grant it read-only inventory access.
+   Registration does not acquire the lock or approve the release for launch.
+4. Before starting, provision the following operator-owned tree. Only the
+   **workload** account needs access here. Root owns the paths including
+   parents, with no group or other write access. Keep every nested resource
+   immutable to the Guest. Verify the signed per-file digests and review
+   any extracted runtime separately. Install fresh copies without writable
+   links or open writer handles. Never modify the tree in place.
 
 ~~~text
 /data/actr/standard-cuda/
-  gpu0.lock
-  driver/                   matching driver libraries and nvidia-smi
-  <archive-sha256>/
-    approved
-    runtime/usr/            verified offline runtime image
-    runtime/opt/
-    runtime/etc/
-    data/model/             verified signed model files
+  gpu0.lock                  one persistent host lock, never replace while live
+  driver/                    selected ABI-compatible driver files
+  <signed-archive-sha256>/
+    approved                 ordinary-vm:<signed-archive-sha256>
+    runtime/{usr,opt,etc}/   optional read-only runtime overlay
+    data/                    optional read-only data tree
 ~~~
 
-For Qwen4 the runtime's signed driver aliases resolve below /run/driver.
-Provide the exact SONAMEs referenced by that runtime, including libcuda,
-NVML, PTX JIT, NVVM, GPU compiler and allocator. Do not bind the host's
-entire /usr or /dev. The supervisor checks device occupancy with an
-absolute nvidia-smi path, refuses ambiguous output and holds the slot
-until the OCI child is stopped and cleanup has run. On supervisor crash
-or cleanup error, fence the node until no dependent processes remain.
-
-5. Add `gpu.cuda.standard` and the ordinary data/RPC grants to the host
-   allowed capabilities. The standard mode selects only the fixed
-   digest-specific read-only data directory. Public-network downloads
-   cannot receive the standard capability through the ASP VM template.
-   The private 4 GiB /tmp and /dev/shm mounts consume the service's memory
-   budget. Allow adequate memory and enough process quota for inference.
-6. Register the archive from Loran Admin. Inspection verifies the Publisher,
-   exact package, host grant, idle device and staged assets, and reports
-   the device name and memory for this pool. Create an application from
-   a Front bound to the standard package and the matching dependency locks.
-   A missing pack, busy GPU, invalid grant or mismatched digest must fail
-   closed. Test a competing placement, startup with an external GPU user,
-   worker crash, cancellation and deletion before a production rollout.
-
-The deployment unit remains ordinary OCI. The operator-provisioned asset
-copy is additional to the signed package, private copy and temporary
-verification space. Revalidate and stage a separate tree for each digest.
-No raw device path, host directory or driver name is part of the application
-request.
+5. Install the approval file last, only for a release explicitly authorized
+   for non-confidential operation. Use the exact lowercase SHA-256 of the
+   signed archive. A bare digest from an older installation is insufficient.
+   Self-contained GPU Guests need no runtime overlay or data directory.
+   A read-only data request uses the host data grant if configured, otherwise
+   the approved data tree. Writes still require a separate bounded writable
+   host grant. No data request means no data mount.
+6. Use a matching signed Front and exact dependency locks in Console.
+   Validate competing placement, busy device rejection, startup, cancellation,
+   deletion and recovery. Keep the source package in place for every start.
+   Rebuild and re-sign any candidate that used the superseded experimental
+   capability. Refresh its approval, registration and Front digest.

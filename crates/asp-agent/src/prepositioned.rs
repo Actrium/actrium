@@ -38,10 +38,9 @@ pub(super) fn inspect(root: &Path, request: &Inspection) -> Result<Metadata> {
         .host
         .required_capabilities
         .iter()
-        .any(|c| c == actr_pack::oci::STANDARD_CUDA)
+        .any(|c| c == actr_pack::oci::GPU_CUDA)
     {
-        let (_, model, memory_mib) =
-            actr_config::standard_cuda::acquire(&hex::encode(verified.archive_digest()))?;
+        let (model, memory_mib) = actr_config::standard_cuda::inventory()?;
         Some(asp_protocol::prepositioned::StandardGpu { model, memory_mib })
     } else {
         None
@@ -86,7 +85,7 @@ pub(super) async fn probe(client: Client, endpoint: Url, template: Option<PathBu
                 config
                     .allowed_capabilities
                     .iter()
-                    .any(|c| c == actr_pack::oci::STANDARD_CUDA)
+                    .any(|c| c == actr_pack::oci::GPU_CUDA)
                     && config.max_package_bytes >= meta.size,
                 "GPU not granted or package too large"
             );

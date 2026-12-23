@@ -345,7 +345,7 @@ impl Container {
 }
 
 fn standard_cuda(caps: &[String]) -> bool {
-    caps.iter().any(|c| c == actr_pack::oci::STANDARD_CUDA)
+    caps.iter().any(|c| c == actr_pack::oci::GPU_CUDA)
 }
 
 fn bundle(
@@ -390,10 +390,6 @@ fn bundle(
     if gpu {
         use actr_config::standard_cuda::{DEVICES, ROOT, release};
         let assets = release(&host.package_sha256)?;
-        ensure!(
-            workload.env.is_empty() && !capabilities.iter().any(|c| c == actr_pack::oci::GPU_CUDA),
-            "invalid standard GPU environment or mode"
-        );
         mounts.retain(|m| m["destination"] != "/tmp");
         mounts.push(mount(
             "/tmp",
@@ -407,13 +403,17 @@ fn bundle(
             Path::new("shm"),
             &["nosuid", "nodev", "noexec", "mode=1777", "size=4g"],
         ));
-        for name in ["usr", "opt", "etc"] {
-            mounts.push(mount(
-                &format!("/{name}"),
-                "bind",
-                &assets.join("runtime").join(name),
-                &["bind", "ro", "nosuid", "nodev"],
-            ));
+        // A self-contained image needs no external runtime.
+        if assets.join("runtime").try_exists()? {
+            for name in ["usr", "opt", "etc"] {
+                actr_config::standard_cuda::check_directory(&assets.join("runtime").join(name))?;
+                mounts.push(mount(
+                    &format!("/{name}"),
+                    "bind",
+                    &assets.join("runtime").join(name),
+                    &["bind", "ro", "nosuid", "nodev"],
+                ));
+            }
         }
         mounts.push(mount(
             "/run/driver",
@@ -451,16 +451,9 @@ fn bundle(
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>();
     if gpu {
-        env.extend([
-            "ACTR_OCI_STANDARD_CUDA=1","CUDA_VISIBLE_DEVICES=0","HOME=/tmp","TMPDIR=/tmp",
-            "PATH=/opt/qwen/bin:/opt/qwen/lib/python3.12/site-packages/nvidia/cu13/bin:/usr/bin:/bin",
-            "CUDA_HOME=/opt/qwen/lib/python3.12/site-packages/nvidia/cu13",
-            "LIBRARY_PATH=/opt/cuda-link:/usr/lib/x86_64-linux-gnu",
-            "TRITON_LIBCUDA_PATH=/run/driver","LD_LIBRARY_PATH=/run/driver",
-            "VLLM_HOST_IP=127.0.0.1","HF_HUB_OFFLINE=1","PYTHONDONTWRITEBYTECODE=1",
-            "OMP_NUM_THREADS=1","OPENBLAS_NUM_THREADS=1","MAX_JOBS=1","LANG=C.UTF-8",
-        ].map(String::from));
-    } else if !workload.env.contains_key("PATH") {
+        env.extend(["ACTR_OCI_STANDARD_CUDA=1", "CUDA_VISIBLE_DEVICES=0"].map(String::from));
+    }
+    if !workload.env.contains_key("PATH") {
         env.push("PATH=/usr/bin:/bin".to_owned());
     }
     env.push(format!("{}={}", wire::SOCKET_ENV, wire::GUEST_SOCKET_PATH));
@@ -517,12 +510,10 @@ pub(super) fn data_grant(
     if !write && !read {
         return Ok(None);
     }
-    if standard_cuda(capabilities) {
-        ensure!(read && !write, "ordinary CUDA data must be read-only");
-        return Ok(Some((
-            actr_config::standard_cuda::release(&host.package_sha256)?.join("data"),
-            false,
-        )));
+    if read && !write && host.data.is_none() && standard_cuda(capabilities) {
+        let data = actr_config::standard_cuda::release(&host.package_sha256)?.join("data");
+        actr_config::standard_cuda::check_directory(&data)?;
+        return Ok(Some((data, false)));
     }
     let grant = host
         .data

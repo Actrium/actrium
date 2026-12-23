@@ -33,10 +33,8 @@ pub const OCI_AMD64_PLATFORM: &str = "linux/amd64";
 pub const OCI_ARM64_PLATFORM: &str = "linux/arm64";
 pub const DATA_READ_ONLY: &str = "fs.data.read-only";
 pub const DATA_READ_WRITE: &str = "fs.data.read-write";
-/// Requires the independently authorized accelerator deployment path.
+/// CUDA device access only. Confidential compute admission belongs to the Verifier.
 pub const GPU_CUDA: &str = "gpu.cuda";
-/// Opt-in single-card VM profile. Does not confer hardware attestation.
-pub const STANDARD_CUDA: &str = "gpu.cuda.standard";
 pub const ACTR_RECEIVE: &str = "actr.receive";
 pub const STREAM_RECEIVE: &str = "actr.stream.receive";
 pub const STREAM_SEND: &str = "actr.stream.send";
@@ -46,7 +44,6 @@ pub const OCI_HOST_CAPABILITIES: &[&str] = &[
     DATA_READ_ONLY,
     DATA_READ_WRITE,
     GPU_CUDA,
-    STANDARD_CUDA,
     ACTR_RECEIVE,
     STREAM_RECEIVE,
     STREAM_SEND,
@@ -142,13 +139,17 @@ pub(crate) fn validate_oci_manifest(manifest: &ActrPackageManifest) -> Result<()
             )));
         }
     }
-    if capabilities.contains(STANDARD_CUDA) {
+    if capabilities.contains(GPU_CUDA) {
         require(
-            !capabilities.contains(GPU_CUDA)
-                && capabilities.contains(DATA_READ_ONLY)
-                && oci.env.is_empty()
-                && oci.platform == OCI_AMD64_PLATFORM,
-            "standard CUDA requires an amd64 read-only data grant, host environment and no confidential capability",
+            !oci.env.keys().any(|name| {
+                matches!(
+                    name.as_str(),
+                    "CUDA_VISIBLE_DEVICES"
+                        | "NVIDIA_VISIBLE_DEVICES"
+                        | "NVIDIA_DRIVER_CAPABILITIES"
+                )
+            }),
+            "GPU device visibility is controlled by the host",
         )?;
     }
     require(

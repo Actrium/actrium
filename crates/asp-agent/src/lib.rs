@@ -2742,7 +2742,7 @@ async fn workload(
         if let Some((_, oci)) = &mut oci_settings {
             if deployment.pool_package_file.is_none() {
                 oci.allowed_capabilities
-                    .retain(|c| c != actr_pack::oci::STANDARD_CUDA);
+                    .retain(|c| c != actr_pack::oci::GPU_CUDA);
             }
             configure_oci_network(oci, &egress);
         }

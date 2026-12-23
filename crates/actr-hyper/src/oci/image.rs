@@ -73,7 +73,7 @@ pub(super) async fn prepare(
         .host
         .required_capabilities
         .iter()
-        .any(|c| c == actr_pack::oci::STANDARD_CUDA);
+        .any(|c| c == actr_pack::oci::GPU_CUDA);
     if gpu {
         key.update(b"standard-cuda-v1");
     }
