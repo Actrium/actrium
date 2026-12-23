@@ -61,17 +61,32 @@ internal sealed partial class MainForm
         }
     }
 
-    private ActrDiscoverySourceTab[] DiscoverySources()
+    private IEnumerable<MainForm> DiscoveryWindows()
     {
         var windows = isPrivateWindow
             ? new[] { this }
             : Application.OpenForms.OfType<MainForm>()
                 .Where(window => !window.isPrivateWindow
                     && string.Equals(window.userDataFolder, userDataFolder, StringComparison.OrdinalIgnoreCase));
-        return windows.Where(window => !window.IsDisposed && !window.Disposing)
+        return windows.Where(window => !window.IsDisposed && !window.Disposing);
+    }
+
+    private void NotifyDiscoveryPickers(Guid bindingId)
+    {
+        // A renderer can request its first list before its first frame is committed.
+        var pages = DiscoveryWindows()
+            .SelectMany(window => window.tabs.Select(tab => tab.ActrContent).Concat(window.startingActrSessions))
+            .Select(session => session?.Discovery)
+            .OfType<ActrDiscoverySession>()
+            .Distinct();
+        foreach (var page in pages)
+            _ = page.SourceAvailableAsync(bindingId);
+    }
+
+    private ActrDiscoverySourceTab[] DiscoverySources() =>
+        DiscoveryWindows()
             .SelectMany(window => window.tabs)
             .Where(tab => tab.ActrContent?.DiscoverySource is not null)
             .Select(tab => new ActrDiscoverySourceTab(tab.Id, tab.DisplayTitle, tab.ActrContent!.DiscoverySource!))
             .ToArray();
-    }
 }
