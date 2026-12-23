@@ -1825,6 +1825,33 @@ class HomeActivity : AppCompatActivity() {
         updateAddressBarMode()
     }
 
+    private fun updateSecurityBadge(address: String) {
+        val trimmed = address.trim()
+        val scheme = Uri.parse(trimmed).scheme?.lowercase()
+        val badge = binding.tvSecurityBadge
+        if (trimmed.isEmpty() || scheme == null) {
+            badge.visibility = View.GONE
+            return
+        }
+        val (label, textColor, bgColor) = when (scheme) {
+            "https", "actr" -> Triple("✓", Color.WHITE, Color.parseColor("#09603E"))
+            "file" -> Triple("*", Color.parseColor("#93D629"), Color.parseColor("#1C93D629"))
+            "http" -> Triple("!", Color.parseColor("#D92E2E"), Color.parseColor("#1CD92E2E"))
+            else -> {
+                badge.visibility = View.GONE
+                return
+            }
+        }
+        badge.text = label
+        badge.setTextColor(textColor)
+        badge.background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = 999f
+            setColor(bgColor)
+        }
+        badge.visibility = View.VISIBLE
+    }
+
     private fun onAddressFocusChanged(focused: Boolean) {
         if (focused == isEditingAddress) return
         isEditingAddress = focused
@@ -1845,6 +1872,7 @@ class HomeActivity : AppCompatActivity() {
 
         if (editing) {
             binding.ivAddressLeading.visibility = View.GONE
+            binding.tvSecurityBadge.visibility = View.GONE
             binding.ivAddressTrailing.visibility = View.GONE
             // The clear button belongs to the focused field only; the dark
             // circle matches the address text, the glyph the white capsule.
@@ -1872,6 +1900,11 @@ class HomeActivity : AppCompatActivity() {
         binding.ivAddressLeading.contentDescription =
             getString(if (startPage) R.string.home_address_search else R.string.home_page_menu)
         binding.ivAddressLeading.setColorFilter(Color.parseColor("#8E8E93"))
+        if (startPage) {
+            binding.tvSecurityBadge.visibility = View.GONE
+        } else {
+            updateSecurityBadge(binding.etAddress.text.toString())
+        }
         binding.ivAddressTrailing.visibility = if (startPage) View.GONE else View.VISIBLE
         binding.ivAddressTrailing.setImageResource(R.drawable.ic_home_refresh)
         binding.ivAddressTrailing.setColorFilter(Color.parseColor("#8E8E93"))
@@ -2012,6 +2045,11 @@ class HomeActivity : AppCompatActivity() {
         val favorited = FavoriteStore.contains(favoriteAddress)
         var popup: PopupWindow? = null
 
+        menu.addView(securityMenuRow(address) {
+            popup?.dismiss()
+        })
+        menu.addView(menuDivider())
+
         // System pages (`about:`) and other non-addressable targets cannot be
         // bookmarked, so they never offer an action that would do nothing.
         if (FavoriteStore.canBookmark(favoriteAddress)) {
@@ -2034,7 +2072,6 @@ class HomeActivity : AppCompatActivity() {
                     ).show()
                 }
             })
-            menu.addView(menuDivider())
         }
         menu.addView(menuRow("Open in New Tab") {
             popup?.dismiss()
@@ -2044,7 +2081,6 @@ class HomeActivity : AppCompatActivity() {
                 navigate = ::submitNavigation,
             )
         })
-        menu.addView(menuDivider())
         menu.addView(menuRow("Copy URL") {
             popup?.dismiss()
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -2062,6 +2098,56 @@ class HomeActivity : AppCompatActivity() {
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
         )
         window.showAsDropDown(anchor, 0, -(anchor.height + menu.measuredHeight + dp(8)))
+    }
+
+    private fun securityMenuRow(address: String, action: () -> Unit): LinearLayout {
+        val scheme = Uri.parse(address.trim()).scheme?.lowercase()
+        val (symbol, label, accentColor, badgeTextColor, badgeBgColor) = when (scheme) {
+            "https", "actr" -> listOf("✓", "Sealed", Color.parseColor("#09603E"), Color.WHITE, Color.parseColor("#09603E"))
+            "file" -> listOf("*", "Accepted", Color.parseColor("#93D629"), Color.parseColor("#93D629"), Color.parseColor("#1C93D629"))
+            "http" -> listOf("!", "Broken", Color.parseColor("#D92E2E"), Color.parseColor("#D92E2E"), Color.parseColor("#1CD92E2E"))
+            else -> listOf("?", "Unknown", Color.parseColor("#8E8E93"), Color.parseColor("#8E8E93"), Color.parseColor("#1C8E8E93"))
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
+            minimumHeight = dp(44)
+            setOnClickListener { action() }
+
+            addView(TextView(context).apply {
+                text = symbol as String
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(badgeTextColor as Int)
+                setPadding(dp(4), 0, dp(4), 0)
+                minWidth = dp(18)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 999f
+                    setColor(badgeBgColor as Int)
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(14)))
+
+            addView(TextView(context).apply {
+                text = label as String
+                gravity = Gravity.CENTER_VERTICAL
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(accentColor as Int)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8)
+            })
+
+            addView(TextView(context).apply {
+                text = "›"
+                gravity = Gravity.CENTER_VERTICAL
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+        }
     }
 
     private fun menuRow(title: String, action: () -> Unit): TextView = TextView(this).apply {
