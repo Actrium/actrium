@@ -2062,7 +2062,7 @@ async fn handle_actr_relay(
         return Ok(());
     };
 
-    let can_relay = ActrAcl::can_discover_actr(
+    let forward_allowed = ActrAcl::can_discover_actr(
         &source.realm,
         &type_key(&source_type),
         &target,
@@ -2070,6 +2070,32 @@ async fn handle_actr_relay(
     )
     .await
     .unwrap_or(false);
+
+    // WebRTC signaling is bidirectional even when call authorization is one-way
+    // (for example, a managed service with strict `actr_instance_acl` calling a
+    // downstream dependency that also enforces `actr_instance_acl`).
+    // `RoleNegotiation` initiates a connection and still requires forward
+    // authorization (`source -> target`), whereas SDP / ICE / ICE-restart
+    // messages are also permitted in the reverse direction when `target` is
+    // authorized to discover/call `source`.
+    let is_role_negotiation = matches!(
+        relay.payload.as_ref(),
+        Some(actr_relay::Payload::RoleNegotiation(_))
+    );
+    let can_relay = if forward_allowed {
+        true
+    } else if !is_role_negotiation {
+        ActrAcl::can_discover_actr(
+            &target.realm,
+            &type_key(&target_type),
+            &source,
+            &type_key(&source_type),
+        )
+        .await
+        .unwrap_or(false)
+    } else {
+        false
+    };
 
     if !can_relay {
         platform::recording::warn!(
