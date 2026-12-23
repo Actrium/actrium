@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, Copy } from "lucide-react";
 import { ServicePageLayout } from "../components/layout/ServicePageLayout";
+import { poolPackageLabels as labels } from "../lib/pool-package-labels";
 import { ManagementDialog } from "../components/ui/ManagementDialog";
 import { ManagementStatus, ManagementTable, managementButton, managementCard, managementCell, managementRow } from "../components/ui/ManagementControls";
 import { TablePagination, usePagination } from "../components/ui/TablePagination";
@@ -187,7 +188,7 @@ export function Packages() {
   useEffect(() => {
     const controller = new AbortController();
     api.getAspInventory(controller.signal).then(setInventory).catch(() => {
-      if (!controller.signal.aborted && revision) setError("登记完成，请刷新资源池列表。");
+      if (!controller.signal.aborted && revision) setError(labels.refresh);
     });
     return () => controller.abort();
   }, [revision]);
@@ -241,7 +242,7 @@ export function Packages() {
       title="Actr Publisher"
       description="Review signing requests, publish packages and download signed .actr archives."
       headerActions={<div className="flex flex-wrap gap-2">
-        {inventory && <button type="button" className={managementButton.secondary} onClick={() => setRegistering(true)}>登记本地包</button>}
+        {inventory && <button type="button" className={managementButton.secondary} onClick={() => setRegistering(true)}>{labels.register}</button>}
         <button className={managementButton.primary} type="button" disabled={!releases} onClick={() => setUploading(true)}>Upload signing files</button>
       </div>}
     >
@@ -316,10 +317,10 @@ export function Packages() {
         </div>
       )}
       {!!inventory?.pool_packages?.length && <div className={managementCard + " overflow-hidden"}>
-        <ManagementTable label="本地包" columns={["actr_type", "资源池", "SHA-256"]}>
+        <ManagementTable label={labels.packages} columns={["actr_type", labels.pool, "SHA-256"]}>
           {inventory.pool_packages.map(({pool_id, artifact}) => (
             <tr className={managementRow} key={pool_id + artifact.sha256}>
-              <td className={managementCell}><code className="break-all text-xs">{artifact.actor_type}</code> <ManagementStatus tone="info">本地</ManagementStatus></td>
+              <td className={managementCell}><code className="break-all text-xs">{artifact.actor_type}</code> <ManagementStatus tone="info">{labels.local}</ManagementStatus></td>
               <td className={managementCell}>{inventory.pools.find(pool => pool.id === pool_id)?.name ?? pool_id}</td>
               <td className={managementCell}><CopyValuePill value={artifact.sha256} display={artifact.sha256.slice(0, 12) + "…"} label="SHA-256" /></td>
             </tr>

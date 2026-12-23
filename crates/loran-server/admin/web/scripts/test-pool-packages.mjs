@@ -7,7 +7,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODUL
 const app = await preview({ preview: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: "en-US" });
   page.setDefaultTimeout(8000);
   await page.addInitScript(() => localStorage.setItem("loran_admin_token", "fixture"));
   const artifact = { actor_type: "afp.example/qwen@1.0.0", sha256: "b".repeat(64) };
@@ -35,25 +35,32 @@ try {
   });
   await page.goto("http://127.0.0.1:" + app.httpServer.address().port + "/admin/packages");
   const button = name => page.getByRole("button", { name, exact: true });
-  await button("登记本地包").click();
+  await button("Register local package").click();
   const form = page.getByRole("dialog");
   assert.equal(await form.locator("option").count(), 1);
-  assert.equal(await form.getByText(/模拟/).count(), 0);
+  assert.equal(await form.getByRole("button").count(), 3);
   const input = form.getByPlaceholder("qwen3-32b.actr");
   await input.fill("model.actr");
-  await button("校验文件").click();
-  await button("确认登记").waitFor();
+  await button("Verify file").click();
+  await button("Confirm registration").waitFor();
   assert.equal(registered, false);
   await input.fill("another.actr");
-  assert.equal(await button("确认登记").count(), 0);
-  await button("校验文件").click();
-  await button("确认登记").click();
+  assert.equal(await button("Confirm registration").count(), 0);
+  await button("Verify file").click();
+  await button("Confirm registration").click();
   await page.getByText(artifact.actor_type, { exact: true }).waitFor();
   assert.equal(registered, true);
   assert.deepEqual(writes, [
     { pool_id: "gpu", filename: "model.actr" },
     { pool_id: "gpu", filename: "another.actr" },
   ]);
+  // Exercise the localized dialog without duplicating translations in the test.
+  const { poolPackageLabels } = await import("../src/locales/zh-Hans.ts");
+  await page.addInitScript(() => Object.defineProperty(navigator, "language", { value: "zh-CN" }));
+  await page.reload();
+  await button(poolPackageLabels.register).click();
+  await page.getByRole("dialog", { name: poolPackageLabels.title }).waitFor();
+  await button(poolPackageLabels.verify).waitFor();
   console.log("PASS VM filter, inspection, edit invalidation, confirmation and inventory refresh");
 } finally {
   await browser.close();

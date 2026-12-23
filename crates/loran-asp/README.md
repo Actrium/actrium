@@ -378,14 +378,14 @@ workloads with a protected launcher.
    operator control. Grant the Agent and workload accounts read access only.
    Use a single regular file such as `qwen3-32b.actr`. Symlinks, hard links,
    directories and absolute filenames are rejected.
-2. In Loran Admin open **Actr Publisher → 登记本地包**. Choose the VM pool,
-   enter the filename and select **校验文件**. The Agent checks the archive
+2. In Loran Admin open **Actr Publisher → Register local package**. Choose the VM pool,
+   enter the filename and select **Verify file**. The Agent checks the archive
    using its enrolled connection and returns the signed manifest, signature,
    required contract metadata, size and SHA-256. The image and model stay on
    the VM. One inspection per pool is retained for up to an hour. Starting
    another inspection on that pool replaces the pending one.
 3. Check the displayed type and digest against the intended release before
-   selecting **确认登记**. Loran verifies the metadata, signs the Package
+   selecting **Confirm registration**. Loran verifies the metadata, signs the Package
    Profile and records the binding. Repeat for other pools that hold that
    archive. Keep the filename stable for each registered digest.
 4. Select the local Service in a managed application template. The HTTPS
