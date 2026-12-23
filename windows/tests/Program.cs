@@ -14,6 +14,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("keeps tab badges readable in both themes", TabSecurityTests.BadgeContrast),
     ("rates only live connected ACTR endpoints", TabSecurityTests.Endpoints),
     ("uses the four badge colors and verified web state", TabSecurityTests.Web),
+    ("refreshes the Discovery picker when a restored app becomes available", ActrDiscoverySessionTests.RefreshesPickerWhenSourceOpensAsync),
     ("keeps Discovery graph and Verifier responses bound to the live Realm source", ActrDiscoverySessionTests.RunAsync),
     ("queries every signed App Profile type once and keeps replicas and missing packages", ActrDiscoverySessionTests.FindsAllProfileInstanceTypesAsync),
     ("keeps large selected files scoped to their document and reads bounded chunks", ActrFileReferenceTests.RunAsync),

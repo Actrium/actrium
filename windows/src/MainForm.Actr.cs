@@ -178,6 +178,8 @@ internal sealed partial class MainForm
         ScheduleSnapshotCapture(tab, 500);
         SyncActiveTabUi();
         SyncTabStrip();
+        if (session.DiscoverySource is { } source)
+            NotifyDiscoveryPickers(source.BindingId);
         if (session.RendererStopped is { } stopped)
             _ = WatchActrRendererAsync(tab, session, stopped);
     }
