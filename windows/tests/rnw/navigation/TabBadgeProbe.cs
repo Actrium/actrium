@@ -6,10 +6,39 @@ internal static partial class Program
 {
     private static async Task VerifyTabBadgeAsync(Form form, BrowserTab tab)
     {
+        await Task.Delay(350);
+        VerifyActiveBadgeLayout(form, tab);
+        VerifyInactiveBadgeRepaint();
+        VerifySecurityOwnership();
+        await VerifyBadgeExpiryAsync();
+        await VerifyBadgeReconnectAsync();
+        await VerifyInvalidReportRecoveryAsync();
+        Console.WriteLine("[ok] Active tab capsule, address layout, hit testing and expiry");
+    }
+
+    private static void VerifyInactiveBadgeRepaint()
+    {
+        using var strip = new BrowserTabStrip { Size = new Size(1200, 100) };
+        strip.CreateControl();
+        var background = new BrowserTabHeader(Guid.NewGuid(), "Background", false, null, SecurityState: State.Trusted);
+        var active = new BrowserTabHeader(Guid.NewGuid(), "Active", false, null);
+        strip.UpdateTabs([background, active], active.Id);
+        var invalidated = Rectangle.Empty;
+        strip.Invalidated += (_, args) => invalidated = args.InvalidRect;
+        foreach (var state in new[] { State.Danger, State.Unknown })
+        {
+            invalidated = Rectangle.Empty;
+            strip.UpdateSecurityState(background.Id, state);
+            if (!invalidated.Contains(0, strip.Height / 2) || invalidated.IntersectsWith(strip.ActiveBounds))
+                throw new InvalidOperationException($"Expected only the background tab to be invalidated for {state}.");
+        }
+    }
+
+    private static void VerifyActiveBadgeLayout(Form form, BrowserTab tab)
+    {
         var toolbar = (BrowserToolbar)form.GetType().GetField("toolbar", PrivateInstance)!.GetValue(form)!;
         var strip = toolbar.TabStrip;
         var editor = (Control)typeof(BrowserToolbar).GetField("addressPanel", PrivateInstance)!.GetValue(toolbar)!;
-        await Task.Delay(350);
         var box = strip.ActiveIconBounds;
         if (box.IsEmpty || tab.SecurityState != State.Unknown)
             throw new InvalidOperationException("The local test document must have an unknown badge.");
@@ -17,9 +46,11 @@ internal static partial class Program
             typeof(BrowserTabStrip).GetMethod(method, PrivateInstance)!.Invoke(strip,
                 [new MouseEventArgs(button, 1, point.X, point.Y, 0)]);
         Mouse("OnMouseMove", MouseButtons.None, new Point(box.Left + 5, box.Top + 5));
+        VerifyBadgeSpacing(strip, editor, tab.Id);
+        strip.UpdateSecurityState(tab.Id, tab.SecurityState);
         var expanded = strip.ActiveIconBounds;
-        if (expanded.Left != box.Left || expanded.Width <= box.Width || editor.Left < expanded.Right)
-            throw new InvalidOperationException("The address editor overlaps the expanded badge.");
+        if (expanded.Left != box.Left || editor.Left < expanded.Right)
+            throw new InvalidOperationException("The address editor overlaps the security badge.");
         var hit = false;
         void Selected(object? sender, BrowserTabRequestedEventArgs e) => hit = e.IdentityClick;
         strip.TabSelected += Selected;
@@ -52,11 +83,32 @@ internal static partial class Program
             tab.IsShowingErrorPage = false;
             form.GetType().GetMethod("SyncTabStrip", PrivateInstance)!.Invoke(form, null);
         }
-        VerifySecurityOwnership();
-        await VerifyBadgeExpiryAsync();
-        await VerifyBadgeReconnectAsync();
-        await VerifyInvalidReportRecoveryAsync();
-        Console.WriteLine("[ok] Active tab capsule, address layout, hit testing and expiry");
+    }
+
+    private static void VerifyBadgeSpacing(BrowserTabStrip strip, Control editor, Guid id)
+    {
+        using var graphics = strip.CreateGraphics();
+        using var font = new Font(strip.Font.FontFamily, 6.8f, FontStyle.Bold);
+        var iconWidth = BrowserTheme.Metrics.Scale(16, strip.DeviceDpi);
+        var gap = BrowserTheme.Metrics.Scale(4, strip.DeviceDpi);
+        var hPad = BrowserTheme.Metrics.Scale(4, strip.DeviceDpi);
+        (State State, string Label)[] labels =
+        [
+            (State.Trusted, "✓ Sealed"), (State.Fair, "* Accepted"), (State.Warning, "! Broken"),
+            (State.Danger, "! Danger"), (State.Unavailable, "Unavailable"), (State.Unknown, "Unknown")
+        ];
+        foreach (var (state, label) in labels)
+        {
+            strip.UpdateSecurityState(id, state);
+            var expanded = strip.ActiveIconBounds;
+            var width = TextRenderer.MeasureText(graphics, label, font, Size.Empty,
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            var expectedWidth = iconWidth + gap + width + 2 * hPad;
+            if (expanded.Width != expectedWidth)
+                throw new InvalidOperationException($"{label} has width {expanded.Width}px, expected {expectedWidth}px.");
+            if (editor.Left < expanded.Right)
+                throw new InvalidOperationException($"The address editor covers {label}.");
+        }
     }
 
     private static void VerifySecurityOwnership()
