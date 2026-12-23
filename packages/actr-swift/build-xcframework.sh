@@ -285,7 +285,15 @@ echo "[4/4] Creating XCFramework (macOS slice: dynamic framework)"
 rm -rf "${XCFRAMEWORK_DIR}"
 
 write_framework_info_plist() {
-  cat > "$1" <<'PLIST'
+  local plist_path="$1"
+  local platform="$2"
+  local min_os_key="MinimumOSVersion"
+  local min_os_version="${IPHONEOS_DEPLOYMENT_TARGET}"
+  if [[ "${platform}" == "MacOSX" ]]; then
+    min_os_key="LSMinimumSystemVersion"
+    min_os_version="${MACOSX_DEPLOYMENT_TARGET}"
+  fi
+  cat > "${plist_path}" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -293,19 +301,25 @@ write_framework_info_plist() {
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleExecutable</key>
-	<string>ActrFFI</string>
+	<string>${FRAMEWORK_NAME}</string>
 	<key>CFBundleIdentifier</key>
-	<string>org.actr.ActrFFI</string>
+	<string>org.actr.${FRAMEWORK_NAME}</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>ActrFFI</string>
+	<string>${FRAMEWORK_NAME}</string>
 	<key>CFBundlePackageType</key>
 	<string>FMWK</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>${platform}</string>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>${min_os_key}</key>
+	<string>${min_os_version}</string>
 </dict>
 </plist>
 PLIST
@@ -342,7 +356,7 @@ create_macos_dylib_framework() {
 
   cp "${HEADERS_DIR}/actrFFI.h" "${fw}/Versions/A/Headers/"
   write_framework_modulemap "${fw}/Versions/A/Modules/module.modulemap"
-  write_framework_info_plist "${fw}/Versions/A/Resources/Info.plist"
+  write_framework_info_plist "${fw}/Versions/A/Resources/Info.plist" "MacOSX"
 
   (cd "${fw}/Versions" && ln -sfh A Current)
   (cd "${fw}" \
@@ -358,6 +372,7 @@ create_macos_dylib_framework() {
 # Flat iOS-style ActrFFI.framework around a single-arch dylib.
 create_ios_dylib_framework() {
   local dylib="$1"
+  local platform="$2"
   require_file "${dylib}"
 
   local staging
@@ -371,7 +386,7 @@ create_ios_dylib_framework() {
     "${fw}/${FRAMEWORK_NAME}"
   cp "${HEADERS_DIR}/actrFFI.h" "${fw}/Headers/"
   write_framework_modulemap "${fw}/Modules/module.modulemap"
-  write_framework_info_plist "${fw}/Info.plist"
+  write_framework_info_plist "${fw}/Info.plist" "${platform}"
 
   codesign --force -s - "${fw}"
   echo "${fw}"
@@ -384,9 +399,11 @@ IOS_FRAMEWORK_DIR=""
 IOS_SIM_FRAMEWORK_DIR=""
 if [[ "${XCFRAMEWORK_TARGETS}" == "all" ]]; then
   IOS_FRAMEWORK_DIR="$(create_ios_dylib_framework \
-    "${TARGET_DIR}/aarch64-apple-ios/${CARGO_PROFILE_DIR}/lib${CRATE_LIB_NAME}.dylib")"
+    "${TARGET_DIR}/aarch64-apple-ios/${CARGO_PROFILE_DIR}/lib${CRATE_LIB_NAME}.dylib" \
+    "iPhoneOS")"
   IOS_SIM_FRAMEWORK_DIR="$(create_ios_dylib_framework \
-    "${TARGET_DIR}/aarch64-apple-ios-sim/${CARGO_PROFILE_DIR}/lib${CRATE_LIB_NAME}.dylib")"
+    "${TARGET_DIR}/aarch64-apple-ios-sim/${CARGO_PROFILE_DIR}/lib${CRATE_LIB_NAME}.dylib" \
+    "iPhoneSimulator")"
 fi
 
 declare -a XCODEBUILD_ARGS
