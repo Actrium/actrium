@@ -6,12 +6,53 @@ import Testing
 @testable import Actrium
 
 struct CompactTabLayoutTests {
-    @Test @MainActor func addressActionsFitBesideTheExpandedBadge() {
-        let actions = HStack(spacing: 0) {
-            ForEach(["arrow.clockwise", "star", "square.and.arrow.up", "xmark"], id: \.self) { symbol in
-                HoverIconButton(symbol: symbol, help: symbol) {}
+    @Test @MainActor func clickingAddressTextEditsInsteadOfTriggeringAnAction() throws {
+        var edits = 0
+        var actions = 0
+        let buttons = TabAddressActions(
+            isBookmarked: false, canBookmark: true,
+            reload: { actions += 1 }, bookmark: { actions += 1 },
+            share: { actions += 1 }, close: { actions += 1 }
+        )
+        let field = TabAddressField(addressText: "example.com", actions: buttons, edit: { edits += 1 })
+        for width: CGFloat in [71, 72, 82, 92, 112, 139, 140, 160] {
+            let frame = NSRect(x: -3000, y: -3000, width: width, height: 32)
+            let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+            let host = NSHostingView(rootView: field.frame(width: width, height: 32))
+            window.contentView = host
+            window.orderFrontRegardless()
+            defer { window.orderOut(nil) }
+            host.layoutSubtreeIfNeeded()
+            let previousActions = actions
+            for x in [5, 22, 42] {
+                let previous = edits
+                try click(window, at: x)
+                #expect(edits == previous + 1, "Field width \(width), x \(x)")
+                #expect(actions == previousActions)
+            }
+            if width >= 140 {
+                try click(window, at: Int(width) - 84)
+                #expect(actions == previousActions + 1)
             }
         }
+    }
+
+    @MainActor private func click(_ window: NSWindow, at x: Int) throws {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: x, y: 16), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: x, clickCount: 1, pressure: 1
+            ))
+            window.sendEvent(event)
+        }
+    }
+
+    @Test @MainActor func addressActionsFitBesideTheExpandedBadge() {
+        let actions = TabAddressActions(
+            isBookmarked: false, canBookmark: true,
+            reload: {}, bookmark: {}, share: {}, close: {}
+        )
         let host = NSHostingController(rootView: actions)
         for state: TabSecurityState in [.trusted, .fair, .warning, .danger, .unknown, .unavailable] {
             let icon = TabIdentityIcon(
@@ -19,13 +60,20 @@ struct CompactTabLayoutTests {
                 fallbackSymbol: "globe", securityState: state
             )
             let identityWidth = NSHostingView(rootView: icon).fittingSize.width
-            // Navigation, outer padding and divider take 74 pt. Allow 7 pt for the gap and 6 pt for the fade.
-            let available = CompactToolbarLayout.activeTabCompressedMinWidth - 74 - identityWidth - 7 - 6
+            // Navigation, outer padding and divider take 74 pt. Keep the 7 pt gap and 44 pt for editing.
+            let available = CompactToolbarLayout.activeTabCompressedMinWidth - 74 - identityWidth - 7 - 44
             let width = host.sizeThatFits(in: CGSize(width: available, height: 32)).width
             #expect(width <= available)
-            #expect(width >= 4 * 16)
+            #expect(width == 24)
         }
-        #expect(host.sizeThatFits(in: CGSize(width: 160, height: 32)).width == 96)
+        #expect(host.sizeThatFits(in: CGSize(width: 96, height: 32)).width == 96)
+        let withoutShare = TabAddressActions(
+            isBookmarked: false, canBookmark: false,
+            reload: {}, bookmark: {}, share: nil, close: {}
+        )
+        let compactHost = NSHostingController(rootView: withoutShare)
+        #expect(compactHost.sizeThatFits(in: CGSize(width: 72, height: 32)).width == 72)
+        #expect(compactHost.sizeThatFits(in: CGSize(width: 71, height: 32)).width == 24)
     }
 
     @Test @MainActor func foldedCurrentTabUsesCompactBadgeEvenWhileLoading() {

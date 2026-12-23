@@ -680,7 +680,6 @@ struct MainWindowTabsView: View {
     @State private var groupNameDraft: String = ""
     @State private var hoveredTabID: UUID?
     @State private var hoveredBadgeTabID: UUID?
-    @State private var isAddressFieldHovered = false
     @State private var activeTabRevealTask: Task<Void, Never>?
     @State private var addressPresentationTask: Task<Void, Never>?
     @State private var addressPresentationPhase: AddressEditingPresentationPhase = .backgroundOnly
@@ -2273,38 +2272,6 @@ struct MainWindowTabsView: View {
 
     // MARK: - Address Bar
 
-    private var activeAddressField: some View {
-        Group {
-            if addressText.isEmpty {
-                Text("Search or enter website name")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(
-                        isAddressFieldHovered
-                            ? AppColors.tabSecondaryInteractiveHoverColor
-                            : Color.secondary
-                    )
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            } else {
-                Text(addressText)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(
-                        isAddressFieldHovered
-                            ? AppColors.tabPrimaryInteractiveHoverColor
-                            : Color.primary
-                    )
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .onHover { isInside in
-            isAddressFieldHovered = isInside
-        }
-        .onTapGesture { enterEditingMode() }
-    }
-
     private func activeAddressRegion(for tab: Tab) -> some View {
         HStack(spacing: 7) {
             Group {
@@ -2323,60 +2290,27 @@ struct MainWindowTabsView: View {
                 else if hoveredBadgeTabID == tab.id { hoveredBadgeTabID = nil }
             }
 
-            activeAddressField
-                .frame(minWidth: 44, maxWidth: .infinity)
-                .overlay(alignment: .trailing) {
-                    if showsAddressActions(for: tab) {
-                        addressActions(for: tab)
-                    }
-                }
+            TabAddressField(
+                addressText: addressText,
+                actions: showsAddressActions(for: tab) ? addressActions(for: tab) : nil,
+                edit: { enterEditingMode() }
+            )
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
     }
 
-    private func addressActions(for tab: Tab) -> some View {
-        HStack(spacing: 0) {
-            tabToolbarButton("arrow.clockwise", help: "Reload") {
-                viewModel.reloadCurrentTab()
-            }
-            tabToolbarButton(
-                isBookmarked ? "star.fill" : "star",
-                help: isBookmarked ? "Remove Bookmark" : "Add Bookmark",
-                disabled: viewModel.bookmarkableTab == nil
-            ) {
-                toggleBookmark()
-            }
-            activeShareButton(for: tab)
-            HoverIconButton(
-                symbol: "xmark",
-                help: "Close Tab"
-            ) {
-                viewModel.closeTab(id: tab.id)
-            }
-        }
-        .padding(.leading, 6)
-        .background {
-            // Fade over the address text while keeping the badge outside the overlay.
-            LinearGradient(
-                stops: [
-                    .init(
-                        color: AppColors.windowChromeActiveTabPlateColor.opacity(0),
-                        location: 0
-                    ),
-                    .init(
-                        color: AppColors.windowChromeActiveTabPlateColor,
-                        location: 0.1
-                    ),
-                    .init(
-                        color: AppColors.windowChromeActiveTabPlateColor,
-                        location: 1
-                    ),
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-        }
+    private func addressActions(for tab: Tab) -> TabAddressActions {
+        TabAddressActions(
+            isBookmarked: isBookmarked,
+            canBookmark: viewModel.bookmarkableTab != nil,
+            reload: { viewModel.reloadCurrentTab() },
+            bookmark: toggleBookmark,
+            share: tab.url.map { url in
+                { addressPanelPresentation.showSharePicker(for: url, anchoredTo: tab.id) }
+            },
+            close: { viewModel.closeTab(id: tab.id) }
+        )
     }
 
     private func showsAddressActions(for tab: Tab) -> Bool {
@@ -2422,7 +2356,6 @@ struct MainWindowTabsView: View {
         if interaction.isAddressEditing,
            interaction.interactionTabID == currentTabID {
             addressPresentationPhase = presentationPhase
-            isAddressFieldHovered = false
             addressText = editingText(for: viewModel.currentTab)
             return
         }
@@ -2432,7 +2365,6 @@ struct MainWindowTabsView: View {
                   activeTabID: viewModel.currentTabId
               ) else { return }
         addressPresentationPhase = presentationPhase
-        isAddressFieldHovered = false
         addressText = editingText(for: viewModel.currentTab)
     }
 
@@ -2554,22 +2486,6 @@ struct MainWindowTabsView: View {
         toolbarButton("square.on.square", help: "Tab Overview") {
             exitEditingMode()
             toggleOverview()
-        }
-    }
-
-    private func activeShareButton(for tab: Tab) -> some View {
-        Group {
-            if let url = viewModel.currentTab?.url {
-                HoverIconButton(
-                    symbol: "square.and.arrow.up",
-                    help: "Share"
-                ) {
-                    addressPanelPresentation.showSharePicker(
-                        for: url,
-                        anchoredTo: tab.id
-                    )
-                }
-            }
         }
     }
 
