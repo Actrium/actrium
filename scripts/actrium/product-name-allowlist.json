@@ -8,9 +8,6 @@
     "android/android/app/Actr_2.toml": {
       "actro": 2
     },
-    "android/android/app/build.gradle": {
-      "io.actrium.actro": 1
-    },
     "android/android/app/src/Actr.lock.toml": {
       "actro+app_server": 1
     },
@@ -27,9 +24,6 @@
       "Actro/BrowserSync/manifest.json": 8,
       "actro_browser_sync_credentials_test": 1,
       "configureActroBrowserSyncRoot": 1
-    },
-    "android/android/app/src/main/java/io/actrium/app/data/sync/BrowserStorageSyncCredentialStore.kt": {
-      "actro_browser_sync_credentials": 1
     },
     "android/android/app/src/main/java/io/actrium/app/generated/ActriumAndroidPersistenceContract.kt": {
       "actro_database": 1
