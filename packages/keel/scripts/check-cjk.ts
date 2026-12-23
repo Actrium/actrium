@@ -19,9 +19,11 @@
  *
  * Exempt with a pragma, which always needs a reason -- the reason is what a
  * reviewer uses to judge whether the exemption is legitimate:
- *   cjk-allow: <reason>        the line it is on, and the line after it
- *   cjk-allow-file: <reason>   the whole file; must appear in the first
- *                              FILE_PRAGMA_WINDOW lines
+ *   language-allow: <reason>        the line it is on, and the line after it
+ *   language-allow-file: <reason>   the whole file; must appear in the first
+ *                                   FILE_PRAGMA_WINDOW lines
+ *   cjk-allow: <reason>             legacy alias for language-allow:
+ *   cjk-allow-file: <reason>        legacy alias for language-allow-file:
  *
  * The comment syntax does not matter (`//`, `#`, `<!-- -->`); only the token is
  * matched, so the same pragma works in TypeScript, shell and Markdown.
@@ -113,8 +115,8 @@ const EXEMPT_PATH_FRAGMENTS = [
 /** How far into a file a `cjk-allow-file:` declaration is honoured. */
 const FILE_PRAGMA_WINDOW = 20;
 
-const LINE_PRAGMA = /cjk-allow:[ \t]*(\S.*)?$/;
-const FILE_PRAGMA = /cjk-allow-file:[ \t]*(\S.*)?$/;
+const LINE_PRAGMA = /(?:language|cjk)-allow:[ \t]*(\S.*)?$/;
+const FILE_PRAGMA = /(?:language|cjk)-allow-file:[ \t]*(\S.*)?$/;
 
 /** A markdown link whose target is the `.zh.md` counterpart of this document. */
 const ZH_SWITCHER_LINK = /\[[^\]]*\]\([^)]*\.zh\.md\)/g;

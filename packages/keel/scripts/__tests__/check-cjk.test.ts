@@ -83,6 +83,13 @@ describe('check:cjk — line pragma', () => {
     expect(v.some((x) => x.kind === 'empty-reason')).toBe(true);
     expect(v.some((x) => x.kind === 'cjk' && x.line === 2)).toBe(true);
   });
+
+  it('accepts language-allow with a reason and rejects it without one', () => {
+    expect(scanText('a.ts', `// language-allow: sample data ${HAN}\nconst next = '${HAN}';\n`)).toHaveLength(0);
+    const v = scanText('a.ts', `// language-allow:\nconst a = '${HAN}';\n`);
+    expect(v.some((x) => x.kind === 'empty-reason' && x.line === 1)).toBe(true);
+    expect(v.some((x) => x.kind === 'cjk' && x.line === 2)).toBe(true);
+  });
 });
 
 describe('check:cjk — file pragma', () => {
@@ -105,6 +112,11 @@ describe('check:cjk — file pragma', () => {
   it('accepts the markdown comment form, since only the token is matched', () => {
     const source = `<!-- cjk-allow-file: Chinese quick-start kept inline -->\n# Title\n\n${HAN}\n`;
     expect(scanText('a.md', source)).toHaveLength(0);
+  });
+
+  it('accepts language-allow-file near the top', () => {
+    const source = `// language-allow-file: documents CJK encoding\n${'const x = 1;\n'.repeat(40)}const a = '${HAN}';\n`;
+    expect(scanText('a.ts', source)).toHaveLength(0);
   });
 });
 
