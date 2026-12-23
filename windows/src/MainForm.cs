@@ -3625,7 +3625,13 @@ internal sealed partial class MainForm : Form
     {
         PruneEmptyGroups();
         toolbar.TabStrip.UpdateTabs(
-            tabs.Select(tab => new BrowserTabHeader(tab.Id, tab.DisplayTitle, tab.IsNavigating, tab.Favicon, tab.GroupId)).ToList(),
+            tabs.Select(tab => new BrowserTabHeader(
+                tab.Id,
+                tab.DisplayTitle,
+                tab.IsNavigating,
+                tab.Favicon,
+                tab.GroupId,
+                ResolveTabSecurityState(tab.Address))).ToList(),
             tabGroups.Select(g => new BrowserTabGroupHeader(g.Id, g.Name, g.Color, g.IsCollapsed)).ToList(),
             activeTab?.Id);
         if (overviewPanel.Visible)
@@ -3634,6 +3640,21 @@ internal sealed partial class MainForm : Form
             // (title change, close, activation) keeps the open grid current.
             SyncOverview();
         }
+    }
+
+    private static BrowserTabSecurityState ResolveTabSecurityState(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address))
+            return BrowserTabSecurityState.Unknown;
+        var trimmed = address.Trim();
+        if (trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("actr://", StringComparison.OrdinalIgnoreCase))
+            return BrowserTabSecurityState.Trusted;
+        if (trimmed.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            return BrowserTabSecurityState.Fair;
+        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            return BrowserTabSecurityState.Warning;
+        return BrowserTabSecurityState.Unknown;
     }
 
     /// <summary>

@@ -19,12 +19,12 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         AssertEqual(1204, BrowserToolbarLayoutPolicy.TabStripWidth(1296, 96));
         AssertEqual(0, BrowserToolbarLayoutPolicy.TabStripWidth(100, 192));
-        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 700, 96).SequenceEqual([150, 230, 150]));
+        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 700, 96).SequenceEqual([150, 310, 150]));
         var compact = BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 410, 96);
         AssertEqual(410 - 2 * BrowserToolbarLayoutPolicy.TabGap(96), compact.Sum());
         AssertTrue(compact[0] == compact[2] || Math.Abs(compact[0] - compact[2]) == 1);
-        AssertTrue(compact[1] >= 220);
-        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 120, 144).SequenceEqual([102, 330, 102]));
+        AssertTrue(compact[1] >= 230);
+        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 120, 144).SequenceEqual([102, 345, 102]));
         return Task.CompletedTask;
     }),
     ("reveals the selected tab and resolves horizontal drag insertion by midpoint", () =>
