@@ -72,9 +72,9 @@ pub struct Settings {
 
 pub enum DeploymentAuthorization {
     Operator {
-        operator: VerifyingKey,
+        operator: Box<VerifyingKey>,
         deployment_signature: [u8; 64],
-        release: SignedRelease,
+        release: Box<SignedRelease>,
     },
     DirectTest {
         approval: Box<DirectDeploymentApproval>,
@@ -100,8 +100,16 @@ impl Settings {
                 deployment_signature,
                 release,
             } => {
-                checked(self.deployment.verify(operator, deployment_signature, now))?;
-                release.verify(operator, self.deployment.pool, &self.asp_audience, now)?;
+                checked(
+                    self.deployment
+                        .verify(operator.as_ref(), deployment_signature, now),
+                )?;
+                release.verify(
+                    operator.as_ref(),
+                    self.deployment.pool,
+                    &self.asp_audience,
+                    now,
+                )?;
             }
             DeploymentAuthorization::DirectTest {
                 approval,
@@ -125,8 +133,12 @@ impl Settings {
     async fn approval_digest(&self) -> Result<[u8; 32]> {
         match &self.authorization {
             DeploymentAuthorization::Operator { release, .. } => {
-                require_authority_pins(self.asp.clone(), self.deployment.clone(), release.clone())
-                    .await
+                require_authority_pins(
+                    self.asp.clone(),
+                    self.deployment.clone(),
+                    release.as_ref().clone(),
+                )
+                .await
             }
             DeploymentAuthorization::DirectTest { approval, .. } => {
                 let asp = self.asp.clone();
@@ -1609,9 +1621,9 @@ mod tests {
             asp_audience: "asp.example".into(),
             deployment: deployment.clone(),
             authorization: DeploymentAuthorization::Operator {
-                operator: operator.verifying_key(),
+                operator: Box::new(operator.verifying_key()),
                 deployment_signature: signature,
-                release: signed_release,
+                release: Box::new(signed_release),
             },
             profile,
             policy,
