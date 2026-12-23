@@ -287,12 +287,22 @@ rm -rf "${XCFRAMEWORK_DIR}"
 write_framework_info_plist() {
   local plist_path="$1"
   local platform="$2"
-  local min_os_key="MinimumOSVersion"
-  local min_os_version="${IPHONEOS_DEPLOYMENT_TARGET}"
-  if [[ "${platform}" == "MacOSX" ]]; then
-    min_os_key="LSMinimumSystemVersion"
-    min_os_version="${MACOSX_DEPLOYMENT_TARGET}"
-  fi
+  local min_os_key
+  local min_os_version
+  case "${platform}" in
+    iPhoneOS|iPhoneSimulator)
+      min_os_key="MinimumOSVersion"
+      min_os_version="${IPHONEOS_DEPLOYMENT_TARGET}"
+      ;;
+    MacOSX)
+      min_os_key="LSMinimumSystemVersion"
+      min_os_version="${MACOSX_DEPLOYMENT_TARGET}"
+      ;;
+    *)
+      echo "ERROR: unsupported framework platform '${platform}' (expected iPhoneOS, iPhoneSimulator, or MacOSX)" >&2
+      return 1
+      ;;
+  esac
   cat > "${plist_path}" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -323,6 +333,14 @@ write_framework_info_plist() {
 </dict>
 </plist>
 PLIST
+  plutil -lint "${plist_path}" >/dev/null
+  local actual_platform actual_min_os
+  actual_platform="$(plutil -extract CFBundleSupportedPlatforms.0 raw -o - "${plist_path}")"
+  actual_min_os="$(plutil -extract "${min_os_key}" raw -o - "${plist_path}")"
+  if [[ "${actual_platform}" != "${platform}" || "${actual_min_os}" != "${min_os_version}" ]]; then
+    echo "ERROR: generated ${plist_path} failed metadata verification (platform='${actual_platform}', ${min_os_key}='${actual_min_os}')" >&2
+    return 1
+  fi
 }
 
 write_framework_modulemap() {
