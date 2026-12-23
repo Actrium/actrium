@@ -790,7 +790,7 @@ internal sealed class BrowserTabStrip : Panel
         }
         else if (!wasDragging && index >= 0 && tabs[index].Id == id)
         {
-            if (identityClick && tabs[index].SecurityState == BrowserTabSecurityState.Unavailable)
+            if (identityClick && tabs[index].IsUnavailable)
                 return;
             TabSelected?.Invoke(this, new BrowserTabRequestedEventArgs(id, identityClick));
         }
@@ -997,7 +997,8 @@ internal sealed record BrowserTabHeader(
     bool IsLoading,
     Image? Favicon,
     Guid? GroupId = null,
-    BrowserTabSecurityState SecurityState = BrowserTabSecurityState.Unknown);
+    BrowserTabSecurityState SecurityState = BrowserTabSecurityState.Unknown,
+    bool IsUnavailable = false);
 
 internal sealed class BrowserTabRequestedEventArgs(Guid tabId, bool identityClick = false) : EventArgs
 {

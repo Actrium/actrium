@@ -28,7 +28,9 @@ internal static class TabSecurity
                 (theme.IsDark ? green : Color.FromArgb(0x38, 0x60, 0x09), Color.FromArgb(28, green)),
             BrowserTabSecurityState.Warning or BrowserTabSecurityState.Danger =>
                 (theme.IsDark ? Color.FromArgb(0xFF, 0xA6, 0xA6) : Color.FromArgb(0xAD, 0x1C, 0x1C), Color.FromArgb(28, red)),
-            BrowserTabSecurityState.Unavailable or BrowserTabSecurityState.Unknown =>
+            BrowserTabSecurityState.Unknown =>
+                (Color.FromArgb(0x40, 0x35, 0x23), ColorFor(state)),
+            BrowserTabSecurityState.Unavailable =>
                 (theme.BarForeground, Color.FromArgb(28, theme.BarForegroundMuted)),
             _ => throw new ArgumentOutOfRangeException(nameof(state))
         };

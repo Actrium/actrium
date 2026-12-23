@@ -89,7 +89,11 @@ internal sealed class BrowserTab : IDisposable
         get
         {
             if (IsUnavailable)
-                return BrowserTabSecurityState.Unavailable;
+            {
+                var failedActr = ActrOpenError is not null || ActrContent is not null
+                    || (InitialAddress is not null && ActrAddressInput.IsActrInput(InitialAddress));
+                return failedActr ? BrowserTabSecurityState.Unknown : BrowserTabSecurityState.Unavailable;
+            }
             if (PendingRealmAddress is not null)
                 return BrowserTabSecurityState.Unknown;
             if (IsShowingStartPage || LibraryContent is not null || ActrContent is { Package: null })
