@@ -97,6 +97,20 @@
                 android:contentDescription="@string/home_page_menu"
                 android:src="@drawable/ic_home_menu" />
 
+            <TextView
+                android:id="@+id/tvSecurityBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="14dp"
+                android:minWidth="18dp"
+                android:layout_marginStart="6dp"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:paddingHorizontal="4dp"
+                android:singleLine="true"
+                android:textSize="9sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
             <EditText
                 android:id="@+id/etAddress"
                 android:layout_width="0dp"
