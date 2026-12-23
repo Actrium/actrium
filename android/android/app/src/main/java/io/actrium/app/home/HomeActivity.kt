@@ -1837,15 +1837,15 @@ class HomeActivity : AppCompatActivity() {
         if (editing) {
             binding.ivAddressLeading.visibility = View.GONE
             binding.ivAddressTrailing.visibility = View.GONE
-            // The clear button belongs to the focused field only; it draws
-            // the dark glyph directly inside the white capsule.
+            // The clear button belongs to the focused field only; the dark
+            // circle matches the address text, the glyph the white capsule.
             binding.ivClear.visibility =
                 if (binding.etAddress.hasFocus() && binding.etAddress.text.isNotEmpty()) {
                     View.VISIBLE
                 } else {
                     View.GONE
                 }
-            binding.ivClear.setColorFilter(Color.parseColor("#3A3A3C"))
+            binding.ivClear.setColorFilter(Color.WHITE)
             binding.ivBack.visibility = View.GONE
             binding.llNavButtons.visibility = View.GONE
             binding.ivTabs.setImageResource(R.drawable.ic_close)
