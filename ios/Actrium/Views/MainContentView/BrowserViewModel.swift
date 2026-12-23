@@ -2897,7 +2897,9 @@ extension BrowserViewModel {
         // `about:` system pages never go through resolveAddress (which requires
         // a host) or fall back to global search. Unknown about: URLs are rejected.
         if trimmed.lowercased().hasPrefix("about:") {
-            guard let systemType = SystemTabType.from(input: trimmed) else { return }
+            guard let parsedURL = URL(string: trimmed),
+                  let systemType = SystemTabType.from(url: parsedURL) else { return }
+            let targetURL = systemType.canonicalURL(from: parsedURL)
             guard systemType.isTabBacked else {
                 // Overlay-backed pages (Settings, Global Search) keep the
                 // current tab intact and never enter its navigation stack.
@@ -2917,10 +2919,14 @@ extension BrowserViewModel {
                 return
             }
             if let tabId = currentTabId {
-                recordVisitedURL(systemType.aboutURL, for: tabId)
-                navigateCurrentTabToSystemPage(systemType, tabId: tabId)
+                recordVisitedURL(targetURL, for: tabId)
+                navigateCurrentTabToSystemPage(systemType, url: targetURL, tabId: tabId)
             } else {
-                openSystemTab(systemType)
+                let newTab = openSystemTab(systemType)
+                if targetURL != systemType.aboutURL {
+                    recordVisitedURL(targetURL, for: newTab.id)
+                    navigateCurrentTabToSystemPage(systemType, url: targetURL, tabId: newTab.id)
+                }
             }
             return
         }
@@ -3036,7 +3042,8 @@ extension BrowserViewModel {
     /// What the address pill shows at rest, mirroring macOS `displayText(for:)`:
     /// - System pages (`about:`): their `about:` address.
     /// - Start page: empty (the toolbar renders the placeholder instead).
-    /// - Web pages: the host with a leading `www.` stripped.
+    /// - Web pages: the host with a leading `www.` stripped, preserving any
+    ///   non-default port and IPv6 brackets.
     /// - ACTR instances and other guest apps: the tab title (instance name).
     func addressDisplayText(for tab: Tab) -> String {
         if let systemType = tab.systemTabType {
@@ -3046,13 +3053,34 @@ extension BrowserViewModel {
             return ""
         }
         if tab.isWebPage, let url = tab.url {
-            let host = (url.host?.isEmpty == false ? url.host : nil) ?? url.absoluteString
-            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+            return Self.formattedWebHost(for: url)
         }
         if !tab.title.isEmpty {
             return tab.title
         }
         return tab.url?.absoluteString ?? ""
+    }
+
+    private static func formattedWebHost(for url: URL) -> String {
+        guard let rawHost = url.host, !rawHost.isEmpty else {
+            return url.absoluteString
+        }
+        let strippedHost: String
+        if rawHost.lowercased().hasPrefix("www."), rawHost.count > 4 {
+            strippedHost = String(rawHost.dropFirst(4))
+        } else {
+            strippedHost = rawHost
+        }
+        let displayHost = strippedHost.contains(":") && !strippedHost.hasPrefix("[")
+            ? "[\(strippedHost)]"
+            : strippedHost
+        if let port = url.port {
+            let defaultPort = url.scheme?.lowercased() == "https" ? 443 : 80
+            if port != defaultPort {
+                return "\(displayHost):\(port)"
+            }
+        }
+        return displayHost
     }
 
     static func resolveAddress(_ input: String) -> URL? {
@@ -3116,7 +3144,8 @@ extension BrowserViewModel {
             // the current index untouched if a stale entry is encountered.
             guard systemType.isTabBacked else { return }
             tabNavigationIndex[tabId] = index
-            navigateCurrentTabToSystemPage(systemType, tabId: tabId)
+            let targetURL = systemType.canonicalURL(from: url)
+            navigateCurrentTabToSystemPage(systemType, url: targetURL, tabId: tabId)
             return
         }
         tabNavigationIndex[tabId] = index
@@ -3146,7 +3175,8 @@ extension BrowserViewModel {
     func openDiscovery(for sourceTabId: UUID) {
         guard let tab = currentTab, tab.id == sourceTabId, canOpenDiscovery(for: tab) else { return }
         let newTab = addNewTab()
-        let discoveryURL = URL(string: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(sourceTabId.uuidString)")
+        let discoveryURL = URL(string: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(sourceTabId.uuidString)")!
+        recordVisitedURL(discoveryURL, for: newTab.id)
         navigateCurrentTabToSystemPage(.actrDiscovery, url: discoveryURL, tabId: newTab.id)
     }
 

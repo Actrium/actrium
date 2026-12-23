@@ -206,7 +206,7 @@ struct PhoneSafariToolbar: View {
                     .font(ActriumTheme.Typography.iosAddress)
                     .foregroundStyle(ActriumTheme.label)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(displayTruncationMode)
                     .frame(maxWidth: .infinity, alignment: .center)
             }
 
@@ -250,7 +250,7 @@ struct PhoneSafariToolbar: View {
             return TabSecurityState.resolve(url: tab.url, hasOnlySecureContent: hasOnlySecureContent)
         }
         if tab.url?.scheme?.lowercased() == "actr" {
-            return realmBindings.badges[tab.id] ?? .unknown
+            return realmBindings.badge(for: tab.id, windowId: viewModel.windowId) ?? .unknown
         }
         return .unknown
     }
@@ -473,6 +473,14 @@ struct PhoneSafariToolbar: View {
     private var displayText: String {
         guard let tab else { return "" }
         return viewModel.addressDisplayText(for: tab)
+    }
+
+    private var displayTruncationMode: Text.TruncationMode {
+        guard let tab else { return .tail }
+        if tab.systemTabType != nil || tab.isWebPage || tab.title.isEmpty {
+            return .middle
+        }
+        return .tail
     }
 
     private func beginEditingAddress() {

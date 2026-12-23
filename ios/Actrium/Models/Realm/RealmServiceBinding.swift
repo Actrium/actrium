@@ -131,8 +131,8 @@ private final class RealmServiceEventRoutingSnapshot: @unchecked Sendable {
 
 @MainActor
 final class RealmServiceBindings: ObservableObject {
-    @Published private(set) var badges: [UUID: TabSecurityState] = [:]
-    private var monitors: [UUID: RealmAssuranceMonitor] = [:]
+    @Published private(set) var badges: [GuestSessionKey: TabSecurityState] = [:]
+    private var monitors: [GuestSessionKey: RealmAssuranceMonitor] = [:]
     static let shared = RealmServiceBindings()
     private struct ReplyStreamKey: Hashable {
         let bindingId: UUID
@@ -189,23 +189,46 @@ final class RealmServiceBindings: ObservableObject {
         routingSnapshot.replace(with: subscriptions)
     }
 
+    func badge(for tabId: UUID, windowId: UUID? = nil) -> TabSecurityState? {
+        badges[GuestSessionKey(tabId: tabId, windowId: windowId)]
+    }
+
+    func attachAssuranceMonitor(
+        for tabId: UUID,
+        windowId: UUID? = nil,
+        query: @escaping () async throws -> RealmAssurance,
+        changes: AsyncStream<Bool>? = nil,
+        connect: (() async throws -> Void)? = nil
+    ) {
+        let session = GuestSessionKey(tabId: tabId, windowId: windowId)
+        monitors.removeValue(forKey: session)?.stop()
+        badges[session] = .unknown
+        let monitor = RealmAssuranceMonitor(
+            query: query,
+            badge: { [weak self] state in
+                if self?.badges[session] != state { self?.badges[session] = state }
+            }
+        )
+        monitors[session] = monitor
+        if let changes { monitor.observe(changes) }
+        if let connect { monitor.startConnection(connect: connect) }
+    }
+
     func attach(_ binding: any RealmServiceBindingHandle, to tabId: UUID, windowId: UUID? = nil) {
         remove(tabId, windowId: windowId)
         let session = GuestSessionKey(tabId: tabId, windowId: windowId)
         bindings[session] = binding
         bindingSessions[binding.id] = session
         guard let binding = binding as? RealmServiceBinding else { return }
-        badges[tabId] = .unknown
+        badges[session] = .unknown
         guard binding.hasVerifier else { return }
-        let monitor = RealmAssuranceMonitor(
+        attachAssuranceMonitor(
+            for: tabId,
+            windowId: windowId,
             query: { try await binding.badgeAssurance() },
-            badge: { [weak self] state in
-                if self?.badges[tabId] != state { self?.badges[tabId] = state }
-            }
+            changes: binding.runtimeChanges.stream,
+            connect: { _ = try await binding.connect() }
         )
-        monitors[tabId] = monitor
-        monitor.observe(binding.runtimeChanges.stream)
-        monitor.startConnection { _ = try await binding.connect() }
     }
 
     func refreshAssurance() {
@@ -217,9 +240,9 @@ final class RealmServiceBindings: ObservableObject {
         assuranceSources = assuranceSources.filter {
             $0.key != tabId && $0.value.scope.sourceTabId != tabId
         }
-        monitors.removeValue(forKey: tabId)?.stop()
-        if badges[tabId] != nil { badges.removeValue(forKey: tabId) }
         let session = GuestSessionKey(tabId: tabId, windowId: windowId)
+        monitors.removeValue(forKey: session)?.stop()
+        if badges[session] != nil { badges.removeValue(forKey: session) }
         retireReplyStreams(for: session)
         guard let binding = bindings.removeValue(forKey: session) else { return }
         bindingSessions.removeValue(forKey: binding.id)

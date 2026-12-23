@@ -63,9 +63,21 @@ enum SystemTabType: String, Codable {
     }
 
     static func discoverySource(in url: URL?) -> UUID? {
-        let prefix = SystemTabType.actrDiscovery.aboutURL.absoluteString + "/"
-        guard let address = url?.absoluteString, address.hasPrefix(prefix) else { return nil }
-        return UUID(uuidString: String(address.dropFirst(prefix.count)))
+        guard let url, url.scheme?.lowercased() == "about",
+              url.query == nil, url.fragment == nil, url.host == nil else { return nil }
+        let raw = String(url.absoluteString.dropFirst("about:".count))
+        let prefix = "actr-discovery/"
+        guard raw.lowercased().hasPrefix(prefix) else { return nil }
+        let suffix = String(raw.dropFirst(prefix.count))
+        guard !suffix.isEmpty, !suffix.contains("/") else { return nil }
+        return UUID(uuidString: suffix)
+    }
+
+    func canonicalURL(from url: URL) -> URL {
+        if self == .actrDiscovery, let source = Self.discoverySource(in: url) {
+            return URL(string: "\(aboutURL.absoluteString)/\(source.uuidString)")!
+        }
+        return aboutURL
     }
 
     static func from(url: URL) -> SystemTabType? {
@@ -77,10 +89,15 @@ enum SystemTabType: String, Codable {
             guard url.user == nil, url.port == nil, url.path.isEmpty || url.path == "/" else { return nil }
             path = host
         } else {
-            guard !url.path.hasPrefix("/") else { return nil }
-            path = url.path
+            let raw = String(url.absoluteString.dropFirst("about:".count))
+            guard !raw.hasPrefix("/") else { return nil }
+            path = raw
         }
-        if path.lowercased().hasPrefix("actr-discovery/") { return .actrDiscovery }
+        if path.lowercased().hasPrefix("actr-discovery/") {
+            let suffix = String(path.dropFirst("actr-discovery/".count))
+            guard !suffix.isEmpty, !suffix.contains("/"), UUID(uuidString: suffix) != nil else { return nil }
+            return .actrDiscovery
+        }
         return from(path: path)
     }
 

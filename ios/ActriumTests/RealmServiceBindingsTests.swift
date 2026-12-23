@@ -114,4 +114,77 @@ final class RealmServiceBindingsTests: XCTestCase {
 
         withExtendedLifetime(survivingWindow) {}
     }
+
+    @MainActor
+    func testAssuranceBadgesAndMonitorsStayIsolatedAcrossWindowsWithSameTabId() async throws {
+        let registry = RealmServiceBindings()
+        let tabId = UUID()
+        let windowA = UUID()
+        let windowB = UUID()
+        let futureMs = UInt64(Date().timeIntervalSince1970 * 1000) + 60_000
+
+        let trustedJSON = """
+        {
+          "application": {"status": "CONTROLLED", "unavailableCode": null, "validUntilMs": \(futureMs)},
+          "rows": [
+            {"actrId": "front-a", "status": "CONTROLLED", "stateDigestHex": "aaa", "findings": [], "unavailableCode": null, "validUntilMs": \(futureMs)},
+            {"actrId": "service-a", "status": "CONTROLLED", "stateDigestHex": "bbb", "findings": [], "unavailableCode": null, "validUntilMs": \(futureMs)}
+          ]
+        }
+        """
+        let dangerJSON = """
+        {
+          "application": {"status": "UNCONTROLLED", "unavailableCode": null, "validUntilMs": \(futureMs)},
+          "rows": [
+            {"actrId": "front-b", "status": "UNCONTROLLED", "stateDigestHex": "ccc", "findings": [], "unavailableCode": null, "validUntilMs": \(futureMs)},
+            {"actrId": "service-b", "status": "CONTROLLED", "stateDigestHex": "ddd", "findings": [], "unavailableCode": null, "validUntilMs": \(futureMs)}
+          ]
+        }
+        """
+
+        let streamA = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let streamB = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+        registry.attach(StubRealmServiceBinding(response: "a"), to: tabId, windowId: windowA)
+        registry.attachAssuranceMonitor(
+            for: tabId,
+            windowId: windowA,
+            query: { try RealmAssurance(json: trustedJSON, front: "front-a", service: "service-a") },
+            changes: streamA.stream
+        )
+        streamA.continuation.yield(true)
+
+        // Attaching window B with the same tabId must not stop window A's monitor
+        // or overwrite window A's badge verdict.
+        registry.attach(StubRealmServiceBinding(response: "b"), to: tabId, windowId: windowB)
+        registry.attachAssuranceMonitor(
+            for: tabId,
+            windowId: windowB,
+            query: { try RealmAssurance(json: dangerJSON, front: "front-b", service: "service-b") },
+            changes: streamB.stream
+        )
+        streamB.continuation.yield(true)
+
+        for _ in 0..<40 {
+            if registry.badge(for: tabId, windowId: windowA) == .trusted
+                && registry.badge(for: tabId, windowId: windowB) == .danger {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        XCTAssertEqual(registry.badge(for: tabId, windowId: windowA), .trusted)
+        XCTAssertEqual(registry.badge(for: tabId, windowId: windowB), .danger)
+
+        // Removing window B clears only window B's badge and leaves window A alive.
+        registry.remove(tabId, windowId: windowB)
+        XCTAssertNil(registry.badge(for: tabId, windowId: windowB))
+        XCTAssertEqual(registry.badge(for: tabId, windowId: windowA), .trusted)
+
+        // Cleanup window A.
+        registry.remove(tabId, windowId: windowA)
+        streamA.continuation.finish()
+        streamB.continuation.finish()
+        XCTAssertNil(registry.badge(for: tabId, windowId: windowA))
+    }
 }

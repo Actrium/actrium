@@ -235,4 +235,56 @@ final class RealmDiscoveryTests: XCTestCase {
         XCTAssertEqual(failure.code, "discovery_service_changed")
         XCTAssertEqual(failure.message, "changed")
     }
+
+    @MainActor
+    func testTargetedDiscoveryAddressValidationAndRoundTrip() throws {
+        let sourceA = Tab(
+            id: UUID(),
+            title: "Realm A",
+            url: URL(string: "actr://example.test/app-a")
+        )
+        let sourceB = Tab(
+            id: UUID(),
+            title: "Realm B",
+            url: URL(string: "actr://example.test/app-b")
+        )
+        let navTab = Tab(id: UUID(), title: "New Tab")
+
+        // Valid forms: bare discovery and discovery with a valid UUID suffix.
+        let bareURL = try XCTUnwrap(URL(string: "about:actr-discovery"))
+        XCTAssertEqual(SystemTabType.from(url: bareURL), .actrDiscovery)
+        XCTAssertNil(SystemTabType.discoverySource(in: bareURL))
+
+        let targetedString = "about:actr-discovery/\(sourceB.id.uuidString)"
+        let targetedURL = try XCTUnwrap(URL(string: targetedString))
+        XCTAssertEqual(SystemTabType.from(url: targetedURL), .actrDiscovery)
+        XCTAssertEqual(SystemTabType.discoverySource(in: targetedURL), sourceB.id)
+
+        // Invalid suffixes must be rejected rather than parsed as bare Discovery.
+        XCTAssertNil(SystemTabType.from(input: "about:actr-discovery/"))
+        XCTAssertNil(SystemTabType.from(input: "about:actr-discovery/bad"))
+        XCTAssertNil(SystemTabType.from(input: "about:actr-discovery/\(sourceB.id.uuidString)/extra"))
+
+        // Round-trip through submitAddress and history replay with two source tabs:
+        // losing the targeted UUID would make the selection ambiguous between sourceA and sourceB.
+        let vm = BrowserViewModel()
+        vm.tabs = [sourceA, sourceB, navTab]
+        vm.currentTabId = navTab.id
+
+        vm.submitAddress(targetedString)
+        XCTAssertEqual(vm.currentTab?.systemTabType, .actrDiscovery)
+        XCTAssertEqual(vm.currentTab?.url, targetedURL)
+        XCTAssertEqual(SystemTabType.discoverySource(in: vm.currentTab?.url), sourceB.id)
+        XCTAssertNotEqual(SystemTabType.discoverySource(in: vm.currentTab?.url), sourceA.id)
+
+        // Navigate away and replay back through tab history.
+        vm.submitAddress("about:bookmarks")
+        XCTAssertEqual(vm.currentTab?.systemTabType, .bookmarks)
+        XCTAssertEqual(vm.currentTab?.url, SystemTabType.bookmarks.aboutURL)
+
+        vm.goBack()
+        XCTAssertEqual(vm.currentTab?.systemTabType, .actrDiscovery)
+        XCTAssertEqual(vm.currentTab?.url, targetedURL)
+        XCTAssertEqual(SystemTabType.discoverySource(in: vm.currentTab?.url), sourceB.id)
+    }
 }
