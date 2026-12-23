@@ -661,6 +661,7 @@ struct MainWindowTabsView: View {
     @State private var editingGroupID: UUID?
     @State private var groupNameDraft: String = ""
     @State private var hoveredTabID: UUID?
+    @State private var isSecurityBadgeHovered = false
     @State private var isAddressFieldHovered = false
     @State private var activeTabRevealTask: Task<Void, Never>?
     @State private var addressPresentationTask: Task<Void, Never>?
@@ -2244,7 +2245,10 @@ struct MainWindowTabsView: View {
             tab: tab,
             isActive: isActive,
             isLoading: viewModel.isCurrentTabLoading && isActive,
-            fallbackSymbol: tabFallbackIcon(for: tab)
+            fallbackSymbol: tabFallbackIcon(for: tab),
+            onBadgeHoverChange: isActive ? { hovered in
+                isSecurityBadgeHovered = hovered
+            } : nil
         )
     }
 
@@ -2341,7 +2345,10 @@ struct MainWindowTabsView: View {
     }
 
     private func showsAddressActions(for tab: Tab) -> Bool {
-        hoveredTabID == tab.id
+        if isSecurityBadgeHovered && viewModel.currentTabId == tab.id {
+            return false
+        }
+        return hoveredTabID == tab.id
             || addressPanelPresentation.isPresentingPanel(anchoredTo: tab.id)
     }
 
@@ -2675,6 +2682,7 @@ private struct TabIdentityIcon: View {
     let isActive: Bool
     let isLoading: Bool
     let fallbackSymbol: String
+    var onBadgeHoverChange: ((Bool) -> Void)? = nil
 
     @State private var loadedFavicon: NSImage?
     @State private var showLoadingOrbit = false
@@ -2694,11 +2702,12 @@ private struct TabIdentityIcon: View {
         }
     }
 
-    private var expandedCapsuleWidth: CGFloat {
+    private var securityAccessibilityDescription: String {
         switch tab.securityState {
-        case .unknown: 68
-        case .warning: 52
-        case .trusted, .fair: 50
+        case .trusted: "Secure connection"
+        case .fair: "Secure connection with insecure content"
+        case .warning: "Not secure: plain HTTP"
+        case .unknown: "Connection security not determined yet"
         }
     }
 
@@ -2718,31 +2727,7 @@ private struct TabIdentityIcon: View {
     }
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            if isActive && !showLoadingOrbit {
-                // Morphs from an 18.5x18.5 ring into a right-expanded capsule
-                // behind the icon while keeping the icon anchored left.
-                ZStack(alignment: .trailing) {
-                    Capsule()
-                        .fill(ringColor.opacity(isExpandedBadge ? 0.16 : 0.0))
-                        .overlay(
-                            Capsule()
-                                .stroke(ringColor, lineWidth: 1.4)
-                        )
-
-                    if isExpandedBadge {
-                        Text(securityLabel)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(ringColor)
-                            .padding(.trailing, 7)
-                            .transition(.opacity)
-                    }
-                }
-                .frame(width: isExpandedBadge ? expandedCapsuleWidth : 18.5, height: 18.5)
-                .padding(.leading, 1.75)
-                .allowsHitTesting(false)
-            }
-
+        HStack(spacing: 0) {
             ZStack {
                 if showLoadingOrbit {
                     OrbitalLoadingRing(layer: .back, color: ringColor)
@@ -2776,11 +2761,37 @@ private struct TabIdentityIcon: View {
                 }
             }
             .frame(width: 22, height: 22)
+
+            if isExpandedBadge {
+                Text(securityLabel)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(ringColor)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.leading, 1)
+                    .padding(.trailing, 8)
+                    .transition(.opacity)
+            }
         }
-        .frame(width: isExpandedBadge ? expandedCapsuleWidth + 3.5 : 22, height: 22, alignment: .leading)
+        .background {
+            if isActive && !showLoadingOrbit {
+                // Morphs from an 18.5x18.5 ring into a content-sized capsule
+                // behind the icon while keeping the icon anchored left.
+                Capsule()
+                    .fill(ringColor.opacity(isExpandedBadge ? 0.16 : 0.0))
+                    .overlay(
+                        Capsule()
+                            .stroke(ringColor, lineWidth: 1.4)
+                    )
+                    .padding(.horizontal, 1.75)
+                    .padding(.vertical, 1.75)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(height: 22)
         .contentShape(Rectangle())
         .onHover { hovering in
             isHovered = hovering
+            onBadgeHoverChange?(hovering)
         }
         .animation(.spring(response: 0.24, dampingFraction: 0.82), value: isExpandedBadge)
         .animation(.easeOut(duration: 0.25), value: showLoadingOrbit)
@@ -2803,6 +2814,10 @@ private struct TabIdentityIcon: View {
         .onDisappear {
             stopOrbitTask?.cancel()
             stopOrbitTask = nil
+            if isHovered {
+                isHovered = false
+                onBadgeHoverChange?(false)
+            }
         }
         .task(id: webURL?.host) {
             guard let webURL else {
@@ -2811,7 +2826,11 @@ private struct TabIdentityIcon: View {
             }
             loadedFavicon = await FaviconCache.shared.image(for: webURL)
         }
-        .accessibilityHidden(true)
+        .help(isActive ? securityAccessibilityDescription : "")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Connection security")
+        .accessibilityValue(securityAccessibilityDescription)
+        .accessibilityHidden(!isActive)
     }
 }
 
