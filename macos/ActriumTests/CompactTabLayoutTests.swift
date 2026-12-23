@@ -5,6 +5,28 @@ import Testing
 @testable import Actrium
 
 struct CompactTabLayoutTests {
+    @Test func hoveringTheBadgeKeepsAddressActionsOffTheBadge() {
+        #expect(!CompactToolbarLayout.showsAddressActions(tabHovered: true, badgeHovered: true, panelOpen: false))
+        #expect(!CompactToolbarLayout.showsAddressActions(tabHovered: true, badgeHovered: true, panelOpen: true))
+        #expect(CompactToolbarLayout.showsAddressActions(tabHovered: true, badgeHovered: false, panelOpen: false))
+        #expect(CompactToolbarLayout.showsAddressActions(tabHovered: false, badgeHovered: false, panelOpen: true))
+    }
+
+    @Test func inactiveTabReservesTitleSpaceWithAndWithoutACapsule() {
+        for hasBadge in [true, false] {
+            let widths = CompactToolbarLayout.inactiveTabWidths(titleWidth: 100, hasBadge: hasBadge)
+            let chrome: CGFloat = 20 + 16 + 7 + (hasBadge ? 5 + 17 : 0)
+            #expect(widths.preferred >= 100 + chrome)
+            #expect(widths.minimum - chrome == 25)
+            #expect(widths.minimum <= widths.preferred)
+            if !hasBadge { #expect(widths.preferred == 146) }
+        }
+        let short = CompactToolbarLayout.inactiveTabWidths(titleWidth: 1, hasBadge: true)
+        #expect(short.preferred >= short.minimum)
+        let long = CompactToolbarLayout.inactiveTabWidths(titleWidth: 400, hasBadge: true)
+        #expect(long.preferred == CompactToolbarLayout.inactiveTabMaxWidth)
+    }
+
     @Test func tabStripCannotBecomeAWindowDragRegion() {
         let frames = compactToolbarInteractionFrames(
             in: CGRect(x: 0, y: 0, width: 1200, height: 45),
