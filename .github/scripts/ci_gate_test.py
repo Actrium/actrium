@@ -1336,6 +1336,21 @@ def test_android_version_code_uses_shared_commit_order() -> None:
         assert version_code("999") == official
 
 
+def test_windows_release_uses_shared_installer() -> None:
+    workflow = (RELEASE_TRAIN_WORKFLOW.parent / "_actrium-windows-release.yml").read_text(encoding="utf-8")
+    assert "ref: ${{ github.workflow_sha }}" in workflow
+    assert "          scripts/actrium" in workflow
+    assert workflow.count("../automation/scripts/actrium/build-windows.ps1 -SourceDirectory $PWD") == 1
+    assert "working-directory: source" in workflow
+    for duplicate in ("uniffi-bindgen-cs", "package-rnw.ps1", "ffi/verify.ps1", "build-installer.ps1", "pnpm --filter"):
+        assert duplicate not in workflow, duplicate
+    assert 'Actrium_${env:TAG}_windows-x64-setup.exe' in workflow
+    assert "-Version $env:APP_VERSION -AssetName $asset -ReleaseDirectory $env:RUNNER_TEMP" in workflow
+    assert "WINDOWS_SETUP_ASSET=$asset" in workflow
+    assert "verify_windows_installer.ps1 -Installer $asset -Payload (Join-Path $env:RUNNER_TEMP 'actrium-payload')" in workflow
+    assert workflow.index("verify_windows_installer.ps1") < workflow.index("Get-FileHash") < workflow.index("gh release upload")
+
+
 def test_windows_release_validates_formal_tag_with_windows_python() -> None:
     workflow = RELEASE_TRAIN_WORKFLOW.parent / "_actrium-windows-release.yml"
     step = workflow.read_text(encoding="utf-8").split(
@@ -1413,6 +1428,7 @@ if __name__ == "__main__":
     test_windows_release_matches_macos_triggers()
     test_android_release_and_verify_are_wired()
     test_android_version_code_uses_shared_commit_order()
+    test_windows_release_uses_shared_installer()
     test_windows_release_validates_formal_tag_with_windows_python()
     test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix()
     test_release_train_forwards_release_context()
