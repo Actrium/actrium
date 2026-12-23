@@ -95,7 +95,6 @@ struct PhoneTabListView: View {
             .background(ActriumTheme.workspaceBackground.ignoresSafeArea())
             .onAppear {
                 viewModel.refreshBookmarks()
-                historyVM.loadRecent(limit: PhoneMainView.startPageHistoryLimit)
             }
             .onChange(of: viewModel.tabGroups.map(\.id)) { _, groupIds in
                 if let selectedGroupId, !groupIds.contains(selectedGroupId) {
@@ -580,7 +579,7 @@ struct PhoneTabListView: View {
 struct PhoneTabCardView: View {
     let tab: Tab
     @ObservedObject var viewModel: BrowserViewModel
-    @ObservedObject var historyVM: HistoryViewModel
+    var historyVM: HistoryViewModel
     var animation: Namespace.ID
     let onSelect: () -> Void
     let onClose: () -> Void
@@ -724,8 +723,7 @@ struct PhoneTabCardView: View {
                             .scaledToFill()
                     } else if tab.isPhoneStartPage {
                         PhoneStartPageCardPreview(
-                            bookmarks: Array(viewModel.bookmarks.prefix(24)),
-                            historyItems: historyVM.recentItems
+                            bookmarks: Array(viewModel.bookmarks.prefix(24))
                         )
                     } else {
                         ActriumTheme.tabContentBackground
@@ -849,7 +847,6 @@ private struct BookmarkRow: View {
 /// root view), so `captureTabSnapshot` has no UIKit surface to snapshot.
 private struct PhoneStartPageCardPreview: View {
     let bookmarks: [AppleBrowserBookmarkItem]
-    let historyItems: [HistoryItem]
 
     private static let virtualWidth: CGFloat = 390
 
@@ -862,7 +859,7 @@ private struct PhoneStartPageCardPreview: View {
 
             PhoneStartPageView(
                 bookmarks: bookmarks,
-                historyItems: historyItems,
+                historyItems: [],
                 onOpen: { _ in }
             )
             .padding(.top, 12)
