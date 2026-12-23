@@ -26,6 +26,32 @@ TARGETS = (
     "release_related",
 )
 
+NON_GATE_GITHUB_PATHS = (
+    # Standalone workflows that trigger on changes to themselves and are not
+    # part of CI Gate's domain matrix.
+    ".github/workflows/actrium-hygiene.yml",
+    ".github/workflows/actrium-security-formal.yml",
+    ".github/workflows/actrium-windows.yml",
+    ".github/workflows/android-verify.yml",
+    ".github/workflows/ci-admin-ui.yml",
+    ".github/workflows/ci-loran-deploy.yml",
+    ".github/workflows/ci-oci.yml",
+    ".github/workflows/ci-runtime-key-isolation.yml",
+    ".github/workflows/issue-language.yml",
+    ".github/workflows/keel-benchmarks.yml",
+    ".github/workflows/keel-ci.yml",
+    ".github/workflows/keel-docs.yml",
+    ".github/workflows/pr-lint.yml",
+    ".github/workflows/release-train-verify.yml",
+    # Platform-specific release/verifier helper scripts not consumed by CI Gate.
+    ".github/scripts/actrium_snapshot_tag.py",
+    ".github/scripts/macos_snapshot_notes.py",
+    ".github/scripts/verify_android_apk.sh",
+    ".github/scripts/verify_android_apk_test.py",
+    ".github/scripts/verify_macos_dmg.sh",
+    ".github/scripts/verify_windows_installer.ps1",
+)
+
 FULL_TRIGGER_PATTERNS = (
     ".github/actions/**",
     ".github/scripts/**",
@@ -121,8 +147,9 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
         return targets, reasons
 
     for path in changed_files:
-        # Windows Verify already triggers on changes to its own workflow.
-        if path == ".github/workflows/actrium-windows.yml":
+        # Standalone workflows and platform verifier helpers are not part of
+        # CI Gate's domain matrix and trigger on their own changes.
+        if path in NON_GATE_GITHUB_PATHS:
             continue
 
         if matches_any(path, FULL_TRIGGER_PATTERNS):
