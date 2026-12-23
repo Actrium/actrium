@@ -3,19 +3,13 @@ package io.actrium.app.home
 /**
  * Chooses which tab a verified Realm Front loads into.
  *
- * A Realm keeps a canonical tab id (`realmName`) so navigating to the same
- * address from another page reuses that tab. The blank state (`active ==
- * null`) is different: "Open in New Tab", the overview's new-tab button, and a
- * fresh start page tab all mean the user asked for a new tab, so the
- * navigation must allocate a fresh id instead of replacing the Realm's
- * existing tab.
- *
- * A tab that already carries the resolved address (a duplicated or restored
- * tab) is loaded in place, keeping its own id and history.
- *
- * A back/forward restore carries the tab it was started from ([restoreTabId])
- * and always wins: the restored page belongs to that tab's history, so it must
- * not be redirected into the Realm's canonical tab.
+ * Every tab owns its own UUID, like macOS, Windows, and iOS. A Realm still
+ * keeps one tab: the tab already carrying this Realm (or this address) is
+ * reloaded in place, and navigating from another tab reuses that Realm's tab.
+ * The blank state ("Open in New Tab", the overview's new-tab button, a fresh
+ * start page tab) and a duplicated tab keep their own id instead of being
+ * redirected. A back/forward restore always wins: the restored page belongs to
+ * that tab's history.
  */
 internal object RealmTabTargetPolicy {
 
@@ -24,12 +18,21 @@ internal object RealmTabTargetPolicy {
         realmName: String,
         address: String,
         restoreTabId: String? = null,
+        /** An open tab already carrying this Realm, by Realm name or address. */
+        existingTabId: String?,
         freshTabId: () -> String,
     ): String = when {
         restoreTabId != null -> restoreTabId
         active == null -> freshTabId()
-        active.tabId == realmName -> active.tabId
-        active.address == address -> active.tabId
-        else -> realmName
+        active.realmName == realmName || active.address == address -> active.tabId
+        existingTabId != null -> existingTabId
+        else -> freshTabId()
     }
 }
+
+/**
+ * Ids minted before tabs carried UUIDs used the canonical `realmId@domain`
+ * Realm identity as the tab id. Any id carrying `@` is one of those; web and
+ * system tabs never contain it.
+ */
+internal fun isLegacyRealmTabId(tabId: String): Boolean = '@' in tabId
