@@ -1253,6 +1253,10 @@ var tests = new (string Name, Func<Task> Run)[]
                 AssertTrue(store.RemoveAddress(variant));
             AssertEqual(original, store.Load().Items.Single().Address);
             AssertEqual(legacyId, QueryScalarString(path, "SELECT id FROM browser_bookmarks WHERE is_deleted = 0"));
+            AssertTrue(store.RemoveAddress("HTTPS://EXAMPLE.COM:443/Doc?q=abc#part"));
+            AssertFalse(store.ContainsAddress(original));
+            AssertTrue(store.AddOrUpdate("Local", "file:///C:/Doc", now));
+            AssertTrue(store.RemoveAddress("file:///C:/doc"));
         }
         finally
         {

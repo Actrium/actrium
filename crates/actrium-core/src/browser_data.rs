@@ -674,15 +674,7 @@ WHERE is_deleted = 0 AND deleted_at IS NULL
 ORDER BY created_at DESC
 LIMIT ?
 "#,
-        delete_bookmark_by_address: r#"
-UPDATE browser_bookmarks
-SET is_deleted = 1, deleted_at = CAST(strftime('%s', 'now') AS INTEGER),
-    updated_at = CAST(strftime('%s', 'now') AS INTEGER), sync_state = 'local', sync_revision = sync_revision + 1
-WHERE is_deleted = 0 AND EXISTS (
-    SELECT 1 FROM (SELECT ? AS target)
-    WHERE address = target OR (target LIKE 'file:%' AND address = target COLLATE NOCASE)
-)
-"#,
+        delete_bookmark_by_address: "UPDATE browser_bookmarks SET is_deleted = 1, deleted_at = CAST(strftime('%s', 'now') AS INTEGER), updated_at = CAST(strftime('%s', 'now') AS INTEGER), sync_state = 'local', sync_revision = sync_revision + 1 WHERE LOWER(address) = LOWER(?) AND is_deleted = 0",
         delete_bookmark_by_id: "UPDATE browser_bookmarks SET is_deleted = 1, deleted_at = CAST(strftime('%s', 'now') AS INTEGER), updated_at = CAST(strftime('%s', 'now') AS INTEGER), sync_state = 'local', sync_revision = sync_revision + 1 WHERE id = ? AND is_deleted = 0",
         delete_all_bookmarks: "UPDATE browser_bookmarks SET is_deleted = 1, deleted_at = CAST(strftime('%s', 'now') AS INTEGER), updated_at = CAST(strftime('%s', 'now') AS INTEGER), sync_state = 'local', sync_revision = sync_revision + 1 WHERE is_deleted = 0",
         upsert_session: r#"

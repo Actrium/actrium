@@ -390,12 +390,24 @@ internal sealed partial class BrowserStorageDatabase
     public bool DeleteBookmarkByAddress(string address)
     {
         using var connection = OpenInitializedConnection();
-        using var command = CreateCommand(
-            connection,
-            null,
-            Contract.Sql.DeleteBookmarkByAddress,
-            address);
-        return command.ExecuteNonQuery() > 0;
+        if (!NavigationPolicy.IsNormalizedWebAddress(address))
+        {
+            using var command = CreateCommand(connection, null, Contract.Sql.DeleteBookmarkByAddress, address);
+            return command.ExecuteNonQuery() > 0;
+        }
+
+        // The shared address delete folds the entire URL. Resolve the stored ID
+        // by exact canonical address, including bookmarks created before the upgrade.
+        using var transaction = connection.BeginTransaction();
+        using var lookup = CreateCommand(connection, transaction,
+            "SELECT id FROM browser_bookmarks WHERE address = ? AND is_deleted = 0", address);
+        if (lookup.ExecuteScalar() is not string id)
+            return false;
+
+        using var delete = CreateCommand(connection, transaction, Contract.Sql.DeleteBookmarkById, id);
+        var removed = delete.ExecuteNonQuery() > 0;
+        transaction.Commit();
+        return removed;
     }
 
     public void SaveSessionSnapshot(string sessionId, BrowserSessionSnapshot snapshot)
@@ -1410,6 +1422,7 @@ internal sealed partial class BrowserStorageDatabase
         public string UpsertBookmark { get; init; } = string.Empty;
         public string SelectBookmarksRecent { get; init; } = string.Empty;
         public string DeleteBookmarkByAddress { get; init; } = string.Empty;
+        public string DeleteBookmarkById { get; init; } = string.Empty;
         public string DeleteAllBookmarks { get; init; } = string.Empty;
         public string UpsertSession { get; init; } = string.Empty;
         public string SelectSession { get; init; } = string.Empty;
@@ -1426,6 +1439,7 @@ internal sealed partial class BrowserStorageDatabase
             && !string.IsNullOrWhiteSpace(UpsertBookmark)
             && !string.IsNullOrWhiteSpace(SelectBookmarksRecent)
             && !string.IsNullOrWhiteSpace(DeleteBookmarkByAddress)
+            && !string.IsNullOrWhiteSpace(DeleteBookmarkById)
             && !string.IsNullOrWhiteSpace(DeleteAllBookmarks)
             && !string.IsNullOrWhiteSpace(UpsertSession)
             && !string.IsNullOrWhiteSpace(SelectSession)
