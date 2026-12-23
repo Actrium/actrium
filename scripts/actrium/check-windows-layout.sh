@@ -1980,6 +1980,15 @@ check_pattern_in_each_file \
   "Windows packaging entry point does not delegate to the PowerShell pipeline" \
   scripts/actrium/package-windows.sh
 
+if rg -q 'SetCurrentProcessExplicitAppUserModelID\("io\.actrium\.windows"\)' windows/src/Program.cs &&
+   rg -q '^#define WindowsAppId "io\.actrium\.windows"$' windows/packaging/actrium-installer.iss &&
+   rg -q '^AppId=\{#WindowsAppId\}$' windows/packaging/actrium-installer.iss &&
+   rg -q '^Name: "\{autoprograms\}.*AppUserModelID: "\{#WindowsAppId\}"' windows/packaging/actrium-installer.iss; then
+  print_ok "Windows process, Start menu shortcut and installer share the same identity"
+else
+  print_failure "Windows process, Start menu shortcut and installer must use io.actrium.windows"
+fi
+
 missing_installer_policy_symbols=()
 for installer_symbol in \
   'PrivilegesRequired=lowest' \
