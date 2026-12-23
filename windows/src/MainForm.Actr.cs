@@ -219,12 +219,21 @@ internal sealed partial class MainForm
 
     private async Task WatchActrRendererAsync(BrowserTab tab, ActrTabSession session, Task<ActrRendererFailure> stopped)
     {
+        var opening = tab.RealmNavigation;
         var failure = await stopped;
-        if (IsDisposed || Disposing || tab.ActrContent != session)
+        // The outgoing view stays visible while its replacement starts. Only the
+        // new navigation may commit a page or publish an error during that time.
+        var superseded = false;
+        while (tab.ActrContent == session && tab.PendingNavigation is { } pending)
+        {
+            superseded |= tab.RealmNavigation != opening;
+            await pending;
+        }
+        if (IsDisposed || Disposing || !tabs.Contains(tab) || tab.ActrContent != session)
             return;
         ShowWebContent(tab);
         ShowActrOpenFailure(tab, session.Address, failure.Code);
-        if (session.Package is { } package && failure.RetryRenderer && !tab.RetriedActrRenderer
+        if (!superseded && session.Package is { } package && failure.RetryRenderer && !tab.RetriedActrRenderer
             && ActrAddressInput.TryGetRestoreAddress(session.Address, out var address))
         {
             tab.RetriedActrRenderer = true;

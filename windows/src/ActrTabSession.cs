@@ -93,8 +93,12 @@ internal sealed class ActrTabSession : IDisposable
             await view.SendAsync("open", new { props }, deadline.Token);
             await Presentation.AttachAsync(view, deadline.Token);
             Presentation.SetActive(true);
-            var completed = await Task.WhenAny(firstFrame.Task, view.Stopped).WaitAsync(deadline.Token);
-            if (completed == view.Stopped)
+            var failed = Presentation.Failed;
+            await Task.WhenAny(firstFrame.Task, view.Stopped, failed).WaitAsync(deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+            if (failed.IsCompleted)
+                throw new ActrOpenException(ActrOpenFailure.GuestStartFailed, await failed);
+            if (view.Stopped.IsCompleted)
                 throw new ActrOpenException(ActrOpenFailure.GuestStartFailed, await view.Stopped);
             await firstFrame.Task;
             permissionUpdatesReady = true;
