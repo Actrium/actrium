@@ -128,6 +128,18 @@ jobs:
         shell: bash
         run: bash scripts/actrium/verify-windows.sh
 
+      - name: Verify renderer transport and shutdown
+        timeout-minutes: 3
+        run: dotnet run --project windows/tests/rnw/transport/RendererTransport.csproj -p:NuGetAudit=false
+
+      - name: Verify WebView2 tab switching
+        timeout-minutes: 5
+        run: dotnet run --project windows/tests/rnw/navigation/Actrium.TabNavigationProbe.csproj -p:NuGetAudit=false -- --web-tabs
+
+      - name: Verify ACTR tab lifecycle
+        timeout-minutes: 5
+        run: dotnet run --project windows/tests/rnw/navigation/Actrium.TabNavigationProbe.csproj -p:NuGetAudit=false -- --tab-lifecycle
+
       - name: Build app (Release)
         run: dotnet build windows/Actrium.Windows.csproj --configuration Release -p:NuGetAudit=false
 

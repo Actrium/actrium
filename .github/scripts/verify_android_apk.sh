@@ -158,8 +158,6 @@ require_entry "lib/arm64-v8a/libreactnative.so"
 require_entry "lib/arm64-v8a/libhermes.so"
 require_entry "lib/arm64-v8a/libfbjni.so"
 require_entry "lib/arm64-v8a/libjsi.so"
-require_entry "assets/model/asr/en/am/final.mdl"
-require_entry "assets/model/asr/zh/am/final.mdl"
 
 forbid_entry "lib/arm64-v8a/libreact_featureflagsjni.so"
 forbid_entry "lib/arm64-v8a/librninstance.so"

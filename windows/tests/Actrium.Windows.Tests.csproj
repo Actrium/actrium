@@ -87,6 +87,7 @@
     <Compile Include="..\src\BrowserTabOverviewPolicy.cs" Link="BrowserTabOverviewPolicy.cs" />
     <Compile Include="..\src\BrowserTheme.cs" Link="BrowserTheme.cs" />
     <Compile Include="..\src\BrowserThemeSelectionPolicy.cs" Link="BrowserThemeSelectionPolicy.cs" />
+    <Compile Include="..\src\TabSecurity.cs" Link="TabSecurity.cs" />
     <Compile Include="..\src\BrowserToolbarLayoutPolicy.cs" Link="BrowserToolbarLayoutPolicy.cs" />
     <Compile Include="..\src\BrowserWindowStateStore.cs" Link="BrowserWindowStateStore.cs" />
     <Compile Include="..\src\BrowserZoomPolicy.cs" Link="BrowserZoomPolicy.cs" />

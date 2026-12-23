@@ -145,11 +145,11 @@ Formally:
 ```text
 Tab 1 ── 0..1 Live Front Actr
 Live Front Actr 1 ── 1 Service
-Service 1 ── 0..1 Active Front Lease (v1 exclusive)
+Service 1 ── 0..N Active Front Leases (v1 concurrent default; 0..1 when exclusive)
 Service 1 ── 0..1 Workspace
 ```
 
-The same Service can be reconnected to by multiple Front Actrs over time; this is not the runtime cardinality at a single moment. v1's default session policy is `exclusive`: only one interactive Front holds the primary lease at any given time.
+The same Service can be reconnected to over time and attached to concurrently by multiple authorized Front Actrs. v1's default session policy is `concurrent` (each Front holds an individually authenticated channel and per-session HMAC lease), while Services that require a single active interactive operator explicitly declare `exclusive`.
 
 ### 3.2 Why we do not define a strict global bijection
 
@@ -165,15 +165,16 @@ So the simplest model is not "the two lifecycles locked together", but:
 
 > A Front always faces exactly one Service; the Service exists independently and accepts new, authorized Front sessions.
 
-### 3.3 Exclusive vs. shared
+### 3.3 Concurrent vs. exclusive
 
-Actrium's v1 session policy uses `exclusive`.
+Actrium's v1 session policy defaults to `concurrent`, with explicit `exclusive` opt-in per Service.
 
-- when the same Service is already open locally, opening the same Realm link focuses the existing Tab;
-- when another device requests a connection, the Service may refuse, wait for the lease to expire, or trigger a user-confirmed takeover;
+- under `concurrent`, multiple authorized Fronts (across devices, Realm members, or explicit local Tabs/handoffs) each establish their own mutually authenticated channel and Attach lease with an independent `session_secret` and role-bounded capability ceiling; the single Service Actr remains the sole Workspace writer (`exclusive-writer`) and serializes or arbitrates business mutations;
+- when the same Service is already open locally, opening the same Realm link still focuses the existing Tab by default;
+- when a Service explicitly declares `exclusive` and another Front requests a connection while a lease is active, the Service returns `SESSION_OCCUPIED` and the caller may wait for expiry or trigger an authorized `Takeover`;
 - after a network interruption there is a bounded lease grace period, to keep a transient disconnect from being mistaken for release.
 
-`shared` is a future capability that requires additionally defining multi-session permissions, concurrent writes, focus, and collaboration state; it is not implicit v1 behavior.
+`concurrent` governs authenticated multi-Front session admission and per-message integrity; application-level collaborative UI semantics (such as shared cursors, focus broadcasting, or CRDT conflict resolution) remain the responsibility of the Service workload rather than implicit Host behavior.
 
 ## 4. Identity, type, and instance
 

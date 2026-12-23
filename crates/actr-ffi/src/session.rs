@@ -30,15 +30,20 @@ impl From<ActriumRuntime> for actrium_core::session::Runtime {
     }
 }
 
-/// Service attachment policy. v1 only supports `Exclusive`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+/// Service attachment policy. v1 defaults to `Concurrent`, with `Exclusive` opt-in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
 pub enum AttachmentPolicy {
     Exclusive,
+    #[default]
+    Concurrent,
 }
 
 impl From<AttachmentPolicy> for actrium_runtime::AttachmentPolicy {
-    fn from(_value: AttachmentPolicy) -> Self {
-        Self::Exclusive
+    fn from(value: AttachmentPolicy) -> Self {
+        match value {
+            AttachmentPolicy::Exclusive => Self::Exclusive,
+            AttachmentPolicy::Concurrent => Self::Concurrent,
+        }
     }
 }
 
@@ -101,6 +106,7 @@ impl ActriumServiceConfig {
             heartbeat_interval: Duration::from_secs(self.heartbeat_interval_secs),
             grace_period: Duration::from_secs(self.grace_period_secs),
             replay_retention: actrium_runtime::ServiceConfig::DEFAULT_REPLAY_RETENTION,
+            max_active_sessions: actrium_runtime::ServiceConfig::DEFAULT_MAX_ACTIVE_SESSIONS,
             max_replay_entries: actrium_runtime::ServiceConfig::DEFAULT_MAX_REPLAY_ENTRIES,
             max_completed_sessions: actrium_runtime::ServiceConfig::DEFAULT_MAX_COMPLETED_SESSIONS,
         }

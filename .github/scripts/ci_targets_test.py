@@ -11,6 +11,32 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class CiTargetsTest(unittest.TestCase):
+    def test_windows_verify_leaves_other_paths_in_control(self) -> None:
+        workflow = ".github/workflows/actrium-windows.yml"
+        macos = "macos/ActriumViewService/RendererLayerHosting.swift"
+        for paths in (
+            [],
+            ["windows/src/ActrRendererPool.cs"],
+            [macos],
+            ["packages/actr-swift/Package.swift"],
+        ):
+            with self.subTest(paths=paths):
+                expected = ci_targets.detect_targets(paths, full_run=False)
+                self.assertEqual(ci_targets.detect_targets([workflow, *paths], full_run=False), expected)
+                self.assertEqual(ci_targets.detect_targets([*paths, workflow], full_run=False), expected)
+
+    def test_windows_verify_preserves_full_triggers(self) -> None:
+        workflow = ".github/workflows/actrium-windows.yml"
+        for path in (".github/scripts/ci_targets.py", ".github/workflows/ci-swift.yml"):
+            with self.subTest(path=path):
+                targets, reasons = ci_targets.detect_targets([workflow, path], full_run=False)
+                self.assertTrue(all(targets.values()))
+                self.assertEqual(reasons, [f"full_trigger:{path}"])
+
+        targets, reasons = ci_targets.detect_targets([workflow], full_run=True)
+        self.assertTrue(all(targets.values()))
+        self.assertEqual(reasons, ["full_run"])
+
     def test_macos_host_changes_run_focused_native_checks(self) -> None:
         for path in (
             "macos/ActriumViewService/RendererLayerHosting.swift",

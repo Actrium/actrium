@@ -369,7 +369,7 @@ actrium.session.v1.GetStatus
   },
   "protocolFingerprint": "service_semantic:...",
   "tabSessionNonce": "<random>",
-  "requestedLease": "exclusive",
+  "requestedLease": "concurrent",
   "challengeResponse": "<signed-proof>"
 }
 ```
@@ -380,7 +380,7 @@ actrium.session.v1.GetStatus
 {
   "sessionId": "<opaque>",
   "lease": {
-    "mode": "exclusive",
+    "mode": "concurrent",
     "expiresAt": "2026-07-29T12:30:00Z",
     "heartbeatIntervalMs": 15000
   },
@@ -405,23 +405,23 @@ actrium.session.v1.GetStatus
 }
 ```
 
-Guest 不接触 Actr credential、challenge key 或原始 session secret。
+Guest 不接触 Actr credential、challenge key 或原始 session secret。每个完成 Attach 的 Front 都获得各自独立的 `sessionId`、`leaseEpoch`、能力上限与仅存于 Host 的 `sessionSecret`。
 
 ## 8. Attach 校验
 
 Service 按顺序检查：
 
-1. 发送方 Actr credential；
-2. caller ActrId 与 credential claim；
-3. Front Actr type；若 policy 要求可信 runtime，再验证独立的 platform/runtime attestation；
+1. 发送方来自双向认证 `VerifiedChannel` 的 Actr 通道证书与已验证对端身份（`actr_public_key`、`policy_digest`、`actr_state_digest`、`runtime_instance_id`）——绝不信任信令上报的 `source_type`；
+2. caller ActrId 与已验证 credential claim；
+3. 来自已验证通道的 Front Actr type；若 policy 要求可信 runtime，再验证独立的 platform/runtime attestation；
 4. challenge/nonce 防重放；
 5. target Service ActrId；
 6. 客户端声明的 Service Actr 类型是否与已接受的 Realm 选择一致；
-7. 用于兼容性协商的 Service 包 digest。验证远端代码需要独立证据。
+7. 用于兼容性协商的 Service 包 digest 与 Front Guest digest。验证远端代码需要独立证据。
 8. protocol fingerprint；
 9. 应用权限：Front credential 中的成员 id、Realm 客户端 key id 与角色（owner/editor/viewer），以及 Workspace 范围；
-10. attachment policy；
-11. 当前 lease；
+10. Service 的 attachment policy（默认为 `concurrent`，或由 Service 显式声明 `exclusive`）与 `requestedLease`（传 `UNSPECIFIED` 时跟随 Service 策略；显式冲突时以 `PERMISSION_DENIED` fail-closed 拒绝）；
+11. 当前 lease 占用状态（`exclusive` 下已占用时返回 `SESSION_OCCUPIED`，除非经授权 `Takeover`）或并发活跃会话配额（`concurrent` 达到上限时返回 `RATE_LIMITED`）；
 12. 调用方要求的策略、当前 `ActrStateDigest` / AA 与 nonce；
 13. 资源和速率限制。
 
@@ -431,17 +431,22 @@ Host API 或协议版本可以在双方声明的范围内协商；协商结果�
 
 ## 9. Session lease
 
-v1 exclusive lease：
+v1 在同一套双向认证通道与逐消息 HMAC 会话协议之上定义两种租约模式：
+
+- **`concurrent`（v1 默认）**：允许多个获授权的 Front 实例（跨设备、多成员或本机多 Tab / 刷新平滑交接）同时与同一 Service 持有各自独立、短期可续约的会话租约。每个 Front 会话拥有独立的 `session_id`、`session_secret`、`lease_epoch`、通道绑定和按角色裁剪的 `session_capability_ceiling`。`Heartbeat`、`Resume` 与 `Detach` 只作用于当前会话，不影响其他并发会话；禁用 `Takeover`（调用返回 `TAKEOVER_DENIED`）；活跃/宽限期会话总数受 Service 配额约束（超限返回 `RATE_LIMITED`）。由于唯一的 Service Actr 仍是底层 Workspace `exclusive-writer` 绑定的唯一持有者，多 Front 并发 Attach 不会破坏存储单写者语义。
+- **`exclusive`（Service 显式声明）**：仅保留给业务状态要求单操作台/单活交互 Front 的 Service。已有活跃或宽限期租约时，第二个 `Attach` 返回 `SESSION_OCCUPIED`；接管必须走需要独立权限与冲突策略批准的 `Takeover`，成功后原子失效旧会话、旧 epoch 与旧通道绑定。
+
+两种模式共用的规则：
 
 - Attach 成功后创建短期可续约 lease；
 - Heartbeat 只续会话，不续 Actr 身份；
-- 会话不超过 Front credential 的有效期：Front 续期 credential 后在 lease 续约时出示新 credential，Service 据此重读角色，否则在旧 credential 到期时结束会话；
-- 瞬时断线进入 grace period；
-- `Detach` 主动释放；
-- Front crash 后 lease 到期；
-- Takeover 需要权限与冲突策略；
-- lease id/session secret 只保存在 Actr Host 内存和安全 IPC，不给 Guest；
-- 同一个过期 session 的消息必须拒绝。
+- 会话不超过 Front credential 的有效期：Front 在新认证通道代次续期 credential 后，在 lease 续约或 Resume 时出示新通道，Service 据此重读角色，否则在旧 credential 到期时结束会话；
+- 瞬时断线进入有界 grace period；
+- `Detach` 仅主动释放该会话租约，不停止 Service；
+- Front crash 后 lease 到期自动回收；
+- lease id 与 `session_secret` 只保存在 Actr Host 内存和安全 IPC，不给 Guest，也不在并发 Front 之间共享；
+- 所有 Front→Service 请求、Tell、数据流分片，以及所有 Service→Front 响应（`MESSAGE_KIND_RESPONSE`），都必须携带基于该会话 `session_secret` 的 `HMAC-SHA-256` 证明，并严格绑定在该会话已验证的通道代次上；
+- 已过期、已 Detach 或已被替换的 session / epoch 的消息一律拒绝。
 
 ## 10. 消息路由
 
@@ -458,14 +463,16 @@ Guest call
   → Guest
 ```
 
-Actr Host 必须附加不可由 Guest覆盖的 metadata：
+Actr Host 必须附加不可由 Guest 覆盖的 metadata：
 
-- session id；
+- session id 与 lease epoch；
+- 已验证的 channel id；
 - principal/client id 的最小化 claim；
 - program digest；
-- trace id；
-- deadline；
-- idempotency key（适用时）。
+- request/trace id；
+- 签发时间戳与 deadline；
+- idempotency key（适用时）；
+- 逐消息 `HMAC-SHA-256(session_secret)` 证明（Service 入站校验请求证明，并在同一已验证通道代次上以 `MESSAGE_KIND_RESPONSE` 为回包签名）。
 
 
 ## 11. 生命周期协议

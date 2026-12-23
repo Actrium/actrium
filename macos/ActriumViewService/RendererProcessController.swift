@@ -640,7 +640,15 @@ final class RendererProcessController {
         }
         connection.onHostEvent = { [weak self] name, json, tabId in
             guard let self else { return }
+            if name == RealmDiscoveryRequest.refreshEvent {
+                RealmService.refreshDiscovery(tabId: tabId, source: json)
+                return
+            }
             if activities.receive(name, json: json, tab: tabId) { return }
+            if name == RealmDiscoveryRequest.topologyEvent {
+                RealmService.topologyChanged(bindingId: json)
+                return
+            }
             if realmDiscovery.receive(name: name, json: json) { return }
             if name == GuestLocalStorageCall.responseEvent {
                 localStorage.receive(json: json, tabId: tabId)

@@ -7,6 +7,7 @@ use actr_protocol::{
     app_profile::{AppPackageSelection, MembershipMode},
     realm_membership::{MembershipRequest, client_key_id},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use issuer::app_profile::{ConnectionOverrides, ProfileChange, ProviderEndpoints};
 use loran_sdk::control::CreateRealmRequest;
 
@@ -67,7 +68,7 @@ pub(super) async fn status(State(state): State<Arc<AdminApiState>>) -> Json<AspS
     )
 }
 
-fn hosted_asp(state: &AdminApiState) -> Result<&loran_asp::server::Server, ApiError> {
+pub(super) fn hosted_asp(state: &AdminApiState) -> Result<&loran_asp::server::Server, ApiError> {
     let server = state
         .asp
         .as_ref()
@@ -571,6 +572,24 @@ pub(super) async fn create_application(
                     ));
                 }
 
+                // Registration is not a permanent grant. Re-check Publisher trust
+                // before admitting a new snapshot, including non-Console callers.
+                for package in template
+                    .selection
+                    .packages
+                    .values()
+                    .filter(|p| p.href.contains(loran_asp::protocol::prepositioned::PREFIX))
+                {
+                    let artifact = asp
+                        .registered_artifact(package.href.clone(), package.sha256.clone())
+                        .await
+                        .map_err(|_| error(StatusCode::CONFLICT, "Local package unavailable"))?;
+                    let key = super::package_upload::registry_key(asp.provider(), &artifact.key_id)
+                        .await?;
+                    if STANDARD.encode(key.as_bytes()) != artifact.public_key {
+                        return Err(error(StatusCode::CONFLICT, "Local Publisher key changed"));
+                    }
+                }
                 if let Some((_, specs, hash)) = inline {
                     // All Admin checks precede placement. ASP validates the full graph
                     // and reserves all inline Services in a single transaction.

@@ -119,6 +119,25 @@ enum RealmJoinService {
         let policy: Policy
     }
 
+    static func joinOpen(
+        _ profile: VerifiedProfile,
+        label: String,
+        preferences: UserDefaults = .standard,
+        exchange: InviteExchange? = nil
+    ) async throws {
+        guard profile.isOpen else {
+            throw joinError("This Realm requires an invitation.")
+        }
+        if let exchange {
+            _ = try await exchange(profile.info, "", label, false)
+        } else {
+            _ = try await join(
+                profile.info, inviteText: "", label: label,
+                allowInsecureDevelopment: false, preferences: preferences
+            )
+        }
+    }
+
     static func resolveProfile(
         at url: URL,
         realmName: String,

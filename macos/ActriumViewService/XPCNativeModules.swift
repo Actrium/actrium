@@ -44,6 +44,14 @@ final class RealmService: RCTEventEmitter {
         RealmService.instance = self
     }
 
+    static func refreshDiscovery(tabId: String, source: String) {
+        DispatchQueue.main.async {
+            guard let instance, instance.hasListeners else { return }
+            let key = source == tabId ? "reentered" : "sourceChanged"
+            instance.sendEvent(withName: "realmDiscoveryProgress", body: [key: source])
+        }
+    }
+
     static func emit(_ event: RealmServiceEvent, tabId: String) {
         DispatchQueue.main.async {
             guard let instance, instance.hasListeners else { return }
@@ -72,6 +80,22 @@ final class RealmService: RCTEventEmitter {
             }
             instance.sendEvent(withName: "realmServiceEvent", body: body)
         }
+    }
+
+    static func topologyChanged(bindingId: String) {
+        DispatchQueue.main.async {
+            guard let instance, instance.hasListeners else { return }
+            instance.sendEvent(withName: "realmDiscoveryProgress", body: ["topologyChanged": bindingId])
+        }
+    }
+
+    @objc(setActiveTopology:edges:resolver:rejecter:)
+    func setActiveTopology(
+        _ tabId: String, edges: String,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        let request = RealmServiceCall(id: UUID(), route: "", payload: Data(), timeoutMs: 5_000, topologyEdges: edges)
+        performCall(tabId, call: request, resolve: resolve, reject: reject)
     }
 
     @objc(call:route:payloadBase64:timeoutMs:resolver:rejecter:)

@@ -24,12 +24,13 @@ internal static class BrowserToolbarLayoutPolicy
 
         var compactWidths = new int[widths.Length];
         var maxWidth = BrowserTheme.Metrics.Scale(230, dpi);
+        var activeMaxWidth = BrowserTheme.Metrics.Scale(310, dpi);
         var preferredMinimum = BrowserTheme.Metrics.Scale(88, dpi);
         for (var index = 0; index < widths.Length; index++)
         {
             var active = index == activeIndex;
-            widths[index] = active ? maxWidth : Math.Clamp(preferredWidths[index], preferredMinimum, maxWidth);
-            compactWidths[index] = BrowserTheme.Metrics.Scale(active ? 220 : 68, dpi);
+            widths[index] = active ? activeMaxWidth : Math.Clamp(preferredWidths[index], preferredMinimum, maxWidth);
+            compactWidths[index] = BrowserTheme.Metrics.Scale(active ? 230 : 68, dpi);
         }
 
         var preferredTotal = widths.Sum();

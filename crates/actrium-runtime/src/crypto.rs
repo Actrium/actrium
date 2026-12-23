@@ -44,7 +44,9 @@ fn attach_canonical(request: &AttachRequest) -> Vec<u8> {
     bytes(&mut output, &request.protocol_fingerprint);
     bytes(&mut output, &request.tab_session_nonce);
     match request.requested_lease {
+        LeaseMode::Unspecified => output.push(0),
         LeaseMode::Exclusive => output.push(1),
+        LeaseMode::Concurrent => output.push(2),
     }
     u64_value(&mut output, request.requested_capabilities.len() as u64);
     for capability in &request.requested_capabilities {
@@ -105,7 +107,9 @@ fn response_canonical(response: &AttachResponse) -> Vec<u8> {
     string(&mut output, &response.session_id);
     u64_value(&mut output, response.lease_epoch);
     match response.lease.mode {
+        LeaseMode::Unspecified => output.push(0),
         LeaseMode::Exclusive => output.push(1),
+        LeaseMode::Concurrent => output.push(2),
     }
     u64_value(&mut output, response.lease.expires_at_epoch_secs);
     output.extend_from_slice(&response.lease.heartbeat_interval_ms.to_be_bytes());
@@ -164,7 +168,13 @@ pub fn verify_attach_response(
         &attach_response_signing_bytes(response, request_digest),
         &signature,
     )
-    .map_err(|_| SessionError::denied("Service AttachResponse proof verification failed"))
+    .map_err(|_| SessionError::denied("Service AttachResponse proof verification failed"))?;
+    if response.lease.mode == LeaseMode::Unspecified {
+        return Err(SessionError::denied(
+            "AttachResponse carries an unspecified lease mode",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn takeover_signing_bytes_with_attach(

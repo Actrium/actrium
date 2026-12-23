@@ -161,6 +161,10 @@ final class RendererProcessPool: ObservableObject {
     private let fileImport = RendererFileImport()
     private let fileExport = RendererFileExport()
     private lazy var attachmentStorage: (container: URL, lock: FileHandle)? = {
+        #if DEBUG && ACTRIUM_NO_SHARED_ATTACHMENT_CACHE
+        // Unprovisioned test builds can run without opening the release app group.
+        return nil
+        #else
         guard let container = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: ActriumRuntimePaths.appGroupID
         ) else { return nil }
@@ -170,6 +174,7 @@ final class RendererProcessPool: ObservableObject {
             NSLog("Could not prepare the Host attachment cache: %@", error.localizedDescription)
             return nil
         }
+        #endif
     }()
     func nativePreview(for tabId: UUID) -> GuestNativePreview? { fileImport.nativePreviews[tabId] }
     var documentWindow: ((UUID, Int) -> NSWindow?)?
@@ -201,8 +206,18 @@ final class RendererProcessPool: ObservableObject {
     ) {
         self.residencyPolicy = residencyPolicy
         self.localStorage = localStorage
+        RealmServiceBindings.shared.discoveryRefreshHandler = { tabId, source in
+            RendererProcessPool.shared.sendHostEvent(
+                name: RealmDiscoveryRequest.refreshEvent, userInfoJSON: source.uuidString, to: tabId
+            )
+        }
         RealmServiceBindings.shared.eventHandler = { tabId, event in
             RendererProcessPool.shared.forwardServiceEvent(event, tabId: tabId)
+        }
+        RealmServiceBindings.shared.topologyHandler = { tabId, bindingId in
+            try? RendererProcessPool.shared.worker(for: tabId)?.connection.sendHostEvent(
+                name: RealmDiscoveryRequest.topologyEvent, userInfoJSON: bindingId.uuidString, tabId: tabId.uuidString
+            )
         }
         RealmServiceBindings.shared.replyStreamHandler = { tabId, event in
             await RendererProcessPool.shared.forwardReplyChunk(event, tabId: tabId)

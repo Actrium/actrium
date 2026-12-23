@@ -310,6 +310,7 @@ and reserves that pool's ASP budget. In **Applications**, choose **Create app**,
 select the template and match each Service package to a
 prepared Service. Each Service runs in its own selected pool; multiple Services
 may use different pools. Both join policies support multiple Services.
+Pool-local confidential releases require invite-only membership.
 
 When `/admin/api/capabilities` advertises `managed_application_open_join`,
 Console sends `open: true`, `owner_device_public_key` and `owner_device_signature`.
@@ -360,8 +361,91 @@ credentials travel in a separate field.
 The Agent starts the selected Service package. Actrium loads the Front
 identified by the Profile. For newly created managed Applications, each
 Service's runtime ACL allows same-Realm peers at both ends of every direct
-dependency edge. Managed WASM Services use their signed egress contracts
-and the assigned dependency Actr IDs to constrain outbound business calls.
+dependency edge. Managed WASM and OCI Services use their signed egress
+contracts and the assigned dependency Actr IDs to constrain outbound business
+calls.
+
+### Prepositioned OCI archives on ordinary VM pools
+
+Deploy the updated ASP Agent and workload binary on each participating VM
+before enabling the Loran UI. Use the standard systemd VM backend with an
+OCI host template, an enabled online pool and a configured AFP Publisher
+signing key. Use the separate operator approval flow below for confidential
+workloads with a protected launcher.
+
+1. Place the complete OCI archive signed by the AFP's current Publisher key
+   under `/data/actr/packages/`. Keep the directory and its parents under
+   operator control. Grant the Agent and workload accounts read access only.
+   Use a single regular file such as `qwen3-32b.actr`. Symlinks, hard links,
+   directories and absolute filenames are rejected.
+2. In Loran Admin open **Actr Publisher → Register local package**. Choose the VM pool,
+   enter the filename and select **Verify file**. The Agent checks the archive
+   using its enrolled connection and returns the signed manifest, signature,
+   required contract metadata, size and SHA-256. The image and model stay on
+   the VM. One inspection per pool is retained for up to an hour. Starting
+   another inspection on that pool replaces the pending one.
+3. Check the displayed type and digest against the intended release before
+   selecting **Confirm registration**. Loran verifies the metadata, signs the Package
+   Profile and records the binding. Repeat for other pools that hold that
+   archive. Keep the filename stable for each registered digest.
+4. Select the local Service in a managed application template. The HTTPS
+   reference `/actr/pool-packages/{sha256}` identifies a version. No route
+   serves the archive. Console receives the signed profile and pool IDs
+   through managed inventory. The filename travels only in the private
+   inspection and deployment flows.
+
+Each start copies the source through a pinned file descriptor to private
+workload storage, verifies that snapshot and uses it for launch. Allow space
+for the source, the private copy, temporary verification and OCI unpacking.
+The VM's package size limit and the workload storage budget must both cover
+the archive. A missing or altered source fails startup even when a previous
+copy exists. Restore the original signed file before retrying. To roll out a
+different digest, stage a separate file and update the template.
+
+### Operator-approved confidential releases
+
+A pool-local confidential Service can be prepared without a Front archive or
+model download on the ASP host. The protected management router accepts an
+operator-signed local release, its publisher-signed manifest and detached
+manifest signature. If that manifest declares dependencies, the request also
+carries `manifest_lock`, the exact UTF-8 contents of its signed
+`manifest.lock.toml`. ASP verifies its path, role, size and digest against the
+manifest, persists the authenticated metadata, and checks every selected direct
+dependency against the signed lock. Any submitted lock must be declared and
+hashed by the manifest, including an empty lock for a package without dependencies.
+
+A local release identifies the target package reference, Service ID, pool and
+resources. The release audience must match the configured ASP public URL's
+domain; it is independent of the Realm provider domain. A public URL without a
+domain cannot authenticate a local release. Preparing it does not start the
+Service or authorize an application. The managed application must supply an active, invite-only signed Realm Profile
+that selects the same target; that target can be a non-primary Service. Each
+protected Service needs its own approval. The worker must still verify the
+complete archive, its Privacy Contract and dependency contents before launch;
+a detached manifest or a cache entry is not an authorization to run. The
+application's Front runs separately and is not fetched or launched by the
+local Service preparation path.
+
+For an already deployed, operator-approved pool-local Service, the management
+API accepts `PUT /services/{id}/desired-state` with a body containing `state`
+(`running` or `stopped`) and a nonzero UUID `request_id`. ASP keeps the
+original signed pool and resource allocation and queues the usual Agent
+Start or Stop task. The first desired-state request dedicates the pool to
+that Service. Existing other placements prevent dedication, and other
+Services cannot subsequently be placed or started on that pool. Repeated
+requests for the same in-flight or satisfied state return the existing
+operation. The response separates the requested state from observed health
+and readiness. A new running request restarts an explicitly unhealthy
+instance. Stale health reports are unknown and do not trigger a restart.
+A stop supersedes a queued or claimed start. The higher revision fences
+late reports and the current-authority endpoint denies the draining workload. A failed
+operation can be retried with a new request ID. A signed approval must still
+be current to start the Service, and a revoked approval can still be used
+to identify and stop the original placement.
+
+Pool-local packages use the verified release metadata and are verified again
+by the Agent on the target pool, including on a cache hit. ASP does not need
+to stage an archive solely to derive HTTP grants for these deployments.
 
 For managed WASM and OCI Services, ASP derives network grants at launch from
 the signed Privacy Contract and validated workload parameters. These cover
@@ -401,3 +485,43 @@ The managed Issuer endpoint replays the same signed registration body with a
 fresh Realm proof to recover the same Actr ID. Use the Actrium CLI built with
 this workspace so managed workloads use this endpoint. The regular
 registration endpoint continues to allocate new Actr identities.
+
+### Dedicated Service authority
+
+Mount the independent administrator-managed version store read-only at
+`/var/lib/nahwa-verifier/authority/<service UUID>/` for the embedded ASP and
+Compute Verifier. The control host owns these files outside the rollback
+domain of the Guest, ASP database and deployment. Replacing a database or
+Guest cannot authorize a previous document. Never restore the version store
+from those snapshots. Use Nahwa's `scripts/authorization_admin.py` to update
+the records under an exclusive lock.
+
+The per-Service `authority.json` contains the exact `pool` and `service`
+UUIDs, plus `storage`, `workload`, `release` and `deployment` pins. Each
+pin has a positive `generation` below 2^53, a lowercase SHA-256 in `sha256`
+and an `active` or `revoked` state. Grant digests cover signed envelopes.
+Release and deployment digests cover their canonical signing inputs under
+`actrium/asp-local-release/5` and `actrium/compute-deployment/4`. The
+independent baseline uses a separate `baseline.json` pin. Revoke by marking
+the selected pin revoked. Reinstatement requires a greater generation.
+Static dates never extend runtime tickets or GPU leases.
+
+Upload signed deliveries using authenticated `PUT /pools/{id}/authorizations`.
+Same-host Verifiers check live authorization currency via `Store::open_read_only`
+and `Store::current_authority_digest` (missing state, denial or a timeout blocks
+admission). The stopped Service can rotate hardware policy and issuance under the
+original operator, package and allocation using a newer signed release after GPU
+drain.
+
+### Independent version witness
+
+Provision the Service UUID directory in both
+`/var/lib/nahwa-verifier/authority` and `/var/lib/nahwa-verifier/floors`.
+The administrator must place these directories on distinct persistent devices
+in independent recovery domains. Bind both read-only into the ASP and Verifier
+with root ownership, search permission on parent directories and readable
+records. The publication tool locks the witness and advances it first.
+A mismatch, missing record, shared device or interrupted update denies access.
+After an interrupted rotation, rerun the same approved update. Never initialize
+from a Guest or an ASP database. A simultaneous rollback of both devices is
+outside the trust model and requires independent recovery evidence.

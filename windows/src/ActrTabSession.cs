@@ -20,6 +20,8 @@ internal sealed class ActrTabSession : IDisposable
     private string title;
     private bool permissionUpdatesReady;
     private int disposed;
+    private bool active = true;
+    private readonly Guid? discoveryTabId;
 
     public ActrTabSession(IActrTabPresentation presentation, VerifiedActrLaunch package, string address,
         Func<JsonElement, CancellationToken, Task<object?>>? broker = null, Func<ValueTask>? closeBroker = null,
@@ -36,12 +38,14 @@ internal sealed class ActrTabSession : IDisposable
         this.deactivate = deactivate;
     }
 
-    public ActrTabSession(IActrTabPresentation presentation, ActrDiscoverySession discovery)
+    public ActrTabSession(IActrTabPresentation presentation, ActrDiscoverySession discovery, string address)
     {
         Presentation = presentation;
-        Address = NavigationPolicy.ActrDiscoveryAddress;
+        Address = address;
         title = defaultTitle = "ACTR Discovery";
+        discoveryTabId = discovery.TabId;
         broker = (request, cancellation) => discovery.ReceiveAsync(request, PublishAsync, cancellation);
+        closeBroker = () => { discovery.StopWatching(); return ValueTask.CompletedTask; };
     }
 
     public IActrTabPresentation Presentation { get; }
@@ -59,6 +63,18 @@ internal sealed class ActrTabSession : IDisposable
     {
         if (!active) deactivate?.Invoke();
         Presentation.SetActive(active);
+        if (active && !this.active && discoveryTabId is Guid tabId)
+            _ = PublishReentryAsync(tabId);
+        this.active = active;
+    }
+
+    private async Task PublishReentryAsync(Guid tabId)
+    {
+        try { await PublishAsync("realmDiscoveryProgress", new { reentered = tabId }); }
+        catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            Trace.TraceWarning("Could not deliver Discovery re-entry ({0}).", error.GetType().Name);
+        }
     }
 
     public async Task StartAsync(Guid tabId, long generation, string profile, CancellationToken cancellation)
@@ -67,7 +83,8 @@ internal sealed class ActrTabSession : IDisposable
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            var view = ActrRendererPool.Shared.Rent(Package?.Fingerprint ?? Address, profile, tabId, generation, ReceiveAsync);
+            var view = ActrRendererPool.Shared.Rent(Package?.Fingerprint ?? NavigationPolicy.ActrDiscoveryAddress,
+                profile, tabId, generation, ReceiveAsync);
             renderer = view;
             RendererStopped = ObservePresentationAsync(view.Stopped);
             var openingPermissions = GuestPermissions?.ReadSnapshot() ?? ActrGuestPermissionSnapshot.Empty;
@@ -77,8 +94,12 @@ internal sealed class ActrTabSession : IDisposable
             await view.SendAsync("open", new { props }, deadline.Token);
             await Presentation.AttachAsync(view, deadline.Token);
             Presentation.SetActive(true);
-            var completed = await Task.WhenAny(firstFrame.Task, view.Stopped).WaitAsync(deadline.Token);
-            if (completed == view.Stopped)
+            var failed = Presentation.Failed;
+            await Task.WhenAny(firstFrame.Task, view.Stopped, failed).WaitAsync(deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+            if (failed.IsCompleted)
+                throw new ActrOpenException(ActrOpenFailure.GuestStartFailed, await failed);
+            if (view.Stopped.IsCompleted)
                 throw new ActrOpenException(ActrOpenFailure.GuestStartFailed, await view.Stopped);
             await firstFrame.Task;
             permissionUpdatesReady = true;

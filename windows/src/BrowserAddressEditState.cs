@@ -9,6 +9,7 @@ internal sealed class BrowserAddressEditState
     // A focus bookmark survives blur and URL changes, but not another edit or tab binding.
     private long revision;
     private string address = "";
+    private string displayText = "";
     private string? draft;
     private string? beforeComposition;
 
@@ -16,7 +17,9 @@ internal sealed class BrowserAddressEditState
     public bool IsComposing => beforeComposition is not null;
     public string Text => draft ?? address;
 
-    public void Bind(Guid? tab, string displayAddress)
+    public string GetText(bool focused) => focused || IsEditing ? Text : displayText;
+
+    public void Bind(Guid? tab, string currentAddress, string? appTitle = null, string? pendingAddress = null)
     {
         if (tabId != tab)
         {
@@ -24,7 +27,20 @@ internal sealed class BrowserAddressEditState
             EndEdit();
         }
         tabId = tab;
-        address = displayAddress;
+        address = NavigationPolicy.GetAddressBarText(currentAddress, pendingAddress);
+        displayText = GetDisplayText(address, pendingAddress is null ? appTitle : null);
+    }
+
+    private static string GetDisplayText(string address, string? appTitle)
+    {
+        if (NavigationPolicy.IsInternalAddress(address))
+            return address;
+        if (!string.IsNullOrWhiteSpace(appTitle))
+            return appTitle;
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return address;
+        var host = uri.Host;
+        return host.Length > 4 && host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? host[4..] : host;
     }
 
     public void Edit(string text)

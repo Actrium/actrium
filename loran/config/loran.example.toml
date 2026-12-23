@@ -231,6 +231,13 @@ renewal_token_secret = "<generate-distinct-renewal-token-secret-openssl-rand-bas
 # [services.verifier]
 # default_policy = "bundled-v1"
 
+# Optional read-only inspection for managed apps. Requires a configured Verifier
+# and hosted ASP. Each read follows the current signed Profile and live binding.
+# This never enables direct discovery, relay or RPC to an indirect dependency.
+# [services.verifier.inspection]
+# enabled = true
+# scope = "app_binding"
+
 # Content-addressed .actr hosting is an independent static download service.
 # Each file is served at /actr/packages/artifact?sha256=<digest>, which a
 # Realm Profile package.href may point to. It may run here even when this

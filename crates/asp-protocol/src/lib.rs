@@ -1,6 +1,10 @@
 //! Shared ASP task, deployment, and artifact verification types.
 
+pub mod accelerator;
 pub mod artifact;
+pub mod authorization;
+pub mod local;
+pub mod prepositioned;
 
 use std::collections::BTreeMap;
 
@@ -328,6 +332,8 @@ pub struct PendingApplicationDeployment {
 
 #[derive(Deserialize, Serialize)]
 pub struct ManagedInventory {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pool_packages: Vec<prepositioned::PoolPackage>,
     pub provider: String,
     pub pools: Vec<ManagedPool>,
     pub services: Vec<ManagedService>,
@@ -366,12 +372,18 @@ pub enum Action {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Deployment {
+    /// Exact Service reference in the signed Realm selection. A standalone
+    /// deployment outside managed applications may omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_ref: Option<String>,
     pub package: Package,
     pub realm: String,
     pub issuer: String,
     pub signaling: String,
     pub ice_urls: Vec<String>,
     pub service_href: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_package_file: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, actr_protocol::managed_egress::ManagedActrBinding>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

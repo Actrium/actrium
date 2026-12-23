@@ -864,6 +864,13 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             writeln!(file, "\n[[services.packages.artifacts]]\npath = {:?}\npublisher_public_key = {:?}",
                 path, base64::engine::general_purpose::STANDARD.encode(key.verifying_key().as_bytes())).unwrap();
         }
+        // A single platform setting must coexist with both Realm policies.
+        // Without a hosted ASP, existing discovery ACL checks still apply.
+        writeln!(file, r#"
+[services.verifier.inspection]
+enabled = true
+scope = "app_binding"
+"#).unwrap();
         for realm in [REALM, RED_REALM] {
             writeln!(file, "\n[services.verifier.realms.\"{realm}\"]\nrules_file = \"rules.json\"\nhost_manifest_files = [\"keel.json\", \"wasm.json\"]").unwrap();
         }
@@ -1032,6 +1039,24 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         )
         .await
     }
+    // This server has a Verifier but no hosted ASP. Only an explicit
+    // capability response permits the desktop to use ordinary discovery.
+    let lookup = GetProfileBindingRequest {
+        policy_digest: request.policy_digest.clone(),
+        scope: Some(ProfileServiceScope {
+            service_actr_id: service.id(),
+            profile_sequence: profile.sequence,
+        }),
+        target_type: format!("{PUBLISHER}/{HTTPS_SERVICE}@1.0.0"),
+    };
+    rejected(
+        front
+            .post(BINDING_PATH, front.wrap(BINDING_PATH, lookup))
+            .await,
+        StatusCode::NOT_IMPLEMENTED,
+        BINDING_UNSUPPORTED,
+    )
+    .await;
     let partial = batch(&front, &request).await;
     use get_application_assurance_response::ApplicationOutcome::*;
     assert!(
@@ -1220,6 +1245,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     denied(&graph_reply, &replica.id());
     node_assurance(&graph_reply, &worker.id());
     let denied_detail = GetActrAssuranceRequest {
+        scope: None,
         actr_id: replica.id(),
         policy_digest: graph_query.policy_digest.clone(),
         expected_state_digest: Some(replica_state_digest),
@@ -1578,6 +1604,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     service_evidence = pending;
 
     let detail = GetActrAssuranceRequest {
+        scope: None,
         actr_id: service.id(),
         policy_digest: request.policy_digest.clone(),
         include_state_data: true,
@@ -1644,6 +1671,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
 
     use actr_protocol::realm_membership::{MembershipOp, Role};
     let find_service = GetActrAssuranceRequest {
+        scope: None,
         actr_id: service.id(),
         policy_digest: request.policy_digest.clone(),
         expected_state_digest: Some(

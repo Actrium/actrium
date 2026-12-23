@@ -37,6 +37,8 @@ const sources = [
 let query: AssuranceBridge['getApplicationAssurance'];
 let detail: AssuranceBridge['queryActrAssuranceDetail'];
 let queryCount = 0;
+let progress: (event: DiscoveryProgressEvent) => void;
+let visibility: (state: string) => void;
 let downstream: string[] | undefined;
 const bridge = {
   listDiscoveryTabs: async () => sources,
@@ -69,9 +71,13 @@ const reactEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRO
 reactEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
 mock.module('react-native-svg', () => ({ default: 'Svg', Path: 'Path' }));
 // The macOS renderer process never becomes the active application.
+const subscriptions: string[] = [];
 mock.module('react-native', () => ({
   Platform: { OS: 'macos' },
-  AppState: { currentState: 'unknown', addEventListener: () => ({ remove() {} }) },
+  AppState: { currentState: 'unknown', addEventListener: (_: string, listener: typeof visibility) => {
+    visibility = listener;
+    return { remove() {} };
+  } },
   Animated: {
     Value: class {},
     View: 'AnimatedView',
@@ -80,7 +86,11 @@ mock.module('react-native', () => ({
   },
   NativeModules: { RealmService: bridge },
   NativeEventEmitter: class {
-    addListener() { return { remove() {} }; }
+    addListener(name: string, listener: typeof progress) {
+      subscriptions.push(name);
+      progress = listener;
+      return { remove() {} };
+    }
   },
   StyleSheet: { create: <T,>(value: T) => value },
   View: 'View',
@@ -141,6 +151,7 @@ afterEach(async () => {
   try {
     if (screen) await act(async () => screen?.unmount());
   } finally {
+    subscriptions.length = 0;
     activeWires = defaultWires;
     screen = undefined;
     downstream = undefined;
@@ -166,6 +177,68 @@ function review(scope: AssuranceScope, status: AssuranceStatus, ttl = 5_000): As
   };
 }
 
+test('opening a tab overview preserves on-demand assurance and manual refresh', async () => {
+  jest.useFakeTimers();
+  queryCount = 0;
+  query = async scope => review(scope, queryCount === 1 ? 'PRECHECK_CONTROLLED' : 'UNCONTROLLED', 30_000);
+  const listDiscoveryTabs = async () => [{ ...sources[0], initialSource: true }];
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{ ...bridge, listDiscoveryTabs }} />);
+  });
+  expect(node(front)).toBe(light);
+  expect([...new Set(subscriptions)]).toEqual(['realmDiscoveryProgress']);
+  await act(async () => { jest.advanceTimersByTime(10_000); });
+  expect(queryCount).toBe(1);
+  await press('Refresh');
+  expect(queryCount).toBe(2);
+  expect(node(front)).toBe(red);
+});
+
+test('rebinds the graph after a connection change and drops a closed source', async () => {
+  let sourcesNow = [sources[0]];
+  let progress!: (event: DiscoveryProgressEvent) => void;
+  const bindings: string[] = [];
+  query = async scope => review(scope, 'PRECHECK_CONTROLLED');
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      listDiscoveryTabs: async () => sourcesNow,
+      subscribeToProgress: listener => {
+        progress = listener;
+        return { remove() {} };
+      },
+      discover: async (...args) => {
+        bindings.push(args[2]);
+        return bridge.discover(...args);
+      },
+    }} />);
+  });
+  await press('First app');
+  sourcesNow = [{ ...sources[0], bindingId: 'replacement' }];
+  await act(async () => { progress({ sourceChanged: 'app-tab-a' }); });
+  expect(bindings).toEqual(['binding-a', 'replacement']);
+  sourcesNow = [sources[1]];
+  await act(async () => { progress({ sourceChanged: 'app-tab-a' }); });
+  expect(texts()).toContain('Choose an application tab');
+  expect(texts()).toContain('Second app');
+});
+
+test('a deep link opens the target overview only on initial navigation', async () => {
+  query = async scope => graphReview(scope, []);
+  const listDiscoveryTabs = async () => [sources[0], { ...sources[1], initialSource: true }];
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{ ...bridge, listDiscoveryTabs }} />);
+  });
+  expect(texts()).toContain('Application ID');
+  expect(texts()).toContain('second@localhost');
+  await press('Close');
+  expect(texts()).not.toContain('Application ID');
+  await press('Application Tabs');
+  expect(texts()).toContain('Choose an application tab');
+  await press('Second app');
+  expect(texts()).not.toContain('Application ID');
+});
+
 test('discovery uses application terminology without changing the underlying identifier', async () => {
   await show(async scope => graphReview(scope, []));
   expect(texts()).toContain('Choose an application tab');
@@ -184,6 +257,34 @@ test('the empty discovery page explains how to open an application', async () =>
     screen = create(<ActrDiscoveryPage tabId="system" bridge={{ ...bridge, listDiscoveryTabs: async () => [] }} />);
   });
   expect(texts()).toContain('Open an application in a tab to discover its ACTRs.');
+});
+
+test('the picker lists a newly bound app without selecting it or accepting a stale list', async () => {
+  queryCount = 0;
+  let notify: ((event: DiscoveryProgressEvent) => void) | undefined;
+  let finish: (() => void) | undefined;
+  let requests = 0;
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      subscribeToProgress(listener) { notify = listener; return { remove() { notify = undefined; } }; },
+      listDiscoveryTabs: async () => {
+        requests += 1;
+        if (requests === 1) return [];
+        if (requests === 2) return new Promise<typeof sources>(resolve => { finish = () => resolve([]); });
+        return sources;
+      },
+    }} />);
+  });
+  expect(texts()).toContain('Open an application in a tab to discover its ACTRs.');
+  await act(async () => { notify?.({ topologyChanged: 'binding-a' }); });
+  await act(async () => { notify?.({ topologyChanged: 'binding-b' }); });
+  expect(requests).toBe(3);
+  await act(async () => { finish?.(); });
+  expect(texts()).toContain('Choose an application tab');
+  expect(texts()).toContain('First app');
+  expect(texts()).toContain('Second app');
+  expect(queryCount).toBe(0);
 });
 
 test('an independent macOS renderer can discover an application without a Verifier', async () => {
@@ -285,6 +386,24 @@ test('expiry retracts color and closes open node details', async () => {
   expect(texts()).toContain('The signed conclusion has expired');
 });
 
+test('each node expires at its own signed deadline without another request', async () => {
+  jest.useFakeTimers();
+  await show(async scope => {
+    const result = graphReview(scope, []);
+    result.rows[0].validUntilMs = Date.now() + 32_000;
+    result.rows[1].validUntilMs = Date.now() + 75_000;
+    return result;
+  });
+  await press('First app');
+  await act(async () => { jest.advanceTimersByTime(32_000); });
+  expect(node(front)).toBe(yellow);
+  expect(node(service)).toBe(light);
+  expect(appColor()).toBe(yellow);
+  await act(async () => { jest.advanceTimersByTime(43_000); });
+  expect(node(service)).toBe(yellow);
+  expect(queryCount).toBe(1);
+});
+
 test('signed findings stay visible after raw evidence is denied', async () => {
   detail = async () => {
     throw Object.assign(new Error('Denied'), { code: 'PERMISSION_DENIED' });
@@ -297,7 +416,7 @@ test('signed findings stay visible after raw evidence is denied', async () => {
   expect(texts()).toContain('You do not have access to this evidence');
 });
 
-test('a reconnection invalidates colors and details on the next poll', async () => {
+test('a Service change invalidates colors and details and requests a fresh graph', async () => {
   jest.useFakeTimers();
   await show(async scope => {
     if (queryCount === 1) return review(scope, 'PRECHECK_CONTROLLED', 20_000);
@@ -306,9 +425,8 @@ test('a reconnection invalidates colors and details on the next poll', async () 
   await press('First app');
   await tap('node-' + front);
   expect(texts()).toContain('Node details');
-  await act(async () => {
-    jest.advanceTimersByTime(10_000);
-  });
+  await act(async () => progress({ sourceChanged: 'app-tab-a' }));
+  await act(async () => { jest.advanceTimersByTime(60_000); });
   expect(queryCount).toBe(2);
   expect(line('detail-status')).toBeUndefined();
   expect(texts()).not.toContain('Node details');
@@ -416,6 +534,79 @@ function graphReview(scope: AssuranceScope, nodes: [string, AssuranceStatus][]):
     })),
   };
 }
+
+test('a bound downstream instance survives off → on → off without promoting missing evidence', async () => {
+  downstream = ['bound-worker'];
+  let notify: ((event: DiscoveryProgressEvent) => void) | undefined;
+  let enabled = false;
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      subscribeToProgress(listener) { notify = listener; return { remove() { notify = undefined; } }; },
+      discover: async (...args) => {
+        const snapshot = await bridge.discover(...args);
+        snapshot.instances.find(row => row.actrType === 'Worker')!.managedBinding = true;
+        snapshot.activeEdges = [['Front', 'Echo']];
+        if (enabled) snapshot.activeEdges.push(['Echo', 'Worker']);
+        return snapshot;
+      },
+      getApplicationAssurance: async scope => graphReview(scope, []),
+    }} />);
+  });
+  await press('First app');
+  expect(appColor()).toBe(light);
+  expect(node('bound-worker')).toBe(yellow);
+  enabled = true;
+  await act(async () => { notify?.({ topologyChanged: 'binding-a' }); });
+  expect(appColor()).toBe(yellow);
+  expect(node('bound-worker')).toBe(yellow);
+  await tap('node-bound-worker');
+  expect(texts()).toContain('Managed deployment binding');
+  enabled = false;
+  await act(async () => { notify?.({ topologyChanged: 'binding-a' }); });
+  expect(appColor()).toBe(light);
+  expect(node('bound-worker')).toBe(yellow);
+  await tap('inspect-app');
+  expect(texts()).toContain('2/2 packages covered · 2/2 instances with signed conclusions');
+});
+
+test('topology refresh keeps both inactive replicas inspectable and excludes them from status', async () => {
+  downstream = ['worker-one', 'worker-two'];
+  let notify: ((event: DiscoveryProgressEvent) => void) | undefined;
+  let rounds = 0;
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      subscribeToProgress(listener) { notify = listener; return { remove() { notify = undefined; } }; },
+      discover: async (...args) => {
+        const snapshot = await bridge.discover(...args);
+        for (const p of snapshot.packages) p.actrType = 'example.com/' + p.actrType + '@2.0.0';
+        for (const row of snapshot.instances) row.actrType = 'example.com/' + row.actrType + '@2.0.0';
+        snapshot.activeEdges = [['example.com/Front', 'example.com/Echo']];
+        if (++rounds === 1) snapshot.activeEdges.push(['example.com/Echo', 'example.com/Worker']);
+        return snapshot;
+      },
+      getApplicationAssurance: async scope => graphReview(scope, [
+        ['worker-one', 'UNCONTROLLED'], ['worker-two', 'PRECHECK_CONTROLLED'],
+      ]),
+    }} />);
+  });
+  await press('First app');
+  expect(appColor()).toBe(red);
+  await act(async () => { notify?.({ topologyChanged: 'binding-b' }); });
+  expect(rounds).toBe(1);
+  await act(async () => { notify?.({ topologyChanged: 'binding-a' }); });
+  expect(rounds).toBe(2);
+  expect(appColor()).toBe(light);
+  expect(node('worker-one')).toBe(red);
+  expect(node('worker-two')).toBe(light);
+  expect(texts().filter(text => text.startsWith('Inactive · Worker'))).toHaveLength(2);
+  expect(button('edge-b-c-0-1')).toBeDefined();
+  await tap('edge-b-c');
+  expect(texts()).toContain('Inactive');
+  await tap('inspect-app');
+  expect(texts()).toContain('2/2 packages covered · 2/2 instances with signed conclusions');
+});
 
 test('a red transitive node colors the application and links to its signed finding', async () => {
   downstream = ['worker-one'];
@@ -929,7 +1120,7 @@ test('an open dependency inspector follows authentication during discovery', asy
   expect(texts().some(text => text.includes('No live connection'))).toBe(false);
 });
 
-function polledReview(scope: AssuranceScope) {
+function signedReview(scope: AssuranceScope) {
   return { ...review(scope, 'PRECHECK_CONTROLLED', 40_000), reviewId: 'round-' + queryCount };
 }
 
@@ -940,20 +1131,21 @@ const validEvidence: typeof detail = async input => ({
     workloadProfile: 'keel', findings: [], requestedCapabilities: [], components: [] },
 });
 
-test('accepted evidence survives new review IDs but expires at its own deadline', async () => {
+test('idle discovery does not poll and evidence expires at its own deadline', async () => {
   jest.useFakeTimers();
   detail = validEvidence;
-  await show(async scope => polledReview(scope));
+  await show(async scope => signedReview(scope));
   await press('First app');
   await tap('node-' + front);
   await press('Show evidence');
-  for (const count of [2, 3]) {
-    await act(async () => { jest.advanceTimersByTime(10_000); });
-    expect(queryCount).toBe(count);
+  for (const elapsed of [10_000, 15_000]) {
+    await act(async () => { jest.advanceTimersByTime(elapsed); });
+    expect(queryCount).toBe(1);
+    expect(node(front)).toBe(light);
     expect(texts()).toContain('keel');
     expect(texts()).not.toContain('Show evidence');
   }
-  await act(async () => { jest.advanceTimersByTime(10_000); });
+  await act(async () => { jest.advanceTimersByTime(5_000); });
   expect(texts()).not.toContain('keel');
   expect(texts()).toContain('Show evidence');
 });
@@ -967,12 +1159,13 @@ test('a late evidence response from a prior review cannot replace a newer reques
     result.evidence.workloadProfile = input.reviewId;
     return result;
   };
-  await show(async scope => polledReview(scope));
+  await show(async scope => signedReview(scope));
   await press('First app');
   await tap('node-' + front);
   const first = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Show evidence'))!;
   await act(() => { void first.props.onPress!(); });
-  await act(async () => { jest.advanceTimersByTime(10_000); });
+  await press('Refresh');
+  await tap('node-' + front);
   await press('Show evidence');
   await act(async () => release());
   expect(texts()).toContain('round-2');
@@ -983,7 +1176,7 @@ test('a changed digest closes the inspector even with unexpired evidence', async
   jest.useFakeTimers();
   detail = validEvidence;
   await show(async scope => {
-    const result = polledReview(scope);
+    const result = signedReview(scope);
     if (queryCount > 1) result.rows[0].stateDigestHex = 'new-state';
     return result;
   });
@@ -991,9 +1184,110 @@ test('a changed digest closes the inspector even with unexpired evidence', async
   await tap('node-' + front);
   await press('Show evidence');
   expect(texts()).toContain('keel');
-  await act(async () => { jest.advanceTimersByTime(10_000); });
+  await act(async () => progress({ topologyChanged: 'binding-a' }));
   expect(texts()).not.toContain('Node details');
   await tap('node-' + front);
   expect(texts()).toContain('Show evidence');
   expect(texts()).not.toContain('keel');
+});
+
+test('only the current topology, page re-entry and manual refresh query again', async () => {
+  jest.useFakeTimers();
+  await show(async scope => signedReview(scope));
+  expect(queryCount).toBe(0);
+  await press('First app');
+  await act(async () => progress({ topologyChanged: 'binding-b' }));
+  await act(async () => progress({ sourceChanged: 'app-tab-b' }));
+  await act(async () => progress({ reentered: 'other' }));
+  expect(queryCount).toBe(1);
+  await act(async () => progress({ topologyChanged: 'binding-a' }));
+  expect(queryCount).toBe(2);
+  await act(async () => progress({ reentered: 'system' }));
+  expect(queryCount).toBe(3);
+  await press('Refresh');
+  expect(queryCount).toBe(4);
+  await act(async () => visibility('background'));
+  await act(async () => visibility('active'));
+  await act(async () => visibility('active'));
+  expect(queryCount).toBe(5);
+  await act(async () => { jest.advanceTimersByTime(60_000); });
+  expect(node(front)).toBe(yellow);
+  expect(queryCount).toBe(5);
+});
+
+test('a pending evidence request cannot keep an expired conclusion alive', async () => {
+  jest.useFakeTimers();
+  let release!: () => void;
+  detail = async input => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return validEvidence(input);
+  };
+  await show(async scope => signedReview(scope));
+  await press('First app');
+  await tap('node-' + front);
+  const button = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Show evidence'))!;
+  await act(() => { void button.props.onPress!(); });
+  await act(async () => { jest.advanceTimersByTime(40_000); });
+  expect(node(front)).toBe(yellow);
+  expect(texts()).not.toContain('Node details');
+  await act(async () => release());
+  expect(texts()).not.toContain('keel');
+  expect(queryCount).toBe(1);
+});
+
+test('selection, re-entry and Refresh use the latest binding even when replacement events are lost', async () => {
+  let bindingId = 'listed';
+  const discovered: string[] = [];
+  const reviewed: string[] = [];
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      listDiscoveryTabs: async () => [{ ...sources[0], bindingId }],
+      discover: async (...args) => {
+        discovered.push(args[2]);
+        return bridge.discover(...args);
+      },
+      getApplicationAssurance: async scope => {
+        reviewed.push(scope.sourceBindingId);
+        return review(scope, scope.sourceBindingId === 'reentered' ? 'UNCONTROLLED' : 'PRECHECK_CONTROLLED');
+      },
+    }} />);
+  });
+  bindingId = 'selected';
+  await press('First app');
+  expect(node(front)).toBe(light);
+  bindingId = 'reentered';
+  await act(async () => progress({ reentered: 'system' }));
+  expect(node(front)).toBe(red);
+  bindingId = 'manual';
+  await press('Refresh');
+  expect(node(front)).toBe(light);
+  await act(async () => progress({ topologyChanged: 'manual' }));
+  await act(async () => visibility('background'));
+  bindingId = 'foreground';
+  await act(async () => visibility('active'));
+  expect(discovered).toEqual(['selected', 'reentered', 'manual', 'manual', 'foreground']);
+  expect(reviewed).toEqual(discovered);
+});
+
+test('a late review cannot replace the new binding in the same tab', async () => {
+  let release!: () => void;
+  await show(async scope => {
+    if (scope.sourceBindingId === 'binding-a') {
+      await new Promise<void>(resolve => { release = resolve; });
+      return review(scope, 'UNCONTROLLED');
+    }
+    return review(scope, 'PRECHECK_CONTROLLED');
+  });
+  await press('First app');
+  const previous = sources[0];
+  try {
+    sources[0] = { ...previous, bindingId: 'replacement' };
+    await act(async () => progress({ sourceChanged: 'app-tab-a' }));
+    await act(async () => release());
+    expect(queryCount).toBe(2);
+    expect(node(front)).toBe(light);
+  } finally {
+    sources[0] = previous;
+  }
 });

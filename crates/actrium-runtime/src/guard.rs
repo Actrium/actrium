@@ -134,4 +134,5 @@ pub(crate) fn same_channel_generation(left: &VerifiedChannel, right: &VerifiedCh
         && left.local_runtime_instance_id == right.local_runtime_instance_id
         && left.peer_runtime_instance_id == right.peer_runtime_instance_id
         && left.negotiation_digest == right.negotiation_digest
+        && left.peer_actr_state_digest == right.peer_actr_state_digest
 }

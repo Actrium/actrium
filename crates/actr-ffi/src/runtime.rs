@@ -618,6 +618,63 @@ impl actr_hyper::FrontEventListener for FrontEventListenerAdapter {
     }
 }
 
+/// One Host-owned selection shared only by the runtime and Discovery for this tab.
+#[derive(uniffi::Object)]
+pub struct ActrTabTopology {
+    inner: Arc<actr_hyper::topology::TabTopology>,
+}
+
+#[uniffi::export]
+impl ActrTabTopology {
+    #[uniffi::constructor]
+    pub fn new(packages_json: String) -> ActrResult<Arc<Self>> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Package {
+            reference: String,
+            actr_type: String,
+            dependencies: Vec<Dependency>,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Dependency {
+            target_package: String,
+        }
+
+        let invalid = || ActrError::InvalidArgument {
+            msg: "Invalid application topology".into(),
+        };
+        let packages: Vec<Package> = serde_json::from_str(&packages_json).map_err(|_| invalid())?;
+        let mut types = std::collections::HashMap::new();
+        for package in &packages {
+            let kind = actr_protocol::ActrType::from_program_identity(&package.actr_type)
+                .map_err(|_| invalid())?;
+            types.insert(&package.reference, kind);
+        }
+        let mut edges = Vec::new();
+        for package in &packages {
+            for dep in &package.dependencies {
+                let target = types.get(&dep.target_package).ok_or_else(invalid)?;
+                edges.push((types[&package.reference].clone(), target.clone()));
+            }
+        }
+        Ok(Arc::new(Self {
+            inner: Arc::new(actr_hyper::topology::TabTopology::new(edges)),
+        }))
+    }
+
+    pub fn set_active_topology(&self, edges_json: String) -> ActrResult<()> {
+        let edges = serde_json::from_str(&edges_json).map_err(|_| ActrError::InvalidArgument {
+            msg: "Expected directed pairs of publisher/name".into(),
+        })?;
+        Ok(self.inner.select(edges)?)
+    }
+
+    pub fn active_edges(&self) -> String {
+        serde_json::to_string(&self.inner.edges()).unwrap()
+    }
+}
+
 /// Wrapper for a running actr reference.
 #[derive(uniffi::Object)]
 pub struct ActrRefWrapper {
@@ -677,8 +734,22 @@ impl Drop for RtcPeerStateSubscription {
     }
 }
 
+fn profile_binding_error(code: &str) -> ActrError {
+    let msg = code.to_owned();
+    match code {
+        actr_protocol::verifier::BINDING_UNSUPPORTED => ActrError::NotImplemented { msg },
+        "VERIFIER_NOT_CONFIGURED" | "EVIDENCE_UNAVAILABLE" => ActrError::NotFound { msg },
+        "PERMISSION_DENIED" => ActrError::PermissionDenied { msg },
+        _ => ActrError::Unavailable { msg },
+    }
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl ActrRefWrapper {
+    pub fn bind_tab_topology(&self, topology: Arc<ActrTabTopology>) -> ActrResult<()> {
+        Ok(self.inner.bind_tab_topology(topology.inner.clone())?)
+    }
+
     /// Get the actr's ID.
     pub fn actr_id(&self) -> ActrId {
         self.inner.actr_id().clone().into()
@@ -708,6 +779,38 @@ impl ActrRefWrapper {
         VerifierResponse::from_result(
             self.inner
                 .actr_assurance_detail(&front_id, &actr_id, &expected_state_digest)
+                .await,
+        )
+    }
+
+    /// Read the managed binding, never falling back to type-wide route enumeration.
+    pub async fn discover_profile_binding(
+        &self,
+        service: ActrId,
+        target_type: ActrType,
+    ) -> ActrResult<Vec<ActrId>> {
+        self.inner
+            .profile_binding(&service.into(), &target_type.into())
+            .await
+            .map(|id| id.into_iter().map(Into::into).collect())
+            .map_err(|error| profile_binding_error(error.code()))
+    }
+
+    pub async fn get_profile_assurance_detail(
+        &self,
+        front_id: String,
+        service_id: String,
+        actr_id: String,
+        expected_state_digest: String,
+    ) -> VerifierResponse {
+        VerifierResponse::from_result(
+            self.inner
+                .scoped_actr_assurance_detail(
+                    &front_id,
+                    Some(service_id),
+                    &actr_id,
+                    &expected_state_digest,
+                )
                 .await,
         )
     }
@@ -1148,14 +1251,63 @@ async fn register_linked_node_with_router(
     }))
 }
 
+#[test]
+fn topology_uses_profile_dependencies_and_rejects_non_edges_atomically() {
+    let tab = ActrTabTopology::new(r#"[
+        {"reference":"a","actrType":"example.com/A@1.0.0","dependencies":[{"alias":"service","targetPackage":"b"}]},
+        {"reference":"b","actrType":"example.com/B@2.0.0","dependencies":[{"alias":"search","targetPackage":"c"}]},
+        {"reference":"c","actrType":"example.com/C@1.0.0","dependencies":[]}
+    ]"#.into()).unwrap();
+    assert_eq!(
+        tab.active_edges(),
+        r#"[["example.com/A","example.com/B"],["example.com/B","example.com/C"]]"#
+    );
+    tab.set_active_topology("[]".into()).unwrap();
+    assert!(
+        tab.set_active_topology(r#"[["example.com/A","example.com/C"]]"#.into())
+            .is_err()
+    );
+    assert_eq!(tab.active_edges(), "[]");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::context::ContextBridge;
     use crate::workload::{ErrorEventBridge, RpcEnvelopeBridge, WorkloadLifecycleBridge};
     use actr_mock_loran::MockLoranServer;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::tempdir;
+
+    #[test]
+    fn profile_binding_errors_only_signal_fallback_for_an_unsupported_provider() {
+        assert!(matches!(
+            profile_binding_error(actr_protocol::verifier::BINDING_UNSUPPORTED),
+            ActrError::NotImplemented { .. }
+        ));
+        for code in ["VERIFIER_NOT_CONFIGURED", "EVIDENCE_UNAVAILABLE"] {
+            assert!(matches!(
+                profile_binding_error(code),
+                ActrError::NotFound { .. }
+            ));
+        }
+        assert!(matches!(
+            profile_binding_error("PERMISSION_DENIED"),
+            ActrError::PermissionDenied { .. }
+        ));
+        for code in [
+            "VERIFIER_UNAVAILABLE",
+            "STATE_CHANGED",
+            "UNAUTHENTICATED",
+            "NOT_FOUND",
+        ] {
+            assert!(matches!(
+                profile_binding_error(code),
+                ActrError::Unavailable { .. }
+            ));
+        }
+    }
 
     #[derive(Default)]
     struct TestLifecycleBridge {

@@ -36,6 +36,9 @@ internal sealed class BrowserTabStrip : Panel
     private int dropIndex;
     private Guid? hoveredGroupId;
     private int offset;
+    private long orbitStopAt;
+    private bool pressedActiveIcon;
+    private bool hoveredActiveIcon;
 
     public event EventHandler<BrowserTabRequestedEventArgs>? TabSelected;
     public event EventHandler<BrowserTabRequestedEventArgs>? TabCloseRequested;
@@ -91,6 +94,17 @@ internal sealed class BrowserTabStrip : Panel
         Guid? selected)
     {
         var reveal = activeTabId != selected;
+        if (reveal)
+        {
+            hoveredActiveIcon = false;
+            pressedActiveIcon = false;
+            orbitStopAt = 0;
+        }
+        else if (selected is Guid id && tabs.Any(t => t.Id == id && t.IsLoading)
+            && nextTabs.Any(t => t.Id == id && !t.IsLoading))
+        {
+            orbitStopAt = Environment.TickCount64 + 300;
+        }
         tabs = nextTabs;
         groups = nextGroups;
         groupMap = nextGroups.ToDictionary(g => g.Id);
@@ -100,6 +114,18 @@ internal sealed class BrowserTabStrip : Panel
 
     public void UpdateTabs(IReadOnlyList<BrowserTabHeader> nextTabs, Guid? selected)
         => UpdateTabs(nextTabs, groups, selected);
+
+    public void UpdateSecurityState(Guid tabId, BrowserTabSecurityState state)
+    {
+        var index = FindTab(tabId);
+        if (index < 0 || tabs[index].SecurityState == state) return;
+        var updated = tabs.ToArray();
+        updated[index] = updated[index] with { SecurityState = state };
+        tabs = updated;
+        if (activeTabId != tabId) return;
+        ActiveBoundsChanged?.Invoke(this, EventArgs.Empty);
+        Invalidate(ActiveBounds);
+    }
 
     public void RevealActiveTab() => ArrangeTabs(reveal: true);
 
@@ -309,7 +335,7 @@ internal sealed class BrowserTabStrip : Panel
             }
         }
 
-        if (!anyMoving && !dragging)
+        if (!anyMoving && !dragging && !IsOrbitActive)
             animTimer.Stop();
         ActiveBoundsChanged?.Invoke(this, EventArgs.Empty);
         Invalidate();
@@ -457,15 +483,13 @@ internal sealed class BrowserTabStrip : Panel
             graphics.DrawPath(outline, path);
         }
 
-        var iconSize = Scale(15);
-        var iconBounds = new Rectangle(bounds.Left + Scale(active ? 53 : 9),
-            bounds.Top + (bounds.Height - iconSize) / 2, iconSize, iconSize);
-        DrawIdentity(graphics, tab, iconBounds);
+        var iconBox = IconBox(bounds, active);
+        DrawIdentity(graphics, tab, iconBox, active);
         if (active)
             return;
 
         var title = tab.IsLoading ? BrowserStrings.Format("tab.loadingTitleFormat", tab.Title) : tab.Title;
-        var titleBounds = Rectangle.FromLTRB(iconBounds.Right + Scale(6), bounds.Top, bounds.Right - Scale(8), bounds.Bottom);
+        var titleBounds = Rectangle.FromLTRB(iconBox.Right + Scale(4), bounds.Top, bounds.Right - Scale(8), bounds.Bottom);
         TextRenderer.DrawText(graphics, title, Font, titleBounds, theme.BarForeground,
             TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
     }
@@ -487,18 +511,196 @@ internal sealed class BrowserTabStrip : Panel
         return path;
     }
 
-    private void DrawIdentity(Graphics graphics, BrowserTabHeader tab, Rectangle bounds)
+    private static string SecurityLabel(BrowserTabSecurityState state) => state switch
     {
-        if (tab.Favicon is { } favicon)
+        BrowserTabSecurityState.Trusted => "Safe",
+        BrowserTabSecurityState.Fair => "Fair",
+        BrowserTabSecurityState.Warning => "Alert",
+        BrowserTabSecurityState.Danger => "Danger",
+        BrowserTabSecurityState.Unavailable => "Unavailable",
+        BrowserTabSecurityState.Unknown => "Unknown",
+        _ => throw new ArgumentOutOfRangeException(nameof(state))
+    };
+
+    private BrowserTabHeader? ActiveHeader
+    {
+        get
         {
-            graphics.DrawImage(favicon, bounds);
-            return;
+            var index = FindTab(activeTabId);
+            return index >= 0 ? tabs[index] : null;
+        }
+    }
+
+    private bool IsOrbitActive => ActiveHeader?.IsLoading == true || Environment.TickCount64 < orbitStopAt;
+
+    private Rectangle IconBox(Rectangle bounds, bool active)
+    {
+        var size = Scale(22);
+        return new Rectangle(bounds.Left + Scale(active ? 50 : 6), bounds.Top + (bounds.Height - size) / 2, size, size);
+    }
+
+    private int CapsuleWidth(BrowserTabSecurityState state) => Scale(state switch
+    {
+        BrowserTabSecurityState.Unavailable => 92,
+        BrowserTabSecurityState.Unknown => 68,
+        BrowserTabSecurityState.Danger => 62,
+        BrowserTabSecurityState.Warning => 52,
+        _ => 50
+    });
+
+    // Painting, mouse input and the sibling address editor share the same geometry.
+    public Rectangle ActiveIconBounds
+    {
+        get
+        {
+            var bounds = ActiveBounds;
+            if (bounds.IsEmpty || ActiveHeader is not { } tab) return Rectangle.Empty;
+            var box = IconBox(bounds, true);
+            if (hoveredActiveIcon && !IsOrbitActive)
+                box.Width = CapsuleWidth(tab.SecurityState) + Scale(4);
+            return box;
+        }
+    }
+
+    private void SetIconHover(bool hovered)
+    {
+        if (hoveredActiveIcon == hovered) return;
+        hoveredActiveIcon = hovered;
+        ActiveBoundsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void DrawIdentity(Graphics graphics, BrowserTabHeader tab, Rectangle iconBox, bool active)
+    {
+        var orbiting = active && IsOrbitActive;
+        var ringColor = TabSecurity.ColorFor(tab.SecurityState);
+        var expandedBadge = active && !orbiting && hoveredActiveIcon;
+        if (active && !orbiting)
+        {
+            var capsuleHeight = Scale(18);
+            var capsuleWidth = expandedBadge ? CapsuleWidth(tab.SecurityState) : capsuleHeight;
+            var capsuleRect = new Rectangle(
+                iconBox.Left + Scale(2),
+                iconBox.Top + (iconBox.Height - capsuleHeight) / 2,
+                capsuleWidth,
+                capsuleHeight);
+
+            using var capsulePath = RoundedCapsule(capsuleRect);
+            if (expandedBadge)
+            {
+                using var fill = new SolidBrush(Color.FromArgb(41, ringColor));
+                graphics.FillPath(fill, capsulePath);
+            }
+            using var stroke = new Pen(ringColor, Math.Max(1.3f, Scale(1) * 1.35f));
+            graphics.DrawPath(stroke, capsulePath);
+
+            if (expandedBadge)
+            {
+                using var badgeFont = new Font(Font.FontFamily, 7.5f, FontStyle.Bold);
+                var labelRect = new Rectangle(
+                    iconBox.Left + Scale(19),
+                    capsuleRect.Top,
+                    Math.Max(0, capsuleRect.Right - (iconBox.Left + Scale(23))),
+                    capsuleRect.Height);
+                TextRenderer.DrawText(graphics, SecurityLabel(tab.SecurityState), badgeFont, labelRect, ringColor,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            }
         }
 
-        using var pen = new Pen(theme.BarForegroundMuted);
-        graphics.DrawEllipse(pen, bounds);
-        graphics.DrawEllipse(pen, Rectangle.Inflate(bounds, -bounds.Width / 3, 0));
-        graphics.DrawLine(pen, bounds.Left, bounds.Top + bounds.Height / 2, bounds.Right, bounds.Top + bounds.Height / 2);
+        if (orbiting)
+            DrawOrbitalRing(graphics, iconBox, ringColor, frontLayer: false);
+
+        var faviconSize = Scale(orbiting ? 12 : 13);
+        var faviconBounds = new Rectangle(
+            iconBox.Left + (iconBox.Width - faviconSize) / 2,
+            iconBox.Top + (iconBox.Height - faviconSize) / 2,
+            faviconSize,
+            faviconSize);
+
+        var savedState = graphics.Save();
+        using (var clipPath = new GraphicsPath())
+        {
+            clipPath.AddEllipse(faviconBounds);
+            graphics.SetClip(clipPath, CombineMode.Intersect);
+            if (tab.Favicon is { } favicon)
+            {
+                graphics.DrawImage(favicon, faviconBounds);
+            }
+            else
+            {
+                using var pen = new Pen(theme.BarForegroundMuted);
+                graphics.DrawEllipse(pen, faviconBounds);
+                graphics.DrawEllipse(pen, Rectangle.Inflate(faviconBounds, -faviconBounds.Width / 3, 0));
+                graphics.DrawLine(pen, faviconBounds.Left, faviconBounds.Top + faviconBounds.Height / 2,
+                    faviconBounds.Right, faviconBounds.Top + faviconBounds.Height / 2);
+            }
+        }
+        graphics.Restore(savedState);
+
+        if (orbiting)
+            DrawOrbitalRing(graphics, iconBox, ringColor, frontLayer: true);
+    }
+
+    private static GraphicsPath RoundedCapsule(Rectangle bounds)
+    {
+        var path = new GraphicsPath();
+        var diameter = Math.Min(bounds.Width, bounds.Height);
+        if (diameter <= 0)
+        {
+            path.AddRectangle(bounds);
+            return path;
+        }
+        path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 90, 180);
+        path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 180);
+        path.CloseFigure();
+        return path;
+    }
+
+    private void DrawOrbitalRing(Graphics graphics, Rectangle box, Color color, bool frontLayer)
+    {
+        var cx = box.Left + box.Width / 2f;
+        var cy = box.Top + box.Height / 2f;
+        var rx = box.Width * 0.48f;
+        var ry = box.Height * 0.22f;
+        const double tilt = -Math.PI / 4.0; // 45-degree diagonal tilt
+        var cosTilt = (float)Math.Cos(tilt);
+        var sinTilt = (float)Math.Sin(tilt);
+
+        const double periodMs = 1150.0;
+        var phase = ((Environment.TickCount64 % periodMs) / periodMs) * 2.0 * Math.PI;
+        const double arcSpan = 1.35 * Math.PI;
+        const int steps = 40;
+
+        var strokeColor = frontLayer ? color : Color.FromArgb(140, color);
+        var lineWidth = frontLayer ? Math.Max(1.6f, Scale(1) * 1.65f) : Math.Max(1.25f, Scale(1) * 1.3f);
+        using var pen = new Pen(strokeColor, lineWidth)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round,
+        };
+
+        PointF? prev = null;
+        for (var i = 0; i <= steps; i++)
+        {
+            var theta = phase + (i / (double)steps) * arcSpan;
+            var sinTheta = Math.Sin(theta);
+            var isFront = sinTheta >= 0;
+            if (isFront == frontLayer)
+            {
+                var lx = rx * (float)Math.Cos(theta);
+                var ly = ry * (float)sinTheta;
+                var pt = new PointF(
+                    cx + lx * cosTilt - ly * sinTilt,
+                    cy + lx * sinTilt + ly * cosTilt);
+                if (prev is { } p)
+                    graphics.DrawLine(pen, p, pt);
+                prev = pt;
+            }
+            else
+            {
+                prev = null;
+            }
+        }
     }
 
     protected override void OnMouseDown(MouseEventArgs args)
@@ -532,6 +734,7 @@ internal sealed class BrowserTabStrip : Panel
         if (args.Button == MouseButtons.Left)
         {
             pressedTabId = tabs[index].Id;
+            pressedActiveIcon = pressedTabId == activeTabId && ActiveIconBounds.Contains(args.Location);
             pressPoint = args.Location;
             var visible = VisibleSlot(index);
             dragGrabOffsetX = args.X - visible.Left;
@@ -563,12 +766,14 @@ internal sealed class BrowserTabStrip : Panel
             ActiveBoundsChanged?.Invoke(this, EventArgs.Empty);
         }
 
+        SetIconHover(!dragging && ActiveIconBounds.Contains(args.Location));
         Invalidate();
     }
 
     protected override void OnMouseLeave(EventArgs args)
     {
         base.OnMouseLeave(args);
+        SetIconHover(false);
         Invalidate();
     }
 
@@ -599,6 +804,7 @@ internal sealed class BrowserTabStrip : Panel
         if (args.Button != MouseButtons.Left || pressedTabId is not Guid id)
             return;
 
+        var identityClick = pressedActiveIcon && activeTabId == id && ActiveIconBounds.Contains(args.Location);
         var wasDragging = dragging;
         var targetIndex = dropIndex;
         var targetGroup = hoveredGroupId;
@@ -611,7 +817,9 @@ internal sealed class BrowserTabStrip : Panel
         }
         else if (!wasDragging && index >= 0 && tabs[index].Id == id)
         {
-            TabSelected?.Invoke(this, new BrowserTabRequestedEventArgs(id));
+            if (identityClick && tabs[index].SecurityState == BrowserTabSecurityState.Unavailable)
+                return;
+            TabSelected?.Invoke(this, new BrowserTabRequestedEventArgs(id, identityClick));
         }
     }
 
@@ -625,6 +833,7 @@ internal sealed class BrowserTabStrip : Panel
     private void ResetDrag()
     {
         pressedTabId = null;
+        pressedActiveIcon = false;
         dragging = false;
         hoveredGroupId = null;
         edgeScroll.Stop();
@@ -814,9 +1023,11 @@ internal sealed record BrowserTabHeader(
     string Title,
     bool IsLoading,
     Image? Favicon,
-    Guid? GroupId = null);
+    Guid? GroupId = null,
+    BrowserTabSecurityState SecurityState = BrowserTabSecurityState.Unknown);
 
-internal sealed class BrowserTabRequestedEventArgs(Guid tabId) : EventArgs
+internal sealed class BrowserTabRequestedEventArgs(Guid tabId, bool identityClick = false) : EventArgs
 {
+    public bool IdentityClick { get; } = identityClick;
     public Guid TabId { get; } = tabId;
 }

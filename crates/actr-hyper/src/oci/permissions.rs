@@ -173,6 +173,16 @@ impl Permissions {
             return Err(denied("OCI request exceeds the egress payload limit"));
         }
         match operation {
+            HostOperation::HttpsExchange => {
+                let exchange =
+                    actr_protocol::oci::HttpExchangeRequest::decode(request.payload.as_slice())
+                        .map_err(|_| denied("malformed HTTPS exchange"))?;
+                return Ok(self
+                    .https
+                    .https_exchange(&invocation, &request.alias, exchange, &scope)
+                    .await?
+                    .encode_to_vec());
+            }
             HostOperation::Https => {
                 return self
                     .https
@@ -228,6 +238,13 @@ impl Permissions {
             return Err(denied(
                 "OCI Actr target is outside the permitted Realm or is the caller",
             ));
+        }
+        if matches!(operation, HostOperation::Call | HostOperation::Tell) {
+            // The signed dependency and the deployment grant already identify
+            // the peer here, before even a cold connection needs to be opened.
+            let kind = ActrType::from_string_repr(&dependency.lock.actr_type)
+                .map_err(|_| denied("Invalid bound dependency type"))?;
+            context.authorize_dependency(&kind)?;
         }
         let operation_deadline = if request.timeout_ms > 0 {
             Instant::now() + EGRESS_TIMEOUT.min(Duration::from_millis(request.timeout_ms as u64))
@@ -398,6 +415,9 @@ impl FilePolicy {
                     request.data_classes,
                     streaming,
                 )?;
+                if grant.query_policy_sha256.is_some() {
+                    return Err(denied("OCI query grant requires HTTPS exchange"));
+                }
                 if streaming {
                     check_stream_binding(grant, binding)?;
                 }
@@ -410,8 +430,13 @@ impl FilePolicy {
                     },
                 )
             }
-            EgressOperation::BoundHttp { url, method, .. } => {
-                matching_https_grant(
+            EgressOperation::BoundHttp {
+                url,
+                method,
+                query_policy_sha256,
+                ..
+            } => {
+                let grant = matching_https_grant(
                     &self.0,
                     request.alias,
                     url,
@@ -419,6 +444,11 @@ impl FilePolicy {
                     request.data_classes,
                     false,
                 )?;
+                if query_policy_sha256 != grant.query_policy_sha256.as_deref() {
+                    return Err(denied(
+                        "OCI HTTPS query policy does not match the deployment grant",
+                    ));
+                }
                 (None, EGRESS_TIMEOUT)
             }
             EgressOperation::Actr { .. } => (
@@ -595,6 +625,8 @@ package-sha256 = "source-digest"
     fn required_sse_terminal_uses_the_same_deployment_grant_as_open() {
         let mut settings = settings();
         let rule = HttpsPermission {
+            json_body: false,
+            query_policy: None,
             destination: None,
             scheme: None,
             url: "https://example.org/events".into(),
@@ -613,6 +645,7 @@ package-sha256 = "source-digest"
             },
         };
         settings.https.push(OciHttpsGrant {
+            query_policy_sha256: None,
             alias: "events".into(),
             url: rule.url.clone(),
             method: rule.method.clone(),

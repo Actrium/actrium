@@ -180,7 +180,15 @@ pub struct RawActriumConfig {
     #[serde(default)]
     pub front_package: Option<std::path::PathBuf>,
 
-    /// Exclusive lease duration granted by Attach.
+    /// Attachment concurrency policy: `"concurrent"` (default) or `"exclusive"`.
+    #[serde(default)]
+    pub attachment_policy: Option<crate::config::ActriumAttachmentPolicy>,
+
+    /// Maximum concurrent Active or Grace sessions under `"concurrent"`.
+    #[serde(default)]
+    pub max_active_sessions: Option<usize>,
+
+    /// Lease duration granted by Attach.
     #[serde(default)]
     pub lease_duration_secs: Option<u64>,
 

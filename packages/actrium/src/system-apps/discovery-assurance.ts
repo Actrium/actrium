@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
 
 export type AssuranceScope = {
   tabId: string;
@@ -72,13 +71,6 @@ export const assuranceReasons: Record<string, string> = {
   UNAUTHENTICATED: 'The Front identity could not be authenticated',
 };
 
-const QUERY_PERIOD_MS = 10_000;
-
-function mayPoll(state: AppStateStatus | null): boolean {
-  // The macOS renderer runs in a non-activating process.
-  return state == null || state === 'active' || state === 'unknown';
-}
-
 export function sameScope(a: AssuranceScope, b: AssuranceScope): boolean {
   return a.tabId.toLowerCase() === b.tabId.toLowerCase()
     && a.sourceTabId.toLowerCase() === b.sourceTabId.toLowerCase()
@@ -110,57 +102,18 @@ export function useAssurance(scope: AssuranceScope | undefined, bridge: Partial<
   useEffect(() => {
     setReview(null);
     setError(undefined);
-    setNow(Date.now());
     if (!scope || !bridge?.getApplicationAssurance) return;
 
     let active = true;
-    let running = false;
-    let visible = mayPoll(AppState.currentState);
-    let generation = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const update = async () => {
-      if (!active || running || !visible) return;
-      running = true;
-      const round = generation;
-      const start = Date.now();
-      let repeat = true;
-      try {
-        const result = await bridge.getApplicationAssurance!(scope);
-        if (active && round === generation && visible && result && sameScope(result.source, scope)) {
-          setReview(result);
-          setError(undefined);
-          setNow(Date.now());
-          const code = result.application?.unavailableCode;
-          repeat = code !== 'VERIFIER_NOT_CONFIGURED' && code !== 'STATE_CHANGED';
-        }
-      } catch (failure) {
-        if (active && round === generation) {
-          setReview(null);
-          const code = assuranceError(failure);
-          setError(code);
-          repeat = code !== 'discovery_service_changed' && code !== 'STATE_CHANGED';
-        }
-      } finally {
-        running = false;
+    void bridge.getApplicationAssurance(scope).then(result => {
+      if (active && result && sameScope(result.source, scope)) {
+        setReview(result);
+        setNow(Date.now());
       }
-      if (active && visible && (round !== generation || repeat)) {
-        timer = setTimeout(update, round !== generation ? 0 : Math.max(0, QUERY_PERIOD_MS - (Date.now() - start)));
-      }
-    };
-    const visibility = AppState.addEventListener('change', state => {
-      visible = mayPoll(state);
-      generation += 1;
-      clearTimeout(timer);
-      setReview(null);
-      setNow(Date.now());
-      if (visible) void update();
+    }, failure => {
+      if (active) setError(assuranceError(failure));
     });
-    void update();
-    return () => {
-      active = false;
-      clearTimeout(timer);
-      visibility.remove();
-    };
+    return () => { active = false; };
   }, [scope, bridge]);
 
   const current = scope && review && sameScope(review.source, scope) ? review : null;
@@ -169,7 +122,8 @@ export function useAssurance(scope: AssuranceScope | undefined, bridge: Partial<
       .flatMap(item => typeof item?.validUntilMs === 'number' && item.validUntilMs > now ? [item.validUntilMs] : []);
     if (!deadlines.length) return;
     const next = Math.min(...deadlines);
-    const timer = setTimeout(() => setNow(Math.max(next, Date.now())), Math.max(0, next - Date.now()));
+    const delay = Math.min(2_147_483_647, Math.max(0, next - Date.now()));
+    const timer = setTimeout(() => setNow(Date.now()), delay);
     return () => clearTimeout(timer);
   }, [current, now]);
 

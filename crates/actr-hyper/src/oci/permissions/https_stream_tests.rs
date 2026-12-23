@@ -17,6 +17,8 @@ fn invocation() -> InvocationContext {
 
 fn rule() -> HttpsPermission {
     HttpsPermission {
+        json_body: false,
+        query_policy: None,
         // Fail immediately if the transfer begins, without contacting a server.
         url: "invalid URL".into(),
         destination: None,

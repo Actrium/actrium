@@ -1,3 +1,10 @@
+pub mod accelerator;
+pub(crate) mod authority;
+pub mod discovery;
+mod local_release;
+pub(crate) mod prepositioned;
+pub(crate) use local_release::FixedState;
+
 use std::{
     collections::BTreeMap,
     fs::OpenOptions,
@@ -200,6 +207,26 @@ pub struct Operation {
 type DependencyBindings = BTreeMap<String, actr_protocol::managed_egress::ManagedActrBinding>;
 
 impl Store {
+    /// Use the already initialized control-plane database from a secondary
+    /// authority. The owning ASP process installs the schema and WAL settings.
+    pub fn open_existing(path: &Path) -> Result<Self> {
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        connection.execute_batch("PRAGMA foreign_keys=ON;")?;
+        Ok(Self(Mutex::new(connection), None, Default::default()))
+    }
+
+    /// Read current authenticated placement from a separate process without
+    /// migrating the writer database or changing its journal configuration.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        connection.execute_batch("PRAGMA query_only=ON;")?;
+        Ok(Self(Mutex::new(connection), None, Default::default()))
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         if let Some(parent) = path
@@ -231,6 +258,11 @@ impl Store {
                  id TEXT PRIMARY KEY, name TEXT NOT NULL, certificate_hash TEXT NOT NULL UNIQUE,
                  enabled INTEGER NOT NULL DEFAULT 0, capacity TEXT NOT NULL, last_seen INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS pool_authorizations (
+                 pool_id TEXT PRIMARY KEY REFERENCES pools(id),
+                 sequence INTEGER NOT NULL,
+                 document TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS pool_recovery_invitations (
                  token_hash TEXT PRIMARY KEY REFERENCES invitations(token_hash) ON DELETE CASCADE,
                  pool_id TEXT NOT NULL UNIQUE REFERENCES pools(id)
@@ -240,6 +272,10 @@ impl Store {
                  certificate_hash TEXT NOT NULL, certificate TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS services (id TEXT PRIMARY KEY, document TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS fixed_pool_services (
+                 pool_id TEXT PRIMARY KEY REFERENCES pools(id),
+                 service_id TEXT NOT NULL UNIQUE REFERENCES services(id)
+             );
              CREATE TABLE IF NOT EXISTS operations (
                  id TEXT PRIMARY KEY, service_id TEXT NOT NULL REFERENCES services(id),
                  document TEXT NOT NULL, task TEXT
@@ -257,8 +293,18 @@ impl Store {
              );
              CREATE TABLE IF NOT EXISTS requests (
                  request_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS local_releases (
+                 service_id TEXT PRIMARY KEY REFERENCES services(id),
+                 operator BLOB NOT NULL, approval BLOB NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS local_release_metadata (
+                 service_id TEXT PRIMARY KEY REFERENCES services(id),
+                 manifest TEXT NOT NULL, signature BLOB NOT NULL, manifest_lock TEXT
              );",
         )?;
+        accelerator::ensure_schema(&connection)?;
+        prepositioned::schema(&connection)?;
         for suffix in ["-wal", "-shm"] {
             let mut sidecar = path.as_os_str().to_os_string();
             sidecar.push(suffix);
@@ -275,7 +321,14 @@ impl Store {
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("database lock failed"))?;
-        let tx = connection.transaction()?;
+        let read_only =
+            connection.pragma_query_value(None, "query_only", |row| row.get::<_, bool>(0))?;
+        let behavior = if read_only {
+            TransactionBehavior::Deferred
+        } else {
+            TransactionBehavior::Immediate
+        };
+        let tx = connection.transaction_with_behavior(behavior)?;
         let value = run(&tx)?;
         tx.commit()?;
         Ok(value)
@@ -610,6 +663,15 @@ impl Store {
         name: String,
         input: NewService,
     ) -> Result<Service> {
+        self.configured_service_with_id(tx, name, input, Uuid::new_v4())
+    }
+    fn configured_service_with_id(
+        &self,
+        tx: &Transaction<'_>,
+        name: String,
+        input: NewService,
+        id: Uuid,
+    ) -> Result<Service> {
         let NewService {
             package,
             pool,
@@ -617,7 +679,7 @@ impl Store {
             configuration,
         } = input;
         validate_resources(resources)?;
-        let mut service = insert_service(tx, package, name)?;
+        let mut service = insert_service_with_id(tx, package, name, id)?;
         if !configuration.values.is_empty() || !configuration.terminals.is_empty() {
             service.workload_config = Some(self.workload_key()?.seal(
                 service.id,
@@ -710,6 +772,9 @@ impl Store {
                     && service.deployment.is_none(),
                 "only an available prepared Service can change placement"
             );
+            if Self::check_fixed_placement_change(tx, &service, pool, resources)? {
+                return Ok(service);
+            }
             validate_resources(resources)?;
             service.prepared_resources = Some(resources);
             check_pool(tx, pool, &service)?;
@@ -734,6 +799,10 @@ impl Store {
             );
             service.mark_deleted();
             service.pool_id = None;
+            tx.execute(
+                "DELETE FROM fixed_pool_services WHERE service_id=?1",
+                [service.id.to_string()],
+            )?;
             save_service(tx, &service)
         })
     }
@@ -1101,7 +1170,17 @@ impl Store {
     }
 
     pub fn action(&self, id: Uuid, action: Action, key: &str) -> Result<Operation> {
-        self.action_with_policy(id, action, key, false)
+        self.action_with_policy(id, action, key, false, None)
+    }
+
+    pub(crate) fn action_with_audience(
+        &self,
+        id: Uuid,
+        action: Action,
+        key: &str,
+        audience: Option<&str>,
+    ) -> Result<Operation> {
+        self.action_with_policy(id, action, key, false, audience)
     }
 
     pub(crate) fn restart_unhealthy_service(
@@ -1114,6 +1193,7 @@ impl Store {
             Action::Restart,
             &format!("restart-unhealthy-service:{request_id}"),
             true,
+            None,
         )
     }
 
@@ -1123,6 +1203,7 @@ impl Store {
         action: Action,
         key: &str,
         require_unhealthy: bool,
+        audience: Option<&str>,
     ) -> Result<Operation> {
         self.tx(|tx| {
             let fingerprint = format!("{action:?}:{id}");
@@ -1130,6 +1211,26 @@ impl Store {
                 return load_operation(tx, id.parse()?);
             }
             let mut service = load_service(tx, id)?;
+            let is_fixed = Self::has_fixed_placement(tx, id)?;
+            if is_fixed && matches!(action, Action::Start | Action::Restart) {
+                let audience = audience.context("missing ASP audience for fixed Service")?;
+                let current = Self::verified_local_selection(tx, &service, audience)?
+                    .context("missing local release")?;
+                authority::allow_start(tx, &current)?;
+            }
+            if is_fixed && action == Action::Delete {
+                accelerator::ensure_schema(tx)?;
+                let leased: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM accelerator_leases
+                     WHERE json_extract(owner,'$.service_id')=?1 AND state!='released')",
+                    [id.to_string()],
+                    |row| row.get(0),
+                )?;
+                ensure!(
+                    !leased,
+                    "cannot delete a fixed Service with an unreleased accelerator lease"
+                );
+            }
             if require_unhealthy {
                 ensure!(
                     service.application.is_some()
@@ -1205,6 +1306,10 @@ impl Store {
                         service.mark_deleted();
                         operation.phase = Phase::Succeeded;
                         operation.detail = "Deleted failed unprovisioned Service".into();
+                        tx.execute(
+                            "DELETE FROM fixed_pool_services WHERE service_id=?1",
+                            [service.id.to_string()],
+                        )?;
                         tx.execute(
                             "DELETE FROM service_credentials WHERE service_id=?1",
                             [service.id.to_string()],
@@ -1327,6 +1432,58 @@ impl Store {
             .map(|task| task.map(|delivery| delivery.task))
     }
 
+    pub(crate) fn publish_pool_authorization(
+        &self,
+        pool: Uuid,
+        authorization: &asp_protocol::authorization::PoolAuthorization,
+    ) -> Result<bool> {
+        ensure!(
+            authorization.valid_transport(),
+            "invalid pool authorization delivery"
+        );
+        self.tx(|tx| {
+            let id = pool.to_string();
+            let document = serde_json::to_string(authorization)?;
+            let updated = tx.execute(
+                "INSERT INTO pool_authorizations (pool_id, sequence, document)
+                 SELECT id, ?2, ?3 FROM pools WHERE id = ?1
+                 ON CONFLICT(pool_id) DO UPDATE SET
+                     sequence = excluded.sequence, document = excluded.document
+                 WHERE excluded.sequence > pool_authorizations.sequence
+                     OR (excluded.sequence = pool_authorizations.sequence
+                         AND excluded.document = pool_authorizations.document)",
+                params![id, authorization.sequence, document],
+            )?;
+            Ok(updated == 1)
+        })
+    }
+
+    pub(crate) fn pool_authorization(
+        &self,
+        pool: Uuid,
+        certificate: &str,
+    ) -> Result<Option<asp_protocol::authorization::PoolAuthorization>> {
+        self.tx(|tx| {
+            let document: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT CASE WHEN enabled = 1 THEN authorization.document END
+                     FROM pools LEFT JOIN pool_authorizations authorization
+                         ON authorization.pool_id = pools.id
+                     WHERE pools.id = ?1 AND pools.certificate_hash = ?2",
+                    params![pool.to_string(), certificate],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let document =
+                document.context("Agent certificate is not registered for this resource pool")?;
+            document
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(Into::into)
+        })
+    }
+
     pub(crate) fn record_poll(&self, pool: Uuid, certificate: &str, request: &Poll) -> Result<()> {
         self.tx(|tx| {
             let id = pool.to_string();
@@ -1375,7 +1532,14 @@ impl Store {
         invite_capable: bool,
         offer_invite: impl FnMut(&Task) -> Result<ServiceAdmission>,
     ) -> Result<Option<DeliveredTask>> {
-        self.poll_with_grants(pool, certificate, invite_capable, offer_invite, |_| Ok(()))
+        self.poll_with_grants(
+            pool,
+            certificate,
+            invite_capable,
+            None,
+            offer_invite,
+            |_| Ok(()),
+        )
     }
 
     pub(crate) fn poll_with_grants(
@@ -1383,6 +1547,7 @@ impl Store {
         pool: Uuid,
         certificate: &str,
         invite_capable: bool,
+        audience: Option<&str>,
         offer_invite: impl FnMut(&Task) -> Result<ServiceAdmission>,
         grant: impl Fn(&mut Deployment) -> Result<()>,
     ) -> Result<Option<DeliveredTask>> {
@@ -1402,7 +1567,38 @@ impl Store {
                 invite_capable,
                 offer_invite,
                 |service| self.open_workload_config(pool, service),
-                grant,
+                |tx, service, deployment| {
+                    if Self::has_fixed_placement(tx, service.id)? {
+                        let audience =
+                            audience.context("missing ASP audience for fixed Service")?;
+                        let release = Self::verified_local_selection(tx, service, audience)?
+                            .context("missing signed fixed Service selection")?;
+                        authority::allow_start(tx, &release)?;
+                        // Local preparation authenticates detached publisher metadata and
+                        // rejects HTTP and custom configuration. The Agent verifies the
+                        // signed archive again on the approved pool, even on a cache hit.
+                        ensure!(
+                            serde_json::to_value(&deployment.package)?
+                                == serde_json::to_value(&release.package)?
+                                && deployment.package_ref.as_deref()
+                                    == Some(release.package_ref.as_str())
+                                && deployment.workload_config.is_empty()
+                                && deployment.public_https.is_empty()
+                                && deployment.streaming_https.is_empty()
+                                && deployment.http_terminals.is_empty(),
+                            "fixed Service task differs from its signed local placement"
+                        );
+                        Ok(())
+                    } else if let Some(r) = prepositioned::for_task(tx, pool, deployment)? {
+                        let grants = r.grants(&deployment.workload_config)?;
+                        deployment.public_https = grants.public_https;
+                        deployment.streaming_https = grants.streaming_https;
+                        deployment.http_terminals = grants.http_terminals;
+                        Ok(())
+                    } else {
+                        grant(deployment)
+                    }
+                },
             )
         })
     }
@@ -1444,7 +1640,8 @@ impl Store {
         certificate: &str,
         service_id: Uuid,
         operation_id: Uuid,
-        run: impl FnOnce(Task) -> Result<T>,
+        audience: &str,
+        run: impl FnOnce(Task, Option<[u8; 32]>) -> Result<T>,
     ) -> Result<T> {
         self.tx(|tx| {
             let enabled: bool = tx
@@ -1481,7 +1678,25 @@ impl Store {
                 task.agent_redeems_invite,
                 "Service task does not use invitations"
             );
-            run(task)
+            let local_manifest = Self::verified_local_selection(tx, &service, audience)?
+                .map(|release| {
+                    ensure!(
+                        task.deployment.package_ref.as_deref()
+                            == Some(release.package_ref.as_str())
+                            && serde_json::to_value(&task.deployment.package)?
+                                == serde_json::to_value(&release.package)?,
+                        "Service task differs from the approved local release"
+                    );
+                    actr_protocol::verifier::decode_digest(&release.manifest_sha256)
+                        .context("invalid local manifest commitment")
+                })
+                .transpose()?;
+            let local_manifest = match local_manifest {
+                Some(hash) => Some(hash),
+                None => prepositioned::for_task(tx, pool, &task.deployment)?
+                    .map(|r| r.metadata.manifest_digest()),
+            };
+            run(task, local_manifest)
         })
     }
 
@@ -1517,6 +1732,10 @@ impl Store {
                 finish_service_cancellation(tx, &mut service)?;
             } else {
                 service.mark_deleted();
+                tx.execute(
+                    "DELETE FROM fixed_pool_services WHERE service_id=?1",
+                    [service.id.to_string()],
+                )?;
             }
             tx.execute(
                 "DELETE FROM service_credentials WHERE service_id=?1",
@@ -1666,6 +1885,10 @@ fn reserve_application_services(
                 service.name
             ))
         })?;
+        ensure!(
+            Store::fixed_pool_services_allow(tx, pool, service.id)?,
+            "resource pool is dedicated to another Service"
+        );
         if held == 0 {
             if service.state != "available" || service.deployment.is_some() {
                 return Err(PlacementUnavailable(format!(
@@ -1743,6 +1966,10 @@ fn validate_resources(resources: Resources) -> Result<()> {
 }
 
 fn check_pool(tx: &Transaction<'_>, pool: Uuid, selected: &Service) -> Result<()> {
+    ensure!(
+        Store::fixed_pool_services_allow(tx, pool, selected.id)?,
+        "resource pool is dedicated to another Service"
+    );
     let (enabled, capacity, last_seen): (bool, String, u64) = tx
         .query_row(
             "SELECT enabled,capacity,last_seen FROM pools WHERE id=?1",
@@ -1811,8 +2038,18 @@ fn request(tx: &Transaction<'_>, key: &str, fingerprint: &str) -> Result<Option<
 }
 
 fn insert_service(tx: &Transaction<'_>, package: Package, name: String) -> Result<Service> {
+    insert_service_with_id(tx, package, name, Uuid::new_v4())
+}
+
+fn insert_service_with_id(
+    tx: &Transaction<'_>,
+    package: Package,
+    name: String,
+    id: Uuid,
+) -> Result<Service> {
+    ensure!(!id.is_nil(), "invalid service identity");
     let service = Service {
-        id: Uuid::new_v4(),
+        id,
         inline_operation: None,
         name,
         prepared_resources: Some(Resources::for_profile(&package.profile)),
@@ -1844,9 +2081,15 @@ fn initialize_service(
     domain: &str,
     open: bool,
 ) -> Result<Operation> {
+    // Pool-local approvals do not authorize an ASP-created Profile. Such a
+    // Service is prepared independently, then started under a signed Application.
+    ensure!(
+        Store::verified_local_selection(tx, service, "")?.is_none(),
+        "local releases require a signed managed Application"
+    );
     ensure!(
         service.package.front.is_some(),
-        "select a matching Front before initialization"
+        "select a matching Front before standalone initialization"
     );
     check_pool(
         tx,
@@ -1900,8 +2143,15 @@ fn claim_next_task(
     invite_capable: bool,
     mut offer_invite: impl FnMut(&Task) -> Result<ServiceAdmission>,
     prepare_config: impl Fn(&Service) -> Result<PreparedConfig>,
-    grant: impl Fn(&mut Deployment) -> Result<()>,
+    grant: impl Fn(&Transaction<'_>, &Service, &mut Deployment) -> Result<()>,
 ) -> Result<Option<DeliveredTask>> {
+    let authorization: Option<String> = tx
+        .query_row(
+            "SELECT document FROM pool_authorizations WHERE pool_id=?1",
+            [pool.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
     let mut query = tx.prepare(
         "SELECT document,task FROM operations
          WHERE task IS NOT NULL
@@ -1932,10 +2182,44 @@ fn claim_next_task(
         {
             continue;
         }
-        if !enabled && service.actr_id.is_none() && task.action != Action::Delete {
+        let starts_workload = matches!(task.action, Action::Start | Action::Restart);
+        if starts_workload && !Store::fixed_pool_services_allow(tx, pool, service.id)? {
+            if !operation.claimed {
+                failed.push((
+                    service,
+                    operation,
+                    "resource pool is dedicated to another Service".into(),
+                ));
+            }
             continue;
         }
-        let starts_workload = matches!(task.action, Action::Start | Action::Restart);
+        let fixed = Store::has_fixed_placement(tx, service.id)?;
+        if !enabled {
+            if (fixed && starts_workload)
+                || (!fixed && service.actr_id.is_none() && task.action != Action::Delete)
+            {
+                continue;
+            }
+        }
+        if starts_workload
+            && (fixed || authorization.is_some())
+            && !authorization.as_deref().is_some_and(|encoded| {
+                serde_json::from_str::<asp_protocol::authorization::PoolAuthorization>(encoded)
+                    .is_ok_and(|approved| {
+                        approved.valid_transport() && approved.matches_start(&task)
+                    })
+            })
+        {
+            if !operation.claimed
+                && (operation.phase != Phase::WaitingForAgent
+                    || operation.detail != "Waiting for a matching workload authorization")
+            {
+                operation.phase = Phase::WaitingForAgent;
+                operation.detail = "Waiting for a matching workload authorization".into();
+                waiting.push(operation);
+            }
+            continue;
+        }
         if starts_workload && check_dependencies(tx, &mut service)?.is_none() {
             continue;
         }
@@ -1972,7 +2256,7 @@ fn claim_next_task(
         if let Some(config) = workload_config {
             task.deployment.workload_config = config.values;
             task.deployment.http_terminals = config.terminals;
-            if let Err(error) = grant(&mut task.deployment) {
+            if let Err(error) = grant(tx, &service, &mut task.deployment) {
                 failed.push((service, operation, error.to_string()));
                 continue;
             }
@@ -2442,6 +2726,10 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
             Action::Stop => service.state = "stopped".into(),
             Action::Delete if realm_has_other_services(tx, &service)? => {
                 tx.execute(
+                    "DELETE FROM fixed_pool_services WHERE service_id=?1",
+                    [service.id.to_string()],
+                )?;
+                tx.execute(
                     "DELETE FROM service_credentials WHERE service_id=?1",
                     [service.id.to_string()],
                 )?;
@@ -2478,6 +2766,180 @@ fn realm_has_other_services(tx: &Transaction<'_>, service: &Service) -> Result<b
 mod tests {
     use super::*;
     use crate::protocol::{Artifact, Backend, StartPublished};
+
+    #[test]
+    fn read_only_verifier_observes_current_pool_updates_without_writing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("asp.db");
+        assert!(Store::open_read_only(&path).is_err());
+        let writer = Store::open(&path)?;
+        let pool = Uuid::new_v4();
+        let capacity = Capacity {
+            backend: Backend::Vm,
+            architecture: "x86_64".into(),
+            cpu_millis: 1,
+            memory_bytes: 1,
+            storage_bytes: 0,
+            profiles: vec![],
+            storage_class: None,
+            kubernetes: None,
+        };
+        writer.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'Fixture','certificate',0,?2,?3)",
+                params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
+            )?;
+            Ok(())
+        })?;
+        let reader = Store::open_read_only(&path)?;
+        assert!(!reader.pools()?[0].enabled);
+        assert!(reader.enable_pool(pool, true).is_err());
+        writer.enable_pool(pool, true)?;
+        assert!(reader.pools()?[0].enabled);
+        Ok(())
+    }
+
+    #[test]
+    fn authorization_delivery_requires_the_current_enabled_pool_identity() -> Result<()> {
+        use asp_protocol::authorization::PoolAuthorization;
+
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("asp.db"))?;
+        let pool = Uuid::new_v4();
+        let capacity = Capacity {
+            backend: Backend::Vm,
+            architecture: "x86_64".into(),
+            cpu_millis: 1,
+            memory_bytes: 1,
+            storage_bytes: 0,
+            profiles: vec![],
+            storage_class: None,
+            kubernetes: None,
+        };
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'Limited pool','certificate',0,?2,?3)",
+                params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
+            )?;
+            Ok(())
+        })?;
+        let original = PoolAuthorization {
+            sequence: 1,
+            storage: "e30=".into(),
+            workload: None,
+            deployment: None,
+        };
+        let complete = PoolAuthorization {
+            sequence: 2,
+            storage: original.storage.clone(),
+            workload: Some("e30=".into()),
+            deployment: Some("e30=".into()),
+        };
+        assert!(!store.publish_pool_authorization(Uuid::new_v4(), &original)?);
+        assert!(store.publish_pool_authorization(pool, &original)?);
+        assert!(store.pool_authorization(pool, "certificate")?.is_none());
+        store.enable_pool(pool, true)?;
+        assert!(
+            store
+                .pool_authorization(pool, "different certificate")
+                .is_err()
+        );
+        assert!(
+            store
+                .pool_authorization(Uuid::new_v4(), "certificate")
+                .is_err()
+        );
+        assert!(store.pool_authorization(pool, "certificate")? == Some(original.clone()));
+        assert!(store.publish_pool_authorization(pool, &complete)?);
+        assert!(store.publish_pool_authorization(pool, &complete)?);
+        assert!(!store.publish_pool_authorization(pool, &original)?);
+        assert!(!store.publish_pool_authorization(
+            pool,
+            &PoolAuthorization {
+                sequence: 2,
+                ..original
+            }
+        )?);
+        assert!(store.pool_authorization(pool, "certificate")? == Some(complete));
+        store.enable_pool(pool, false)?;
+        assert!(store.pool_authorization(pool, "certificate")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_placed_service_waits_for_its_matching_workload_delivery() -> Result<()> {
+        use actr_protocol::verifier::{
+            compute::execution::Deployment as SignedDeployment, hash_bytes,
+        };
+        use asp_protocol::authorization::PoolAuthorization;
+        use base64::{Engine, engine::general_purpose::STANDARD};
+
+        let (_dir, store, pool, [service, dependent]) = application_fixture()?;
+        let capacity = dependent_application(&store, pool, service, dependent)?;
+        let start = pending_job(&store, service)?;
+        let mut deployment = deployment_fixture(&store.service(service)?);
+        let profile = "signed Realm Profile fixture";
+        deployment.realm_profile = Some(profile.into());
+        store.provisioned(start.clone(), deployment.clone(), None)?;
+
+        let mut storage = PoolAuthorization {
+            sequence: 1,
+            storage: "e30=".into(),
+            workload: None,
+            deployment: None,
+        };
+        assert!(store.publish_pool_authorization(pool, &storage)?);
+        assert!(
+            store
+                .poll(pool, "certificate", &capacity, &[], &[], false)?
+                .is_none()
+        );
+        assert_eq!(store.operation(start.id)?.phase, Phase::WaitingForAgent);
+
+        let mut descriptor = SignedDeployment {
+            package_ref: "fixture".into(),
+            realm: deployment.realm,
+            service,
+            pool,
+            release: [1; 32],
+            profile: hash_bytes(profile.as_bytes()),
+            profile_sequence: deployment.profile_sequence,
+            archive: hex::decode(deployment.package.service.sha256)?
+                .try_into()
+                .unwrap(),
+            manifest: [2; 32],
+            model: [3; 32],
+            guest: [4; 32],
+            reference: [5; 32],
+            hardware_profile: [6; 32],
+            inventory: [7; 32],
+            device: [8; 32],
+            launcher: [9; 32],
+            verifier: [10; 32],
+            generation: 1,
+        };
+        storage.sequence = 2;
+        storage.workload = Some("e30=".into());
+        let actual_profile = descriptor.profile;
+        descriptor.profile = [0; 32];
+        storage.deployment = Some(STANDARD.encode(serde_json::to_vec(&descriptor)?));
+        assert!(store.publish_pool_authorization(pool, &storage)?);
+        assert!(
+            store
+                .poll(pool, "certificate", &capacity, &[], &[], false)?
+                .is_none()
+        );
+
+        storage.sequence = 3;
+        descriptor.profile = actual_profile;
+        storage.deployment = Some(STANDARD.encode(serde_json::to_vec(&descriptor)?));
+        assert!(store.publish_pool_authorization(pool, &storage)?);
+        let task = store
+            .poll(pool, "certificate", &capacity, &[], &[], false)?
+            .context("matching delivery should release the queued start")?;
+        assert_eq!(task.service_id, service);
+        Ok(())
+    }
 
     #[test]
     fn renewing_and_recovering_an_agent_preserves_its_pool_and_queued_work() -> Result<()> {
@@ -3175,19 +3637,39 @@ mod tests {
         assert!(task.realm_client.is_none());
         assert!(
             store
-                .with_invite_task(pool, "wrong certificate", service_id, operation_id, |_| Ok(
-                    ()
-                ))
+                .with_invite_task(
+                    pool,
+                    "wrong certificate",
+                    service_id,
+                    operation_id,
+                    "asp.example",
+                    |_, _| Ok(())
+                )
                 .is_err()
         );
-        store.with_invite_task(pool, "certificate", service_id, operation_id, |claimed| {
-            assert_eq!(claimed.revision, task.revision);
-            Ok(())
-        })?;
+        store.with_invite_task(
+            pool,
+            "certificate",
+            service_id,
+            operation_id,
+            "asp.example",
+            |claimed, local_manifest| {
+                assert!(local_manifest.is_none());
+                assert_eq!(claimed.revision, task.revision);
+                Ok(())
+            },
+        )?;
         store.cancel_service_deployment(service_id, Uuid::new_v4())?;
         assert!(
             store
-                .with_invite_task(pool, "certificate", service_id, operation_id, |_| Ok(()))
+                .with_invite_task(
+                    pool,
+                    "certificate",
+                    service_id,
+                    operation_id,
+                    "asp.example",
+                    |_, _| Ok(())
+                )
                 .is_err()
         );
         Ok(())
@@ -3364,6 +3846,122 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn discovery_reads_only_the_live_deployed_dependency() -> Result<()> {
+        use actr_protocol::{app_profile::AppPackageSelection, managed_egress::ManagedActrBinding};
+        let (dir, store, _, [primary, child]) = application_fixture()?;
+        let realm = "test@example.com";
+        let primary_id = "1.test@example.com";
+        let child_id = "2.test@example.com";
+        let replica_id = "3.test@example.com";
+        let mut parent = store.service(primary)?;
+        let mut worker = store.service(child)?;
+        let selected: AppPackageSelection = serde_json::from_value(serde_json::json!({
+            "front_package":"front","primary_package":"qwen",
+            "packages":{
+                "front":{"href":"https://example.com/f","type":"publisher.example/Front@1.0.0","sha256":"f".repeat(64),"dependencies":{"service":"qwen"}},
+                "qwen":{"href":"https://example.com/q","type":parent.package.service.actor_type,"sha256":parent.package.service.sha256,"dependencies":{"search":"worker"}},
+                "worker":{"href":"https://example.com/w","type":worker.package.service.actor_type,"sha256":worker.package.service.sha256}
+            }
+        }))?;
+        let operation = Uuid::new_v4();
+        for (service, id) in [(&mut parent, primary_id), (&mut worker, child_id)] {
+            service.inline_operation = Some(operation);
+            service.realm = Some(realm.into());
+            service.state = "running".into();
+            service.actr_id = Some(id.into());
+            service.observed = Some(ObservedWorkload {
+                sample: WorkloadObservation {
+                    service_id: service.id,
+                    revision: service.revision,
+                    health: WorkloadHealth::Ready,
+                    reason: None,
+                },
+                received_at: now(),
+            });
+            service.deployment = Some(deployment_fixture(service));
+            service.application = Some(Application {
+                signed_profile: None,
+                generate_peer_acl: true,
+                dependencies: BTreeMap::new(),
+                agent_redeems_invite: true,
+            });
+        }
+        parent
+            .application
+            .as_mut()
+            .unwrap()
+            .dependencies
+            .insert("search".into(), child);
+        parent.deployment.as_mut().unwrap().dependencies.insert(
+            "search".into(),
+            ManagedActrBinding {
+                target: child_id.into(),
+                package_sha256: worker.package.service.sha256.clone(),
+                actr_type: worker.package.service.actor_type.clone(),
+            },
+        );
+        let mut replica = worker.clone();
+        replica.id = Uuid::new_v4();
+        replica.actr_id = Some(replica_id.into());
+        replica.observed.as_mut().unwrap().sample.service_id = replica.id;
+        store.tx(|tx| {
+            save_service(tx, &parent)?;
+            save_service(tx, &worker)?;
+            tx.execute(
+                "INSERT INTO services(id,document) VALUES (?1,?2)",
+                params![replica.id.to_string(), serde_json::to_string(&replica)?],
+            )?;
+            Ok(())
+        })?;
+        let read = |id, version, selection| {
+            discovery::bindings(&dir.path().join("asp.db"), realm, id, version, selection)
+        };
+        assert_eq!(
+            read(primary_id, 1, &selected)?,
+            BTreeMap::from([("worker".into(), child_id.into())])
+        );
+        assert!(read(replica_id, 1, &selected)?.is_empty());
+        assert!(read(primary_id, 2, &selected)?.is_empty());
+        let mut broken = selected.clone();
+        broken
+            .packages
+            .get_mut("qwen")
+            .unwrap()
+            .dependencies
+            .clear();
+        assert!(read(primary_id, 1, &broken)?.is_empty());
+        let mut wrong = selected.clone();
+        wrong.packages.get_mut("worker").unwrap().sha256 = "b".repeat(64);
+        assert!(read(primary_id, 1, &wrong)?.is_empty());
+        for change in [
+            "replaced",
+            "expired",
+            "revision",
+            "unhealthy",
+            "other_app",
+            "deleted",
+        ] {
+            let mut changed = worker.clone();
+            match change {
+                "replaced" => changed.actr_id = Some("4.test@example.com".into()),
+                "expired" => {
+                    changed.observed.as_mut().unwrap().received_at =
+                        now() - WORKLOAD_HEALTH_TTL_SECONDS
+                }
+                "revision" => changed.revision += 1,
+                "unhealthy" => {
+                    changed.observed.as_mut().unwrap().sample.health = WorkloadHealth::NotReady
+                }
+                "other_app" => changed.inline_operation = Some(Uuid::new_v4()),
+                _ => changed.mark_deleted(),
+            }
+            store.tx(|tx| save_service(tx, &changed))?;
+            assert!(read(primary_id, 1, &selected)?.is_empty(), "{change}");
+        }
+        Ok(())
+    }
+
     fn deployment_fixture(service: &Service) -> Deployment {
         Deployment {
             package: service.package.clone(),
@@ -3371,7 +3969,9 @@ mod tests {
             issuer: String::new(),
             signaling: String::new(),
             ice_urls: Vec::new(),
+            pool_package_file: None,
             service_href: String::new(),
+            package_ref: None,
             dependencies: BTreeMap::new(),
             public_https: BTreeMap::new(),
             streaming_https: BTreeMap::new(),
@@ -3876,6 +4476,7 @@ mod tests {
                     pool,
                     "certificate",
                     false,
+                    None,
                     |_| unreachable!(),
                     |deployment| {
                         ensure!(
@@ -4715,7 +5316,9 @@ mod tests {
                 issuer: "https://issuer.example".into(),
                 signaling: "wss://sig.example".into(),
                 ice_urls: vec![],
+                pool_package_file: None,
                 service_href: "https://pub.example/svc.actr".into(),
+                package_ref: None,
                 open_join: true,
                 package: Package {
                     name: "acme.example/svc@1.0.0".into(),

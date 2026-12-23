@@ -104,6 +104,14 @@ pub struct NetworkGrants {
 /// package's scheme, exact URL and credential-binding checks.
 pub fn network_grants(file: &File, values: &WorkloadConfig, digest: &str) -> Result<NetworkGrants> {
     let (manifest, privacy, _) = actr_pack::deployment::read_verified(file)?;
+    grants_from_manifest(&manifest, privacy.as_ref(), values, digest)
+}
+pub fn grants_from_manifest(
+    manifest: &actr_pack::ActrPackageManifest,
+    privacy: Option<&actr_pack::egress::PackagePrivacyContract>,
+    values: &WorkloadConfig,
+    digest: &str,
+) -> Result<NetworkGrants> {
     let ingress = values
         .0
         .iter()
@@ -123,8 +131,8 @@ pub fn network_grants(file: &File, values: &WorkloadConfig, digest: &str) -> Res
             Ok((name.clone(), value))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
-    let rules = privacy.as_ref().map(|contract| &contract.egress);
-    let resolved = actr_pack::deployment::resolve(&manifest, rules, ingress)?;
+    let rules = privacy.map(|contract| &contract.egress);
+    let resolved = actr_pack::deployment::resolve(manifest, rules, ingress)?;
     let mut grants = NetworkGrants::default();
     if let Some(rules) = rules {
         for (alias, rule) in &rules.https {
@@ -172,13 +180,18 @@ impl NetworkGrants {
             );
             return Ok(());
         }
-        if bound_url.is_none() && rule.method == "GET" && rule.data_classes == ["public"] {
+        if rule.query_policy.is_none()
+            && bound_url.is_none()
+            && rule.method == "GET"
+            && rule.data_classes == ["public"]
+        {
             self.public_https.insert(alias.into(), rule.url.clone());
             return Ok(());
         }
         self.http_terminals.insert(
             alias.into(),
             ManagedHttpTerminal {
+                query_policy_sha256: rule.query_policy.as_ref().map(|policy| policy.digest()),
                 url: url.into(),
                 method: rule.method.clone(),
                 data_classes: rule.data_classes.clone(),

@@ -26,6 +26,7 @@ pub struct Loran {
     password: String,
     realm_signers: RealmSigningKeys,
     provider: String,
+    asp_audience: Option<String>,
     asp_url: Url,
 }
 
@@ -51,12 +52,14 @@ impl Loran {
                 client = client.add_root_certificate(cert);
             }
         }
+        let asp_audience = asp_url.domain().map(str::to_owned);
         Ok(Self {
             client: client.build()?,
             admin,
             password,
             realm_signers,
             provider,
+            asp_audience,
             asp_url,
         })
     }
@@ -212,31 +215,48 @@ impl Loran {
             .application
             .as_ref()
             .and_then(|app| app.signed_profile.as_ref());
+        // A missing ASP domain leaves ordinary Services available but cannot
+        // authenticate a local release, whose audience is a canonical domain.
+        let asp_audience = self.asp_audience.as_deref().unwrap_or_default();
+        let local = store.local_selection(service, asp_audience)?;
+        if local.is_some() {
+            ensure!(
+                !open && signed.is_some(),
+                "a local release requires an invite-only signed Application Profile"
+            );
+        }
         let (profile, signed_profile) = if let Some(document) = signed {
             (self.verify_profile(document, realm)?, document.clone())
         } else {
-            let front_artifact = service
+            let artifact = service
                 .package
                 .front
                 .as_ref()
-                .context("standalone Realm creation requires a matching Front")?;
-            let service_package = self.package(&service.package.service)?;
-            let mut front = self.package(front_artifact)?;
+                .context("missing paired package")?;
+            let mut front = self.package(artifact)?;
             front["dependencies"] = json!({"service":"echo"});
+            let mut selection = json!({
+                "primary_package":"echo", "front_package":"front",
+                "packages":{"echo":self.package(&service.package.service)?, "front":front},
+            });
             match self.profile(realm, &token).await? {
                 Some(profile) => profile,
                 None => {
                     let mut template = Sha256::new();
                     template.update(service.package.service.sha256.as_bytes());
-                    template.update(front_artifact.sha256.as_bytes());
+                    template.update(artifact.sha256.as_bytes());
                     let template_id = format!("asp-{}", hex::encode(&template.finalize()[..20]));
-                    let response = self.client.post(self.admin_url(&["apps"])?).bearer_auth(&token)
-                        .json(&json!({
-                            "app_id":realm, "display_name":service.name, "policy":{"membership":membership.as_str()},
-                            "application_template_id":template_id,
-                            "primary_package":"echo", "front_package":"front",
-                            "packages":{"echo":service_package,"front":front},
-                        })).send().await?;
+                    selection["app_id"] = json!(realm);
+                    selection["display_name"] = json!(service.name);
+                    selection["policy"] = json!({"membership":membership.as_str()});
+                    selection["application_template_id"] = json!(template_id);
+                    let response = self
+                        .client
+                        .post(self.admin_url(&["apps"])?)
+                        .bearer_auth(&token)
+                        .json(&selection)
+                        .send()
+                        .await?;
                     let created = require_success(response, "create Realm").await?;
                     if !open {
                         if let Some(invite) = created["owner_invite"].as_str() {
@@ -261,15 +281,59 @@ impl Loran {
             .selection
             .as_ref()
             .context("Realm Profile has no package selection")?;
-        let (package_ref, package) = selection
-            .packages
-            .iter()
-            .filter(|(reference, _)| **reference != selection.front_package)
-            .find(|(_, package)| {
-                package.fixed_digest() == Some(service.package.service.sha256.as_str())
-                    && package.r#type == service.package.service.actor_type
-            })
-            .context("Realm does not select the deployed Service package")?;
+        let (package_ref, package) = if let Some(approval) = &local {
+            // A local release is independently approved and never needs a Front
+            // archive on the worker or ASP. Its signed reference identifies the
+            // target even when it is not the application's primary Service.
+            let checked = store
+                .local_application(service, asp_audience, selection)?
+                .context("missing local release approval")?;
+            ensure!(
+                checked.package_ref == approval.package_ref,
+                "changed local target"
+            );
+            selection
+                .packages
+                .get_key_value(&checked.package_ref)
+                .context("missing approved Service reference")?
+        } else {
+            let mut matches = selection
+                .packages
+                .iter()
+                .filter(|(reference, _)| **reference != selection.front_package)
+                .filter(|(_, package)| {
+                    package.fixed_digest() == Some(service.package.service.sha256.as_str())
+                        && package.r#type == service.package.service.actor_type
+                });
+            let selected = matches
+                .next()
+                .context("Realm does not select the deployed Service package")?;
+            ensure!(
+                matches.next().is_none(),
+                "Realm selects the Service more than once"
+            );
+            selected
+        };
+        let registered = if package.href.contains(asp_protocol::prepositioned::PREFIX) {
+            ensure!(
+                local.is_none() && signed.is_some(),
+                "unexpected local package source"
+            );
+            let r = store
+                .registered(
+                    service.pool_id.context("unbound local service")?,
+                    &package.href,
+                    &package.sha256,
+                )?
+                .context("missing registration")?;
+            ensure!(
+                serde_json::to_value(r.package())? == serde_json::to_value(&service.package)?,
+                "local package mismatch"
+            );
+            Some(r)
+        } else {
+            None
+        };
         if signed.is_none() {
             ensure!(
                 package.href
@@ -319,13 +383,23 @@ impl Loran {
                 }
             }
             let key = store.service_key(service.id)?;
-            let package_path = catalog.path(&service.package.service.sha256)?;
-            let package_profile = service.package.profile.clone();
-            let manifest_digest = tokio::task::spawn_blocking(move || {
-                crate::catalog::service_manifest_digest_from_path(&package_path, &package_profile)
-            })
-            .await
-            .context("manifest digest task failed")??;
+            let manifest_digest = if let Some(r) = &registered {
+                r.metadata.manifest_digest()
+            } else if let Some(approval) = &local {
+                actr_protocol::verifier::decode_digest(&approval.manifest_sha256)
+                    .context("invalid local manifest digest")?
+            } else {
+                let package_path = catalog.path(&service.package.service.sha256)?;
+                let package_profile = service.package.profile.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::catalog::service_manifest_digest_from_path(
+                        &package_path,
+                        &package_profile,
+                    )
+                })
+                .await
+                .context("manifest digest task failed")??
+            };
             let response = self
                 .client
                 .post(self.admin_url(&["apps", realm, "managed-service-client"])?)
@@ -367,6 +441,8 @@ impl Loran {
                     .flat_map(|endpoint| endpoint.urls)
                     .collect(),
                 service_href: package.href.clone(),
+                pool_package_file: registered.map(|r| r.filename),
+                package_ref: Some(package_ref.clone()),
                 dependencies,
                 public_https,
                 streaming_https: Default::default(),
@@ -465,6 +541,35 @@ mod tests {
     };
 
     use crate::protocol::{Backend, Capacity};
+
+    #[test]
+    fn release_audience_comes_from_the_configured_asp_origin() -> Result<()> {
+        let signers = RealmSigningKeys {
+            sequence: 1,
+            keys: Vec::new(),
+            rotations: None,
+            signature: DetachedSignature {
+                key_id: "test".into(),
+                algorithm: "Ed25519".into(),
+                value: String::new(),
+            },
+        };
+        let configure = |origin: &str| {
+            Loran::new(
+                "https://loran.example/".parse().unwrap(),
+                String::new(),
+                None,
+                signers.clone(),
+                "realm.example".into(),
+                origin.parse().unwrap(),
+            )
+        };
+        let named = configure("https://asp.example:8443/")?;
+        assert_eq!(named.asp_audience.as_deref(), Some("asp.example"));
+        assert_eq!(named.provider, "realm.example");
+        assert_eq!(configure("https://127.0.0.1:8443/")?.asp_audience, None);
+        Ok(())
+    }
 
     async fn standalone_profile_requests_peer_acl(published: bool) -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -598,6 +703,7 @@ mod tests {
             password: "test".into(),
             realm_signers: signers,
             provider: "afp.example".into(),
+            asp_audience: Some("asp.example".into()),
             asp_url: "https://asp.example/".parse()?,
         };
         let (deployment, _) = loran

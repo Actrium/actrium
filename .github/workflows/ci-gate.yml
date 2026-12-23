@@ -490,6 +490,8 @@ jobs:
           key: cargo-tools-v2-${{ runner.os }}-wp0.15.0-wcld0.5.26-wt1.253.0
       - name: Install prebuilt WebAssembly tools
         uses: ./.github/actions/install-wasm-tools
+      - name: Check host-only actr-cli library
+        run: cargo check --locked -p actr-cli --lib --no-default-features --features host
       - name: Download CLI web runtime assets
         uses: actions/download-artifact@v4
         with:

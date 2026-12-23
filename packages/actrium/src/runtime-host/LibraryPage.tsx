@@ -1,11 +1,14 @@
-import React, { useMemo } from 'react';
-import { Image, Platform, Pressable, SectionList, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import React, { memo, useCallback, useMemo, useState } from 'react';
+import { type LayoutChangeEvent, Image, Platform, Pressable, SectionList, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { historySections, historySiteLabel } from './history-sections';
 import type { BookmarkData, HistoryItemData, HistoryPageData } from './types';
 
-// The phone shell hosts this page below its own Favorites / History switcher,
-// so the row layout is tuned for the narrow iPhone width. iPad and the desktop
-// shells (macOS/Windows) keep the original wide, single-line title + address.
+const historyRendering = {
+  windowSize: 5,
+  initialNumToRender: 16,
+  maxToRenderPerBatch: 6,
+  updateCellsBatchingPeriod: 32,
+};
 const isPhone = Platform.OS === 'ios' && (Platform as { isPad?: boolean }).isPad !== true;
 
 type LibraryItem = HistoryItemData | BookmarkData;
@@ -29,14 +32,37 @@ export type LibraryPageActions = {
   setPage?: (index: number) => void;
 };
 
+function useVisitTimeFormatter(kind: LibraryPageProps['kind'], items: readonly LibraryItem[]) {
+  return useMemo(() => {
+    // Windows supplies labels because its Hermes runtime cannot resolve the default locale.
+    if (kind !== 'history' || !items.some(item => 'visitTime' in item && item.visitTimeLabel == null)) return;
+    const options = { hour: 'numeric', minute: '2-digit' } as const;
+    if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+      return new Intl.DateTimeFormat(undefined, options).format;
+    }
+    return (time: number) => new Date(time).toLocaleTimeString(undefined, options);
+  }, [kind, items]);
+}
+
+function useLibraryLayout(isHistory: boolean) {
+  const [narrow, setNarrow] = useState(isPhone);
+  const compact = isHistory ? narrow : isPhone;
+  const measureHistory = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
+    setNarrow(nativeEvent.layout.width < 600);
+  }, []);
+  return { compact, measureHistory };
+}
+
 export function LibraryPage(props: LibraryPageProps) {
   const { kind, items, actions } = props;
   const colors = useColorScheme() === 'dark' ? dark : light;
   const isHistory = kind === 'history';
+  const { compact, measureHistory } = useLibraryLayout(isHistory);
   const title = isHistory ? 'History' : 'Bookmarks';
   const page = isHistory ? props.page : undefined;
   const emptyMessage = isHistory ? 'No history yet' : 'No bookmarks yet';
   const card = { backgroundColor: colors.background, borderColor: colors.border };
+  const formatTime = useVisitTimeFormatter(kind, items);
   const sections = useMemo(() => {
     if (kind === 'history') return historySections(items);
     return items.length ? [{ key: 'bookmarks', data: items }] : [];
@@ -45,20 +71,15 @@ export function LibraryPage(props: LibraryPageProps) {
   return (
     <SectionList<LibraryItem, { title?: string }>
       key={page?.index}
+      {...(isHistory ? historyRendering : {})}
+      onLayout={isHistory ? measureHistory : undefined}
       style={[styles.page, { backgroundColor: colors.pageBackground }]}
-      contentContainerStyle={[styles.content, isPhone && styles.contentPhone]}
+      contentContainerStyle={[styles.content, compact && styles.contentPhone]}
       sections={sections}
       keyExtractor={item => item.id}
       stickySectionHeadersEnabled={false}
       ListHeaderComponent={
-        <View style={[styles.pageHeader, isPhone && styles.pageHeaderPhone]}>
-          <View accessible accessibilityRole="header" accessibilityLabel={title}>
-            <Text style={[styles.title, isPhone && styles.titlePhone, { color: colors.text }]}>{title}</Text>
-          </View>
-          {page && page.count > 1 && actions.setPage ? (
-            <HistoryPageControls page={page} setPage={actions.setPage} colors={colors} />
-          ) : null}
-        </View>
+        <LibraryHeader title={title} compact={compact} colors={colors} page={page} setPage={actions.setPage} />
       }
       ListEmptyComponent={
         <View accessible accessibilityRole="text" accessibilityLabel={emptyMessage} style={[styles.emptyCard, card]}>
@@ -66,10 +87,10 @@ export function LibraryPage(props: LibraryPageProps) {
         </View>
       }
       renderSectionHeader={({ section }) => (
-        <View style={[styles.cardSides, styles.cardHeader, isPhone && styles.cardHeaderPhone, card]}>
+        <View style={[styles.cardSides, styles.cardHeader, compact && styles.cardHeaderPhone, card]}>
           {section.title ? (
             <View accessible accessibilityRole="header" accessibilityLabel={section.title}
-              style={[styles.heading, isPhone && styles.headingPhone]}>
+              style={[styles.heading, compact && styles.headingPhone]}>
               <Text style={[styles.section, { color: colors.text }]}>{section.title}</Text>
             </View>
           ) : null}
@@ -77,15 +98,25 @@ export function LibraryPage(props: LibraryPageProps) {
       )}
       renderSectionFooter={() => <View style={[styles.cardSides, styles.cardFooter, card]} />}
       renderItem={({ item, index, section }) => (
-        <LibraryRow
-          item={item}
-          colors={colors}
-          open={actions.open}
-          remove={actions.remove}
-          showDivider={index < section.data.length - 1}
-        />
+        <LibraryRow item={item} formatTime={formatTime} compact={compact} colors={colors}
+          open={actions.open} remove={actions.remove} showDivider={index < section.data.length - 1} />
       )}
     />
+  );
+}
+
+function LibraryHeader({ title, compact, colors, page, setPage }: {
+  title: string; compact: boolean; colors: typeof light; page?: HistoryPageData; setPage?: LibraryPageActions['setPage'];
+}) {
+  return (
+    <View style={[styles.pageHeader, compact && styles.pageHeaderPhone]}>
+      <View accessible accessibilityRole="header" accessibilityLabel={title}>
+        <Text style={[styles.title, compact && styles.titlePhone, { color: colors.text }]}>{title}</Text>
+      </View>
+      {page && page.count > 1 && setPage ? (
+        <HistoryPageControls page={page} setPage={setPage} colors={colors} />
+      ) : null}
+    </View>
   );
 }
 
@@ -111,9 +142,9 @@ function HistoryPageControls({
 
 type RowProps = { colors: typeof light; open?: (id: string) => void; remove?: (id: string) => void };
 
-function LibraryRow({
-  item, colors, open, remove, showDivider,
-}: RowProps & { item: LibraryItem; showDivider: boolean }) {
+const LibraryRow = memo(function LibraryRow({
+  item, colors, open, remove, showDivider, compact, formatTime,
+}: RowProps & { item: LibraryItem; showDivider: boolean; compact: boolean; formatTime?: (time: number) => string }) {
   const isVisit = 'visitTime' in item;
   const address = item.appURL;
   const initial = (historySiteLabel(address) ?? item.title).slice(0, 1);
@@ -122,14 +153,14 @@ function LibraryRow({
       style={[
         styles.cardSides,
         styles.row,
-        isPhone && styles.rowPhone,
+        compact && styles.rowPhone,
         { backgroundColor: colors.background, borderColor: colors.border },
         showDivider && styles.rowDivider,
       ]}
     >
       {isVisit ? (
-        <Text style={[styles.time, isPhone && styles.timePhone, { color: colors.secondary }]}>
-          {item.visitTimeLabel ?? new Date(item.visitTime).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+        <Text style={[styles.time, compact && styles.timePhone, { color: colors.secondary }]}>
+          {item.visitTimeLabel ?? formatTime?.(item.visitTime)}
         </Text>
       ) : null}
       <Pressable
@@ -147,20 +178,29 @@ function LibraryRow({
             </Text>
           </View>
         ) : null}
-        <View style={[styles.itemDetails, isPhone && styles.itemDetailsPhone]}>
-          <Text numberOfLines={1} ellipsizeMode="tail"
-            style={[styles.itemTitle, isPhone && styles.itemTitlePhone, { color: colors.text }]}>
-            {item.title}
-          </Text>
-          {address ? (
-            <Text numberOfLines={1} ellipsizeMode="middle"
-              style={[styles.url, isPhone && styles.urlPhone, { color: colors.secondary }]}>
-              {address}
-            </Text>
-          ) : null}
-        </View>
+        <ItemDetails item={item} colors={colors} compact={compact} />
       </Pressable>
-      <RemoveButton title={item.title} colors={colors} onPress={remove && (() => remove(item.id))} />
+      <RemoveButton compact={compact} title={item.title} colors={colors} onPress={remove && (() => remove(item.id))} />
+    </View>
+  );
+});
+
+function ItemDetails({ item, colors, compact }: { item: LibraryItem; colors: typeof light; compact: boolean }) {
+  const isVisit = 'visitTime' in item;
+  const address = item.appURL;
+  return (
+    <View style={[styles.itemDetails, compact && styles.itemDetailsPhone]}>
+      <Text numberOfLines={1} ellipsizeMode="tail"
+        style={[styles.itemTitle, compact && styles.itemTitlePhone,
+          isVisit && styles.historyTitle, isVisit && !compact && !!address && styles.sharedTitle, { color: colors.text }]}>
+        {item.title}
+      </Text>
+      {address ? (
+        <Text numberOfLines={1} ellipsizeMode="middle"
+          style={[styles.url, compact && styles.urlPhone, isVisit && compact && styles.stackedUrl, { color: colors.secondary }]}>
+          {address}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -173,14 +213,14 @@ const TRASH_ICON_URI = {
   dark: 'data:image/png;base64,' + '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',
 };
 
-function TrashIcon() {
-  const uri = useColorScheme() === 'dark' ? TRASH_ICON_URI.dark : TRASH_ICON_URI.light;
+function TrashIcon({ colors }: { colors: typeof light }) {
+  const uri = colors === dark ? TRASH_ICON_URI.dark : TRASH_ICON_URI.light;
   return <Image source={{ uri }} style={styles.trashIcon} resizeMode="contain" />;
 }
 
 function RemoveButton({
-  title, colors, onPress,
-}: { title: string; colors: typeof light; onPress?: () => void }) {
+  title, colors, onPress, compact,
+}: { compact: boolean; title: string; colors: typeof light; onPress?: () => void }) {
   return (
     <Pressable
       accessibilityLabel={`Remove ${title}`}
@@ -188,11 +228,11 @@ function RemoveButton({
       disabled={!onPress}
       onPress={onPress}
       style={({ pressed }) => [
-        styles.remove, isPhone && styles.removePhone, !onPress && styles.disabled,
+        styles.remove, compact && styles.removePhone, !onPress && styles.disabled,
         pressed && { backgroundColor: colors.pressed },
       ]}
     >
-      <TrashIcon />
+      <TrashIcon colors={colors} />
     </Pressable>
   );
 }
@@ -224,21 +264,17 @@ const styles = StyleSheet.create({
     flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center',
     gap: 8, borderRadius: 6, paddingHorizontal: 4, paddingVertical: 6,
   },
-  // Title and address share one line. The title is never shortened — the
-  // address gives up width first and ellipsizes in the middle so both its
-  // head and tail stay readable.
   itemDetails: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
   itemTitle: { fontSize: 14, fontWeight: '500', flexShrink: 0 },
+  historyTitle: { flexShrink: 1, minWidth: 0, maxWidth: '100%' },
+  sharedTitle: { maxWidth: '50%' },
+  stackedUrl: { maxWidth: '100%' },
   url: { fontSize: 12, flexGrow: 1, flexShrink: 1, minWidth: 0 },
   siteIcon: { width: 17, height: 17, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
   initial: { fontSize: 11, fontWeight: '600' },
   remove: { marginLeft: 8, paddingHorizontal: 8, paddingVertical: 8, borderRadius: 5 },
   trashIcon: { width: 14, height: 14 },
 
-  // iPhone-only overrides. The phone hosts the list under its own switcher, so
-  // the page uses tighter side gutters and stacks the title above the address.
-  // The address no longer competes with a non-shrinking title for one line,
-  // which is what pushed the earlier rows past the right edge.
   contentPhone: { paddingHorizontal: 16, paddingVertical: 16 },
   pageHeaderPhone: { marginBottom: 12 },
   titlePhone: { fontSize: 22 },
