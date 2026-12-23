@@ -27,11 +27,11 @@ internal static partial class Program
             typeof(BrowserTabStrip).GetMethod(method, PrivateInstance)!.Invoke(strip,
                 [new MouseEventArgs(button, 1, point.X, point.Y, 0)]);
         Mouse("OnMouseMove", MouseButtons.None, new Point(box.Left + 5, box.Top + 5));
-        VerifyBadgeSpacing(strip, editor, tab.Id, box);
+        VerifyBadgeSpacing(strip, editor, tab.Id);
         strip.UpdateSecurityState(tab.Id, tab.SecurityState);
         var expanded = strip.ActiveIconBounds;
-        if (expanded.Left != box.Left || expanded.Width <= box.Width || editor.Left < expanded.Right)
-            throw new InvalidOperationException("The address editor overlaps the expanded badge.");
+        if (expanded.Left != box.Left || editor.Left < expanded.Right)
+            throw new InvalidOperationException("The address editor overlaps the security badge.");
         var hit = false;
         void Selected(object? sender, BrowserTabRequestedEventArgs e) => hit = e.IdentityClick;
         strip.TabSelected += Selected;
@@ -66,15 +66,17 @@ internal static partial class Program
         }
     }
 
-    private static void VerifyBadgeSpacing(BrowserTabStrip strip, Control editor, Guid id, Rectangle icon)
+    private static void VerifyBadgeSpacing(BrowserTabStrip strip, Control editor, Guid id)
     {
         using var graphics = strip.CreateGraphics();
-        using var font = new Font(strip.Font.FontFamily, 7.5f, FontStyle.Bold);
-        var padding = BrowserTheme.Metrics.Scale(1, strip.DeviceDpi) + BrowserTheme.Metrics.Scale(8, strip.DeviceDpi);
+        using var font = new Font(strip.Font.FontFamily, 6.8f, FontStyle.Bold);
+        var iconWidth = BrowserTheme.Metrics.Scale(16, strip.DeviceDpi);
+        var gap = BrowserTheme.Metrics.Scale(4, strip.DeviceDpi);
+        var hPad = BrowserTheme.Metrics.Scale(4, strip.DeviceDpi);
         (State State, string Label)[] labels =
         [
-            (State.Trusted, "Safe"), (State.Fair, "Fair"), (State.Warning, "Alert"),
-            (State.Danger, "Danger"), (State.Unavailable, "Unavailable"), (State.Unknown, "Unknown")
+            (State.Trusted, "✓ Sealed"), (State.Fair, "* Accepted"), (State.Warning, "! Broken"),
+            (State.Danger, "! Danger"), (State.Unavailable, "Unavailable"), (State.Unknown, "Unknown")
         ];
         foreach (var (state, label) in labels)
         {
@@ -82,8 +84,9 @@ internal static partial class Program
             var expanded = strip.ActiveIconBounds;
             var width = TextRenderer.MeasureText(graphics, label, font, Size.Empty,
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
-            if (expanded.Left != icon.Left || expanded.Width != icon.Width + padding + width)
-                throw new InvalidOperationException($"{label} adds {expanded.Width - icon.Width - width}px of spacing, expected {padding}px.");
+            var expectedWidth = iconWidth + gap + width + 2 * hPad;
+            if (expanded.Width != expectedWidth)
+                throw new InvalidOperationException($"{label} has width {expanded.Width}px, expected {expectedWidth}px.");
             if (editor.Left < expanded.Right)
                 throw new InvalidOperationException($"The address editor covers {label}.");
         }
