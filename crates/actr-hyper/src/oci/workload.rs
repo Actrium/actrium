@@ -164,12 +164,12 @@ impl OciWorkload {
                 .all(|capability| config.allowed_capabilities.contains(capability)),
             "OCI deployment does not grant all required capabilities"
         );
-        ensure!(
-            !capabilities
-                .iter()
-                .any(|capability| capability == actr_pack::oci::GPU_CUDA),
-            "gpu.cuda requires the confidential accelerator runtime"
-        );
+        // A capability requests a device, not a hardware assurance claim.
+        // The confidential path is independently authorized; an ordinary VM
+        // needs an explicit operator grant for this exact verified archive.
+        if capabilities.iter().any(|c| c == actr_pack::oci::GPU_CUDA) {
+            actr_config::standard_cuda::authorize_vm(&package_digest)?;
+        }
         let stream_permissions = StreamPermissions::new(&config, &capabilities, policy.is_some())?;
         let privacy = package.privacy_contract()?;
         let resolved = actr_pack::deployment::resolve(

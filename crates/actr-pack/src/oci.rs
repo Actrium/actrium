@@ -33,7 +33,7 @@ pub const OCI_AMD64_PLATFORM: &str = "linux/amd64";
 pub const OCI_ARM64_PLATFORM: &str = "linux/arm64";
 pub const DATA_READ_ONLY: &str = "fs.data.read-only";
 pub const DATA_READ_WRITE: &str = "fs.data.read-write";
-/// Requires the independently authorized accelerator deployment path.
+/// CUDA device access only. Confidential compute admission belongs to the Verifier.
 pub const GPU_CUDA: &str = "gpu.cuda";
 pub const ACTR_RECEIVE: &str = "actr.receive";
 pub const STREAM_RECEIVE: &str = "actr.stream.receive";
@@ -138,6 +138,19 @@ pub(crate) fn validate_oci_manifest(manifest: &ActrPackageManifest) -> Result<()
                 "unknown or repeated OCI capability `{capability}`"
             )));
         }
+    }
+    if capabilities.contains(GPU_CUDA) {
+        require(
+            !oci.env.keys().any(|name| {
+                matches!(
+                    name.as_str(),
+                    "CUDA_VISIBLE_DEVICES"
+                        | "NVIDIA_VISIBLE_DEVICES"
+                        | "NVIDIA_DRIVER_CAPABILITIES"
+                )
+            }),
+            "GPU device visibility is controlled by the host",
+        )?;
     }
     require(
         !(capabilities.contains(DATA_READ_ONLY) && capabilities.contains(DATA_READ_WRITE)),

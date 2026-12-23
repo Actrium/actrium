@@ -27,6 +27,8 @@ pub(super) struct Launch {
     pub instance: String,
     pub image_lock: PathBuf,
     pub guest_log: bool,
+    #[serde(default)]
+    pub standard_cuda: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -92,6 +94,12 @@ pub fn supervisor_main() -> Result<()> {
         let _ = parent_lost.send(());
     });
 
+    // Hold the physical slot through cleanup even if the host exits early.
+    let _gpu = config
+        .standard_cuda
+        .as_deref()
+        .map(actr_config::standard_cuda::acquire)
+        .transpose()?;
     let result = start_and_wait(&config, parent);
     let clean = cleanup(&config);
     if clean.is_ok() {

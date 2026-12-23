@@ -877,8 +877,9 @@ async fn run(config: Config) -> Result<()> {
         {
             let client = client.clone();
             let url = probe_url.clone();
+            let template = config.oci_template.clone();
             inspector = Some(tokio::spawn(async move {
-                if let Err(error) = prepositioned::probe(client, url).await {
+                if let Err(error) = prepositioned::probe(client, url, template).await {
                     tracing::debug!(%error,"Local package inspection unavailable");
                 }
                 tokio::time::sleep(Duration::from_secs(3)).await;
@@ -2739,6 +2740,10 @@ async fn workload(
             http_terminals: deployment.http_terminals,
         };
         if let Some((_, oci)) = &mut oci_settings {
+            if deployment.pool_package_file.is_none() {
+                oci.allowed_capabilities
+                    .retain(|c| c != actr_pack::oci::GPU_CUDA);
+            }
             configure_oci_network(oci, &egress);
         }
         config["hyper"]["egress"] = serde_json::to_value(egress)?;

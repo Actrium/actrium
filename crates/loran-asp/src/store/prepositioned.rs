@@ -73,6 +73,12 @@ fn eligible(tx: &Transaction<'_>, pool: Uuid, peer: Option<&str>) -> Result<()> 
     Ok(())
 }
 
+/// Bound to the exact pool/digest pair previously inspected by the VM.
+pub(super) fn standard_gpu(tx: &Transaction<'_>, pool: Uuid, digest: &str) -> Result<bool> {
+    Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM pool_packages WHERE pool=?1 AND digest=?2 AND json_extract(item,'$.standard_gpu') IS NOT NULL)",
+        params![pool.to_string(),digest], |r|r.get(0))?)
+}
+
 pub(crate) fn lookup(
     tx: &Transaction<'_>,
     pool: Uuid,
@@ -305,6 +311,7 @@ mod tests {
         let digest = "b".repeat(64);
         let href = crate::protocol::prepositioned::package_url("https://afp.example", &digest)?;
         let metadata = Metadata {
+            standard_gpu: None,
             sha256: digest.clone(),
             size: 123,
             manifest: "fixture".into(),
@@ -312,6 +319,7 @@ mod tests {
             contracts: Default::default(),
         };
         let item = PoolPackage {
+            standard_gpu: None,
             size: metadata.size,
             pool_id: pool,
             href: href.clone(),
@@ -343,7 +351,42 @@ mod tests {
             "service_href":href,"pool_package_file":"model.actr","open_join":false,"profile_sequence":1,
             "cpu_millis":1000,"memory_bytes":1024,"storage_bytes":1024
         }))?;
-        store.register_checked(next.id, registered)?;
+        store.register_checked(next.id, registered.clone())?;
+        store.tx(|tx| {
+            assert!(!standard_gpu(tx, pool, &digest)?);
+            let gpu = crate::protocol::prepositioned::StandardGpu {
+                model: "NVIDIA H20".into(),
+                memory_mib: 97871,
+            };
+            let mut item = registered.item.clone();
+            item.standard_gpu = Some(gpu);
+            tx.execute(
+                "UPDATE pool_packages SET item=?1 WHERE pool=?2 AND digest=?3",
+                params![serde_json::to_string(&item)?, pool.to_string(), digest],
+            )?;
+            assert!(standard_gpu(tx, pool, &digest)?);
+            assert!(!standard_gpu(tx, Uuid::new_v4(), &digest)?);
+            let mut first = insert_service(tx, registered.package(), "first".into())?;
+            first.prepared_resources = Some(Resources {
+                cpu_millis: 1,
+                memory_bytes: 1,
+                storage_bytes: 1,
+            });
+            check_pool(tx, pool, &first)?;
+            first.pool_id = Some(pool);
+            save_service(tx, &first)?;
+            let mut second = insert_service(tx, registered.package(), "second".into())?;
+            second.prepared_resources = first.prepared_resources;
+            assert!(
+                check_pool(tx, pool, &second)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("GPU slot")
+            );
+            first.mark_deleted();
+            save_service(tx, &first)?;
+            check_pool(tx, pool, &second)
+        })?;
         assert!(store.tx(|tx| for_task(tx, pool, &task))?.is_some());
         task.pool_package_file = Some("substitute.actr".into());
         assert!(store.tx(|tx| for_task(tx, pool, &task)).is_err());
