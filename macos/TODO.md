@@ -34,7 +34,7 @@
 
 ### WP-D: Settings Enhancements (P2) → [Todo-D.md](./Todo-D.md)
 - D1. Cache/cookies clearing UI
-- D2. User-Agent switching UI
+- ~~D2. User-Agent switching UI~~ (won't do: no product scenario; the web view sends the system Safari UA)
 - D3. General settings tab
 
 ### WP-E: Ad Blocking (P2) → [Todo-E.md](./Todo-E.md)

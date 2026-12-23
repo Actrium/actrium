@@ -249,13 +249,23 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
 
     /// Actrium User-Agent string
     /// Format follows standard browser convention: Mozilla/5.0 (Platform) Engine/Version (Compatibility) Browser/Version Engine/Version
+    /// Matches the system Safari UA so sites like Google never show
+    /// "unsupported browser" warnings. Safari freezes the platform token at
+    /// "Intel Mac OS X 10_15_7" and the WebKit token at 605.1.15 on every Mac,
+    /// so only `Version/` follows the running macOS (via `safariVersion`).
     private static let userAgent: String = {
-        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-        let osVersion = ProcessInfo.processInfo.operatingSystemVersion
-        let osVersionString = "\(osVersion.majorVersion)_\(osVersion.minorVersion)_\(osVersion.patchVersion)"
-        // Match Safari's UA to avoid "unsupported browser" warnings from sites like Google
-        return "Mozilla/5.0 (Macintosh; Intel Mac OS X \(osVersionString)) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15"
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let version = safariVersion(macOSMajor: os.majorVersion, minor: os.minorVersion)
+        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(version) Safari/605.1.15"
     }()
+
+    /// Safari version that ships with a given macOS release.
+    /// macOS 11–15 ship Safari 14–18; from macOS 26 Safari shares the OS
+    /// version number.
+    static func safariVersion(macOSMajor major: Int, minor: Int) -> String {
+        let safariMajor = major >= 26 ? major : major + 3
+        return "\(safariMajor).\(minor)"
+    }
 
     override init() {
         let config = WKWebViewConfiguration()
