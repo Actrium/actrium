@@ -5,7 +5,7 @@ use actr_protocol::{ActrError, ActrId, ActrResult, ActrType, MetadataEntry};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{
         Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -98,9 +98,9 @@ pub(crate) struct Topology {
     // calls (such as a bare `tokio::spawn` without bound context) must fail
     // closed instead of silently degrading to standalone traffic.
     constrained: AtomicBool,
-    // Spontaneous events have no RPC context. Remember the graph for that
-    // particular remote instance, never a node-wide "last request".
-    peers: Mutex<HashMap<ActrId, Arc<Graph>>>,
+    // Detect a missing graph on later incoming traffic from a constrained peer.
+    // Never use a peer's last graph to authorize a new outgoing invocation.
+    peers: Mutex<HashSet<ActrId>>,
     calls: Mutex<Calls>,
     pub(crate) tracks: Mutex<HashMap<(ActrId, String), String>>,
 }
@@ -171,15 +171,32 @@ impl Topology {
         }
     }
 
-    pub(crate) fn outbound(
+    pub(crate) fn peer_type(&self, target: &ActrId) -> Option<ActrType> {
+        self.identity.get()?.1.get(target)
+    }
+
+    /// Check the exact snapshot that will be put on the wire. The caller must
+    /// supply a type from a verified channel, peer registry or signed binding.
+    pub(crate) fn authorize_outbound(
         &self,
-        target: &ActrId,
-        inherited: Option<&Arc<Graph>>,
-    ) -> Option<Arc<Graph>> {
-        self.inherited()
-            .or_else(|| inherited.cloned())
-            .or_else(|| self.current())
-            .or_else(|| self.peers.lock().unwrap().get(target).cloned())
+        graph: &Graph,
+        target: &ActrType,
+        reply: bool,
+    ) -> ActrResult<()> {
+        let (local, _) = self.identity.get().ok_or_else(denied)?;
+        let remote = name(target);
+        let edge = if reply {
+            (remote, local.clone())
+        } else {
+            (local.clone(), remote)
+        };
+        if !graph.0.contains(&edge) {
+            tracing::warn!(target: "actr_topology", direction = "outbound",
+                source_type = %edge.0, target_type = %edge.1, reply,
+                "topology denied before dispatch");
+            return Err(denied());
+        }
+        Ok(())
     }
 
     // A stream may start before the RPC response or race it on another lane.
@@ -218,8 +235,7 @@ impl Topology {
     ) -> ActrResult<Option<Arc<Graph>>> {
         let Some(graph) = graph else {
             // Unrelated standalone Actrs keep their existing transport.
-            if reply || self.tab.get().is_some() || self.peers.lock().unwrap().contains_key(sender)
-            {
+            if reply || self.tab.get().is_some() || self.peers.lock().unwrap().contains(sender) {
                 return Err(denied());
             }
             return Ok(None);
@@ -241,10 +257,7 @@ impl Topology {
         let graph = Arc::new(graph);
         self.constrained.store(true, Ordering::Release);
         if self.tab.get().is_none() && !reply {
-            self.peers
-                .lock()
-                .unwrap()
-                .insert(sender.clone(), graph.clone());
+            self.peers.lock().unwrap().insert(sender.clone());
         }
         Ok(Some(graph))
     }

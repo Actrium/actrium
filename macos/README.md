@@ -35,6 +35,22 @@ hoc identities rather than silently producing an interactive unsigned app.
 Changing from an old ad hoc build to a signed build can still require one-time
 authorization of the existing Realm credential.
 
+### Text-only Debug builds without a shared attachment cache
+
+When macOS prompts for access to an application group owned by another
+signing team, the Host may wait in the attachment cache lock during renderer
+startup. For a text-only test, add this line to a local Xcode build settings
+file and point `XCODE_XCCONFIG_FILE` at it before running `npm run build:macos`.
+
+```xcconfig
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) ACTRIUM_NO_SHARED_ATTACHMENT_CACHE
+```
+
+Use this file only with the Debug configuration. The Host skips attachment
+cache recovery and passes no shared cache directory to new renderers.
+Use the normal build for testing attachments. This flag does not isolate
+the browser profile or change Keychain access.
+
 Guest local storage uses SQLCipher and a per-profile key in the macOS login
 Keychain. Keep the Host's signing identity stable so macOS grants the rebuilt
 app access to the existing key. A different signing identity may require

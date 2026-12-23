@@ -734,6 +734,86 @@ async fn cancelled_call_after_local_consumption_is_not_retryable() {
     ));
 }
 
+#[tokio::test(start_paused = true)]
+async fn topology_disabled_dependency_never_reaches_the_sender_transport() {
+    let transport = Arc::new(HostTransport::new());
+    let ctx = runtime_context_with_host_transport(ActrId::default(), transport.clone());
+    let service = actr_type("example.com", "Inference", "1");
+    let search = actr_type("example.com", "Search", "2");
+    let peer = ActrId {
+        serial_number: 7,
+        ..Default::default()
+    };
+    let target = Dest::Peer(peer.clone());
+    let peers = crate::lifecycle::node::PeerTypes::default();
+    let topology = &ctx.data_chunk_registry.topology;
+    topology.init(&service, peers.clone());
+    let tab = Arc::new(crate::topology::TabTopology::new(vec![(
+        service,
+        search.clone(),
+    )]));
+    let full = tab.edges();
+    assert!(topology.tab.set(tab.clone()).is_ok());
+    // A peer ID alone is not evidence of a type. The mock has no handshake.
+    assert!(matches!(
+        ctx.tell(&target, TimeoutRequest::default()).await,
+        Err(ActrError::PermissionDenied(_))
+    ));
+    peers.record(peer, search);
+    let route = "example.Search.Query";
+    let payload = Bytes::from_static(b"synthetic query");
+    let reliable = PayloadType::RpcReliable;
+    let lane = transport.get_lane(reliable, None).await.unwrap();
+    for _ in 0..2 {
+        tab.select(vec![]).unwrap();
+        let dispatch = OnceLock::new();
+        let deadline = crate::transport::RpcDeadline::from_timeout_ms(1000).unwrap();
+        let call = ctx
+            .call_raw_with_deadline(
+                &target,
+                route.into(),
+                reliable,
+                payload.clone(),
+                deadline,
+                Some(&dispatch),
+            )
+            .await;
+        assert!(matches!(call, Err(ActrError::PermissionDenied(_))));
+        assert!(dispatch.get().is_none());
+        assert!(matches!(
+            ctx.tell_raw(&target, route.into(), reliable, payload.clone())
+                .await,
+            Err(ActrError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            ctx.tell(&target, TimeoutRequest::default()).await,
+            Err(ActrError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            ctx.send_data_chunk(&target, DataChunk::default(), PayloadType::StreamReliable)
+                .await,
+            Err(ActrError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            ctx.wire_track(&target, "video").await,
+            Err(ActrError::PermissionDenied(_))
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), lane.recv_envelope())
+                .await
+                .is_err()
+        );
+        tab.select(full.clone()).unwrap();
+        ctx.tell_raw(&target, route.into(), reliable, payload.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            lane.recv_envelope().await.unwrap().payload.as_ref(),
+            Some(&payload)
+        );
+    }
+}
+
 #[tokio::test]
 async fn topology_root_uses_current_selection_but_nested_tell_keeps_the_request_graph() {
     let transport = Arc::new(HostTransport::new());
@@ -750,6 +830,15 @@ async fn topology_root_uses_current_selection_but_nested_tell_keeps_the_request_
         (b.clone(), c),
     ]));
     let registry = &front.data_chunk_registry.topology;
+    let peers = crate::lifecycle::node::PeerTypes::default();
+    peers.record(
+        ActrId {
+            serial_number: 2,
+            ..Default::default()
+        },
+        b.clone(),
+    );
+    registry.init(&a, peers);
     assert!(registry.tab.set(tab.clone()).is_ok());
     let mut nested = front.clone();
     nested.topology = registry.current();

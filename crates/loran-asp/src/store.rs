@@ -1,5 +1,6 @@
 pub mod accelerator;
 pub(crate) mod authority;
+pub mod discovery;
 mod local_release;
 pub(crate) use local_release::FixedState;
 
@@ -3829,6 +3830,122 @@ mod tests {
         )?;
         assert_eq!(store.service(primary)?.lease_id, Some(contender));
         assert!(store.operations()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn discovery_reads_only_the_live_deployed_dependency() -> Result<()> {
+        use actr_protocol::{app_profile::AppPackageSelection, managed_egress::ManagedActrBinding};
+        let (dir, store, _, [primary, child]) = application_fixture()?;
+        let realm = "test@example.com";
+        let primary_id = "1.test@example.com";
+        let child_id = "2.test@example.com";
+        let replica_id = "3.test@example.com";
+        let mut parent = store.service(primary)?;
+        let mut worker = store.service(child)?;
+        let selected: AppPackageSelection = serde_json::from_value(serde_json::json!({
+            "front_package":"front","primary_package":"qwen",
+            "packages":{
+                "front":{"href":"https://example.com/f","type":"publisher.example/Front@1.0.0","sha256":"f".repeat(64),"dependencies":{"service":"qwen"}},
+                "qwen":{"href":"https://example.com/q","type":parent.package.service.actor_type,"sha256":parent.package.service.sha256,"dependencies":{"search":"worker"}},
+                "worker":{"href":"https://example.com/w","type":worker.package.service.actor_type,"sha256":worker.package.service.sha256}
+            }
+        }))?;
+        let operation = Uuid::new_v4();
+        for (service, id) in [(&mut parent, primary_id), (&mut worker, child_id)] {
+            service.inline_operation = Some(operation);
+            service.realm = Some(realm.into());
+            service.state = "running".into();
+            service.actr_id = Some(id.into());
+            service.observed = Some(ObservedWorkload {
+                sample: WorkloadObservation {
+                    service_id: service.id,
+                    revision: service.revision,
+                    health: WorkloadHealth::Ready,
+                    reason: None,
+                },
+                received_at: now(),
+            });
+            service.deployment = Some(deployment_fixture(service));
+            service.application = Some(Application {
+                signed_profile: None,
+                generate_peer_acl: true,
+                dependencies: BTreeMap::new(),
+                agent_redeems_invite: true,
+            });
+        }
+        parent
+            .application
+            .as_mut()
+            .unwrap()
+            .dependencies
+            .insert("search".into(), child);
+        parent.deployment.as_mut().unwrap().dependencies.insert(
+            "search".into(),
+            ManagedActrBinding {
+                target: child_id.into(),
+                package_sha256: worker.package.service.sha256.clone(),
+                actr_type: worker.package.service.actor_type.clone(),
+            },
+        );
+        let mut replica = worker.clone();
+        replica.id = Uuid::new_v4();
+        replica.actr_id = Some(replica_id.into());
+        replica.observed.as_mut().unwrap().sample.service_id = replica.id;
+        store.tx(|tx| {
+            save_service(tx, &parent)?;
+            save_service(tx, &worker)?;
+            tx.execute(
+                "INSERT INTO services(id,document) VALUES (?1,?2)",
+                params![replica.id.to_string(), serde_json::to_string(&replica)?],
+            )?;
+            Ok(())
+        })?;
+        let read = |id, version, selection| {
+            discovery::bindings(&dir.path().join("asp.db"), realm, id, version, selection)
+        };
+        assert_eq!(
+            read(primary_id, 1, &selected)?,
+            BTreeMap::from([("worker".into(), child_id.into())])
+        );
+        assert!(read(replica_id, 1, &selected)?.is_empty());
+        assert!(read(primary_id, 2, &selected)?.is_empty());
+        let mut broken = selected.clone();
+        broken
+            .packages
+            .get_mut("qwen")
+            .unwrap()
+            .dependencies
+            .clear();
+        assert!(read(primary_id, 1, &broken)?.is_empty());
+        let mut wrong = selected.clone();
+        wrong.packages.get_mut("worker").unwrap().sha256 = "b".repeat(64);
+        assert!(read(primary_id, 1, &wrong)?.is_empty());
+        for change in [
+            "replaced",
+            "expired",
+            "revision",
+            "unhealthy",
+            "other_app",
+            "deleted",
+        ] {
+            let mut changed = worker.clone();
+            match change {
+                "replaced" => changed.actr_id = Some("4.test@example.com".into()),
+                "expired" => {
+                    changed.observed.as_mut().unwrap().received_at =
+                        now() - WORKLOAD_HEALTH_TTL_SECONDS
+                }
+                "revision" => changed.revision += 1,
+                "unhealthy" => {
+                    changed.observed.as_mut().unwrap().sample.health = WorkloadHealth::NotReady
+                }
+                "other_app" => changed.inline_operation = Some(Uuid::new_v4()),
+                _ => changed.mark_deleted(),
+            }
+            store.tx(|tx| save_service(tx, &changed))?;
+            assert!(read(primary_id, 1, &selected)?.is_empty(), "{change}");
+        }
         Ok(())
     }
 

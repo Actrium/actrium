@@ -204,31 +204,16 @@ async fn topology_attached_forwarder_inherits_each_request_on_the_same_session()
     );
     assert_eq!(forwarder.hits.load(Ordering::SeqCst), 1);
 
-    assert_eq!(
-        upstream
-            .call(
-                "echo",
-                READ,
-                b"tell:blocked".to_vec(),
-                Duration::from_secs(10)
-            )
-            .await
-            .unwrap(),
-        b"told"
-    );
-    assert_eq!(forwarder.hits.load(Ordering::SeqCst), 2);
-    assert_eq!(
-        upstream
-            .call(
-                "echo",
-                READ,
-                b"chunk:blocked".to_vec(),
-                Duration::from_secs(10)
-            )
-            .await
-            .unwrap(),
-        b"chunked"
-    );
+    // Sender-side denial is synchronous even for one-way messages.
+    for payload in [b"tell:blocked".as_slice(), b"chunk:blocked"] {
+        let result = upstream
+            .call("echo", READ, payload.to_vec(), Duration::from_secs(10))
+            .await;
+        assert!(
+            matches!(result, Err(actr_protocol::ActrError::PermissionDenied(_))),
+            "{result:?}"
+        );
+    }
     assert_eq!(forwarder.hits.load(Ordering::SeqCst), 3);
 
     // Unbound calls outside an invocation on a topology-constrained service
@@ -635,30 +620,16 @@ async fn topology_attached_forwarder_preserves_graph_across_tokio_spawn() {
         assert_eq!(forwarder.hits.load(Ordering::SeqCst), index + 1);
     }
 
-    assert_eq!(
-        upstream
-            .call(
-                "echo",
-                READ,
-                b"tell:spawn-blocked".to_vec(),
-                Duration::from_secs(10)
-            )
-            .await
-            .unwrap(),
-        b"told"
-    );
-    assert_eq!(
-        upstream
-            .call(
-                "echo",
-                READ,
-                b"chunk:spawn-blocked".to_vec(),
-                Duration::from_secs(10)
-            )
-            .await
-            .unwrap(),
-        b"chunked"
-    );
+    // Sender-side denial is synchronous even for one-way messages.
+    for payload in [b"tell:spawn-blocked".as_slice(), b"chunk:spawn-blocked"] {
+        let result = upstream
+            .call("echo", READ, payload.to_vec(), Duration::from_secs(10))
+            .await;
+        assert!(
+            matches!(result, Err(actr_protocol::ActrError::PermissionDenied(_))),
+            "{result:?}"
+        );
+    }
     assert_eq!(forwarder.hits.load(Ordering::SeqCst), 9);
 
     // 2. Selecting both A -> B and B -> C allows explicitly bound spawned calls,

@@ -10,6 +10,7 @@ export type InstanceLookup = {
   actrType: string;
   actrIds: string[];
   limitReached: boolean;
+  managedBinding?: boolean;
   errorMessage?: string;
 };
 

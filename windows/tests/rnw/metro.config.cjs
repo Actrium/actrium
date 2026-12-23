@@ -2,7 +2,6 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '../../..');
 const shared = require(path.join(root, 'packages/actrium/metro.config.js'));
-const graphviz = path.join(root, 'windows/rnw/guest-graphviz-native.js');
 const modules = path.resolve(process.cwd(), 'node_modules');
 const { getDefaultConfig, mergeConfig } = require(require.resolve('@react-native/metro-config', {
   paths: [process.cwd()],
@@ -28,12 +27,6 @@ module.exports = mergeConfig(defaults, {
       }
       if (platform === 'windows' && name === '@goaskaway/supramark-core') {
         return context.resolveRequest(context, '@goaskaway/supramark-core/rn', platform);
-      }
-      if (platform === 'windows' && name === '@goaskaway/graphviz-anywhere-rn' && context.originModulePath !== graphviz) {
-        return { type: 'sourceFile', filePath: graphviz };
-      }
-      if (platform === 'windows' && (name === 'react-native-svg' || name === 'react-native-svg/lib/commonjs/xml')) {
-        return { type: 'sourceFile', filePath: path.join(shared.projectRoot, 'src/runtime-host/guest-diagram-svg.js') };
       }
       if (platform === 'windows' && name === './guest-svg-renderer') {
         return { type: 'sourceFile', filePath: path.join(root, 'windows/rnw/GuestSvg.tsx') };

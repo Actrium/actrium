@@ -513,6 +513,10 @@ impl ActriumPeerSession {
         let state = self.state.lock().await.clone();
         let now = now_secs();
         Self::ensure_usable(&state, now)?;
+        if let Some(graph) = graph.as_deref() {
+            self.topology
+                .authorize_outbound(graph, &state.channel.peer_actr_type, false)?;
+        }
         let mut request = BusinessRequest {
             session_id: state.session_id,
             lease_epoch: state.lease_epoch,
@@ -634,6 +638,10 @@ impl ActriumPeerSession {
         let state = self.state.lock().await.clone();
         let now = now_secs();
         Self::ensure_usable(&state, now)?;
+        if let Some(graph) = graph.as_deref() {
+            self.topology
+                .authorize_outbound(graph, &state.channel.peer_actr_type, false)?;
+        }
         let request_id = format!("{}:{}", chunk.stream_id, chunk.sequence);
         let mut request = BusinessRequest {
             session_id: state.session_id,

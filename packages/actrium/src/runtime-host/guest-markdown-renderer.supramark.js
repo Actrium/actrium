@@ -38,11 +38,13 @@ function useMarkdownSelection() {
   return selection;
 }
 
-function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, onOpenHtmlPage, onPreviewError }) {
+function MarkdownDocument({
+  createMessageScheduler, markdown, sourceState, theme, paddingHorizontal, onOpenHtmlPage, onPreviewError,
+}) {
   const selection = useMarkdownSelection();
   const onCopyCode = useCopyCode();
   const openPage = useHtmlPageHandler(onOpenHtmlPage);
-  const scheduleDocumentParse = useMemo(createIndependentMessageScheduler, []);
+  const scheduleDocumentParse = useMemo(createMessageScheduler, [createMessageScheduler]);
   const styles = useMemo(() => (
     paddingHorizontal === undefined ? undefined : { root: { paddingHorizontal } }
   ), [paddingHorizontal]);
@@ -52,7 +54,11 @@ function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, onO
     onOpenHtmlPage={openPage} onError={onPreviewError} containerRenderers={containerRenderers} />;
 }
 
-export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant, onOpenHtmlPage, onPreviewError }) {
+export function GuestMarkdown({
+  createMessageScheduler = createIndependentMessageScheduler,
+  markdown, sourceState = 'streaming', theme, paddingHorizontal, variant,
+  onOpenHtmlPage, onPreviewError,
+}) {
   if (typeof markdown !== 'string' || (variant !== 'error' && markdown.length > 64 * 1024)) {
     return <Text>Invalid Markdown source.</Text>;
   }
@@ -70,9 +76,13 @@ export function Supramark({ markdown, sourceState = 'streaming', theme, paddingH
     {variant === 'error' ? (
       <Text selectable style={{ paddingHorizontal, color: dark ? '#f5f5f5' : '#191a1d' }}>{markdown}</Text>
     ) : (
-      <MarkdownDocument markdown={markdown} sourceState={sourceState}
+      <MarkdownDocument createMessageScheduler={createMessageScheduler} markdown={markdown} sourceState={sourceState}
         theme={dark ? 'dark' : 'light'} paddingHorizontal={paddingHorizontal}
         onOpenHtmlPage={onOpenHtmlPage} onPreviewError={onPreviewError} />
     )}
   </InitialScrollContent>;
+}
+
+export function Supramark(props) {
+  return <GuestMarkdown {...props} createMessageScheduler={createIndependentMessageScheduler} />;
 }

@@ -115,6 +115,7 @@ pub(super) fn wire_code(code: Option<&str>) -> &'static str {
         Some("POLICY_UNSUPPORTED") => "POLICY_UNSUPPORTED",
         Some("MEMBERS_UNCONFIRMED") => "MEMBERS_UNCONFIRMED",
         Some("MEMBER_ASSURANCE_UNAVAILABLE") => "MEMBER_ASSURANCE_UNAVAILABLE",
+        Some(actr_protocol::verifier::BINDING_UNSUPPORTED) => BINDING_UNSUPPORTED,
         Some(NOT_CONFIGURED) => NOT_CONFIGURED,
         Some(TRUST_INVALID) => TRUST_INVALID,
         Some(CHANGED) => CHANGED,
@@ -124,6 +125,48 @@ pub(super) fn wire_code(code: Option<&str>) -> &'static str {
 }
 
 impl ActrRef {
+    /// Inspect one managed dependency of the currently connected primary.
+    /// This does not populate the signaling route cache or prepare a channel to the child.
+    pub async fn profile_binding(
+        &self,
+        service: &actr_protocol::ActrId,
+        target: &actr_protocol::ActrType,
+    ) -> Result<Option<actr_protocol::ActrId>, VerifierError> {
+        let client = self
+            .shared
+            .verifier
+            .get()
+            .ok_or(VerifierError(NOT_CONFIGURED))?;
+        let identity = identity(&self.shared).await?;
+        if service.realm != self.actr_id().realm || service.to_string_repr() == identity.id {
+            return Err(VerifierError(CHANGED));
+        }
+        let response: GetProfileBindingResponse = client
+            .send(
+                &self.shared,
+                &identity,
+                BINDING_PATH,
+                GetProfileBindingRequest {
+                    policy_digest: client.policy()?,
+                    scope: Some(ProfileServiceScope {
+                        service_actr_id: service.to_string_repr(),
+                        profile_sequence: client.binding.profile_sequence,
+                    }),
+                    target_type: target.to_program_identity(),
+                },
+            )
+            .await?;
+        response
+            .actr_id
+            .map(|raw| {
+                canonical_actr_id(&raw)
+                    .ok()
+                    .filter(|id| id.realm == service.realm && id != service && raw != identity.id)
+                    .ok_or(VerifierError(INVALID))
+            })
+            .transpose()
+    }
+
     /// Query the current Front, connected Service and discovered candidates using
     /// the running Front's credential. The response exposes only verified claims.
     pub async fn application_assurance(
@@ -254,6 +297,17 @@ impl ActrRef {
         id: &str,
         digest_hex: &str,
     ) -> Result<ActrAssuranceDetail, VerifierError> {
+        self.scoped_actr_assurance_detail(expected_front, None, id, digest_hex)
+            .await
+    }
+
+    pub async fn scoped_actr_assurance_detail(
+        &self,
+        expected_front: &str,
+        service: Option<String>,
+        id: &str,
+        digest_hex: &str,
+    ) -> Result<ActrAssuranceDetail, VerifierError> {
         let client = self
             .shared
             .verifier
@@ -274,6 +328,10 @@ impl ActrRef {
                     policy_digest: client.policy()?,
                     expected_state_digest: Some(digest.to_vec().into()),
                     include_state_data: true,
+                    scope: service.map(|service_actr_id| ProfileServiceScope {
+                        service_actr_id,
+                        profile_sequence: client.binding.profile_sequence,
+                    }),
                 },
             )
             .await?;
@@ -322,6 +380,17 @@ impl ActrRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binding_support_is_never_inferred_from_a_generic_failure() {
+        assert_eq!(wire_code(Some(BINDING_UNSUPPORTED)), BINDING_UNSUPPORTED);
+        assert_eq!(
+            wire_code(Some("EVIDENCE_UNAVAILABLE")),
+            "EVIDENCE_UNAVAILABLE"
+        );
+        assert_eq!(wire_code(Some("NOT_FOUND")), UNAVAILABLE);
+        assert_eq!(wire_code(None), UNAVAILABLE);
+    }
 
     #[test]
     fn review_status_uses_protocol_names_and_preserves_missing_evidence() {

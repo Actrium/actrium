@@ -1727,8 +1727,12 @@ async fn scoped_actr_call(
 fn stream_callback_host_abi(
     registration: &crate::context::RuntimeContext,
 ) -> crate::workload::HostAbiFn {
-    let ctx = registration.stream_callback_context();
-    Arc::new(move |pending| Box::pin(stream_callback_host_operation_handler(ctx.clone(), pending)))
+    let scope = registration.stream_callback_scope();
+    let ctx = registration.clone();
+    Arc::new(move |pending| {
+        let operation = stream_callback_host_operation_handler(ctx.clone(), pending);
+        Box::pin(crate::topology::INVOCATION_GRAPH.scope(scope.clone(), operation))
+    })
 }
 
 async fn stream_callback_host_operation_handler(

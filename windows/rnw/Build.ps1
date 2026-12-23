@@ -53,7 +53,7 @@ $buildBundle = $true
 if ($Incremental) {
     $nativeInputs = @('windows/rnw/Build.ps1', 'windows/rnw/SupramarkNative.psd1', 'windows/rnw/native', 'windows/rnw/patches', 'packages/actrium/package.json', 'packages/keel/native',
         'examples/keel/windows-demo/windows/KeelSandboxNative')
-    $bundleInputs = @('windows/rnw', 'windows/tests/rnw/metro.config.cjs', 'package.json', 'pnpm-lock.yaml',
+    $bundleInputs = @('windows/rnw', 'windows/tests/rnw/metro.config.cjs', 'scripts/actrium/metro', 'package.json', 'pnpm-lock.yaml',
         'pnpm-workspace.yaml', 'packages/actrium', 'packages/actrium-app-sdk', 'packages/actrium-runtime-host',
         'packages/actrium-browser-model', 'packages/actrium-platform', 'packages/keel')
     $nativeFingerprint = "${VisualStudio}:${WindowsSdkVersion}:$(Get-SourceFingerprint $nativeInputs)"
