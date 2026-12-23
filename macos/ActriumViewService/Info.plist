@@ -2,20 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleDisplayName</key>
-	<string>ActriumRenderer</string>
-	<key>CFBundlePackageType</key>
-	<string>APPL</string>
-	<key>LSBackgroundOnly</key>
-	<true/>
-	<key>LSUIElement</key>
-	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Use the microphone when you start speech recognition in an Actrium app.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Convert speech to text using Apple Speech Recognition, which may process audio on Apple servers.</string>
 	<key>RCTNewArchEnabled</key>
 	<true/>
 </dict>

@@ -122,15 +122,11 @@
 		};
 		B3E458B22EC731A40014D74C /* ActriumTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = ActriumTests;
 			sourceTree = "<group>";
 		};
 		B3E458BC2EC731A40014D74C /* ActriumUITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = ActriumUITests;
 			sourceTree = "<group>";
 		};
@@ -361,10 +357,10 @@
 			mainGroup = B3E458972EC731A30014D74C;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				1A2B3C4D5E6F7890ABCD0005 /* XCLocalSwiftPackageReference "ActriumIPC" */,
-				AB00110022003300AA00BB05 /* XCLocalSwiftPackageReference "ActriumCore" */,
-				AA00110022003300AA00BB05 /* XCLocalSwiftPackageReference "ActriumVault" */,
-				5C0B1A2D3E4F506172830003 /* XCLocalSwiftPackageReference "actr-swift" */,
+				1A2B3C4D5E6F7890ABCD0005 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumIPC" */,
+				AB00110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumCore" */,
+				AA00110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumVault" */,
+				5C0B1A2D3E4F506172830003 /* XCLocalSwiftPackageReference "../packages/actr-swift" */,
 				B3E78A272F02AF3B001F9589 /* XCRemoteSwiftPackageReference "Highlightr" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -422,9 +418,13 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-ActriumTests/Pods-ActriumTests-frameworks-${CONFIGURATION}-input-files.xcfilelist",
 			);
+			inputPaths = (
+			);
 			name = "[CP] Embed Pods Frameworks";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-ActriumTests/Pods-ActriumTests-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -439,9 +439,13 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-ActriumRenderer/Pods-ActriumRenderer-frameworks-${CONFIGURATION}-input-files.xcfilelist",
 			);
+			inputPaths = (
+			);
 			name = "[CP] Embed Pods Frameworks";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-ActriumRenderer/Pods-ActriumRenderer-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -478,9 +482,13 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-ActriumRenderer/Pods-ActriumRenderer-resources-${CONFIGURATION}-input-files.xcfilelist",
 			);
+			inputPaths = (
+			);
 			name = "[CP] Copy Pods Resources";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-ActriumRenderer/Pods-ActriumRenderer-resources-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -495,9 +503,13 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-ActriumTests/Pods-ActriumTests-resources-${CONFIGURATION}-input-files.xcfilelist",
 			);
+			inputPaths = (
+			);
 			name = "[CP] Copy Pods Resources";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-ActriumTests/Pods-ActriumTests-resources-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -547,6 +559,22 @@
 			shellScript = "set -e\nif [ \"$CONFIGURATION\" = \"Debug\" ]; then\n  DEV_FLAG=\"--dev\"\nelse\n  DEV_FLAG=\"\"\nfi\n\"${SRCROOT}/scripts/bundle-actrium-runtime.sh\" --target system $DEV_FLAG\nRENDERER_RESOURCES=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\nmkdir -p \"$RENDERER_RESOURCES\"\ncp \"${SRCROOT}/Actrium/Resources/system.jsbundle\" \"$RENDERER_RESOURCES/system.jsbundle\"\n";
 			showEnvVarsInLog = 0;
 		};
+		B3AAAA002F4800000000AAAB /* Generate Host Capability Catalog */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Generate Host Capability Catalog";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/host-capability-catalog.json",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"${SRCROOT}/scripts/generate-host-capability-catalog.sh\" \"${SCRIPT_OUTPUT_FILE_0}\"";
+		};
 		CBA3BCE34D80E77B0AABEFD0 /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
@@ -569,21 +597,6 @@
 			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
 			showEnvVarsInLog = 0;
 		};
-		B3AAAA002F4800000000AAAB /* Generate Host Capability Catalog */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			name = "Generate Host Capability Catalog";
-			outputPaths = (
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/host-capability-catalog.json",
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/bash;
-			shellScript = "\"${SRCROOT}/scripts/generate-host-capability-catalog.sh\" \"${SCRIPT_OUTPUT_FILE_0}\"";
-		};
-
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -653,7 +666,11 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ActriumViewService/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = ActriumRenderer;
+				INFOPLIST_KEY_LSBackgroundOnly = YES;
+				INFOPLIST_KEY_LSUIElement = YES;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Use the microphone when you start speech recognition in an Actrium app.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Convert speech to text using Apple Speech Recognition, which may process audio on Apple servers.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -667,7 +684,7 @@
 					"-weak_framework",
 					AppIntents,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.actro.renderer;
+				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.macos.renderer;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				SKIP_INSTALL = YES;
@@ -697,7 +714,11 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ActriumViewService/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = ActriumRenderer;
+				INFOPLIST_KEY_LSBackgroundOnly = YES;
+				INFOPLIST_KEY_LSUIElement = YES;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Use the microphone when you start speech recognition in an Actrium app.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Convert speech to text using Apple Speech Recognition, which may process audio on Apple servers.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -711,7 +732,7 @@
 					"-weak_framework",
 					AppIntents,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.actro.renderer;
+				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.macos.renderer;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				SKIP_INSTALL = YES;
@@ -783,10 +804,7 @@
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
-				OTHER_LDFLAGS = (
-					"$(inherited)",
-					" ",
-				);
+				OTHER_LDFLAGS = "$(inherited)  ";
 				REACT_NATIVE_PATH = "${PODS_ROOT}/../../packages/actrium/node_modules/react-native-macos";
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
@@ -847,10 +865,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 26.1;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
-				OTHER_LDFLAGS = (
-					"$(inherited)",
-					" ",
-				);
+				OTHER_LDFLAGS = "$(inherited)  ";
 				REACT_NATIVE_PATH = "${PODS_ROOT}/../../packages/actrium/node_modules/react-native-macos";
 				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;
@@ -877,7 +892,10 @@
 				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Actrium/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Actrium;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Use the microphone when you start speech recognition in an Actrium app.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Convert speech to text using Apple Speech Recognition, which may process audio on Apple servers.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -888,7 +906,7 @@
 					"-weak_framework",
 					AppIntents,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.actro;
+				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.macos;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -918,7 +936,10 @@
 				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Actrium/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Actrium;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Use the microphone when you start speech recognition in an Actrium app.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Convert speech to text using Apple Speech Recognition, which may process audio on Apple servers.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -929,7 +950,7 @@
 					"-weak_framework",
 					AppIntents,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.actro;
+				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.macos;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -952,7 +973,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.1;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.actro.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.macos.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -974,7 +995,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.1;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.actro.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.macos.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -993,7 +1014,7 @@
 				DEVELOPMENT_TEAM = 7EARH3U976;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.actro.uitests;
+				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.macos.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -1012,7 +1033,7 @@
 				DEVELOPMENT_TEAM = 7EARH3U976;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.actro.uitests;
+				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.macos.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -1074,19 +1095,19 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		1A2B3C4D5E6F7890ABCD0005 /* XCLocalSwiftPackageReference "ActriumIPC" */ = {
+		1A2B3C4D5E6F7890ABCD0005 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumIPC" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "../packages/actrium-platform/apple/ActriumIPC";
 		};
-		5C0B1A2D3E4F506172830003 /* XCLocalSwiftPackageReference "actr-swift" */ = {
+		5C0B1A2D3E4F506172830003 /* XCLocalSwiftPackageReference "../packages/actr-swift" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "../packages/actr-swift";
 		};
-		AA00110022003300AA00BB05 /* XCLocalSwiftPackageReference "ActriumVault" */ = {
+		AA00110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumVault" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "../packages/actrium-platform/apple/ActriumVault";
 		};
-		AB00110022003300AA00BB05 /* XCLocalSwiftPackageReference "ActriumCore" */ = {
+		AB00110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumCore" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "../packages/actrium-platform/apple/ActriumCore";
 		};

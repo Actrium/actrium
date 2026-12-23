@@ -5,13 +5,16 @@
 	<!-- App Groups for XPC Broker -->
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.io.actrium.actro</string>
+		<string>group.io.actrium</string>
 	</array>
 
-	<!-- Data Protection Keychain access group (avoids Legacy Login Keychain password prompts) -->
+	<!-- Data Protection Keychain access groups (keeps the legacy io.actrium.actro
+	     group readable across the bundle ID migration while new items write to
+	     the first entry, $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)). -->
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+		<string>$(AppIdentifierPrefix)io.actrium.actro</string>
 	</array>
 
 	<!-- App Sandbox (disabled for development) -->
@@ -38,7 +41,7 @@
 	<!-- Allow connecting to broker Mach service -->
 	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
 	<array>
-		<string>group.io.actrium.actro.broker</string>
+		<string>group.io.actrium.broker</string>
 	</array>
 
 	<!-- Allow JIT Compilation (Required for WebKit JavaScript) -->

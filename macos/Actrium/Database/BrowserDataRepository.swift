@@ -104,9 +104,21 @@ final class BrowserDataRepository {
 
         guard let rootURL = providerSettingsStore.resolveRootURL() else {
             browserDataLogger.error(
-                "Local-folder browser sync configured but the folder bookmark could not be resolved"
+                "Local-folder browser sync configured but the folder bookmark could not be resolved; reauthorization required"
             )
-            return nil
+            setLastProviderErrorKind("unauthorized")
+            let plan = BrowserSyncProviderConnectionPlanner.plan(
+                settings: settings,
+                lastProviderErrorKind: "unauthorized",
+                retryAttempt: 0,
+                observedAtUnixSeconds: observedAt
+            )
+            return providerBlockedResultJson(
+                settings: settings,
+                plan: plan,
+                retryAttempt: 0,
+                observedAtUnixSeconds: observedAt
+            )
         }
 
         let accessing = rootURL.startAccessingSecurityScopedResource()
