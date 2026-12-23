@@ -707,20 +707,26 @@ class HomeActivity : AppCompatActivity() {
             .toString()
         val previousActive = GuestTabStore.activeTab()
         // A blank state means the user asked for a new tab, so the Realm gets
-        // a fresh id instead of replacing its already-open canonical tab.
+        // a fresh id instead of replacing the tab that already carries it.
         // A back/forward restore is the opposite: it owns the tab it started
-        // from, so the restored Realm replaces that tab in place even though
-        // the Realm has a canonical id. Otherwise the restored page would land
-        // in a second tab while the restore's forward entry stays on the tab
-        // the user came from, leaving Forward disabled on screen.
+        // from, so the restored Realm replaces that tab in place. Otherwise
+        // the restored page would land in a second tab while the restore's
+        // forward entry stays on the tab the user came from, leaving Forward
+        // disabled on screen.
         val restoreTabId = pendingRestore
             ?.takeIf { it.generation == front.navigationGeneration }
             ?.tabId
+        // An open tab already carrying this Realm keeps its UUID; the Realm
+        // key is separate from the tab's identity.
+        val openTabs = GuestTabStore.tabs()
+        val existingTabId = openTabs.firstOrNull { it.realmName == resolved.realmName }?.tabId
+            ?: openTabs.firstOrNull { it.address == resolved.address }?.tabId
         val targetTabId = RealmTabTargetPolicy.targetTabId(
             active = previousActive,
             realmName = resolved.realmName,
             address = resolved.address,
             restoreTabId = restoreTabId,
+            existingTabId = existingTabId,
             freshTabId = { UUID.randomUUID().toString() },
         )
         val previousRegistration = previousActive?.let { frontRevisionRegistry.registration(it.tabId) }
@@ -740,6 +746,7 @@ class HomeActivity : AppCompatActivity() {
             tabId = targetTabId,
             title = resolved.displayName,
             address = resolved.address,
+            realmName = resolved.realmName,
             fingerprint = resolved.publisherDomain,
             packageBytes = resolved.archiveBytes,
             profileJson = profileJson,
@@ -2165,6 +2172,7 @@ class HomeActivity : AppCompatActivity() {
                         tabId = tab.tabId,
                         title = tab.title,
                         address = tab.address,
+                        realmName = tab.realmName,
                         fingerprint = tab.fingerprint,
                         packageBytes = tab.packageBytes,
                         profileJson = tab.profileJson,

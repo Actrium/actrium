@@ -32,8 +32,7 @@ enum class SystemPage(
         }
 
         /** The source tab named by a Discovery page's address, if any. The
-         *  page prefix is case-insensitive; the tab id keeps its own case
-         *  because a Realm tab id embeds the address it was resolved from. */
+         *  page prefix is case-insensitive; the tab id is compared verbatim. */
         fun discoverySource(address: String): String? {
             val trimmed = address.trim()
             if (!trimmed.startsWith(ACTR_DISCOVERY_PREFIX, ignoreCase = true)) return null
