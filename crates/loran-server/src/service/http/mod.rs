@@ -12,7 +12,6 @@ mod realm_management;
 mod relay;
 mod signaling;
 mod verifier;
-#[cfg(feature = "compute-verifier")]
 pub use verifier::attestation;
 
 pub use authority::{build_authority_router, build_realm_profiles};
