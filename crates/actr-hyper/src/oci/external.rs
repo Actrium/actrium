@@ -244,7 +244,7 @@ impl ExternalGuest {
             operation_id: request_id.clone(),
             cause: cause.into(),
         };
-        let exchange_result = async {
+        let exchange_result: ActrResult<ActrResult<Vec<u8>>> = async {
             timeout(
                 Duration::from_secs(30),
                 oci::write_frame(&mut stream, &request),
@@ -270,7 +270,7 @@ impl ExternalGuest {
                     Body::InvokeResult(result)
                         if reply.sequence == inv_seq && result.outcome.is_some() =>
                     {
-                        return result.into_actr_result();
+                        return Ok(result.into_actr_result());
                     }
                     Body::HostRequest(host_req) => {
                         if self
@@ -307,10 +307,10 @@ impl ExternalGuest {
         }
         .await;
         match exchange_result {
-            Ok(bytes) => {
+            Ok(guest_result) => {
                 self.sequence = self.sequence.checked_add(1).ok_or_else(invalid)?;
                 self.connection = Some(stream);
-                Ok(bytes)
+                guest_result
             }
             Err(_) => {
                 self.connection = None;

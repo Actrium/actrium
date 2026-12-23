@@ -837,3 +837,54 @@ async fn wrong_token_non_monotonic_sequence_and_https_op_close_socket() {
     assert_host_request_closes_socket(1).await;
     assert_host_request_closes_socket(2).await;
 }
+
+#[tokio::test]
+async fn guest_error_reply_propagates_and_keeps_connection_alive() {
+    let (service, peer, claims, env, gate) = fixture();
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let server_task = tokio::spawn(async move {
+        acknowledge_start(&mut server, &expected_service).await;
+        let mut frame1 = oci::read_frame(&mut server).await.unwrap();
+        assert_eq!(frame1.sequence, 3);
+        frame1.body = Some(Body::InvokeResult(oci::OperationResult::from(Err(
+            ActrError::PermissionDenied("rejected by guest".into()),
+        ))));
+        oci::write_frame(&mut server, &frame1).await.unwrap();
+
+        let mut frame2 = oci::read_frame(&mut server).await.unwrap();
+        assert_eq!(frame2.sequence, 4);
+        frame2.body = Some(Body::InvokeResult(oci::OperationResult::from(Ok(vec![
+            42, 7,
+        ]))));
+        oci::write_frame(&mut server, &frame2).await.unwrap();
+    });
+    let mut guest = ExternalGuest::start(client, service.clone(), vec![], gate)
+        .await
+        .unwrap();
+    let ctx = DummyContext::new(service)
+        .with_request_id("one")
+        .with_caller_id(peer);
+    let err = guest
+        .dispatch_with_verifier(env.clone(), &ctx, |_, _, _| Ok((claims.clone(), [11; 32])))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ActrError::PermissionDenied(ref msg) if msg == "rejected by guest"),
+        "unexpected error: {err:?}"
+    );
+    assert!(guest.connection.is_some());
+
+    let next_env = RpcEnvelope {
+        request_id: "two".into(),
+        ..env
+    };
+    let ok = guest
+        .dispatch_with_verifier(next_env, &ctx.with_request_id("two"), |_, _, _| {
+            Ok((claims.clone(), [11; 32]))
+        })
+        .await
+        .unwrap();
+    assert_eq!(ok, vec![42, 7]);
+    server_task.await.unwrap();
+}
