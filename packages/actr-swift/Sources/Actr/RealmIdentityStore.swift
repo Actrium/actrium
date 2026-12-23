@@ -76,24 +76,22 @@ public final class RealmIdentityStore: @unchecked Sendable {
     private func adoptLegacyInstallationIfVerified() throws -> String? {
         #if os(macOS)
         guard let legacyDirectory,
+              FileManager.default.fileExists(atPath: legacyDirectory.path),
               let legacyInstallation = try readInstallationMarker(in: legacyDirectory) else {
             return nil
         }
-        let entries: [URL]
-        do {
-            entries = try FileManager.default.contentsOfDirectory(
-                at: legacyDirectory,
-                includingPropertiesForKeys: nil,
-                options: [.skipsHiddenFiles]
-            )
-        } catch {
-            return nil
-        }
+        let entries = try FileManager.default.contentsOfDirectory(
+            at: legacyDirectory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
         for entry in entries where entry.pathExtension == "identity" {
             let digest = entry.deletingPathExtension().lastPathComponent
-            guard digest.count == 64,
-                  let expectedPublicKey = try? Data(contentsOf: entry),
-                  expectedPublicKey.count == 32 else {
+            guard digest.count == 64 else {
+                continue
+            }
+            let expectedPublicKey = try Data(contentsOf: entry)
+            guard expectedPublicKey.count == 32 else {
                 continue
             }
             guard var seed = try readRawSeedForVerification(installation: legacyInstallation, digest: digest) else {
@@ -311,11 +309,9 @@ public final class RealmIdentityStore: @unchecked Sendable {
         let publicKey = try locked { installation -> Data in
             let legacyMatchesInstallation = legacyDirectory.flatMap { try? readInstallationMarker(in: $0) } == installation
             let adoptedLegacyRecord = legacyMatchesInstallation ? legacyRecord(realm) : nil
-            if try read(installation, realm) == nil {
+            let hadExistingSeed = try read(installation, realm) != nil
+            if !hadExistingSeed {
                 guard !FileManager.default.fileExists(atPath: record(realm).path) else {
-                    throw RealmMembershipError.KeyUnavailable
-                }
-                if let adoptedLegacyRecord, FileManager.default.fileExists(atPath: adoptedLegacyRecord.path) {
                     throw RealmMembershipError.KeyUnavailable
                 }
                 let key = Curve25519.Signing.PrivateKey()
@@ -327,7 +323,9 @@ public final class RealmIdentityStore: @unchecked Sendable {
             if FileManager.default.fileExists(atPath: record(realm).path) {
                 guard try Data(contentsOf: record(realm)) == key else { throw RealmMembershipError.KeyUnavailable }
             } else {
-                if let adoptedLegacyRecord, FileManager.default.fileExists(atPath: adoptedLegacyRecord.path) {
+                if hadExistingSeed,
+                   let adoptedLegacyRecord,
+                   FileManager.default.fileExists(atPath: adoptedLegacyRecord.path) {
                     guard try Data(contentsOf: adoptedLegacyRecord) == key else {
                         throw RealmMembershipError.KeyUnavailable
                     }
@@ -369,10 +367,12 @@ public final class RealmIdentityStore: @unchecked Sendable {
             // If Data Protection Keychain is inaccessible and no legacy item was
             // deleted, deletion cannot be established — preserve any on-disk record
             // and fail rather than letting a signed build later resurrect the key.
-            if status == errSecMissingEntitlement && legacyStatus == errSecItemNotFound
-                && (recordExists || legacyRecordExists) {
+            if status == errSecMissingEntitlement && legacyStatus == errSecItemNotFound && recordExists {
                 throw RealmMembershipError.KeyUnavailable
             }
+            // Only remove a shared legacy record when this bundle actually deleted
+            // a Keychain item for this realm, proving per-realm ownership.
+            let deletedOwnedKey = (status == errSecSuccess || legacyStatus == errSecSuccess)
             #else
             guard status == errSecSuccess || status == errSecItemNotFound else {
                 throw RealmMembershipError.KeyUnavailable
@@ -382,6 +382,7 @@ public final class RealmIdentityStore: @unchecked Sendable {
             let protectedMarkerExists = false
             let legacyRecordURL: URL? = nil
             let legacyRecordExists = false
+            let deletedOwnedKey = false
             #endif
             if recordExists {
                 try FileManager.default.removeItem(at: record(realm))
@@ -389,7 +390,7 @@ public final class RealmIdentityStore: @unchecked Sendable {
             if let protectedMarkerURL, protectedMarkerExists {
                 try FileManager.default.removeItem(at: protectedMarkerURL)
             }
-            if let legacyRecordURL, legacyRecordExists {
+            if deletedOwnedKey, let legacyRecordURL, legacyRecordExists {
                 try FileManager.default.removeItem(at: legacyRecordURL)
             }
         }

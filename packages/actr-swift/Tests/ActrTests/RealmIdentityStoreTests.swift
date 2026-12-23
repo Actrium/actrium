@@ -357,6 +357,112 @@ struct RealmIdentityStoreTests {
         #expect(recovered.keyId() == original.keyId())
         #expect(FileManager.default.fileExists(atPath: newMarker.path))
     }
+
+    @Test func macOSUnreadableLegacyRecordPropagatesErrorAndRecoversOnRetry() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let legacyDir = support.appendingPathComponent("ActrRealmIdentities", isDirectory: true)
+        let bundleId = "io.actrium.unreadable-retry"
+        let realm = "unreadable@example.com"
+        let digest = SHA256.hash(data: Data(realm.utf8)).map { String(format: "%02x", $0) }.joined()
+        let legacyRecord = legacyDir.appendingPathComponent(digest + ".identity")
+        let newMarker = support
+            .appendingPathComponent(bundleId)
+            .appendingPathComponent("ActrRealmIdentities/installation")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: legacyRecord.path)
+            try? FileManager.default.removeItem(at: support)
+        }
+
+        let keychainState = MockKeychainState()
+        let preUpgrade = RealmIdentityStore(
+            directory: legacyDir,
+            service: bundleId + ".realm-client",
+            legacyDirectory: nil,
+            keychain: keychainState.backend(allowDataProtection: false)
+        )
+        let original = try preUpgrade.membership(
+            realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+
+        // Make the legacy .identity record unreadable; upgrade must fail without
+        // committing a fresh installation marker.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: legacyRecord.path)
+        let upgraded = RealmIdentityStore(
+            supportDirectory: support,
+            bundleId: bundleId,
+            keychain: keychainState.backend(allowDataProtection: true)
+        )
+        #expect(throws: (any Error).self) {
+            _ = try upgraded.membership(
+                realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+            )
+        }
+        #expect(!FileManager.default.fileExists(atPath: newMarker.path))
+
+        // Restoring file permissions and retrying must recover the original keyId.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: legacyRecord.path)
+        let recovered = try upgraded.membership(
+            realm: realm, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        #expect(recovered.keyId() == original.keyId())
+    }
+
+    @Test func macOSMixedBundleLegacyDirectoryDoesNotDeleteOtherBundleRecordOnForget() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
+
+        let keychainState = MockKeychainState()
+        let legacyDir = support.appendingPathComponent("ActrRealmIdentities", isDirectory: true)
+        let bundleA = "io.actrium.bundle-a"
+        let bundleB = "io.actrium.bundle-b"
+        let realmAlpha = "alpha@example.com"
+        let realmBeta = "beta@example.com"
+
+        // Both bundles previously shared Application Support/ActrRealmIdentities
+        // with distinct Keychain services.
+        let preA = RealmIdentityStore(
+            directory: legacyDir,
+            service: bundleA + ".realm-client",
+            legacyDirectory: nil,
+            keychain: keychainState.backend(allowDataProtection: false)
+        )
+        let preB = RealmIdentityStore(
+            directory: legacyDir,
+            service: bundleB + ".realm-client",
+            legacyDirectory: nil,
+            keychain: keychainState.backend(allowDataProtection: false)
+        )
+        let originalAlpha = try preA.membership(
+            realm: realmAlpha, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        let originalBeta = try preB.membership(
+            realm: realmBeta, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+
+        // Bundle A upgrades using alpha, then calls forgetForRejoin on beta (which
+        // belongs to bundle B). Bundle A must NOT remove B's legacy record.
+        let upgradedA = RealmIdentityStore(
+            supportDirectory: support,
+            bundleId: bundleA,
+            keychain: keychainState.backend(allowDataProtection: true)
+        )
+        let retainedAlpha = try upgradedA.membership(
+            realm: realmAlpha, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        #expect(retainedAlpha.keyId() == originalAlpha.keyId())
+        try upgradedA.forgetForRejoin(realm: realmBeta)
+
+        // Bundle B upgrades using beta and must still retain its original keyId.
+        let upgradedB = RealmIdentityStore(
+            supportDirectory: support,
+            bundleId: bundleB,
+            keychain: keychainState.backend(allowDataProtection: true)
+        )
+        let retainedBeta = try upgradedB.membership(
+            realm: realmBeta, providerId: "provider.example", issuer: "https://issuer.example"
+        )
+        #expect(retainedBeta.keyId() == originalBeta.keyId())
+    }
     #endif
 }
 
