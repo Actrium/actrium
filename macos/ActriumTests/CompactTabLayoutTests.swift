@@ -76,6 +76,29 @@ struct CompactTabLayoutTests {
         #expect(compactHost.sizeThatFits(in: CGSize(width: 71, height: 32)).width == 24)
     }
 
+    @Test @MainActor func homeKeepsOnlyTheIconUntilNavigation() {
+        var tab = Tab(title: "New Tab", systemTabType: .startPage)
+        func width(expanded: Bool) -> CGFloat {
+            let icon = TabIdentityIcon(
+                tab: tab, isCurrent: expanded, isExpanded: expanded, isLoading: false,
+                fallbackSymbol: "house", securityState: tab.securityBadgeState(assurance: nil)
+            )
+            return NSHostingView(rootView: icon).fittingSize.width
+        }
+        for expanded in [true, false] {
+            #expect(width(expanded: expanded) == 16)
+        }
+        tab.url = URL(string: "http://example.com")
+        #expect(width(expanded: true) > 16)
+        #expect(width(expanded: false) > 16)
+        tab.url = SystemTabType.startPage.aboutURL
+        #expect(width(expanded: true) == 16)
+        tab.systemTabType = .history
+        tab.url = SystemTabType.history.aboutURL
+        #expect(width(expanded: true) > 16)
+        #expect(width(expanded: false) > 16)
+    }
+
     @Test @MainActor func foldedCurrentTabUsesCompactBadgeEvenWhileLoading() {
         let icon = TabIdentityIcon(
             tab: Tab(title: "Page"), isCurrent: true, isExpanded: false, isLoading: true,
