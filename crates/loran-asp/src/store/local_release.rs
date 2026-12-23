@@ -220,6 +220,10 @@ impl Store {
         let raw = serde_json::to_vec(approval)?;
         self.placement_tx(|tx| {
             let verified = approval.verify(operator, r.pool_id, &r.audience, now_ms())?;
+            ensure!(
+                super::direct_deployment::fresh_test_pool(tx, r.pool_id)?.is_none(),
+                "fresh Test pool cannot use legacy local releases"
+            );
             #[cfg(test)]
             super::authority::install_fixture(tx,r,None)?;
             super::authority::check_release(tx,r)?;

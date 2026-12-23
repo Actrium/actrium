@@ -195,12 +195,13 @@ where
         return false;
     }
 
-    let result = if let Some(pin) = &pin {
+    let (result, socket_corrupted) = if let Some(pin) = &pin {
         let epoch = pin.live.secure.epoch();
         let remaining = pin.pin.not_after_ms.saturating_sub(now_millis());
         let deadline = IO_TIMEOUT.min(Duration::from_millis(remaining));
         let write = sink.send(message);
         tokio::pin!(write);
+        let write_polled = AtomicBool::new(false);
         // Serialize each actual socket poll with replacement of this channel.
         // Recheck the pin on every poll, including wakeups.
         let guarded_write = std::future::poll_fn(|cx| {
@@ -213,9 +214,10 @@ where
             if pin.check().is_err() {
                 return std::task::Poll::Ready(Err(ws_closed()));
             }
+            write_polled.store(true, Ordering::Release);
             write.as_mut().poll(cx)
         });
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             _ = pin.cancel.cancelled() => Err(ws_closed()),
             _ = pin.live.cancel.cancelled() => Err(ws_closed()),
@@ -223,15 +225,22 @@ where
             result = timer::timeout(timer::ids::RELAY_SOCKET_WRITE, deadline, guarded_write) => {
                 result.unwrap_or_else(|_| Err(ws_closed()))
             },
-        }
+        };
+        let socket_corrupted = match &result {
+            Ok(()) => false,
+            Err(_) => write_polled.load(Ordering::Acquire),
+        };
+        (result, socket_corrupted)
     } else {
-        timer::timeout(
+        let result = timer::timeout(
             timer::ids::RELAY_SOCKET_WRITE,
             IO_TIMEOUT,
             sink.send(message),
         )
         .await
-        .unwrap_or_else(|_| Err(ws_closed()))
+        .unwrap_or_else(|_| Err(ws_closed()));
+        let socket_corrupted = result.is_err();
+        (result, socket_corrupted)
     };
     let result = if let Some(pin) = &pin {
         if result.is_err() || pin.check().is_err() {
@@ -243,11 +252,10 @@ where
     } else {
         result
     };
-    let failed = result.is_err();
     if let Some(ack) = ack {
         let _ = ack.send(result);
     }
-    failed
+    socket_corrupted
 }
 
 struct CloseTicket {
@@ -592,6 +600,11 @@ impl RelayPinnedSender {
                 SendAttemptResult::submitted()
             }
             Err(error) if attempt.encrypted => {
+                let error = if matches!(error, NetworkError::SecureChannelNotReady(_)) {
+                    NetworkError::ChannelClosed(error.to_string())
+                } else {
+                    error
+                };
                 SendAttemptResult::failed(error, DeliveryProgress::Unknown)
             }
             Err(error) => SendAttemptResult::failed_pre_send(error),
@@ -2511,5 +2524,160 @@ mod identity_cache_review_tests {
         assert!(Arc::ptr_eq(&cached, &third));
         assert_eq!(requests.lock().unwrap().len(), 3);
         mock.assert_async().await;
+    }
+}
+
+#[cfg(test)]
+mod write_outgoing_tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    enum ScriptedSinkMode {
+        OkNow,
+        OkAndCancelPin(CancellationToken),
+        PendingForever,
+        ErrNow,
+    }
+
+    struct ScriptedSink {
+        mode: ScriptedSinkMode,
+        polled: Arc<AtomicBool>,
+    }
+
+    impl futures_util::Sink<Message> for ScriptedSink {
+        type Error = WsError;
+
+        fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, _item: Message) -> Result<(), WsError> {
+            self.polled.store(true, Ordering::SeqCst);
+            match &self.mode {
+                ScriptedSinkMode::OkNow => Ok(()),
+                ScriptedSinkMode::OkAndCancelPin(cancel) => {
+                    cancel.cancel();
+                    Ok(())
+                }
+                ScriptedSinkMode::PendingForever => Ok(()),
+                ScriptedSinkMode::ErrNow => Err(ws_closed()),
+            }
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+            match &self.mode {
+                ScriptedSinkMode::PendingForever => Poll::Pending,
+                ScriptedSinkMode::ErrNow => Poll::Ready(Err(ws_closed())),
+                ScriptedSinkMode::OkNow | ScriptedSinkMode::OkAndCancelPin(_) => {
+                    Poll::Ready(Ok(()))
+                }
+            }
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn queued_pin_fixture(
+        cancel: CancellationToken,
+    ) -> (
+        Outgoing,
+        Arc<RelayChannelLive>,
+        oneshot::Receiver<Result<(), WsError>>,
+    ) {
+        let context = Arc::new(crate::transport::secure_channel::test_context(1));
+        let secure = crate::transport::SecureCell::new_verified((*context).clone());
+        let live = Arc::new(RelayChannelLive {
+            current: AtomicBool::new(true),
+            write_gate: SyncRwLock::new(()),
+            secure,
+            cancel: CancellationToken::new(),
+        });
+        let sem = Arc::new(Semaphore::new(1));
+        let permit = sem.acquire_owned().await.unwrap();
+        let (ack_tx, ack_rx) = oneshot::channel();
+        let queued = Outgoing {
+            message: Message::Binary(Vec::new().into()),
+            ack: Some(ack_tx),
+            pin: Some(QueuedPin {
+                pin: RpcPin {
+                    channel: context,
+                    not_after_ms: now_millis() + 60_000,
+                },
+                live: live.clone(),
+                cancel,
+            }),
+            _permit: None,
+            _slot: permit,
+            _close: None,
+        };
+        (queued, live, ack_rx)
+    }
+
+    #[tokio::test]
+    async fn post_send_pin_retirement_keeps_shared_relay_socket() {
+        let cancel = CancellationToken::new();
+        let (queued, live, ack) = queued_pin_fixture(cancel.clone()).await;
+        let polled = Arc::new(AtomicBool::new(false));
+        let mut sink = ScriptedSink {
+            mode: ScriptedSinkMode::OkAndCancelPin(cancel),
+            polled: polled.clone(),
+        };
+        let discard = write_outgoing(&mut sink, queued).await;
+        assert!(
+            !discard,
+            "completed write with retired pin must not kill shared socket"
+        );
+        assert!(polled.load(Ordering::SeqCst));
+        assert!(ack.await.unwrap().is_err());
+        assert!(!live.current.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn pre_poll_pin_cancel_keeps_shared_relay_socket() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let (queued, live, ack) = queued_pin_fixture(cancel).await;
+        let polled = Arc::new(AtomicBool::new(false));
+        let mut sink = ScriptedSink {
+            mode: ScriptedSinkMode::OkNow,
+            polled: polled.clone(),
+        };
+        let discard = write_outgoing(&mut sink, queued).await;
+        assert!(!discard, "pre-poll cancel must not kill shared socket");
+        assert!(!polled.load(Ordering::SeqCst));
+        assert!(ack.await.unwrap().is_err());
+        assert!(!live.current.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn mid_poll_pin_cancel_and_sink_error_discard_socket() {
+        let cancel = CancellationToken::new();
+        let (queued, _live, ack) = queued_pin_fixture(cancel.clone()).await;
+        let polled = Arc::new(AtomicBool::new(false));
+        let mut sink = ScriptedSink {
+            mode: ScriptedSinkMode::PendingForever,
+            polled: polled.clone(),
+        };
+        let cancel_later = cancel.clone();
+        let polled_check = polled.clone();
+        tokio::spawn(async move {
+            while !polled_check.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+            cancel_later.cancel();
+        });
+        assert!(write_outgoing(&mut sink, queued).await);
+        assert!(ack.await.unwrap().is_err());
+
+        let (queued_err, _live_err, ack_err) = queued_pin_fixture(CancellationToken::new()).await;
+        let mut err_sink = ScriptedSink {
+            mode: ScriptedSinkMode::ErrNow,
+            polled: Arc::new(AtomicBool::new(false)),
+        };
+        assert!(write_outgoing(&mut err_sink, queued_err).await);
+        assert!(ack_err.await.unwrap().is_err());
     }
 }

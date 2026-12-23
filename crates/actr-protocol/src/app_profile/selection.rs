@@ -181,26 +181,40 @@ impl AppPackageSelection {
         }
         for (parent_ref, old_parent) in &self.packages {
             for (alias, old_target_ref) in &old_parent.dependencies {
-                if !self
+                let Some(old_target) = self
                     .packages
                     .get(old_target_ref)
-                    .is_some_and(is_measured_rpc)
-                {
+                    .filter(|p| is_measured_rpc(p))
+                else {
                     continue;
-                }
+                };
                 for (next_parent_ref, new_parent) in &next.packages {
                     if next_parent_ref != parent_ref
                         && !old_parent.same_program(new_parent).unwrap_or(false)
                     {
                         continue;
                     }
-                    if let Some(new_target_ref) = new_parent.dependencies.get(alias)
-                        && !next
-                            .packages
-                            .get(new_target_ref)
-                            .is_some_and(is_measured_rpc)
-                    {
-                        return Err("cannot downgrade an accepted measured Service".into());
+                    match new_parent.dependencies.get(alias) {
+                        Some(new_target_ref) => {
+                            if !next
+                                .packages
+                                .get(new_target_ref)
+                                .is_some_and(is_measured_rpc)
+                            {
+                                return Err("cannot downgrade an accepted measured Service".into());
+                            }
+                        }
+                        None => {
+                            let preserved = new_parent.dependencies.values().any(|target_ref| {
+                                next.packages.get(target_ref).is_some_and(|p| {
+                                    is_measured_rpc(p)
+                                        && old_target.same_program(p).unwrap_or(false)
+                                })
+                            });
+                            if !preserved {
+                                return Err("cannot downgrade an accepted measured Service".into());
+                            }
+                        }
                     }
                 }
             }
@@ -416,6 +430,43 @@ mod tests {
             .insert("search".into(), "plain-search".into());
         swapped_alias.check().unwrap();
         assert!(with_dep.check_successor(&swapped_alias).is_err());
+
+        // 2b. Renaming the parent alias to point at a plain package is rejected.
+        let mut renamed_alias_plain = with_dep.clone();
+        renamed_alias_plain.packages.remove("measured-search");
+        renamed_alias_plain.packages.insert(
+            "plain-search".into(),
+            pkg("other.example/plain-search@1.0.0", "e", false),
+        );
+        let service_pkg = renamed_alias_plain.packages.get_mut("service").unwrap();
+        service_pkg.dependencies.remove("search");
+        service_pkg
+            .dependencies
+            .insert("search-v2".into(), "plain-search".into());
+        renamed_alias_plain.check().unwrap();
+        assert!(with_dep.check_successor(&renamed_alias_plain).is_err());
+
+        // 2c. Dropping the measured dependency outright is rejected.
+        let mut dropped_dep = with_dep.clone();
+        dropped_dep.packages.remove("measured-search");
+        dropped_dep
+            .packages
+            .get_mut("service")
+            .unwrap()
+            .dependencies
+            .remove("search");
+        dropped_dep.check().unwrap();
+        assert!(with_dep.check_successor(&dropped_dep).is_err());
+
+        // 2d. Renaming the alias while keeping the same measured program is allowed.
+        let mut renamed_alias_measured = with_dep.clone();
+        let service_pkg = renamed_alias_measured.packages.get_mut("service").unwrap();
+        service_pkg.dependencies.remove("search");
+        service_pkg
+            .dependencies
+            .insert("search-v2".into(), "measured-search".into());
+        renamed_alias_measured.check().unwrap();
+        assert!(with_dep.check_successor(&renamed_alias_measured).is_ok());
 
         // 3. Reusing a measured package slot with a plain different program is rejected
         //    even when another measured package remains.

@@ -748,6 +748,7 @@ pub(super) async fn project(
     context: &Context,
     actor: &ActrId,
     identity: &Identity,
+    auth: super::query::TargetAuthorization<'_>,
 ) -> Result<ActrAssurance> {
     let source = server
         .runtime_assurance
@@ -803,39 +804,58 @@ pub(super) async fn project(
             &actr_assurance_input(&claims).map_err(|_| Error::Invalid)?,
         )
         .await?;
-    let latest = {
-        let mut tx = server.pool.begin().await?;
-        let latest = server
-            .context(&mut tx, caller, &claims.policy_digest)
-            .await?;
-        if latest.profile_sha256 != context.profile_sha256 {
-            return Err(Error::Changed);
-        }
-        let registered = super::identity(&mut tx, actor)
-            .await?
-            .ok_or(Error::Missing)?;
-        if registered.kind != identity.kind
-            || registered.client != identity.client
-            || registered.member != identity.member
-            || registered.public_key != identity.public_key
-        {
-            return Err(Error::Changed);
-        }
-        if *actor != caller.id {
-            super::query::authorize_target(
-                &mut tx,
-                super::query::selection_for_caller(&latest, caller)?,
+    let latest = match auth {
+        super::query::TargetAuthorization::IndirectBinding { scope, actr_id } => {
+            let latest = super::query::recheck_indirect_binding(
+                server,
                 caller,
+                &claims.policy_digest,
+                context.profile_sha256,
+                scope,
                 actor,
-                &registered,
-                false,
+                identity,
+                actr_id,
             )
             .await?;
+            source
+                .read(server, &latest, actor, identity, now_ms())
+                .await?
         }
-        tx.commit().await?;
-        source
-            .read(server, &latest, actor, &registered, now_ms())
-            .await?
+        super::query::TargetAuthorization::SelfCaller
+        | super::query::TargetAuthorization::Direct { .. } => {
+            let mut tx = server.pool.begin().await?;
+            let latest = server
+                .context(&mut tx, caller, &claims.policy_digest)
+                .await?;
+            if latest.profile_sha256 != context.profile_sha256 {
+                return Err(Error::Changed);
+            }
+            let registered = super::identity(&mut tx, actor)
+                .await?
+                .ok_or(Error::Missing)?;
+            if registered.kind != identity.kind
+                || registered.client != identity.client
+                || registered.member != identity.member
+                || registered.public_key != identity.public_key
+            {
+                return Err(Error::Changed);
+            }
+            if let super::query::TargetAuthorization::Direct { is_service } = auth {
+                super::query::authorize_target(
+                    &mut tx,
+                    super::query::selection_for_caller(&latest, caller)?,
+                    caller,
+                    actor,
+                    &registered,
+                    is_service,
+                )
+                .await?;
+            }
+            tx.commit().await?;
+            source
+                .read(server, &latest, actor, &registered, now_ms())
+                .await?
+        }
     };
     if latest.admission != current.admission
         || latest.subject != current.subject

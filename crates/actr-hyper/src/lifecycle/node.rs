@@ -4579,6 +4579,10 @@ impl Inner {
                     shutdown_token: self.shutdown_token.clone(),
                 })?;
                 outproc_gate.install_rpc_authorizer(authority.clone())?;
+                self.data_chunk_registry
+                    .install_rpc_authorizer(authority.clone())?;
+                self.media_frame_registry
+                    .install_rpc_authorizer(authority.clone())?;
             }
             let outproc_gate_enum = Gate::Peer(outproc_gate.clone());
             tracing::info!("PeerTransport + PeerGate initialized");

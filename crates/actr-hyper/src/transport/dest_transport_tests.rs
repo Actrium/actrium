@@ -1419,3 +1419,116 @@ async fn wait_for_rpc_lane_surfaces_underlying_transport_setup_failure() {
         "expected underlying WebRTC setup failure detail, got: {detail}"
     );
 }
+
+#[derive(Debug)]
+struct PinnedUnknownSecureLane {
+    send_attempts: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl DataLane for PinnedUnknownSecureLane {
+    async fn send(&self, _data: bytes::Bytes) -> NetworkResult<()> {
+        unreachable!("driven through send_pinned_with_progress")
+    }
+
+    async fn send_pinned_with_progress(
+        &self,
+        _data: bytes::Bytes,
+        _channel: &crate::transport::VerifiedPeerContext,
+        _not_after_ms: u64,
+    ) -> SendAttemptResult {
+        self.send_attempts.fetch_add(1, Ordering::Relaxed);
+        SendAttemptResult::failed(
+            NetworkError::SecureChannelNotReady("epoch rotated after encrypt".into()),
+            DeliveryProgress::Unknown,
+        )
+    }
+
+    fn lane_type(&self) -> &'static str {
+        "pinned-unknown-secure"
+    }
+}
+
+#[derive(Debug)]
+struct PinnedStaticLaneWire {
+    lane: Arc<dyn DataLane>,
+    channel: Arc<crate::transport::VerifiedPeerContext>,
+}
+
+#[async_trait]
+impl WireHandle for PinnedStaticLaneWire {
+    fn secure_channel_state(&self) -> crate::transport::SecureChannelState {
+        crate::transport::SecureChannelState::Verified
+    }
+    fn verified_peer_context(&self) -> Option<Arc<crate::transport::VerifiedPeerContext>> {
+        Some(self.channel.clone())
+    }
+    fn connection_type(&self) -> ConnType {
+        ConnType::WebSocket
+    }
+    fn priority(&self) -> u8 {
+        0
+    }
+    async fn connect(&self) -> NetworkResult<()> {
+        Ok(())
+    }
+    fn is_connected(&self) -> bool {
+        true
+    }
+    async fn close(&self) -> NetworkResult<()> {
+        Ok(())
+    }
+    async fn get_lane(&self, _payload_type: PayloadType) -> NetworkResult<Arc<dyn DataLane>> {
+        Ok(self.lane.clone())
+    }
+    async fn get_pinned_lane(
+        &self,
+        _payload_type: PayloadType,
+        channel: &crate::transport::VerifiedPeerContext,
+    ) -> NetworkResult<Arc<dyn DataLane>> {
+        if self.channel.as_ref() != channel {
+            return Err(NetworkError::PermissionError("test channel changed".into()));
+        }
+        Ok(self.lane.clone())
+    }
+    async fn invalidate_lane(&self, _payload_type: PayloadType) {}
+    fn identity(&self) -> Option<WireIdentity> {
+        Some(WireIdentity::WebSocket {
+            peer_id: self.channel.peer_actr_id.clone(),
+            session_id: 1,
+        })
+    }
+}
+
+#[tokio::test]
+async fn pinned_secure_not_ready_with_unknown_progress_does_not_retry() {
+    let send_attempts = Arc::new(AtomicUsize::new(0));
+    let channel = Arc::new(crate::transport::secure_channel::test_context(1));
+    let transport = test_transport(vec![Arc::new(PinnedStaticLaneWire {
+        lane: Arc::new(PinnedUnknownSecureLane {
+            send_attempts: send_attempts.clone(),
+        }),
+        channel: channel.clone(),
+    })])
+    .await;
+    wait_for_ready_count(&transport, 1).await;
+
+    let pin = crate::transport::secure_channel::RpcPin {
+        channel,
+        not_after_ms: u64::MAX,
+    };
+    let attempt = timeout(
+        Duration::from_secs(1),
+        transport.send_pinned_with_progress(PayloadType::RpcReliable, b"payload", None, Some(&pin)),
+    )
+    .await
+    .expect("pinned ambiguous send must not hang");
+
+    assert_eq!(send_attempts.load(Ordering::Relaxed), 1);
+    assert_eq!(attempt.progress, DeliveryProgress::Unknown);
+    assert!(!attempt.proven_pre_send);
+    assert!(matches!(
+        attempt.result,
+        Err(NetworkError::SecureChannelNotReady(_))
+    ));
+}

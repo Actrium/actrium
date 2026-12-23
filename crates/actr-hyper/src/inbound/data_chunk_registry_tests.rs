@@ -1129,3 +1129,68 @@ async fn dispatch_after_unregister_is_warn_only() {
     reg.dispatch(chunk("s1"), ActrId::default(), RELIABLE).await;
     assert_eq!(reg.worker_len(), 0);
 }
+
+struct StaticUnboundStreamAuth(bool);
+
+#[async_trait::async_trait]
+impl crate::outbound::OutboundRpcAuthorizer for StaticUnboundStreamAuth {
+    fn requires_authorization(
+        &self,
+        _target: &ActrId,
+        _envelope: &actr_protocol::RpcEnvelope,
+    ) -> bool {
+        false
+    }
+
+    async fn authorize(
+        &self,
+        _target: &ActrId,
+        _envelope: &actr_protocol::RpcEnvelope,
+        _channel: Arc<VerifiedPeerContext>,
+    ) -> ActrResult<crate::verifier::OutboundPermit> {
+        unreachable!()
+    }
+
+    async fn authorize_inbound(
+        &self,
+        _peer: &ActrId,
+        _envelope: &actr_protocol::RpcEnvelope,
+        _channel: Arc<VerifiedPeerContext>,
+    ) -> ActrResult<crate::verifier::InboundPermit> {
+        unreachable!()
+    }
+
+    fn allows_unbound_stream(&self, _peer: &ActrId) -> bool {
+        self.0
+    }
+}
+
+#[tokio::test]
+async fn inbound_data_chunk_enforces_allows_unbound_stream() {
+    for allowed in [false, true] {
+        let reg = DataChunkRegistry::new();
+        reg.install_rpc_authorizer(Arc::new(StaticUnboundStreamAuth(allowed)))
+            .unwrap();
+        let (cb, count) = counting_callback();
+        reg.register("s1".into(), cb);
+        reg.dispatch(chunk("s1"), ActrId::default(), RELIABLE).await;
+        if allowed {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while *count.lock().unwrap() < 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("authorized inbound DataChunk must be delivered");
+        } else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(
+                *count.lock().unwrap(),
+                0,
+                "unauthorized inbound DataChunk must be dropped"
+            );
+            assert_eq!(reg.worker_len(), 0);
+        }
+        reg.shutdown().await;
+    }
+}

@@ -299,6 +299,49 @@ async fn checked_assurance(
     Ok(assurance.clone())
 }
 
+pub(super) enum TargetAuthorization<'a> {
+    SelfCaller,
+    Direct {
+        is_service: bool,
+    },
+    IndirectBinding {
+        scope: &'a ProfileServiceScope,
+        actr_id: &'a str,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn recheck_indirect_binding(
+    server: &Verifier,
+    caller: &Caller,
+    policy_digest: &[u8],
+    expected_profile_sha256: [u8; 32],
+    scope: &ProfileServiceScope,
+    actor: &ActrId,
+    expected_identity: &Identity,
+    actr_id: &str,
+) -> Result<Context> {
+    let mut read = Read::begin(server, caller, policy_digest)
+        .await?
+        .with_bindings(server, caller, policy_digest, scope)
+        .await?;
+    if read.context.profile_sha256 != expected_profile_sha256 {
+        return Err(Error::Changed);
+    }
+    let registered = identity(&mut read.tx, actor).await?.ok_or(Error::Missing)?;
+    if registered.kind != expected_identity.kind
+        || registered.client != expected_identity.client
+        || registered.member != expected_identity.member
+        || registered.public_key != expected_identity.public_key
+    {
+        return Err(Error::Changed);
+    }
+    let kind = registered.kind.to_program_identity();
+    require_binding(&read.bindings, &kind, actr_id)?;
+    read.tx.commit().await?;
+    Ok(read.context)
+}
+
 /// Prefer a current hardware-backed projection when the same reported state
 /// also has an active runtime admission. Preserve an explicit egress finding
 /// from the ordinary policy even if that admission is not yet complete.
@@ -309,6 +352,7 @@ async fn reported_assurance(
     id: &ActrId,
     registration: &Identity,
     current: &state::Current,
+    auth: TargetAuthorization<'_>,
 ) -> Result<ActrAssurance> {
     let reported = checked_assurance(server, context, &registration.kind, current).await;
     if reported.as_ref().is_ok_and(|assurance| {
@@ -319,7 +363,7 @@ async fn reported_assurance(
     }) {
         return reported;
     }
-    match runtime_assurance::project(server, caller, context, id, registration).await {
+    match runtime_assurance::project(server, caller, context, id, registration, auth).await {
         Ok(assurance) => {
             if assurance
                 .claims
@@ -363,18 +407,24 @@ pub(super) async fn actr(
     let mut registration = identity(&mut read.tx, &target)
         .await?
         .ok_or(Error::Missing)?;
-    if let Some(selection) = selection {
+    let target_auth = if let Some(selection) = selection {
+        let caller_is_front = selection.packages[&selection.front_package].r#type
+            == caller.claims.actr_type.to_program_identity();
         let kind = registration.kind.to_program_identity();
-        if server.bindings.is_some() && indirect(selection, &kind) {
-            selection_for_front(&read.context, &caller)?;
+        if caller_is_front && server.bindings.is_some() && indirect(selection, &kind) {
             let scope = request.scope.as_ref().ok_or(Error::Forbidden)?;
             read = read
                 .with_bindings(server, &caller, &request.policy_digest, scope)
                 .await?;
-            require_binding(&read.bindings, &kind, &request.actr_id)?;
             registration = identity(&mut read.tx, &target)
                 .await?
                 .ok_or(Error::Missing)?;
+            let kind = registration.kind.to_program_identity();
+            require_binding(&read.bindings, &kind, &request.actr_id)?;
+            TargetAuthorization::IndirectBinding {
+                scope,
+                actr_id: &request.actr_id,
+            }
         } else {
             authorize_target(
                 &mut read.tx,
@@ -385,17 +435,26 @@ pub(super) async fn actr(
                 false,
             )
             .await?;
+            TargetAuthorization::Direct { is_service: false }
         }
-    }
+    } else {
+        TargetAuthorization::SelfCaller
+    };
     let Read {
         mut tx, context, ..
     } = read;
     let current = match current(&mut tx, &target, &registration).await {
         Err(Error::Missing) if !request.include_state_data => {
             tx.commit().await?;
-            let assurance =
-                runtime_assurance::project(server, &caller, &context, &target, &registration)
-                    .await?;
+            let assurance = runtime_assurance::project(
+                server,
+                &caller,
+                &context,
+                &target,
+                &registration,
+                target_auth,
+            )
+            .await?;
             if let Some(expected) = request.expected_state_digest
                 && assurance
                     .claims
@@ -419,7 +478,16 @@ pub(super) async fn actr(
     }
     tx.commit().await?;
     let assurance = Some(
-        reported_assurance(server, &caller, &context, &target, &registration, &current).await?,
+        reported_assurance(
+            server,
+            &caller,
+            &context,
+            &target,
+            &registration,
+            &current,
+            target_auth,
+        )
+        .await?,
     );
     Ok(if request.include_state_data {
         GetActrAssuranceResponse {
@@ -468,6 +536,7 @@ pub(super) async fn application(
     if request.service_actr_id.as_deref() == Some(caller_id.as_str()) {
         return Err(Error::Invalid);
     }
+    let mut binding_scope = None;
     if caller_is_front
         && !request.dependency_actr_ids.is_empty()
         && let Some(service) = &request.service_actr_id
@@ -480,6 +549,7 @@ pub(super) async fn application(
         read = read
             .with_bindings(server, &caller, &request.policy_digest, &scope)
             .await?;
+        binding_scope = Some(scope);
     }
     let Read {
         mut tx,
@@ -497,22 +567,28 @@ pub(super) async fn application(
         let item = async {
             let registration = identity(&mut tx, &id).await?.ok_or(Error::Missing)?;
             let kind = registration.kind.to_program_identity();
-            if caller_is_front
-                && !is_self
+            let is_indirect = if is_self {
+                false
+            } else if caller_is_front
                 && !is_service
                 && server.bindings.is_some()
                 && indirect(selection, &kind)
             {
                 require_binding(&bindings, &kind, &name)?;
-            } else if !is_self {
+                if binding_scope.is_none() {
+                    return Err(Error::Forbidden);
+                }
+                true
+            } else {
                 authorize_target(&mut tx, selection, &caller, &id, &registration, is_service)
                     .await?;
-            }
+                false
+            };
             let current = match current(&mut tx, &id, &registration).await {
                 Err(Error::Missing) => None,
                 result => Some(result?),
             };
-            Ok((registration, current))
+            Ok((registration, current, is_self, is_service, is_indirect))
         }
         .await;
         targets.push((name, id, item));
@@ -521,11 +597,42 @@ pub(super) async fn application(
     let mut rows = Vec::new();
     for (name, id, target) in targets {
         let item = match target {
-            Ok((registration, Some(current))) => {
-                reported_assurance(server, &caller, &context, &id, &registration, &current).await
-            }
-            Ok((registration, None)) => {
-                runtime_assurance::project(server, &caller, &context, &id, &registration).await
+            Ok((registration, current, is_self, is_service, is_indirect)) => {
+                let auth = if is_self {
+                    TargetAuthorization::SelfCaller
+                } else if is_indirect {
+                    TargetAuthorization::IndirectBinding {
+                        scope: binding_scope.as_ref().ok_or(Error::Forbidden)?,
+                        actr_id: &name,
+                    }
+                } else {
+                    TargetAuthorization::Direct { is_service }
+                };
+                match current {
+                    Some(current) => {
+                        reported_assurance(
+                            server,
+                            &caller,
+                            &context,
+                            &id,
+                            &registration,
+                            &current,
+                            auth,
+                        )
+                        .await
+                    }
+                    None => {
+                        runtime_assurance::project(
+                            server,
+                            &caller,
+                            &context,
+                            &id,
+                            &registration,
+                            auth,
+                        )
+                        .await
+                    }
+                }
             }
             Err(error) => Err(error),
         };

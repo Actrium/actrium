@@ -45,6 +45,9 @@ pub(crate) enum MembershipResolution {
     /// Issuer was temporarily unavailable. The supervisor applies its normal
     /// reconnect backoff; a later auth rejection is a new on-demand trigger.
     Deferred,
+    /// Rate limited by Issuer; caller should wait at least the returned delay
+    /// outside `MembershipController` before retrying proactively.
+    DeferredAfter(std::time::Duration),
     /// The realm denied membership. No automatic re-probe is scheduled.
     Denied,
     /// The controller shut down before resolving the request.
@@ -281,6 +284,16 @@ impl MembershipController {
                 tracing::warn!(%reason, "membership: proactive renewal deferred");
                 MembershipResolution::Deferred
             }
+            ReacquireOutcome::RateLimited {
+                reason,
+                retry_after,
+            } => {
+                tracing::warn!(%reason, ?retry_after, "membership: proactive renewal rate limited");
+                retry_after.map_or(
+                    MembershipResolution::Deferred,
+                    MembershipResolution::DeferredAfter,
+                )
+            }
         }
     }
 
@@ -306,6 +319,17 @@ impl MembershipController {
                 tracing::warn!(
                     %reason,
                     "membership: on-demand re-acquire deferred; awaiting another external trigger"
+                );
+                MembershipResolution::Deferred
+            }
+            ReacquireOutcome::RateLimited {
+                reason,
+                retry_after,
+            } => {
+                tracing::warn!(
+                    %reason,
+                    ?retry_after,
+                    "membership: on-demand re-acquire rate limited; awaiting another external trigger"
                 );
                 MembershipResolution::Deferred
             }

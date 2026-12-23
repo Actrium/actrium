@@ -872,11 +872,13 @@ fn control_attempt_backoff(retry_count: u32) -> Duration {
     (CONTROL_ATTEMPT_BASE_RETRY_DELAY * multiplier).min(CONTROL_ATTEMPT_MAX_RETRY_DELAY)
 }
 
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
+
 fn parse_retry_after(value: Option<&reqwest::header::HeaderValue>) -> Option<Duration> {
     value
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok())
-        .map(Duration::from_secs)
+        .map(|secs| Duration::from_secs(secs).min(MAX_RETRY_AFTER))
 }
 
 fn classify_renew_error(error: &ErrorResponse) -> RenewError {

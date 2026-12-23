@@ -2280,7 +2280,20 @@ fn claim_next_task(
             if !enabled || !direct_capable || task.service_id != binding.service_id {
                 continue;
             }
-            direct = direct_deployment::approved_dispatch(tx, &service, &task)?;
+            direct = match direct_deployment::approved_dispatch(tx, &service, &task) {
+                Ok(approval) => approval,
+                Err(error) => {
+                    let detail = format!("Direct deployment approval check failed: {error}");
+                    if !operation.claimed
+                        && (operation.phase != Phase::WaitingForAgent || operation.detail != detail)
+                    {
+                        operation.phase = Phase::WaitingForAgent;
+                        operation.detail = detail;
+                        waiting.push(operation);
+                    }
+                    continue;
+                }
+            };
             if direct.is_none() {
                 if !operation.claimed
                     && (operation.phase != Phase::WaitingForAgent

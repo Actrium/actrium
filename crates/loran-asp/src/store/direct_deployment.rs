@@ -235,7 +235,12 @@ impl Store {
             ensure!(!tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pool_authorizations WHERE pool_id=?1)
                      OR EXISTS(SELECT 1 FROM fixed_pool_services WHERE pool_id=?1)
-                     OR EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?1)",
+                     OR EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?1)
+                     OR EXISTS(SELECT 1 FROM local_releases lr JOIN services s ON s.id=lr.service_id WHERE json_extract(s.document,'$.pool_id')=?1)
+                     OR EXISTS(SELECT 1 FROM pool_packages WHERE pool=?1)
+                     OR EXISTS(SELECT 1 FROM package_probes WHERE pool=?1)
+                     OR EXISTS(SELECT 1 FROM services WHERE json_extract(document,'$.pool_id')=?1 AND json_extract(document,'$.state')='running')
+                     OR EXISTS(SELECT 1 FROM operations o JOIN services s ON s.id=o.service_id WHERE json_extract(s.document,'$.pool_id')=?1 AND json_extract(o.document,'$.claimed')=1)",
                 [binding.pool_id.to_string()], |row| row.get::<_, bool>(0),
             )?, "only a newly enrolled pool may use direct Test approval");
             tx.execute(
@@ -952,6 +957,140 @@ mod tests {
         let op = store.operation(operation.id)?;
         assert_eq!(op.detail, "already claimed");
         assert_eq!(op.phase, Phase::Running);
+        Ok(())
+    }
+
+    #[test]
+    fn drifted_direct_approval_parks_start_and_still_delivers_stop() -> Result<()> {
+        let (_dir, store, start_op, approval) = provisioned_fixture()?;
+        let pool = approval.volume.pool_id;
+        let service_id = approval.volume.service_id;
+        store.register_fresh_test_pool(&approval.volume)?;
+        store.record_approval(&approval, None)?;
+
+        // Simulate recovery key rotation on the pool after approval was recorded so
+        // `check_assignment` fails while `current_task_matches` remains true.
+        store.tx(|tx| {
+            tx.execute(
+                "UPDATE pool_agent_keys SET spki_sha256=?1 WHERE pool_id=?2",
+                params![[9u8; 32].as_slice(), pool.to_string()],
+            )?;
+            Ok(())
+        })?;
+        let delivered = store.poll_with_grants(
+            pool,
+            "certificate",
+            false,
+            true,
+            None,
+            |_| unreachable!(),
+            |_| Ok(()),
+        )?;
+        assert!(delivered.is_none());
+        let parked = store.operation(start_op.id)?;
+        assert_eq!(parked.phase, Phase::WaitingForAgent);
+        assert!(
+            parked
+                .detail
+                .starts_with("Direct deployment approval check failed:"),
+            "unexpected detail: {}",
+            parked.detail
+        );
+
+        // Now queue Stop at revision 2 on the same pool and confirm poll succeeds and delivers Stop.
+        let stop_id = Uuid::new_v4();
+        let mut stop_op = start_op.clone();
+        stop_op.id = stop_id;
+        stop_op.action = Action::Stop;
+        stop_op.revision = 2;
+        stop_op.phase = Phase::Queued;
+        stop_op.detail = "stop".into();
+        stop_op.claimed = false;
+        stop_op.needs_realm = false;
+        stop_op.cancel_deployment = false;
+        store.tx(|tx| {
+            let raw_task: String = tx.query_row(
+                "SELECT task FROM operations WHERE id=?1",
+                [start_op.id.to_string()],
+                |row| row.get(0),
+            )?;
+            let mut stop_task: Task = serde_json::from_str(&raw_task)?;
+            stop_task.operation_id = stop_id;
+            stop_task.action = Action::Stop;
+            stop_task.revision = 2;
+            let mut svc = load_service(tx, service_id)?;
+            svc.revision = 2;
+            save_service(tx, &svc)?;
+            tx.execute(
+                "INSERT INTO operations(id,service_id,document,task) VALUES(?1,?2,?3,?4)",
+                params![
+                    stop_id.to_string(),
+                    service_id.to_string(),
+                    serde_json::to_string(&stop_op)?,
+                    serde_json::to_string(&stop_task)?,
+                ],
+            )?;
+            Ok(())
+        })?;
+        let delivered_stop = store
+            .poll_with_grants(
+                pool,
+                "certificate",
+                false,
+                true,
+                None,
+                |_| unreachable!(),
+                |_| Ok(()),
+            )?
+            .context("expected Stop task despite drifted Start approval")?;
+        assert_eq!(delivered_stop.task.action, Action::Stop);
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_test_pool_rejects_legacy_and_prepositioned_state() -> Result<()> {
+        let (_dir, store, _op, approval) = provisioned_fixture()?;
+        let pool = approval.volume.pool_id;
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO package_probes(pool,id,expires,request,result) VALUES(?1,?2,?3,'{}',NULL)",
+                params![pool.to_string(), Uuid::new_v4().to_string(), super::super::now() + 3600],
+            )?;
+            Ok(())
+        })?;
+        assert!(store.register_fresh_test_pool(&approval.volume).is_err());
+
+        store.tx(|tx| {
+            tx.execute("DELETE FROM package_probes WHERE pool=?1", [pool.to_string()])?;
+            tx.execute(
+                "INSERT INTO pool_packages(pool,digest,item,filename,metadata) VALUES(?1,'ab','{}','f.actr','{}')",
+                [pool.to_string()],
+            )?;
+            Ok(())
+        })?;
+        assert!(store.register_fresh_test_pool(&approval.volume).is_err());
+
+        store.tx(|tx| {
+            tx.execute(
+                "DELETE FROM pool_packages WHERE pool=?1",
+                [pool.to_string()],
+            )?;
+            Ok(())
+        })?;
+        store.register_fresh_test_pool(&approval.volume)?;
+        assert!(
+            store
+                .begin_probe(
+                    pool,
+                    &crate::protocol::prepositioned::Inspection {
+                        id: Uuid::new_v4(),
+                        filename: "model.actr".into(),
+                        publisher: "example.org".into(),
+                        key: [0u8; 32],
+                    },
+                )
+                .is_err()
+        );
         Ok(())
     }
 }

@@ -72,6 +72,12 @@ pub(crate) enum ReacquireOutcome {
     Denied,
     /// A transient failure — retry later on the backoff ladder.
     Deferred(String),
+    /// Rate limited by Issuer (HTTP 429). Carries capped `Retry-After` so
+    /// callers can wait outside `RenewalGuard` / `MembershipController`.
+    RateLimited {
+        reason: String,
+        retry_after: Option<Duration>,
+    },
 }
 
 // ---- Registration Context --------------------------------------------------
@@ -325,6 +331,10 @@ impl CredentialManager {
             SoftRenewOutcome::Renewed(published) => ReacquireOutcome::Renewed(published),
             SoftRenewOutcome::Denied => ReacquireOutcome::Denied,
             SoftRenewOutcome::Deferred(reason) => ReacquireOutcome::Deferred(reason),
+            SoftRenewOutcome::RateLimited { retry_after } => ReacquireOutcome::RateLimited {
+                reason: "renewal rate limited".into(),
+                retry_after,
+            },
             SoftRenewOutcome::FallThroughToHardRebind => {
                 ReacquireOutcome::Deferred("renewal token rejected".into())
             }
@@ -458,6 +468,7 @@ pub(crate) async fn proactive_renewal_task(
     let mut attempt = 0u32;
     let mut observed = None;
     let mut planned = None;
+    let mut rate_limit_until: Option<SystemTime> = None;
     loop {
         changes.borrow_and_update();
         readiness.borrow_and_update();
@@ -474,6 +485,7 @@ pub(crate) async fn proactive_renewal_task(
         if observed.as_ref() != Some(&pair) {
             observed = Some(pair);
             attempt = 0;
+            rate_limit_until = None;
             planned = deadline
                 .and_then(|deadline| proactive_delay(deadline, now))
                 .and_then(|delay| now.checked_add(delay));
@@ -489,7 +501,13 @@ pub(crate) async fn proactive_renewal_task(
         } else {
             deadline
                 .and_then(|deadline| deadline.duration_since(now).ok())
-                .and_then(|remaining| proactive_retry_delay(remaining, attempt - 1))
+                .and_then(|remaining| {
+                    let base = proactive_retry_delay(remaining, attempt - 1)?;
+                    let floor = rate_limit_until
+                        .and_then(|until| until.duration_since(now).ok())
+                        .unwrap_or_default();
+                    Some(base.max(floor).min(remaining))
+                })
         };
         let Some(delay) = delay else {
             tokio::select! {
@@ -501,6 +519,8 @@ pub(crate) async fn proactive_renewal_task(
         };
         let timer = if attempt == 0 {
             crate::timer::ids::CREDENTIAL_PROACTIVE_RENEWAL
+        } else if rate_limit_until.is_some_and(|until| until > now) {
+            crate::timer::ids::CREDENTIAL_RATE_LIMIT
         } else {
             crate::timer::ids::CREDENTIAL_PROACTIVE_RETRY
         };
@@ -532,14 +552,34 @@ pub(crate) async fn proactive_renewal_task(
                             tracing::warn!(%reason, "credential: proactive renewal deferred");
                             MembershipResolution::Deferred
                         }
+                        ReacquireOutcome::RateLimited {
+                            reason,
+                            retry_after,
+                        } => {
+                            tracing::warn!(%reason, ?retry_after, "credential: proactive renewal rate limited");
+                            retry_after.map_or(
+                                MembershipResolution::Deferred,
+                                MembershipResolution::DeferredAfter,
+                            )
+                        }
                     }
                 }
             } => outcome,
         };
         match outcome {
-            MembershipResolution::Published | MembershipResolution::Superseded => attempt = 0,
+            MembershipResolution::Published | MembershipResolution::Superseded => {
+                attempt = 0;
+                rate_limit_until = None;
+            }
             MembershipResolution::Deferred => attempt = attempt.saturating_add(1),
-            MembershipResolution::Denied => attempt = 0,
+            MembershipResolution::DeferredAfter(delay) => {
+                attempt = attempt.saturating_add(1);
+                rate_limit_until = SystemTime::now().checked_add(delay);
+            }
+            MembershipResolution::Denied => {
+                attempt = 0;
+                rate_limit_until = None;
+            }
             MembershipResolution::Shutdown => return,
         }
     }
@@ -688,9 +728,7 @@ async fn run_renewal_once(
             .await;
         }
         Err(RenewError::RateLimited { retry_after }) => {
-            if let Some(delay) = retry_after {
-                crate::timer::sleep(crate::timer::ids::CREDENTIAL_RATE_LIMIT, delay).await;
-            }
+            tracing::warn!(?retry_after, "credential: reactive renewal rate limited");
             return Err("renewal rate limited".to_string());
         }
         Err(RenewError::Retryable(err)) => {
@@ -1007,6 +1045,12 @@ async fn run_reacquire_once(
             SoftRenewOutcome::Renewed(published) => return ReacquireOutcome::Renewed(published),
             SoftRenewOutcome::Denied => return ReacquireOutcome::Denied,
             SoftRenewOutcome::Deferred(reason) => return ReacquireOutcome::Deferred(reason),
+            SoftRenewOutcome::RateLimited { retry_after } => {
+                return ReacquireOutcome::RateLimited {
+                    reason: "renewal rate limited".into(),
+                    retry_after,
+                };
+            }
             // Token was rejected by Issuer — fall through to hard rebind.
             SoftRenewOutcome::FallThroughToHardRebind => {}
         }
@@ -1030,6 +1074,7 @@ enum SoftRenewOutcome {
     Renewed(PublishedCredential),
     Denied,
     Deferred(String),
+    RateLimited { retry_after: Option<Duration> },
     FallThroughToHardRebind,
 }
 
@@ -1078,16 +1123,7 @@ async fn run_soft_renew(
             return SoftRenewOutcome::FallThroughToHardRebind;
         }
         Err(RenewError::RateLimited { retry_after }) => {
-            if let (Some(retry_after), Some(deadline)) = (retry_after, deadline)
-                && let Ok(remaining) = deadline.duration_since(SystemTime::now())
-            {
-                crate::timer::sleep(
-                    crate::timer::ids::CREDENTIAL_RATE_LIMIT,
-                    retry_after.min(remaining),
-                )
-                .await;
-            }
-            return SoftRenewOutcome::Deferred("renewal rate limited".to_string());
+            return SoftRenewOutcome::RateLimited { retry_after };
         }
         Err(RenewError::Retryable(err)) => {
             return SoftRenewOutcome::Deferred(format!("retryable renew error: {err}"));

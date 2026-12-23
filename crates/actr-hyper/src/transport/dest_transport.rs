@@ -482,7 +482,9 @@ impl DestTransport {
                             // as `Unknown`. Recover the lane before applying
                             // the terminal ambiguous-send rule below.
                             if let Err(error) = attempt.result.as_ref() {
-                                if matches!(error, NetworkError::SecureChannelNotReady(_)) {
+                                if matches!(error, NetworkError::SecureChannelNotReady(_))
+                                    && (pin.is_none() || progress != DeliveryProgress::Unknown)
+                                {
                                     tracing::info!(
                                         "🔐 secure channel not ready for {:?} ({}), waiting for readiness",
                                         conn_type,
@@ -555,7 +557,11 @@ impl DestTransport {
                                             }
                                             return match retry.result {
                                                 Ok(()) => DestSendAttempt::submitted(wire_identity),
-                                                Err(NetworkError::SecureChannelNotReady(_)) => {
+                                                Err(NetworkError::SecureChannelNotReady(_))
+                                                    if pin.is_none()
+                                                        || retry_progress
+                                                            != DeliveryProgress::Unknown =>
+                                                {
                                                     // Secure epoch rotated again
                                                     // mid-retry: wait for a
                                                     // fresh lane; the wire is

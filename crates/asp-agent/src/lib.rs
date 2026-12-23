@@ -968,13 +968,23 @@ async fn run(config: Config) -> Result<()> {
                 "task is assigned to a different resource pool"
             );
             if matches!(task.action, Action::Start | Action::Restart) {
-                ensure!(
-                    fresh_asp_deployment_v1 == direct_deployment.is_some()
-                        && direct_deployment
-                            .as_ref()
-                            .is_none_or(|approval| approval.matches_task(&task)),
-                    "task does not match the Agent deployment authority"
-                );
+                let matches = fresh_asp_deployment_v1 == direct_deployment.is_some()
+                    && direct_deployment
+                        .as_ref()
+                        .is_none_or(|approval| approval.matches_task(&task));
+                if !matches {
+                    let result = Report {
+                        operation_id: task.operation_id,
+                        service_id: task.service_id,
+                        revision: task.revision,
+                        phase: Phase::Failed,
+                        actr_id: None,
+                        detail: "task does not match the Agent deployment authority".into(),
+                    };
+                    private_write(&pending_path, &serde_json::to_vec(&result)?)?;
+                    report = Some(result);
+                    continue;
+                }
             }
             match admit_service(&config, client, &mut task, service_admission).await {
                 Ok(true) => {}

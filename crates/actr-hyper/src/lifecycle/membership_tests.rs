@@ -393,3 +393,46 @@ async fn publish_is_visible_before_socket_wake() {
     shutdown.cancel();
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn proactive_rate_limit_does_not_hold_controller_or_block_realm_denied() {
+    let actr_id = actr(1);
+    let mut server = mockito::Server::new_async().await;
+    let renew = server
+        .mock("POST", "/renew")
+        .with_status(429)
+        .with_header("retry-after", "3600")
+        .expect(1)
+        .create_async()
+        .await;
+
+    let shutdown = CancellationToken::new();
+    let (controller, handle) = controller(
+        &actr_id,
+        session(&actr_id, 1, true),
+        server.url(),
+        Arc::new(|_| {}),
+        shutdown.clone(),
+    );
+    let task = spawn_membership_controller(controller);
+
+    let outcome = tokio::time::timeout(Duration::from_secs(2), handle.resolve_proactive())
+        .await
+        .expect("429 Retry-After must not sleep inside MembershipController");
+    assert_eq!(
+        outcome,
+        MembershipResolution::DeferredAfter(Duration::from_secs(120))
+    );
+    renew.assert_async().await;
+
+    let denied = tokio::time::timeout(
+        Duration::from_secs(2),
+        handle.resolve(AuthVerdict::RealmDenied, 1),
+    )
+    .await
+    .expect("RealmDenied must proceed immediately after 429");
+    assert_eq!(denied, MembershipResolution::Denied);
+
+    shutdown.cancel();
+    task.await.unwrap();
+}
