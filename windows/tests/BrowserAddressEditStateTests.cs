@@ -22,9 +22,47 @@ internal static class BrowserAddressEditStateTests
         edit.EndEdit();
         Check(edit.Text == "https://search/", "Submitting must release the draft even before focus moves.");
 
+        CheckPresentation();
         CheckComposition(edit, tab);
         CheckOverlay(edit, tab);
         return Task.CompletedTask;
+    }
+
+    private static void CheckPresentation()
+    {
+        var tab = Guid.NewGuid();
+        var edit = new BrowserAddressEditState();
+        const string web = "https://www.example.com:8443/path?q=1#section";
+        const string app = "actr://realm.example/echo";
+        edit.Bind(tab, web);
+        Check(edit.GetText(false) == "example.com" && edit.GetText(true) == web,
+            "Focus must reveal the full URL without changing the navigation target.");
+        var selection = edit.Capture(0, web.Length)!;
+        Check(selection.SelectAll, "Focus restoration must use the full URL length.");
+        edit.Bind(tab, "http://docs.www.example.com/path");
+        Check(edit.GetText(false) == "docs.www.example.com", "Only a leading www. may be removed.");
+        edit.Bind(tab, "file:///C:/report.html");
+        Check(edit.GetText(false) == "file:///C:/report.html", "Ordinary files must keep their path.");
+        edit.Bind(tab, app, "Echo");
+        Check(edit.GetText(false) == "Echo" && edit.GetText(true) == app, "Show the app title until focused.");
+        edit.Edit("unfinished");
+        edit.Bind(tab, app, "Updated");
+        Check(edit.GetText(true) == "unfinished", "A title update must not overwrite input.");
+        edit.EndEdit();
+        Check(edit.GetText(true) == app && edit.GetText(false) == "Updated", "Blur must reveal the latest title.");
+        edit.Bind(tab, "file:///C:/echo.actr", "Local Echo");
+        Check(edit.GetText(false) == "Local Echo" && edit.GetText(true) == "file:///C:/echo.actr",
+            "Local apps must retain their editable file URL.");
+        edit.Bind(tab, app, "Echo", "actr://realm.example/next");
+        Check(edit.GetText(false) == "actr://realm.example/next", "Do not show the previous app during discovery.");
+        edit.Bind(tab, app, "Echo", "");
+        Check(edit.GetText(false) == "" && edit.GetText(true) == "", "A hidden invite must stay hidden.");
+        edit.Bind(Guid.NewGuid(), NavigationPolicy.ActrDiscoveryAddress, "ACTR Discovery");
+        Check(edit.GetText(false) == "about:actr-discovery", "System tabs must show their internal URL.");
+        edit.Bind(tab, NavigationPolicy.HistoryAddress);
+        Check(edit.GetText(false) == "about:history", "History must keep its internal URL.");
+        edit.Bind(tab, NavigationPolicy.HomeAddress);
+        Check(edit.GetText(false) == "" && edit.GetText(true) == "", "Home must stay blank.");
     }
 
     private static void CheckComposition(BrowserAddressEditState edit, Guid tab)

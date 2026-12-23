@@ -121,6 +121,10 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
         return targets, reasons
 
     for path in changed_files:
+        # Windows Verify already triggers on changes to its own workflow.
+        if path == ".github/workflows/actrium-windows.yml":
+            continue
+
         if matches_any(path, FULL_TRIGGER_PATTERNS):
             set_all(targets, True)
             reasons.append(f"full_trigger:{path}")

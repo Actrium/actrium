@@ -116,6 +116,21 @@
         "net.http": "POSSIBLE_EGRESS",
         "net.https": "POSSIBLE_EGRESS"
       }
+    },
+    {
+      "workload_profile": "actr.container/1",
+      "catalog_digest": "479e2cc77c549622f92ac1f9254b6d8bf9b6749d7d444a271c69a639f9773292",
+      "capability_classes": {
+        "actr.call": "NO_EGRESS",
+        "actr.receive": "NO_EGRESS",
+        "actr.stream.receive": "NO_EGRESS",
+        "actr.stream.send": "POSSIBLE_EGRESS",
+        "fs.data.read-only": "NO_EGRESS",
+        "fs.data.read-write": "POSSIBLE_EGRESS",
+        "host:oci.guest-log": "POSSIBLE_EGRESS",
+        "net.http": "POSSIBLE_EGRESS",
+        "net.https": "POSSIBLE_EGRESS"
+      }
     }
   ]
 }

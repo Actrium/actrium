@@ -9,6 +9,7 @@
       "fs.data.read-only": true,
       "fs.data.read-write": true,
       "gpu.cuda": true,
+      "gpu.cuda.standard": true,
       "host:oci.guest-log": true,
       "net.http": true,
       "net.https": true

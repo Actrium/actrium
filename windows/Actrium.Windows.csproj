@@ -40,6 +40,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Actrium.TabNavigationProbe" />
     <!-- The test project lives below this project root. Keep its sources and
          generated obj files out of the application project's default glob. -->
     <Compile Remove="tests\**\*.cs" />

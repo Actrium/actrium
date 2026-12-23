@@ -8,6 +8,14 @@ internal static class NavigationPolicy
     public const string BookmarksAddress = "about:bookmarks";
     public const string ActrDiscoveryAddress = "about:actr-discovery";
 
+    public static bool IsNormalizedWebAddress(string address) =>
+        address.StartsWith("https://", StringComparison.Ordinal)
+        || address.StartsWith("http://", StringComparison.Ordinal);
+
+    public static bool SameNormalizedAddress(string left, string right) =>
+        string.Equals(left, right, IsNormalizedWebAddress(right)
+            ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
+
     public static bool TryNormalizeAddress(string address, out string normalizedAddress)
     {
         var trimmed = address.Trim();

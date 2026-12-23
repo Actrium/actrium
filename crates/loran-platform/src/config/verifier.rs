@@ -83,6 +83,8 @@ fn bundled_policy() -> Result<LoadedPolicy, String> {
         include_bytes!("../../verifier/v1/keel-host.json").as_slice(),
         include_bytes!("../../verifier/v1/keel-windows-host.json"),
         include_bytes!("../../verifier/v1/wasm-host.json"),
+        // Retain the pre-standard-CUDA catalog for pools during rolling upgrades.
+        include_bytes!("../../verifier/v1/oci-host-legacy.json"),
         include_bytes!("../../verifier/v1/oci-host.json"),
     ]
     .into_iter()
@@ -237,6 +239,10 @@ mod tests {
 
     #[test]
     fn bundled_actr_call_is_internal_for_oci() {
+        check_actr_call(
+            include_bytes!("../../verifier/v1/oci-host-legacy.json"),
+            &["net.https", OCI_GUEST_LOG_CAPABILITY],
+        );
         check_actr_call(
             include_bytes!("../../verifier/v1/oci-host.json"),
             &["net.https", OCI_GUEST_LOG_CAPABILITY],
