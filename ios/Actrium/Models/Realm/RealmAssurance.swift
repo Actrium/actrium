@@ -8,16 +8,31 @@ nonisolated struct RealmAssurance: Sendable {
 
     let application: RealmDiscoveryApplicationHealth
     private let endpoints: [RealmDiscoveryActrHealth]
+    private let complete: Bool
 
-    init(json: String, front: String, service: String) throws {
+    static func reachable(_ frontType: String, _ edges: [[String]]) -> Set<String> {
+        let targets = Dictionary(grouping: edges, by: { $0[0] })
+        var pending = [frontType.components(separatedBy: "@")[0]]
+        var active = Set<String>()
+        while let type = pending.popLast() {
+            guard active.insert(type).inserted else { continue }
+            for edge in targets[type] ?? [] { pending.append(edge[1]) }
+        }
+        return active
+    }
+
+    init(json: String, front: String, service: String, dependencies: Set<String> = [], complete: Bool = true) throws {
         let payload = try JSONDecoder().decode(Payload.self, from: Data(json.utf8))
         application = payload.application
-        endpoints = payload.rows.filter { $0.actrId == front || $0.actrId == service }
+        let ids = dependencies.union([front, service])
+        self.complete = complete && ids.isSubset(of: payload.rows.map(\.actrId))
+        endpoints = payload.rows.filter { ids.contains($0.actrId) }
     }
 
     init(unavailable code: String) {
         application = RealmDiscoveryApplicationHealth(unavailableCode: code)
         endpoints = []
+        complete = false
     }
 
     func nextExpiry(after now: UInt64) -> UInt64? {
@@ -30,13 +45,13 @@ nonisolated struct RealmAssurance: Sendable {
             return row.status
         }
         if statuses.contains("UNCONTROLLED") { return .danger }
-        guard statuses.count == 2, statuses.allSatisfy({ $0 == "CONTROLLED" || $0 == "PRECHECK_CONTROLLED" })
+        guard complete, statuses.count == endpoints.count, statuses.allSatisfy({ $0 == "CONTROLLED" || $0 == "PRECHECK_CONTROLLED" })
         else { return .unknown }
         return statuses.contains("PRECHECK_CONTROLLED") ? .fair : .trusted
     }
 }
 
-/// Poll only the active Front and Service for the tab security badge.
+/// Poll the connected endpoints and active dependencies for the tab security badge.
 @MainActor
 final class RealmAssuranceMonitor {
     private let badge: (TabSecurityState) -> Void
@@ -86,6 +101,11 @@ final class RealmAssuranceMonitor {
                 if connected { self.refresh() }
             }
         }
+    }
+
+    func topologyChanged() {
+        invalidate()
+        refresh()
     }
 
     func resume() {

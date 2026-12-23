@@ -287,4 +287,79 @@ final class RealmDiscoveryTests: XCTestCase {
         XCTAssertEqual(vm.currentTab?.url, targetedURL)
         XCTAssertEqual(SystemTabType.discoverySource(in: vm.currentTab?.url), sourceB.id)
     }
+
+    // MARK: - Assurance & Active Downstream Dependencies
+
+    private func makeAssurance(
+        _ front: String,
+        _ service: String,
+        until: UInt64 = 100,
+        ids: Set<String> = [],
+        complete: Bool = true
+    ) throws -> RealmAssurance {
+        let serviceUntil = max(until, 200)
+        let dependencyUntil = max(until, 300)
+        let json = """
+        {"application":{"status":"UNKNOWN"},"rows":[
+          {"actrId":"front","status":"\(front)","stateDigestHex":"a","validUntilMs":\(until),"findings":[]},
+          {"actrId":"service","status":"\(service)","stateDigestHex":"b","validUntilMs":\(serviceUntil),"findings":[]},
+          {"actrId":"dependency","status":"UNCONTROLLED","stateDigestHex":"c","validUntilMs":\(dependencyUntil),"findings":[]}
+        ]}
+        """
+        return try RealmAssurance(
+            json: json, front: "front", service: "service", dependencies: ids, complete: complete
+        )
+    }
+
+    func testBadgeFollowsActiveDependencies() throws {
+        let edges = [["front", "service"], ["service", "search"], ["search", "service"], ["idle", "other"]]
+        XCTAssertEqual(RealmAssurance.reachable("front@1", edges), ["front", "service", "search"])
+        XCTAssertFalse(RealmAssurance.reachable("front@1", [edges[0]]).contains("search"))
+
+        let active = try makeAssurance("UNKNOWN", "CONTROLLED", ids: ["dependency"])
+        XCTAssertEqual(active.state(at: 0), .danger)
+        XCTAssertEqual(active.state(at: 300), .unknown)
+        XCTAssertEqual(try makeAssurance("CONTROLLED", "CONTROLLED", ids: ["missing"]).state(at: 0), .unknown)
+        XCTAssertEqual(try makeAssurance("CONTROLLED", "CONTROLLED", complete: false).state(at: 0), .unknown)
+    }
+
+    func testInactiveDependenciesDoNotAffectBadge() throws {
+        XCTAssertEqual(try makeAssurance("CONTROLLED", "CONTROLLED").state(at: 0), .trusted)
+        XCTAssertEqual(try makeAssurance("PRECHECK_CONTROLLED", "CONTROLLED").state(at: 0), .fair)
+        XCTAssertEqual(try makeAssurance("CONTROLLED", "UNKNOWN").state(at: 0), .unknown)
+        XCTAssertEqual(try makeAssurance("UNCONTROLLED", "CONTROLLED").state(at: 0), .danger)
+        XCTAssertEqual(try makeAssurance("CONTROLLED", "CONTROLLED", until: 50).state(at: 50), .unknown)
+    }
+
+    func testAssuranceMonitorInvalidatesAndRefreshesOnTopologyChange() async throws {
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        let danger = try makeAssurance("UNKNOWN", "CONTROLLED", until: now + 60_000, ids: ["dependency"])
+        let trusted = try makeAssurance("CONTROLLED", "CONTROLLED", until: now + 60_000)
+        var responses = [danger, trusted]
+        let (stream, continuation) = AsyncStream<TabSecurityState>.makeStream()
+        var iterator = stream.makeAsyncIterator()
+
+        let monitor = RealmAssuranceMonitor(
+            query: {
+                responses.isEmpty ? trusted : responses.removeFirst()
+            },
+            badge: { state in
+                continuation.yield(state)
+            }
+        )
+        defer {
+            monitor.stop()
+            continuation.finish()
+        }
+
+        monitor.refresh()
+        let first = await iterator.next()
+        XCTAssertEqual(first, .danger)
+
+        monitor.topologyChanged()
+        let invalidated = await iterator.next()
+        let refreshed = await iterator.next()
+        XCTAssertEqual(invalidated, .unknown)
+        XCTAssertEqual(refreshed, .trusted)
+    }
 }

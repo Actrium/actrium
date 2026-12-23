@@ -73,6 +73,13 @@ final class RealmService: RCTEventEmitter {
         }
     }
 
+    static func topologyChanged(tabId: String, bindingId: String) {
+        DispatchQueue.main.async {
+            guard let instance = module(forTab: tabId), instance.hasListeners else { return }
+            instance.sendEvent(withName: "realmDiscoveryProgress", body: ["topologyChanged": bindingId])
+        }
+    }
+
     private static func registryKey(_ tabId: String, windowId: String?) -> String {
         guard let windowId else { return tabId }
         return "\(tabId)|\(windowId)"
@@ -122,6 +129,30 @@ final class RealmService: RCTEventEmitter {
     }
 
     // MARK: - Bridge methods
+
+    @objc(setActiveTopology:edges:resolver:rejecter:)
+    func setActiveTopology(
+        _ tabId: String,
+        edges: String,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let tabUUID = UUID(uuidString: tabId) else {
+            reject("realm_service_call_failed", "Invalid tab ID.", nil)
+            return
+        }
+        Self.register(self, forTab: tabId)
+        Task { @MainActor in
+            do {
+                try RealmServiceBindings.shared.setActiveTopology(edges, tabId: tabUUID)
+                resolve(nil)
+            } catch let failure as RealmServiceFailure {
+                reject(failure.code, failure.message, nil)
+            } catch {
+                reject("realm_service_call_failed", error.localizedDescription, error)
+            }
+        }
+    }
 
     @objc(call:route:payloadBase64:timeoutMs:resolver:rejecter:)
     func call(
