@@ -299,7 +299,7 @@ class RealmDiscoverySession(
         val value = response.valueJson?.let { runCatching { JSONObject(it) }.getOrNull() }
         val application = value?.optJSONObject("application")
             ?: JSONObject()
-                .put("status", "UNVERIFIED")
+                .put("status", "UNKNOWN")
                 .put("unavailableCode", response.unavailableCode ?: "ASSURANCE_INVALID")
         val rows = value?.optJSONArray("rows") ?: JSONArray()
         val reviewPayload = JSONObject()

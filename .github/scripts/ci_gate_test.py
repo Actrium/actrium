@@ -544,10 +544,21 @@ def test_macos_delivery_requires_stable_signing() -> None:
             "MACOS_SIGNING_P12_PASSWORD",
             "MACOS_HOST_PROFILE_BASE64",
             "MACOS_RENDERER_PROFILE_BASE64",
-            "MACOS_NOTARY_APPLE_ID",
-            "MACOS_NOTARY_APP_PASSWORD",
+            "MACOS_NOTARY_KEY_BASE64",
+            "MACOS_NOTARY_KEY_ID",
+            "MACOS_NOTARY_ISSUER_ID",
         ):
             assert f"{secret}: ${{{{ secrets.{secret} }}}}" in caller
+            assert f"{secret}: {{ required: false }}" in workflow
+            if secret.startswith("MACOS_NOTARY_"):
+                assert f"secrets.{secret} != ''" in workflow
+                assert f"!inputs.internal_test && secrets.{secret} || ''" in workflow
+    assert "MACOS_NOTARY_APP_PASSWORD" not in workflow
+    assert "MACOS_NOTARY_APPLE_ID" not in workflow
+    packager = (ROOT / "macos/scripts/package-dmg.sh").read_text(encoding="utf-8")
+    assert "export -n NOTARY_KEY_BASE64 NOTARY_KEY_ID NOTARY_ISSUER_ID" in packager
+    assert '--key "${notary_key}" --key-id "${NOTARY_KEY_ID}" --issuer "${NOTARY_ISSUER_ID}"' in packager
+    assert packager.count('xcrun notarytool submit "') == 2
 
 
 def test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix() -> None:

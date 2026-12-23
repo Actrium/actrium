@@ -359,7 +359,7 @@ https://acme.com/.well-known/actr
   },
   "attachment": {
     "state": "leased",
-    "policy": "exclusive"
+    "policy": "concurrent"
   },
   "createdAt": "2026-07-29T10:00:00Z",
   "lastOpenedAt": "2026-07-29T11:00:00Z"

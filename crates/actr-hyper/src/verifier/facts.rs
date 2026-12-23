@@ -1,4 +1,5 @@
 use actr_protocol::verifier::*;
+#[cfg(any(windows, target_os = "android", test))]
 use anyhow::Context as _;
 use sha2::{Digest, Sha256};
 use std::{
@@ -35,15 +36,15 @@ impl Snapshot {
             aliases: BTreeMap::new(),
             components: Vec::new(),
         };
-        let mut implicit_wasm = Vec::new();
+        let mut implicit = Vec::new();
         if profile == WASM_PROFILE {
             // Both scoped and unscoped WASM currently forward DataStream
             // (`SendDataChunk` / `RegisterStream`, see TODO(#486)). Unscoped
             // WASM additionally exposes the legacy RPC bridge and guest logs.
-            implicit_wasm.push(WASM_DATA_STREAM_CAPABILITY);
+            implicit.push(WASM_DATA_STREAM_CAPABILITY);
             if !scoped_egress {
-                implicit_wasm.push(WASM_LEGACY_RPC_CAPABILITY);
-                implicit_wasm.push(WASM_GUEST_LOG_CAPABILITY);
+                implicit.push(WASM_LEGACY_RPC_CAPABILITY);
+                implicit.push(WASM_GUEST_LOG_CAPABILITY);
             }
         }
         snapshot.capabilities.requested_capabilities = expand_capabilities(
@@ -53,7 +54,7 @@ impl Snapshot {
                 .required_capabilities
                 .iter()
                 .map(String::as_str)
-                .chain(implicit_wasm),
+                .chain(implicit),
             manifest
                 .host
                 .optional_capabilities
@@ -71,7 +72,6 @@ impl Snapshot {
                     .iter()
                     .all(|component| host.catalog.components.contains(component)))
         {
-            snapshot.host.host_build_digest = Some(host.build_digest().to_vec().into());
             snapshot.capabilities.catalog_digest = Some(host.catalog_digest().to_vec().into());
         }
         snapshot
@@ -86,6 +86,7 @@ impl Snapshot {
     fn base(profile: &str, archive_digest: [u8; 32]) -> Self {
         let isolation_profile = match profile {
             WASM_PROFILE => "wasm",
+            OCI_PROFILE => "oci",
             KEEL_PROFILE => "keel-guest",
             NATIVE_PROFILE => "native-dynamic",
             LINKED_PROFILE => "native-linked",
@@ -110,34 +111,32 @@ impl Snapshot {
 
 fn installed_host(profile: &str) -> Option<&'static HostManifest> {
     static WASM: OnceLock<Option<HostManifest>> = OnceLock::new();
+    static OCI: OnceLock<Option<HostManifest>> = OnceLock::new();
     static KEEL: OnceLock<Option<HostManifest>> = OnceLock::new();
     let (slot, load): (_, fn() -> anyhow::Result<HostManifest>) = match profile {
-        WASM_PROFILE => (&WASM, || {
-            let exe = std::env::current_exe()?;
-            let companion = exe.with_file_name(CATALOG_FILE);
-            let catalog = parse_catalog(&fs::read(companion)?).map_err(anyhow::Error::msg)?;
-            anyhow::ensure!(
-                catalog.capabilities == wasm_catalog().capabilities
-                    && catalog.aliases.is_empty()
-                    && catalog.components.is_empty(),
-                "installed WASM capability catalog does not match the running Host"
-            );
-            wasm_host_manifest(&exe)
-        }),
+        WASM_PROFILE => (&WASM, || Ok(wasm_host_manifest())),
+        OCI_PROFILE => (&OCI, || Ok(oci_host_manifest())),
         KEEL_PROFILE => (&KEEL, installed_keel_host_manifest),
         _ => return None,
     };
     slot.get_or_init(|| match load() {
         Ok(manifest) => Some(manifest),
         Err(error) => {
-            tracing::warn!(%error, %profile, "Could not identify the Verifier Host build");
+            tracing::warn!(%error, %profile, "Could not load the Verifier Host catalog");
             None
         }
     })
     .as_ref()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
+    let apk = std::env::var_os("ACTRIUM_HOST_APK")
+        .context("the Keel Host catalog requires a single installed APK")?;
+    keel_android_host_manifest(Path::new(&apk))
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
 fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
     let exe = std::env::current_exe()?;
     let app = exe
@@ -170,105 +169,88 @@ fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
     keel_windows_host_manifest(directory)
 }
 
-pub fn wasm_catalog() -> HostCapabilityCatalog {
+fn service_catalog(names: &[&str], supported: bool) -> HostCapabilityCatalog {
     HostCapabilityCatalog {
-        capabilities: crate::package_runtime::COMPONENT_HOST_CAPABILITIES
+        capabilities: names
             .iter()
-            .map(|name| ((*name).into(), cfg!(feature = "wasm-engine")))
+            .map(|name| ((*name).into(), supported))
             .collect(),
         aliases: BTreeMap::new(),
         components: Vec::new(),
     }
 }
 
-pub fn wasm_host_manifest(exe: &Path) -> anyhow::Result<HostManifest> {
-    Ok(HostManifest {
+pub fn wasm_catalog() -> HostCapabilityCatalog {
+    service_catalog(
+        crate::package_runtime::COMPONENT_HOST_CAPABILITIES,
+        cfg!(feature = "wasm-engine"),
+    )
+}
+
+pub fn oci_catalog() -> HostCapabilityCatalog {
+    let supported = cfg!(all(
+        feature = "oci-engine",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    service_catalog(actr_pack::oci::OCI_HOST_CAPABILITIES, supported)
+}
+
+pub fn wasm_host_manifest() -> HostManifest {
+    HostManifest {
         workload_profile: WASM_PROFILE.into(),
-        artifacts: BTreeMap::from([("actr".into(), file_record(exe)?)]),
         catalog: wasm_catalog(),
-    })
+    }
+}
+
+pub fn oci_host_manifest() -> HostManifest {
+    HostManifest {
+        workload_profile: OCI_PROFILE.into(),
+        catalog: oci_catalog(),
+    }
 }
 
 pub fn keel_host_manifest(app: &Path) -> anyhow::Result<HostManifest> {
-    let catalog = parse_catalog(&fs::read(
-        app.join("Contents/Resources").join(CATALOG_FILE),
-    )?)
-    .map_err(anyhow::Error::msg)?;
-    let mut artifacts = BTreeMap::new();
-    visit_artifacts(app, app, &mut artifacts)?;
-    let manifest = HostManifest {
-        workload_profile: KEEL_PROFILE.into(),
-        artifacts,
-        catalog,
-    };
-    manifest.validate().map_err(anyhow::Error::msg)?;
-    Ok(manifest)
+    load_keel_catalog(&app.join("Contents/Resources"))
 }
 
 #[cfg(windows)]
 const WINDOWS_RENDERER: &str = "rnw/ActriumRnwHelper.exe";
-const WINDOWS_HOST_ARTIFACTS: &str = include_str!("windows-host-artifacts.txt");
 
-/// Calculate the identity of the installed Windows Host and its renderer.
 pub fn keel_windows_host_manifest(directory: &Path) -> anyhow::Result<HostManifest> {
-    let catalog =
-        parse_catalog(&fs::read(directory.join(CATALOG_FILE))?).map_err(anyhow::Error::msg)?;
-    let artifacts = WINDOWS_HOST_ARTIFACTS
-        .lines()
-        .map(|name| {
-            let path = directory.join(name);
-            let record =
-                file_record(&path).with_context(|| format!("read Host artifact {name}"))?;
-            Ok((name.to_owned(), record))
-        })
-        .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
-    let manifest = HostManifest {
+    load_keel_catalog(directory)
+}
+
+fn load_keel_catalog(directory: &Path) -> anyhow::Result<HostManifest> {
+    Ok(HostManifest {
         workload_profile: KEEL_PROFILE.into(),
-        artifacts,
-        catalog,
-    };
-    manifest.validate().map_err(anyhow::Error::msg)?;
-    Ok(manifest)
+        catalog: parse_catalog(&fs::read(directory.join(CATALOG_FILE))?)
+            .map_err(anyhow::Error::msg)?,
+    })
 }
 
-fn visit_artifacts(
-    root: &Path,
-    path: &Path,
-    artifacts: &mut BTreeMap<String, HostArtifact>,
-) -> anyhow::Result<()> {
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        let path = entry.path();
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            visit_artifacts(root, &path, artifacts)?;
-            continue;
-        }
-        let name = path
-            .strip_prefix(root)?
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("non-UTF-8 artifact path"))?;
-        let value = if kind.is_symlink() {
-            let target = fs::read_link(&path)?;
-            HostArtifact::Symlink {
-                symlink_target: target
-                    .to_str()
-                    .ok_or_else(|| anyhow::anyhow!("non-UTF-8 symlink target"))?
-                    .to_owned(),
-            }
-        } else if kind.is_file() {
-            file_record(&path)?
-        } else {
-            anyhow::bail!("unsupported Host artifact file type: {name}");
-        };
-        artifacts.insert(name.to_owned(), value);
-    }
-    Ok(())
-}
-
-fn file_record(path: &Path) -> io::Result<HostArtifact> {
-    Ok(HostArtifact::File {
-        sha256: hex::encode(digest_file(path)?),
+/// A standalone APK carries the generated catalog as an asset. The Verifier
+/// identifies a Host by that catalog's digest, so reading it from the installed
+/// archive keeps Android in step with the macOS and Windows bundles.
+#[cfg(any(target_os = "android", test))]
+fn keel_android_host_manifest(apk: &Path) -> anyhow::Result<HostManifest> {
+    const MAX_CATALOG: u64 = 1024 * 1024;
+    use std::io::Read as _;
+    let file = File::open(apk).with_context(|| format!("open {}", apk.display()))?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    let mut bytes = Vec::new();
+    archive
+        .by_name("assets/host-capability-catalog.json")
+        .context("the APK has no Host capability catalog asset")?
+        .take(MAX_CATALOG + 1)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_CATALOG,
+        "oversized Host capability catalog"
+    );
+    Ok(HostManifest {
+        workload_profile: KEEL_PROFILE.into(),
+        catalog: parse_catalog(&bytes).map_err(anyhow::Error::msg)?,
     })
 }
 
@@ -292,40 +274,123 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_keel_manifest_tracks_the_application_and_renderer() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
+    fn oci_snapshot_reports_only_declared_guest_logging() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = actr_pack::oci::image_fixture(
+            dir.path(),
+            format!("sha256:{}", hex::encode(hash_bytes(&[0; 1024]))),
+        );
+        manifest.host.required_capabilities =
+            vec!["actr.stream.send".into(), "fs.data.read-only".into()];
+        manifest.validate().unwrap();
+        let facts = Snapshot::package(&manifest, [7; 32], None, false);
+        assert_eq!(facts.workload.profile, OCI_PROFILE);
+        assert_eq!(facts.workload.artifact_digest.as_ref(), &[7; 32]);
+        assert_eq!(facts.host.isolation_profile, "oci");
+        assert!(facts.host.host_build_digest.is_none());
+        assert_eq!(
+            facts.capabilities.catalog_digest.unwrap().as_ref(),
+            &oci_host_manifest().catalog_digest()
+        );
+        let requested: Vec<_> = facts
+            .capabilities
+            .requested_capabilities
+            .iter()
+            .map(|cap| (cap.capability_id.as_str(), cap.optional_request))
+            .collect();
+        assert_eq!(
+            requested,
+            [("actr.stream.send", false), ("fs.data.read-only", false),]
+        );
+        let catalog = oci_catalog();
+        assert_eq!(
+            catalog.capabilities[OCI_GUEST_LOG_CAPABILITY],
+            catalog.capabilities[actr_pack::oci::ACTR_RECEIVE]
+        );
+        manifest
+            .host
+            .required_capabilities
+            .push(OCI_GUEST_LOG_CAPABILITY.into());
+        manifest.validate().unwrap();
+        let facts = Snapshot::package(&manifest, [7; 32], None, false);
+        assert!(
+            facts.capabilities.requested_capabilities.iter().any(|cap| {
+                cap.capability_id == OCI_GUEST_LOG_CAPABILITY && !cap.optional_request
+            })
+        );
+    }
+
+    #[test]
+    fn service_snapshots_use_compiled_catalogs_without_build_fingerprints() {
+        for host in [wasm_host_manifest(), oci_host_manifest()] {
+            let installed = installed_host(&host.workload_profile).unwrap();
+            assert_eq!(installed.catalog_digest(), host.catalog_digest());
+        }
+    }
+
+    #[test]
+    fn keel_hosts_only_require_the_generated_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let resources = dir.path().join("Contents/Resources");
+        fs::create_dir_all(&resources).unwrap();
+        let file = resources.join(CATALOG_FILE);
         fs::write(
-            root.join(CATALOG_FILE),
+            &file,
             br#"{"capabilities":{"service.call":true},"aliases":{},"components":["View"]}"#,
         )
         .unwrap();
-        for file in WINDOWS_HOST_ARTIFACTS.lines() {
-            let path = root.join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, file).unwrap();
+        let mac = keel_host_manifest(dir.path()).unwrap();
+        fs::write(resources.join("Actrium.exe"), b"different build").unwrap();
+        let windows = keel_windows_host_manifest(&resources).unwrap();
+        assert_eq!(mac.catalog_digest(), windows.catalog_digest());
+        fs::remove_file(file).unwrap();
+        assert!(keel_host_manifest(dir.path()).is_err());
+    }
+
+    fn write_apk(path: &Path, catalog: Option<&[u8]>) {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("AndroidManifest.xml", options).unwrap();
+        zip.write_all(b"manifest").unwrap();
+        if let Some(catalog) = catalog {
+            zip.start_file("assets/host-capability-catalog.json", options)
+                .unwrap();
+            zip.write_all(catalog).unwrap();
         }
+        zip.finish().unwrap();
+    }
 
-        let provider = root.join("rnw/RNSVG.dll");
-        fs::write(&provider, "renderer provider").unwrap();
-        let released = keel_windows_host_manifest(root).unwrap();
-        fs::write(root.join("unins000.exe"), "installer metadata").unwrap();
-        let installed = keel_windows_host_manifest(root).unwrap();
-        assert_eq!(released.build_digest(), installed.build_digest());
-        assert_eq!(released.catalog_digest(), installed.catalog_digest());
+    #[test]
+    fn android_manifest_reads_the_apk_catalog_asset() {
+        const CATALOG: &[u8] =
+            br#"{"capabilities":{"service.call":true},"aliases":{},"components":["View"]}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let apk = dir.path().join("base.apk");
+        write_apk(&apk, Some(CATALOG));
+        let manifest = keel_android_host_manifest(&apk).unwrap();
+        assert_eq!(manifest.workload_profile, KEEL_PROFILE);
+        assert!(
+            manifest
+                .catalog
+                .components
+                .iter()
+                .any(|name| name == "View")
+        );
+        assert_eq!(
+            manifest.catalog_digest(),
+            HostManifest {
+                workload_profile: KEEL_PROFILE.into(),
+                catalog: parse_catalog(CATALOG).unwrap(),
+            }
+            .catalog_digest()
+        );
 
-        fs::write(root.join("rnw/Bundle/actrium.windows.bundle"), "changed").unwrap();
-        let altered = keel_windows_host_manifest(root).unwrap();
-        assert_ne!(released.build_digest(), altered.build_digest());
+        write_apk(&apk, None);
+        assert!(keel_android_host_manifest(&apk).is_err());
+        assert!(keel_android_host_manifest(&dir.path().join("missing.apk")).is_err());
 
-        fs::write(&provider, "updated renderer provider").unwrap();
-        let updated = keel_windows_host_manifest(root).unwrap();
-        assert_ne!(altered.build_digest(), updated.build_digest());
-        fs::remove_file(&provider).unwrap();
-        assert!(keel_windows_host_manifest(root).is_err());
-
-        fs::write(&provider, "renderer provider").unwrap();
-        fs::remove_file(root.join("rnw/ActriumRnwHelper.exe")).unwrap();
-        assert!(keel_windows_host_manifest(root).is_err());
+        write_apk(&apk, Some(&[b' '; 1024 * 1024 + 1]));
+        assert!(keel_android_host_manifest(&apk).is_err());
     }
 }

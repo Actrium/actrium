@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use actr_config::{OciActrGrant, OciHttpsGrant, OciRuntimeConfig, lock::LockFile};
 use actr_framework::Dest;
+use actr_pack::deployment::ResolvedHttp;
 use actr_pack::egress::{ActrPermission, HttpsPermission, PackagePrivacyContract};
+use actr_protocol::managed_egress::StreamBinding;
 use actr_protocol::oci::{HostOperation, HostRequest};
 use actr_protocol::{ActrError, ActrId, ActrResult, ActrType, PayloadType};
 use bytes::Bytes;
@@ -71,6 +73,7 @@ impl Permissions {
         deployment: &OciRuntimeConfig,
         contract: &PackagePrivacyContract,
         has_custom_policy: bool,
+        bindings: &BTreeMap<String, ResolvedHttp>,
     ) -> anyhow::Result<()> {
         use anyhow::Context as _;
 
@@ -78,13 +81,21 @@ impl Permissions {
             if !rule.required {
                 continue;
             }
+            let binding = bindings.get(alias);
             let grant = if rule.streaming {
-                stream_headers(deployment, alias, rule).map(|_| ())
+                stream_grant(deployment, alias, rule, binding).and_then(|grant| {
+                    if let Some(bound) = binding {
+                        crate::egress::http_headers(rule, true, bound.credential.as_deref())?;
+                    } else {
+                        https_stream::headers(rule, grant.bearer_token_env.as_deref())?;
+                    }
+                    Ok(())
+                })
             } else if !has_custom_policy {
                 matching_https_grant(
                     deployment,
                     alias,
-                    &rule.url,
+                    binding.map_or(rule.url.as_str(), |b| b.url.as_str()),
                     &rule.method,
                     &rule.data_classes,
                     false,
@@ -162,6 +173,16 @@ impl Permissions {
             return Err(denied("OCI request exceeds the egress payload limit"));
         }
         match operation {
+            HostOperation::HttpsExchange => {
+                let exchange =
+                    actr_protocol::oci::HttpExchangeRequest::decode(request.payload.as_slice())
+                        .map_err(|_| denied("malformed HTTPS exchange"))?;
+                return Ok(self
+                    .https
+                    .https_exchange(&invocation, &request.alias, exchange, &scope)
+                    .await?
+                    .encode_to_vec());
+            }
             HostOperation::Https => {
                 return self
                     .https
@@ -187,13 +208,22 @@ impl Permissions {
                     .await;
             }
             HostOperation::HttpsStreamOpen => {
-                let rule = self.https.streaming_rule(&request.alias)?;
-                let headers = stream_headers(&self.deployment, &request.alias, rule)?;
-                let permit = self
-                    .https
-                    .authorize_https(&invocation, &request.alias, rule, true)?;
+                let (rule, binding) = self.https.http_rule(&request.alias)?;
+                let local = stream_grant(&self.deployment, &request.alias, rule, binding)?;
+                let prepared = self.https.prepare_http_request(
+                    &invocation,
+                    &request.alias,
+                    &request.payload,
+                    crate::egress::HttpMode::Streaming { local: Some(local) },
+                )?;
                 return https_streams
-                    .open(&invocation, rule.clone(), headers, permit, request.payload)
+                    .open(
+                        &invocation,
+                        prepared.rule,
+                        prepared.headers,
+                        prepared.permit,
+                        request.payload,
+                    )
                     .map(String::into_bytes);
             }
             _ => {}
@@ -208,6 +238,13 @@ impl Permissions {
             return Err(denied(
                 "OCI Actr target is outside the permitted Realm or is the caller",
             ));
+        }
+        if matches!(operation, HostOperation::Call | HostOperation::Tell) {
+            // The signed dependency and the deployment grant already identify
+            // the peer here, before even a cold connection needs to be opened.
+            let kind = ActrType::from_string_repr(&dependency.lock.actr_type)
+                .map_err(|_| denied("Invalid bound dependency type"))?;
+            context.authorize_dependency(&kind)?;
         }
         let operation_deadline = if request.timeout_ms > 0 {
             Instant::now() + EGRESS_TIMEOUT.min(Duration::from_millis(request.timeout_ms as u64))
@@ -354,8 +391,12 @@ impl Permissions {
 
 struct FilePolicy(Arc<OciRuntimeConfig>);
 
-impl EgressPolicy for FilePolicy {
-    fn authorize(&self, request: EgressRequest<'_>) -> ActrResult<EgressPermit> {
+impl FilePolicy {
+    fn permit(
+        &self,
+        request: EgressRequest<'_>,
+        binding: Option<StreamBinding>,
+    ) -> ActrResult<EgressPermit> {
         if self.0.package_sha256 != request.source_package_sha256 {
             return Err(denied("OCI egress grant does not match the source package"));
         }
@@ -366,7 +407,7 @@ impl EgressPolicy for FilePolicy {
                 streaming,
                 ..
             } => {
-                matching_https_grant(
+                let grant = matching_https_grant(
                     &self.0,
                     request.alias,
                     url,
@@ -374,6 +415,12 @@ impl EgressPolicy for FilePolicy {
                     request.data_classes,
                     streaming,
                 )?;
+                if grant.query_policy_sha256.is_some() {
+                    return Err(denied("OCI query grant requires HTTPS exchange"));
+                }
+                if streaming {
+                    check_stream_binding(grant, binding)?;
+                }
                 (
                     None,
                     if streaming {
@@ -383,8 +430,13 @@ impl EgressPolicy for FilePolicy {
                     },
                 )
             }
-            EgressOperation::BoundHttp { url, method, .. } => {
-                matching_https_grant(
+            EgressOperation::BoundHttp {
+                url,
+                method,
+                query_policy_sha256,
+                ..
+            } => {
+                let grant = matching_https_grant(
                     &self.0,
                     request.alias,
                     url,
@@ -392,6 +444,11 @@ impl EgressPolicy for FilePolicy {
                     request.data_classes,
                     false,
                 )?;
+                if query_policy_sha256 != grant.query_policy_sha256.as_deref() {
+                    return Err(denied(
+                        "OCI HTTPS query policy does not match the deployment grant",
+                    ));
+                }
                 (None, EGRESS_TIMEOUT)
             }
             EgressOperation::Actr { .. } => (
@@ -405,6 +462,29 @@ impl EgressPolicy for FilePolicy {
             target,
         })
     }
+}
+
+impl EgressPolicy for FilePolicy {
+    fn authorize(&self, request: EgressRequest<'_>) -> ActrResult<EgressPermit> {
+        self.permit(request, None)
+    }
+
+    fn authorize_bound_stream(
+        &self,
+        request: EgressRequest<'_>,
+        binding: StreamBinding,
+    ) -> ActrResult<EgressPermit> {
+        if !matches!(
+            request.operation,
+            EgressOperation::Https {
+                streaming: true,
+                ..
+            }
+        ) {
+            return Err(denied("not an HTTPS stream request"));
+        }
+        self.permit(request, Some(binding))
+    }
 
     fn authorize_inbound(
         &self,
@@ -417,20 +497,35 @@ impl EgressPolicy for FilePolicy {
     }
 }
 
-fn stream_headers(
-    deployment: &OciRuntimeConfig,
+fn stream_grant<'a>(
+    deployment: &'a OciRuntimeConfig,
     alias: &str,
     rule: &HttpsPermission,
-) -> ActrResult<reqwest::header::HeaderMap> {
+    binding: Option<&ResolvedHttp>,
+) -> ActrResult<&'a OciHttpsGrant> {
     let grant = matching_https_grant(
         deployment,
         alias,
-        &rule.url,
+        binding.map_or(rule.url.as_str(), |b| b.url.as_str()),
         &rule.method,
         &rule.data_classes,
         true,
     )?;
-    https_stream::headers(rule, grant.bearer_token_env.as_deref())
+    check_stream_binding(
+        grant,
+        binding.map(|_| StreamBinding::for_terminal(rule.bearer)),
+    )?;
+    Ok(grant)
+}
+
+fn check_stream_binding(grant: &OciHttpsGrant, expected: Option<StreamBinding>) -> ActrResult<()> {
+    if grant.stream_binding != expected || (expected.is_some() && grant.bearer_token_env.is_some())
+    {
+        return Err(denied(
+            "OCI stream credential source does not match its binding",
+        ));
+    }
+    Ok(())
 }
 
 fn matching_https_grant<'a>(
@@ -446,6 +541,7 @@ fn matching_https_grant<'a>(
             && grant.url == url
             && grant.method == method
             && (!streaming || grant.allow_stream)
+            && (streaming || grant.stream_binding.is_none())
             && data_classes
                 .iter()
                 .all(|class| grant.data_classes.contains(class))
@@ -529,6 +625,8 @@ package-sha256 = "source-digest"
     fn required_sse_terminal_uses_the_same_deployment_grant_as_open() {
         let mut settings = settings();
         let rule = HttpsPermission {
+            json_body: false,
+            query_policy: None,
             destination: None,
             scheme: None,
             url: "https://example.org/events".into(),
@@ -547,23 +645,62 @@ package-sha256 = "source-digest"
             },
         };
         settings.https.push(OciHttpsGrant {
+            query_policy_sha256: None,
             alias: "events".into(),
             url: rule.url.clone(),
             method: rule.method.clone(),
             data_classes: rule.data_classes.clone(),
             allow_stream: false,
             bearer_token_env: None,
+            stream_binding: None,
         });
 
-        assert!(Permissions::validate_required_https(&settings, &contract, false).is_err());
+        assert!(
+            Permissions::validate_required_https(&settings, &contract, false, &BTreeMap::new())
+                .is_err()
+        );
         settings.https[0].allow_stream = true;
-        assert!(Permissions::validate_required_https(&settings, &contract, false).is_err());
-        assert!(Permissions::validate_required_https(&settings, &contract, true).is_err());
+        assert!(
+            Permissions::validate_required_https(&settings, &contract, false, &BTreeMap::new())
+                .is_err()
+        );
+        assert!(
+            Permissions::validate_required_https(&settings, &contract, true, &BTreeMap::new())
+                .is_err()
+        );
 
+        let bindings = BTreeMap::from([(
+            "events".to_owned(),
+            ResolvedHttp {
+                url: "https://inference.example.org/events".into(),
+                credential: Some("fixture".into()),
+            },
+        )]);
+        settings.https[0].stream_binding = Some(StreamBinding::UrlAndBearer);
+        assert!(
+            Permissions::validate_required_https(&settings, &contract, false, &bindings).is_err()
+        );
+        settings.https[0].url.clone_from(&bindings["events"].url);
+        assert!(
+            Permissions::validate_required_https(&settings, &contract, false, &bindings).is_ok()
+        );
+        settings.https[0].bearer_token_env = Some("WRONG_SOURCE".into());
+        assert!(
+            Permissions::validate_required_https(&settings, &contract, true, &bindings).is_err()
+        );
+        settings.https[0].stream_binding = None;
+        settings.https[0].bearer_token_env = None;
+        settings.https[0].url.clone_from(&rule.url);
         contract.egress.https.get_mut("events").unwrap().bearer = false;
-        assert!(Permissions::validate_required_https(&settings, &contract, false).is_ok());
+        assert!(
+            Permissions::validate_required_https(&settings, &contract, false, &BTreeMap::new())
+                .is_ok()
+        );
         settings.https.push(settings.https[0].clone());
-        assert!(Permissions::validate_required_https(&settings, &contract, false).is_err());
+        assert!(
+            Permissions::validate_required_https(&settings, &contract, false, &BTreeMap::new())
+                .is_err()
+        );
     }
 
     #[test]

@@ -60,6 +60,7 @@
 //! the *same* frozen `ActrCmd` variants.
 
 use crate::context::RuntimeContext;
+use crate::request_scope::{CancelReason, RequestScope};
 use crate::workload::{
     HostAbiFn, InvocationContext, LinkedWorkloadHandle, PackageHookEvent, Workload,
 };
@@ -162,6 +163,25 @@ impl ActrCmd {
         }
     }
 
+    #[cfg(feature = "wasm-engine")]
+    pub(crate) fn reject(self, error: ActrError) {
+        match self {
+            Self::Dispatch { reply, .. } => {
+                let _ = reply.send(Err(error));
+            }
+            Self::DataChunk { reply, .. }
+            | Self::Hook { reply, .. }
+            | Self::Lifecycle { reply, .. } => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Shutdown { done } => {
+                if let Some(done) = done {
+                    let _ = done.send(());
+                }
+            }
+        }
+    }
+
     /// Queued dispatch work whose request scope ended (root cancellation or
     /// deadline) must not enter guest code (#390). Unlike
     /// [`ActrCmd::reply_is_closed`], the reply stays open — the runner
@@ -184,6 +204,8 @@ impl ActrCmd {
 pub(crate) struct ActrHandle {
     #[cfg(feature = "wasm-engine")]
     egress_broker: Option<Arc<crate::egress::EgressBroker>>,
+    #[cfg(feature = "wasm-engine")]
+    wasm_recovery: Option<Arc<crate::wasm::WasmRecovery>>,
     #[cfg(all(
         feature = "oci-engine",
         target_os = "linux",
@@ -264,6 +286,11 @@ impl ActrHandle {
         self.egress_broker.as_ref()
     }
 
+    #[cfg(feature = "wasm-engine")]
+    pub(crate) fn wasm_recovery(&self) -> Option<&Arc<crate::wasm::WasmRecovery>> {
+        self.wasm_recovery.as_ref()
+    }
+
     async fn await_reply<T>(rx: oneshot::Receiver<ActrResult<T>>) -> ActrResult<T> {
         match rx.await {
             Ok(result) => result,
@@ -310,6 +337,10 @@ impl ActrHandle {
     /// admission has been enqueued. Lifecycle shutdown can then safely append
     /// privileged `on_stop` behind that complete prefix.
     pub(crate) async fn stop_intake(&self) {
+        #[cfg(feature = "wasm-engine")]
+        if let Some(recovery) = &self.wasm_recovery {
+            recovery.stopping.cancel();
+        }
         let mut intake = self.intake_open.write().await;
         *intake = false;
     }
@@ -397,7 +428,13 @@ impl ActrHandle {
             reply,
         };
         match phase {
-            LifecyclePhase::OnStop => self.call_raw(make).await,
+            LifecyclePhase::OnStop => {
+                #[cfg(feature = "wasm-engine")]
+                if self.wasm_recovery.is_some() {
+                    self.stop_intake().await;
+                }
+                self.call_raw(make).await
+            }
             LifecyclePhase::OnStart | LifecyclePhase::OnReady => self.call_admitted(make).await,
         }
     }
@@ -585,6 +622,11 @@ pub(crate) fn spawn_runner_with_mode(
         Workload::Wasm(v2) => v2.egress_broker().cloned(),
         _ => None,
     };
+    #[cfg(feature = "wasm-engine")]
+    let wasm_recovery = match &workload {
+        Workload::Wasm(workload) => Some(workload.recovery().clone()),
+        _ => None,
+    };
     let join = match (mode, workload) {
         (RunnerMode::Interleaved, Workload::Linked(handle)) => {
             tokio::spawn(run_loop_interleaved(handle, rx, dispatch_timeout))
@@ -599,6 +641,8 @@ pub(crate) fn spawn_runner_with_mode(
     ActrHandle {
         #[cfg(feature = "wasm-engine")]
         egress_broker,
+        #[cfg(feature = "wasm-engine")]
+        wasm_recovery,
         #[cfg(all(
             feature = "oci-engine",
             target_os = "linux",
@@ -624,7 +668,7 @@ pub(crate) fn spawn_runner_with_mode(
 async fn run_loop(mut workload: Workload, mut rx: mpsc::Receiver<ActrCmd>) {
     let mut deferred_reply_sweep = serial_deferred_reply_sweep_interval(&workload);
     loop {
-        let cmd = tokio::select! {
+        let mut cmd = tokio::select! {
             maybe_cmd = rx.recv() => {
                 let Some(cmd) = maybe_cmd else {
                     break;
@@ -645,12 +689,61 @@ async fn run_loop(mut workload: Workload, mut rx: mpsc::Receiver<ActrCmd>) {
         if cmd.reply_is_closed() {
             continue;
         }
+        let wasm_scope = prepare_serial_wasm_scope(&workload, &mut cmd);
         if cmd.dispatch_scope_cancelled() {
             if let ActrCmd::Dispatch { reply, .. } = cmd {
                 let _ = reply.send(Err(ActrError::TimedOut));
             }
             continue;
         }
+        // The Runner owns replacement Store initialization. A caller that
+        // disappears while this work runs cannot abandon the lifecycle future.
+        #[cfg(feature = "wasm-engine")]
+        if let Workload::Wasm(wasm) = &mut workload
+            && wasm.recovery_needed()
+            && !matches!(
+                &cmd,
+                ActrCmd::Lifecycle {
+                    phase: LifecyclePhase::OnStop,
+                    ..
+                } | ActrCmd::Shutdown { .. }
+            )
+        {
+            let authorization = match &cmd {
+                ActrCmd::Dispatch {
+                    envelope,
+                    invocation,
+                    ..
+                } => {
+                    let mut route = envelope.route_key.clone();
+                    crate::workload::normalize_legacy_route_key(&mut route);
+                    Some((invocation.clone(), route))
+                }
+                _ => None,
+            };
+            let result = guarded("wasm recovery", async {
+                if let Some((invocation, route)) = authorization {
+                    wasm.authorize_inbound(&invocation, &route)
+                        .map_err(wasm_recovery_error)?;
+                }
+                wasm.ensure_instance().await.map_err(wasm_recovery_error)
+            })
+            .await;
+            if let Err(error) = result {
+                cmd.reject(error);
+                continue;
+            }
+            // Recovery had its own deadline. The queued command may have
+            // expired or disconnected while its instance was being restored.
+            if cmd.reply_is_closed() {
+                continue;
+            }
+            if cmd.dispatch_scope_cancelled() {
+                cmd.reject(ActrError::TimedOut);
+                continue;
+            }
+        }
+
         match cmd {
             ActrCmd::Dispatch {
                 envelope,
@@ -677,9 +770,12 @@ async fn run_loop(mut workload: Workload, mut rx: mpsc::Receiver<ActrCmd>) {
                     workload.dispatch_envelope(envelope, ctx, invocation, &host_abi),
                 )
                 .instrument(span);
-                // Once an OCI dispatch may have written to the socket, let the
-                // invocation scope settle or tear down the session.
-                let outcome = if settle_oci {
+                // Scoped WASM cancellation must reach the invocation so it
+                // can settle egress uncertainty and safely retire its Store.
+                // OCI already settles its own session before releasing it.
+                let outcome = if let Some(scope) = wasm_scope {
+                    Some(settle_wasm_dispatch(dispatch, &mut reply, scope).await)
+                } else if settle_oci {
                     Some(dispatch.await)
                 } else {
                     run_until_reply_closed(dispatch, &mut reply).await
@@ -707,6 +803,11 @@ async fn run_loop(mut workload: Workload, mut rx: mpsc::Receiver<ActrCmd>) {
                 )
                 .await
                 else {
+                    #[cfg(feature = "wasm-engine")]
+                    if let Workload::Wasm(wasm) = &mut workload {
+                        wasm.discard_store();
+                        continue;
+                    }
                     break;
                 };
                 let _ = reply.send(result);
@@ -729,6 +830,11 @@ async fn run_loop(mut workload: Workload, mut rx: mpsc::Receiver<ActrCmd>) {
                 )
                 .await
                 else {
+                    #[cfg(feature = "wasm-engine")]
+                    if let Workload::Wasm(wasm) = &mut workload {
+                        wasm.discard_store();
+                        continue;
+                    }
                     break;
                 };
                 let _ = reply.send(result);
@@ -766,6 +872,54 @@ async fn run_loop(mut workload: Workload, mut rx: mpsc::Receiver<ActrCmd>) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(feature = "wasm-engine")]
+fn wasm_recovery_error(error: crate::wasm::WasmError) -> ActrError {
+    match error {
+        crate::wasm::WasmError::RequestScopeEnded => ActrError::TimedOut,
+        crate::wasm::WasmError::DispatchFailed(error) => error,
+        crate::wasm::WasmError::ResourceLimitExceeded(_) => {
+            ActrError::Unavailable(error.to_string())
+        }
+        _ => ActrError::Internal(format!("workload recovery failed: {error}")),
+    }
+}
+
+fn prepare_serial_wasm_scope(workload: &Workload, cmd: &mut ActrCmd) -> Option<Arc<RequestScope>> {
+    #[cfg(feature = "wasm-engine")]
+    if let (Workload::Wasm(wasm), ActrCmd::Dispatch { ctx, .. }) = (workload, &mut *cmd) {
+        if ctx.scope.is_none() {
+            // Keep the caller's reply deadline separate from the Guest's
+            // per-invocation execution deadline, which the Host also enforces.
+            let deadline = ctx.wasm_reply_deadline().unwrap_or_else(|| {
+                tokio::time::Instant::now()
+                    + wasm
+                        .invocation_timeout()
+                        .max(crate::lifecycle::dedup::INFLIGHT_TTL)
+            });
+            ctx.scope = Some(RequestScope::root_at(deadline));
+        }
+        return ctx.scope.clone();
+    }
+    let _ = (workload, cmd);
+    None
+}
+
+async fn settle_wasm_dispatch(
+    dispatch: impl std::future::Future<Output = ActrResult<Bytes>>,
+    reply: &mut oneshot::Sender<ActrResult<Bytes>>,
+    scope: Arc<RequestScope>,
+) -> ActrResult<Bytes> {
+    tokio::pin!(dispatch);
+    tokio::select! {
+        biased;
+        _ = reply.closed() => {
+            scope.cancel(CancelReason::CallerDropped);
+            dispatch.await
+        }
+        result = &mut dispatch => result,
     }
 }
 
@@ -882,7 +1036,7 @@ async fn run_loop_interleaved(
                         let _ = (&invocation, &host_abi);
                         let handle = handle.clone();
                         inflight.push(Box::pin(async move {
-                            let fut = handle.dispatch(envelope, Arc::new(ctx));
+                            let fut = crate::workload::dispatch_linked(handle.as_ref(), envelope, ctx);
                             // Instrument the guest call so it stays a child of the
                             // caller's span, then (optionally) arm the deadline
                             // around the instrumented future.

@@ -8,7 +8,7 @@
 use actr_pack::oci::delta::{Index, MAX_ARCHIVE_BYTES, Store, copy_verified};
 use actr_pack::oci::{CONTAINER_PROFILE, OciArchive, OciLimits};
 use actr_pack::{ActrPackageManifest, read_actr_package_file_manifest, verify_actr_package_file};
-use actr_protocol::verifier::{KEEL_PROFILE, WASM_PROFILE, parse_keel_components};
+use actr_protocol::verifier::{KEEL_PROFILE, parse_keel_components, supports_precheck};
 use axum::{
     Json, Router,
     body::Body,
@@ -129,24 +129,23 @@ fn verify_snapshot(
 ) -> Option<(ActrPackageManifest, Option<Vec<String>>)> {
     let verified =
         verify_actr_package_file(snapshot, key, actr_pack::archive::addressable_limit()).ok()?;
-    // Read from the same verified snapshot, never from the original file.
-    let components = (verified.manifest.workload.profile == KEEL_PROFILE)
-        .then(|| {
-            let path = verified
-                .manifest
-                .workload
-                .keel
-                .as_ref()?
-                .capabilities
-                .as_deref()?;
-            let raw = verified
-                .manifest
-                .read_declared_file_from(snapshot, path, KEEL_CAPABILITIES_MAX_BYTES)
-                .ok()?;
-            parse_keel_components(&raw)
-        })
-        .flatten();
+    let components = verified_keel_components(snapshot, &verified.manifest);
     Some((verified.manifest, components))
+}
+
+/// Read the component list only from the same snapshot that was verified.
+pub fn verified_keel_components(
+    snapshot: &File,
+    manifest: &ActrPackageManifest,
+) -> Option<Vec<String>> {
+    if manifest.workload.profile != KEEL_PROFILE {
+        return None;
+    }
+    let path = manifest.workload.keel.as_ref()?.capabilities.as_deref()?;
+    let raw = manifest
+        .read_declared_file_from(snapshot, path, KEEL_CAPABILITIES_MAX_BYTES)
+        .ok()?;
+    parse_keel_components(&raw)
 }
 
 #[derive(Debug)]
@@ -256,7 +255,23 @@ impl PackageDistributor {
             .map(|artifact| (artifact.manifest.as_ref(), artifact.components.as_deref()))
     }
 
-    /// Verify a published Keel or WASM archive against a currently trusted
+    /// Check the publication marker and segment availability without reading payloads.
+    pub async fn published_size(&self, sha256: &str) -> Option<u64> {
+        let (store, index) = lookup_index(self, sha256).await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            for segment in &index.segments {
+                let metadata = store.blob_path(&segment.sha256).ok()?.metadata().ok()?;
+                if !metadata.is_file() || metadata.len() != segment.length {
+                    return None;
+                }
+            }
+            Some(index.archive_size)
+        })
+        .await
+        .ok()?
+    }
+
+    /// Verify a published Keel, WASM or OCI archive against a currently trusted
     /// Publisher key. The store checks every segment and the full SHA-256
     /// while assembling the same private snapshot used for signature checks.
     pub async fn verified_published_package<F: Future<Output = Option<String>>>(
@@ -266,29 +281,26 @@ impl PackageDistributor {
     ) -> Option<(ActrPackageManifest, Option<Vec<String>>)> {
         let (store, index) = lookup_index(self, sha256).await.ok()?;
         let permit = download_permit(self).await.ok()?;
-        let (snapshot, publisher, key_id, permit) = tokio::task::spawn_blocking(move || {
+        let (snapshot, manifest, permit) = tokio::task::spawn_blocking(move || {
             let snapshot = store.assemble_file(&index).ok()?;
             let manifest = read_actr_package_file_manifest(&snapshot).ok()?;
-            if !matches!(
-                manifest.workload.profile.as_str(),
-                KEEL_PROFILE | WASM_PROFILE
-            ) {
+            if !supports_precheck(&manifest.workload.profile) {
                 return None;
             }
-            Some((
-                snapshot,
-                manifest.actr.publisher,
-                manifest.signature.key_id,
-                permit,
-            ))
+            Some((snapshot, manifest, permit))
         })
         .await
         .ok()??;
-        let key = trusted_key(publisher, key_id).await?;
-        let raw: [u8; 32] = STANDARD.decode(key).ok()?.try_into().ok()?;
-        let key = VerifyingKey::from_bytes(&raw).ok()?;
+        let key = trusted_key(manifest.actr.publisher, manifest.signature.key_id).await?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            if manifest.workload.profile == CONTAINER_PROFILE {
+                let size = snapshot.metadata().ok()?.len();
+                let (_, verified, _) = verify_artifact(snapshot, size, &key)?;
+                return Some((verified, None));
+            }
+            let raw: [u8; 32] = STANDARD.decode(key).ok()?.try_into().ok()?;
+            let key = VerifyingKey::from_bytes(&raw).ok()?;
             verify_snapshot(&snapshot, &key)
         })
         .await

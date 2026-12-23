@@ -152,6 +152,9 @@ private struct ContentAreaView: View {
             default: break
             }
         }
+        .sheet(item: $viewModel.bookmarkToEdit) { bookmark in
+            BookmarkEditSheet(viewModel: bookmarkVM, existingBookmark: bookmark)
+        }
         // Handle bookmark open from XPC service
         .onReceive(NotificationCenter.default.publisher(for: XPCNotificationBridge.openBookmark)) { notification in
             guard let id = libraryItemID(in: notification, page: .bookmarks, key: "bookmarkId"),

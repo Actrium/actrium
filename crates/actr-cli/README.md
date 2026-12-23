@@ -15,6 +15,27 @@ Meta (3):               actr config | version | completion
 
 Full help: `actr --help`, then drill down with `actr <command> --help`.
 
+## Embedding a service host
+
+An executable that needs a small command surface can depend on this library
+with `default-features = false` and `features = ["host"]`. Implement
+`actr_cli::host::Host`, select the capabilities for that process and call
+`actr_cli::host::run(&host).await`. The parser registers only those actions
+and rejects other names and unexpected arguments. Each action reaches the
+provider as a typed `Command`.
+
+| Capability | Command |
+| --- | --- |
+| Agent | `actr asp-agent run` |
+| Broker and Workload | `actr confidential broker` and `actr confidential workload` |
+| ManagedRelay | `actr oci managed-relay` |
+
+The embedding host implements `actr version` and enforces account, deployment
+and authorization checks. Keep agents, privileged workloads and guest
+transports in separate processes. The host-only library embeds no developer
+assets and starts no service on its own. The default
+`developer-tools` feature still builds the usual project CLI.
+
 ## Developer signing keys
 
 Generate a Publisher-bound Ed25519 key pair for Actr Package submissions.
@@ -401,12 +422,12 @@ fuel-per-invocation = 100_000_000
 
 The build includes this value in the signed Package manifest. Hyper reads it
 after verification and caps it at the Host ceiling. The default budget and
-ceiling are both 1,000,000. To allow a higher signed request, set a positive
+ceiling are both 100,000,000. To allow a higher signed request, set a positive
 ceiling in the deployment's `actr.toml`.
 
 ```toml
 [hyper]
-wasm_max_fuel_per_invocation = 100_000_000
+wasm_max_fuel_per_invocation = 1_000_000_000
 ```
 
 Without a Package request, Hyper uses the smaller of the baseline budget and
@@ -415,6 +436,25 @@ and takes precedence over the ceiling and the Package request. Embedded Hosts
 can set the fuel policy with `HyperConfig::with_wasm_fuel_policy` independently
 of other WASM limits. Hyper logs when it caps or replaces a Package request.
 Concurrent guest entries share Store-level fuel accounting.
+
+Wasmtime yields every 1,000,000 fuel by default. To change the cooperative
+yield interval, set `wasm_fuel_yield_interval` in the Host configuration.
+The following deployment allows a signed request up to 10 billion fuel
+and explicitly selects the default yield interval.
+
+```toml
+[hyper]
+wasm_max_fuel_per_invocation = 10_000_000_000
+wasm_fuel_yield_interval = 1_000_000
+```
+
+The yield interval is independent of the total budget. Wasmtime resumes the
+same Store using the unused part of that budget, while the original invocation
+deadline, cancellation and memory limits remain active. Omitting the interval
+uses the default yield interval. An exhausted budget or a fatal
+Guest trap still discards the Store. Before the replacement accepts work,
+Hyper runs its startup lifecycle again. Failure of replacement initialization
+triggers runtime shutdown for restart by the supervisor.
 
 Rebuild source projects that still produce an unversioned
 package before loading or distributing their archives.

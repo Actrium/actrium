@@ -46,15 +46,14 @@ keeping Swift/Kotlin workflow code readable and avoiding repeated tiny FFI hops.
 - TypeScript runtime code consumes Rust-generated contracts through
   `packages/actrium/src/runtime-host/coreContract.ts`; direct imports from the
   generated contract file are blocked by `npm run check:generated`.
-- Android runtime bridge keys, event names, payload builders, and `openTab`
-  classification are grouped under `RuntimeBridgeParams`. Rust-generated
-  runtime DTOs are mapped there into local Kotlin payload types before reaching
-  `MainViewModel`, `TabletViewModel`, or `ActiveModel`. Phone/tablet view
-  models still own routing, focus, fullscreen, and collection mutation.
-- Android user-info/login-result bridge constants are grouped under
-  `UserInfoBridgeParams`; `UserInfoModule` still owns WeChat/Google SDK
-  orchestration, coroutine collection, active React instance checks, and RN event
-  dispatch.
+- Android's host-side React Native bridge was removed. `HomeActivity` and
+  `HomeViewModel` are the only native shell: they own routing, focus, and tab
+  mutation, while guest rendering runs in the `:rendererN` React Native
+  processes through `RendererGuestPackage`.
+- Android no longer ships a native user-info/login bridge: `UserInfoModule`,
+  `UserInfoBridgeParams`, the WeChat SDK, and the Credential Manager Google
+  sign-in adapters were removed. The Rust-owned login-result/auth contracts
+  remain available to the Apple bridges.
 - Apple apps group the heaviest runtime key usage under local Swift adapters
   such as `RuntimeBridgeContract` and `RuntimeOpenTabContract`. Remaining direct
   `ActriumCore` imports should stay near native module, repository, or domain-model
@@ -322,8 +321,8 @@ keeping Swift/Kotlin workflow code readable and avoiding repeated tiny FFI hops.
   adapters that consume `scheduleState`, keep retry attempts native, debounce
   local browser-data changes, and schedule foreground/in-process follow-up
   work. iOS now reads sync credentials from
-  `UserInfoManager`, Android mirrors `AuthRepository` token saves/clears into a
-  native credential store through `BrowserDataModule`, macOS has a local
+  `UserInfoManager`, Android persists sync credentials through
+  `BrowserStorageSyncCredentialStore` in the shared sync stack, macOS has a local
   `UserDefaults`-backed credential provider, and Windows has a JSON-backed
   credential store. These endpoint-token paths are transitional development
   hooks for the HTTP reference cycle. Platform code still owns cloud provider
@@ -721,21 +720,13 @@ keeping Swift/Kotlin workflow code readable and avoiding repeated tiny FFI hops.
   model.
 - Android now has the matching product projection in
   `android/android/app/src/main/java/io/actrium/app/data/repository/BrowserDataRepository.kt`.
-  Phone `MainViewModel` and tablet `TabletViewModel` keep Room-backed
-  `ActiveModel` as the complete native tab source, while the repository records
-  http/https tab updates as browser history and snapshots the current
-  `ActiveModel` browser-page subset into shared browser bookmarks/session. The
-  Android `BrowserDataModule` native bridge exposes shared browser history and
-  bookmarks to RN, and `packages/actrium/src/system-apps/HistoryApp.tsx`
-  can load shared browser history through that bridge when native history props
-  are absent. When the Room active-tab list is empty, Android phone and tablet
-  startup can restore http/https tabs from the shared browser session and write
-  the restored projection back to Room so the richer local source remains in
-  charge after first recovery. Shared session `tab_id` maps to `ActiveModel.id`.
-  The current Android integration is still a
-  browser-page projection; fully wiring Android navigation to a first-class
-  history surface and deciding how browser bookmarks should coexist with ACTR
-  app bookmarks are follow-ups.
+  `HomeActivity` records http/https guest visits as browser history and
+  projects tab-derived bookmarks into the shared browser storage through the
+  shared sync stack; `FavoriteStore` owns app-local favorites. Shared session
+  `tab_id` maps to the guest tab id. Android no longer ships the Room
+  `AppDatabase`, the `MainViewModel`/`TabletViewModel` shells, or the
+  `BrowserDataModule` bridge, so the remaining integration is a browser-page
+  projection over the renderer-backed guest tabs.
 - Windows browser history and bookmark UI workflow remains local. Recording
   successful non-private external navigations, rendering generated
   `actro://history` / `actro://bookmarks` documents, filtering/removing entries
@@ -1471,127 +1462,44 @@ path, but future Android native repository screens and Windows adapters should
 reuse the same Rust-owned parameter contract instead of copying Swift/Kotlin/C#
 literal orderings.
 
-Android ASR now delegates pure speech rules to `ActriumCore`: language-code to
-bundled Vosk model directory mapping, model asset/storage path planning, ready
-marker naming, final-result JSON `text` extraction, and partial-result JSON
-`partial` extraction. It also delegates segmented Chinese ASR final-result
-punctuation rules through `post_process_zh_asr_segments`. Android still owns
-asset copying, Vosk model loading, recognizer lifetime, audio buffering, and
-HanLP segmentation; Rust owns how model locations are named and how segmented
-`(word, nature)` terms are joined and punctuated. The Android post-processor
-must not log recognized text; speech content should only cross this boundary as
-in-memory final-result input. Android `AsrModule` and the
-RN `SpeechRecognitionService` now also consume the Rust-owned ASR bridge
-contract for module/event names, result payload keys, and promise error codes.
+Android no longer ships the Vosk/HanLP offline ASR path: `AsrModule`, the
+`core/asr` helpers, the bundled model assets, and their build-time downloader
+were removed with the host React Native bridge. The Rust ASR helpers remain
+available to other platforms.
 
-Android `AppStatus` now sources its runtime wire values and exact
-`alive`/`dead` validation from `ActriumCore`. The Kotlin enum remains UI-friendly
-for adapter comparisons, while the persisted Room string and RN bridge status
-payloads use Rust-owned runtime status constants.
+Android `AppStatus` remains a small UI enum; the former RN status payload
+bridge that consumed Rust-owned runtime status constants was removed with the
+host bridge.
 
-Android active tab persistence now delegates row/model shape rules to
-`ActriumCore` through `ActiveTabInfo` and `ActiveTabRowInfo`. Rust owns the
-persisted-row to active-tab mapping, status canonicalization and default
-fallback, transient `panelVisible = false` restore behavior, and stable
-`sortOrder` assignment for saved active lists. Android still owns Room
-annotations, DAO execution, coroutine dispatch, and the UI-facing model class.
+Android's legacy Room tab store and host RN tab bridge (`ActiveTabCoreAdapter`,
+`ActiveEntity`, `ActiveRepository`, `AppDatabase`, `RuntimeBridgeParams`, and
+`NativeModuleEvent`) were removed with the old phone/tablet shells. `HomeActivity`
+owns tab routing directly; the renderer guest contract does not use these
+payload helpers.
 
-Android phone and tablet `updateTabInfo` bridge handling now delegates the
-active-tab update patch to `ActriumCore` through `RuntimeTabUpdateInfo`. Rust owns
-the field-preserving merge semantics and status canonicalization/defaulting for
-RN tab update events. Android still owns extraction from `Map<String, Any?>`,
-state-list mutation, and UI model storage.
+The legacy `ActrBridge`, `ActriumDataStreamCallback`, and `MyUnifiedHandler` host
+RN bridge was also removed. Actr transport now lives in the in-tree
+`:actr-kotlin` module and has no host React Native module.
 
-Android phone and tablet `openTab` bridge handling now delegates branch
-classification and parameter-filter policy to `ActriumCore` through
-`RuntimeOpenTabPlanInfo`. Rust owns the normal app, system page, and tablet
-system tab branch kind; canonical `tabId`, `systemAppType`, and
-`tabSystemAppType` key names; and the parameter keys each branch strips before
-building root props. Android still owns extraction from `Map<String, Any?>`,
-`Bundle` construction, UUID generation for tablet system tabs without a
-provided id, StateFlow mutation, and UI navigation.
+The generated Android persistence contract
+(`android/android/app/src/main/java/io/actrium/app/generated/ActriumAndroidPersistenceContract.kt`)
+remains as a Rust-owned schema reference from
+`crates/actrium-core/src/bin/generate-android-contracts.rs`. The Room database
+and DAO execution that consumed it were deleted with the legacy tab store.
 
-Android's simple runtime bridge payloads now also flow through `ActriumCore`.
-Rust owns the canonical key names and field-presence rules for tab unread
-updates, tab bookmark status updates, native-to-runtime bookmark events,
-fullscreen tab events, extension-panel visibility events, and container-size
-events. Android still owns EventBus dispatch, React Native emitter delivery,
-`Bundle`/`WritableMap` conversion, StateFlow mutation, and actual UI behavior.
+Android's host RN initial-prop bundling (`RuntimeTabInfo`/`RuntimeRootPropsInfo`
+based `Bundle` construction, system-page bundle wrappers, and `TabBundleUtils`)
+was removed with the host bridge. The Rust-owned runtime DTO helpers remain
+available to the Apple bridges.
 
-Android `NativeModuleEvent` now consumes Rust-owned native-to-RN event names for
-tab fullscreen enter/exit, tab bookmark changes, extension-panel visibility,
-container-size changes, and global-search input changes. Android-only
-update-bookmark/update-set events remain local.
-
-Android `ActrBridge` now consumes `ActriumCore.actrBridgeContract()` for the
-native module name, stream-event name, request/result field names, status
-literals, and promise error codes used by the RN bridge. Android still owns
-ReadableMap extraction, WritableMap construction, coroutine dispatch,
-`ActrManager` RPC calls, and React Native event emission. The shared contract
-only carries generic stream and Service field names; the attachment-upload
-channel is no longer part of it.
-
-Android `ActriumDataStreamCallback` now consumes the same contract for stream
-event payload keys, metadata entry keys, stream type values, and stream status
-values. Android stream events now emit string `type` values matching iOS and RN
-(`text`/`voice`) instead of Kotlin enum ordinals; Android still owns chunk
-conversion to `WritableMap` and `DeviceEventManager` delivery.
-
-Android `MyUnifiedHandler` now also consumes the Rust-owned stream status
-literals for voice chunk acknowledgements. Android still owns prompt route
-dispatch, its current 300-second prompt timeout, protobuf forwarding, and
-`ContextBridge` stream IO.
-
-Android `ActrBridge.initializeService` now calls
-`ActriumCore.parseActrType()` and passes the resulting
-`ActrTypeInfo` into `ActrManager`. Rust owns the `publisher/program@version`
-validation and trimming behavior, while Android still owns Actr system
-creation, network monitor setup, discovery, and platform SDK `ActrType`
-construction.
-
-Android Room compile-time persistence constants now come from Rust-generated
-Kotlin source:
-
-- `android/android/app/src/main/java/io/actrium/app/generated/ActriumAndroidPersistenceContract.kt`
-
-The generator lives in `crates/actrium-core/src/bin/generate-android-contracts.rs`
-and projects `actrium-core` constants for the Room database name/version,
-`active_list` table name, column names, and DAO query SQL. Android annotations
-still need Kotlin `const val`s, so this generated source is the boundary between
-Rust-owned schema/query contracts and platform-owned Room execution.
-
-Android React Native initial props now delegate tab/root props contract shaping
-to `ActriumCore` through `RuntimeTabInfo` and `RuntimeRootPropsInfo`. Rust owns
-the single-tab root shape, default runtime tab fields, panel visibility
-defaults, current-tab id selection, optional `appUrl` propagation, and the
-shared tab/root props wire keys used by `TabBundleUtils`. Android still owns
-`Bundle` construction and React RootView lifecycle.
-
-Android system page initial props now also flow through `ActriumCore` via
-`RuntimeSystemRootPropsInfo`. Rust owns canonical system app type values for the
-Android bundle constructors and preserves the existing `tab.systemAppType` plus
-`singleTabMode` shape. Android system-page bundle construction, current-tab id
-lookups, and tablet/phone system page wrappers now consume the same root/open
-tab key helpers; Android still owns the actual `Bundle` object and host UI
-navigation.
-
-The Android stable facade also exposes the Rust-owned auth context key helpers
-and auth environment helpers for future native `UserInfoModule`/login work.
-Android's current `UserInfoModule` only emits login-result events, so the full
-auth context flow is not yet wired on Android. User-info and login-result wire
-constants are consumed through the local Kotlin `UserInfoBridgeParams` adapter
-instead of direct generated-FFI calls from the module workflow. The facade also
-exposes access-control response status helpers plus auth/account API
-response-code and client-app not-found helpers for the same future native auth
-parity.
-
-Android `UserInfoModule` login result events now use the same Rust-owned login
-result contract through the local `UserInfoBridgeParams` adapter. Rust owns the
+The Android stable facade still exposes the Rust-owned auth context key helpers,
+auth environment helpers, access-control response status helpers, and
+auth/account API response-code helpers. Android no longer hosts a native login
+bridge: `UserInfoModule`, `UserInfoBridgeParams`, the WeChat SDK, and the
+Credential Manager Google sign-in adapters were removed. The Rust-owned
 `onLoginResult` event name, provider values (`wechat`, `apple`, `google`), and
-event keys (`type`, `code`, `id_token`, `error`, `message`) consumed by the React
-Native login bridge through the generated TypeScript contract. Android still
-owns WeChat/Google SDK adapters, coroutine collection, active React instance
-checks, `WritableMap` construction, and actual event dispatch.
+event keys (`type`, `code`, `id_token`, `error`, `message`) remain consumed by
+the Apple bridges and the generated TypeScript contract.
 
 ## Rust Binding Artifact Policy
 
@@ -1651,15 +1559,10 @@ This keeps large binary blobs out of normal source commits.
      execution adapter is introduced.
 
 2. **Native bridge event payloads**
-   - `actrium-core` now owns Android `updateTabInfo` active-tab patch semantics
-     through `runtime_tab_update_from_fields` and
-     `active_tab_apply_runtime_update`. `openTab` route classification is
-     intentionally local to native bridge adapters after the anti-fragmentation
-     review; Rust owns only stable request/payload keys where they are shared.
-     Rust also owns the canonical key names, simple
-     payload shapes, and shared native-to-RN event names for Android unread,
-     bookmark, fullscreen, extension-panel visibility, container-size, and
-     global-search input events. iOS `TabModule`,
+   - `actrium-core` owns the canonical key names, simple payload shapes, and
+     shared native-to-RN event names used by the Apple bridges. The Android
+     host bridge that consumed the unread/bookmark/fullscreen/panel/container-
+     size/global-search payload helpers was removed. iOS `TabModule`,
      `TabEventEmitter`, and selected `BrowserViewModel` notification payloads
      now consume the same canonical key/simple-payload helpers for their
      matching fields and events, and iOS UI publishers now use those helpers
@@ -1669,8 +1572,7 @@ This keeps large binary blobs out of normal source commits.
      props now also consume the Rust-owned
      `RuntimeTabInfo`/`RuntimeRootPropsInfo` base contract and the canonical
      tab/root props key helpers while keeping iOS-only ACTR/history/layout
-     extras in Swift. Android `TabBundleUtils`, system-page bundle builders,
-     and current-tab id readers consume the same root props key helpers. macOS
+     extras in Swift. macOS
      ViewBridge/XPC tab config and bind/size payloads now consume the same
      canonical key helpers for shared RN-facing fields while keeping process
      orchestration and platform lifecycle state in Swift. macOS tab bundle

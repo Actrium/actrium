@@ -16,7 +16,8 @@ package actrium.session.v1;
 //   1. Realm Profile and package verified
 //   2. Exact serviceActrId resolved and fixed (no rediscovery fallback)
 //   3. Front credential obtained (Realm membership)
-//   4. VerifiedChannel established (mutual authentication complete)
+//   4. VerifiedChannel established (mutual authentication complete; peer identity
+//      comes from the verified ActrChannelCertificate, never Signaling source_type)
 //   5. Guest NOT yet running
 //
 // The Front Host constructs the request; Guest fields are never authoritative.
@@ -41,7 +42,11 @@ message AttachRequest {
   bytes  tab_session_nonce                   = 11;  // Fresh per Attach attempt
 
   // ---- Lease ----
-  LeaseMode requested_lease                  = 12;  // v1: LEASE_MODE_EXCLUSIVE
+  // Requested attachment mode. LEASE_MODE_UNSPECIFIED defers to the Service's
+  // configured attachment policy (default: LEASE_MODE_CONCURRENT). An explicit
+  // mode that conflicts with the Service policy is rejected with
+  // ATTACH_ERROR_PERMISSION_DENIED.
+  LeaseMode requested_lease                  = 12;
 
   // ---- Capabilities (optional; least-privilege request) ----
   repeated string requested_capabilities     = 13;
@@ -56,15 +61,16 @@ message AttachRequest {
 // The local Front Host computes the final effective capabilities as:
 //   ceiling ∩ program-declared ∩ host-support ∩ user/org-grant ∩ platform-policy ∩ session-scope
 message AttachResponse {
-  string        session_id                   = 1;   // Unpredictable opaque id
-  uint64        lease_epoch                  = 2;   // Monotonic; increments on Takeover / Resume
-  Lease         lease                        = 3;
+  string        session_id                   = 1;   // Unpredictable opaque id (per Front session)
+  uint64        lease_epoch                  = 2;   // Monotonic; increments on Resume / renewal / Takeover
+  Lease         lease                        = 3;   // Carries the authoritative granted LeaseMode
   ServiceInfo   service                      = 4;
   repeated string session_capability_ceiling = 5;
   PrivacyState  privacy                      = 6;
-  bytes         service_challenge            = 7;   // Service proof binding response to channel
-  // Host-to-Host business-proof secret. Sent only inside the authenticated,
-  // encrypted Actr channel and covered by service_challenge. Never exposed
+  bytes         service_challenge            = 7;   // Service proof binding response to channel + request
+  // Per-session Host-to-Host business-proof secret (unique per attached Front).
+  // Sent only inside the authenticated, encrypted Actr channel and covered by
+  // service_challenge. Never shared across concurrent Fronts and never exposed
   // to the Guest, logs, URIs, or crash reports.
   bytes         session_secret               = 8;
 }
@@ -85,9 +91,21 @@ message Runtime {
   string keel_api        = 3;
 }
 
+// Attachment concurrency policy for a Front–Service session.
+// Numeric values (0, 1, 2) are part of the canonical AttachRequest and
+// AttachResponse signing byte encodings.
 enum LeaseMode {
+  // In AttachRequest: defer to the Service's configured attachment policy.
+  // Never valid in AttachResponse.lease.mode.
   LEASE_MODE_UNSPECIFIED = 0;
-  LEASE_MODE_EXCLUSIVE   = 1;  // v1: single active interactive Front
+  // Single active interactive Front lease. Explicit opt-in for stateful or
+  // single-operator Services; concurrent Attach returns SESSION_OCCUPIED unless
+  // replaced via an authorized Takeover.
+  LEASE_MODE_EXCLUSIVE   = 1;
+  // Default v1 policy: multiple Front instances may hold concurrent,
+  // individually authenticated channels and independent per-session HMAC
+  // secrets and capability ceilings to the same Service. Takeover is disabled.
+  LEASE_MODE_CONCURRENT  = 2;
 }
 
 message Lease {
@@ -140,7 +158,10 @@ message DetachRequest {
   uint64 lease_epoch  = 2;
 }
 
-// Takeover — Authorized transfer of the exclusive lease.
+// Takeover — Authorized transfer of an exclusive lease.
+// Applicable only when the Service attachment policy is LEASE_MODE_EXCLUSIVE;
+// Takeover against a LEASE_MODE_CONCURRENT Service fails closed with
+// ATTACH_ERROR_TAKEOVER_DENIED.
 // Requires independent permission and conflict-policy approval.
 // Atomically invalidates the old session, epoch, and channel.
 message TakeoverRequest {
@@ -168,10 +189,14 @@ message SessionStatus {
     STATE_CLOSED      = 5;
     STATE_TAKEOVER    = 6;
   }
-  State  state        = 1;
-  uint64 lease_epoch  = 2;
-  uint64 expires_at   = 3;
-  string occupant     = 4;  // frontActrId of current lease holder, if any
+  State  state                = 1;
+  uint64 lease_epoch          = 2;
+  uint64 expires_at           = 3;
+  // frontActrId of the queried session when active/in-grace (or of the current
+  // lease holder under LEASE_MODE_EXCLUSIVE), if any.
+  string occupant             = 4;
+  // Current count of active or grace-period sessions attached to the Service.
+  uint32 active_session_count = 5;
 }
 
 // ---------------------------------------------------------------------------
@@ -216,13 +241,13 @@ enum AttachErrorCode {
   ATTACH_ERROR_PROGRAM_RELEASE_MISMATCH    = 6;
   ATTACH_ERROR_PACKAGE_DIGEST_MISMATCH     = 7;
   ATTACH_ERROR_PROTOCOL_MISMATCH           = 8;
-  ATTACH_ERROR_PERMISSION_DENIED           = 9;
-  ATTACH_ERROR_SESSION_OCCUPIED            = 10;
+  ATTACH_ERROR_PERMISSION_DENIED           = 9;   // Includes explicit LeaseMode conflict with Service policy
+  ATTACH_ERROR_SESSION_OCCUPIED            = 10;  // LEASE_MODE_EXCLUSIVE lease is already held
   ATTACH_ERROR_PRIVACY_POLICY_UNSATISFIED  = 11;
-  ATTACH_ERROR_RATE_LIMITED                = 12;
+  ATTACH_ERROR_RATE_LIMITED                = 12;  // Includes concurrent active-session quota exceeded
   ATTACH_ERROR_SESSION_EXPIRED             = 13;
   ATTACH_ERROR_SESSION_EPOCH_MISMATCH      = 14;
-  ATTACH_ERROR_TAKEOVER_DENIED             = 15;
+  ATTACH_ERROR_TAKEOVER_DENIED             = 15;  // Policy denied or Service uses LEASE_MODE_CONCURRENT
   ATTACH_ERROR_SERVICE_OFFLINE             = 16;
 }
 
@@ -291,6 +316,9 @@ message ActrChannelCertificate {
   string audience                          = 12;  // "actr.channel"
   uint64 expires_at_epoch_secs             = 13;
   bytes  signature                         = 14;  // Ed25519 over canonical claims
+  bytes  policy_digest                     = 15;  // Policy binding captured at credential issuance
+  bytes  actr_state_digest                 = 16;  // Actr state digest bound into verified peer context
+  string runtime_instance_id               = 17;  // Fresh per runtime incarnation
 }
 
 // Transport kind discriminator.
@@ -342,11 +370,16 @@ enum MessageKind {
   MESSAGE_KIND_STREAM_CHUNK = 4;
 }
 
-// Host-authenticated metadata attached to every business RPC.
+// Host-authenticated metadata attached to every business RPC, tell, stream
+// chunk, and response.
 //
-// The Front Host writes these fields after validating session validity and
-// capability scope. The Guest cannot override them. The Service SessionGuard
-// resolves the current SessionRecord before accepting the values.
+// The Front Host writes these fields on outbound requests after validating
+// session validity and capability scope; the Guest cannot override them. The
+// Service SessionGuard verifies the arrived VerifiedChannel generation (never
+// Signaling-claimed source_type) and resolves the current SessionRecord before
+// accepting the values. Outbound Service responses carry a fresh
+// MESSAGE_KIND_RESPONSE request_proof computed under the same per-session
+// sessionSecret and remain pinned to the verified ingress channel generation.
 message SessionMetadata {
   string session_id                        = 1;
   uint64 lease_epoch                       = 2;

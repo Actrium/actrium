@@ -7,7 +7,8 @@
 
 namespace actrium {
 namespace {
-constexpr uint32_t MaximumMessageBytes = 128 * 1024 * 1024;
+constexpr uint32_t MaximumHostMessageBytes = 128 * 1024 * 1024;
+constexpr uint32_t MaximumRendererMessageBytes = 12 * 1024 * 1024;
 
 bool ReadExact(HANDLE pipe, void* buffer, uint32_t size) {
   auto cursor = static_cast<char*>(buffer);
@@ -44,7 +45,7 @@ json::JsonObject Transport::Read() {
   uint32_t size{};
   if (!ReadExact(pipe, &size, sizeof(size)))
     return nullptr;
-  if (size == 0 || size > MaximumMessageBytes)
+  if (size == 0 || size > MaximumHostMessageBytes)
     throw std::runtime_error("The ACTR renderer frame has an invalid length.");
   std::string data(size, '\0');
   if (!ReadExact(pipe, data.data(), size))
@@ -54,8 +55,15 @@ json::JsonObject Transport::Read() {
 
 void Transport::Send(json::JsonObject const& message) {
   auto data = winrt::to_string(message.Stringify());
-  if (data.empty() || data.size() > MaximumMessageBytes)
-    throw std::runtime_error("The ACTR renderer frame has an invalid length.");
+  if (data.size() > MaximumRendererMessageBytes && message.GetNamedString(L"type") == L"reply") {
+    json::JsonObject failure;
+    Put(failure, L"type", L"reply");
+    Put(failure, L"id", message.GetNamedString(L"id"));
+    Put(failure, L"error", L"The ACTR renderer reply exceeds 12 MiB.");
+    data = winrt::to_string(failure.Stringify());
+  }
+  if (data.empty() || data.size() > MaximumRendererMessageBytes)
+    throw std::runtime_error("The ACTR renderer frame must be between 1 byte and 12 MiB.");
   auto pipe = GetStdHandle(STD_OUTPUT_HANDLE);
   auto size = static_cast<uint32_t>(data.size());
   std::lock_guard guard(output);

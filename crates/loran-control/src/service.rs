@@ -41,6 +41,12 @@ mod admission_policy_tests;
 /// A created Realm: the response and its owner invite, returned once.
 pub type CreatedRealm = (CreateRealmResponse, Option<IssuedInvite>);
 
+enum InitialOwner {
+    Invite,
+    ManagedInvite,
+    Direct(membership::OpenOwner),
+}
+
 #[derive(Serialize)]
 pub struct AppPackageState {
     pub sequence: u64,
@@ -910,7 +916,7 @@ impl AdminApiService {
         &self,
         req: CreateRealmRequest,
         profile: ProfileChange,
-        issue_owner_invite: bool,
+        owner: InitialOwner,
     ) -> GrpcResult<CreatedRealm> {
         platform::recording::info!("Create local realm request received: realm={}", req.realm);
         let failed = |message: String| {
@@ -1013,10 +1019,20 @@ impl AdminApiService {
             .transpose()
             .map_err(|error| Status::unavailable(error.to_string()))?
             .flatten();
-        let mut realm = match realm
-            .insert_with_verifier(self.max_realms(), verifier.as_ref())
-            .await
-        {
+        let issue_owner_invite = matches!(owner, InitialOwner::Invite);
+        let inserted = match owner {
+            InitialOwner::Direct(device) => {
+                realm
+                    .insert_with_open_owner(&self.realm_config(), verifier.as_ref(), device)
+                    .await
+            }
+            _ => {
+                realm
+                    .insert_with_verifier(self.max_realms(), verifier.as_ref())
+                    .await
+            }
+        };
+        let mut realm = match inserted {
             Ok(r) => r,
             Err(RealmError::DatabaseError(error)) if verifier.is_some() => {
                 return Err(Status::unavailable(format!(
@@ -1151,7 +1167,8 @@ impl AdminApiService {
         req: CreateRealmRequest,
         profile: ProfileChange,
     ) -> GrpcResult<CreatedRealm> {
-        self.create_local_realm_internal(req, profile, true).await
+        self.create_local_realm_internal(req, profile, InitialOwner::Invite)
+            .await
     }
 
     /// The managed application flow issues the initial invitation with its
@@ -1161,7 +1178,18 @@ impl AdminApiService {
         req: CreateRealmRequest,
         profile: ProfileChange,
     ) -> GrpcResult<CreatedRealm> {
-        self.create_local_realm_internal(req, profile, false).await
+        self.create_local_realm_internal(req, profile, InitialOwner::ManagedInvite)
+            .await
+    }
+
+    pub async fn create_open_realm_with_owner(
+        &self,
+        req: CreateRealmRequest,
+        profile: ProfileChange,
+        owner: membership::OpenOwner,
+    ) -> GrpcResult<CreatedRealm> {
+        self.create_local_realm_internal(req, profile, InitialOwner::Direct(owner))
+            .await
     }
 
     /// Create or update a superv-managed realm (gRPC path).

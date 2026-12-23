@@ -140,6 +140,11 @@ pub(crate) fn validate_terminals(
                     "workload terminal `{alias}` requires a signed Privacy Contract rule"
                 ))
             })?;
+        if rule.query_policy.is_some() || rule.is_origin() {
+            return Err(invalid(
+                "dynamic HTTPS terminal cannot use a deployment URL",
+            ));
+        }
         let scheme = rule.http_scheme();
         if url_schemes
             .insert(&binding.url_param, scheme)
@@ -149,7 +154,7 @@ pub(crate) fn validate_terminals(
                 "a URL field cannot bind terminals with different schemes",
             ));
         }
-        if rule.streaming || binding.credential_param.is_some() != rule.bearer {
+        if binding.credential_param.is_some() != rule.bearer {
             return Err(invalid(format!(
                 "credential binding does not match terminal `{alias}`"
             )));
@@ -363,6 +368,8 @@ url_param = "search_url"
         ))
         .unwrap();
         let terminal = |scheme, bearer| HttpsPermission {
+            json_body: false,
+            query_policy: None,
             url: String::new(),
             destination: Some(DestinationMode::Deployment),
             scheme: Some(scheme),
@@ -493,6 +500,7 @@ bearer = {search_bearer}
         };
         let good = privacy(false);
         let bad = privacy(true);
+        let http_stream = format!("{good}streaming = true\n");
         let package_file = |document: &str| crate::PackageFileEntry {
             path: crate::egress::PRIVACY_CONTRACT_PATH.into(),
             role: "contract".into(),
@@ -506,12 +514,56 @@ bearer = {search_bearer}
                 .read_privacy_contract_with(|_| Ok(good.as_bytes().to_vec()))
                 .is_ok()
         );
+        *manifest.files.last_mut().unwrap() = package_file(&http_stream);
+        let err = manifest
+            .read_privacy_contract_with(|_| Ok(http_stream.as_bytes().to_vec()))
+            .expect_err("HTTP streams must be rejected");
+        assert!(err.to_string().contains("requires HTTPS"));
         *manifest.files.last_mut().unwrap() = package_file(&bad);
         assert!(
             manifest
                 .read_privacy_contract_with(|_| Ok(bad.as_bytes().to_vec()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn stream_bindings_use_the_signed_destination_and_keep_secrets_on_the_host() {
+        let (mut manifest, mut egress) = fixture();
+        egress.https.get_mut("model").unwrap().streaming = true;
+        let url = "https://model.example.com/inference";
+        for fixed in [false, true] {
+            if fixed {
+                let rule = egress.https.get_mut("model").unwrap();
+                rule.destination = None;
+                rule.url = url.into();
+            }
+            let config = resolve(&manifest, Some(&egress), values()).unwrap();
+            assert_eq!(config.http["model"].url, url);
+            assert_eq!(
+                config.http["model"].credential.as_deref(),
+                Some("dummy-key")
+            );
+            assert!(!config.guest.contains_key("model_url"));
+            assert!(!config.guest.contains_key("model_key"));
+        }
+        let mut wrong = values();
+        wrong.insert("model_url".into(), "https://model.example.com/other".into());
+        assert!(resolve(&manifest, Some(&egress), wrong).is_err());
+
+        manifest
+            .workload
+            .http
+            .get_mut("model")
+            .unwrap()
+            .credential_param = None;
+        let err = validate_terminals(&manifest.workload, Some(&egress)).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("credential binding does not match terminal `model`")
+        );
+        egress.https.get_mut("model").unwrap().bearer = false;
+        validate_terminals(&manifest.workload, Some(&egress)).unwrap();
     }
 
     #[test]

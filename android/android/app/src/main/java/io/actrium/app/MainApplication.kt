@@ -1,7 +1,6 @@
 package io.actrium.app
 
 import android.app.Application
-import io.actrium.app.core.ActriumPackage
 import io.actrium.app.renderer.RendererGuestPackage
 import com.th3rdwave.safeareacontext.SafeAreaContextPackage
 import com.facebook.react.PackageList
@@ -23,7 +22,6 @@ class MainApplication : Application(), ReactApplication {
                 PackageList(this).packages.apply {
                     // Packages that cannot be autolinked yet can be added manually here, for example:
                     // add(MyReactNativePackage())
-                    add(ActriumPackage())
                     add(SafeAreaContextPackage())
                     // KeelSandboxNativePackage is autolinked; do not add it manually.
                     if (isRendererProcess()) {
@@ -46,6 +44,13 @@ class MainApplication : Application(), ReactApplication {
     override fun onCreate() {
         super.onCreate()
         if (android.os.Process.isIsolated()) return
+        // The Verifier reads the Host capability catalog from the installed
+        // archive. A split install has no single APK, so it stays unattested.
+        if (applicationInfo.splitSourceDirs.isNullOrEmpty()) {
+            android.system.Os.setenv("ACTRIUM_HOST_APK", applicationInfo.sourceDir, true)
+        } else {
+            android.system.Os.unsetenv("ACTRIUM_HOST_APK")
+        }
         SoLoader.init(this, OpenSourceMergedSoMapping)
         if (BuildConfig.IS_NEW_ARCHITECTURE_ENABLED) {
             // If you opted-in for the New Architecture, we load the native entry point for this app.

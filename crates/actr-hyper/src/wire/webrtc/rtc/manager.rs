@@ -679,11 +679,6 @@ impl RtcConnectionManager {
     }
 
     /// Wait for queued reliable RPC data to leave SCTP's send pipeline.
-    #[cfg(all(
-        feature = "oci-engine",
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
     pub(crate) async fn drain_rpc_sends(&self) {
         use super::status::LaneKind;
 

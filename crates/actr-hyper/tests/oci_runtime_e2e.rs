@@ -486,8 +486,10 @@ data_classes = ["public"]
     });
     caller.host.required_capabilities.push("net.https".into());
     host.https.push(actr_config::OciHttpsGrant {
+        query_policy_sha256: None,
         allow_stream: true,
         bearer_token_env: None,
+        stream_binding: None,
         alias: "events".into(),
         url: "https://example.org/events".into(),
         method: "POST".into(),
@@ -495,8 +497,10 @@ data_classes = ["public"]
     });
     if let Some(url) = &https {
         host.https.push(actr_config::OciHttpsGrant {
+            query_policy_sha256: None,
             allow_stream: false,
             bearer_token_env: None,
+            stream_binding: None,
             alias: "health".into(),
             url: url.clone(),
             method: "HEAD".into(),

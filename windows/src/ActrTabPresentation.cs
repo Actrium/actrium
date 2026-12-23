@@ -16,7 +16,19 @@ internal interface IActrTabPresentation : IDisposable
 
 internal sealed class ActrChildWindowPresentation : IActrTabPresentation
 {
-    private readonly Panel anchor = new() { Dock = DockStyle.Fill };
+    // Only these browser accelerators may cross the child HWND boundary.
+    internal const int ShortcutMessage = 0x8000 + 0x41;
+    internal static readonly Keys[] FocusShortcuts =
+    [
+        Keys.Control | Keys.L, Keys.Control | Keys.T, Keys.Control | Keys.W,
+        Keys.Control | Keys.Shift | Keys.A, Keys.Control | Keys.Shift | Keys.T,
+        Keys.Control | Keys.Tab, Keys.Control | Keys.Shift | Keys.Tab,
+        Keys.Control | Keys.PageUp, Keys.Control | Keys.PageDown, Keys.F11,
+        .. Enumerable.Range(1, 9).Select(i => Keys.Control | (Keys.D0 + i)),
+        .. Enumerable.Range(1, 9).Select(i => Keys.Control | (Keys.NumPad0 + i)),
+    ];
+
+    private readonly Panel anchor = new() { Dock = DockStyle.Fill, Enabled = false };
     private readonly SemaphoreSlim attachment = new(1, 1);
     private readonly TaskCompletionSource<string> failure = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private ActrRendererView? view;
@@ -60,14 +72,19 @@ internal sealed class ActrChildWindowPresentation : IActrTabPresentation
             if (handle == IntPtr.Zero)
                 return;
             var parent = unchecked((ulong)handle.ToInt64()).ToString(CultureInfo.InvariantCulture);
-            var response = await renderer.SendAsync("attach", new { parent, owner = Environment.ProcessId }, cancellation);
-            mountedParent = handle;
+            var response = await renderer.SendAsync("attach", new
+            {
+                parent, owner = Environment.ProcessId, focusShortcuts = FocusShortcuts,
+            }, cancellation);
             var child = ReadWindow(response);
             if (GetWindowThreadProcessId(child, out var owner) == 0 || owner != renderer.ProcessId || GetParent(child) != handle)
                 throw new InvalidDataException("The presented ACTR window does not belong to the expected Helper.");
             await SendSizeAsync(cancellation);
             if (active)
                 await renderer.SendAsync("show", new { visible = true }, cancellation);
+            mountedParent = handle;
+            if (anchor.Focused)
+                RequestFocus();
         }
         finally
         {
@@ -86,13 +103,20 @@ internal sealed class ActrChildWindowPresentation : IActrTabPresentation
         if (active == visible)
             return;
         active = visible;
+        anchor.Enabled = visible;
         if (view is { } renderer)
             _ = DispatchAsync(renderer.SendAsync("show", new { visible }));
     }
 
     public void RequestFocus()
     {
-        if (view is { } renderer)
+        // The panel holds focus only until the Helper takes it, or a newer
+        // action moves it elsewhere. A request before attachment uses the same handoff.
+        if (!active || !anchor.CanFocus || anchor.FindForm()?.Handle != GetForegroundWindow())
+            return;
+        if (!anchor.Focused && (anchor.ContainsFocus || !anchor.Focus()))
+            return;
+        if (view is { } renderer && mountedParent == anchor.Handle)
             _ = DispatchAsync(renderer.SendAsync<object>("focus", null));
     }
 
@@ -190,4 +214,7 @@ internal sealed class ActrChildWindowPresentation : IActrTabPresentation
 
     [DllImport("user32")]
     private static extern IntPtr GetParent(IntPtr window);
+
+    [DllImport("user32")]
+    private static extern IntPtr GetForegroundWindow();
 }

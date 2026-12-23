@@ -16,6 +16,7 @@ internal sealed partial class MainForm
             return;
         }
 
+        var transferFocus = ContentHasFocus(tab) || (activeTab == tab && findBar.ContainsFocus);
         tab.CloseLibrary();
         CloseActrContent(tab);
         tab.Address = address;
@@ -36,9 +37,11 @@ internal sealed partial class MainForm
         if (activeTab == tab)
         {
             startPage.Hide();
-            findBar.Hide();
+            DismissFindBar();
         }
         _ = StartLibraryAsync(tab);
+        if (transferFocus)
+            DirectFocus(BrowserFocusTarget.Content);
         SyncActiveTabUi();
         SyncFullScreenState(tab);
         SyncTabStrip();

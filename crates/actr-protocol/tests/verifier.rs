@@ -54,7 +54,7 @@ fn precheck_digests_match_the_wire_vectors() {
     let digest = policy.digest();
     assert_eq!(
         hex::encode(digest),
-        "32cc5b1aeac18435733d776a71fe6ac9c0c0883cfec051cdf4c32fb82f5696b9"
+        "ca46f2ea4d74d97e9d58b3ca81f60f780c42d426c0f6d9cc690f8f4023778006"
     );
     policy.host_catalogs.reverse();
     assert_eq!(policy.digest(), digest);
@@ -332,15 +332,18 @@ fn weaker_result_orders_deep_green_light_green_unknown_and_red() {
 
 #[test]
 fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverified_package() {
+    for (profile, isolation) in [
+        (WASM_PROFILE, "wasm"),
+        (KEEL_PROFILE, "keel-guest"),
+        (OCI_PROFILE, "oci"),
+    ] {
+        check_package_policy(profile, isolation);
+    }
+}
+
+fn check_package_policy(profile: &str, isolation: &str) {
     let manifest = HostManifest {
-        workload_profile: WASM_PROFILE.into(),
-        artifacts: [(
-            "actr".into(),
-            HostArtifact::File {
-                sha256: "11".repeat(32),
-            },
-        )]
-        .into(),
+        workload_profile: profile.into(),
         catalog: HostCapabilityCatalog {
             capabilities: [("actr.receive".into(), true), ("net.https".into(), true)].into(),
             aliases: Default::default(),
@@ -350,8 +353,7 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
     let policy = PrecheckPolicy {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: vec![HostPolicy {
-            workload_profile: WASM_PROFILE.into(),
-            host_build_digest: hex::encode(manifest.build_digest()),
+            workload_profile: profile.into(),
             catalog_digest: hex::encode(manifest.catalog_digest()),
             capability_classes: [
                 ("actr.receive".into(), CapabilityClass::NoEgress),
@@ -364,7 +366,7 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
     let make_evidence = |capability: &str| SubmitActrStateEvidenceRequest {
         layout_version: LAYOUT_VERSION,
         workload: Some(WorkloadFacts {
-            profile: WASM_PROFILE.into(),
+            profile: profile.into(),
             artifact_digest: vec![7; 32].into(),
             ..Default::default()
         }),
@@ -377,8 +379,8 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
             components: vec![],
         }),
         host: Some(HostFacts {
-            host_build_digest: Some(manifest.build_digest().to_vec().into()),
-            isolation_profile: "wasm".into(),
+            host_build_digest: None,
+            isolation_profile: isolation.into(),
             debug_enabled: None,
         }),
         ..Default::default()
@@ -411,6 +413,13 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
         );
     }
 
+    let (result, findings) = loaded.evaluate(&make_evidence("net.https"), true, false);
+    assert_eq!(result, AssuranceResult::Uncontrolled);
+    assert_eq!(findings[0].code, "POSSIBLE_EGRESS");
+    let (result, findings) = loaded.evaluate(&make_evidence("actr.stream.send"), true, false);
+    assert_eq!(result, AssuranceResult::Unknown);
+    assert_eq!(findings[0].code, "UNCLASSIFIED_CAPABILITY");
+
     // Unverified package + red capability => UNCONTROLLED (red still wins)
     let red = make_evidence("net.https");
     let (result, findings) = loaded.evaluate(&red, false, false);
@@ -421,19 +430,56 @@ fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverif
             .iter()
             .any(|f| f.code == "UNVERIFIED_PACKAGE_ARTIFACT")
     );
+
+    // V1 clients can still sign the legacy field. It does not select a policy.
+    let mut legacy = clean.clone();
+    legacy.host.as_mut().unwrap().host_build_digest = Some(vec![0x42; 32].into());
+    assert_eq!(
+        loaded.evaluate(&legacy, true, false).0,
+        AssuranceResult::PrecheckControlled
+    );
+    assert!(
+        loaded
+            .catalog(profile, &manifest.catalog_digest())
+            .is_some()
+    );
+    assert!(
+        loaded
+            .catalog(NATIVE_PROFILE, &manifest.catalog_digest())
+            .is_none()
+    );
+
+    for digest in [None, Some(vec![0; 32].into())] {
+        legacy.capabilities.as_mut().unwrap().catalog_digest = digest;
+        assert_eq!(
+            loaded.evaluate(&legacy, true, false).0,
+            AssuranceResult::Unknown
+        );
+    }
+    let mut changed = manifest.clone();
+    changed.catalog.capabilities.insert("new".into(), true);
+    assert!(LoadedPolicy::new(&policy, vec![changed]).is_err());
+    let mut duplicate = policy.clone();
+    duplicate
+        .host_catalogs
+        .push(policy.host_catalogs[0].clone());
+    assert!(LoadedPolicy::new(&duplicate, vec![manifest]).is_err());
+}
+
+#[test]
+fn obsolete_build_rules_are_rejected_instead_of_silently_relaxed() {
+    let mut policy: Value =
+        serde_json::from_str(include_str!("fixtures/verifier-policy-v1.json")).unwrap();
+    for selector in ["*".to_owned(), "11".repeat(32)] {
+        policy["host_catalogs"][0]["host_build_digest"] = selector.into();
+        assert!(PrecheckPolicy::parse(&serde_json::to_vec(&policy).unwrap()).is_err());
+    }
 }
 
 #[test]
 fn keel_components_must_match_the_reported_host_catalog() {
     let manifest = HostManifest {
         workload_profile: KEEL_PROFILE.into(),
-        artifacts: [(
-            "Actrium".into(),
-            HostArtifact::File {
-                sha256: "11".repeat(32),
-            },
-        )]
-        .into(),
         catalog: HostCapabilityCatalog {
             capabilities: [
                 ("service.call".into(), true),
@@ -448,7 +494,6 @@ fn keel_components_must_match_the_reported_host_catalog() {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: vec![HostPolicy {
             workload_profile: KEEL_PROFILE.into(),
-            host_build_digest: hex::encode(manifest.build_digest()),
             catalog_digest: hex::encode(manifest.catalog_digest()),
             capability_classes: [
                 ("service.call".into(), CapabilityClass::NoEgress),
@@ -461,7 +506,7 @@ fn keel_components_must_match_the_reported_host_catalog() {
         }],
     };
     let loaded = LoadedPolicy::new(&policy, vec![manifest.clone()]).unwrap();
-    // Supply valid Host digests even for components Hyper would normally reject.
+    // Supply a valid catalog digest even for components Hyper would normally reject.
     let evaluate = |components: &[&str], capability: &str| {
         let evidence = SubmitActrStateEvidenceRequest {
             workload: Some(WorkloadFacts {
@@ -469,7 +514,7 @@ fn keel_components_must_match_the_reported_host_catalog() {
                 ..Default::default()
             }),
             host: Some(HostFacts {
-                host_build_digest: Some(manifest.build_digest().to_vec().into()),
+                host_build_digest: None,
                 ..Default::default()
             }),
             capabilities: Some(CapabilityFacts {

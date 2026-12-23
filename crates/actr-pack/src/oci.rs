@@ -8,6 +8,8 @@ use crate::{ActrPackageManifest, PackError, egress};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod archive;
+#[cfg(all(feature = "legacy-test-fixtures", not(target_arch = "wasm32")))]
+pub use archive::fixtures::image_fixture;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod delta;
 
@@ -19,21 +21,37 @@ mod layout;
 #[cfg(not(target_arch = "wasm32"))]
 pub use archive::{
     OciArchive, OciLimits, VerifiedOciPackage, pack_oci_package, read_file_manifest,
-    read_open_file_manifest,
+    read_open_file_manifest, resources, writer,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use archive::{hash_and_copy, open_zip};
 
-pub const CONTAINER_PROFILE: &str = "actr.container/1";
+pub use actr_protocol::verifier::OCI_PROFILE as CONTAINER_PROFILE;
 pub const OCI_HOST_PROFILE: &str = "actr.oci-host/1";
 pub const OCI_IPC_PROFILE: &str = "actr.oci-ipc/1";
 pub const OCI_AMD64_PLATFORM: &str = "linux/amd64";
 pub const OCI_ARM64_PLATFORM: &str = "linux/arm64";
 pub const DATA_READ_ONLY: &str = "fs.data.read-only";
 pub const DATA_READ_WRITE: &str = "fs.data.read-write";
+/// Requires the independently authorized accelerator deployment path.
+pub const GPU_CUDA: &str = "gpu.cuda";
 pub const ACTR_RECEIVE: &str = "actr.receive";
 pub const STREAM_RECEIVE: &str = "actr.stream.receive";
 pub const STREAM_SEND: &str = "actr.stream.send";
+pub use actr_protocol::verifier::OCI_GUEST_LOG_CAPABILITY;
+
+pub const OCI_HOST_CAPABILITIES: &[&str] = &[
+    DATA_READ_ONLY,
+    DATA_READ_WRITE,
+    GPU_CUDA,
+    ACTR_RECEIVE,
+    STREAM_RECEIVE,
+    STREAM_SEND,
+    OCI_GUEST_LOG_CAPABILITY,
+    egress::ACTR_CALL_CAPABILITY,
+    egress::HTTPS_CAPABILITY,
+    egress::HTTP_CAPABILITY,
+];
 
 #[cfg(all(feature = "profile-validation", not(target_arch = "wasm32")))]
 pub(crate) fn validate_package_image(
@@ -113,17 +131,8 @@ pub(crate) fn validate_oci_manifest(manifest: &ActrPackageManifest) -> Result<()
     )?;
     let mut capabilities = BTreeSet::new();
     for capability in &manifest.host.required_capabilities {
-        if !matches!(
-            capability.as_str(),
-            DATA_READ_ONLY
-                | DATA_READ_WRITE
-                | ACTR_RECEIVE
-                | STREAM_RECEIVE
-                | STREAM_SEND
-                | egress::ACTR_CALL_CAPABILITY
-                | egress::HTTPS_CAPABILITY
-                | egress::HTTP_CAPABILITY
-        ) || !capabilities.insert(capability.as_str())
+        if !OCI_HOST_CAPABILITIES.contains(&capability.as_str())
+            || !capabilities.insert(capability.as_str())
         {
             return Err(invalid(format!(
                 "unknown or repeated OCI capability `{capability}`"

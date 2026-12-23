@@ -508,10 +508,6 @@ else
 fi
 
 protected_native_files=(
-  "android/android/app/src/main/java/io/actrium/app/core/ReactNativeBundle.kt"
-  "android/android/app/src/main/java/io/actrium/app/core/TabModule.kt"
-  "android/android/app/src/main/java/io/actrium/app/core/UserInfoModule.kt"
-  "android/android/app/src/main/java/io/actrium/app/event/NativeModuleEvent.kt"
   "ios/Actrium/App/TabEventEmitter.swift"
   "ios/Actrium/App/TabModule.swift"
   "ios/Actrium/App/UserInfoModule.swift"
@@ -547,8 +543,7 @@ else
 fi
 
 android_runtime_dto_consumers=(
-  "android/android/app/src/main/java/io/actrium/app/MainViewModel.kt"
-  "android/android/app/src/main/java/io/actrium/app/tablet/TabletViewModel.kt"
+  "android/android/app/src/main/java/io/actrium/app/home/HomeViewModel.kt"
   "android/android/app/src/main/java/io/actrium/app/model/ActiveModel.kt"
 )
 
@@ -576,32 +571,17 @@ else
   print_ok "Android protected RN/UI boundary files consume local runtime DTO adapters"
 fi
 
-android_app_model_rust_imports="$(
-  rg -n 'import io\.actrium\.actrium\.rust\.|Runtime(Tab|RootProps|SystemRootProps)Info|ActriumCore' \
-    android/android/app/src/main/java/io/actrium/app/model/AppModel.kt \
-    2>/dev/null || true
-)"
-
-if [[ -n "$android_app_model_rust_imports" ]]; then
-  print_failure "Android AppModel depends on Rust-generated runtime DTOs instead of TabBundleUtils"
-  printf '%s\n' "$android_app_model_rust_imports"
-else
-  print_ok "Android AppModel delegates runtime DTO conversion to TabBundleUtils"
-fi
-
 android_active_model_rust_imports="$(
   rg -n 'import io\.actrium\.actrium\.rust\.|ActiveTab(Row)?Info|ActriumCore|toCoreInfo\(|fromCoreInfo\(|fromCoreRowInfo|toCoreRowInfo' \
     android/android/app/src/main/java/io/actrium/app/model/ActiveModel.kt \
-    android/android/app/src/main/java/io/actrium/app/data/entity/ActiveEntity.kt \
-    android/android/app/src/main/java/io/actrium/app/data/repository/ActiveRepository.kt \
     2>/dev/null || true
 )"
 
 if [[ -n "$android_active_model_rust_imports" ]]; then
-  print_failure "Android active tab model/data files depend on Rust-generated DTOs instead of ActiveTabCoreAdapter"
+  print_failure "Android active tab model depends on Rust-generated DTOs directly"
   printf '%s\n' "$android_active_model_rust_imports"
 else
-  print_ok "Android active tab model/data files delegate Rust DTO conversion to ActiveTabCoreAdapter"
+  print_ok "Android active tab model stays free of Rust-generated DTO imports"
 fi
 
 android_active_tab_overextraction="$(
@@ -623,7 +603,6 @@ fi
 
 android_browser_storage_file="android/android/app/src/main/java/io/actrium/app/data/database/BrowserStorageDatabase.kt"
 android_browser_data_repository_file="android/android/app/src/main/java/io/actrium/app/data/repository/BrowserDataRepository.kt"
-android_browser_data_module_file="android/android/app/src/main/java/io/actrium/app/core/BrowserDataModule.kt"
 if [[ ! -f "$android_browser_storage_file" ]]; then
   print_failure "Android shared browser storage adapter is missing"
 elif ! rg -q 'ActriumCore\.browserStorageSchema\(\)' "$android_browser_storage_file"; then
@@ -663,21 +642,6 @@ elif ! rg -q 'loadBookmarks' "$android_browser_data_repository_file"; then
   print_failure "Android browser data repository is missing shared browser bookmark readback"
 elif ! rg -q 'loadSessionActiveList' "$android_browser_data_repository_file"; then
   print_failure "Android browser data repository is missing shared browser session readback"
-elif [[ ! -f "$android_browser_data_module_file" ]]; then
-  print_failure "Android BrowserDataModule native bridge is missing"
-elif ! rg -q 'getRecentHistory' "$android_browser_data_module_file" ||
-  ! rg -q 'getBookmarks' "$android_browser_data_module_file" ||
-  ! rg -q 'BrowserDataRepository' "$android_browser_data_module_file"; then
-  print_failure "Android BrowserDataModule does not expose shared browser data readback"
-elif ! rg -q 'BrowserDataModule' android/android/app/src/main/java/io/actrium/app/core/ActriumPackage.kt; then
-  print_failure "Android BrowserDataModule is not registered in ActriumPackage"
-elif ! rg -q 'BrowserDataRepository' android/android/app/src/main/java/io/actrium/app/MainViewModel.kt ||
-  ! rg -q 'persistBrowserPageData' android/android/app/src/main/java/io/actrium/app/MainViewModel.kt ||
-  ! rg -q 'restoreSharedBrowserSessionIfNeeded' android/android/app/src/main/java/io/actrium/app/MainViewModel.kt ||
-  ! rg -q 'BrowserDataRepository' android/android/app/src/main/java/io/actrium/app/tablet/TabletViewModel.kt ||
-  ! rg -q 'persistBrowserPageData' android/android/app/src/main/java/io/actrium/app/tablet/TabletViewModel.kt ||
-  ! rg -q 'restoreSharedBrowserSessionIfNeeded' android/android/app/src/main/java/io/actrium/app/tablet/TabletViewModel.kt; then
-  print_failure "Android ViewModels do not persist browser-page snapshots through BrowserDataRepository"
 else
   print_ok "Android browser history/bookmark/session data uses the shared browser storage adapter"
 fi
@@ -2152,11 +2116,7 @@ windows_browser_data_requirements=(
   "android/android/app/src/main/java/io/actrium/app/data/repository/BrowserDataRepository.kt|onLocalMutation|Android browser data repository exposes local-change sync hooks"
   "android/android/app/src/main/java/io/actrium/app/data/repository/BrowserDataRepository.kt|ownerKind = \"tab\"|Android tab-derived bookmarks are marked with tab ownership"
   "android/android/app/src/main/java/io/actrium/app/data/repository/BrowserDataRepository.kt|ownerId = activeModel.id|Android tab-derived bookmarks carry stable tab owner ids"
-  "android/android/app/src/main/java/io/actrium/app/core/BrowserDataModule.kt|saveSyncSession|Android BrowserDataModule exposes sync credential writes"
-  "android/android/app/src/main/java/io/actrium/app/core/BrowserDataModule.kt|syncNow|Android BrowserDataModule exposes a native sync trigger"
-  "android/android/app/src/main/java/io/actrium/app/core/BrowserDataModule.kt|getSyncStatus|Android BrowserDataModule exposes native sync status"
-  "android/android/app/src/main/java/io/actrium/app/MainActivity.kt|BrowserSyncStack|Android phone shell wires local-change sync scheduling through the shared sync stack"
-  "android/android/app/src/main/java/io/actrium/app/tablet/TabletViewModel.kt|BrowserSyncStack|Android tablet shell wires local-change sync scheduling through the shared sync stack"
+  "android/android/app/src/main/java/io/actrium/app/home/HomeActivity.kt|BrowserSyncStack|Android phone shell wires local-change sync scheduling through the shared sync stack"
   "android/android/app/src/main/java/io/actrium/app/data/sync/BrowserSyncStack.kt|scheduleAfterLocalChange|Android shared sync stack schedules sync after local changes"
   "android/android/app/src/main/java/io/actrium/app/data/sync/BrowserSyncStack.kt|BrowserStorageSyncScheduler|Android shared sync stack owns the single sync scheduler"
   "android/android/app/src/main/java/io/actrium/app/generated/ActriumAndroidPersistenceContract.kt|object Runtime|Android generated persistence contract includes runtime database constants"
@@ -2494,19 +2454,6 @@ if [[ "${#apple_database_parity_failures[@]}" -ne 0 ]]; then
   printf '%s\n' "${apple_database_parity_failures[@]}"
 else
   print_ok "Apple app-local database repositories are parity-locked"
-fi
-
-asr_post_processor_logs="$(
-  rg -n 'Log\.[[:alpha:]]+\(' \
-    android/android/app/src/main/java/io/actrium/app/core/asr/TextPostProcessor.kt \
-    2>/dev/null || true
-)"
-
-if [[ -n "$asr_post_processor_logs" ]]; then
-  print_failure "Android ASR text post processor logs recognized speech text"
-  printf '%s\n' "$asr_post_processor_logs"
-else
-  print_ok "Android ASR text post processor avoids recognized-text logging"
 fi
 
 if [[ "$failures" -ne 0 ]]; then

@@ -1,14 +1,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use actrium_core::session::{ProgramRelease, Runtime};
+use actrium_core::session::{LeaseMode, ProgramRelease, Runtime};
 use ed25519_dalek::SigningKey;
 
 use crate::ConfigError;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum AttachmentPolicy {
     Exclusive,
+    #[default]
+    Concurrent,
+}
+
+impl AttachmentPolicy {
+    pub const fn lease_mode(self) -> LeaseMode {
+        match self {
+            Self::Exclusive => LeaseMode::Exclusive,
+            Self::Concurrent => LeaseMode::Concurrent,
+        }
+    }
 }
 
 /// Exact, immutable Service compatibility and lease policy.
@@ -34,15 +46,20 @@ pub struct ServiceConfig {
     pub grace_period: Duration,
     /// How long replay protection and closed-session records are retained.
     pub replay_retention: Duration,
+    /// Maximum concurrent Active or Grace sessions admitted under
+    /// [`AttachmentPolicy::Concurrent`]. Exclusive Services always admit at most
+    /// one active lease regardless of this cap.
+    pub max_active_sessions: usize,
     /// Maximum entries in each replay-record collection.
     pub max_replay_entries: usize,
     /// Maximum closed sessions retained for status and idempotency checks.
-    /// Active and Grace sessions are never counted against this limit.
+    /// Active and Grace sessions are bounded separately by `max_active_sessions`.
     pub max_completed_sessions: usize,
 }
 
 impl ServiceConfig {
     pub const DEFAULT_REPLAY_RETENTION: Duration = Duration::from_secs(5 * 60);
+    pub const DEFAULT_MAX_ACTIVE_SESSIONS: usize = 64;
     pub const DEFAULT_MAX_REPLAY_ENTRIES: usize = 65_536;
     pub const DEFAULT_MAX_COMPLETED_SESSIONS: usize = 1_024;
 
@@ -116,11 +133,12 @@ impl ServiceConfig {
             ));
         }
         if self.replay_retention.as_secs() == 0
+            || self.max_active_sessions == 0
             || self.max_replay_entries == 0
             || self.max_completed_sessions == 0
         {
             return Err(ConfigError(
-                "replay retention and all retention capacities must be positive".into(),
+                "replay retention and all session/retention capacities must be positive".into(),
             ));
         }
         Ok(())

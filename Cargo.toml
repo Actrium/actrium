@@ -66,7 +66,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.14.0"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -79,24 +79,24 @@ collapsible_else_if = "allow"
 
 [workspace.dependencies]
 # === Internal Dependencies ===
-actr-protocol = { path = "crates/actr-protocol", version = "0.14.0" }
+actr-protocol = { path = "crates/actr-protocol", version = "0.15.0" }
 proto-fingerprint = "0.1.0"
-actr-service-compat = { path = "crates/actr-service-compat", version = "0.14.0" }
-asp-protocol = { path = "crates/asp-protocol", version = "0.14.0" }
-loran-asp = { path = "crates/loran-asp", version = "0.14.0" }
-actr-config = { path = "crates/actr-config", version = "0.14.0" }
-actr-framework = { path = "crates/actr-framework", version = "0.14.0" }
-actr-framework-protoc-codegen = { path = "tools/actr/protoc-gen/rust", version = "0.14.0" }
-actr-runtime = { path = "crates/actr-runtime", version = "0.14.0" }
-actr-runtime-mailbox = { path = "crates/actr-runtime-mailbox", version = "0.14.0" }
-actr-hyper = { path = "crates/actr-hyper", version = "0.14.0" }
-actr-platform-traits = { path = "crates/actr-platform-traits", version = "0.14.0" }
-actr-platform-native = { path = "crates/actr-platform-native", version = "0.14.0" }
-actr-pack = { path = "crates/actr-pack", version = "0.14.0" }
-actr-hlc = { path = "crates/actr-hlc", version = "0.14.0" }
-actr-mock-loran = { path = "crates/actr-mock-loran", version = "0.14.0" }
-actrium-core = { path = "crates/actrium-core", version = "0.14.0" }
-actrium-runtime = { path = "crates/actrium-runtime", version = "0.14.0" }
+actr-service-compat = { path = "crates/actr-service-compat", version = "0.15.0" }
+asp-protocol = { path = "crates/asp-protocol", version = "0.15.0" }
+loran-asp = { path = "crates/loran-asp", version = "0.15.0" }
+actr-config = { path = "crates/actr-config", version = "0.15.0" }
+actr-framework = { path = "crates/actr-framework", version = "0.15.0" }
+actr-framework-protoc-codegen = { path = "tools/actr/protoc-gen/rust", version = "0.15.0" }
+actr-runtime = { path = "crates/actr-runtime", version = "0.15.0" }
+actr-runtime-mailbox = { path = "crates/actr-runtime-mailbox", version = "0.15.0" }
+actr-hyper = { path = "crates/actr-hyper", version = "0.15.0" }
+actr-platform-traits = { path = "crates/actr-platform-traits", version = "0.15.0" }
+actr-platform-native = { path = "crates/actr-platform-native", version = "0.15.0" }
+actr-pack = { path = "crates/actr-pack", version = "0.15.0" }
+actr-hlc = { path = "crates/actr-hlc", version = "0.15.0" }
+actr-mock-loran = { path = "crates/actr-mock-loran", version = "0.15.0" }
+actrium-core = { path = "crates/actrium-core", version = "0.15.0" }
+actrium-runtime = { path = "crates/actrium-runtime", version = "0.15.0" }
 
 # === Async Runtime ===
 tokio = { version = "1.48", features = ["full"] }
@@ -179,7 +179,7 @@ rand = "0.8"
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "cache", "fallible_uint", "serde_json"] }
 
 # === WASM Runtime ===
-# Pinned to 48.0.11 for Component Model host execution (Rust >= 1.95).
+# Pinned to 48.0.12 for Component Model host execution (Rust >= 1.95).
 # This includes the fixes for RUSTSEC-2026-0633 through RUSTSEC-2026-0643 and
 # RUSTSEC-2026-0646 through RUSTSEC-2026-0648, as well as the earlier 48.x
 # WASI filesystem, sandbox, and host-panic fixes.
@@ -199,14 +199,14 @@ rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"
 # `default-features = false` keeps the feature set minimal: 48's default
 # additions (gc-*, wat, profiling, parallel-compilation, pooling-allocator,
 # wit-parser, ...) are not pulled in and are not needed.
-wasmtime = { version = "=48.0.11", default-features = false, features = [
+wasmtime = { version = "=48.0.12", default-features = false, features = [
     "runtime",
     "cranelift",
     "component-model",
     "component-model-async",
     "async",
 ] }
-wasmtime-wasi = "=48.0.11"
+wasmtime-wasi = "=48.0.12"
 
 # === Networking ===
 tokio-tungstenite = { version = "0.28.0", features = [

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use actr_protocol::{
-    app_profile::AppProfile,
+    app_profile::{AppProfile, MembershipMode},
     realm_membership::{
         ManagedApplicationPlan, MembershipOp, MembershipRequest, RealmInvite, body_sha256,
         client_key_id, decode_public_key, invite_secret_hash,
@@ -293,6 +293,16 @@ async fn authorize_with_delivery(
             "Application Profile changed before Owner authorization",
         ));
     }
+    let profile: AppProfile = serde_json::from_str(&current).map_err(|_| unavailable())?;
+    let open = profile.policy.membership == MembershipMode::Open;
+    if open == dispatch.agent_redeems_invite {
+        return Err(conflict("Deployment does not match the App's join policy"));
+    }
+    if open && !plan.service_invites.is_empty() {
+        return Err(invalid(
+            "Open applications do not accept Service invitations",
+        ));
+    }
     let mut hashes = HashSet::new();
     let invitations: BTreeMap<Uuid, (&str, String)> = plan
         .service_invites
@@ -313,10 +323,14 @@ async fn authorize_with_delivery(
         tx.commit().await?;
         return Ok(dispatch);
     }
-    let profile: AppProfile = serde_json::from_str(&current).map_err(|_| unavailable())?;
-    let selection = profile.selection.ok_or_else(unavailable)?;
-    let mut services = dispatch.dependency_services.clone();
-    services.insert(selection.primary_package, dispatch.service_id);
+    // The Owner signs the same frozen dispatch in both modes. Open Services
+    // enroll against the signed Profile and never receive invitation codes.
+    let mut services = BTreeMap::new();
+    if !open {
+        let selection = profile.selection.ok_or_else(unavailable)?;
+        services = dispatch.dependency_services.clone();
+        services.insert(selection.primary_package, dispatch.service_id);
+    }
     if invitations.len() != services.len()
         || services.values().any(|id| !invitations.contains_key(id))
     {

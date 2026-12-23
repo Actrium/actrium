@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use actr_pack::egress::{EgressPermissions, HttpsPermission, PackagePrivacyContract};
+use actr_protocol::managed_egress::{ManagedActrEgress, ManagedHttpsStream, StreamBinding};
 use actr_protocol::{ActrError, ActrId, ActrResult, PayloadType};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
@@ -39,6 +40,7 @@ pub enum EgressOperation<'a> {
         contract_fingerprint: &'a str,
     },
     BoundHttp {
+        query_policy_sha256: Option<&'a str>,
         url: &'a str,
         method: &'a str,
         bearer: bool,
@@ -64,6 +66,14 @@ pub struct EgressPermit {
 /// checks have passed for this operation and invocation.
 pub trait EgressPolicy: Send + Sync {
     fn authorize(&self, request: EgressRequest<'_>) -> ActrResult<EgressPermit>;
+    /// A legacy stream grant does not authorize use of instance-bound credentials.
+    fn authorize_bound_stream(
+        &self,
+        _request: EgressRequest<'_>,
+        _binding: StreamBinding,
+    ) -> ActrResult<EgressPermit> {
+        Err(deny("deployment-bound HTTPS streams are not authorized"))
+    }
     /// Return the name of a Host environment variable holding a bearer token.
     /// The token itself is never exposed to the Guest.
     fn https_stream_bearer_env(&self, _request: EgressRequest<'_>) -> ActrResult<Option<String>> {
@@ -80,7 +90,7 @@ pub trait EgressPolicy: Send + Sync {
     ) -> ActrResult<()>;
 }
 
-impl EgressPolicy for actr_protocol::managed_egress::ManagedActrEgress {
+impl EgressPolicy for ManagedActrEgress {
     fn authorize(&self, request: EgressRequest<'_>) -> ActrResult<EgressPermit> {
         if request.invocation.self_id.realm != self.realm
             || request.source_package_sha256 != self.source_sha256
@@ -113,6 +123,7 @@ impl EgressPolicy for actr_protocol::managed_egress::ManagedActrEgress {
                 Some(target)
             }
             EgressOperation::BoundHttp {
+                query_policy_sha256,
                 url,
                 method,
                 bearer,
@@ -122,6 +133,7 @@ impl EgressPolicy for actr_protocol::managed_egress::ManagedActrEgress {
                     .filter(|grant| {
                         grant.url == url
                             && grant.method == method
+                            && grant.query_policy_sha256.as_deref() == query_policy_sha256
                             && grant.bearer == bearer
                             && grant.data_classes == request.data_classes
                     })
@@ -142,6 +154,7 @@ impl EgressPolicy for actr_protocol::managed_egress::ManagedActrEgress {
                         .is_some_and(|allowed| allowed == url);
                 let fixed = self.http_terminals.get(request.alias).is_some_and(|grant| {
                     !grant.bearer
+                        && grant.query_policy_sha256.is_none()
                         && grant.url == url
                         && grant.method == method
                         && grant.data_classes == request.data_classes
@@ -165,30 +178,26 @@ impl EgressPolicy for actr_protocol::managed_egress::ManagedActrEgress {
             EgressOperation::Https {
                 streaming: true, ..
             } => {
-                managed_streaming_grant(self, request)?;
-                None
+                return managed_stream_permit(self, request, None);
             }
         };
         Ok(EgressPermit {
-            expires_at: Instant::now()
-                + if matches!(
-                    request.operation,
-                    EgressOperation::Https {
-                        streaming: true,
-                        ..
-                    }
-                ) {
-                    crate::https_stream::STREAM_LIFETIME
-                } else {
-                    MAX_DURATION
-                },
+            expires_at: Instant::now() + MAX_DURATION,
             revocation: CancellationToken::new(),
             target,
         })
     }
 
+    fn authorize_bound_stream(
+        &self,
+        request: EgressRequest<'_>,
+        binding: StreamBinding,
+    ) -> ActrResult<EgressPermit> {
+        managed_stream_permit(self, request, Some(binding))
+    }
+
     fn https_stream_bearer_env(&self, request: EgressRequest<'_>) -> ActrResult<Option<String>> {
-        Ok(managed_streaming_grant(self, request)?
+        Ok(managed_streaming_grant(self, request, None)?
             .bearer_token_env
             .clone())
     }
@@ -207,10 +216,29 @@ impl EgressPolicy for actr_protocol::managed_egress::ManagedActrEgress {
     }
 }
 
-fn managed_streaming_grant<'a>(
-    config: &'a actr_protocol::managed_egress::ManagedActrEgress,
+fn managed_stream_permit(
+    config: &ManagedActrEgress,
     request: EgressRequest<'_>,
-) -> ActrResult<&'a actr_protocol::managed_egress::ManagedHttpsStream> {
+    binding: Option<StreamBinding>,
+) -> ActrResult<EgressPermit> {
+    managed_streaming_grant(config, request, binding)?;
+    Ok(EgressPermit {
+        expires_at: Instant::now() + crate::https_stream::STREAM_LIFETIME,
+        revocation: CancellationToken::new(),
+        target: None,
+    })
+}
+
+fn managed_streaming_grant<'a>(
+    config: &'a ManagedActrEgress,
+    request: EgressRequest<'_>,
+    binding: Option<StreamBinding>,
+) -> ActrResult<&'a ManagedHttpsStream> {
+    if request.invocation.self_id.realm != config.realm
+        || request.source_package_sha256 != config.source_sha256
+    {
+        return Err(deny("managed egress does not match the deployed Service"));
+    }
     let EgressOperation::Https {
         url,
         method,
@@ -226,12 +254,28 @@ fn managed_streaming_grant<'a>(
         .filter(|grant| {
             grant.url == url
                 && grant.method == method
+                && grant.stream_binding == binding
+                && (binding.is_none() || grant.bearer_token_env.is_none())
                 && request
                     .data_classes
                     .iter()
                     .all(|class| grant.data_classes.contains(class))
         })
         .ok_or_else(|| deny("HTTPS stream does not match the managed deployment grant"))
+}
+
+pub(crate) enum HttpMode<'a> {
+    Buffered,
+    // OCI additionally requires a matching local grant, even with a custom policy.
+    Streaming {
+        local: Option<&'a actr_config::OciHttpsGrant>,
+    },
+}
+
+pub(crate) struct PreparedHttp {
+    pub rule: HttpsPermission,
+    pub permit: EgressPermit,
+    pub headers: reqwest::header::HeaderMap,
 }
 
 pub(crate) struct EgressBroker {
@@ -434,34 +478,11 @@ impl EgressBroker {
             .concurrency
             .try_acquire()
             .map_err(|_| deny("egress concurrency limit"))?;
-        let rule = self
-            .permissions
-            .https
-            .get(alias)
-            .ok_or_else(|| deny("HTTPS alias is outside the signed scope"))?;
-        let binding = self.configured_http.get(alias);
-        let mut configured;
-        let rule = if let Some(binding) = binding {
-            configured = rule.clone();
-            configured.url.clone_from(&binding.url);
-            &configured
-        } else {
-            rule
-        };
-        if rule.bearer
-            && (rule.streaming
-                || binding
-                    .and_then(|binding| binding.credential.as_ref())
-                    .is_none())
-        {
-            return Err(deny("HTTPS terminal requires authenticated streaming"));
-        }
-        if body.len() > MAX_REQUEST
-            || (!body.is_empty() && matches!(rule.method.as_str(), "GET" | "HEAD"))
-        {
-            return Err(deny("HTTPS request body violates its scope"));
-        }
-        let permit = self.authorize_https(invocation, alias, rule, false)?;
+        let PreparedHttp {
+            rule,
+            permit,
+            headers,
+        } = self.prepare_http_request(invocation, alias, &body, HttpMode::Buffered)?;
         let deadline = permit.expires_at.min(Instant::now() + MAX_DURATION);
         let deadline = scope.map_or(deadline, |scope| deadline.min(scope.deadline()));
         run_permitted(
@@ -470,10 +491,10 @@ impl EgressBroker {
             scope,
             Some(dispatch_id.as_ref()),
             fixed_https(
-                rule,
+                &rule,
                 body,
                 dispatch_id.as_ref(),
-                binding.and_then(|binding| binding.credential.as_deref()),
+                headers,
                 || {
                     if scope.is_some_and(|scope| !scope.is_active()) {
                         return Err(ActrError::TimedOut);
@@ -490,29 +511,202 @@ impl EgressBroker {
         .await
     }
 
-    pub(crate) fn streaming_rule(&self, alias: &str) -> ActrResult<&HttpsPermission> {
-        self.permissions
-            .https
-            .get(alias)
-            .filter(|rule| rule.streaming)
-            .ok_or_else(|| deny("HTTPS streaming alias is outside the signed scope"))
-    }
-
-    pub(crate) fn authorize_https(
+    #[cfg(feature = "oci-engine")]
+    pub(crate) async fn https_exchange(
         &self,
         invocation: &InvocationContext,
         alias: &str,
-        rule: &HttpsPermission,
-        streaming: bool,
-    ) -> ActrResult<EgressPermit> {
-        self.policy.authorize(EgressRequest {
+        input: actr_protocol::oci::HttpExchangeRequest,
+        scope: &RequestScope,
+    ) -> ActrResult<actr_protocol::oci::HttpExchangeResponse> {
+        use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+        if input.body.len() > MAX_REQUEST || !scope.is_active() {
+            return Err(deny("oversized HTTPS exchange or inactive request"));
+        }
+        let _slot = self
+            .concurrency
+            .try_acquire()
+            .map_err(|_| deny("egress concurrency limit"))?;
+        let (signed, binding) = self.http_rule(alias)?;
+        if binding.is_some() || signed.streaming || signed.bearer {
+            return Err(deny("invalid exchange terminal"));
+        }
+        let mut target = signed.clone();
+        let mut headers = HeaderMap::new();
+        let (digest, response_limit) = if signed.is_origin() {
+            if !input.query.is_empty() || input.method.len() > 64 || input.content_type.len() > 256
+            {
+                return Err(deny("invalid origin exchange"));
+            }
+            let method = reqwest::Method::from_bytes(input.method.as_bytes())
+                .map_err(|_| deny("invalid HTTP method"))?;
+            // This transport carries HTTP messages, never proxy tunnels.
+            if method == reqwest::Method::CONNECT {
+                return Err(deny("HTTP tunneling is unsupported"));
+            }
+            target.method = method.to_string();
+            target.url = signed
+                .resolve_origin_url(&input.url)
+                .map_err(|_| deny("request outside signed HTTPS origin"))?;
+            if !input.content_type.is_empty() {
+                headers.insert(
+                    CONTENT_TYPE,
+                    HeaderValue::from_str(&input.content_type)
+                        .map_err(|_| deny("invalid request content type"))?,
+                );
+            }
+            (None, 1024 * 1024)
+        } else {
+            let policy = signed
+                .query_policy
+                .as_ref()
+                .ok_or_else(|| deny("missing signed query policy"))?;
+            if signed.method != "GET"
+                || !input.body.is_empty()
+                || !input.url.is_empty()
+                || !input.method.is_empty()
+                || !input.content_type.is_empty()
+            {
+                return Err(deny("invalid v3 query"));
+            }
+            target.url = policy
+                .build_url(
+                    &signed.url,
+                    input
+                        .query
+                        .iter()
+                        .map(|p| (p.name.as_str(), p.value.as_str())),
+                )
+                .map_err(|_| deny("invalid HTTPS query"))?;
+            (Some(policy.digest()), policy.max_response_bytes)
+        };
+        let permit = self.policy.authorize(EgressRequest {
+            invocation,
+            source_package_sha256: &self.digest,
+            privacy_contract_sha256: &self.contract_sha256,
+            data_classes: &signed.data_classes,
+            alias,
+            operation: EgressOperation::BoundHttp {
+                query_policy_sha256: digest.as_deref(),
+                url: &signed.url,
+                method: &signed.method,
+                bearer: false,
+            },
+        })?;
+        let deadline = permit
+            .expires_at
+            .min(Instant::now() + MAX_DURATION)
+            .min(scope.deadline());
+        let dispatch = OnceLock::new();
+        run_permitted(&permit, deadline, Some(scope), Some(&dispatch), async {
+            headers.insert(
+                reqwest::header::USER_AGENT,
+                reqwest::header::HeaderValue::from_static("Actrium/1.0"),
+            );
+            headers.insert(
+                reqwest::header::ACCEPT_ENCODING,
+                reqwest::header::HeaderValue::from_static("identity"),
+            );
+            let mut reply = send_https(
+                &target,
+                input.body,
+                true,
+                |side_effects| {
+                    if !scope.is_active()
+                        || permit.revocation.is_cancelled()
+                        || Instant::now() >= deadline
+                    {
+                        return Err(deny("inactive HTTPS query grant"));
+                    }
+                    if side_effects {
+                        dispatch.get_or_init(|| uuid::Uuid::new_v4().to_string());
+                    }
+                    Ok(dispatch.get().cloned())
+                },
+                headers,
+                #[cfg(test)]
+                self.https_fixture.as_ref(),
+            )
+            .await?;
+            let status = u32::from(reply.status().as_u16());
+            let content_type = reply
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|h| h.to_str().ok())
+                .filter(|s| s.len() <= 256)
+                .unwrap_or_default()
+                .to_owned();
+            let body = if reply.status().is_success() {
+                read_body(&mut reply, response_limit, &dispatch).await?
+            } else {
+                Vec::new()
+            };
+            Ok(actr_protocol::oci::HttpExchangeResponse {
+                status,
+                content_type,
+                body,
+            })
+        })
+        .await
+    }
+
+    pub(crate) fn http_rule(
+        &self,
+        alias: &str,
+    ) -> ActrResult<(
+        &HttpsPermission,
+        Option<&actr_pack::deployment::ResolvedHttp>,
+    )> {
+        let rule = self
+            .permissions
+            .https
+            .get(alias)
+            .ok_or_else(|| deny("HTTPS alias is outside the signed scope"))?;
+        Ok((rule, self.configured_http.get(alias)))
+    }
+
+    pub(crate) fn prepare_http_request(
+        &self,
+        invocation: &InvocationContext,
+        alias: &str,
+        body: &[u8],
+        mode: HttpMode<'_>,
+    ) -> ActrResult<PreparedHttp> {
+        let (signed, binding) = self.http_rule(alias)?;
+        if signed.query_policy.is_some() || signed.is_origin() {
+            return Err(deny("dynamic terminal requires HTTPS exchange"));
+        }
+        let mut rule = signed.clone();
+        if let Some(binding) = binding {
+            // deployment::resolve already checked the signed scheme and any fixed URL.
+            rule.url.clone_from(&binding.url);
+        } else if rule.destination.is_some() {
+            return Err(deny("HTTPS terminal has no deployment binding"));
+        }
+        let streaming = matches!(mode, HttpMode::Streaming { .. });
+        if streaming && !rule.streaming {
+            return Err(deny("HTTPS streaming alias is outside the signed scope"));
+        }
+        if !streaming && rule.streaming && (rule.bearer || binding.is_some()) {
+            return Err(deny("HTTPS terminal requires authenticated streaming"));
+        }
+        if (!streaming && body.len() > MAX_REQUEST)
+            || (!body.is_empty() && matches!(rule.method.as_str(), "GET" | "HEAD"))
+        {
+            return Err(deny("HTTPS request body violates its scope"));
+        }
+        if rule.json_body && serde_json::from_slice::<serde::de::IgnoredAny>(body).is_err() {
+            return Err(deny("invalid JSON request body"));
+        }
+        let request = EgressRequest {
             invocation,
             source_package_sha256: &self.digest,
             privacy_contract_sha256: &self.contract_sha256,
             data_classes: &rule.data_classes,
             alias,
-            operation: if self.configured_http.contains_key(alias) && !streaming {
+            operation: if binding.is_some() && !streaming {
                 EgressOperation::BoundHttp {
+                    query_policy_sha256: None,
                     url: &rule.url,
                     method: &rule.method,
                     bearer: rule.bearer,
@@ -525,32 +719,66 @@ impl EgressBroker {
                     streaming,
                 }
             },
+        };
+        let permit = if streaming && binding.is_some() {
+            self.policy
+                .authorize_bound_stream(request, StreamBinding::for_terminal(rule.bearer))?
+        } else {
+            self.policy.authorize(request)?
+        };
+        let headers = match (mode, binding) {
+            (HttpMode::Streaming { local }, None) => {
+                let env = match local {
+                    Some(grant) => grant.bearer_token_env.clone(),
+                    None => self.policy.https_stream_bearer_env(request)?,
+                };
+                crate::https_stream::headers(&rule, env.as_deref())?
+            }
+            _ => http_headers(
+                &rule,
+                streaming,
+                binding.and_then(|b| b.credential.as_deref()),
+            )?,
+        };
+        Ok(PreparedHttp {
+            rule,
+            permit,
+            headers,
         })
     }
+}
 
-    #[cfg(feature = "wasm-engine")]
-    pub(crate) fn stream_headers(
-        &self,
-        invocation: &InvocationContext,
-        alias: &str,
-        rule: &HttpsPermission,
-    ) -> ActrResult<reqwest::header::HeaderMap> {
-        let request = EgressRequest {
-            invocation,
-            source_package_sha256: &self.digest,
-            privacy_contract_sha256: &self.contract_sha256,
-            data_classes: &rule.data_classes,
-            alias,
-            operation: EgressOperation::Https {
-                url: &rule.url,
-                method: &rule.method,
-                required: rule.required,
-                streaming: true,
-            },
-        };
-        let env = self.policy.https_stream_bearer_env(request)?;
-        crate::https_stream::headers(rule, env.as_deref())
+pub(crate) fn http_headers(
+    rule: &HttpsPermission,
+    streaming: bool,
+    credential: Option<&str>,
+) -> ActrResult<reqwest::header::HeaderMap> {
+    use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
+    if rule.bearer != credential.is_some() {
+        return Err(deny(
+            "HTTPS credential binding does not match the signed terminal",
+        ));
     }
+    let mut headers = HeaderMap::new();
+    if streaming {
+        headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+    }
+    if streaming || rule.json_body {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    }
+    if let Some(token) = credential {
+        if rule.http_scheme() != actr_pack::egress::HttpScheme::Https {
+            return Err(deny("HTTP terminals cannot carry credentials"));
+        }
+        if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
+            return Err(deny("HTTPS bearer credential is invalid"));
+        }
+        let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| deny("HTTPS bearer credential is invalid"))?;
+        value.set_sensitive(true);
+        headers.insert(AUTHORIZATION, value);
+    }
+    Ok(headers)
 }
 
 pub(crate) async fn run_permitted<T>(
@@ -601,26 +829,14 @@ async fn fixed_https(
     rule: &HttpsPermission,
     body: Vec<u8>,
     dispatch_id: &OnceLock<String>,
-    credential: Option<&str>,
+    headers: reqwest::header::HeaderMap,
     check_before_send: impl FnOnce() -> ActrResult<()>,
     #[cfg(test)] fixture: Option<&HttpsFixture>,
 ) -> ActrResult<Vec<u8>> {
-    let headers = credential
-        .map(|credential| {
-            if rule.http_scheme() != actr_pack::egress::HttpScheme::Https {
-                return Err(deny("HTTP terminals cannot carry credentials"));
-            }
-            let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {credential}"))
-                .map_err(|_| deny("invalid terminal credential"))?;
-            value.set_sensitive(true);
-            let mut headers = reqwest::header::HeaderMap::new();
-            headers.insert(reqwest::header::AUTHORIZATION, value);
-            Ok(headers)
-        })
-        .transpose()?;
     let mut response = send_https(
         rule,
         body,
+        false,
         |may_have_side_effects| {
             check_before_send()?;
             if may_have_side_effects {
@@ -633,9 +849,17 @@ async fn fixed_https(
         fixture,
     )
     .await?;
+    read_body(&mut response, MAX_RESPONSE, dispatch_id).await
+}
+
+async fn read_body(
+    response: &mut reqwest::Response,
+    limit: usize,
+    dispatch_id: &OnceLock<String>,
+) -> ActrResult<Vec<u8>> {
     if response
         .content_length()
-        .is_some_and(|size| size > MAX_RESPONSE as u64)
+        .is_some_and(|size| size > limit as u64)
     {
         return Err(delivery_failure(
             dispatch_id,
@@ -648,7 +872,7 @@ async fn fixed_https(
         .await
         .map_err(|_| delivery_failure(dispatch_id, "HTTPS response read failed"))?
     {
-        if chunk.len() > MAX_RESPONSE - bytes.len() {
+        if chunk.len() > limit - bytes.len() {
             return Err(delivery_failure(
                 dispatch_id,
                 "HTTPS response exceeds its limit",
@@ -662,8 +886,9 @@ async fn fixed_https(
 pub(crate) async fn send_https(
     rule: &HttpsPermission,
     body: Vec<u8>,
+    return_http_status: bool,
     prepare_dispatch: impl FnOnce(bool) -> ActrResult<Option<String>>,
-    sse: Option<reqwest::header::HeaderMap>,
+    headers: reqwest::header::HeaderMap,
     #[cfg(test)] fixture: Option<&HttpsFixture>,
 ) -> ActrResult<reqwest::Response> {
     let url = url::Url::parse(&rule.url).map_err(|_| deny("invalid signed HTTPS URL"))?;
@@ -672,7 +897,7 @@ pub(crate) async fn send_https(
     };
     let scheme = rule.http_scheme();
     if url.scheme() != scheme.as_str()
-        || (scheme == actr_pack::egress::HttpScheme::Http && (rule.bearer || sse.is_some()))
+        || (scheme == actr_pack::egress::HttpScheme::Http && (rule.bearer || !headers.is_empty()))
     {
         return Err(deny("request violates its authorized HTTP scheme"));
     }
@@ -725,10 +950,7 @@ pub(crate) async fn send_https(
         .map_err(|_| deny("HTTPS client construction failed"))?;
     let method = reqwest::Method::from_bytes(rule.method.as_bytes())
         .map_err(|_| deny("invalid signed method"))?;
-    let mut request = client.request(method, url);
-    if let Some(headers) = sse {
-        request = request.headers(headers);
-    }
+    let request = client.request(method, url).headers(headers);
     let request = if body.is_empty() {
         request
     } else {
@@ -743,7 +965,7 @@ pub(crate) async fn send_https(
             https_delivery_failure(dispatch_id.as_deref(), "HTTPS request failed")
         }
     })?;
-    if !response.status().is_success() {
+    if !return_http_status && !response.status().is_success() {
         return Err(https_delivery_failure(
             dispatch_id.as_deref(),
             "HTTPS returned a non-success response",
@@ -793,6 +1015,7 @@ mod tests {
                     method: "POST".into(),
                     data_classes: vec!["private".into()],
                     bearer_token_env: None,
+                    stream_binding: None,
                 },
             )]),
         };
@@ -871,7 +1094,43 @@ mod tests {
                 .is_err()
         );
 
+        let source = StreamBinding::UrlAndBearer;
+        assert!(policy.authorize_bound_stream(request, source).is_err());
+        policy
+            .streaming_https
+            .get_mut("model")
+            .unwrap()
+            .stream_binding = Some(source);
+        // A binding and an environment variable are mutually exclusive.
+        assert!(policy.authorize_bound_stream(request, source).is_err());
+        policy
+            .streaming_https
+            .get_mut("model")
+            .unwrap()
+            .bearer_token_env = None;
+        assert!(policy.authorize(request).is_err());
+        assert!(
+            policy
+                .authorize_bound_stream(request, StreamBinding::UrlOnly)
+                .is_err()
+        );
+        assert!(
+            policy
+                .authorize_bound_stream(
+                    EgressRequest {
+                        source_package_sha256: "wrong-instance",
+                        ..request
+                    },
+                    source
+                )
+                .is_err()
+        );
+        let permit = policy.authorize_bound_stream(request, source).unwrap();
+        assert!(permit.expires_at > Instant::now() + MAX_DURATION);
+
         let mut rule = HttpsPermission {
+            json_body: false,
+            query_policy: None,
             url: "https://model.example.org/v1/responses".into(),
             destination: None,
             scheme: None,
@@ -943,6 +1202,7 @@ mod tests {
             http_terminals: BTreeMap::from([(
                 "model".into(),
                 ManagedHttpTerminal {
+                    query_policy_sha256: None,
                     url: "https://model.example.com/v1".into(),
                     method: "POST".into(),
                     data_classes: vec!["public".into()],
@@ -958,6 +1218,7 @@ mod tests {
             data_classes: &data_classes,
             alias,
             operation: EgressOperation::BoundHttp {
+                query_policy_sha256: None,
                 url,
                 method: "POST",
                 bearer,
@@ -1013,10 +1274,139 @@ mod tests {
                 })
                 .is_err()
         );
+        let query = |digest| EgressRequest {
+            operation: EgressOperation::BoundHttp {
+                url,
+                method: "GET",
+                bearer: false,
+                query_policy_sha256: digest,
+            },
+            ..post
+        };
+        let grant = policy.http_terminals.get_mut("model").unwrap();
+        grant.method = "GET".into();
+        assert!(policy.authorize(query(Some("signed"))).is_err());
+        policy
+            .http_terminals
+            .get_mut("model")
+            .unwrap()
+            .query_policy_sha256 = Some("signed".into());
+        assert!(policy.authorize(query(Some("signed"))).is_ok());
+        assert!(policy.authorize(query(Some("different"))).is_err());
+        assert!(policy.authorize(query(None)).is_err());
+        assert!(policy.authorize(fixed("model", url, "GET")).is_err());
+
         policy.http_terminals.clear();
         policy.public_https.insert("model".into(), url.into());
         assert!(policy.authorize(post).is_err());
         assert!(policy.authorize(fixed("model", url, "GET")).is_ok());
+    }
+
+    #[test]
+    fn buffered_bindings_keep_their_own_headers_and_permissions() {
+        use actr_pack::deployment::ResolvedHttp;
+        use actr_pack::egress::{DestinationMode, HttpScheme};
+        use actr_protocol::managed_egress::ManagedHttpTerminal;
+        let invocation = InvocationContext {
+            self_id: ActrId::default(),
+            caller_id: None,
+            request_id: "request".into(),
+        };
+        for (scheme, key) in [
+            (HttpScheme::Http, None),
+            (HttpScheme::Https, Some("fixture")),
+        ] {
+            let url = format!("{}://model.example.org/send", scheme.as_str());
+            let bearer = key.is_some();
+            let rule = HttpsPermission {
+                json_body: false,
+                query_policy: None,
+                destination: Some(DestinationMode::Deployment),
+                scheme: Some(scheme),
+                url: String::new(),
+                method: "POST".into(),
+                required: true,
+                data_classes: vec!["public".into()],
+                streaming: false,
+                bearer,
+            };
+            let policy = ManagedActrEgress {
+                realm: invocation.self_id.realm.to_string(),
+                source_sha256: "package".into(),
+                dependencies: Default::default(),
+                public_https: Default::default(),
+                streaming_https: Default::default(),
+                http_terminals: BTreeMap::from([(
+                    "model".into(),
+                    ManagedHttpTerminal {
+                        query_policy_sha256: None,
+                        url: url.clone(),
+                        method: rule.method.clone(),
+                        data_classes: rule.data_classes.clone(),
+                        bearer,
+                    },
+                )]),
+            };
+            let contract = PackagePrivacyContract {
+                sha256: "privacy".into(),
+                egress: EgressPermissions {
+                    https: BTreeMap::from([("model".into(), rule)]),
+                    ..Default::default()
+                },
+                dependency_digests: BTreeMap::new(),
+            };
+            let mut broker = EgressBroker::new(Arc::new(policy), "package".into(), contract, None)
+                .with_http(BTreeMap::from([(
+                    "model".into(),
+                    ResolvedHttp {
+                        url: url.clone(),
+                        credential: key.map(str::to_owned),
+                    },
+                )]));
+            let prepared = broker
+                .prepare_http_request(&invocation, "model", b"body", HttpMode::Buffered)
+                .unwrap();
+            assert_eq!(prepared.rule.url, url);
+            assert!(prepared.permit.expires_at <= Instant::now() + MAX_DURATION);
+            assert_eq!(prepared.headers.len(), usize::from(bearer));
+            if bearer {
+                let header = &prepared.headers[reqwest::header::AUTHORIZATION];
+                assert!(header.is_sensitive());
+                assert_eq!(header, "Bearer fixture");
+                broker.permissions.https.get_mut("model").unwrap().json_body = true;
+                let prepared = broker
+                    .prepare_http_request(
+                        &invocation,
+                        "model",
+                        br#"{"query":"test"}"#,
+                        HttpMode::Buffered,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    prepared.headers[reqwest::header::CONTENT_TYPE],
+                    "application/json"
+                );
+                assert!(prepared.headers[reqwest::header::AUTHORIZATION].is_sensitive());
+                assert!(!prepared.headers.contains_key(reqwest::header::ACCEPT));
+                assert!(
+                    broker
+                        .prepare_http_request(&invocation, "model", b"bad", HttpMode::Buffered)
+                        .is_err()
+                );
+                broker.permissions.https.get_mut("model").unwrap().json_body = false;
+                broker.permissions.https.get_mut("model").unwrap().streaming = true;
+                assert!(
+                    broker
+                        .prepare_http_request(
+                            &invocation,
+                            "model",
+                            &[],
+                            HttpMode::Streaming { local: None }
+                        )
+                        .is_err()
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -1027,6 +1417,8 @@ mod tests {
                 https: BTreeMap::from([(
                     "events".into(),
                     HttpsPermission {
+                        json_body: false,
+                        query_policy: None,
                         destination: None,
                         scheme: None,
                         url: "https://example.org/events".into(),
@@ -1339,6 +1731,8 @@ files = []
         .unwrap();
         let limits = crate::config::WasmRuntimeLimits {
             invocation_timeout: Duration::from_secs(2),
+            fuel_per_invocation: 100_000_000,
+            fuel_async_yield_interval: Some(1_000_000),
             ..Default::default()
         };
         let host = crate::wasm::WasmHost::compile_with_limits(
@@ -1358,8 +1752,12 @@ files = []
             )
             .await
             .unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_for_bridge = calls.clone();
         let bridge: HostAbiFn = Arc::new(move |operation| {
+            let calls = calls_for_bridge.clone();
             Box::pin(async move {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let HostOperation::ScopedActrCall { dispatch_id, .. } = operation else {
                     panic!("unexpected operation")
                 };
@@ -1381,11 +1779,25 @@ files = []
             caller_id: None,
             request_id: "approved".into(),
         };
+        let lifecycle = InvocationContext {
+            request_id: "test:start".into(),
+            ..invocation.clone()
+        };
+        let lifecycle_bridge: HostAbiFn =
+            Arc::new(|_| Box::pin(async { HostOperationResult::Done }));
+        workload
+            .call_on_start(lifecycle.clone(), &lifecycle_bridge)
+            .await
+            .unwrap();
+        workload
+            .call_on_ready(lifecycle, &lifecycle_bridge)
+            .await
+            .unwrap();
         let scope = RequestScope::root_at(Instant::now() + Duration::from_secs(10));
         let error = workload
             .handle_with_reply(
                 &request,
-                invocation,
+                invocation.clone(),
                 &bridge,
                 None,
                 true,
@@ -1398,6 +1810,15 @@ files = []
         assert!(
             matches!(error, crate::wasm::WasmError::DispatchFailed(ActrError::DeliveryUncertain { operation_id, .. }) if operation_id == "completed-before-timeout")
         );
+        let next = actr_protocol::RpcEnvelope {
+            route_key: "test/stateful".into(),
+            request_id: "approved".into(),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let result = workload.handle(&next, invocation, &bridge).await.unwrap();
+        assert_eq!(result, 0u32.to_le_bytes());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
 

@@ -168,7 +168,7 @@ internal sealed partial class MainForm : Form
         };
         startPage = new BrowserStartPage();
         startPage.Navigate += OpenStartPageAddress;
-        startPage.OpenInNewTab += address => _ = OpenStartPageAddressInNewTabAsync(address);
+        startPage.OpenInNewTab += address => _ = CreateTabAsync(address);
         startPage.OpenInNewWindow += address => RequestNewWindow(address);
         startPage.OpenInNewTabGroup += address => _ = OpenStartPageAddressInNewTabGroupAsync(address);
         startPage.OpenInTabGroup += (address, groupId) => _ = OpenStartPageAddressInTabGroupAsync(address, groupId);
@@ -268,6 +268,11 @@ internal sealed partial class MainForm : Form
 
     protected override void WndProc(ref Message message)
     {
+        if (message.Msg == ActrChildWindowPresentation.ShortcutMessage)
+        {
+            HandleRendererShortcut(message);
+            return;
+        }
         // The system broadcasts WM_SETTINGCHANGE with "ImmersiveColorSet"
         // when the light/dark app mode flips. The manager compares before
         // raising, so N open windows receiving the broadcast still produce
@@ -337,6 +342,7 @@ internal sealed partial class MainForm : Form
         ApplyImmersiveTitleBar(theme);
         foreach (var tab in tabs)
         {
+            tab.InitializationError?.ApplyTheme(theme);
             ApplyWebViewColorScheme(tab, theme);
         }
     }
@@ -517,22 +523,20 @@ internal sealed partial class MainForm : Form
 
     private void SelectTabFromStrip(Guid id)
     {
-        ActivateTab(id);
-        if (overviewPanel.Visible)
+        if (overviewPanel.Visible && activeTab?.Id == id)
+        {
             HideTabOverview();
-        else
-            FocusActiveContent();
+            return;
+        }
+        DismissOverview();
+        ActivateTab(id);
     }
 
     private void WireOverview()
     {
         // Click-to-focus dismisses the overview; closing a card keeps it
         // open (the SyncTabStrip cascade refreshes the remaining grid).
-        overviewPanel.TabSelected += (_, args) =>
-        {
-            ActivateTab(args.TabId);
-            HideTabOverview();
-        };
+        overviewPanel.TabSelected += (_, args) => SelectTabFromStrip(args.TabId);
         overviewPanel.TabCloseRequested += async (_, args) => await CloseTabAsync(args.TabId);
         overviewPanel.NewTabRequested += (_, _) => RequestNewTab();
     }
@@ -676,7 +680,8 @@ internal sealed partial class MainForm : Form
         if (group is null)
             return;
         group.IsCollapsed = false;
-        var created = await CreateAndActivateTabAsync(null);
+        DismissOverview();
+        var created = await CreateTabAsync(null, activation: TabActivation.NewBlank);
         if (tabs.Contains(created) && tabGroups.Any(g => g.Id == groupId))
         {
             created.GroupId = groupId;
@@ -720,6 +725,11 @@ internal sealed partial class MainForm : Form
 
     private void WireToolbar()
     {
+        toolbar.Leave += (_, _) =>
+        {
+            if (isFullScreen)
+                toolbar.Visible = false;
+        };
         // Every toolbar button routes through the single command router,
         // except the reload/stop pair: its state-dependent flip already
         // lives in ReloadOrStopActiveTab, shared with the menu commands.
@@ -839,7 +849,8 @@ internal sealed partial class MainForm : Form
                 RepeatFind(forward: false);
                 break;
             case BrowserMenuCommand.FocusAddress:
-                toolbar.FocusAddress();
+                DismissOverview();
+                DirectFocus(BrowserFocusTarget.Address);
                 break;
             case BrowserMenuCommand.DevTools:
                 OpenDeveloperTools();
@@ -888,6 +899,11 @@ internal sealed partial class MainForm : Form
     {
         findBar.FindRequested += async (_, args) => await FindInActiveTabAsync(args.Query, args.Forward);
         findBar.CloseRequested += (_, _) => CloseFindBar();
+        findBar.Leave += (_, _) =>
+        {
+            if (!overviewPanel.Visible && !toolbar.OverviewButtonFocused && fullScreenOrigin is null)
+                findOrigin = null;
+        };
     }
 
     /// <summary>
@@ -908,10 +924,7 @@ internal sealed partial class MainForm : Form
     }
 
     /// <summary>
-    /// Shared shortcut routing for both entry points: ProcessCmdKey (keys
-    /// while WinForms controls own focus) and the per-tab WebView KeyDown
-    /// relay (accelerator keys while the page owns focus). Returns true
-    /// when the key mapped to a command.
+    /// Shared routing for WinForms, WebView2 and the RNW child window.
     /// </summary>
     private bool TryHandleAppShortcut(Keys keyData)
     {
@@ -968,10 +981,11 @@ internal sealed partial class MainForm : Form
                 ExecuteCommand(BrowserMenuCommand.Reload);
                 return true;
             case Keys.Escape:
-                // Escape always dismisses the status overlay (pinned
-                // statuses persist until Escape, click or navigation) and
-                // then still resolves through the escape policy.
+                if (toolbar.IsComposing)
+                    return false;
                 statusOverlay.HideStatus();
+                if (!overviewPanel.Visible && toolbar.CancelAddressEdit())
+                    return true;
                 switch (BrowserEscapePolicy.Resolve(
                     overviewPanel.Visible,
                     findBar.Visible,
@@ -1130,7 +1144,10 @@ internal sealed partial class MainForm : Form
             if (tab.IsShowingStartPage || tab.RendererPresentation is not null)
                 return;
 
-            _ = OpenNewWindowRequestAsync(args.Uri);
+            var activation = BrowserFocusPolicy.ForPopup(
+                activeTab == tab && CanDirectFocus && !overviewPanel.Visible,
+                tab.WebView.ContainsFocus, args.IsUserInitiated);
+            _ = OpenNewWindowRequestAsync(args.Uri, activation);
         };
 
         coreWebView.SourceChanged += (_, args) =>
@@ -1514,7 +1531,8 @@ internal sealed partial class MainForm : Form
 
     private void HandleProcessFailed(BrowserTab tab, string processFailedKind)
     {
-        if (tab.IsShowingStartPage || tab.LibraryContent is not null)
+        if (!tabs.Contains(tab) || tab.IsShowingStartPage || tab.RendererPresentation is not null
+            || tab.RealmNavigation is not null || tab.PendingRealmAddress is not null)
             return;
 
         tab.IsLoading = false;
@@ -1666,37 +1684,122 @@ internal sealed partial class MainForm : Form
         ShowTransientStatus(tab.WebView.CoreWebView2?.StatusBarText ?? string.Empty);
     }
 
-    private async Task<BrowserTab> CreateAndActivateTabAsync(string? initialAddress, Guid? tabId = null,
-        bool focusAddress = false, bool recordActrVisit = true)
+    private async Task<BrowserTab> CreateTabAsync(string? initialAddress, TabActivation activation = TabActivation.Select)
     {
-        var isStartPage = string.IsNullOrWhiteSpace(initialAddress) || NavigationPolicy.IsHomeAddress(initialAddress);
-        var tab = new BrowserTab(tabId) { IsShowingStartPage = isStartPage };
-        if (isStartPage)
+        var tab = AddTab(initialAddress);
+        if (activation == TabActivation.Background)
+            SyncTabStrip();
+        else
+            SelectTab(tab, activation);
+        await InitializeTabAsync(tab, recordActrVisit: true);
+        return tab;
+    }
+
+    private BrowserTab AddTab(string? initialAddress, Guid? tabId = null)
+    {
+        var tab = new BrowserTab(tabId)
         {
-            tab.WebView.Hide();
-            webViewHost.Controls.Add(tab.WebView);
-        }
+            InitialAddress = initialAddress,
+            IsShowingStartPage = string.IsNullOrWhiteSpace(initialAddress) || NavigationPolicy.IsHomeAddress(initialAddress),
+        };
         if (initialAddress is not null && NavigationPolicy.TryGetSystemPageAddress(initialAddress, out var systemAddress))
             tab.Address = systemAddress;
+        else if (Uri.TryCreate(initialAddress, UriKind.Absolute, out var uri)
+            && uri.Scheme is "http" or "https" && NavigationPolicy.IsAllowedNavigationUri(uri))
+            tab.Address = uri.AbsoluteUri;
+
         tabs.Add(tab);
-        ActivateTab(tab.Id);
-
-        await tab.WebView.EnsureCoreWebView2Async(await GetWebViewEnvironmentAsync());
-        ConfigureWebView(tab.WebView.CoreWebView2);
-        // Applied per tab at creation so tabs and windows opened after a
-        // theme flip (including private-window throwaway profiles) start on
-        // the current scheme; the Changed cascade re-applies it live.
-        ApplyWebViewColorScheme(tab, BrowserThemeManager.Instance.Current);
-        WireWebViewEvents(tab, tab.WebView.CoreWebView2);
-        tab.HostMessageBridge = new HostMessageBridge(tab.Id, tab.WebView.CoreWebView2, CreateHostBridgeActions());
-        await tab.HostMessageBridge.AttachAsync();
-
-        if (!isStartPage)
-            NavigateInitialDocument(tab, initialAddress, recordActrVisit);
-        if (focusAddress && activeTab == tab)
-            toolbar.FocusAddress();
-        SyncTabStrip();
+        tab.WebView.Hide();
+        webViewHost.Controls.Add(tab.WebView);
         return tab;
+    }
+
+    private async Task InitializeTabAsync(BrowserTab tab, bool recordActrVisit)
+    {
+        var view = tab.WebView;
+        var startingEngine = true;
+        HostMessageBridge bridge;
+        try
+        {
+            var environment = await GetWebViewEnvironmentAsync();
+            startingEngine = false;
+            if (!tabs.Contains(tab))
+                return;
+            await view.EnsureCoreWebView2Async(environment);
+            if (!tabs.Contains(tab))
+                return;
+            ConfigureWebView(view.CoreWebView2);
+            ApplyWebViewColorScheme(tab, BrowserThemeManager.Instance.Current);
+            bridge = new HostMessageBridge(tab.Id, view.CoreWebView2, CreateHostBridgeActions());
+        }
+        catch (Exception error) when (IsInitializationFailure(error))
+        {
+            ShowTabInitializationError(tab, error, recordActrVisit, startingEngine);
+            return;
+        }
+        await AttachTabBridgeAsync(tab, bridge, recordActrVisit);
+    }
+
+    private static bool IsInitializationFailure(Exception error) =>
+        error is WebView2RuntimeNotFoundException or COMException or InvalidOperationException
+            or ArgumentException or IOException or UnauthorizedAccessException or OperationCanceledException;
+
+    private async Task AttachTabBridgeAsync(BrowserTab tab, HostMessageBridge bridge, bool recordActrVisit)
+    {
+        var view = tab.WebView;
+        try
+        {
+            await bridge.AttachAsync();
+            if (!tabs.Contains(tab))
+                return;
+            WireWebViewEvents(tab, view.CoreWebView2);
+            tab.HostMessageBridge = bridge;
+        }
+        catch (Exception error) when (IsInitializationFailure(error))
+        {
+            ShowTabInitializationError(tab, error, recordActrVisit, startingEngine: false);
+            return;
+        }
+
+        var initialAddress = tab.InitialAddress;
+        tab.InitialAddress = null;
+        if (!tab.IsShowingStartPage)
+            NavigateInitialDocument(tab, initialAddress, recordActrVisit);
+        SyncTabStrip();
+    }
+
+    private void ShowTabInitializationError(BrowserTab tab, Exception error, bool recordActrVisit, bool startingEngine)
+    {
+        if (!tabs.Contains(tab))
+            return;
+
+        var engineError = error switch
+        {
+            WebView2RuntimeNotFoundException => BrowserStrings.Get("error.webViewRuntime"),
+            IOException or UnauthorizedAccessException when startingEngine => BrowserStrings.Get("error.webViewProfile"),
+            _ when startingEngine => BrowserStrings.Get("error.webViewEngine"),
+            _ => null,
+        };
+        Trace.TraceError("Could not initialize {0} for tab {1} ({2}, 0x{3:X8}).",
+            engineError is null ? "view" : "WebView2 engine", tab.Id, error.GetType().Name, error.HResult);
+        tab.PendingRealmAddress = null;
+        tab.FailInitialization(engineError ?? BrowserStrings.Get("tab.initializationFailed"),
+            engineError is null ? () => RetryTabInitialization(tab, recordActrVisit) : null);
+        if (engineError is not null && activeTab?.IsShowingStartPage == true)
+            ShowPinnedStatus(engineError);
+        webViewHost.Controls.Add(tab.WebView);
+        if (activeTab == tab && !tab.IsShowingStartPage && tab.RendererPresentation is null)
+            ShowTabWebView(tab);
+        SyncActiveTabUi();
+        SyncTabStrip();
+    }
+
+    private void RetryTabInitialization(BrowserTab tab, bool recordActrVisit)
+    {
+        if (tab.InitializationError is null || !tabs.Contains(tab))
+            return;
+        tab.BeginRetry();
+        _ = InitializeTabAsync(tab, recordActrVisit);
     }
 
     private async Task<CoreWebView2Environment> GetWebViewEnvironmentAsync()
@@ -1711,11 +1814,11 @@ internal sealed partial class MainForm : Form
         return webViewEnvironment;
     }
 
-    private async Task OpenNewWindowRequestAsync(string requestedAddress)
+    private async Task OpenNewWindowRequestAsync(string requestedAddress, TabActivation activation)
     {
         if (string.IsNullOrWhiteSpace(requestedAddress))
         {
-            await CreateAndActivateTabAsync(null);
+            await CreateTabAsync(null, activation);
             return;
         }
 
@@ -1725,75 +1828,58 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        await CreateAndActivateTabAsync(normalizedAddress);
+        await CreateTabAsync(normalizedAddress, activation);
     }
 
     private async Task RestoreInitialTabsAsync()
     {
-        if (startupOptions.InitialAddresses.Count > 0)
+        var requested = startupOptions.InitialAddresses.Where(address => !string.IsNullOrWhiteSpace(address)).ToArray();
+        if (requested.Length > 0)
         {
-            var initialTabs = new List<BrowserTab>();
-            foreach (var initialAddress in startupOptions.InitialAddresses)
-            {
-                if (!string.IsNullOrWhiteSpace(initialAddress))
-                {
-                    initialTabs.Add(await CreateAndActivateTabAsync(initialAddress));
-                }
-            }
-
-            if (initialTabs.Count > 0)
-            {
-                ActivateTab(initialTabs[0].Id);
-                return;
-            }
+            await OpenInitialTabsAsync(requested.Select(address => AddTab(address)).ToArray(), 0, recordActrVisit: true);
+            return;
         }
-
         if (!string.IsNullOrWhiteSpace(startupOptions.InitialUrl))
         {
-            await CreateAndActivateTabAsync(startupOptions.InitialUrl);
+            await CreateTabAsync(startupOptions.InitialUrl);
             return;
         }
 
-        if (!shouldRestoreSession || !startupSettingsSnapshot.RestorePreviousSession)
+        var snapshot = shouldRestoreSession && startupSettingsSnapshot.RestorePreviousSession ? sessionStore.Load() : null;
+        if (snapshot is null || snapshot.Tabs.Count == 0)
         {
-            await CreateAndActivateTabAsync(null);
+            await CreateTabAsync(null);
             return;
         }
 
-        var snapshot = sessionStore.Load();
-        if (snapshot is null)
+        var restored = new List<BrowserTab>();
+        foreach (var saved in snapshot.Tabs)
         {
-            await CreateAndActivateTabAsync(null);
-            return;
-        }
-
-        var restoredTabs = new List<BrowserTab>();
-        foreach (var tabSnapshot in snapshot.Tabs)
-        {
-            var tab = await CreateAndActivateTabAsync(
-                tabSnapshot.Address,
-                Guid.TryParse(tabSnapshot.Id, out var snapshotTabId) ? snapshotTabId : null,
-                recordActrVisit: false);
+            var tab = AddTab(saved.Address, Guid.TryParse(saved.Id, out var id) ? id : null);
             if (!tab.IsShowingStartPage)
-                tab.Title = tabSnapshot.Title;
-            restoredTabs.Add(tab);
+                tab.Title = saved.Title;
+            restored.Add(tab);
         }
+        await OpenInitialTabsAsync(restored, Math.Clamp(snapshot.ActiveTabIndex, 0, restored.Count - 1), recordActrVisit: false);
+    }
 
-        if (restoredTabs.Count == 0)
+    private async Task OpenInitialTabsAsync(IReadOnlyList<BrowserTab> initial, int index, bool recordActrVisit)
+    {
+        // Select once, before yielding. Loading the rest must never undo a later user selection.
+        var selected = initial[index];
+        SelectTab(selected, TabActivation.Select);
+        await InitializeTabAsync(selected, recordActrVisit);
+        foreach (var tab in initial)
         {
-            await CreateAndActivateTabAsync(null);
-            return;
+            if (tab != selected && tabs.Contains(tab))
+                await InitializeTabAsync(tab, recordActrVisit);
         }
-
-        ActivateTab(restoredTabs[Math.Clamp(snapshot.ActiveTabIndex, 0, restoredTabs.Count - 1)].Id);
-        SyncActiveTabUi();
-        SyncTabStrip();
     }
 
     private void RequestNewTab()
     {
-        HideTabOverview();
-        _ = CreateAndActivateTabAsync(null, focusAddress: true);
+        DismissOverview();
+        _ = CreateTabAsync(null, activation: TabActivation.NewBlank);
     }
 
     private void RequestCloseActiveTab()
@@ -1841,7 +1927,7 @@ internal sealed partial class MainForm : Form
 
     private async Task ReopenClosedTabAsync(BrowserSessionTabSnapshot snapshot)
     {
-        var tab = await CreateAndActivateTabAsync(snapshot.Address);
+        var tab = await CreateTabAsync(snapshot.Address);
         if (!tab.IsShowingStartPage)
             tab.Title = snapshot.Title;
         SyncActiveTabUi();
@@ -1862,7 +1948,7 @@ internal sealed partial class MainForm : Form
 
     private async Task DuplicateActiveTabAsync(BrowserSessionTabSnapshot snapshot)
     {
-        var tab = await CreateAndActivateTabAsync(snapshot.Address);
+        var tab = await CreateTabAsync(snapshot.Address);
         if (!tab.IsShowingStartPage)
             tab.Title = snapshot.Title;
         ShowTransientStatus(BrowserStrings.Get("status.tabDuplicated"));
@@ -1965,7 +2051,7 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        ActivateTab(tabs[tabIndex].Id);
+        SelectTabFromStrip(tabs[tabIndex].Id);
     }
 
     private async Task CloseTabAsync(Guid tabId)
@@ -1990,6 +2076,7 @@ internal sealed partial class MainForm : Form
 
         if (wasActive)
         {
+            ReleaseSurfaceFocus(webViewHost);
             activeTab = null;
         }
         webViewHost.Controls.Remove(tab.WebView);
@@ -2001,7 +2088,7 @@ internal sealed partial class MainForm : Form
 
         if (tabs.Count == 0)
         {
-            await CreateAndActivateTabAsync(null);
+            await CreateTabAsync(null, TabActivation.NewBlank);
             return;
         }
 
@@ -2025,14 +2112,24 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        if (activeTab == tab)
-        {
-            SyncActiveTabUi();
-            SyncFullScreenState(tab);
-            SyncTabStrip();
-            return;
-        }
+        SelectTab(tab, TabActivation.Select);
+    }
 
+    private void SelectTab(BrowserTab tab, TabActivation activation)
+    {
+        if (activeTab != tab)
+            SwitchTabContent(tab);
+
+        SyncActiveTabUi();
+        SyncFullScreenState(tab);
+        SyncTabStrip();
+        DirectFocus(BrowserFocusPolicy.OnActivation(activation, overviewPanel.Visible, CanDirectFocus));
+    }
+
+    private void SwitchTabContent(BrowserTab tab)
+    {
+        ReleaseSurfaceFocus(webViewHost);
+        WebView2? previousWebView = null;
         // RNW can capture hidden visuals. Let the switch finish before requesting a frame.
         if (activeTab is BrowserTab outgoingTab)
         {
@@ -2043,7 +2140,13 @@ internal sealed partial class MainForm : Form
             else if (outgoingTab.LibraryContent is { } outgoingLibrary)
                 outgoingLibrary.Presentation.SetActive(false);
             else if (!outgoingTab.IsShowingStartPage)
-                outgoingTab.WebView.Hide();
+            {
+                // Keep the host covered during switches between initialized web tabs.
+                if (!tab.IsShowingStartPage && tab.RendererPresentation is null && tab.WebView.CoreWebView2 is not null)
+                    previousWebView = outgoingTab.WebView;
+                else
+                    outgoingTab.WebView.Hide();
+            }
         }
 
         startPage.Hide();
@@ -2057,27 +2160,20 @@ internal sealed partial class MainForm : Form
                 ScheduleStartPageSnapshot();
             }
         }
-        else if (tab.ActrContent is { } incomingActr)
+        else if (tab.RendererPresentation is { } renderer)
         {
-            incomingActr.Presentation.Content.BringToFront();
-            incomingActr.SetActive(true);
-        }
-        else if (tab.LibraryContent is { } incomingLibrary)
-        {
-            findBar.Hide();
-            incomingLibrary.Presentation.Content.BringToFront();
-            incomingLibrary.Presentation.SetActive(true);
+            DismissFindBar();
+            renderer.Content.BringToFront();
+            renderer.SetActive(true);
         }
         else
         {
             ShowTabWebView(tab);
+            previousWebView?.Hide();
         }
         activeTab = tab;
         if (tab.LibraryContent is { IsReady: true } library)
             _ = RefreshLibraryAsync(tab, library);
-        SyncActiveTabUi(replaceAddressInput: true);
-        SyncFullScreenState(tab);
-        SyncTabStrip();
     }
 
     private void NavigateInitialDocument(BrowserTab tab, string? initialAddress, bool recordActrVisit)
@@ -2133,9 +2229,11 @@ internal sealed partial class MainForm : Form
 
     private void NavigateHomeDocument(BrowserTab tab)
     {
+        var transferFocus = ContentHasFocus(tab);
         var wasLoading = tab.IsLoading;
         tab.IsShowingStartPage = true;
         tab.CancelRealmNavigation();
+        tab.InitialAddress = null;
         tab.CloseLibrary();
         CloseActrContent(tab);
         tab.WebNavigationId = null;
@@ -2151,7 +2249,11 @@ internal sealed partial class MainForm : Form
         tab.Snapshot = null;
         tab.WebView.Hide();
         if (activeTab == tab)
+        {
             ShowStartPage();
+            if (transferFocus)
+                DirectFocus(BrowserFocusTarget.Content);
+        }
         SyncActiveTabUi();
         SyncTabStrip();
     }
@@ -2171,21 +2273,14 @@ internal sealed partial class MainForm : Form
             return;
 
         if (TryNavigateTabAddress(tab, address, out var error))
-            FocusActiveContent();
+            DirectFocus(BrowserFocusTarget.Content);
         else
             ShowTransientStatus(error ?? BrowserStrings.Get("status.addressInvalid"));
     }
 
-    private async Task OpenStartPageAddressInNewTabAsync(string address)
-    {
-        var created = await CreateAndActivateTabAsync(address);
-        if (activeTab == created)
-            FocusActiveContent();
-    }
-
     private async Task OpenStartPageAddressInNewTabGroupAsync(string address)
     {
-        var created = await CreateAndActivateTabAsync(address);
+        var created = await CreateTabAsync(address);
         if (!tabs.Contains(created))
             return;
         var group = new BrowserTabGroup(name: "", color: BrowserTabGroupColor.Blue);
@@ -2194,10 +2289,7 @@ internal sealed partial class MainForm : Form
         NormalizeGroupContiguity();
         SyncTabStrip();
         if (activeTab == created)
-        {
             toolbar.TabStrip.RevealActiveTab();
-            FocusActiveContent();
-        }
     }
 
     private async Task OpenStartPageAddressInTabGroupAsync(string address, Guid groupId)
@@ -2206,17 +2298,14 @@ internal sealed partial class MainForm : Form
         if (group is null)
             return;
         group.IsCollapsed = false;
-        var created = await CreateAndActivateTabAsync(address);
+        var created = await CreateTabAsync(address);
         if (!tabs.Contains(created) || tabGroups.All(g => g.Id != groupId))
             return;
         created.GroupId = groupId;
         NormalizeGroupContiguity();
         SyncTabStrip();
         if (activeTab == created)
-        {
             toolbar.TabStrip.RevealActiveTab();
-            FocusActiveContent();
-        }
     }
 
     private void DeleteStartPageItem(string address, bool isFavorite)
@@ -2234,11 +2323,11 @@ internal sealed partial class MainForm : Form
 
     private async Task OpenLibraryTabAsync(string address)
     {
-        HideTabOverview();
+        DismissOverview();
         var existing = tabs.FirstOrDefault(tab => tab.Address == address && tab.PendingRealmAddress is null);
         if (existing is null)
         {
-            await CreateAndActivateTabAsync(address);
+            await CreateTabAsync(address);
         }
         else
         {
@@ -2279,6 +2368,11 @@ internal sealed partial class MainForm : Form
 
     private void ReloadActiveTab()
     {
+        if (activeTab is { InitializationError: not null, IsShowingStartPage: false, RendererPresentation: null } failed)
+        {
+            RetryTabInitialization(failed, recordActrVisit: false);
+            return;
+        }
         if (activeTab is { } target
             && ActrAddressInput.IsActrInput(target.PendingRealmAddress ?? target.Address))
         {
@@ -2339,7 +2433,7 @@ internal sealed partial class MainForm : Form
         if (activeTab is { PendingRealmAddress: not null } realmTab)
         {
             realmTab.CancelRealmNavigation();
-            SyncActiveTabUi(replaceAddressInput: true);
+            SyncActiveTabUi();
             SyncTabStrip();
             return;
         }
@@ -3030,18 +3124,30 @@ internal sealed partial class MainForm : Form
 
     private void OpenFindBar()
     {
-        if (activeTab is null)
-        {
+        if (activeTab is null || overviewPanel.Visible)
             return;
-        }
-
-        findBar.ShowAndFocus();
+        if (!findBar.ContainsFocus)
+            findOrigin = CaptureFocus();
+        if (isFullScreen)
+            windowedFindBarVisible = true;
+        DirectFocus(BrowserFocusTarget.Find);
     }
 
     private void CloseFindBar()
     {
-        findBar.Visible = false;
-        FocusActiveContent();
+        var restore = findBar.ContainsFocus;
+        var origin = findOrigin;
+        DismissFindBar();
+        if (restore)
+            RestoreFocus(origin);
+    }
+
+    private void DismissFindBar()
+    {
+        findOrigin = null;
+        windowedFindBarVisible = false;
+        ReleaseSurfaceFocus(findBar);
+        findBar.Hide();
     }
 
     private void SyncFullScreenState(BrowserTab tab)
@@ -3123,6 +3229,7 @@ internal sealed partial class MainForm : Form
             return;
         }
 
+        fullScreenOrigin = CaptureFocus();
         windowedFormBorderStyle = FormBorderStyle;
         windowedWindowState = WindowState;
         windowedTopMost = TopMost;
@@ -3137,7 +3244,7 @@ internal sealed partial class MainForm : Form
         TopMost = true;
         isFullScreen = true;
         ResumeLayout(performLayout: true);
-        FocusActiveContent();
+        DirectFocus(BrowserFocusTarget.Content);
     }
 
     private void ExitFullScreenMode()
@@ -3156,14 +3263,10 @@ internal sealed partial class MainForm : Form
         isFullScreen = false;
         ResumeLayout(performLayout: true);
 
-        if (findBar.Visible)
-        {
-            findBar.ShowAndFocus();
-        }
-        else
-        {
-            FocusActiveContent();
-        }
+        // An explicit Ctrl+L or Ctrl+F in full screen supersedes the entry bookmark.
+        if (!toolbar.AddressFocused && !findBar.ContainsFocus)
+            RestoreFocus(fullScreenOrigin);
+        fullScreenOrigin = null;
 
         SyncActiveTabUi();
     }
@@ -3200,6 +3303,20 @@ internal sealed partial class MainForm : Form
         _ = FindInActiveTabAsync(query, forward);
     }
 
+    private void NavigateRealm(BrowserTab tab, string address, bool recordActrVisit)
+    {
+        if (tab.HostMessageBridge is not null)
+        {
+            _ = DiscoverRealmAsync(tab, address, recordActrVisit);
+            return;
+        }
+        tab.InitialAddress = address;
+        tab.PendingRealmAddress = ActrAddressInput.GetPendingAddress(address);
+        ShowWebContent(tab);
+        RetryTabInitialization(tab, recordActrVisit);
+        SyncActiveTabUi();
+    }
+
     private void NavigateAddress(string address, bool recordActrVisit = true)
     {
         if (activeTab is not { } tab)
@@ -3211,8 +3328,9 @@ internal sealed partial class MainForm : Form
         tab.RetriedActrRenderer = false;
         if (ActrAddressInput.IsActrInput(address))
         {
-            _ = DiscoverRealmAsync(tab, address, recordActrVisit);
-            FocusActiveContent();
+            NavigateRealm(tab, address, recordActrVisit);
+            toolbar.CommitAddressEdit();
+            DirectFocus(BrowserFocusTarget.Content);
             return;
         }
 
@@ -3226,17 +3344,14 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        if (!TryNavigateTabAddress(activeTab, resolvedAddress, out var errorMessage))
+        if (!TryNavigateTabAddress(tab, resolvedAddress, out var errorMessage))
         {
             ShowTransientStatus(errorMessage ?? BrowserStrings.Get("status.addressInvalid"));
             return;
         }
 
-        // Chrome/Edge behavior: committing an address hands focus to the
-        // page. While the address box keeps focus, SetAddress preserves
-        // the user's typing, so without this hand-off a later tab switch
-        // would keep showing the stale typed address.
-        FocusActiveContent();
+        toolbar.CommitAddressEdit();
+        DirectFocus(BrowserFocusTarget.Content);
     }
 
 #if ACTRIUM_CORE_BINDINGS
@@ -3259,7 +3374,7 @@ internal sealed partial class MainForm : Form
             if (activeTab == tab)
             {
                 statusOverlay.HidePinnedStatus();
-                SyncActiveTabUi(replaceAddressInput: true);
+                SyncActiveTabUi();
                 ShowTransientStatus(BrowserStrings.Get("status.actr.discoveringRealm"));
             }
             SyncTabStrip();
@@ -3370,8 +3485,6 @@ internal sealed partial class MainForm : Form
     private Task DiscoverRealmAsync(BrowserTab tab, string input, bool recordVisit = true)
     {
         var address = ActrAddressInput.GetPendingAddress(input);
-        if (activeTab == tab)
-            toolbar.SetAddress(address, replaceInput: true);
         var code = address.Length == 0 && !input.TrimStart().StartsWith("ri_", StringComparison.Ordinal)
             ? ActrOpenFailure.InvalidLink
             : ActrOpenFailure.HostFeatureMissing;
@@ -3386,6 +3499,7 @@ internal sealed partial class MainForm : Form
         var safeAddress = address == NavigationPolicy.ActrDiscoveryAddress ? address : ActrOpenFailure.SafeAddress(address);
         Trace.TraceWarning("ACTR tab {0} reported {1} ({2}).", tab.Id, code, error?.GetType().Name ?? "Host");
         var sameAddress = safeAddress.Length != 0 && tab.ActrContent is { } running
+            && running.RendererStopped?.IsCompleted != true
             && ActrOpenFailure.SafeAddress(running.Address) == safeAddress;
         if (!ActrOpenFailure.ShouldReplaceRunningApp(sameAddress, code))
             return;
@@ -3398,7 +3512,7 @@ internal sealed partial class MainForm : Form
         if (activeTab == tab)
             statusOverlay.HidePinnedStatus();
         DisplayTabError(tab, BrowserActrErrorPolicy.Title(code), BrowserActrErrorPolicy.BuildErrorDocument(code));
-        SyncActiveTabUi(replaceAddressInput: true);
+        SyncActiveTabUi();
     }
 
     private bool TryNavigateTabAddress(BrowserTab tab, string address, out string? errorMessage)
@@ -3410,18 +3524,29 @@ internal sealed partial class MainForm : Form
             errorMessage = null;
             return true;
         }
-        if (tab.WebView.CoreWebView2 is null)
-        {
-            errorMessage = BrowserStrings.Get("status.tabNotReady");
-            return false;
-        }
-
         if (ActrAddressInput.IsActrInput(address))
         {
-            _ = DiscoverRealmAsync(tab, address);
+            NavigateRealm(tab, address, recordActrVisit: true);
             errorMessage = null;
             return true;
         }
+        if (tab.HostMessageBridge is null)
+        {
+            if (!NavigationPolicy.TryNormalizeAddress(address, out var target))
+            {
+                errorMessage = BrowserStrings.Get("status.addressNotNormalizable");
+                return false;
+            }
+            // The last accepted navigation wins even while WebView2 or its bridge is attaching.
+            tab.InitialAddress = target;
+            tab.Address = target;
+            ShowWebContent(tab);
+            RetryTabInitialization(tab, recordActrVisit: true);
+            SyncActiveTabUi();
+            errorMessage = null;
+            return true;
+        }
+
         if (TryGetActrFile(address, out var package))
         {
             _ = VerifyLocalActrPackageAsync(package, tab);
@@ -3445,10 +3570,6 @@ internal sealed partial class MainForm : Form
         tab.Address = normalizedAddress;
         tab.IsShowingErrorPage = false;
         tab.ActrOpenError = null;
-        if (activeTab == tab)
-        {
-            toolbar.SetAddress(normalizedAddress);
-        }
 
         tab.WebView.CoreWebView2.Navigate(normalizedAddress);
         SyncActiveTabUi();
@@ -3497,11 +3618,11 @@ internal sealed partial class MainForm : Form
             isPrivateWindow ? "window.title.privateProduct" : "window.title.product");
     }
 
-    private void SyncActiveTabUi(bool replaceAddressInput = false)
+    private void SyncActiveTabUi()
     {
         if (activeTab is null)
         {
-            toolbar.SetAddress(string.Empty);
+            toolbar.SetAddress(null, string.Empty);
             toolbar.SetNavigationState(canGoBack: false, canGoForward: false, isLoading: false);
             toolbar.SetBookmarkState(canBookmark: false, isBookmarked: false);
             appMenu.SetNavigationState(
@@ -3530,8 +3651,7 @@ internal sealed partial class MainForm : Form
         var canOpenInDefaultBrowser = BrowserPageActionPolicy.TryGetExternalAddress(activeTab.Address, out _);
         var canBookmarkPage = BrowserBookmarkStore.TryNormalizeBookmarkAddress(activeTab.Address, out _);
         var isActivePageBookmarked = canBookmarkPage && IsAddressBookmarked(activeTab.Address);
-        toolbar.SetAddress(NavigationPolicy.GetAddressBarText(activeTab.Address, activeTab.PendingRealmAddress),
-            replaceInput: replaceAddressInput);
+        toolbar.SetAddress(activeTab.Id, NavigationPolicy.GetAddressBarText(activeTab.Address, activeTab.PendingRealmAddress));
         toolbar.SetNavigationState(
             canGoBack,
             canGoForward,
@@ -3681,25 +3801,33 @@ internal sealed partial class MainForm : Form
             }
         }
 
+        overviewOrigin = CaptureFocus();
         SyncOverview();
         overviewPanel.Visible = true;
         // Above the WebView2 child HWND; the status overlay stays topmost.
         overviewPanel.BringToFront();
         statusOverlay.BringToFront();
         toolbar.SetOverviewActive(true);
-        overviewPanel.Focus();
+        DirectFocus(BrowserFocusTarget.Overview);
     }
 
     private void HideTabOverview()
     {
         if (!overviewPanel.Visible)
-        {
             return;
-        }
+        var origin = overviewOrigin;
+        DismissOverview();
+        RestoreFocus(origin);
+    }
 
+    private void DismissOverview()
+    {
+        if (!overviewPanel.Visible)
+            return;
+        overviewOrigin = null;
+        ReleaseSurfaceFocus(overviewPanel);
         overviewPanel.Visible = false;
         toolbar.SetOverviewActive(false);
-        FocusActiveContent();
     }
 
     private HostBridgeActions CreateHostBridgeActions()
@@ -3716,23 +3844,16 @@ internal sealed partial class MainForm : Form
 
     private async Task<HostOpenTabPayload> OpenTabFromHostAsync(Guid sourceTabId, HostOpenTabRequest request)
     {
-        var previousActiveTabId = activeTab?.Id;
         var requestedAddress = FirstNonBlank(request.Url, request.Address, request.AppUrl);
         var initialAddress = NormalizeOptionalHostAddress(sourceTabId, requestedAddress);
-        var tab = await CreateAndActivateTabAsync(initialAddress);
+        var tab = await CreateTabAsync(initialAddress,
+            activation: request.Activate == false ? TabActivation.Background : TabActivation.Select);
 
         if (!string.IsNullOrWhiteSpace(request.Title))
         {
             tab.Title = request.Title.Trim();
             SyncActiveTabUi();
             SyncTabStrip();
-        }
-
-        if (request.Activate == false
-            && previousActiveTabId is Guid previousId
-            && previousId != tab.Id)
-        {
-            ActivateTab(previousId);
         }
 
         var payload = BuildHostTabPayload(tab);

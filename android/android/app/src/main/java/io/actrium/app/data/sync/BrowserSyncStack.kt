@@ -11,12 +11,12 @@ import kotlinx.coroutines.SupervisorJob
 /**
  * Application-level singleton that owns the browser-data sync stack.
  *
- * Every entry point (MainActivity, BrowserDataModule, TabletViewModel) must share
- * one scheduler over the same SQLite file: constructing separate stacks per
- * activity / RN module / view-model produces mutually unaware schedulers that
- * race on the database. The scheduler runs in this holder's own
- * application-scoped CoroutineScope instead of an activity or view-model
- * lifecycle scope, so pending sync work survives activity destruction.
+ * Every entry point (HomeActivity, FavoriteStore) must share one scheduler
+ * over the same SQLite file: constructing separate stacks per activity / RN
+ * module / view-model produces mutually unaware schedulers that race on the
+ * database. The scheduler runs in this holder's own application-scoped
+ * CoroutineScope instead of an activity or view-model lifecycle scope, so
+ * pending sync work survives activity destruction.
  */
 class BrowserSyncStack private constructor(context: Context) {
 

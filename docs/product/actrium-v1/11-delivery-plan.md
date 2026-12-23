@@ -267,7 +267,7 @@ Turn this document's product semantics into a cross-repository, testable contrac
 - resolving the Realm name from the Realm link and obtaining the App Profile;
 - Actr/peer handshake;
 - Attach challenge;
-- exclusive lease/takeover;
+- concurrent and exclusive session leases (plus exclusive takeover);
 - offline/suspended/denied states;
 - metadata privacy UI.
 

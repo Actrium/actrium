@@ -89,11 +89,27 @@ message ActrAssurance {
   bytes signature = 2;
 }
 
+// Read-only inspection. Never a route, connection or RPC grant.
+message ProfileServiceScope {
+  string service_actr_id = 1;
+  uint64 profile_sequence = 2;
+}
+
+message GetProfileBindingRequest {
+  bytes policy_digest = 1;
+  ProfileServiceScope scope = 2;
+  string target_type = 3;
+}
+
+message GetProfileBindingResponse {
+  optional string actr_id = 1;
+}
+
 message GetApplicationAssuranceRequest {
   bytes policy_digest = 1;
   optional string service_actr_id = 2;
   // Other discovered instances of any exact package type selected by the App Profile.
-  // The Verifier applies the current discovery ACL to each requested peer.
+  // The Verifier rechecks direct discovery or the exact managed binding on every read.
   repeated string dependency_actr_ids = 3;
   uint64 profile_sequence = 4;
 }
@@ -144,6 +160,7 @@ message GetActrAssuranceRequest {
   bytes policy_digest = 4;
   optional bytes expected_state_digest = 5;
   bool include_state_data = 7;
+  ProfileServiceScope scope = 8;
 }
 
 message GetActrAssuranceResponse {
