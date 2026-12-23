@@ -662,7 +662,6 @@ struct MainWindowTabsView: View {
     @State private var editingGroupID: UUID?
     @State private var groupNameDraft: String = ""
     @State private var hoveredTabID: UUID?
-    @State private var isSecurityBadgeHovered = false
     @State private var isAddressFieldHovered = false
     @State private var activeTabRevealTask: Task<Void, Never>?
     @State private var addressPresentationTask: Task<Void, Never>?
@@ -2250,10 +2249,7 @@ struct MainWindowTabsView: View {
             tab: tab,
             isActive: isActive,
             isLoading: viewModel.isCurrentTabLoading && isActive,
-            fallbackSymbol: tabFallbackIcon(for: tab),
-            onBadgeHoverChange: isActive ? { hovered in
-                isSecurityBadgeHovered = hovered
-            } : nil
+            fallbackSymbol: tabFallbackIcon(for: tab)
         )
     }
 
@@ -2359,10 +2355,7 @@ struct MainWindowTabsView: View {
     }
 
     private func showsAddressActions(for tab: Tab) -> Bool {
-        if isSecurityBadgeHovered && viewModel.currentTabId == tab.id {
-            return false
-        }
-        return hoveredTabID == tab.id
+        hoveredTabID == tab.id
             || addressPanelPresentation.isPresentingPanel(anchoredTo: tab.id)
     }
 
@@ -2701,12 +2694,8 @@ private struct TabIdentityIcon: View {
     let isActive: Bool
     let isLoading: Bool
     let fallbackSymbol: String
-    var onBadgeHoverChange: ((Bool) -> Void)? = nil
 
     @State private var loadedFavicon: NSImage?
-    @State private var showLoadingOrbit = false
-    @State private var stopOrbitTask: Task<Void, Never>?
-    @State private var isHovered = false
 
     @ObservedObject private var bindings = RealmServiceBindings.shared
 
@@ -2714,15 +2703,29 @@ private struct TabIdentityIcon: View {
         tab.securityBadgeState(assurance: bindings.badges[tab.id])
     }
 
-    private var ringColor: Color {
-        AppColors.securityBadgeColor(for: securityState)
+    private var badgeColor: Color {
+        switch securityState {
+        case .trusted: Color(red: 0x09 / 255.0, green: 0x60 / 255.0, blue: 0x3E / 255.0)
+        case .fair: Color(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0)
+        case .warning, .danger: Color(red: 0.85, green: 0.18, blue: 0.18)
+        case .unavailable, .unknown: AppColors.securityBadgeColor(for: securityState)
+        }
+    }
+
+    private var securitySymbol: String? {
+        switch securityState {
+        case .trusted: "✓"
+        case .fair: "*"
+        case .warning, .danger: "!"
+        case .unavailable, .unknown: nil
+        }
     }
 
     private var securityLabel: String {
         switch securityState {
-        case .trusted: "Safe"
-        case .fair: "Fair"
-        case .warning: "Alert"
+        case .trusted: "Sealed"
+        case .fair: "Accepted"
+        case .warning: "Broken"
         case .danger: "Danger"
         case .unavailable: "Unavailable"
         case .unknown: "Unknown"
@@ -2751,101 +2754,62 @@ private struct TabIdentityIcon: View {
         return FaviconCache.shared.getSync(for: webURL)
     }
 
-    private var isExpandedBadge: Bool {
-        isActive && !showLoadingOrbit && isHovered
-    }
-
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 5) {
             ZStack {
-                if showLoadingOrbit {
-                    OrbitalLoadingRing(layer: .back, color: ringColor)
+                if let favicon {
+                    Image(nsImage: favicon)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(
+                            width: isLoading ? 10 : 14,
+                            height: isLoading ? 10 : 14
+                        )
+                        .clipShape(Circle())
+                } else {
+                    Image(systemName: fallbackSymbol)
+                        .font(.system(size: isLoading ? 9 : 12, weight: .medium))
+                        .foregroundStyle(.secondary)
                 }
 
-                Group {
-                    if let favicon {
-                        Image(nsImage: favicon)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFill()
-                            .frame(
-                                width: showLoadingOrbit ? 11.5 : 13,
-                                height: showLoadingOrbit ? 11.5 : 13
-                            )
-                            .clipShape(Circle())
-                    } else {
-                        Image(systemName: fallbackSymbol)
-                            .font(.system(size: showLoadingOrbit ? 9 : 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(
-                                width: showLoadingOrbit ? 11.5 : 13,
-                                height: showLoadingOrbit ? 11.5 : 13
-                            )
-                            .clipShape(Circle())
+                if isLoading {
+                    ChromeTabLoadingRing()
+                }
+            }
+            .frame(width: 16, height: 16)
+
+            if isActive || securitySymbol != nil {
+                HStack(spacing: 2) {
+                    if let symbol = securitySymbol {
+                        Text(symbol)
+                            .font(.system(
+                                size: securityState == .fair ? 11 : 8.5,
+                                weight: .semibold
+                            ))
+                            .offset(y: securityState == .fair ? 1.5 : 0)
+                    }
+                    if isActive {
+                        Text(securityLabel)
+                            .font(.system(size: 8.5, weight: .medium))
                     }
                 }
-
-                if showLoadingOrbit {
-                    OrbitalLoadingRing(layer: .front, color: ringColor)
-                }
-            }
-            .frame(width: 22, height: 22)
-
-            if isExpandedBadge {
-                Text(securityLabel)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(ringColor)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.leading, 1)
-                    .padding(.trailing, 8)
-                    .transition(.opacity)
-            }
-        }
-        .background {
-            if isActive && !showLoadingOrbit {
-                // Morphs from an 18.5x18.5 ring into a content-sized capsule
-                // behind the icon while keeping the icon anchored left.
-                Capsule()
-                    .fill(ringColor.opacity(isExpandedBadge ? 0.16 : 0.0))
-                    .overlay(
-                        Capsule()
-                            .stroke(ringColor, lineWidth: 1.4)
-                    )
-                    .padding(.horizontal, 1.75)
-                    .padding(.vertical, 1.75)
-                    .allowsHitTesting(false)
-            }
-        }
-        .frame(height: 22)
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            isHovered = hovering
-            onBadgeHoverChange?(hovering)
-        }
-        .animation(.spring(response: 0.24, dampingFraction: 0.82), value: isExpandedBadge)
-        .animation(.easeOut(duration: 0.25), value: showLoadingOrbit)
-        .onAppear {
-            showLoadingOrbit = isLoading
-        }
-        .onChange(of: isLoading) { _, loading in
-            stopOrbitTask?.cancel()
-            stopOrbitTask = nil
-            if loading {
-                showLoadingOrbit = true
-            } else {
-                stopOrbitTask = Task {
-                    try? await Task.sleep(nanoseconds: 300_000_000)
-                    guard !Task.isCancelled else { return }
-                    showLoadingOrbit = false
-                }
-            }
-        }
-        .onDisappear {
-            stopOrbitTask?.cancel()
-            stopOrbitTask = nil
-            if isHovered {
-                isHovered = false
-                onBadgeHoverChange?(false)
+                .foregroundStyle(
+                    securityState == .trusted
+                        ? Color.white
+                        : (securityState == .fair ? badgeColor : badgeColor.opacity(0.85))
+                )
+                .padding(.horizontal, isActive ? 3.5 : 4)
+                .frame(minWidth: isActive ? nil : 17, minHeight: 13, maxHeight: 13)
+                .background(
+                    Capsule()
+                        .fill(
+                            securityState == .trusted
+                                ? badgeColor
+                                : badgeColor.opacity(0.11)
+                        )
+                )
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
         .task(id: webURL?.host) {
@@ -2863,72 +2827,28 @@ private struct TabIdentityIcon: View {
     }
 }
 
-/// 45-degree tilted 3D orbital loading ring split into back (behind the
-/// circular favicon) and front (in front of the circular favicon) passes so
-/// the orbiting green line visibly wraps behind and in front of the icon.
-private struct OrbitalLoadingRing: View {
-    enum Layer {
-        case back
-        case front
-    }
-
-    let layer: Layer
-    let color: Color
+private struct ChromeTabLoadingRing: View {
+    @State private var rotation = 0.0
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            Canvas { context, size in
-                let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                let rx = size.width * 0.48
-                let ry = size.height * 0.22
-                let tilt = -CGFloat.pi / 4 // 45-degree diagonal tilt
+        ZStack {
+            Circle()
+                .stroke(Color.secondary.opacity(0.22), lineWidth: 1.5)
 
-                let period = 1.15
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let phase = (t.truncatingRemainder(dividingBy: period) / period) * 2 * .pi
-                let arcSpan = 1.35 * Double.pi
-                let steps = 48
-
-                var path = Path()
-                var penDown = false
-
-                for i in 0...steps {
-                    let frac = Double(i) / Double(steps)
-                    let theta = phase + frac * arcSpan
-                    let sinTheta = sin(theta)
-                    let isFront = sinTheta >= 0
-
-                    let matchesLayer = (layer == .front && isFront) || (layer == .back && !isFront)
-                    if matchesLayer {
-                        let lx = rx * CGFloat(cos(theta))
-                        let ly = ry * CGFloat(sinTheta)
-                        let cosTilt = cos(tilt)
-                        let sinTilt = sin(tilt)
-                        let px = center.x + lx * cosTilt - ly * sinTilt
-                        let py = center.y + lx * sinTilt + ly * cosTilt
-                        let pt = CGPoint(x: px, y: py)
-
-                        if !penDown {
-                            path.move(to: pt)
-                            penDown = true
-                        } else {
-                            path.addLine(to: pt)
-                        }
-                    } else {
-                        penDown = false
-                    }
-                }
-
-                let strokeColor = layer == .front ? color : color.opacity(0.55)
-                let lineWidth: CGFloat = layer == .front ? 1.7 : 1.35
-                context.stroke(
-                    path,
-                    with: .color(strokeColor),
-                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+            Circle()
+                .trim(from: 0.08, to: 0.72)
+                .stroke(
+                    Color.accentColor,
+                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
                 )
+                .rotationEffect(.degrees(rotation))
+        }
+        .frame(width: 16, height: 16)
+        .onAppear {
+            withAnimation(.linear(duration: 0.72).repeatForever(autoreverses: false)) {
+                rotation = 360
             }
         }
-        .frame(width: 22, height: 22)
         .allowsHitTesting(false)
     }
 }
