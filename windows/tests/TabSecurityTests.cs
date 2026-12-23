@@ -41,6 +41,10 @@ internal static class TabSecurityTests
         foreach (var state in Enum.GetValues<State>())
         {
             var (text, fill) = TabSecurity.BadgeColors(state, theme);
+            if (state == State.Unknown && fill.ToArgb() != TabSecurity.ColorFor(State.Unknown).ToArgb())
+                throw new InvalidOperationException($"{theme.Name} Unknown must use the Discovery yellow fill.");
+            if (state == State.Unavailable && fill.ToArgb() == TabSecurity.ColorFor(State.Unknown).ToArgb())
+                throw new InvalidOperationException("An unavailable web page must keep its neutral badge.");
             foreach (var surface in new[] { theme.TabActiveBackground, theme.SidebarBackground, theme.ControlHover })
             {
                 int Blend(int fg, int bg) => (fg * fill.A + bg * (255 - fill.A) + 127) / 255;
