@@ -59,6 +59,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         return false  // Keep app running even when all windows are closed
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        RealmServiceBindings.shared.refreshAssurance()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         RendererProcessPool.shared.shutdown()
         VaultManager.shared.lock()

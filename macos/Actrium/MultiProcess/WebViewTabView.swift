@@ -1047,7 +1047,7 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
             }
             // The navigation committed, so its address owns the mixed-content
             // verdict from here; failures never advance committedURL, so their
-            // destination keeps resolving to the grey unknown badge.
+            // destination keeps resolving to the unknown badge.
             self.committedURL = url
             self.onNavigationFinished?(title, url)
         }

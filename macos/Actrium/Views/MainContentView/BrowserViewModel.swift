@@ -370,6 +370,16 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         return newTab
     }
 
+    func canOpenDiscovery(for tab: Tab) -> Bool {
+        tab.showsGuest && RealmServiceBindings.shared.binding(for: tab.id) != nil
+    }
+
+    func openDiscovery(for source: UUID) {
+        guard let tab = currentTab, tab.id == source, canOpenDiscovery(for: tab) else { return }
+        addNewTab(focusAddressBar: false)
+        navigateCurrentTab(to: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(source.uuidString)")
+    }
+
     /// Open or switch to a system tab (History, Bookmarks)
     /// Returns the existing tab if already open, otherwise creates a new one
     @discardableResult
@@ -1050,7 +1060,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// The verdict is therefore only read when the tab's address is exactly
     /// the one the committed document reports (the holder's `committedURL`,
     /// advanced only by a finished navigation or a same-document URL change);
-    /// otherwise https resolves to `.unknown` (grey) until the navigation that
+    /// otherwise https resolves to `.unknown` until the navigation that
     /// owns the address finishes and re-reports.
     func refreshTabSecurityState(for tabId: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }

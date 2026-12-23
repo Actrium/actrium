@@ -54,6 +54,14 @@ enum SystemTabType: String, Codable {
         }
     }
 
+    var contentType: TabContentType {
+        switch self {
+        case .startPage: return .native(type: .startPage)
+        case .history, .bookmarks, .debug, .actrDiscovery:
+            return .reactNative(bundleFingerprint: "system.\(rawValue)")
+        }
+    }
+
     /// The about: URL for this system tab type
     /// e.g., about:history, about:bookmarks, about:blank
     var aboutURL: URL {
@@ -68,6 +76,12 @@ enum SystemTabType: String, Codable {
         return URL(string: "about:\(path)")!
     }
 
+    static func discoverySource(in url: URL?) -> UUID? {
+        let prefix = SystemTabType.actrDiscovery.aboutURL.absoluteString + "/"
+        guard let address = url?.absoluteString, address.hasPrefix(prefix) else { return nil }
+        return UUID(uuidString: String(address.dropFirst(prefix.count)))
+    }
+
     /// Parse a URL to get the corresponding SystemTabType
     /// Returns nil if the URL is not a valid about: URL for system apps
     static func from(url: URL) -> SystemTabType? {
@@ -75,6 +89,7 @@ enum SystemTabType: String, Codable {
         // about: URLs have the path in the "path" component (e.g., about:history -> path = "history")
         // Note: URL(string: "about:history")?.path returns "history"
         let path = url.path.isEmpty ? url.absoluteString.replacingOccurrences(of: "about:", with: "") : url.path
+        if path.hasPrefix("actr-discovery/") { return .actrDiscovery }
         switch path {
         case "history": return .history
         case "bookmarks": return .bookmarks
@@ -91,12 +106,16 @@ enum SystemTabType: String, Codable {
 /// What the current tab's address says about the page's transport security.
 /// Drives the shield badge drawn ahead of the tab icon.
 enum TabSecurityState {
-    /// HTTPS carrying only secure content.
+    /// Address-bar only: the tab is displaying an error page.
+    case unavailable
+    /// A built-in page or HTTPS carrying only secure content.
     case trusted
     /// HTTPS that still pulls in insecure content.
     case fair
     /// Plain HTTP.
     case warning
+    /// An authenticated ACTR endpoint has a red precheck.
+    case danger
     /// Nothing settled yet, or the address carries no verdict.
     case unknown
 
@@ -118,7 +137,11 @@ enum TabSecurityState {
 struct Tab: Identifiable {
     let id: UUID
     var title: String
-    var url: URL?
+    var url: URL? {
+        didSet {
+            if oldValue != url { securityState = .resolve(url: url, hasOnlySecureContent: nil) }
+        }
+    }
     /// Address verdict behind the security badge; `.unknown` until a web view
     /// reports, and refreshed on navigation and on tab switches.
     var securityState: TabSecurityState = .unknown
@@ -308,12 +331,7 @@ struct Tab: Identifiable {
         }
         // 3. startPage is native SwiftUI; other system pages remain React Native.
         else if let systemType = systemTabType {
-            switch systemType {
-            case .startPage:
-                result = .native(type: .startPage)
-            case .history, .bookmarks, .debug, .actrDiscovery:
-                result = .reactNative(bundleFingerprint: "system.\(systemType.rawValue)")
-            }
+            result = systemType.contentType
         }
         // 4. Empty tab.
         else {
@@ -321,6 +339,23 @@ struct Tab: Identifiable {
         }
 
         return result
+    }
+
+    var showsGuest: Bool {
+        guard case .reactNative = contentType else { return false }
+        return actrOpenFailure == nil && bundleFingerprint != nil
+    }
+
+    /// Only the currently displayed content can supply the address badge.
+    func securityBadgeState(assurance: TabSecurityState?) -> TabSecurityState {
+        if actrOpenFailure != nil { return .unavailable }
+        let content = contentType
+        if let systemTabType, content == systemTabType.contentType { return .trusted }
+        switch content {
+        case .web: return securityState
+        case .reactNative: return assurance ?? .unknown
+        case .native, .empty: return .unknown
+        }
     }
 
     // SwiftUI reads contentType repeatedly for every tab during layout.
