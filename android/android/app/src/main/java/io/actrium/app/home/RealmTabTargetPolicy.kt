@@ -12,6 +12,10 @@ package io.actrium.app.home
  *
  * A tab that already carries the resolved address (a duplicated or restored
  * tab) is loaded in place, keeping its own id and history.
+ *
+ * A back/forward restore carries the tab it was started from ([restoreTabId])
+ * and always wins: the restored page belongs to that tab's history, so it must
+ * not be redirected into the Realm's canonical tab.
  */
 internal object RealmTabTargetPolicy {
 
@@ -19,8 +23,10 @@ internal object RealmTabTargetPolicy {
         active: GuestTabStore.GuestTab?,
         realmName: String,
         address: String,
+        restoreTabId: String? = null,
         freshTabId: () -> String,
     ): String = when {
+        restoreTabId != null -> restoreTabId
         active == null -> freshTabId()
         active.tabId == realmName -> active.tabId
         active.address == address -> active.tabId

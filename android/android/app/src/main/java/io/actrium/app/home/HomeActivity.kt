@@ -689,10 +689,19 @@ class HomeActivity : AppCompatActivity() {
         val previousActive = GuestTabStore.activeTab()
         // A blank state means the user asked for a new tab, so the Realm gets
         // a fresh id instead of replacing its already-open canonical tab.
+        // A back/forward restore is the opposite: it owns the tab it started
+        // from, so the restored Realm replaces that tab in place even though
+        // the Realm has a canonical id. Otherwise the restored page would land
+        // in a second tab while the restore's forward entry stays on the tab
+        // the user came from, leaving Forward disabled on screen.
+        val restoreTabId = pendingRestore
+            ?.takeIf { it.generation == front.navigationGeneration }
+            ?.tabId
         val targetTabId = RealmTabTargetPolicy.targetTabId(
             active = previousActive,
             realmName = resolved.realmName,
             address = resolved.address,
+            restoreTabId = restoreTabId,
             freshTabId = { UUID.randomUUID().toString() },
         )
         val previousRegistration = previousActive?.let { frontRevisionRegistry.registration(it.tabId) }
@@ -2212,10 +2221,13 @@ class HomeActivity : AppCompatActivity() {
         val web = currentWebTabId != null
         val backEnabled = (web && webView.canGoBack()) || history?.backStack?.isNotEmpty() == true
         val forwardEnabled = (web && webView.canGoForward()) || history?.forwardStack?.isNotEmpty() == true
-        // The glyphs keep the same black tint as the rest of the bar; the
-        // disabled state only stops the taps.
+        // The glyphs keep the bar's black tint while available. A direction
+        // with no history entry fades to the same 35% the iOS and macOS
+        // toolbars use, so it reads as unavailable instead of swallowing taps.
         binding.ivNavBack.isEnabled = backEnabled
         binding.ivNavForward.isEnabled = forwardEnabled
+        binding.ivNavBack.alpha = if (backEnabled) 1f else DISABLED_NAV_ALPHA
+        binding.ivNavForward.alpha = if (forwardEnabled) 1f else DISABLED_NAV_ALPHA
     }
 
     companion object {
@@ -2226,6 +2238,9 @@ class HomeActivity : AppCompatActivity() {
         /** One silent reload per tab within this window; a second exit shows
          *  the crash dialog instead of reloading a crash loop forever. */
         private const val SILENT_RELOAD_WINDOW_MS = 30_000L
+
+        /** Opacity of a nav glyph with no history in that direction. */
+        private const val DISABLED_NAV_ALPHA = 0.35f
 
         /** Fresh tabs opened from the blank state get this prefix. A web
          *  address submitted inside an existing tab converts that tab in
