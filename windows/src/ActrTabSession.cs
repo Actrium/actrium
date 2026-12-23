@@ -38,10 +38,10 @@ internal sealed class ActrTabSession : IDisposable
         this.deactivate = deactivate;
     }
 
-    public ActrTabSession(IActrTabPresentation presentation, ActrDiscoverySession discovery)
+    public ActrTabSession(IActrTabPresentation presentation, ActrDiscoverySession discovery, string address)
     {
         Presentation = presentation;
-        Address = NavigationPolicy.ActrDiscoveryAddress;
+        Address = address;
         title = defaultTitle = "ACTR Discovery";
         discoveryTabId = discovery.TabId;
         broker = (request, cancellation) => discovery.ReceiveAsync(request, PublishAsync, cancellation);
@@ -83,7 +83,8 @@ internal sealed class ActrTabSession : IDisposable
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            var view = ActrRendererPool.Shared.Rent(Package?.Fingerprint ?? Address, profile, tabId, generation, ReceiveAsync);
+            var view = ActrRendererPool.Shared.Rent(Package?.Fingerprint ?? NavigationPolicy.ActrDiscoveryAddress,
+                profile, tabId, generation, ReceiveAsync);
             renderer = view;
             RendererStopped = ObservePresentationAsync(view.Stopped);
             var openingPermissions = GuestPermissions?.ReadSnapshot() ?? ActrGuestPermissionSnapshot.Empty;

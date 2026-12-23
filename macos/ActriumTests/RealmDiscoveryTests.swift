@@ -11,10 +11,11 @@ struct RealmDiscoveryTests {
     @Test func listsRealmTabsAcrossWindowsAndRejectsClosedSources() async throws {
         let firstWindow = BrowserViewModel()
         let secondWindow = BrowserViewModel()
-        let discovery = Tab(title: "ACTR Discovery", systemTabType: .actrDiscovery)
+        var discovery = Tab(title: "ACTR Discovery", systemTabType: .actrDiscovery)
         let firstSource = Tab(title: "First Front")
         let secondSource = Tab(title: "Second Front")
         let closedSource = Tab(title: "Closed Front")
+        discovery.url = URL(string: "about:actr-discovery/\(secondSource.id)")
         firstWindow.tabs = [discovery, firstSource, Tab(title: "Unbound")]
         secondWindow.tabs = [secondSource]
 
@@ -30,6 +31,7 @@ struct RealmDiscoveryTests {
         #expect(sources.map(\.title) == ["First Front", "Second Front"])
         #expect(sources.map(\.realm) == ["demo@example.test", "demo@example.test"])
 
+        #expect(sources.map(\.initialSource) == [false, true])
         secondWindow.tabs = []
         let second = try #require(sources.first(where: { $0.tabId == secondSource.id }))
         let selection = try await send(

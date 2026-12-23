@@ -44,7 +44,7 @@ def test_gate_aggregates_webrtc_domain() -> None:
     assert "      - webrtc\n" in gate
     assert 'WEBRTC_RESULT: ${{ needs.webrtc.result }}' in gate
     assert '"webrtc": os.environ["WEBRTC_RESULT"]' in gate
-    rtc_job = _job(workflow, "webrtc", "cjk")
+    rtc_job = _job(workflow, "webrtc", "csharp")
     assert "test(/^wire::webrtc::rtc/)" in rtc_job
 
 
@@ -1397,7 +1397,42 @@ def test_windows_release_validates_formal_tag_with_windows_python() -> None:
         assert github_env.read_text(encoding="utf-8") == "TAG=v0.11.0\nAPP_VERSION=0.11.0\n"
 
 
+def test_redundant_jobs_and_triggers_are_trimmed() -> None:
+    workflow = CI_GATE_WORKFLOW.read_text(encoding="utf-8")
+    determine_job = _job(workflow, "determine", "cli_web_assets")
+    gate = workflow[workflow.index("  gate:\n") :]
+
+    assert "python .github/scripts/check_cjk.py" in determine_job
+    assert "scripts/actrium/check-retired-protocol-names.sh" in determine_job
+    assert "\n  cjk:\n" not in workflow
+    assert "      - cjk\n" not in gate
+    assert "CJK_RESULT" not in gate
+    assert "DETERMINE_RESULT: ${{ needs.determine.result }}" in gate
+    assert '"determine": os.environ["DETERMINE_RESULT"]' in gate
+    assert 'json.loads(os.environ.get("CHANGED_FILES_JSON") or "[]")' in gate
+    assert 'json.loads(os.environ.get("REASONS_JSON") or "[]")' in gate
+
+    workflows = ROOT / ".github/workflows"
+    for name in ("android-verify.yml", "actrium-windows.yml"):
+        text = (workflows / name).read_text(encoding="utf-8")
+        assert '"scripts/actrium/**"' not in text, name
+
+    release_verify = RELEASE_TRAIN_VERIFY_WORKFLOW.read_text(encoding="utf-8")
+    assert '\n      - "*"\n' not in release_verify
+
+    key_isolation = (workflows / "ci-runtime-key-isolation.yml").read_text(encoding="utf-8")
+    assert "    branches: [main]\n" in key_isolation
+
+    for path in sorted(workflows.glob("*.yml")):
+        text = path.read_text(encoding="utf-8")
+        on_section = text.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0].split("\nconcurrency:\n", 1)[0].split("\njobs:\n", 1)[0] if "\non:\n" in text else ""
+        if re.search(r"^  pull_request:", on_section, re.M):
+            assert "\nconcurrency:\n" in text, path.name
+            assert "cancel-in-progress: true" in text, path.name
+
+
 if __name__ == "__main__":
+    test_redundant_jobs_and_triggers_are_trimmed()
     test_dependency_audit_covers_all_workspace_lockfiles()
     test_gate_aggregates_webrtc_domain()
     test_macos_host_checks_are_affected_only_and_gate_failures()

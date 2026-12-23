@@ -2,6 +2,7 @@ import Actr
 import ActrBindings
 import ActriumCore
 import ActriumIPC
+import Combine
 import Foundation
 import os
 import SwiftProtobuf
@@ -324,7 +325,9 @@ private final class RealmServiceEventRoutingSnapshot: @unchecked Sendable {
 }
 
 @MainActor
-final class RealmServiceBindings {
+final class RealmServiceBindings: ObservableObject {
+    @Published private(set) var badges: [UUID: TabSecurityState] = [:]
+    private var monitors: [UUID: RealmAssuranceMonitor] = [:]
     static let shared = RealmServiceBindings()
     private struct ReplyStreamKey: Hashable {
         let bindingId: UUID
@@ -410,6 +413,22 @@ final class RealmServiceBindings {
         remove(tabId)
         bindings[tabId] = binding
         bindingTabs[binding.id] = tabId
+        guard let binding = binding as? RealmServiceBinding else { return }
+        badges[tabId] = .unknown
+        guard binding.connection.verifierProfileSequence != nil else { return }
+        let monitor = RealmAssuranceMonitor(
+            query: { try await binding.badgeAssurance() },
+            badge: { [weak self] state in
+                if self?.badges[tabId] != state { self?.badges[tabId] = state }
+            }
+        )
+        monitors[tabId] = monitor
+        monitor.observe(binding.runtimeChanges.stream)
+        monitor.startConnection { _ = try await binding.connect() }
+    }
+
+    func refreshAssurance() {
+        for monitor in monitors.values { monitor.resume() }
     }
 
     func localFrontBinding(for tabId: UUID) -> RealmServiceBinding? {
@@ -463,6 +482,8 @@ final class RealmServiceBindings {
         discoveryRequests.removeValue(forKey: tabId)
         assuranceSources.removeValue(forKey: tabId)
         if let binding = bindings[tabId] { serviceChanged(bindingId: binding.id) }
+        monitors.removeValue(forKey: tabId)?.stop()
+        if badges[tabId] != nil { badges.removeValue(forKey: tabId) }
         retireReplyStreams(for: tabId)
         guard let binding = bindings.removeValue(forKey: tabId) else { return }
         bindingTabs.removeValue(forKey: binding.id)
@@ -541,17 +562,19 @@ final class RealmServiceBindings {
         publish: @escaping @MainActor (RealmDiscoveryProgress, @escaping RealmDiscoveryValidation) async throws -> Void
     ) async throws -> (RealmDiscoveryReply.Payload, RealmDiscoveryValidation) {
         let tabs = openTabs()
-        guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .actrDiscovery }) else {
+        guard let page = tabs.first(where: { $0.id == tabId && $0.systemTabType == .actrDiscovery }) else {
             throw RealmServiceError(message: "The ACTR Discovery tab is no longer available.")
         }
         switch operation {
         case .listTabs:
             discoveryRequests.removeValue(forKey: tabId)
             assuranceSources.removeValue(forKey: tabId)
+            let target = SystemTabType.discoverySource(in: page.url)
             let sources = tabs.compactMap { tab -> RealmDiscoveryTab? in
                 guard let binding = binding(for: tab.id) else { return nil }
                 return RealmDiscoveryTab(
-                    tabId: tab.id, bindingId: binding.id, title: tab.title, realm: binding.connection.realm
+                    tabId: tab.id, bindingId: binding.id, title: tab.title, realm: binding.connection.realm,
+                    initialSource: tab.id == target
                 )
             }
             return (.tabs(sources), {})
@@ -1093,6 +1116,17 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let session: ActrPeerSessionWrapper?
         let target: ActrBindings.ActrId
 
+        func applicationAssurance(
+            frontId: String, serviceId: String, dependencyIds: [String], validate: RealmDiscoveryValidation
+        ) async throws -> ActrBindings.VerifierResponse {
+            try validate()
+            let response = await reference.getApplicationAssurance(
+                frontId: frontId, serviceId: serviceId, dependencyIds: dependencyIds
+            )
+            try validate()
+            return response
+        }
+
         func call(route: String, capability: String, payload: Data, timeoutMs: UInt64) async throws -> Data {
             if let session {
                 return try await session.call(
@@ -1154,6 +1188,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private var startup: (id: UUID, task: Task<RuntimeConnection, Error>)?
     private var recovery: (id: UUID, task: Task<RuntimeConnection, Error>, discoversTarget: Bool)?
     private var setupFailures = RealmServiceSetupFailureTracker()
+    nonisolated let runtimeChanges = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private var badgePeer: (id: UUID, subscription: ActrBindings.RtcPeerStateSubscription?)?
+
     private nonisolated let publishedRuntimeID = OSAllocatedUnfairLock<UUID?>(initialState: nil)
     /// The detached old session retained while a verified Local Front
     /// replacement attaches. Ordinary calls stay blocked until commit/rollback.
@@ -1515,13 +1552,45 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         }
         guard let peers = snapshot.connection else { throw RealmDiscoveryConnectionChanged() }
         let connection = try await readyConnection()
-        try validate()
-        let response = await connection.reference.getApplicationAssurance(
+        return try await connection.applicationAssurance(
             frontId: peers.frontId, serviceId: peers.serviceId,
-            dependencyIds: snapshot.instances.flatMap(\.actrIds)
+            dependencyIds: snapshot.instances.flatMap(\.actrIds), validate: validate
         )
-        try validate()
-        return response
+    }
+
+    private func watchBadgePeer(_ connection: RuntimeConnection) async throws {
+        let id = connection.id
+        guard badgePeer?.id != id else { return }
+        let listener = DiscoveryPeer { [publishedRuntimeID, events = runtimeChanges.continuation] in
+            if publishedRuntimeID.withLock({ $0 }) == id { events.yield(true) }
+        }
+        let subscription = await connection.reference.subscribeRtcPeerStatus(peer: connection.target, listener: listener)
+        try Task.checkCancellation()
+        guard publishedRuntimeID.withLock({ $0 }) == id else { throw RealmDiscoveryConnectionChanged() }
+        badgePeer = (id, subscription)
+    }
+
+    /// Read only the published pair. A badge refresh must not recover or retarget the Service.
+    func badgeAssurance() async throws -> RealmAssurance {
+        guard !stopped, let startup, let runtime = publishedRuntimeID.withLock({ $0 }) else {
+            throw RealmDiscoveryConnectionChanged()
+        }
+        let connection = try await startup.task.value
+        try await watchBadgePeer(connection)
+        let front = connection.reference.actrId()
+        let frontId = Self.renderActrId(front)
+        let serviceId = Self.renderActrId(connection.target)
+        let response = try await connection.applicationAssurance(
+            frontId: frontId, serviceId: serviceId, dependencyIds: []
+        ) { [publishedRuntimeID] in
+            try Task.checkCancellation()
+            guard connection.id == runtime, publishedRuntimeID.withLock({ $0 }) == runtime,
+                  connection.reference.actrId() == front else { throw RealmDiscoveryConnectionChanged() }
+        }
+        guard let json = response.valueJson else {
+            return RealmAssurance(unavailable: response.unavailableCode ?? "ASSURANCE_INVALID")
+        }
+        return try RealmAssurance(json: json, front: frontId, service: serviceId)
     }
 
     func getActrAssuranceDetail(
@@ -1681,6 +1750,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         localFrontHandoff = connection
         uploads.removeAll()
         publishedRuntimeID.withLock { $0 = nil }
+        badgePeer = nil
+        runtimeChanges.continuation.yield(false)
         try await connection.session?.detach()
     }
 
@@ -1690,6 +1761,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         guard !stopped, let handoff = localFrontHandoff else { return }
         guard let session = handoff.session else {
             publishedRuntimeID.withLock { $0 = handoff.id }
+            runtimeChanges.continuation.yield(true)
             localFrontHandoff = nil
             return
         }
@@ -2041,6 +2113,10 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                 current = connection.id
                 return previous
             }
+            if previous != connection.id {
+                badgePeer = nil
+                runtimeChanges.continuation.yield(true)
+            }
             if let previous, previous != connection.id {
                 uploads.invalidate { $0.id == previous }
                 Task { @MainActor [bindingId = self.id] in
@@ -2208,6 +2284,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                 }
                 if self.startup?.id == id && !self.stopped && self.localFrontHandoff == nil {
                     self.publishedRuntimeID.withLock { $0 = connection.id }
+                    self.runtimeChanges.continuation.yield(true)
                 }
                 return connection
             } catch {
@@ -2474,6 +2551,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         setupFailures.clear()
         uploads.removeAll()
         publishedRuntimeID.withLock { $0 = nil }
+        badgePeer = nil
+        runtimeChanges.continuation.yield(false)
         replyPeerMonitor?.cancel()
         replyPeerMonitor = nil
         for id in Array(replyStreams.keys) {

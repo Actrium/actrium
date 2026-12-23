@@ -1,13 +1,23 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace Actrium.Windows;
 
 internal static class Program
 {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+
     [STAThread]
     private static void Main(string[] args)
     {
+        var hr = SetCurrentProcessExplicitAppUserModelID("io.actrium.windows");
+        if (hr < 0)
+        {
+            Trace.TraceWarning("Failed to set the process AppUserModelID (HRESULT 0x{0:X8}).", hr);
+        }
+
         ApplicationConfiguration.Initialize();
 
         // Fail fast when the Rust core library cannot be loaded: every

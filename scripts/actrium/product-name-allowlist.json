@@ -2,12 +2,6 @@
   "description": "Existing runtime identifiers and explicit historical/protocol-rejection references; remove allowances as references are retired.",
   "pending_cutover": "https://github.com/Actrium/actrium/pull/288",
   "references": {
-    ".github/scripts/verify_macos_dmg.sh": {
-      "io.actrium.actro": 1
-    },
-    "macos/scripts/macos_distribution_profile.py": {
-      "group.io.actrium.actro": 1
-    },
     "android/android/app/Actr.toml": {
       "actro": 2
     },
@@ -39,6 +33,9 @@
     },
     "android/android/app/src/main/java/io/actrium/app/generated/ActriumAndroidPersistenceContract.kt": {
       "actro_database": 1
+    },
+    "crates/actr-protocol/src/uri.rs": {
+      "actro://acme.com": 1
     },
     "crates/actrium-core/src/actr_config.rs": {
       "actro": 2
@@ -128,6 +125,9 @@
     "crates/actrium-core/src/persistence.rs": {
       "actro_database": 2
     },
+    "docs/GLOSSARY.zh.md": {
+      "Actro": 1
+    },
     "docs/architecture/actrium/browser-sync-cloud-drive.md": {
       "Actro/BrowserSync": 1,
       "Actro/BrowserSync/recovery/...": 1
@@ -150,57 +150,11 @@
     "examples/actrium/echo/run-macos.sh": {
       "actro://": 1
     },
-    "ios/Actrium.xcodeproj/project.pbxproj": {
-      "io.actrium.actro.ios": 2
-    },
-    "ios/Actrium/App/BrowserDataModule.swift": {
-      "io.actrium.actro.browser-data-module": 1
-    },
-    "ios/Actrium/Database/BrowserDataRepository.swift": {
-      "Actro": 1,
-      "actro:": 1
-    },
-    "ios/Actrium/Database/BrowserSyncCredentialsProvider.swift": {
-      "com.actrium.actro.browserSync": 1,
-      "com.actrium.actro.browserSync.deviceId": 1,
-      "com.actrium.actro.browserSync.session": 1,
-      "io.actrium.actro": 1
-    },
-    "ios/Actrium/Database/DatabaseManager.swift": {
-      "Actro": 1,
-      "actro.db": 1
-    },
     "ios/Actrium/Info.plist": {
-      "actro": 1,
-      "io.actrium.actro.ios": 1
-    },
-    "ios/Actrium/Manager/LoginManager.swift": {
-      "Actro.globalUserInfo": 1
-    },
-    "ios/Actrium/Manager/UserInfoManager.swift": {
-      "com.actrium.actro.userInfo": 1
-    },
-    "ios/Scripts/QUICKSTART.md": {
-      "com.actrium.actro": 1
-    },
-    "ios/Scripts/QUICKSTART.zh.md": {
-      "com.actrium.actro": 1
-    },
-    "ios/Scripts/TESTFLIGHT_README.md": {
-      "com.actrium.actro": 1
-    },
-    "ios/Scripts/TESTFLIGHT_README.zh.md": {
-      "com.actrium.actro": 1
-    },
-    "macos/Actrium.xcodeproj/project.pbxproj": {
-      "io.actrium.actro": 2,
-      "io.actrium.actro.renderer": 2,
-      "io.actrium.actro.tests": 2,
-      "io.actrium.actro.uitests": 2
+      "actro": 1
     },
     "macos/Actrium/Actrium.entitlements": {
-      "group.io.actrium.actro": 1,
-      "group.io.actrium.actro.broker": 1
+      "io.actrium.actro": 2
     },
     "macos/Actrium/App/ActriumApp.swift": {
       "Actro:": 2,
@@ -230,16 +184,12 @@
     },
     "macos/Actrium/DevTools/MetroManager.swift": {
       "com.actro.devtools": 1,
-      "com.actro.metro.config": 1,
-      "group.io.actrium.actro": 1
+      "com.actro.metro.config": 1
     },
     "macos/Actrium/IPC/Core/IPCInteractionManager.swift": {
       "com.actro.containerSizeChanged.\\": 1,
       "com.actro.serviceState.\\": 1,
       "com.actro.tabConfig.\\": 1
-    },
-    "macos/Actrium/IPC/Observability/IPCLogger.swift": {
-      "io.actrium.actro": 1
     },
     "macos/Actrium/IPC/Protocol/ActriumXPCProtocol.swift": {
       "io.actrium.actro.ActroViewService": 1,
@@ -252,12 +202,7 @@
       "com.actro.xpcEndpoint.\\": 1
     },
     "macos/Actrium/Info.plist": {
-      "actro": 1,
-      "group.io.actrium.actro.broker": 1,
-      "io.actrium.actro": 1
-    },
-    "macos/Actrium/Models/ActrPackageCache.swift": {
-      "io.actrium.actro": 1
+      "actro": 1
     },
     "macos/Actrium/Models/ActriumAppURLScheme.swift": {
       "actro": 1
@@ -287,22 +232,18 @@
       "com.actro.xpcConnectionCreated": 1,
       "com.actro.xpcServiceReady": 2
     },
-    "macos/Actrium/Rendering/Legacy/TabXPCProtocol.swift": {
-      "group.io.actrium.actro.broker": 1
-    },
     "macos/Actrium/Settings/Security/KeychainHelper.swift": {
       "com.actro.vault": 1
     },
     "macos/Actrium/Settings/Sync/BrowserSyncCredentialsProvider.swift": {
       "com.actrium.actro.browserSync": 1,
       "com.actrium.actro.browserSync.deviceId": 1,
-      "com.actrium.actro.browserSync.session": 1,
-      "io.actrium.actro": 1
+      "com.actrium.actro.browserSync.session": 1
     },
     "macos/Actrium/Settings/Sync/BrowserSyncProviderSettingsStore.swift": {
       "Actro": 1,
       "com.actrium.actro.browserSync.providerFolderBookmark": 1,
-      "io.actrium.actro": 1
+      "io.actrium.actro": 2
     },
     "macos/Actrium/Views/Bookmarks/BookmarkEditSheet.swift": {
       "actro://bookmarks/tags/": 2,
@@ -333,6 +274,10 @@
       "com.actro.dismissAddressBarFocus": 1,
       "com.actro.pinchToOverview": 1
     },
+    "macos/ActriumTests/BrowserSyncProviderUpgradeTests.swift": {
+      "com.actrium.actro.browserSync.providerFolderBookmark": 1,
+      "io.actrium.actro": 1
+    },
     "macos/ActriumTests/URLParsingTests.swift": {
       "actro:///tmp/example.actr": 2,
       "actro://settings": 2
@@ -348,9 +293,6 @@
       "com.actro.uiStateChanged.\\": 1,
       "com.actro.xpcConnectionCreated": 1,
       "com.actro.xpcServiceReady": 1
-    },
-    "macos/ActriumViewService/ActriumViewService.entitlements": {
-      "group.io.actrium.actro": 1
     },
     "macos/ActriumViewService/XPC/ServiceXPCListener.swift": {
       "com.actro.serviceState.\\": 1,
@@ -437,6 +379,9 @@
       "io.actrium.actro.rctviewservice2": 1,
       "io.actrium.actro.rctviewservice3": 1
     },
+    "macos/scripts/tests/test_sign_app.py": {
+      "io.actrium.actro": 3
+    },
     "packages/actrium-platform/apple/ActriumCore/Sources/ActriumCore/AppleBrowserStorageDatabase.swift": {
       "actro": 1,
       "actro://": 1
@@ -494,9 +439,6 @@
     },
     "scripts/actrium/package-windows.sh": {
       "%LOCALAPPDATA%\\Actrium\\Actro\\Windows": 1
-    },
-    "scripts/actrium/run-macos.sh": {
-      "io.actrium.actro": 2
     },
     "scripts/actrium/verify-windows.sh": {
       "ACTRO_USER_DATA_ROOT": 1,
@@ -580,12 +522,6 @@
       "configureActroBrowserSyncRoot": 2,
       "https://actro.example//about:history": 1,
       "https://actro//about:history": 2
-    },
-    "crates/actr-protocol/src/uri.rs": {
-      "actro://acme.com": 1
-    },
-    "docs/GLOSSARY.zh.md": {
-      "Actro": 1
     }
   }
 }

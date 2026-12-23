@@ -76,11 +76,7 @@ struct PhoneMainView: View {
                 viewModel: viewModel,
                 onTabs: presentTabSwitcher
             )
-            // Only the start page stops above this inset, so paint it with the
-            // workspace colour instead of leaving the window's black behind the
-            // floating toolbar. Web, Guest and Library pages run behind the
-            // toolbar themselves, so they stay transparent.
-            .background(currentTab?.isPhoneStartPage == true ? ActriumTheme.workspaceBackground : Color.clear)
+            .background(Color.clear)
         }
         .fullScreenCover(isPresented: $isTabSwitcherPresented) {
             // The switcher draws its own search/overflow and new-tab/segment/done

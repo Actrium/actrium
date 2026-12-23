@@ -96,6 +96,12 @@ jobs:
         run: python .github/scripts/ci_gate_test.py
       - name: Test repository language policy
         run: python .github/scripts/check_cjk_test.py
+      - name: Check default-language content and portable paths
+        run: python .github/scripts/check_cjk.py
+      - name: Reject retired package protocol identifiers
+        run: |
+          python3 scripts/actrium/check_retired_protocol_names_test.py
+          scripts/actrium/check-retired-protocol-names.sh
 
       - id: targets
         name: Compute targets
@@ -1470,27 +1476,6 @@ jobs:
       - name: Test (WebRTC)
         run: cargo nextest run -p actr-hyper -E 'test(/^wire::webrtc::rtc/)' --no-fail-fast
 
-  cjk:
-    name: Language Policy
-    runs-on: ubuntu-24.04
-    if: always()
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Check default-language content and portable paths
-        run: python .github/scripts/check_cjk.py
-      - name: Reject retired package protocol identifiers
-        run: |
-          python3 scripts/actrium/check_retired_protocol_names_test.py
-          scripts/actrium/check-retired-protocol-names.sh
-
   csharp:
     name: C#
     needs: determine
@@ -1522,10 +1507,10 @@ jobs:
       - c_go_workloads
       - test
       - webrtc
-      - cjk
     env:
       MODE: ${{ needs.determine.outputs.mode }}
       IDENTITY_RESULT: ${{ needs.identity.result }}
+      DETERMINE_RESULT: ${{ needs.determine.result }}
       CHANGED_FILES_JSON: ${{ needs.determine.outputs.changed_files_json }}
       REASONS_JSON: ${{ needs.determine.outputs.reasons_json }}
       RUST_RESULT: ${{ needs.rust.result }}
@@ -1546,7 +1531,6 @@ jobs:
       E2E_PACKAGE_RUNTIME_RESULT: ${{ needs.e2e_package_runtime.result }}
       TEST_RESULT: ${{ needs.test.result }}
       WEBRTC_RESULT: ${{ needs.webrtc.result }}
-      CJK_RESULT: ${{ needs.cjk.result }}
     steps:
       - name: Summarize gate
         run: |
@@ -1557,6 +1541,7 @@ jobs:
 
           results = {
               "identity": os.environ["IDENTITY_RESULT"],
+              "determine": os.environ["DETERMINE_RESULT"],
               "audit": os.environ["AUDIT_RESULT"],
               "rust": os.environ["RUST_RESULT"],
               "typescript": os.environ["TYPESCRIPT_RESULT"],
@@ -1575,12 +1560,11 @@ jobs:
               "e2e_package_runtime": os.environ["E2E_PACKAGE_RUNTIME_RESULT"],
               "test": os.environ["TEST_RESULT"],
               "webrtc": os.environ["WEBRTC_RESULT"],
-              "cjk": os.environ["CJK_RESULT"],
           }
 
-          changed_files = json.loads(os.environ["CHANGED_FILES_JSON"])
-          reasons = json.loads(os.environ["REASONS_JSON"])
-          mode = os.environ["MODE"]
+          changed_files = json.loads(os.environ.get("CHANGED_FILES_JSON") or "[]")
+          reasons = json.loads(os.environ.get("REASONS_JSON") or "[]")
+          mode = os.environ.get("MODE") or "unknown"
 
           summary_lines = [
               "## CI Gate",

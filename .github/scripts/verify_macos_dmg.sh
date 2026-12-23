@@ -59,7 +59,7 @@ if [[ "$signed" == true ]]; then
   profile_tool="$(dirname "${BASH_SOURCE[0]}")/../../macos/scripts/macos_distribution_profile.py"
   codesign --verify --deep --strict "$bundle"
   # Keep the existing Host code identifier so Keychain access survives updates.
-  host_identifier='io.actrium.actro'
+  host_identifier='io.actrium.macos'
   codesign --verify --strict -R "=identifier \"$host_identifier\" and $developer_id" "$bundle"
   codesign --verify --strict -R "=$developer_id" "$renderer"
   /usr/bin/python3 "$profile_tool" "$bundle" "$team_id"

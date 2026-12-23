@@ -139,11 +139,23 @@ internal static class NavigationPolicy
         return canonicalAddress.Length != 0;
     }
 
+    public static bool TryGetDiscoveryAddress(string address, out Guid? source)
+    {
+        source = null;
+        var trimmed = address.Trim();
+        const string prefix = ActrDiscoveryAddress + "/";
+        if (!trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return trimmed.Equals(ActrDiscoveryAddress, StringComparison.OrdinalIgnoreCase);
+        if (Guid.TryParseExact(trimmed[prefix.Length..], "D", out var id))
+            source = id;
+        return true;
+    }
+
     public static bool TryGetSystemPageAddress(string address, out string canonicalAddress)
     {
-        if (string.Equals(address.Trim(), ActrDiscoveryAddress, StringComparison.OrdinalIgnoreCase))
+        if (TryGetDiscoveryAddress(address, out var source))
         {
-            canonicalAddress = ActrDiscoveryAddress;
+            canonicalAddress = source is Guid id ? $"{ActrDiscoveryAddress}/{id:D}" : ActrDiscoveryAddress;
             return true;
         }
 

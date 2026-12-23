@@ -67,4 +67,17 @@ class RealmTabTargetPolicyTest {
         assertEquals(realmName, target)
         assertFalse(target == "web-tab")
     }
+
+    @Test
+    fun aHistoryRestoreKeepsTheTabItStartedFrom() {
+        val target = RealmTabTargetPolicy.targetTabId(
+            active = guestTab("web-tab", tabAddress = "https://example.com/page"),
+            realmName = realmName,
+            address = address,
+            restoreTabId = "web-tab",
+            freshTabId = { "fresh-tab" },
+        )
+
+        assertEquals("web-tab", target)
+    }
 }

@@ -5,6 +5,7 @@ struct WebTabNavigationState: Equatable {
     var isLoading = false
     var canGoBack = false
     var canGoForward = false
+    var hasOnlySecureContent: Bool? = nil
 }
 
 extension BrowserViewModel {
@@ -81,6 +82,10 @@ extension BrowserViewModel {
 
     func handleWebLoadingChanged(tabId: UUID, isLoading: Bool) {
         updateWebNavigationState(tabId) { $0.isLoading = isLoading }
+    }
+
+    func handleWebSecureContentChanged(tabId: UUID, hasOnlySecureContent: Bool?) {
+        updateWebNavigationState(tabId) { $0.hasOnlySecureContent = hasOnlySecureContent }
     }
 
     func handleWebNavigationStateChanged(tabId: UUID, canGoBack: Bool, canGoForward: Bool) {

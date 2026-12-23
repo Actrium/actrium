@@ -33,7 +33,10 @@ public struct RealmDiscoveryTab: Codable, Sendable {
     public let title: String
     public let realm: String
 
-    public init(tabId: UUID, bindingId: UUID, title: String, realm: String) {
+    public let initialSource: Bool
+
+    public init(tabId: UUID, bindingId: UUID, title: String, realm: String, initialSource: Bool = false) {
+        self.initialSource = initialSource
         self.tabId = tabId
         self.bindingId = bindingId
         self.title = title

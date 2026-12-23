@@ -78,21 +78,29 @@ struct WebTabRepresentable: UIViewRepresentable {
             let viewModel = self.viewModel
             let historyVM = self.historyVM
 
-            holder.onNavigationFinished = { [weak viewModel, weak historyVM] url, title in
+            holder.onNavigationFinished = { [weak viewModel, weak historyVM, weak holder] url, title in
                 guard let viewModel else { return }
                 let updated = viewModel.handleWebNavigationFinished(
                     tabId: tabId,
                     url: url,
                     title: title
                 )
+                viewModel.handleWebSecureContentChanged(
+                    tabId: tabId,
+                    hasOnlySecureContent: holder?.webView.hasOnlySecureContent
+                )
                 if let historyVM, let updated, let url {
                     historyVM.recordVisit(tab: updated)
                 }
             }
 
-            holder.onURLChanged = { [weak viewModel] url in
+            holder.onURLChanged = { [weak viewModel, weak holder] url in
                 guard let viewModel, let url else { return }
                 viewModel.handleWebURLChanged(tabId: tabId, url: url)
+                viewModel.handleWebSecureContentChanged(
+                    tabId: tabId,
+                    hasOnlySecureContent: holder?.webView.hasOnlySecureContent
+                )
             }
 
             holder.onLoadingStateChanged = { [weak viewModel] isLoading in

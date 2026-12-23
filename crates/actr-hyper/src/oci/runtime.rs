@@ -231,6 +231,7 @@ impl Container {
         owner.lock_shared()?;
         let launch = Launch {
             runtime: host.syd_oci.clone(),
+            standard_cuda: standard_cuda(capabilities).then(|| host.package_sha256.clone()),
             bundle: directory.clone(),
             cgroup: cgroup.clone(),
             instance,
@@ -370,6 +371,10 @@ impl Container {
     }
 }
 
+fn standard_cuda(caps: &[String]) -> bool {
+    caps.iter().any(|c| c == actr_pack::oci::GPU_CUDA)
+}
+
 fn bundle(
     host: &OciRuntimeConfig,
     workload: &OciWorkloadDescriptor,
@@ -382,6 +387,7 @@ fn bundle(
     let gid = unsafe { libc::getegid() };
     let ipc_dir = dir.join("ipc");
     let mount = |destination: &str, kind: &str, source: &Path, options: &[&str]| json!({"destination": destination, "type": kind, "source": source, "options": options});
+    let gpu = standard_cuda(capabilities);
     let mut mounts = vec![
         mount(
             "/proc",
@@ -408,6 +414,50 @@ fn bundle(
             &["bind", "ro", "nosuid", "nodev", "noexec"],
         ),
     ];
+    if gpu {
+        use actr_config::standard_cuda::{DEVICES, ROOT, release};
+        let assets = release(&host.package_sha256)?;
+        mounts.retain(|m| m["destination"] != "/tmp");
+        mounts.push(mount(
+            "/tmp",
+            "tmpfs",
+            Path::new("tmpfs"),
+            &["nosuid", "nodev", "mode=1777", "size=4g"],
+        ));
+        mounts.push(mount(
+            "/dev/shm",
+            "tmpfs",
+            Path::new("shm"),
+            &["nosuid", "nodev", "noexec", "mode=1777", "size=4g"],
+        ));
+        // A self-contained image needs no external runtime.
+        if assets.join("runtime").try_exists()? {
+            for name in ["usr", "opt", "etc"] {
+                actr_config::standard_cuda::check_directory(&assets.join("runtime").join(name))?;
+                mounts.push(mount(
+                    &format!("/{name}"),
+                    "bind",
+                    &assets.join("runtime").join(name),
+                    &["bind", "ro", "nosuid", "nodev"],
+                ));
+            }
+        }
+        mounts.push(mount(
+            "/run/driver",
+            "bind",
+            &Path::new(ROOT).join("driver"),
+            &["bind", "ro", "nosuid", "nodev"],
+        ));
+        for name in DEVICES {
+            let device = format!("/dev/{name}");
+            mounts.push(mount(
+                &device,
+                "bind",
+                Path::new(&device),
+                &["bind", "rw", "nosuid", "noexec"],
+            ));
+        }
+    }
     if let Some((data, write)) = data_grant(host, capabilities)? {
         mounts.push(mount(
             "/data",
@@ -427,6 +477,9 @@ fn bundle(
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>();
+    if gpu {
+        env.extend(["ACTR_OCI_STANDARD_CUDA=1", "CUDA_VISIBLE_DEVICES=0"].map(String::from));
+    }
     if !workload.env.contains_key("PATH") {
         env.push("PATH=/usr/bin:/bin".to_owned());
     }
@@ -464,7 +517,7 @@ fn bundle(
             "resources": {
                 "memory": {"limit": host.memory_limit_bytes},
                 "unified": unified,
-                "cpu":{"quota":100000,"period":100000}, "pids":{"limit":64}
+                "cpu":{"quota":100000,"period":100000}, "pids":{"limit":if gpu {1024} else {64}}
             },
             "devices": []
         }
@@ -483,6 +536,11 @@ pub(super) fn data_grant(
         .any(|capability| capability == DATA_READ_ONLY);
     if !write && !read {
         return Ok(None);
+    }
+    if read && !write && host.data.is_none() && standard_cuda(capabilities) {
+        let data = actr_config::standard_cuda::release(&host.package_sha256)?.join("data");
+        actr_config::standard_cuda::check_directory(&data)?;
+        return Ok(Some((data, false)));
     }
     let grant = host
         .data

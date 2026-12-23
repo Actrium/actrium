@@ -1075,6 +1075,43 @@ mod tests {
     }
 
     #[test]
+    fn cuda_is_independent_of_storage_and_application_environment() {
+        use crate::oci::{DATA_READ_ONLY, DATA_READ_WRITE, GPU_CUDA, validate_oci_manifest};
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = image_fixture(dir.path(), format!("sha256:{}", "a".repeat(64)));
+        m.host.required_capabilities = vec![GPU_CUDA.into()];
+        m.workload
+            .oci
+            .as_mut()
+            .unwrap()
+            .env
+            .insert("RENDER_SAMPLES".into(), "64".into());
+        validate_oci_manifest(&m).unwrap();
+        for data in [DATA_READ_ONLY, DATA_READ_WRITE] {
+            m.host.required_capabilities.push(data.into());
+            validate_oci_manifest(&m).unwrap();
+            m.host.required_capabilities.pop();
+        }
+        for key in [
+            "CUDA_VISIBLE_DEVICES",
+            "NVIDIA_VISIBLE_DEVICES",
+            "NVIDIA_DRIVER_CAPABILITIES",
+            "ACTR_OCI_STANDARD_CUDA",
+        ] {
+            m.workload
+                .oci
+                .as_mut()
+                .unwrap()
+                .env
+                .insert(key.into(), "all".into());
+            assert!(validate_oci_manifest(&m).is_err());
+            m.workload.oci.as_mut().unwrap().env.remove(key);
+        }
+        m.host.required_capabilities.push(GPU_CUDA.into());
+        assert!(validate_oci_manifest(&m).is_err());
+    }
+
+    #[test]
     fn verifies_the_same_snapshot_and_registers_its_signed_manifest() {
         let folder = tempfile::tempdir().unwrap();
         let key = SigningKey::from_bytes(&[7; 32]);

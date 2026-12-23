@@ -93,6 +93,9 @@ struct PhoneTabListView: View {
         activeGrid
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(ActriumTheme.workspaceBackground.ignoresSafeArea())
+            .onAppear {
+                viewModel.refreshBookmarks()
+            }
             .onChange(of: viewModel.tabGroups.map(\.id)) { _, groupIds in
                 if let selectedGroupId, !groupIds.contains(selectedGroupId) {
                     self.selectedGroupId = nil
@@ -718,6 +721,10 @@ struct PhoneTabCardView: View {
                         Image(uiImage: snapshot)
                             .resizable()
                             .scaledToFill()
+                    } else if tab.isPhoneStartPage {
+                        PhoneStartPageCardPreview(
+                            bookmarks: Array(viewModel.bookmarks.prefix(24))
+                        )
                     } else {
                         ActriumTheme.tabContentBackground
                     }
@@ -834,6 +841,37 @@ private struct BookmarkRow: View {
         .buttonStyle(.plain)
     }
 }
+
+/// Scaled-down preview of the phone start page for New Tab cards in the
+/// tab switcher. `PhoneStartPageView` is pure SwiftUI (no WKWebView or RN
+/// root view), so `captureTabSnapshot` has no UIKit surface to snapshot.
+private struct PhoneStartPageCardPreview: View {
+    let bookmarks: [AppleBrowserBookmarkItem]
+
+    private static let virtualWidth: CGFloat = 390
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(geometry.size.width, 1)
+            let height = max(geometry.size.height, 1)
+            let scale = width / Self.virtualWidth
+            let virtualHeight = height / max(scale, 0.01)
+
+            PhoneStartPageView(
+                bookmarks: bookmarks,
+                historyItems: [],
+                onOpen: { _ in }
+            )
+            .padding(.top, 12)
+            .frame(width: Self.virtualWidth, height: virtualHeight, alignment: .top)
+            .background(ActriumTheme.workspaceBackground)
+            .scaleEffect(scale, anchor: .topLeading)
+            .frame(width: width, height: height, alignment: .topLeading)
+            .clipped()
+        }
+    }
+}
+
 struct PhoneBrowserView: View {
     let tab: Tab
     @ObservedObject var viewModel: BrowserViewModel

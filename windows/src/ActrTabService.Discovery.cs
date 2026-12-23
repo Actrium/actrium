@@ -42,6 +42,29 @@ internal sealed partial class ActrTabService
         }
     }
 
+    internal bool CanAssessBadge
+    {
+        get
+        {
+            if (realm.Profile.verifier is null) return false;
+            try { return ActrRealmService.DeclaresService(front.Launch); }
+            catch (System.Text.Json.JsonException error)
+            {
+                System.Diagnostics.Trace.TraceWarning("Cannot read the badge Service declaration: {0}", error.Message);
+                return false;
+            }
+        }
+    }
+
+    internal async Task<(ActrDiscoveryConnection, ActrDiscoveryAssurance)> BadgeAsync(CancellationToken cancellation)
+    {
+        RequireCurrentTrust();
+        var service = await ConnectAsync(cancellation).ConfigureAwait(false);
+        var result = await service.BadgeAsync(cancellation).ConfigureAwait(false);
+        RequireCurrentTrust();
+        return result;
+    }
+
     public async Task<ActrDiscoveryAssurance> ReviewAsync(ActrDiscoverySnapshot snapshot, CancellationToken cancellation)
     {
         RequireCurrentTrust();
