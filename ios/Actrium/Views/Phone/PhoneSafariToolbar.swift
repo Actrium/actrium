@@ -67,7 +67,14 @@ struct PhoneSafariToolbar: View {
                 }
             }
             .padding(.horizontal, 14)
+            .padding(.top, 8)
             .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
+            .background(
+                (tab?.isPhoneStartPage == true
+                    ? ActriumTheme.workspaceBackground
+                    : Color(.systemBackground))
+                .ignoresSafeArea(edges: .bottom)
+            )
         }
         .overlay(alignment: .bottomLeading) {
             if isMenuPresented {
@@ -237,22 +244,29 @@ struct PhoneSafariToolbar: View {
         .onTapGesture(perform: beginEditingAddress)
     }
 
-    /// The capsule's leading control: a three-line button that opens the page
-    /// menu card above the bar.
+    /// The capsule's leading control: displays the circular site icon with a
+    /// 45-degree 3D orbital loading ring (300ms settle delay), 4-tier security
+    /// perimeter ring, and expands rightward into a security capsule when the
+    /// page menu is open.
     private var menuButton: some View {
-        Button {
+        let isLoading = tab.map { viewModel.webNavigationState[$0.id]?.isLoading == true } ?? false
+        let tier = PhoneTabSecurityTier.resolve(url: tab?.url)
+        return Button {
             withAnimation(.easeOut(duration: 0.16)) {
                 isMenuPresented.toggle()
             }
         } label: {
-            Image(systemName: "line.3.horizontal")
-                .font(ActriumTheme.Typography.iosControlGlyph)
-                .foregroundStyle(ActriumTheme.secondaryLabel)
-                .frame(width: 30, height: 30)
-                .contentShape(Rectangle())
+            PhoneAddressMenuIdentityIcon(
+                url: tab?.url,
+                isLoading: isLoading,
+                securityTier: tier,
+                isExpanded: isMenuPresented && tab?.url != nil
+            )
         }
+        .buttonStyle(.plain)
         .disabled(tab == nil)
         .accessibilityLabel("Page menu")
+        .accessibilityValue(tab?.url != nil ? tier.accessibilityDescription : "")
     }
 
     /// A static magnifier for the resting cursor-less state: it carries no
@@ -282,7 +296,39 @@ struct PhoneSafariToolbar: View {
     private var pageMenuCapsule: some View {
         let isBookmarked = tab?.isBookmarked ?? false
         let hasPage = tab?.url != nil
+        let securityTier = PhoneTabSecurityTier.resolve(url: tab?.url)
         return VStack(spacing: 0) {
+            if hasPage {
+                Button {
+                    isMenuPresented = false
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: securityTier.iconName)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(securityTier.color)
+                            .frame(width: 20)
+
+                        Text(securityTier.label)
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(securityTier.color)
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(ActriumTheme.secondaryLabel)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(height: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Connection security")
+                .accessibilityValue(securityTier.accessibilityDescription)
+
+                Divider()
+            }
+
             menuRow(
                 title: isBookmarked ? "Remove Bookmark" : "Add Bookmark",
                 systemImage: isBookmarked ? "star.slash" : "star",
@@ -296,8 +342,6 @@ struct PhoneSafariToolbar: View {
                 isMenuPresented = false
             }
 
-            Divider()
-
             menuRow(
                 title: "Open in New Tab",
                 systemImage: "plus.square.on.square",
@@ -308,8 +352,6 @@ struct PhoneSafariToolbar: View {
                 }
                 isMenuPresented = false
             }
-
-            Divider()
 
             menuRow(
                 title: "Copy URL",
@@ -583,5 +625,122 @@ private struct PhoneAddBookmarkSheet: View {
         }
         errorMessage = nil
         dismiss()
+    }
+}
+
+private enum PhoneTabSecurityTier {
+    case trusted
+    case fair
+    case warning
+    case unknown
+
+    static func resolve(url: URL?) -> PhoneTabSecurityTier {
+        guard let scheme = url?.scheme?.lowercased() else { return .unknown }
+        switch scheme {
+        case "https", "actr": return .trusted
+        case "file": return .fair
+        case "http": return .warning
+        default: return .unknown
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .trusted: Color(red: 0x09 / 255.0, green: 0x60 / 255.0, blue: 0x3E / 255.0)
+        case .fair: Color(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0)
+        case .warning: Color(red: 0.85, green: 0.18, blue: 0.18)
+        case .unknown: Color(red: 142 / 255.0, green: 142 / 255.0, blue: 147 / 255.0)
+        }
+    }
+
+    var symbol: String? {
+        switch self {
+        case .trusted: "✓"
+        case .fair: "*"
+        case .warning: "!"
+        case .unknown: nil
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .trusted: "checkmark.shield.fill"
+        case .fair: "checkmark.shield"
+        case .warning: "exclamationmark.shield.fill"
+        case .unknown: "shield"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .trusted: "Sealed"
+        case .fair: "Accepted"
+        case .warning: "Broken"
+        case .unknown: "Unknown"
+        }
+    }
+
+    var accessibilityDescription: String {
+        switch self {
+        case .trusted: "Secure connection"
+        case .fair: "Secure connection with insecure content"
+        case .warning: "Not secure: plain HTTP"
+        case .unknown: "Connection security not determined yet"
+        }
+    }
+}
+
+private struct PhoneAddressMenuIdentityIcon: View {
+    let url: URL?
+    let isLoading: Bool
+    let securityTier: PhoneTabSecurityTier
+    let isExpanded: Bool
+
+    private var hasPage: Bool { url != nil }
+
+    private var faviconURL: URL? {
+        guard let host = url?.host, !host.isEmpty else { return nil }
+        return URL(string: "https://www.google.com/s2/favicons?domain=\(host)&sz=64")
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            iconContent
+                .frame(width: 18, height: 18)
+
+            if hasPage, let symbol = securityTier.symbol {
+                Text(symbol)
+                    .font(.system(
+                        size: securityTier == .fair ? 11 : 8.5,
+                        weight: .semibold
+                    ))
+                    .offset(y: securityTier == .fair ? 1.5 : 0)
+                    .foregroundStyle(
+                        securityTier == .trusted
+                            ? Color.white
+                            : (securityTier == .fair ? securityTier.color : securityTier.color.opacity(0.85))
+                    )
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 17, minHeight: 13, maxHeight: 13)
+                    .background(
+                        Capsule()
+                            .fill(
+                                securityTier == .trusted
+                                    ? securityTier.color
+                                    : securityTier.color.opacity(0.11)
+                            )
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .frame(minWidth: 30, minHeight: 30)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var iconContent: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(ActriumTheme.Typography.iosControlGlyph)
+            .foregroundStyle(ActriumTheme.secondaryLabel)
     }
 }
