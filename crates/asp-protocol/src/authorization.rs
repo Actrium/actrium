@@ -182,7 +182,6 @@ impl DirectDeploymentApproval {
             && assignment.public_https.is_empty()
             && assignment.streaming_https.is_empty()
             && assignment.http_terminals.is_empty()
-            && !assignment.open_join
             && assignment.generate_peer_acl
     }
 }
@@ -362,7 +361,8 @@ mod tests {
     }
 
     #[test]
-    fn direct_deployment_approval_rejects_open_join_and_missing_peer_acl() -> anyhow::Result<()> {
+    fn direct_deployment_approval_allows_open_join_and_rejects_missing_peer_acl()
+    -> anyhow::Result<()> {
         use ed25519_dalek::SigningKey;
 
         let pool = Uuid::from_u128(1);
@@ -461,7 +461,7 @@ mod tests {
         };
         assert!(approval.matches_assignment(&assignment));
         assignment.open_join = true;
-        assert!(!approval.matches_assignment(&assignment));
+        assert!(approval.matches_assignment(&assignment));
         assignment.open_join = false;
         assignment.generate_peer_acl = false;
         assert!(!approval.matches_assignment(&assignment));

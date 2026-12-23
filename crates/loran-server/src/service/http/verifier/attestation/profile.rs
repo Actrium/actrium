@@ -2,9 +2,7 @@
 //! Issuer database at registration, before signing, and on every live read.
 use actr_protocol::{
     KeyStatus, RealmSigningKeys,
-    app_profile::{
-        AppPackageSelection, AppProfile, AppStatus, MAX_APP_PROFILE_BYTES, MembershipMode,
-    },
+    app_profile::{AppPackageSelection, AppProfile, AppStatus, MAX_APP_PROFILE_BYTES},
     signed_json,
     verifier::{compute::execution::Deployment, hash_bytes},
 };
@@ -117,9 +115,8 @@ async fn verify_current(
             && profile.provider.id == domain
             && profile.issuer.url == issuer_url
             && profile.sequence == deployment.profile_sequence
-            && profile.app.status == AppStatus::Active
-            && profile.policy.membership == MembershipMode::InviteOnly,
-        "wrong Realm signer, provider, sequence or membership"
+            && profile.app.status == AppStatus::Active,
+        "wrong Realm signer, provider or sequence"
     );
     {
         let verifier = profile

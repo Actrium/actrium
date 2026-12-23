@@ -616,8 +616,7 @@ impl<'a> VerifiedRelease<'a> {
             profile.schema == APP_PROFILE_SCHEMA
                 && profile.app.name == deployment.realm
                 && profile.sequence == deployment.profile_sequence
-                && profile.app.status == AppStatus::Active
-                && profile.policy.membership == MembershipMode::InviteOnly,
+                && profile.app.status == AppStatus::Active,
             "unapproved Profile sequence or admission policy"
         );
         release.verify_selection(
@@ -704,7 +703,7 @@ impl CommittedProfile<'_> {
                 && d.service_href == source.href
                 && serde_json::to_value(&d.package)? == serde_json::to_value(&release.package)?
                 && Resources::from_deployment(d) == release.resources
-                && !d.open_join
+                && d.open_join == (self.profile.policy.membership == MembershipMode::Open)
                 && d.generate_peer_acl
                 && d.public_https.is_empty()
                 && d.streaming_https.is_empty()
@@ -1398,6 +1397,69 @@ files = [{{ path = "cache.proto", fingerprint = "semantic:synthetic" }}]
             release
                 .verify_committed_profile(&raw, &compute, &signature, NOW + 86_400_001)
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn open_profile_matches_only_open_join_assignment() {
+        let signed = fixture().0.sign(&operator()).unwrap();
+        let release = verify(&signed).unwrap();
+        let (invite_raw, keys, invite_compute, invite_task) = profile_fixture(release.release());
+        let mut mismatched_invite = invite_task.clone();
+        mismatched_invite.open_join = true;
+        let invite_committed = release
+            .verify_committed_profile(
+                &invite_raw,
+                &invite_compute,
+                &deployment_sig(&invite_compute),
+                NOW,
+            )
+            .unwrap();
+        assert!(
+            invite_committed
+                .verify_deployment(
+                    &mismatched_invite,
+                    invite_compute.service,
+                    invite_compute.pool
+                )
+                .is_err()
+        );
+
+        let mut open_doc: serde_json::Value = serde_json::from_slice(&invite_raw).unwrap();
+        open_doc["policy"]["membership"] = json!("open");
+        let realm_signer = SigningKey::from_bytes(&[7; 32]);
+        actr_protocol::app_profile::sign_document(&mut open_doc, "realm-1", &realm_signer);
+        let open_raw = serde_json::to_vec(&open_doc).unwrap();
+        let mut open_compute = invite_compute.clone();
+        open_compute.profile = hash_bytes(&open_raw);
+        let open_sig = deployment_sig(&open_compute);
+        let mut open_task = invite_task.clone();
+        open_task.realm_profile = Some(String::from_utf8(open_raw.clone()).unwrap());
+        open_task.open_join = false;
+        let open_profile = release
+            .verify_profile(
+                &open_raw,
+                &keys,
+                "provider.example",
+                &open_compute,
+                &open_sig,
+                NOW,
+            )
+            .unwrap();
+        assert!(
+            open_profile
+                .verify_deployment(&open_task, open_compute.service, open_compute.pool)
+                .is_err()
+        );
+        open_task.open_join = true;
+        open_profile
+            .verify_deployment(&open_task, open_compute.service, open_compute.pool)
+            .unwrap();
+        open_task.generate_peer_acl = false;
+        assert!(
+            open_profile
+                .verify_deployment(&open_task, open_compute.service, open_compute.pool)
+                .is_err()
         );
     }
 
