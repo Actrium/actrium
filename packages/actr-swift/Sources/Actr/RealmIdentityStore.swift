@@ -14,8 +14,15 @@ public final class RealmIdentityStore: @unchecked Sendable {
     public init() throws {
         let support = try FileManager.default.url(for: .applicationSupportDirectory,
             in: .userDomainMask, appropriateFor: nil, create: true)
+        let bundleId = Bundle.main.bundleIdentifier ?? "io.actrium.sdk"
+        #if os(macOS)
+        directory = support
+            .appendingPathComponent(bundleId, isDirectory: true)
+            .appendingPathComponent("ActrRealmIdentities", isDirectory: true)
+        #else
         directory = support.appendingPathComponent("ActrRealmIdentities", isDirectory: true)
-        service = (Bundle.main.bundleIdentifier ?? "io.actrium.sdk") + ".realm-client"
+        #endif
+        service = bundleId + ".realm-client"
     }
 
     // Tests use isolated installation sandboxes and Keychain namespaces.
@@ -52,25 +59,108 @@ public final class RealmIdentityStore: @unchecked Sendable {
         return directory.appendingPathComponent(digest + ".identity")
     }
 
-    private func query(_ installation: String, _ realm: String) -> [String: Any] {
+    private func query(_ installation: String, _ realm: String, useDataProtection: Bool) -> [String: Any] {
         let digest = SHA256.hash(data: Data(realm.utf8)).map { String(format: "%02x", $0) }.joined()
-        return [kSecClass as String: kSecClassGenericPassword,
+        var attributes: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: installation + "." + digest,
-            kSecAttrSynchronizable as String: false]
+            kSecAttrSynchronizable as String: false,
+        ]
+        #if os(macOS)
+        if useDataProtection {
+            attributes[kSecUseDataProtectionKeychain as String] = true
+        }
+        #endif
+        return attributes
     }
 
-    private func read(_ installation: String, _ realm: String) throws -> Data? {
-        var request = query(installation, realm)
+    private func readItem(_ installation: String, _ realm: String, useDataProtection: Bool) -> (OSStatus, Data?) {
+        var request = query(installation, realm, useDataProtection: useDataProtection)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data, data.count == 32 else {
+        return (status, result as? Data)
+    }
+
+    private func addItem(_ seed: Data, _ installation: String, _ realm: String, useDataProtection: Bool) -> OSStatus {
+        var attributes = query(installation, realm, useDataProtection: useDataProtection)
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        attributes[kSecValueData as String] = seed
+        return SecItemAdd(attributes as CFDictionary, nil)
+    }
+
+    private func validateSeed(_ data: Data?) throws -> Data {
+        guard let data, data.count == 32 else {
             throw RealmMembershipError.KeyUnavailable
         }
         return data
+    }
+
+    private func read(_ installation: String, _ realm: String) throws -> Data? {
+        #if os(macOS)
+        // Prefer the Data Protection Keychain so signed builds do not trigger
+        // Legacy Login Keychain password prompts when the code signature changes.
+        let (status, data) = readItem(installation, realm, useDataProtection: true)
+        switch status {
+        case errSecSuccess:
+            return try validateSeed(data)
+        case errSecItemNotFound:
+            let (legacyStatus, legacyData) = readItem(installation, realm, useDataProtection: false)
+            switch legacyStatus {
+            case errSecSuccess:
+                let seed = try validateSeed(legacyData)
+                let migrateStatus = addItem(seed, installation, realm, useDataProtection: true)
+                switch migrateStatus {
+                case errSecSuccess, errSecDuplicateItem, errSecMissingEntitlement:
+                    return seed
+                default:
+                    throw RealmMembershipError.KeyUnavailable
+                }
+            case errSecItemNotFound:
+                return nil
+            default:
+                throw RealmMembershipError.KeyUnavailable
+            }
+        case errSecMissingEntitlement:
+            let (legacyStatus, legacyData) = readItem(installation, realm, useDataProtection: false)
+            switch legacyStatus {
+            case errSecSuccess:
+                return try validateSeed(legacyData)
+            case errSecItemNotFound:
+                return nil
+            default:
+                throw RealmMembershipError.KeyUnavailable
+            }
+        default:
+            throw RealmMembershipError.KeyUnavailable
+        }
+        #else
+        let (status, data) = readItem(installation, realm, useDataProtection: true)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else {
+            throw RealmMembershipError.KeyUnavailable
+        }
+        return try validateSeed(data)
+        #endif
+    }
+
+    private func add(_ seed: Data, _ installation: String, _ realm: String) throws {
+        let status = addItem(seed, installation, realm, useDataProtection: true)
+        switch status {
+        case errSecSuccess, errSecDuplicateItem:
+            return
+        #if os(macOS)
+        case errSecMissingEntitlement:
+            let legacyStatus = addItem(seed, installation, realm, useDataProtection: false)
+            guard legacyStatus == errSecSuccess || legacyStatus == errSecDuplicateItem else {
+                throw RealmMembershipError.KeyUnavailable
+            }
+        #endif
+        default:
+            throw RealmMembershipError.KeyUnavailable
+        }
     }
 
     /// Persist before exchanging an invite. Errors never replace an existing key.
@@ -84,13 +174,7 @@ public final class RealmIdentityStore: @unchecked Sendable {
                     throw RealmMembershipError.KeyUnavailable
                 }
                 let key = Curve25519.Signing.PrivateKey()
-                var attributes = query(installation, realm)
-                attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-                attributes[kSecValueData as String] = key.rawRepresentation
-                let status = SecItemAdd(attributes as CFDictionary, nil)
-                guard status == errSecSuccess || status == errSecDuplicateItem else {
-                    throw RealmMembershipError.KeyUnavailable
-                }
+                try add(key.rawRepresentation, installation, realm)
             }
             guard var seed = try read(installation, realm) else { throw RealmMembershipError.KeyUnavailable }
             defer { seed.resetBytes(in: seed.startIndex..<seed.endIndex) }
@@ -111,10 +195,20 @@ public final class RealmIdentityStore: @unchecked Sendable {
     /// be revoked by its owner; resetting local storage is not server revocation.
     public func forgetForRejoin(realm: String) throws {
         try locked { installation in
-            let status = SecItemDelete(query(installation, realm) as CFDictionary)
+            let status = SecItemDelete(query(installation, realm, useDataProtection: true) as CFDictionary)
+            #if os(macOS)
+            guard status == errSecSuccess || status == errSecItemNotFound || status == errSecMissingEntitlement else {
+                throw RealmMembershipError.KeyUnavailable
+            }
+            let legacyStatus = SecItemDelete(query(installation, realm, useDataProtection: false) as CFDictionary)
+            guard legacyStatus == errSecSuccess || legacyStatus == errSecItemNotFound else {
+                throw RealmMembershipError.KeyUnavailable
+            }
+            #else
             guard status == errSecSuccess || status == errSecItemNotFound else {
                 throw RealmMembershipError.KeyUnavailable
             }
+            #endif
             if FileManager.default.fileExists(atPath: record(realm).path) {
                 try FileManager.default.removeItem(at: record(realm))
             }
