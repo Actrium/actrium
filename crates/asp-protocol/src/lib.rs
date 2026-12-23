@@ -4,6 +4,7 @@ pub mod accelerator;
 pub mod artifact;
 pub mod authorization;
 pub mod local;
+pub mod prepositioned;
 
 use std::collections::BTreeMap;
 
@@ -331,6 +332,8 @@ pub struct PendingApplicationDeployment {
 
 #[derive(Deserialize, Serialize)]
 pub struct ManagedInventory {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pool_packages: Vec<prepositioned::PoolPackage>,
     pub provider: String,
     pub pools: Vec<ManagedPool>,
     pub services: Vec<ManagedService>,
@@ -379,6 +382,8 @@ pub struct Deployment {
     pub signaling: String,
     pub ice_urls: Vec<String>,
     pub service_href: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_package_file: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, actr_protocol::managed_egress::ManagedActrBinding>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

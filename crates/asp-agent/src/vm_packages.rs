@@ -262,6 +262,44 @@ mod tests {
         (data, deployment)
     }
 
+    #[test]
+    fn prepositioned_archive_is_reverified_without_cache_fallback() -> Result<()> {
+        use crate::prepositioned::{inspect, stage};
+        use asp_protocol::prepositioned::Inspection;
+        let (bytes, d) = fixture();
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let f = root.join("model.actr");
+        let request = Inspection {
+            id: uuid::Uuid::new_v4(),
+            filename: "model.actr".into(),
+            publisher: "example.org".into(),
+            key: SigningKey::from_bytes(&[15; 32]).verifying_key().to_bytes(),
+        };
+        fs::write(&f, &bytes)?;
+        let m = inspect(root, &request)?;
+        assert_eq!(m.verify(&request)?.sha256, d.package.service.sha256);
+        assert!(stage(root, root, "model.actr", &d, 1).is_err());
+        let mut tampered = m.clone();
+        tampered.manifest.push(' ');
+        assert!(tampered.verify(&request).is_err());
+        let mut other = request.clone();
+        other.publisher = "other.example".into();
+        assert!(m.verify(&other).is_err());
+        let mut mismatch = d.clone();
+        mismatch.package.service.sha256 = "f".repeat(64);
+        assert!(stage(root, root, "model.actr", &mismatch, u64::MAX).is_err());
+        let pinned = stage(root, root, "model.actr", &d, u64::MAX)?;
+        fs::write(&f, b"bad")?;
+        assert_eq!(fs::read(&pinned)?, bytes);
+        assert!(stage(root, root, "model.actr", &d, u64::MAX).is_err());
+        fs::remove_file(&f)?;
+        assert!(stage(root, root, "model.actr", &d, u64::MAX).is_err());
+        std::os::unix::fs::symlink(pinned, &f)?;
+        assert!(stage(root, root, "model.actr", &d, u64::MAX).is_err());
+        Ok(())
+    }
+
     fn href(origin: &str, d: &Deployment) -> String {
         format!(
             "{origin}/actr/packages/artifact?sha256={}",

@@ -2,6 +2,7 @@ pub mod accelerator;
 pub(crate) mod authority;
 pub mod discovery;
 mod local_release;
+pub(crate) mod prepositioned;
 pub(crate) use local_release::FixedState;
 
 use std::{
@@ -303,6 +304,7 @@ impl Store {
              );",
         )?;
         accelerator::ensure_schema(&connection)?;
+        prepositioned::schema(&connection)?;
         for suffix in ["-wal", "-shm"] {
             let mut sidecar = path.as_os_str().to_os_string();
             sidecar.push(suffix);
@@ -1587,6 +1589,12 @@ impl Store {
                             "fixed Service task differs from its signed local placement"
                         );
                         Ok(())
+                    } else if let Some(r) = prepositioned::for_task(tx, pool, deployment)? {
+                        let grants = r.grants(&deployment.workload_config)?;
+                        deployment.public_https = grants.public_https;
+                        deployment.streaming_https = grants.streaming_https;
+                        deployment.http_terminals = grants.http_terminals;
+                        Ok(())
                     } else {
                         grant(deployment)
                     }
@@ -1683,6 +1691,11 @@ impl Store {
                         .context("invalid local manifest commitment")
                 })
                 .transpose()?;
+            let local_manifest = match local_manifest {
+                Some(hash) => Some(hash),
+                None => prepositioned::for_task(tx, pool, &task.deployment)?
+                    .map(|r| r.metadata.manifest_digest()),
+            };
             run(task, local_manifest)
         })
     }
@@ -3956,6 +3969,7 @@ mod tests {
             issuer: String::new(),
             signaling: String::new(),
             ice_urls: Vec::new(),
+            pool_package_file: None,
             service_href: String::new(),
             package_ref: None,
             dependencies: BTreeMap::new(),
@@ -5302,6 +5316,7 @@ mod tests {
                 issuer: "https://issuer.example".into(),
                 signaling: "wss://sig.example".into(),
                 ice_urls: vec![],
+                pool_package_file: None,
                 service_href: "https://pub.example/svc.actr".into(),
                 package_ref: None,
                 open_join: true,

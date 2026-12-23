@@ -33,6 +33,7 @@ use super::{
 };
 
 mod archive;
+mod prepositioned;
 mod upload;
 
 const RELEASES_PATH: &str = "/actr/packages/releases";
@@ -959,6 +960,7 @@ pub(in crate::service::http) fn distribution_router(config: &LoranConfig) -> Rou
 
 pub(super) fn routes() -> Router<Arc<AdminApiState>> {
     Router::new()
+        .merge(prepositioned::routes())
         .route(
             "/admin/api/publisher-signing-requests",
             get(list)

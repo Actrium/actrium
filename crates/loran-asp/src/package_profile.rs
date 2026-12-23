@@ -24,8 +24,17 @@ pub fn path(digest: &str) -> String {
 /// Derive the unsigned v1 document only from an already verified archive.
 pub fn document(file: &File, digest: &str) -> Result<(Value, String, String), PackError> {
     let (manifest, privacy, manifest_sha256) = read_verified(file)?;
-    let fields = profile_fields(&manifest, privacy.as_ref().map(|contract| &contract.egress));
-    let payload = json!({
+    let payload = from_manifest(&manifest, privacy.as_ref(), &manifest_sha256, digest);
+    Ok((payload, manifest.actr.publisher, manifest.signature.key_id))
+}
+pub(crate) fn from_manifest(
+    manifest: &actr_pack::ActrPackageManifest,
+    privacy: Option<&actr_pack::egress::PackagePrivacyContract>,
+    manifest_sha256: &str,
+    digest: &str,
+) -> Value {
+    let fields = profile_fields(manifest, privacy.map(|contract| &contract.egress));
+    json!({
         "kind": "actr.package.profile",
         "schema_version": 1,
         "package": {
@@ -34,8 +43,7 @@ pub fn document(file: &File, digest: &str) -> Result<(Value, String, String), Pa
         },
         "manifest_sha256": manifest_sha256,
         "fields": fields,
-    });
-    Ok((payload, manifest.actr.publisher, manifest.signature.key_id))
+    })
 }
 
 pub fn verify(

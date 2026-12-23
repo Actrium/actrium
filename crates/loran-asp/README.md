@@ -365,6 +365,45 @@ dependency edge. Managed WASM and OCI Services use their signed egress
 contracts and the assigned dependency Actr IDs to constrain outbound business
 calls.
 
+### Prepositioned OCI archives on ordinary VM pools
+
+Deploy the updated ASP Agent and workload binary on each participating VM
+before enabling the Loran UI. Use the standard systemd VM backend with an
+OCI host template, an enabled online pool and a configured AFP Publisher
+signing key. Use the separate operator approval flow below for confidential
+workloads with a protected launcher.
+
+1. Place the complete OCI archive signed by the AFP's current Publisher key
+   under `/data/actr/packages/`. Keep the directory and its parents under
+   operator control. Grant the Agent and workload accounts read access only.
+   Use a single regular file such as `qwen3-32b.actr`. Symlinks, hard links,
+   directories and absolute filenames are rejected.
+2. In Loran Admin open **Actr Publisher → 登记本地包**. Choose the VM pool,
+   enter the filename and select **校验文件**. The Agent checks the archive
+   using its enrolled connection and returns the signed manifest, signature,
+   required contract metadata, size and SHA-256. The image and model stay on
+   the VM. One inspection per pool is retained for up to an hour. Starting
+   another inspection on that pool replaces the pending one.
+3. Check the displayed type and digest against the intended release before
+   selecting **确认登记**. Loran verifies the metadata, signs the Package
+   Profile and records the binding. Repeat for other pools that hold that
+   archive. Keep the filename stable for each registered digest.
+4. Select the local Service in a managed application template. The HTTPS
+   reference `/actr/pool-packages/{sha256}` identifies a version. No route
+   serves the archive. Console receives the signed profile and pool IDs
+   through managed inventory. The filename travels only in the private
+   inspection and deployment flows.
+
+Each start copies the source through a pinned file descriptor to private
+workload storage, verifies that snapshot and uses it for launch. Allow space
+for the source, the private copy, temporary verification and OCI unpacking.
+The VM's package size limit and the workload storage budget must both cover
+the archive. A missing or altered source fails startup even when a previous
+copy exists. Restore the original signed file before retrying. To roll out a
+different digest, stage a separate file and update the template.
+
+### Operator-approved confidential releases
+
 A pool-local confidential Service can be prepared without a Front archive or
 model download on the ASP host. The protected management router accepts an
 operator-signed local release, its publisher-signed manifest and detached

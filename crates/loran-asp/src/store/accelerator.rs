@@ -427,6 +427,7 @@ mod tests {
             issuer: String::new(),
             signaling: String::new(),
             ice_urls: vec![],
+            pool_package_file: None,
             service_href: String::new(),
             package_ref: None,
             dependencies: Default::default(),
