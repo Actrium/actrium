@@ -3033,12 +3033,26 @@ extension BrowserViewModel {
         scheduleSaveTabs()
     }
 
-    /// What the address pill shows: the settled address, else the page title.
+    /// What the address pill shows at rest, mirroring macOS `displayText(for:)`:
+    /// - System pages (`about:`): their `about:` address.
+    /// - Start page: empty (the toolbar renders the placeholder instead).
+    /// - Web pages: the host with a leading `www.` stripped.
+    /// - ACTR instances and other guest apps: the tab title (instance name).
     func addressDisplayText(for tab: Tab) -> String {
-        if let url = tab.url, !url.absoluteString.isEmpty {
-            return url.absoluteString
+        if let systemType = tab.systemTabType {
+            return (tab.url ?? systemType.aboutURL).absoluteString
         }
-        return tab.title
+        if tab.isPhoneStartPage {
+            return ""
+        }
+        if tab.isWebPage, let url = tab.url {
+            let host = (url.host?.isEmpty == false ? url.host : nil) ?? url.absoluteString
+            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }
+        if !tab.title.isEmpty {
+            return tab.title
+        }
+        return tab.url?.absoluteString ?? ""
     }
 
     static func resolveAddress(_ input: String) -> URL? {
