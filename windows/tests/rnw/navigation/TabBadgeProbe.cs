@@ -6,10 +6,20 @@ internal static partial class Program
 {
     private static async Task VerifyTabBadgeAsync(Form form, BrowserTab tab)
     {
+        await Task.Delay(350);
+        VerifyActiveBadgeLayout(form, tab);
+        VerifySecurityOwnership();
+        await VerifyBadgeExpiryAsync();
+        await VerifyBadgeReconnectAsync();
+        await VerifyInvalidReportRecoveryAsync();
+        Console.WriteLine("[ok] Active tab capsule, address layout, hit testing and expiry");
+    }
+
+    private static void VerifyActiveBadgeLayout(Form form, BrowserTab tab)
+    {
         var toolbar = (BrowserToolbar)form.GetType().GetField("toolbar", PrivateInstance)!.GetValue(form)!;
         var strip = toolbar.TabStrip;
         var editor = (Control)typeof(BrowserToolbar).GetField("addressPanel", PrivateInstance)!.GetValue(toolbar)!;
-        await Task.Delay(350);
         var box = strip.ActiveIconBounds;
         if (box.IsEmpty || tab.SecurityState != State.Unknown)
             throw new InvalidOperationException("The local test document must have an unknown badge.");
@@ -17,6 +27,8 @@ internal static partial class Program
             typeof(BrowserTabStrip).GetMethod(method, PrivateInstance)!.Invoke(strip,
                 [new MouseEventArgs(button, 1, point.X, point.Y, 0)]);
         Mouse("OnMouseMove", MouseButtons.None, new Point(box.Left + 5, box.Top + 5));
+        VerifyBadgeSpacing(strip, editor, tab.Id, box);
+        strip.UpdateSecurityState(tab.Id, tab.SecurityState);
         var expanded = strip.ActiveIconBounds;
         if (expanded.Left != box.Left || expanded.Width <= box.Width || editor.Left < expanded.Right)
             throw new InvalidOperationException("The address editor overlaps the expanded badge.");
@@ -52,11 +64,29 @@ internal static partial class Program
             tab.IsShowingErrorPage = false;
             form.GetType().GetMethod("SyncTabStrip", PrivateInstance)!.Invoke(form, null);
         }
-        VerifySecurityOwnership();
-        await VerifyBadgeExpiryAsync();
-        await VerifyBadgeReconnectAsync();
-        await VerifyInvalidReportRecoveryAsync();
-        Console.WriteLine("[ok] Active tab capsule, address layout, hit testing and expiry");
+    }
+
+    private static void VerifyBadgeSpacing(BrowserTabStrip strip, Control editor, Guid id, Rectangle icon)
+    {
+        using var graphics = strip.CreateGraphics();
+        using var font = new Font(strip.Font.FontFamily, 7.5f, FontStyle.Bold);
+        var padding = BrowserTheme.Metrics.Scale(1, strip.DeviceDpi) + BrowserTheme.Metrics.Scale(8, strip.DeviceDpi);
+        (State State, string Label)[] labels =
+        [
+            (State.Trusted, "Safe"), (State.Fair, "Fair"), (State.Warning, "Alert"),
+            (State.Danger, "Danger"), (State.Unavailable, "Unavailable"), (State.Unknown, "Unknown")
+        ];
+        foreach (var (state, label) in labels)
+        {
+            strip.UpdateSecurityState(id, state);
+            var expanded = strip.ActiveIconBounds;
+            var width = TextRenderer.MeasureText(graphics, label, font, Size.Empty,
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            if (expanded.Left != icon.Left || expanded.Width != icon.Width + padding + width)
+                throw new InvalidOperationException($"{label} adds {expanded.Width - icon.Width - width}px of spacing, expected {padding}px.");
+            if (editor.Left < expanded.Right)
+                throw new InvalidOperationException($"The address editor covers {label}.");
+        }
     }
 
     private static void VerifySecurityOwnership()

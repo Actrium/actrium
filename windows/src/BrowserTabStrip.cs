@@ -39,6 +39,9 @@ internal sealed class BrowserTabStrip : Panel
     private long orbitStopAt;
     private bool pressedActiveIcon;
     private bool hoveredActiveIcon;
+    private (string Text, Font BaseFont, int Dpi, int Width)? measuredLabel;
+    private const TextFormatFlags BadgeTextFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter
+        | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
 
     public event EventHandler<BrowserTabRequestedEventArgs>? TabSelected;
     public event EventHandler<BrowserTabRequestedEventArgs>? TabCloseRequested;
@@ -539,14 +542,28 @@ internal sealed class BrowserTabStrip : Panel
         return new Rectangle(bounds.Left + Scale(active ? 50 : 6), bounds.Top + (bounds.Height - size) / 2, size, size);
     }
 
-    private int CapsuleWidth(BrowserTabSecurityState state) => Scale(state switch
+    private Font CreateBadgeFont() => new(Font.FontFamily, 7.5f, FontStyle.Bold);
+
+    private int MeasureLabel(string text)
     {
-        BrowserTabSecurityState.Unavailable => 92,
-        BrowserTabSecurityState.Unknown => 68,
-        BrowserTabSecurityState.Danger => 62,
-        BrowserTabSecurityState.Warning => 52,
-        _ => 50
-    });
+        if (measuredLabel is { } cached && cached.Text == text && cached.BaseFont == Font && cached.Dpi == DeviceDpi)
+            return cached.Width;
+
+        using var graphics = CreateGraphics();
+        using var font = CreateBadgeFont();
+        var width = TextRenderer.MeasureText(graphics, text, font, Size.Empty, BadgeTextFlags).Width;
+        measuredLabel = (text, Font, DeviceDpi, width);
+        return width;
+    }
+
+    private (Rectangle Bounds, Rectangle Label) BadgeLayout(Rectangle icon, string? text)
+    {
+        if (text is null) return (icon, Rectangle.Empty);
+
+        var label = new Rectangle(icon.Right + Scale(1), icon.Top, MeasureLabel(text), icon.Height);
+        var bounds = Rectangle.FromLTRB(icon.Left, icon.Top, label.Right + Scale(8), icon.Bottom);
+        return (bounds, label);
+    }
 
     // Painting, mouse input and the sibling address editor share the same geometry.
     public Rectangle ActiveIconBounds
@@ -555,10 +572,8 @@ internal sealed class BrowserTabStrip : Panel
         {
             var bounds = ActiveBounds;
             if (bounds.IsEmpty || ActiveHeader is not { } tab) return Rectangle.Empty;
-            var box = IconBox(bounds, true);
-            if (hoveredActiveIcon && !IsOrbitActive)
-                box.Width = CapsuleWidth(tab.SecurityState) + Scale(4);
-            return box;
+            var text = hoveredActiveIcon && !IsOrbitActive ? SecurityLabel(tab.SecurityState) : null;
+            return BadgeLayout(IconBox(bounds, true), text).Bounds;
         }
     }
 
@@ -569,42 +584,39 @@ internal sealed class BrowserTabStrip : Panel
         ActiveBoundsChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    private void DrawSecurityBadge(Graphics graphics, Rectangle iconBox, BrowserTabSecurityState state, Color ringColor)
+    {
+        var text = hoveredActiveIcon ? SecurityLabel(state) : null;
+        var (bounds, label) = BadgeLayout(iconBox, text);
+        var capsuleHeight = Scale(18);
+        var capsuleRect = new Rectangle(
+            bounds.Left + Scale(2),
+            bounds.Top + (bounds.Height - capsuleHeight) / 2,
+            text is null ? capsuleHeight : bounds.Width - 2 * Scale(2),
+            capsuleHeight);
+
+        using var capsulePath = RoundedCapsule(capsuleRect);
+        if (text is not null)
+        {
+            using var fill = new SolidBrush(Color.FromArgb(41, ringColor));
+            graphics.FillPath(fill, capsulePath);
+        }
+        using var stroke = new Pen(ringColor, Math.Max(1.3f, Scale(1) * 1.35f));
+        graphics.DrawPath(stroke, capsulePath);
+
+        if (text is not null)
+        {
+            using var badgeFont = CreateBadgeFont();
+            TextRenderer.DrawText(graphics, text, badgeFont, label, ringColor, BadgeTextFlags);
+        }
+    }
+
     private void DrawIdentity(Graphics graphics, BrowserTabHeader tab, Rectangle iconBox, bool active)
     {
         var orbiting = active && IsOrbitActive;
         var ringColor = TabSecurity.ColorFor(tab.SecurityState);
-        var expandedBadge = active && !orbiting && hoveredActiveIcon;
         if (active && !orbiting)
-        {
-            var capsuleHeight = Scale(18);
-            var capsuleWidth = expandedBadge ? CapsuleWidth(tab.SecurityState) : capsuleHeight;
-            var capsuleRect = new Rectangle(
-                iconBox.Left + Scale(2),
-                iconBox.Top + (iconBox.Height - capsuleHeight) / 2,
-                capsuleWidth,
-                capsuleHeight);
-
-            using var capsulePath = RoundedCapsule(capsuleRect);
-            if (expandedBadge)
-            {
-                using var fill = new SolidBrush(Color.FromArgb(41, ringColor));
-                graphics.FillPath(fill, capsulePath);
-            }
-            using var stroke = new Pen(ringColor, Math.Max(1.3f, Scale(1) * 1.35f));
-            graphics.DrawPath(stroke, capsulePath);
-
-            if (expandedBadge)
-            {
-                using var badgeFont = new Font(Font.FontFamily, 7.5f, FontStyle.Bold);
-                var labelRect = new Rectangle(
-                    iconBox.Left + Scale(19),
-                    capsuleRect.Top,
-                    Math.Max(0, capsuleRect.Right - (iconBox.Left + Scale(23))),
-                    capsuleRect.Height);
-                TextRenderer.DrawText(graphics, SecurityLabel(tab.SecurityState), badgeFont, labelRect, ringColor,
-                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-            }
-        }
+            DrawSecurityBadge(graphics, iconBox, tab.SecurityState, ringColor);
 
         if (orbiting)
             DrawOrbitalRing(graphics, iconBox, ringColor, frontLayer: false);
