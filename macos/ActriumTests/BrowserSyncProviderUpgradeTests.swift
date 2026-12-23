@@ -115,4 +115,108 @@ struct BrowserSyncProviderUpgradeTests {
         #expect(plan.routing == .blocked)
         #expect((plan.connectionPolicy?["classification"] as? String) == "authExpired")
     }
+
+    @Test("Migrates sync device ID from legacy defaults domain for both server and local-folder sync")
+    func migratesLegacyDeviceIdAcrossBothSyncPaths() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("actrium-sync-deviceid-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let newSuiteName = "io.actrium.macos.test.\(UUID().uuidString)"
+        let legacySuiteName = "io.actrium.legacy-test.\(UUID().uuidString)"
+        let newDefaults = try #require(UserDefaults(suiteName: newSuiteName))
+        let legacyDefaults = try #require(UserDefaults(suiteName: legacySuiteName))
+        defer {
+            newDefaults.removePersistentDomain(forName: newSuiteName)
+            legacyDefaults.removePersistentDomain(forName: legacySuiteName)
+        }
+
+        let expectedDeviceId = "device-legacy-primary-123"
+        legacyDefaults.set(expectedDeviceId, forKey: BrowserSyncCredentialsProvider.deviceIdKey)
+        #expect(newDefaults.string(forKey: BrowserSyncCredentialsProvider.deviceIdKey) == nil)
+
+        // Server sync path resolves credentials before any bookmark resolution.
+        let credentialsProvider = BrowserSyncCredentialsProvider(
+            userDefaults: newDefaults,
+            legacyUserDefaults: legacyDefaults
+        )
+        #expect(credentialsProvider.deviceIdentifier() == expectedDeviceId)
+        #expect(newDefaults.string(forKey: BrowserSyncCredentialsProvider.deviceIdKey) == expectedDeviceId)
+
+        // Local-folder settings store (both existing JSON and missing JSON) retains the same ID.
+        let existingSettingsURL = tempDir.appendingPathComponent("existing-provider.json")
+        let existingJSON = """
+        {
+          "version": 1,
+          "providerKind": "localFolder",
+          "localFolderRootPath": "\(tempDir.path)",
+          "scope": "default",
+          "deviceId": "\(expectedDeviceId)",
+          "savedAtUnixSeconds": 1700000000
+        }
+        """
+        try existingJSON.write(to: existingSettingsURL, atomically: true, encoding: .utf8)
+        let existingStore = BrowserSyncProviderSettingsStore(
+            fileURL: existingSettingsURL,
+            userDefaults: newDefaults,
+            legacyBookmarkDefaults: legacyDefaults,
+            deviceIdentifierProvider: { credentialsProvider.deviceIdentifier() }
+        )
+        #expect(existingStore.load().deviceId == expectedDeviceId)
+
+        let freshStore = BrowserSyncProviderSettingsStore(
+            fileURL: tempDir.appendingPathComponent("missing-provider.json"),
+            userDefaults: newDefaults,
+            legacyBookmarkDefaults: legacyDefaults,
+            deviceIdentifierProvider: { credentialsProvider.deviceIdentifier() }
+        )
+        #expect(freshStore.load().deviceId == expectedDeviceId)
+    }
+
+    @Test("Migrates legacy syncDeviceId alias from old defaults domain")
+    func migratesLegacyDeviceIdAliasFromOldDomain() throws {
+        let newSuiteName = "io.actrium.macos.test.\(UUID().uuidString)"
+        let legacySuiteName = "io.actrium.legacy-test.\(UUID().uuidString)"
+        let newDefaults = try #require(UserDefaults(suiteName: newSuiteName))
+        let legacyDefaults = try #require(UserDefaults(suiteName: legacySuiteName))
+        defer {
+            newDefaults.removePersistentDomain(forName: newSuiteName)
+            legacyDefaults.removePersistentDomain(forName: legacySuiteName)
+        }
+
+        let expectedDeviceId = "device-legacy-alias-456"
+        legacyDefaults.set(expectedDeviceId, forKey: BrowserSyncCredentialsProvider.legacyDeviceIdKey)
+
+        let credentialsProvider = BrowserSyncCredentialsProvider(
+            userDefaults: newDefaults,
+            legacyUserDefaults: legacyDefaults
+        )
+        #expect(credentialsProvider.deviceIdentifier() == expectedDeviceId)
+        #expect(newDefaults.string(forKey: BrowserSyncCredentialsProvider.deviceIdKey) == expectedDeviceId)
+    }
+
+    @Test("Does not overwrite an existing new-domain sync device ID")
+    func preservesExistingNewDomainDeviceId() throws {
+        let newSuiteName = "io.actrium.macos.test.\(UUID().uuidString)"
+        let legacySuiteName = "io.actrium.legacy-test.\(UUID().uuidString)"
+        let newDefaults = try #require(UserDefaults(suiteName: newSuiteName))
+        let legacyDefaults = try #require(UserDefaults(suiteName: legacySuiteName))
+        defer {
+            newDefaults.removePersistentDomain(forName: newSuiteName)
+            legacyDefaults.removePersistentDomain(forName: legacySuiteName)
+        }
+
+        let existingNewId = "device-new-domain-789"
+        newDefaults.set(existingNewId, forKey: BrowserSyncCredentialsProvider.deviceIdKey)
+        legacyDefaults.set("device-old-domain-000", forKey: BrowserSyncCredentialsProvider.deviceIdKey)
+        legacyDefaults.set("device-old-alias-000", forKey: BrowserSyncCredentialsProvider.legacyDeviceIdKey)
+
+        let credentialsProvider = BrowserSyncCredentialsProvider(
+            userDefaults: newDefaults,
+            legacyUserDefaults: legacyDefaults
+        )
+        #expect(credentialsProvider.deviceIdentifier() == existingNewId)
+        #expect(newDefaults.string(forKey: BrowserSyncCredentialsProvider.deviceIdKey) == existingNewId)
+    }
 }
