@@ -244,13 +244,14 @@ struct PhoneSafariToolbar: View {
         .onTapGesture(perform: beginEditingAddress)
     }
 
-    /// The capsule's leading control: displays the circular site icon with a
-    /// 45-degree 3D orbital loading ring (300ms settle delay), 4-tier security
-    /// perimeter ring, and expands rightward into a security capsule when the
-    /// page menu is open.
+    /// The capsule's leading control: displays the page menu glyph paired with
+    /// a compact symbol-only security capsule for pages with a resolved verdict.
     private var menuButton: some View {
-        let isLoading = tab.map { viewModel.webNavigationState[$0.id]?.isLoading == true } ?? false
-        let tier = PhoneTabSecurityTier.resolve(url: tab?.url)
+        let hasOnlySecureContent = tab.flatMap { viewModel.webNavigationState[$0.id]?.hasOnlySecureContent }
+        let tier = PhoneTabSecurityTier.resolve(
+            url: tab?.url,
+            hasOnlySecureContent: hasOnlySecureContent
+        )
         return Button {
             withAnimation(.easeOut(duration: 0.16)) {
                 isMenuPresented.toggle()
@@ -258,9 +259,7 @@ struct PhoneSafariToolbar: View {
         } label: {
             PhoneAddressMenuIdentityIcon(
                 url: tab?.url,
-                isLoading: isLoading,
-                securityTier: tier,
-                isExpanded: isMenuPresented && tab?.url != nil
+                securityTier: tier
             )
         }
         .buttonStyle(.plain)
@@ -296,33 +295,28 @@ struct PhoneSafariToolbar: View {
     private var pageMenuCapsule: some View {
         let isBookmarked = tab?.isBookmarked ?? false
         let hasPage = tab?.url != nil
-        let securityTier = PhoneTabSecurityTier.resolve(url: tab?.url)
+        let hasOnlySecureContent = tab.flatMap { viewModel.webNavigationState[$0.id]?.hasOnlySecureContent }
+        let securityTier = PhoneTabSecurityTier.resolve(
+            url: tab?.url,
+            hasOnlySecureContent: hasOnlySecureContent
+        )
         return VStack(spacing: 0) {
             if hasPage {
-                Button {
-                    isMenuPresented = false
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: securityTier.iconName)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(securityTier.color)
-                            .frame(width: 20)
+                HStack(spacing: 12) {
+                    Image(systemName: securityTier.iconName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(securityTier.color)
+                        .frame(width: 20)
 
-                        Text(securityTier.label)
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(securityTier.color)
+                    Text(securityTier.label)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(securityTier.color)
 
-                        Spacer()
-
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(ActriumTheme.secondaryLabel)
-                    }
-                    .padding(.horizontal, 16)
-                    .frame(height: 44)
-                    .contentShape(Rectangle())
+                    Spacer()
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .frame(height: 44)
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Connection security")
                 .accessibilityValue(securityTier.accessibilityDescription)
 
@@ -634,21 +628,34 @@ private enum PhoneTabSecurityTier {
     case warning
     case unknown
 
-    static func resolve(url: URL?) -> PhoneTabSecurityTier {
+    static func resolve(url: URL?, hasOnlySecureContent: Bool? = nil) -> PhoneTabSecurityTier {
         guard let scheme = url?.scheme?.lowercased() else { return .unknown }
         switch scheme {
-        case "https", "actr": return .trusted
-        case "file": return .fair
-        case "http": return .warning
-        default: return .unknown
+        case "https":
+            guard let hasOnlySecureContent else { return .unknown }
+            return hasOnlySecureContent ? .trusted : .fair
+        case "http":
+            return .warning
+        default:
+            // actr:// apps require a live Verifier assurance verdict before
+            // showing Sealed; report .unknown until live verdicts are wired.
+            return .unknown
         }
     }
 
     var color: Color {
         switch self {
         case .trusted: Color(red: 0x09 / 255.0, green: 0x60 / 255.0, blue: 0x3E / 255.0)
-        case .fair: Color(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0)
-        case .warning: Color(red: 0.85, green: 0.18, blue: 0.18)
+        case .fair: Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0, alpha: 1)
+                : UIColor(red: 0x38 / 255.0, green: 0x60 / 255.0, blue: 0x09 / 255.0, alpha: 1)
+        })
+        case .warning: Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 1.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1)
+                : UIColor(red: 0xC6 / 255.0, green: 0x28 / 255.0, blue: 0x28 / 255.0, alpha: 1)
+        })
         case .unknown: Color(red: 142 / 255.0, green: 142 / 255.0, blue: 147 / 255.0)
         }
     }
@@ -692,16 +699,9 @@ private enum PhoneTabSecurityTier {
 
 private struct PhoneAddressMenuIdentityIcon: View {
     let url: URL?
-    let isLoading: Bool
     let securityTier: PhoneTabSecurityTier
-    let isExpanded: Bool
 
     private var hasPage: Bool { url != nil }
-
-    private var faviconURL: URL? {
-        guard let host = url?.host, !host.isEmpty else { return nil }
-        return URL(string: "https://www.google.com/s2/favicons?domain=\(host)&sz=64")
-    }
 
     var body: some View {
         HStack(spacing: 5) {
