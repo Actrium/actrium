@@ -108,18 +108,55 @@ final class SubmitAddressWebNavigationTests: XCTestCase {
         )
         XCTAssertEqual(viewModel.addressDisplayText(for: untitledRealmTab), "actr://acme.com/k7m2q9xh")
 
-        // Web pages show the host with a leading "www." stripped.
+        // Web pages show the host with a leading "www." stripped (case-insensitively),
+        // preserving non-default ports, IPv6 brackets, and non-empty bare "www." hosts.
         let wwwWebTab = Tab(
             title: "Example Article",
             url: try XCTUnwrap(URL(string: "https://www.example.com/article"))
         )
         XCTAssertEqual(viewModel.addressDisplayText(for: wwwWebTab), "example.com")
 
+        let uppercaseWWWWebTab = Tab(
+            title: "Uppercase WWW",
+            url: try XCTUnwrap(URL(string: "https://WWW.Example.com/article"))
+        )
+        XCTAssertEqual(viewModel.addressDisplayText(for: uppercaseWWWWebTab), "Example.com")
+
+        let bareWWWWebTab = Tab(
+            title: "Bare WWW",
+            url: try XCTUnwrap(URL(string: "https://www./"))
+        )
+        XCTAssertEqual(viewModel.addressDisplayText(for: bareWWWWebTab), "www.")
+
         let plainWebTab = Tab(
             title: "Swift Docs",
             url: try XCTUnwrap(URL(string: "https://docs.swift.org/guide"))
         )
         XCTAssertEqual(viewModel.addressDisplayText(for: plainWebTab), "docs.swift.org")
+
+        let nonDefaultPortWebTab = Tab(
+            title: "Local Dev",
+            url: try XCTUnwrap(URL(string: "http://localhost:8080/app"))
+        )
+        XCTAssertEqual(viewModel.addressDisplayText(for: nonDefaultPortWebTab), "localhost:8080")
+
+        let defaultPortWebTab = Tab(
+            title: "Default Port",
+            url: try XCTUnwrap(URL(string: "https://example.com:443/app"))
+        )
+        XCTAssertEqual(viewModel.addressDisplayText(for: defaultPortWebTab), "example.com")
+
+        let ipv6WebTab = Tab(
+            title: "IPv6 Dev",
+            url: try XCTUnwrap(URL(string: "https://[::1]:8443/x"))
+        )
+        XCTAssertEqual(viewModel.addressDisplayText(for: ipv6WebTab), "[::1]:8443")
+
+        let ipv6DefaultPortWebTab = Tab(
+            title: "IPv6 Default",
+            url: try XCTUnwrap(URL(string: "https://[::1]/x"))
+        )
+        XCTAssertEqual(viewModel.addressDisplayText(for: ipv6DefaultPortWebTab), "[::1]")
 
         // System pages show their about: URL.
         let historyTab = Tab(
