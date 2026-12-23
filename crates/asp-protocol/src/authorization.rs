@@ -182,6 +182,8 @@ impl DirectDeploymentApproval {
             && assignment.public_https.is_empty()
             && assignment.streaming_https.is_empty()
             && assignment.http_terminals.is_empty()
+            && !assignment.open_join
+            && assignment.generate_peer_acl
     }
 }
 
@@ -356,6 +358,113 @@ mod tests {
         assert!(delivery.matches_start(&task));
         task.action = crate::Action::Stop;
         assert!(!delivery.matches_start(&task));
+        Ok(())
+    }
+
+    #[test]
+    fn direct_deployment_approval_rejects_open_join_and_missing_peer_acl() -> anyhow::Result<()> {
+        use ed25519_dalek::SigningKey;
+
+        let pool = Uuid::from_u128(1);
+        let service = Uuid::from_u128(2);
+        let archive = [7; 32];
+        let publisher = SigningKey::from_bytes(&[15; 32]).verifying_key().to_bytes();
+        let resources = crate::Resources::for_profile("actr.container/1");
+        let package = crate::Package {
+            name: "Service".into(),
+            profile: "actr.container/1".into(),
+            front: None,
+            publisher_id: None,
+            service: crate::Artifact {
+                sha256: hex::encode(archive),
+                actor_type: "test.example/service@1.0.0".into(),
+                public_key: STANDARD.encode(publisher),
+                key_id: actr_pack::compute_key_id(&publisher),
+            },
+        };
+        let mut assignment = crate::Deployment {
+            package: package.clone(),
+            realm: "app-1@test.example".into(),
+            issuer: "https://test.example/issuer".into(),
+            signaling: "wss://test.example/signal".into(),
+            ice_urls: vec![],
+            pool_package_file: None,
+            service_href: "https://test.example/service.actr".into(),
+            package_ref: Some("backend".into()),
+            dependencies: Default::default(),
+            public_https: Default::default(),
+            streaming_https: Default::default(),
+            http_terminals: Default::default(),
+            workload_config: Default::default(),
+            generate_peer_acl: true,
+            open_join: false,
+            profile_sequence: 1,
+            realm_profile: Some("approved fixture profile".into()),
+            cpu_millis: resources.cpu_millis,
+            memory_bytes: resources.memory_bytes,
+            storage_bytes: resources.storage_bytes,
+        };
+        let mut deployment = ComputeDeployment {
+            package_ref: "backend".into(),
+            realm: assignment.realm.clone(),
+            service,
+            pool,
+            release: [4; 32],
+            profile: hash_bytes(b"approved fixture profile"),
+            profile_sequence: 1,
+            archive,
+            manifest: [5; 32],
+            model: [6; 32],
+            guest: [8; 32],
+            reference: [9; 32],
+            hardware_profile: [10; 32],
+            inventory: [11; 32],
+            device: [12; 32],
+            launcher: SigningKey::from_bytes(&[13; 32]).verifying_key().to_bytes(),
+            verifier: SigningKey::from_bytes(&[14; 32]).verifying_key().to_bytes(),
+            generation: 1,
+        };
+        let release = crate::local::Release {
+            audience: "test.example".into(),
+            pool_id: pool,
+            service_id: service,
+            package_ref: deployment.package_ref.clone(),
+            issued_ms: 1,
+            generation: deployment.generation,
+            policy: actr_protocol::verifier::compute::POLICY_VERSION.into(),
+            public_only: true,
+            guest_log: false,
+            package,
+            size: 1 << 20,
+            resources,
+            manifest_sha256: hex::encode(deployment.manifest),
+            oci_sha256: hex::encode([18; 32]),
+            rpc_sha256: hex::encode([19; 32]),
+            model_sha256: hex::encode(deployment.model),
+            hardware_profile_sha256: hex::encode(deployment.hardware_profile),
+        };
+        deployment.release = release.digest()?;
+        let approval = DirectDeploymentApproval {
+            volume: FreshVolumeBinding {
+                pool_id: pool,
+                service_id: service,
+                agent_spki_sha256: [3; 32],
+                host_identity_sha256: [2; 32],
+                rootfs_sha256: [1; 32],
+                filesystem_uuid: Uuid::from_u128(3),
+                partition_uuid: Uuid::from_u128(4),
+                bytes: resources.storage_bytes,
+                free_bytes: resources.storage_bytes,
+            },
+            deployment,
+            release,
+        };
+        assert!(approval.matches_assignment(&assignment));
+        assignment.open_join = true;
+        assert!(!approval.matches_assignment(&assignment));
+        assignment.open_join = false;
+        assignment.generate_peer_acl = false;
+        assert!(!approval.matches_assignment(&assignment));
         Ok(())
     }
 }

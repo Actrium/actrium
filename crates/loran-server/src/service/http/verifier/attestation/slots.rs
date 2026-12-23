@@ -352,7 +352,7 @@ mod tests {
             "state":"pending","revision":owner.revision,"realm":realm,
             "application":{"signed_profile":profile},
             "deployment":{"package":package,"realm":realm,"realm_profile":profile,
-                "issuer":"","signaling":"","ice_urls":[],"service_href":"","open_join":false,
+                "issuer":"","signaling":"","ice_urls":[],"service_href":"","open_join":false,"generate_peer_acl":true,
                 "profile_sequence":1,"cpu_millis":1000,"memory_bytes":1024,"storage_bytes":1024}
         });
         let operation = json!({

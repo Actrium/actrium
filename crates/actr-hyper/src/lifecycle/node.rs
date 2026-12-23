@@ -3030,14 +3030,22 @@ impl Inner {
                 );
                 let timeout = Self::duplicate_wait_timeout(envelope.timeout_ms);
                 return Box::pin(async move {
-                    let result = Self::wait_for_inflight_duplicate(waiter, timeout).await;
+                    let result = match crate::verifier::dispatch(
+                        measured_rpc,
+                        Self::wait_for_inflight_duplicate(waiter, timeout),
+                    )
+                    .await
+                    {
+                        Ok(result) => result,
+                        Err(error) => return IncomingOutcome::Replied(Err(error)),
+                    };
                     if scope.as_ref().is_some_and(|scope| !scope.is_active()) {
                         return IncomingOutcome::Replied(Err(ActrError::TimedOut));
                     }
                     if let Err(error) = authorize_inbound() {
                         return IncomingOutcome::Replied(Err(error));
                     }
-                    IncomingOutcome::Replied(result)
+                    IncomingOutcome::Replied(Ok(result))
                 });
             }
             DedupOutcome::Duplicate(cached) => {
@@ -3249,6 +3257,7 @@ impl Inner {
         let expects_response_err = expects_response;
         let outstanding_replies_for_fallback = self.outstanding_replies.clone();
         let allow_component_return_fallback = self.package_uses_explicit_reply_boundary;
+        let deferred_permit = ctx.measured_rpc.clone();
         let finish = move |result: ActrResult<Bytes>| async move {
             let mut dedup = dedup_state.lock().await;
             let result = crate::request_scope::RequestScope::check_reply(scope.as_deref(), result);
@@ -3309,6 +3318,8 @@ impl Inner {
                         result: Err(e.clone()),
                         emit_response: expects_response_err,
                     });
+                } else if let Some(permit) = deferred_permit {
+                    deliver.watch_deferred_permit(permit);
                 }
                 // RFC-0323 §4: ACK the durable mailbox message at
                 // dispatch-completion (handler return), before the reply
@@ -3867,9 +3878,15 @@ impl Inner {
     }
 
     async fn start_inner(mut self) -> ActrResult<ActrRef> {
-        let rpc_authority = self
+        let verifier_client = self
             .config
             .verifier
+            .clone()
+            .map(crate::verifier::Client::new)
+            .transpose()
+            .map_err(|e| ActrError::Unavailable(format!("invalid Verifier config: {e}")))?
+            .map(Arc::new);
+        let rpc_authority = verifier_client
             .as_ref()
             .map(|_| Arc::new(crate::verifier::RpcAuthority::default()));
         tracing::info!("🚀 Starting ActrNode");
@@ -4552,7 +4569,15 @@ impl Inner {
                 pending_requests.clone(),
                 self.send_projection_rx.take(),
             ));
-            if let Some(authority) = &rpc_authority {
+            if let (Some(authority), Some(client)) = (&rpc_authority, &verifier_client) {
+                authority.bind(crate::verifier::RpcAuthContext {
+                    client: client.clone(),
+                    actr_id: actr_id.clone(),
+                    credential_state: credential_state.clone(),
+                    session_state: Some(session_state.clone()),
+                    actr_signer: actr_signer.clone(),
+                    shutdown_token: self.shutdown_token.clone(),
+                })?;
                 outproc_gate.install_rpc_authorizer(authority.clone())?;
             }
             let outproc_gate_enum = Gate::Peer(outproc_gate.clone());
@@ -6056,16 +6081,19 @@ impl Inner {
             task_handles: Mutex::new(task_handles),
             rtc_manager: rtc_manager.clone(),
             actr_signer,
-            verifier: std::sync::OnceLock::new(),
+            verifier: {
+                let lock = std::sync::OnceLock::new();
+                if let Some(client) = verifier_client {
+                    let _ = lock.set(client);
+                }
+                lock
+            },
             peer_runtime,
         });
 
         // Create ActrRef
         tracing::info!("✅ ActrRef created (Shell → Guest communication handle)");
 
-        if let Some(authority) = rpc_authority {
-            authority.bind(&shared)?;
-        }
         Ok(ActrRef { shared })
     }
 }

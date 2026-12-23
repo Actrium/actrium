@@ -461,12 +461,15 @@ pub(super) async fn application(
     if read.context.profile.sequence != request.profile_sequence {
         return Err(Error::Changed);
     }
-    // Reject non-Front callers before reporting a malformed primary.
-    selection_for_front(&read.context, &caller)?;
+    // Reject callers outside the Profile before reporting a malformed primary.
+    let selection = selection_for_caller(&read.context, &caller)?;
+    let caller_is_front = selection.packages[&selection.front_package].r#type
+        == caller.claims.actr_type.to_program_identity();
     if request.service_actr_id.as_deref() == Some(caller_id.as_str()) {
         return Err(Error::Invalid);
     }
-    if !request.dependency_actr_ids.is_empty()
+    if caller_is_front
+        && !request.dependency_actr_ids.is_empty()
         && let Some(service) = &request.service_actr_id
         && server.bindings.is_some()
     {
@@ -483,17 +486,25 @@ pub(super) async fn application(
         context,
         bindings,
     } = read;
-    let selection = selection_for_front(&context, &caller)?;
+    let selection = selection_for_caller(&context, &caller)?;
+    let caller_is_front = selection.packages[&selection.front_package].r#type
+        == caller.claims.actr_type.to_program_identity();
     let mut targets = Vec::new();
     for (name, id) in ids {
-        let is_front = id == caller.id;
-        let is_service = !is_front && request.service_actr_id.as_deref() == Some(&name);
+        let is_self = id == caller.id;
+        let is_service =
+            caller_is_front && !is_self && request.service_actr_id.as_deref() == Some(&name);
         let item = async {
             let registration = identity(&mut tx, &id).await?.ok_or(Error::Missing)?;
             let kind = registration.kind.to_program_identity();
-            if !is_front && !is_service && server.bindings.is_some() && indirect(selection, &kind) {
+            if caller_is_front
+                && !is_self
+                && !is_service
+                && server.bindings.is_some()
+                && indirect(selection, &kind)
+            {
                 require_binding(&bindings, &kind, &name)?;
-            } else if !is_front {
+            } else if !is_self {
                 authorize_target(&mut tx, selection, &caller, &id, &registration, is_service)
                     .await?;
             }

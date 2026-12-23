@@ -668,7 +668,7 @@ pub(super) async fn lane_pump(
         inbound_generation,
         reassembly_limits,
     } = plumbing;
-    use crate::transport::{ReassemblyBuffer, decode_fragment_header};
+    use crate::transport::{ReassemblyBuffer, VerifiedPeerContext, decode_fragment_header};
     use crate::wire::webrtc::rtc::inbound::InboundMessage;
     use webrtc::data_channel::DataChannelEvent as E;
 
@@ -684,6 +684,7 @@ pub(super) async fn lane_pump(
     let mut admission = inbound_generation.subscribe();
     let mut admission_deadline = None;
     let mut message_admissions = InboundAdmissionCache::new(reassembly_limits.max_messages);
+    let mut fragment_contexts: HashMap<u32, Arc<VerifiedPeerContext>> = HashMap::new();
 
     let secure = inbound_generation.security(generation);
     let mut reassembly_epoch = secure.epoch();
@@ -907,6 +908,7 @@ pub(super) async fn lane_pump(
                         reassembly_label.clone(),
                     );
                     message_admissions = InboundAdmissionCache::new(reassembly_limits.max_messages);
+                    fragment_contexts.clear();
                     reassembly_epoch = ingress_epoch;
                 }
                 let (msg_id, frag_index, total_frags, payload) = match decode_fragment_header(raw) {
@@ -979,9 +981,18 @@ pub(super) async fn lane_pump(
                                 );
                             }
                         } else {
+                            if !reassembly.has_pending(msg_id) {
+                                fragment_contexts.insert(msg_id, peer_context.clone());
+                                if fragment_contexts.len() > reassembly_limits.max_messages {
+                                    fragment_contexts
+                                        .retain(|k, _| reassembly.has_pending(*k) || *k == msg_id);
+                                }
+                            }
                             match reassembly.try_insert(msg_id, frag_index, total_frags, payload) {
                                 Ok(Some(complete)) => {
                                     message_admissions.remove(msg_id);
+                                    let msg_context =
+                                        fragment_contexts.remove(&msg_id).unwrap_or(peer_context);
                                     tracing::debug!(
                                         peer = %peer_id.to_string_repr(),
                                         generation,
@@ -995,7 +1006,7 @@ pub(super) async fn lane_pump(
                                         generation,
                                         lane,
                                         payload: complete,
-                                        peer_context: Some(peer_context),
+                                        peer_context: Some(msg_context),
                                     }) {
                                         tracing::warn!(
                                             peer = %peer_id.to_string_repr(),
@@ -1008,6 +1019,7 @@ pub(super) async fn lane_pump(
                                 Ok(None) => {}
                                 Err(error) => {
                                     message_admissions.remove(msg_id);
+                                    fragment_contexts.remove(&msg_id);
                                     inbound.record_drop();
                                     tracing::warn!(
                                         peer = %peer_id.to_string_repr(),
@@ -1409,3 +1421,7 @@ impl PeerConnectionSession {
 #[cfg(test)]
 #[path = "authenticated_ingress_tests.rs"]
 mod authenticated_ingress_tests;
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod fragment_context_tests;

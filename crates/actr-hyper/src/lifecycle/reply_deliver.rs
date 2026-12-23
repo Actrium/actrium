@@ -21,6 +21,7 @@ use actr_framework::{Deliver, ReplyOutcome};
 use actr_protocol::{ActrError, ActrId};
 use bytes::Bytes;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::lifecycle::dedup::{DedupKey, DedupState};
 use crate::lifecycle::incoming_guard::IncomingGuard;
@@ -74,6 +75,14 @@ struct ReplyShared {
     runtime_handle: Option<tokio::runtime::Handle>,
 }
 
+struct CancelOnDrop(CancellationToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// The `Deliver` impl for EXPLICIT dispatch. Cloned into a spawned task on
 /// `deliver` so the sync `Deliver` call (fired inside the `Completer` mutex)
 /// never blocks.
@@ -89,6 +98,11 @@ pub(crate) struct ReplyDeliver {
     state: Arc<AtomicU8>,
     delivered: Arc<AtomicBool>,
     retire: Arc<std::sync::Mutex<Option<RetireCallback>>>,
+    /// Cancelled after delivery completes or when all `ReplyDeliver` handles
+    /// drop without delivering. Wrapping in `Arc<CancelOnDrop>` avoids
+    /// prematurely stopping renewal while a clone (e.g. `deliver_async` or
+    /// `Reply<T>`) is still alive.
+    permit_watch_cancel: Arc<CancelOnDrop>,
 }
 
 // `ReplySink` is not `Clone` (it carries a `tracing::Span` which is Clone, but
@@ -172,9 +186,35 @@ impl ReplyDeliver {
                 state,
                 delivered: delivered.clone(),
                 retire: Arc::new(std::sync::Mutex::new(None)),
+                permit_watch_cancel: Arc::new(CancelOnDrop(CancellationToken::new())),
             },
             delivered,
         )
+    }
+
+    /// Keep a deferred `EXPLICIT` handler's inbound permit renewing until
+    /// delivery finishes, the permit retires/expires, or all `ReplyDeliver`
+    /// handles drop.
+    pub(crate) fn watch_deferred_permit(&self, permit: crate::verifier::InboundPermit) {
+        if self.permit_watch_cancel.0.is_cancelled() || self.delivered.load(Ordering::Acquire) {
+            return;
+        }
+        let cancel = self.permit_watch_cancel.0.clone();
+        let task = async move {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {}
+                _ = permit.watch() => { permit.retire(); }
+            }
+        };
+        if let Some(handle) = tokio::runtime::Handle::try_current()
+            .ok()
+            .or_else(|| self.shared.runtime_handle.clone())
+        {
+            handle.spawn(task);
+        } else {
+            tokio::spawn(task);
+        }
     }
 
     /// Start a timeout reply through the same ownership gate as a normal reply.
@@ -344,6 +384,9 @@ impl ReplyDeliver {
             )
             .await;
         }
+        // Cancel permit renewal only after reply transmission (including
+        // `MeasuredReplyAuthorization::pin_for_reply`) has finished.
+        self.permit_watch_cancel.0.cancel();
     }
 }
 

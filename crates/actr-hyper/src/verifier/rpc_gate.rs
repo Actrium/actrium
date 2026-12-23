@@ -1,8 +1,9 @@
 //! Authorization is requested separately at each end of an authenticated wire.
 //! Nothing from the RPC payload or caller-supplied headers selects the trust root.
-use super::{ActrRefShared, identity};
+use super::{Client, identity_with};
 use crate::{
-    issuer_client::ActrKeySigner,
+    issuer_client::{ActrKeySigner, FileActrKeySigner},
+    lifecycle::{CredentialState, session_state::SessionState},
     outbound::OutboundRpcAuthorizer,
     timer,
     transport::{RpcPin, VerifiedPeerContext},
@@ -17,20 +18,33 @@ use actr_protocol::{
 };
 use std::{
     future::Future,
-    sync::{Arc, OnceLock, RwLock, Weak},
+    sync::{Arc, OnceLock, RwLock},
     time::Duration,
 };
+use tokio_util::sync::CancellationToken;
 
 fn denied() -> ActrError {
     ActrError::PermissionDenied("no current authorization for this RPC channel".into())
 }
 
+#[derive(Clone)]
+pub(crate) struct RpcAuthContext {
+    pub(crate) client: Arc<Client>,
+    #[allow(dead_code)]
+    pub(crate) actr_id: ActrId,
+    #[allow(dead_code)]
+    pub(crate) credential_state: CredentialState,
+    pub(crate) session_state: Option<SessionState>,
+    pub(crate) actr_signer: Arc<FileActrKeySigner>,
+    pub(crate) shutdown_token: CancellationToken,
+}
+
 #[derive(Default)]
-pub(crate) struct RpcAuthority(OnceLock<Weak<ActrRefShared>>);
+pub(crate) struct RpcAuthority(OnceLock<RpcAuthContext>);
 
 impl RpcAuthority {
-    pub(crate) fn bind(&self, shared: &Arc<ActrRefShared>) -> ActrResult<()> {
-        self.0.set(Arc::downgrade(shared)).map_err(|_| denied())
+    pub(crate) fn bind(&self, context: RpcAuthContext) -> ActrResult<()> {
+        self.0.set(context).map_err(|_| denied())
     }
 }
 
@@ -108,7 +122,7 @@ fn authority_id(c: &Claims) -> [u8; 32] {
 
 #[derive(Clone)]
 struct Query {
-    shared: Weak<ActrRefShared>,
+    context: RpcAuthContext,
     channel: Arc<VerifiedPeerContext>,
     template: Request,
     identity_generation: u64,
@@ -124,32 +138,43 @@ enum QueryFailure {
 }
 
 impl Query {
-    fn shared(&self) -> ActrResult<Arc<ActrRefShared>> {
-        let s = self.shared.upgrade().ok_or_else(denied)?;
-        if s.shutdown_token.is_cancelled()
-            || s.session_state.as_ref().and_then(|v| v.generation_sync())
+    fn check_live(&self) -> ActrResult<&RpcAuthContext> {
+        if self.context.shutdown_token.is_cancelled()
+            || self
+                .context
+                .session_state
+                .as_ref()
+                .and_then(|v| v.generation_sync())
                 != Some(self.identity_generation)
         {
             return Err(denied());
         }
-        Ok(s)
+        Ok(&self.context)
     }
     async fn issue(&self) -> Result<Claims, QueryFailure> {
-        let s = self.shared().map_err(|_| QueryFailure::Denied)?;
-        let client = s.verifier.get().ok_or(QueryFailure::Denied)?;
-        let id = identity(&s).await.map_err(|_| QueryFailure::Denied)?;
+        let ctx = self.check_live().map_err(|_| QueryFailure::Denied)?;
+        let id = identity_with(ctx.session_state.as_ref(), ctx.actr_signer.as_ref())
+            .await
+            .map_err(|_| QueryFailure::Denied)?;
         let mut request = self.template.clone();
         request.nonce = fresh();
         request.validate().map_err(|_| QueryFailure::Denied)?;
         if id.id != request.requester
             || id.generation != self.identity_generation
-            || self.channel.local_actr_public_key != s.actr_signer.public_key()
+            || self.channel.local_actr_public_key != ctx.actr_signer.public_key()
             || self.channel.local_runtime_instance_id != crate::process_runtime_instance_id()
         {
             return Err(QueryFailure::Denied);
         }
-        let grant: Grant = client
-            .send(&s, &id, PATH, request.clone())
+        let grant: Grant = ctx
+            .client
+            .send_with(
+                ctx.session_state.as_ref(),
+                ctx.actr_signer.as_ref(),
+                &id,
+                PATH,
+                request.clone(),
+            )
             .await
             .map_err(|error| {
                 if error.is_transport_interrupted() {
@@ -160,7 +185,7 @@ impl Query {
             })?;
         let now = now_ms();
         let mut claims = grant
-            .verify(&client.binding.config, &request, now)
+            .verify(&ctx.client.binding.config, &request, now)
             .map_err(|_| QueryFailure::Denied)?
             .clone();
         claims.not_after_ms = claims
@@ -178,7 +203,7 @@ impl Query {
         {
             return Err(QueryFailure::Denied);
         }
-        self.shared().map_err(|_| QueryFailure::Denied)?;
+        self.check_live().map_err(|_| QueryFailure::Denied)?;
         Ok(claims)
     }
 }
@@ -191,6 +216,8 @@ pub(crate) struct InboundPermit {
     live: Arc<dyn Fn() -> bool + Send + Sync>,
     query: Option<Query>,
     envelope_digest: [u8; 32],
+    #[cfg(test)]
+    test_issuer: Option<Arc<dyn Fn() -> Result<Claims, ()> + Send + Sync>>,
 }
 impl std::fmt::Debug for InboundPermit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -219,7 +246,7 @@ impl InboundPermit {
             return None;
         }
         if let Some(q) = &self.query {
-            q.shared().ok()?;
+            q.check_live().ok()?;
         }
         let state = self.state.read().ok()?;
         let c = state.as_ref()?;
@@ -243,9 +270,45 @@ impl InboundPermit {
             query: None,
             live: Arc::new(|| true),
             envelope_digest: [0; 32],
+            test_issuer: None,
         }
     }
-    fn retire(&self) {
+    #[cfg(test)]
+    pub(crate) fn for_test_renewable(
+        pin: RpcPin,
+        renew_step_ms: u64,
+    ) -> (Self, Arc<std::sync::atomic::AtomicUsize>) {
+        let now = now_ms();
+        let c = Claims {
+            issued_at_ms: now,
+            not_after_ms: pin.not_after_ms,
+            ..Default::default()
+        };
+        let state = Arc::new(RwLock::new(Some(c.clone())));
+        let renewals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let state_for_issuer = state.clone();
+        let renewals_for_issuer = renewals.clone();
+        let issuer: Arc<dyn Fn() -> Result<Claims, ()> + Send + Sync> = Arc::new(move || {
+            let old = state_for_issuer.read().unwrap().clone().ok_or(())?;
+            renewals_for_issuer.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Claims {
+                issued_at_ms: old.issued_at_ms + 1,
+                not_after_ms: old.not_after_ms + renew_step_ms,
+                ..old
+            })
+        });
+        let permit = Self {
+            pin,
+            authority_id: authority_id(&c),
+            state,
+            live: Arc::new(|| true),
+            query: None,
+            envelope_digest: [0; 32],
+            test_issuer: Some(issuer),
+        };
+        (permit, renewals)
+    }
+    pub(crate) fn retire(&self) {
         if let Ok(mut v) = self.state.write() {
             *v = None
         }
@@ -314,7 +377,16 @@ impl InboundPermit {
         }
     }
 
-    async fn watch(&self) {
+    pub(crate) async fn watch(&self) {
+        #[cfg(test)]
+        if let Some(issuer) = &self.test_issuer {
+            self.watch_with(|| {
+                let result = issuer().map_err(|()| QueryFailure::Denied);
+                async move { result }
+            })
+            .await;
+            return;
+        }
         let Some(q) = &self.query else { return };
         self.watch_with(|| q.issue()).await;
     }
@@ -449,10 +521,8 @@ impl RpcAuthority {
         ch: Arc<VerifiedPeerContext>,
         inbound: bool,
     ) -> ActrResult<(Query, Claims)> {
-        let weak = self.0.get().ok_or_else(denied)?.clone();
-        let s = weak.upgrade().ok_or_else(denied)?;
-        let client = s.verifier.get().ok_or_else(denied)?;
-        let identity_generation = s
+        let context = self.0.get().ok_or_else(denied)?.clone();
+        let identity_generation = context
             .session_state
             .as_ref()
             .and_then(|s| s.generation_sync())
@@ -469,8 +539,8 @@ impl RpcAuthority {
         // The private random salt prevents offline guessing of small RPC bodies.
         let invocation_digest = hash_bytes(&[fresh(), env.encode_to_vec()].concat()).to_vec();
         let template = Request {
-            policy_digest: client.policy().map_err(|_| denied())?.to_vec(),
-            profile_sequence: client.binding.profile_sequence,
+            policy_digest: context.client.policy().map_err(|_| denied())?.to_vec(),
+            profile_sequence: context.client.binding.profile_sequence,
             channel: Some(channel(&ch, inbound)),
             route: env.route_key.clone(),
             requester: ch.local_actr_id.to_string_repr(),
@@ -478,7 +548,7 @@ impl RpcAuthority {
             nonce: vec![],
         };
         let query = Query {
-            shared: weak,
+            context,
             channel: ch,
             template,
             identity_generation,
@@ -496,6 +566,14 @@ mod tests;
 impl OutboundRpcAuthorizer for RpcAuthority {
     fn requires_authorization(&self, _: &ActrId, _: &RpcEnvelope) -> bool {
         true
+    }
+    fn allows_unbound_stream(&self, _peer: &ActrId) -> bool {
+        // Ordinary Verifier-enabled profiles allow unbound streams globally;
+        // profiles with any `measured_rpc: true` package fail closed because
+        // `ActrId` carries no `ActrType` field.
+        self.0
+            .get()
+            .is_some_and(|ctx| ctx.client.binding.allow_unbound_streams)
     }
     async fn authorize(
         &self,
@@ -529,6 +607,8 @@ impl OutboundRpcAuthorizer for RpcAuthority {
             live: Arc::new(|| false),
             query: Some(query),
             envelope_digest: hash_bytes(&env.encode_to_vec()),
+            #[cfg(test)]
+            test_issuer: None,
         })
     }
 }

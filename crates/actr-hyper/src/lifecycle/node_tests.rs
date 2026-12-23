@@ -4769,3 +4769,151 @@ async fn topology_wasm_stream_callback_carries_pinned_graph_across_runner_queue(
         runner.abort_and_join().await;
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn explicit_reply_permit_renews_past_initial_ttl_until_delivered() {
+    use actr_framework::Deliver as _;
+
+    let channel = Arc::new(crate::transport::secure_channel::test_context(1));
+    let initial_not_after = actr_protocol::verifier::now_ms() + 5_000;
+    let (permit, renewals) = crate::verifier::InboundPermit::for_test_renewable(
+        crate::transport::RpcPin {
+            channel,
+            not_after_ms: initial_not_after,
+        },
+        5_000,
+    );
+    let dedup_state = Arc::new(tokio::sync::Mutex::new(DedupState::new()));
+    let outstanding = Arc::new(crate::lifecycle::outstanding_replies::OutstandingReplies::new());
+    let attempt_id = outstanding.allocate_attempt_id();
+    let dedup_key = DedupKey {
+        caller: None,
+        route_key: "svc.Deferred".into(),
+        request_id: "explicit-renew-1".into(),
+        is_tell: false,
+    };
+    let responses = Arc::new(HostTransport::new());
+    let (deliver, _flag) = crate::lifecycle::reply_deliver::ReplyDeliver::new(
+        None,
+        None,
+        dedup_state,
+        outstanding,
+        attempt_id,
+        dedup_key,
+        None,
+        None,
+        None,
+        Vec::new(),
+        None,
+        crate::lifecycle::reply_deliver::ReplySink::Inproc {
+            response_tx: responses.clone(),
+            span: tracing::Span::none(),
+        },
+        true,
+        None,
+    );
+
+    deliver.watch_deferred_permit(permit.clone());
+    tokio::task::yield_now().await;
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+    }
+
+    let renewed_pin = permit
+        .current_pin()
+        .expect("deferred explicit permit must remain live past its initial 5s TTL");
+    assert!(
+        renewals.load(Ordering::SeqCst) >= 5,
+        "expected ongoing renewals while reply is pending"
+    );
+    assert!(
+        renewed_pin.not_after_ms > initial_not_after,
+        "expected renewed not_after_ms ({}) to exceed initial ({})",
+        renewed_pin.not_after_ms,
+        initial_not_after
+    );
+
+    deliver.deliver(actr_framework::ReplyOutcome {
+        request_id: "explicit-renew-1".into(),
+        result: Ok(FrameworkBytes::from_static(b"delayed-ok")),
+        emit_response: true,
+    });
+    let envelope = tokio::time::timeout(Duration::from_secs(1), responses.recv_reliable_raw())
+        .await
+        .expect("explicit reply should be delivered")
+        .expect("response lane should remain open");
+    assert_eq!(envelope.payload.as_deref(), Some(&b"delayed-ok"[..]));
+
+    // After delivery finishes, the deferred watch task is cancelled.
+    tokio::task::yield_now().await;
+    let count_after_delivery = renewals.load(Ordering::SeqCst);
+    for _ in 0..3 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        renewals.load(Ordering::SeqCst),
+        count_after_delivery,
+        "permit renewal must stop once reply delivery completes"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn inflight_duplicate_waiter_renews_permit_past_initial_ttl() {
+    let channel = Arc::new(crate::transport::secure_channel::test_context(1));
+    let initial_not_after = actr_protocol::verifier::now_ms() + 5_000;
+    let (permit, renewals) = crate::verifier::InboundPermit::for_test_renewable(
+        crate::transport::RpcPin {
+            channel,
+            not_after_ms: initial_not_after,
+        },
+        5_000,
+    );
+    let key = DedupKey {
+        caller: Some(acl_peer(42)),
+        route_key: "svc.Slow".into(),
+        request_id: "inflight-renew-1".into(),
+        is_tell: false,
+    };
+    let dedup = Arc::new(tokio::sync::Mutex::new(DedupState::new()));
+    let waiter = {
+        let mut guard = dedup.lock().await;
+        assert!(matches!(guard.check_or_mark(&key), DedupOutcome::Fresh));
+        match guard.check_or_mark(&key) {
+            DedupOutcome::InFlight(waiter) => waiter,
+            other => panic!("expected InFlight duplicate, got {other:?}"),
+        }
+    };
+
+    let permit_for_waiter = permit.clone();
+    let task = tokio::spawn(async move {
+        crate::verifier::dispatch(
+            Some(permit_for_waiter),
+            Inner::wait_for_inflight_duplicate(waiter, Duration::from_secs(10)),
+        )
+        .await
+    });
+
+    tokio::task::yield_now().await;
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+    }
+
+    assert!(
+        renewals.load(Ordering::SeqCst) >= 5,
+        "expected ongoing renewals while waiting for in-flight duplicate"
+    );
+    assert!(
+        permit.current_pin().unwrap().not_after_ms > initial_not_after,
+        "expected permit deadline to extend past initial 5s TTL"
+    );
+
+    dedup
+        .lock()
+        .await
+        .complete(&key, Ok(FrameworkBytes::from_static(b"late-ok")));
+    let result = task.await.expect("waiter task should finish");
+    assert_eq!(result.unwrap(), FrameworkBytes::from_static(b"late-ok"));
+}

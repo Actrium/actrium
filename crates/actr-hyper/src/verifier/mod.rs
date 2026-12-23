@@ -23,7 +23,9 @@ mod rpc_gate;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub(crate) use rpc_gate::measured_inbound;
-pub(crate) use rpc_gate::{InboundPermit, OutboundPermit, RpcAuthority, dispatch};
+pub(crate) use rpc_gate::{
+    InboundPermit, OutboundPermit, RpcAuthContext, RpcAuthority, dispatch,
+};
 mod possession;
 mod view;
 pub use facts::{
@@ -151,11 +153,11 @@ struct Identity {
     generation: u64,
 }
 
-async fn identity(shared: &ActrRefShared) -> Result<Identity, VerifierError> {
-    let session = shared
-        .session_state
-        .as_ref()
-        .ok_or(VerifierError(UNAVAILABLE))?;
+async fn identity_with(
+    session_state: Option<&crate::lifecycle::session_state::SessionState>,
+    actr_signer: &crate::issuer_client::FileActrKeySigner,
+) -> Result<Identity, VerifierError> {
+    let session = session_state.ok_or(VerifierError(UNAVAILABLE))?;
     if session.phase().await != crate::lifecycle::SessionPhase::Active {
         return Err(VerifierError(CHANGED));
     }
@@ -166,8 +168,7 @@ async fn identity(shared: &ActrRefShared) -> Result<Identity, VerifierError> {
     if session.phase().await != crate::lifecycle::SessionPhase::Active {
         return Err(VerifierError(CHANGED));
     }
-    if id != claims.actr_id
-        || claims.actr_public_key.as_deref() != Some(&shared.actr_signer.public_key())
+    if id != claims.actr_id || claims.actr_public_key.as_deref() != Some(&actr_signer.public_key())
     {
         return Err(VerifierError(TRUST_INVALID));
     }
@@ -177,6 +178,10 @@ async fn identity(shared: &ActrRefShared) -> Result<Identity, VerifierError> {
         credential: snapshot.credential.encode_to_vec(),
         claims,
     })
+}
+
+async fn identity(shared: &ActrRefShared) -> Result<Identity, VerifierError> {
+    identity_with(shared.session_state.as_ref(), shared.actr_signer.as_ref()).await
 }
 
 fn next_proof_expiry(
@@ -212,7 +217,7 @@ fn report_expiry(assurance_expiry: u64, credential_expiry: u64, now: u64) -> Opt
 }
 
 impl Client {
-    fn new(binding: VerifierBinding) -> Result<Self, VerifierError> {
+    pub(crate) fn new(binding: VerifierBinding) -> Result<Self, VerifierError> {
         binding
             .config
             .validate()
@@ -254,9 +259,10 @@ impl Client {
         next_proof_expiry(&self.latest_proof_expiry, now, credential_expiry)
     }
 
-    async fn send<M: Message + Default>(
+    async fn send_with<M: Message + Default>(
         &self,
-        shared: &ActrRefShared,
+        session_state: Option<&crate::lifecycle::session_state::SessionState>,
+        actr_signer: &crate::issuer_client::FileActrKeySigner,
         identity_before: &Identity,
         path: &'static str,
         payload: impl Message,
@@ -271,8 +277,7 @@ impl Client {
             now_ms(),
             identity_before.claims.expires_at.saturating_mul(1000),
         )?;
-        let signature = shared
-            .actr_signer
+        let signature = actr_signer
             .sign_payload(&proof_input(
                 &url,
                 &identity_before.credential,
@@ -317,7 +322,7 @@ impl Client {
                 code.as_ref().and_then(|v| v["code"].as_str()),
             )));
         }
-        let after = identity(shared).await?;
+        let after = identity_with(session_state, actr_signer).await?;
         if identity_before.id != after.id
             || identity_before.generation != after.generation
             || identity_before.credential != after.credential
@@ -325,6 +330,23 @@ impl Client {
             return Err(VerifierError(CHANGED));
         }
         M::decode(raw.as_slice()).map_err(|_| VerifierError(INVALID))
+    }
+
+    async fn send<M: Message + Default>(
+        &self,
+        shared: &ActrRefShared,
+        identity_before: &Identity,
+        path: &'static str,
+        payload: impl Message,
+    ) -> Result<M, VerifierError> {
+        self.send_with(
+            shared.session_state.as_ref(),
+            shared.actr_signer.as_ref(),
+            identity_before,
+            path,
+            payload,
+        )
+        .await
     }
 
     async fn report(
@@ -499,16 +521,26 @@ pub(crate) fn start(
     facts: Option<Snapshot>,
     storage: PathBuf,
 ) {
-    let client = match Client::new(binding) {
-        Ok(client) => Arc::new(client),
-        Err(error) => {
-            tracing::warn!(%error, "Could not configure the Realm Verifier");
-            return;
+    let client = match reference.shared.verifier.get().cloned() {
+        Some(client) => client,
+        None => {
+            let client = match Client::new(binding) {
+                Ok(client) => Arc::new(client),
+                Err(error) => {
+                    tracing::warn!(%error, "Could not configure the Realm Verifier");
+                    return;
+                }
+            };
+            if reference.shared.verifier.set(client.clone()).is_err() {
+                match reference.shared.verifier.get().cloned() {
+                    Some(existing) => existing,
+                    None => return,
+                }
+            } else {
+                client
+            }
         }
     };
-    if reference.shared.verifier.set(client.clone()).is_err() {
-        return;
-    }
     let Some(facts) = facts else { return };
     let shared = Arc::downgrade(&reference.shared);
     let stop: CancellationToken = reference.shared.shutdown_token.clone();

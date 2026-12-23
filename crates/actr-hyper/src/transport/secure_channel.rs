@@ -198,6 +198,7 @@ pub(crate) struct SecureCell {
     transitions: Arc<RwLock<()>>,
     state: Arc<AtomicU8>,
     secure_epoch: Arc<AtomicU64>,
+    path_rotation: Arc<AtomicU64>,
     changed: Arc<tokio::sync::Notify>,
     verified_peer: Arc<RwLock<Option<Arc<VerifiedPeerContext>>>>,
 }
@@ -209,6 +210,7 @@ impl SecureCell {
             transitions: Arc::default(),
             state: Arc::new(AtomicU8::new(initial.as_u8())),
             secure_epoch: Arc::new(AtomicU64::new(0)),
+            path_rotation: Arc::new(AtomicU64::new(0)),
             changed: Arc::new(tokio::sync::Notify::new()),
             verified_peer: Arc::new(RwLock::new(None)),
         }
@@ -323,6 +325,10 @@ impl SecureCell {
 
     /// Soft ICE recovery may keep DTLS alive. Require a new verifier grant
     /// even when the authenticated certificate and PC generation stay fixed.
+    ///
+    /// Does not bump `secure_epoch` or wake `wait_after`: the DTLS/Noise
+    /// session did not rekey, so active `SecureDataLane`s remain valid while
+    /// stale `RpcPin`s are rejected via the updated `transport_binding`.
     pub(crate) fn rotate_path(&self, transport_epoch: u64, ice_generation: u64) {
         let _transition = self.transitions.write().unwrap_or_else(|p| p.into_inner());
         let mut slot = self
@@ -333,7 +339,10 @@ impl SecureCell {
             && self.state() == SecureChannelState::Verified
         {
             let context = Arc::make_mut(channel);
-            let next = self.epoch().saturating_add(1);
+            let next = self
+                .path_rotation
+                .fetch_add(1, Ordering::AcqRel)
+                .saturating_add(1);
             context.transport_binding = actr_protocol::verifier::hash_bytes(
                 &[
                     b"actrium/webrtc-ice-path/1".as_slice(),
@@ -345,8 +354,6 @@ impl SecureCell {
                 .concat(),
             )
             .to_vec();
-            self.secure_epoch.fetch_add(1, Ordering::AcqRel);
-            self.changed.notify_waiters();
         }
     }
 
@@ -715,6 +722,29 @@ mod tests {
         assert_eq!(old.channel_generation, new.channel_generation);
         assert_ne!(old.transport_binding, new.transport_binding);
         assert!(pin.check(Some(new)).is_err());
+    }
+
+    #[tokio::test]
+    async fn rotate_path_updates_binding_without_bumping_epoch_or_waking_waiters() {
+        let cell = SecureCell::new_verified(test_context(2));
+        let epoch_before = cell.epoch();
+        let old = cell.verified_peer().unwrap();
+
+        let wait = cell.wait_after(epoch_before);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        cell.rotate_path(1, 2);
+        assert_eq!(cell.epoch(), epoch_before);
+        let after_first = cell.verified_peer().unwrap();
+        assert_ne!(old.transport_binding, after_first.transport_binding);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        cell.rotate_path(1, 3);
+        assert_eq!(cell.epoch(), epoch_before);
+        let after_second = cell.verified_peer().unwrap();
+        assert_ne!(after_first.transport_binding, after_second.transport_binding);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
     }
 
     #[test]

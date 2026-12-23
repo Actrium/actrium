@@ -243,53 +243,61 @@ fn transition(tx: &Transaction<'_>, generation: u64, state: State, at_ms: u64) -
 /// Retry only the exact original request. Reacquisition after cleanup needs a
 /// new ASP operation and a fresh runtime instance, even for the same release.
 pub fn acquire(store: &Store, owner: Owner, at_ms: u64, ttl_ms: u64) -> Result<Lease> {
+    store
+        .placement_tx(|tx| acquire_tx(tx, owner, at_ms, ttl_ms))?
+        .ok_or_else(|| {
+            PlacementUnavailable("accelerator slot unavailable or stale assignment".into()).into()
+        })
+}
+
+fn acquire_tx(
+    tx: &Transaction<'_>,
+    owner: Owner,
+    at_ms: u64,
+    ttl_ms: u64,
+) -> Result<Option<Lease>> {
     owner.validate()?;
     let expires_at_ms = deadline(at_ms, ttl_ms)?;
-    let lease = store.placement_tx(|tx| {
-        if let Some(prior) = latest(tx, owner.pool_id, owner.slot, at_ms, Lookup::Acquire(owner))? {
-            if prior.state != State::Released {
-                let retry = prior.state == State::Active
-                    && prior.lease.owner == owner
-                    && ttl_ms == prior.initial_ttl_ms;
-                return Ok(retry.then_some(prior.lease));
-            }
-            if at_ms < prior.observed_ms {
-                return Ok(None);
-            }
+    if let Some(prior) = latest(tx, owner.pool_id, owner.slot, at_ms, Lookup::Acquire(owner))? {
+        if prior.state != State::Released {
+            let retry = prior.state == State::Active
+                && prior.lease.owner == owner
+                && ttl_ms == prior.initial_ttl_ms;
+            return Ok(retry.then_some(prior.lease));
         }
-        ensure!(
-            assigned(tx, &owner, at_ms)?,
-            "no active ASP assignment for this accelerator"
-        );
-        let inserted = tx.execute(
-            "INSERT INTO accelerator_leases
-             (pool_id,slot,operation_id,instance_id,owner,initial_ttl_ms,
-              issued_ms,expires_ms,observed_ms,state)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?7,'active') ON CONFLICT DO NOTHING",
-            params![
-                owner.pool_id.to_string(),
-                owner.slot,
-                owner.operation_id.to_string(),
-                owner.instance_id.to_string(),
-                serde_json::to_string(&owner)?,
-                ttl_ms,
-                at_ms,
-                expires_at_ms,
-            ],
-        )?;
-        if inserted == 0 {
+        if at_ms < prior.observed_ms {
             return Ok(None);
         }
-        Ok(Some(Lease {
-            owner,
-            generation: tx.last_insert_rowid().try_into()?,
-            issued_at_ms: at_ms,
+    }
+    ensure!(
+        assigned(tx, &owner, at_ms)?,
+        "no active ASP assignment for this accelerator"
+    );
+    let inserted = tx.execute(
+        "INSERT INTO accelerator_leases
+         (pool_id,slot,operation_id,instance_id,owner,initial_ttl_ms,
+          issued_ms,expires_ms,observed_ms,state)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?7,'active') ON CONFLICT DO NOTHING",
+        params![
+            owner.pool_id.to_string(),
+            owner.slot,
+            owner.operation_id.to_string(),
+            owner.instance_id.to_string(),
+            serde_json::to_string(&owner)?,
+            ttl_ms,
+            at_ms,
             expires_at_ms,
-        }))
-    })?;
-    lease.ok_or_else(|| {
-        PlacementUnavailable("accelerator slot unavailable or stale assignment".into()).into()
-    })
+        ],
+    )?;
+    if inserted == 0 {
+        return Ok(None);
+    }
+    Ok(Some(Lease {
+        owner,
+        generation: tx.last_insert_rowid().try_into()?,
+        issued_at_ms: at_ms,
+        expires_at_ms,
+    }))
 }
 
 /// The supplied lease is a compare-and-swap token including the old deadline.
@@ -334,23 +342,29 @@ pub fn current(store: &Store, lease: Lease, at_ms: u64) -> Result<bool> {
 /// deadline. This cannot change the slot lifetime or move a caller to a
 /// different generation.
 pub fn current_generation(store: &Store, prior: Lease, at_ms: u64) -> Result<Lease> {
-    prior.validate()?;
     store
-        .placement_tx(|tx| {
-            Ok(latest(
-                tx,
-                prior.owner.pool_id,
-                prior.owner.slot,
-                at_ms,
-                Lookup::Generation(prior),
-            )?
-            .filter(|row| {
-                row.state == State::Active
-                    && (row.lease == prior || row.lease.issued_at_ms > prior.issued_at_ms)
-            })
-            .map(|row| row.lease))
-        })?
+        .placement_tx(|tx| current_generation_tx(tx, prior, at_ms))?
         .context("inactive accelerator generation")
+}
+
+fn current_generation_tx(
+    tx: &Transaction<'_>,
+    prior: Lease,
+    at_ms: u64,
+) -> Result<Option<Lease>> {
+    prior.validate()?;
+    Ok(latest(
+        tx,
+        prior.owner.pool_id,
+        prior.owner.slot,
+        at_ms,
+        Lookup::Generation(prior),
+    )?
+    .filter(|row| {
+        row.state == State::Active
+            && (row.lease == prior || row.lease.issued_at_ms > prior.issued_at_ms)
+    })
+    .map(|row| row.lease))
 }
 
 pub fn status(store: &Store, pool: Uuid, slot: u32, at_ms: u64) -> Result<Option<(Lease, State)>> {
@@ -393,29 +407,41 @@ fn fence(
     proof: CleanupProof,
     lookup: Lookup,
 ) -> Result<Lease> {
+    store
+        .placement_tx(|tx| fence_tx(tx, lease, at_ms, proof, lookup))?
+        .context("stale accelerator fence")
+}
+
+fn fence_tx(
+    tx: &Transaction<'_>,
+    lease: Lease,
+    at_ms: u64,
+    proof: CleanupProof,
+    lookup: Lookup,
+) -> Result<Option<Lease>> {
     lease.validate()?;
     ensure!(proof.valid(), "invalid accelerator fence challenge");
-    store
-        .placement_tx(|tx| {
-            let row = latest(tx, lease.owner.pool_id, lease.owner.slot, at_ms, lookup)?;
-            let Some(row) = row else { return Ok(None) };
-            if row.state == State::Active {
-                transition(tx, row.lease.generation, State::Fenced, at_ms)?;
-            }
-            // Preserve the signed deployment and device binding across a
-            // restart, and require a separate challenge to finish cleanup.
-            ensure!(
-                tx.execute(
-                    "INSERT INTO accelerator_cleanup_fences(generation,scope,challenge) VALUES(?1,?2,?3)
-                     ON CONFLICT(generation) DO UPDATE SET challenge=excluded.challenge
-                     WHERE accelerator_cleanup_fences.scope=excluded.scope",
-                    params![row.lease.generation, proof.scope.as_slice(), proof.challenge.as_slice()],
-                )? == 1,
-                "accelerator cleanup scope changed"
-            );
-            Ok(Some(row.lease))
-        })?
-        .context("stale accelerator fence")
+    let row = latest(tx, lease.owner.pool_id, lease.owner.slot, at_ms, lookup)?;
+    let Some(row) = row else { return Ok(None) };
+    if row.state == State::Active {
+        transition(tx, row.lease.generation, State::Fenced, at_ms)?;
+    }
+    // Preserve the signed deployment and device binding across a
+    // restart, and require a separate challenge to finish cleanup.
+    ensure!(
+        tx.execute(
+            "INSERT INTO accelerator_cleanup_fences(generation,scope,challenge) VALUES(?1,?2,?3)
+             ON CONFLICT(generation) DO UPDATE SET challenge=excluded.challenge
+             WHERE accelerator_cleanup_fences.scope=excluded.scope",
+            params![
+                row.lease.generation,
+                proof.scope.as_slice(),
+                proof.challenge.as_slice()
+            ],
+        )? == 1,
+        "accelerator cleanup scope changed"
+    );
+    Ok(Some(row.lease))
 }
 
 pub enum Cleanup {
@@ -426,49 +452,56 @@ pub enum Cleanup {
 /// An authenticated release requires a separate persisted fence and complete
 /// local cleanup. Ambiguous cleanup holds the assignment in quarantine.
 pub fn cleanup(store: &Store, lease: Lease, at_ms: u64, cleanup: Cleanup) -> Result<()> {
-    lease.validate()?;
-    let matched = store.placement_tx(|tx| {
-        let Some(row) = matching(tx, lease, at_ms)? else {
-            return Ok(false);
-        };
-        let state = match cleanup {
-            Cleanup::Quarantine if row.state == State::Released => return Ok(false),
-            Cleanup::Quarantine => State::Quarantined,
-            Cleanup::Release(proof) => {
-                let fenced: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM accelerator_cleanup_fences
-                     WHERE generation=?1 AND scope=?2 AND challenge!=?3)",
-                    params![
-                        lease.generation,
-                        proof.scope.as_slice(),
-                        proof.challenge.as_slice()
-                    ],
-                    |row| row.get(0),
-                )?;
-                if !fenced || !proof.valid() || row.state == State::Active {
-                    return Ok(false);
-                }
-                // A lost reply can be fetched again only while this owner
-                // and generation are still current.
-                if row.state == State::Released {
-                    return Ok(true);
-                }
-                if at_ms < row.observed_ms
-                    || (row.state == State::Quarantined && at_ms == row.observed_ms)
-                {
-                    return Ok(false);
-                }
-                State::Released
-            }
-        };
-        transition(tx, lease.generation, state, at_ms)?;
-        Ok(true)
-    })?;
+    let matched = store.placement_tx(|tx| cleanup_tx(tx, lease, at_ms, cleanup))?;
     ensure!(
         matched,
         "accelerator cleanup requires the current fenced assignment"
     );
     Ok(())
+}
+
+fn cleanup_tx(
+    tx: &Transaction<'_>,
+    lease: Lease,
+    at_ms: u64,
+    cleanup: Cleanup,
+) -> Result<bool> {
+    lease.validate()?;
+    let Some(row) = matching(tx, lease, at_ms)? else {
+        return Ok(false);
+    };
+    let state = match cleanup {
+        Cleanup::Quarantine if row.state == State::Released => return Ok(false),
+        Cleanup::Quarantine => State::Quarantined,
+        Cleanup::Release(proof) => {
+            let fenced: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM accelerator_cleanup_fences
+                 WHERE generation=?1 AND scope=?2 AND challenge!=?3)",
+                params![
+                    lease.generation,
+                    proof.scope.as_slice(),
+                    proof.challenge.as_slice()
+                ],
+                |row| row.get(0),
+            )?;
+            if !fenced || !proof.valid() || row.state == State::Active {
+                return Ok(false);
+            }
+            // A lost reply can be fetched again only while this owner
+            // and generation are still current.
+            if row.state == State::Released {
+                return Ok(true);
+            }
+            if at_ms < row.observed_ms
+                || (row.state == State::Quarantined && at_ms == row.observed_ms)
+            {
+                return Ok(false);
+            }
+            State::Released
+        }
+    };
+    transition(tx, lease.generation, state, at_ms)?;
+    Ok(true)
 }
 
 impl Store {
@@ -495,27 +528,6 @@ impl Store {
             "inconsistent accelerator request"
         );
         let revoked = matches!(op, "revoke" | "fence-generation" | "quarantine" | "release");
-        self.read_tx(|tx| {
-            super::direct_deployment::check_agent(tx, pool, certificate, spki)?;
-            if !revoked && super::direct_deployment::fresh_test_pool(tx, pool)?.is_some() {
-                let (approval, _) = super::direct_deployment::current_approval(
-                    tx,
-                    request.owner.service_id,
-                    request.owner.operation_id,
-                    request.owner.revision,
-                )?;
-                ensure!(
-                    approval.volume.pool_id == pool
-                        && approval.volume.agent_spki_sha256 == spki
-                        && approval.deployment.archive == request.owner.release_digest
-                        && approval.deployment.digest().map_err(anyhow::Error::msg)?
-                            == request.deployment_digest,
-                    "accelerator request does not match direct deployment approval"
-                );
-            }
-            Ok(())
-        })?;
-        let now = actr_protocol::verifier::now_ms();
         let proof = CleanupProof {
             scope: actr_protocol::verifier::hash_bytes(
                 &[
@@ -527,29 +539,74 @@ impl Store {
             ),
             challenge: request.challenge,
         };
-        let lease = match (op, request.lease) {
-            ("acquire", None) => acquire(self, request.owner, now, MAX_LEASE_MS)?,
-            ("status", Some(lease)) => current_generation(self, lease, now)?,
-            ("revoke", Some(lease)) => {
-                revoke(self, lease, now, proof)?;
-                lease
+        let (now, result) = self.placement_tx(|tx| -> Result<(u64, Option<Lease>)> {
+            super::direct_deployment::check_agent(tx, pool, certificate, spki)?;
+            let binding = super::direct_deployment::fresh_test_pool(tx, pool)?
+                .context("accelerator endpoint requires a registered fresh test pool")?;
+            ensure!(
+                binding.agent_spki_sha256 == spki,
+                "agent key does not match fresh test pool"
+            );
+            let approval = if !revoked {
+                super::direct_deployment::current_approval(
+                    tx,
+                    request.owner.service_id,
+                    request.owner.operation_id,
+                    request.owner.revision,
+                )?
+                .0
+            } else {
+                super::direct_deployment::approval_for_cleanup(
+                    tx,
+                    request.owner.service_id,
+                    request.owner.revision,
+                )?
+            };
+            ensure!(
+                approval.volume.pool_id == pool
+                    && approval.volume.agent_spki_sha256 == spki
+                    && approval.deployment.archive == request.owner.release_digest
+                    && approval.deployment.digest().map_err(anyhow::Error::msg)?
+                        == request.deployment_digest
+                    && approval.deployment.device == request.device_digest,
+                "accelerator request does not match direct deployment approval"
+            );
+            let now = actr_protocol::verifier::now_ms();
+            let lease = match (op, request.lease) {
+                ("acquire", None) => acquire_tx(tx, request.owner, now, MAX_LEASE_MS)?,
+                ("status", Some(lease)) => current_generation_tx(tx, lease, now)?,
+                ("revoke", Some(lease)) => {
+                    fence_tx(tx, lease, now, proof, Lookup::Token(lease))?.map(|_| lease)
+                }
+                ("fence-generation", Some(lease)) => {
+                    fence_tx(tx, lease, now, proof, Lookup::Generation(lease))?
+                }
+                ("quarantine", Some(lease)) => {
+                    cleanup_tx(tx, lease, now, Cleanup::Quarantine)?.then_some(lease)
+                }
+                ("release", Some(lease)) => {
+                    let confirmed = request.cleanup.context("missing cleanup")?;
+                    ensure!(
+                        confirmed.cgroup_drained && confirmed.nodes_removed && confirmed.engine_idle,
+                        "release requires complete cleanup"
+                    );
+                    cleanup_tx(tx, lease, now, Cleanup::Release(proof))?.then_some(lease)
+                }
+                _ => anyhow::bail!("invalid accelerator operation or token"),
+            };
+            Ok((now, lease))
+        })?;
+        let lease = result.ok_or_else(|| match op {
+            "acquire" => anyhow::Error::from(PlacementUnavailable(
+                "accelerator slot unavailable or stale assignment".into(),
+            )),
+            "status" => anyhow::anyhow!("inactive accelerator generation"),
+            "revoke" | "fence-generation" => anyhow::anyhow!("stale accelerator fence"),
+            "quarantine" | "release" => {
+                anyhow::anyhow!("accelerator cleanup requires the current fenced assignment")
             }
-            ("fence-generation", Some(lease)) => fence_generation(self, lease, now, proof)?,
-            ("quarantine", Some(lease)) => {
-                cleanup(self, lease, now, Cleanup::Quarantine)?;
-                lease
-            }
-            ("release", Some(lease)) => {
-                let confirmed = request.cleanup.context("missing cleanup")?;
-                ensure!(
-                    confirmed.cgroup_drained && confirmed.nodes_removed && confirmed.engine_idle,
-                    "release requires complete cleanup"
-                );
-                cleanup(self, lease, now, Cleanup::Release(proof))?;
-                lease
-            }
-            _ => anyhow::bail!("invalid accelerator operation or token"),
-        };
+            _ => anyhow::anyhow!("invalid accelerator operation or token"),
+        })?;
         let observation = Observation {
             lease,
             observed_at_ms: now,
@@ -636,14 +693,12 @@ mod tests {
             "prepare",
             "public",
         )?;
-        let reservation = store.reserve(service.id, pool_id)?;
-        let operation = store.initialize(
-            service.id,
-            reservation.lease_id.unwrap(),
-            "init",
-            "test.example",
-            false,
-        )?;
+        let _reservation = store.reserve(service.id, pool_id)?;
+        let operation = store.placement_tx(|tx| {
+            let mut service = super::super::load_service(tx, service.id)?;
+            service.realm = Some(format!("init-{}@test.example", service.id.simple()));
+            super::super::schedule_initialization(tx, &mut service, Uuid::new_v4(), false)
+        })?;
         let deployment = Deployment {
             package,
             realm: store.service(service.id)?.realm.unwrap(),
@@ -990,28 +1045,207 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn agent_mtls_slot_lifecycle_without_verifier() -> Result<()> {
-        let (_dir, store, owner) = fixture()?;
-        let capacity = store.pools()?.remove(0).capacity;
+    fn direct_fixture() -> Result<(
+        tempfile::TempDir,
+        Store,
+        Owner,
+        asp_protocol::authorization::DirectDeploymentApproval,
+        [u8; 32],
+    )> {
+        use actr_protocol::verifier::{
+            compute::execution::Deployment as ComputeDeployment, hash_bytes,
+        };
+        use asp_protocol::authorization::{DirectDeploymentApproval, FreshVolumeBinding};
+        use asp_protocol::local::Release;
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use ed25519_dalek::SigningKey;
+
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("asp.db"))?;
+        let pool_id = Uuid::new_v4();
+        let spki = [7; 32];
+        let profile = "actr.container/1";
+        let resources = Resources::for_profile(profile);
+        let capacity = Capacity {
+            backend: Backend::Vm,
+            architecture: "x86_64".into(),
+            cpu_millis: resources.cpu_millis,
+            memory_bytes: resources.memory_bytes,
+            storage_bytes: resources.storage_bytes,
+            profiles: vec![profile.into()],
+            storage_class: None,
+            kubernetes: None,
+        };
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'VM','certificate',1,?2,?3)",
+                params![
+                    pool_id.to_string(),
+                    serde_json::to_string(&capacity)?,
+                    super::super::now()
+                ],
+            )?;
+            Ok(())
+        })?;
+        let archive = [0xab; 32];
+        let publisher = SigningKey::from_bytes(&[15; 32]).verifying_key().to_bytes();
+        let artifact = Artifact {
+            sha256: hex::encode(archive),
+            actor_type: "example.org/service@1.0.0".into(),
+            public_key: STANDARD.encode(publisher),
+            key_id: actr_pack::compute_key_id(&publisher),
+        };
+        let package = Package {
+            name: "public".into(),
+            profile: profile.into(),
+            front: None,
+            service: artifact,
+            publisher_id: None,
+        };
+        let service = store.prepare(
+            package.clone(),
+            "public".into(),
+            pool_id,
+            resources,
+            "prepare",
+            "public",
+        )?;
+        let _reservation = store.reserve(service.id, pool_id)?;
+        let operation = store.placement_tx(|tx| {
+            let mut service = super::super::load_service(tx, service.id)?;
+            service.realm = Some(format!("init-{}@test.example", service.id.simple()));
+            super::super::schedule_initialization(tx, &mut service, Uuid::new_v4(), false)
+        })?;
+        let realm = store.service(service.id)?.realm.unwrap();
+        let deployment = Deployment {
+            package: package.clone(),
+            realm: realm.clone(),
+            issuer: "https://test.example/issuer".into(),
+            signaling: "wss://test.example/signal".into(),
+            ice_urls: vec![],
+            pool_package_file: None,
+            service_href: "https://test.example/service.actr".into(),
+            package_ref: Some("backend".into()),
+            dependencies: Default::default(),
+            public_https: Default::default(),
+            streaming_https: Default::default(),
+            http_terminals: Default::default(),
+            workload_config: Default::default(),
+            generate_peer_acl: true,
+            open_join: false,
+            profile_sequence: 1,
+            realm_profile: Some("approved fixture profile".into()),
+            cpu_millis: resources.cpu_millis,
+            memory_bytes: resources.memory_bytes,
+            storage_bytes: resources.storage_bytes,
+        };
+        store.provisioned(operation.clone(), deployment, None)?;
         store.record_poll(
-            owner.pool_id,
+            pool_id,
             "certificate",
-            Some([7; 32]),
+            Some(spki),
             &crate::protocol::Poll {
                 capacity,
                 reports: vec![],
                 observations: vec![],
                 busy: true,
                 managed_service_invite_v1: false,
-                fresh_asp_deployment_v1: false,
+                fresh_asp_deployment_v1: true,
             },
         )?;
+        let mut compute = ComputeDeployment {
+            package_ref: "backend".into(),
+            realm,
+            service: service.id,
+            pool: pool_id,
+            release: [4; 32],
+            profile: hash_bytes(b"approved fixture profile"),
+            profile_sequence: 1,
+            archive,
+            manifest: [5; 32],
+            model: [6; 32],
+            guest: [8; 32],
+            reference: [9; 32],
+            hardware_profile: [10; 32],
+            inventory: [11; 32],
+            device: [12; 32],
+            launcher: SigningKey::from_bytes(&[13; 32]).verifying_key().to_bytes(),
+            verifier: SigningKey::from_bytes(&[14; 32]).verifying_key().to_bytes(),
+            generation: 1,
+        };
+        let release = Release {
+            audience: "test.example".into(),
+            pool_id,
+            service_id: service.id,
+            package_ref: compute.package_ref.clone(),
+            issued_ms: 1,
+            generation: compute.generation,
+            policy: actr_protocol::verifier::compute::POLICY_VERSION.into(),
+            public_only: true,
+            guest_log: false,
+            package,
+            size: 1 << 20,
+            resources,
+            manifest_sha256: hex::encode(compute.manifest),
+            oci_sha256: hex::encode([18; 32]),
+            rpc_sha256: hex::encode([19; 32]),
+            model_sha256: hex::encode(compute.model),
+            hardware_profile_sha256: hex::encode(compute.hardware_profile),
+        };
+        compute.release = release.digest()?;
+        let volume = FreshVolumeBinding {
+            pool_id,
+            service_id: service.id,
+            agent_spki_sha256: spki,
+            host_identity_sha256: [2; 32],
+            rootfs_sha256: [1; 32],
+            filesystem_uuid: Uuid::new_v4(),
+            partition_uuid: Uuid::new_v4(),
+            bytes: resources.storage_bytes,
+            free_bytes: resources.storage_bytes,
+        };
+        let approval = DirectDeploymentApproval {
+            volume,
+            deployment: compute,
+            release,
+        };
+        store.register_fresh_test_pool(&approval.volume)?;
+        store.approve_for_test(&approval)?;
+        let task = store
+            .poll_with_grants(
+                pool_id,
+                "certificate",
+                false,
+                true,
+                None,
+                |_| unreachable!(),
+                |_| Ok(()),
+            )?
+            .unwrap()
+            .task;
+        assert_eq!(task.operation_id, operation.id);
+        let owner = Owner {
+            pool_id,
+            slot: 0,
+            service_id: service.id,
+            operation_id: operation.id,
+            instance_id: Uuid::new_v4(),
+            revision: operation.revision,
+            release_digest: archive,
+        };
+        Ok((dir, store, owner, approval, spki))
+    }
+
+    #[test]
+    fn agent_mtls_slot_lifecycle_without_verifier() -> Result<()> {
+        let (_dir, store, owner, approval, spki) = direct_fixture()?;
+        let deployment_digest = approval.deployment.digest().map_err(anyhow::Error::msg)?;
+        let device_digest = approval.deployment.device;
         let req = |lease, challenge: u8, cleanup| AgentSlotRequest {
             owner,
             lease,
-            device_digest: [3; 32],
-            deployment_digest: [4; 32],
+            device_digest,
+            deployment_digest,
             challenge: [challenge; 32],
             cleanup,
         };
@@ -1029,7 +1263,7 @@ mod tests {
         let acquired = store.accelerator_for_agent(
             owner.pool_id,
             "certificate",
-            [7; 32],
+            spki,
             "acquire",
             req(None, 1, None),
         )?;
@@ -1038,7 +1272,7 @@ mod tests {
         let observed = store.accelerator_for_agent(
             owner.pool_id,
             "certificate",
-            [7; 32],
+            spki,
             "status",
             req(Some(lease), 2, None),
         )?;
@@ -1053,7 +1287,7 @@ mod tests {
                 .accelerator_for_agent(
                     owner.pool_id,
                     "certificate",
-                    [7; 32],
+                    spki,
                     "release",
                     req(Some(lease), 3, incomplete),
                 )
@@ -1062,7 +1296,7 @@ mod tests {
         let revoked = store.accelerator_for_agent(
             owner.pool_id,
             "certificate",
-            [7; 32],
+            spki,
             "revoke",
             req(Some(lease), 4, None),
         )?;
@@ -1075,9 +1309,209 @@ mod tests {
         let released = store.accelerator_for_agent(
             owner.pool_id,
             "certificate",
-            [7; 32],
+            spki,
             "release",
             req(Some(lease), 5, complete),
+        )?;
+        assert!(released.observation.revoked);
+        assert!(
+            status(
+                &store,
+                owner.pool_id,
+                owner.slot,
+                actr_protocol::verifier::now_ms(),
+            )?
+            .is_some_and(|(_, s)| s == State::Released)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn operator_pool_is_rejected_by_accelerator_for_agent() -> Result<()> {
+        let (_dir, store, owner) = fixture()?;
+        let capacity = store.pools()?.remove(0).capacity;
+        let spki = [7; 32];
+        store.record_poll(
+            owner.pool_id,
+            "certificate",
+            Some(spki),
+            &crate::protocol::Poll {
+                capacity,
+                reports: vec![],
+                observations: vec![],
+                busy: true,
+                managed_service_invite_v1: false,
+                fresh_asp_deployment_v1: false,
+            },
+        )?;
+        let complete = Some(crate::protocol::accelerator::AgentSlotCleanup {
+            cgroup_drained: true,
+            nodes_removed: true,
+            engine_idle: true,
+        });
+        let req = |lease, challenge: u8, cleanup| AgentSlotRequest {
+            owner,
+            lease,
+            device_digest: [3; 32],
+            deployment_digest: [4; 32],
+            challenge: [challenge; 32],
+            cleanup,
+        };
+        assert!(
+            store
+                .accelerator_for_agent(
+                    owner.pool_id,
+                    "certificate",
+                    spki,
+                    "acquire",
+                    req(None, 1, None),
+                )
+                .is_err()
+        );
+        let now = actr_protocol::verifier::now_ms();
+        let lease = acquire(&store, owner, now, MAX_LEASE_MS)?;
+        assert!(
+            store
+                .accelerator_for_agent(
+                    owner.pool_id,
+                    "certificate",
+                    spki,
+                    "fence-generation",
+                    req(Some(lease), 2, None),
+                )
+                .is_err()
+        );
+        fence_generation(&store, lease, now + 1, proof(1))?;
+        assert!(
+            store
+                .accelerator_for_agent(
+                    owner.pool_id,
+                    "certificate",
+                    spki,
+                    "release",
+                    req(Some(lease), 3, complete),
+                )
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wrong_device_digest_and_revoked_cleanup_on_accelerator_for_agent() -> Result<()> {
+        let (_dir, store, owner, approval, spki) = direct_fixture()?;
+        let deployment_digest = approval.deployment.digest().map_err(anyhow::Error::msg)?;
+        let device_digest = approval.deployment.device;
+        let wrong_device = [0xee; 32];
+        let complete = Some(crate::protocol::accelerator::AgentSlotCleanup {
+            cgroup_drained: true,
+            nodes_removed: true,
+            engine_idle: true,
+        });
+        let req = |lease, device, challenge: u8, cleanup| AgentSlotRequest {
+            owner,
+            lease,
+            device_digest: device,
+            deployment_digest,
+            challenge: [challenge; 32],
+            cleanup,
+        };
+
+        // Wrong device digest rejected on active operations.
+        assert!(
+            store
+                .accelerator_for_agent(
+                    owner.pool_id,
+                    "certificate",
+                    spki,
+                    "acquire",
+                    req(None, wrong_device, 1, None),
+                )
+                .is_err()
+        );
+        let acquired = store.accelerator_for_agent(
+            owner.pool_id,
+            "certificate",
+            spki,
+            "acquire",
+            req(None, device_digest, 2, None),
+        )?;
+        let lease = acquired.observation.lease;
+        assert!(
+            store
+                .accelerator_for_agent(
+                    owner.pool_id,
+                    "certificate",
+                    spki,
+                    "status",
+                    req(Some(lease), wrong_device, 3, None),
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .accelerator_for_agent(
+                    owner.pool_id,
+                    "certificate",
+                    spki,
+                    "fence-generation",
+                    req(Some(lease), wrong_device, 4, None),
+                )
+                .is_err()
+        );
+
+        // Revoke the direct deployment approval.
+        store.revoke_direct_test_deployment(
+            owner.service_id,
+            approval.digest().map_err(anyhow::Error::msg)?,
+        )?;
+        assert!(
+            store
+                .accelerator_for_agent(
+                    owner.pool_id,
+                    "certificate",
+                    spki,
+                    "status",
+                    req(Some(lease), device_digest, 5, None),
+                )
+                .is_err()
+        );
+
+        // Wrong device digest still rejected on revoked cleanup operations.
+        for (op, cleanup, ch) in [
+            ("revoke", None, 6),
+            ("fence-generation", None, 7),
+            ("quarantine", None, 8),
+            ("release", complete, 9),
+        ] {
+            assert!(
+                store
+                    .accelerator_for_agent(
+                        owner.pool_id,
+                        "certificate",
+                        spki,
+                        op,
+                        req(Some(lease), wrong_device, ch, cleanup),
+                    )
+                    .is_err(),
+                "{op} must reject wrong device_digest when revoked"
+            );
+        }
+
+        // Revoked deployment can still fence-generation and release with matching digests.
+        let fenced = store.accelerator_for_agent(
+            owner.pool_id,
+            "certificate",
+            spki,
+            "fence-generation",
+            req(Some(lease), device_digest, 10, None),
+        )?;
+        assert!(fenced.observation.revoked);
+        let released = store.accelerator_for_agent(
+            owner.pool_id,
+            "certificate",
+            spki,
+            "release",
+            req(Some(lease), device_digest, 11, complete),
         )?;
         assert!(released.observation.revoked);
         assert!(

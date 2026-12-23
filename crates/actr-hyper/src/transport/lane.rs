@@ -365,6 +365,11 @@ impl ReassemblyBuffer {
         }
     }
 
+    /// Whether `msg_id` currently has incomplete fragments buffered.
+    pub(crate) fn has_pending(&self, msg_id: u32) -> bool {
+        self.pending.contains_key(&msg_id)
+    }
+
     fn discard(&mut self, msg_id: u32) {
         if let Some(entry) = self.pending.remove(&msg_id) {
             self.pending_bytes = self.pending_bytes.saturating_sub(entry.bytes);

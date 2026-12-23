@@ -2603,6 +2603,7 @@ async fn workload(
                 }),
             "managed dependency bindings do not match the signed Profile"
         );
+        verifier = actr_protocol::verifier::VerifierBinding::from_profile(&profile);
         deployment.issuer = profile.issuer.url;
         deployment.signaling = profile
             .provider
@@ -2619,12 +2620,6 @@ async fn workload(
             .collect();
         deployment.service_href = package.href.clone();
         deployment.open_join = profile.policy.membership == MembershipMode::Open;
-        verifier = profile
-            .verifier
-            .map(|config| actr_protocol::verifier::VerifierBinding {
-                config,
-                profile_sequence: profile.sequence,
-            });
     }
     fs::create_dir_all(state)?;
     let lock = fs::OpenOptions::new()

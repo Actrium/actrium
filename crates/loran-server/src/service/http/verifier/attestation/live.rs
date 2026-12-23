@@ -1475,7 +1475,7 @@ mod tests {
             "state":"pending","revision":owner.revision,"realm":deployment.realm,
             "application":{"signed_profile":profile_document},
             "deployment":{"package":package,"realm":deployment.realm,"realm_profile":profile_document,
-                "issuer":"","signaling":"","ice_urls":[],"service_href":"","open_join":false,
+                "issuer":"","signaling":"","ice_urls":[],"service_href":"","open_join":false,"generate_peer_acl":true,
                 "profile_sequence":deployment.profile_sequence,"cpu_millis":1000,"memory_bytes":1024,"storage_bytes":1024}
         });
         let operation = json!({"id":owner.operation_id,"service_id":owner.service_id,"revision":owner.revision,

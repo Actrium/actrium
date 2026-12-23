@@ -2272,13 +2272,27 @@ fn claim_next_task(
             }
             direct = direct_deployment::approved_dispatch(tx, &service, &task)?;
             if direct.is_none() {
-                if !operation.claimed && operation.phase != Phase::WaitingForAgent {
+                if !operation.claimed
+                    && (operation.phase != Phase::WaitingForAgent
+                        || operation.detail != "Waiting for direct deployment approval")
+                {
                     operation.phase = Phase::WaitingForAgent;
                     operation.detail = "Waiting for direct deployment approval".into();
                     waiting.push(operation);
                 }
                 continue;
             }
+        }
+        if starts_workload && direct_capable && fresh_test_pool.is_none() {
+            if !operation.claimed
+                && (operation.phase != Phase::WaitingForAgent
+                    || operation.detail != "Waiting for fresh test pool registration")
+            {
+                operation.phase = Phase::WaitingForAgent;
+                operation.detail = "Waiting for fresh test pool registration".into();
+                waiting.push(operation);
+            }
+            continue;
         }
         if !enabled {
             if (fixed && starts_workload)
