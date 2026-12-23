@@ -373,15 +373,19 @@ directory in `ReadWritePaths` can introduce a bind mount in the middle
 of the path. The runtime then fails during create and delete with
 `EXDEV` (exit 18), even when the service account can read the files.
 
-On a dedicated VM, pre-create a private state directory owned by the
-workload user (mode 0700). Bind just that directory to a top-level
+Give every service UUID its own state directory. Hyper checks that each
+bundle matches the current cgroup and runtime during reconciliation. Sharing
+state across units fails this ownership check even when a sibling is live.
+Keep the check intact. Bind just the current unit’s directory to a top-level
 location in the workload unit's mount namespace. For example, the
 following entries supplement the image and scratch volume grants.
 
 ```ini
 [Service]
 ProtectSystem=strict
-BindPaths=/var/lib/asp-oci/state:/actr-oci-state
+StateDirectory=asp-oci-state/%i
+StateDirectoryMode=0700
+BindPaths=/var/lib/asp-oci-state/%i:/actr-oci-state
 ReadWritePaths=/actr-oci-state
 ```
 
