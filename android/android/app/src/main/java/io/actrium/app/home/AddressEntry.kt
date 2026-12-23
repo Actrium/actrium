@@ -20,8 +20,10 @@ sealed interface AddressEntry {
     /** A Realm address, possibly carrying an `args` invite. */
     data class Realm(val address: String) : AddressEntry
 
-    /** A built-in about: system page (start page, history, bookmarks, ...). */
-    data class System(val page: SystemPage) : AddressEntry
+    /** A built-in about: system page (start page, history, bookmarks, ...).
+     *  [address] is the canonical page address; a Discovery page keeps the
+     *  source tab it was opened for (`about:actr-discovery/<tabId>`). */
+    data class System(val page: SystemPage, val address: String = page.aboutUrl) : AddressEntry
 
     /** A local .actr package file path. */
     data class LocalPackage(val path: String) : AddressEntry
@@ -41,7 +43,7 @@ sealed interface AddressEntry {
             if (input.startsWith("actr://")) return AddressEntry.Realm(input)
             if (input.startsWith("about:", ignoreCase = true)) {
                 val page = SystemPage.fromAddress(input) ?: return AddressEntry.Unsupported(input)
-                return AddressEntry.System(page)
+                return AddressEntry.System(page, SystemPage.canonicalAddress(input))
             }
             if (input.startsWith("/") || input.startsWith("file://")) {
                 val path = input.removePrefix("file://")

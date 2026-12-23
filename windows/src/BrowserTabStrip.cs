@@ -566,9 +566,10 @@ internal sealed class BrowserTabStrip : Panel
         return width;
     }
 
-    private (Rectangle Bounds, Rectangle Capsule) BadgeLayout(Rectangle icon, BrowserTabSecurityState state, bool active)
+    private (Rectangle Bounds, Rectangle Capsule) BadgeLayout(Rectangle icon, BrowserTabHeader tab, bool active)
     {
-        var text = BadgeDisplayText(state, active);
+        if (tab.IsShowingStartPage) return (icon, Rectangle.Empty);
+        var text = BadgeDisplayText(tab.SecurityState, active);
         if (text is null) return (icon, Rectangle.Empty);
 
         var capsuleHeight = Scale(13);
@@ -591,7 +592,7 @@ internal sealed class BrowserTabStrip : Panel
         {
             var bounds = ActiveBounds;
             if (bounds.IsEmpty || ActiveHeader is not { } tab) return Rectangle.Empty;
-            return BadgeLayout(IconBox(bounds, true), tab.SecurityState, active: true).Bounds;
+            return BadgeLayout(IconBox(bounds, true), tab, active: true).Bounds;
         }
     }
 
@@ -646,7 +647,7 @@ internal sealed class BrowserTabStrip : Panel
         if (loading)
             DrawLoadingRing(graphics, iconBox);
 
-        var (bounds, capsule) = BadgeLayout(iconBox, tab.SecurityState, active);
+        var (bounds, capsule) = BadgeLayout(iconBox, tab, active);
         DrawSecurityBadge(graphics, capsule, tab.SecurityState, active);
         return bounds;
     }
@@ -998,7 +999,8 @@ internal sealed record BrowserTabHeader(
     Image? Favicon,
     Guid? GroupId = null,
     BrowserTabSecurityState SecurityState = BrowserTabSecurityState.Unknown,
-    bool IsUnavailable = false);
+    bool IsUnavailable = false,
+    bool IsShowingStartPage = false);
 
 internal sealed class BrowserTabRequestedEventArgs(Guid tabId, bool identityClick = false) : EventArgs
 {
