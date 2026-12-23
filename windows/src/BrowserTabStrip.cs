@@ -36,8 +36,8 @@ internal sealed class BrowserTabStrip : Panel
     private int dropIndex;
     private Guid? hoveredGroupId;
     private int offset;
-    private readonly Dictionary<Guid, long> orbitStopAtTicks = [];
-    private Rectangle activeIconHitBounds;
+    private long orbitStopAt;
+    private bool pressedActiveIcon;
     private bool hoveredActiveIcon;
 
     public event EventHandler<BrowserTabRequestedEventArgs>? TabSelected;
@@ -94,6 +94,17 @@ internal sealed class BrowserTabStrip : Panel
         Guid? selected)
     {
         var reveal = activeTabId != selected;
+        if (reveal)
+        {
+            hoveredActiveIcon = false;
+            pressedActiveIcon = false;
+            orbitStopAt = 0;
+        }
+        else if (selected is Guid id && tabs.Any(t => t.Id == id && t.IsLoading)
+            && nextTabs.Any(t => t.Id == id && !t.IsLoading))
+        {
+            orbitStopAt = Environment.TickCount64 + 300;
+        }
         tabs = nextTabs;
         groups = nextGroups;
         groupMap = nextGroups.ToDictionary(g => g.Id);
@@ -103,6 +114,18 @@ internal sealed class BrowserTabStrip : Panel
 
     public void UpdateTabs(IReadOnlyList<BrowserTabHeader> nextTabs, Guid? selected)
         => UpdateTabs(nextTabs, groups, selected);
+
+    public void UpdateSecurityState(Guid tabId, BrowserTabSecurityState state)
+    {
+        var index = FindTab(tabId);
+        if (index < 0 || tabs[index].SecurityState == state) return;
+        var updated = tabs.ToArray();
+        updated[index] = updated[index] with { SecurityState = state };
+        tabs = updated;
+        if (activeTabId != tabId) return;
+        ActiveBoundsChanged?.Invoke(this, EventArgs.Empty);
+        Invalidate(ActiveBounds);
+    }
 
     public void RevealActiveTab() => ArrangeTabs(reveal: true);
 
@@ -312,7 +335,7 @@ internal sealed class BrowserTabStrip : Panel
             }
         }
 
-        if (!anyMoving && !dragging && !HasActiveOrbitAnimations())
+        if (!anyMoving && !dragging && !IsOrbitActive)
             animTimer.Stop();
         ActiveBoundsChanged?.Invoke(this, EventArgs.Empty);
         Invalidate();
@@ -460,9 +483,7 @@ internal sealed class BrowserTabStrip : Panel
             graphics.DrawPath(outline, path);
         }
 
-        var iconBoxSize = Scale(22);
-        var iconBox = new Rectangle(bounds.Left + Scale(active ? 50 : 6),
-            bounds.Top + (bounds.Height - iconBoxSize) / 2, iconBoxSize, iconBoxSize);
+        var iconBox = IconBox(bounds, active);
         DrawIdentity(graphics, tab, iconBox, active);
         if (active)
             return;
@@ -490,75 +511,73 @@ internal sealed class BrowserTabStrip : Panel
         return path;
     }
 
-    private static Color SecurityColor(BrowserTabSecurityState state) => state switch
-    {
-        BrowserTabSecurityState.Trusted => Color.FromArgb(27, 143, 76),   // Dark green
-        BrowserTabSecurityState.Fair => Color.FromArgb(92, 217, 125),     // Light green
-        BrowserTabSecurityState.Warning => Color.FromArgb(229, 161, 0),   // Yellow
-        _ => Color.FromArgb(142, 142, 147),                               // Gray
-    };
-
     private static string SecurityLabel(BrowserTabSecurityState state) => state switch
     {
         BrowserTabSecurityState.Trusted => "Safe",
         BrowserTabSecurityState.Fair => "Fair",
         BrowserTabSecurityState.Warning => "Alert",
-        _ => "Unknown",
+        BrowserTabSecurityState.Danger => "Danger",
+        BrowserTabSecurityState.Unavailable => "Unavailable",
+        BrowserTabSecurityState.Unknown => "Unknown",
+        _ => throw new ArgumentOutOfRangeException(nameof(state))
     };
 
-    private bool IsOrbitActive(BrowserTabHeader tab)
+    private BrowserTabHeader? ActiveHeader
     {
-        var now = Environment.TickCount64;
-        if (tab.IsLoading)
+        get
         {
-            orbitStopAtTicks[tab.Id] = now + 300;
-            return true;
+            var index = FindTab(activeTabId);
+            return index >= 0 ? tabs[index] : null;
         }
-        if (orbitStopAtTicks.TryGetValue(tab.Id, out var stopAt))
-        {
-            if (now < stopAt)
-                return true;
-            orbitStopAtTicks.Remove(tab.Id);
-        }
-        return false;
     }
 
-    private bool HasActiveOrbitAnimations()
+    private bool IsOrbitActive => ActiveHeader?.IsLoading == true || Environment.TickCount64 < orbitStopAt;
+
+    private Rectangle IconBox(Rectangle bounds, bool active)
     {
-        var now = Environment.TickCount64;
-        foreach (var tab in tabs)
+        var size = Scale(22);
+        return new Rectangle(bounds.Left + Scale(active ? 50 : 6), bounds.Top + (bounds.Height - size) / 2, size, size);
+    }
+
+    private int CapsuleWidth(BrowserTabSecurityState state) => Scale(state switch
+    {
+        BrowserTabSecurityState.Unavailable => 92,
+        BrowserTabSecurityState.Unknown => 68,
+        BrowserTabSecurityState.Danger => 62,
+        BrowserTabSecurityState.Warning => 52,
+        _ => 50
+    });
+
+    // Painting, mouse input and the sibling address editor share the same geometry.
+    public Rectangle ActiveIconBounds
+    {
+        get
         {
-            if (tab.IsLoading)
-                return true;
-            if (orbitStopAtTicks.TryGetValue(tab.Id, out var stopAt) && now < stopAt)
-                return true;
+            var bounds = ActiveBounds;
+            if (bounds.IsEmpty || ActiveHeader is not { } tab) return Rectangle.Empty;
+            var box = IconBox(bounds, true);
+            if (hoveredActiveIcon && !IsOrbitActive)
+                box.Width = CapsuleWidth(tab.SecurityState) + Scale(4);
+            return box;
         }
-        return false;
+    }
+
+    private void SetIconHover(bool hovered)
+    {
+        if (hoveredActiveIcon == hovered) return;
+        hoveredActiveIcon = hovered;
+        ActiveBoundsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void DrawIdentity(Graphics graphics, BrowserTabHeader tab, Rectangle iconBox, bool active)
     {
-        var orbiting = IsOrbitActive(tab);
-        if (orbiting)
-            StartAnimationIfNeeded();
-
-        var ringColor = SecurityColor(tab.SecurityState);
+        var orbiting = active && IsOrbitActive;
+        var ringColor = TabSecurity.ColorFor(tab.SecurityState);
         var expandedBadge = active && !orbiting && hoveredActiveIcon;
-
-        if (active)
-        {
-            var hitWidth = expandedBadge
-                ? Scale(tab.SecurityState == BrowserTabSecurityState.Unknown ? 72 : 54)
-                : iconBox.Width;
-            activeIconHitBounds = new Rectangle(iconBox.Left, iconBox.Top, hitWidth, iconBox.Height);
-        }
-
         if (active && !orbiting)
         {
             var capsuleHeight = Scale(18);
-            var capsuleWidth = expandedBadge
-                ? Scale(tab.SecurityState == BrowserTabSecurityState.Unknown ? 68 : 50)
-                : capsuleHeight;
+            var capsuleWidth = expandedBadge ? CapsuleWidth(tab.SecurityState) : capsuleHeight;
             var capsuleRect = new Rectangle(
                 iconBox.Left + Scale(2),
                 iconBox.Top + (iconBox.Height - capsuleHeight) / 2,
@@ -715,6 +734,7 @@ internal sealed class BrowserTabStrip : Panel
         if (args.Button == MouseButtons.Left)
         {
             pressedTabId = tabs[index].Id;
+            pressedActiveIcon = pressedTabId == activeTabId && ActiveIconBounds.Contains(args.Location);
             pressPoint = args.Location;
             var visible = VisibleSlot(index);
             dragGrabOffsetX = args.X - visible.Left;
@@ -746,14 +766,14 @@ internal sealed class BrowserTabStrip : Panel
             ActiveBoundsChanged?.Invoke(this, EventArgs.Empty);
         }
 
-        hoveredActiveIcon = !dragging && !activeIconHitBounds.IsEmpty && activeIconHitBounds.Contains(args.Location);
+        SetIconHover(!dragging && ActiveIconBounds.Contains(args.Location));
         Invalidate();
     }
 
     protected override void OnMouseLeave(EventArgs args)
     {
         base.OnMouseLeave(args);
-        hoveredActiveIcon = false;
+        SetIconHover(false);
         Invalidate();
     }
 
@@ -784,6 +804,7 @@ internal sealed class BrowserTabStrip : Panel
         if (args.Button != MouseButtons.Left || pressedTabId is not Guid id)
             return;
 
+        var identityClick = pressedActiveIcon && activeTabId == id && ActiveIconBounds.Contains(args.Location);
         var wasDragging = dragging;
         var targetIndex = dropIndex;
         var targetGroup = hoveredGroupId;
@@ -796,7 +817,9 @@ internal sealed class BrowserTabStrip : Panel
         }
         else if (!wasDragging && index >= 0 && tabs[index].Id == id)
         {
-            TabSelected?.Invoke(this, new BrowserTabRequestedEventArgs(id));
+            if (identityClick && tabs[index].SecurityState == BrowserTabSecurityState.Unavailable)
+                return;
+            TabSelected?.Invoke(this, new BrowserTabRequestedEventArgs(id, identityClick));
         }
     }
 
@@ -810,6 +833,7 @@ internal sealed class BrowserTabStrip : Panel
     private void ResetDrag()
     {
         pressedTabId = null;
+        pressedActiveIcon = false;
         dragging = false;
         hoveredGroupId = null;
         edgeScroll.Stop();
@@ -993,14 +1017,6 @@ internal sealed class BrowserTabGroupUpdateEventArgs(Guid groupId, string? name,
     public BrowserTabGroupColor? Color { get; } = color;
 }
 
-internal enum BrowserTabSecurityState
-{
-    Trusted,
-    Fair,
-    Warning,
-    Unknown,
-}
-
 // The favicon stays owned by the source BrowserTab.
 internal sealed record BrowserTabHeader(
     Guid Id,
@@ -1010,7 +1026,8 @@ internal sealed record BrowserTabHeader(
     Guid? GroupId = null,
     BrowserTabSecurityState SecurityState = BrowserTabSecurityState.Unknown);
 
-internal sealed class BrowserTabRequestedEventArgs(Guid tabId) : EventArgs
+internal sealed class BrowserTabRequestedEventArgs(Guid tabId, bool identityClick = false) : EventArgs
 {
+    public bool IdentityClick { get; } = identityClick;
     public Guid TabId { get; } = tabId;
 }

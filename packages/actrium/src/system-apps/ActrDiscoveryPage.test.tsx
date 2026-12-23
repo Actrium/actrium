@@ -71,6 +71,7 @@ const reactEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRO
 reactEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
 mock.module('react-native-svg', () => ({ default: 'Svg', Path: 'Path' }));
 // The macOS renderer process never becomes the active application.
+const subscriptions: string[] = [];
 mock.module('react-native', () => ({
   Platform: { OS: 'macos' },
   AppState: { currentState: 'unknown', addEventListener: (_: string, listener: typeof visibility) => {
@@ -85,7 +86,11 @@ mock.module('react-native', () => ({
   },
   NativeModules: { RealmService: bridge },
   NativeEventEmitter: class {
-    addListener(_: string, listener: typeof progress) { progress = listener; return { remove() {} }; }
+    addListener(name: string, listener: typeof progress) {
+      subscriptions.push(name);
+      progress = listener;
+      return { remove() {} };
+    }
   },
   StyleSheet: { create: <T,>(value: T) => value },
   View: 'View',
@@ -146,6 +151,7 @@ afterEach(async () => {
   try {
     if (screen) await act(async () => screen?.unmount());
   } finally {
+    subscriptions.length = 0;
     activeWires = defaultWires;
     screen = undefined;
     downstream = undefined;
@@ -170,6 +176,68 @@ function review(scope: AssuranceScope, status: AssuranceStatus, ttl = 5_000): As
     }],
   };
 }
+
+test('opening a tab overview preserves on-demand assurance and manual refresh', async () => {
+  jest.useFakeTimers();
+  queryCount = 0;
+  query = async scope => review(scope, queryCount === 1 ? 'PRECHECK_CONTROLLED' : 'UNCONTROLLED', 30_000);
+  const listDiscoveryTabs = async () => [{ ...sources[0], initialSource: true }];
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{ ...bridge, listDiscoveryTabs }} />);
+  });
+  expect(node(front)).toBe(light);
+  expect([...new Set(subscriptions)]).toEqual(['realmDiscoveryProgress']);
+  await act(async () => { jest.advanceTimersByTime(10_000); });
+  expect(queryCount).toBe(1);
+  await press('Refresh');
+  expect(queryCount).toBe(2);
+  expect(node(front)).toBe(red);
+});
+
+test('rebinds the graph after a connection change and drops a closed source', async () => {
+  let sourcesNow = [sources[0]];
+  let progress!: (event: DiscoveryProgressEvent) => void;
+  const bindings: string[] = [];
+  query = async scope => review(scope, 'PRECHECK_CONTROLLED');
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      listDiscoveryTabs: async () => sourcesNow,
+      subscribeToProgress: listener => {
+        progress = listener;
+        return { remove() {} };
+      },
+      discover: async (...args) => {
+        bindings.push(args[2]);
+        return bridge.discover(...args);
+      },
+    }} />);
+  });
+  await press('First app');
+  sourcesNow = [{ ...sources[0], bindingId: 'replacement' }];
+  await act(async () => { progress({ sourceChanged: 'app-tab-a' }); });
+  expect(bindings).toEqual(['binding-a', 'replacement']);
+  sourcesNow = [sources[1]];
+  await act(async () => { progress({ sourceChanged: 'app-tab-a' }); });
+  expect(texts()).toContain('Choose an application tab');
+  expect(texts()).toContain('Second app');
+});
+
+test('a deep link opens the target overview only on initial navigation', async () => {
+  query = async scope => graphReview(scope, []);
+  const listDiscoveryTabs = async () => [sources[0], { ...sources[1], initialSource: true }];
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{ ...bridge, listDiscoveryTabs }} />);
+  });
+  expect(texts()).toContain('Application ID');
+  expect(texts()).toContain('second@localhost');
+  await press('Close');
+  expect(texts()).not.toContain('Application ID');
+  await press('Application Tabs');
+  expect(texts()).toContain('Choose an application tab');
+  await press('Second app');
+  expect(texts()).not.toContain('Application ID');
+});
 
 test('discovery uses application terminology without changing the underlying identifier', async () => {
   await show(async scope => graphReview(scope, []));

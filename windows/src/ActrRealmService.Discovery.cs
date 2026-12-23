@@ -119,10 +119,26 @@ internal sealed partial class ActrRealmService
         var connection = snapshot.Connection ?? throw DiscoveryConnectionChanged();
         await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
         var candidates = snapshot.Instances.SelectMany(instances => instances.ActrIds).Distinct(StringComparer.Ordinal).ToArray();
+        var result = await QueryAssuranceAsync(connection, candidates, cancellation).ConfigureAwait(false);
+        await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
+        return result;
+    }
+
+    private async Task<ActrDiscoveryAssurance> QueryAssuranceAsync(
+        ActrDiscoveryConnection connection, string[] candidates, CancellationToken cancellation)
+    {
         var result = await reference.GetApplicationAssurance(connection.FrontId, connection.ServiceId, candidates)
             .WaitAsync(cancellation).ConfigureAwait(false);
-        await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
         return new ActrDiscoveryAssurance(result.ValueJson, result.UnavailableCode);
+    }
+
+    // Read only the currently bound endpoints. Never prepare or retarget a peer for a badge refresh.
+    internal async Task<(ActrDiscoveryConnection, ActrDiscoveryAssurance)> BadgeAsync(CancellationToken cancellation)
+    {
+        var pair = DiscoveryConnection();
+        var result = await QueryAssuranceAsync(pair, [], cancellation).ConfigureAwait(false);
+        if (pair != DiscoveryConnection()) throw DiscoveryConnectionChanged();
+        return (pair, result);
     }
 
     internal async Task<ActrDiscoveryAssurance> DiscoverEvidenceAsync(
