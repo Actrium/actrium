@@ -1816,6 +1816,33 @@ class HomeActivity : AppCompatActivity() {
         updateAddressBarMode()
     }
 
+    private fun updateSecurityBadge(address: String) {
+        val trimmed = address.trim()
+        val scheme = Uri.parse(trimmed).scheme?.lowercase()
+        val badge = binding.tvSecurityBadge
+        if (trimmed.isEmpty() || scheme == null) {
+            badge.visibility = View.GONE
+            return
+        }
+        val (label, textColor, bgColor) = when (scheme) {
+            "https", "actr" -> Triple("✓", Color.WHITE, Color.parseColor("#09603E"))
+            "file" -> Triple("*", Color.parseColor("#93D629"), Color.parseColor("#1C93D629"))
+            "http" -> Triple("!", Color.parseColor("#D92E2E"), Color.parseColor("#1CD92E2E"))
+            else -> {
+                badge.visibility = View.GONE
+                return
+            }
+        }
+        badge.text = label
+        badge.setTextColor(textColor)
+        badge.background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = 999f
+            setColor(bgColor)
+        }
+        badge.visibility = View.VISIBLE
+    }
+
     private fun onAddressFocusChanged(focused: Boolean) {
         if (focused == isEditingAddress) return
         isEditingAddress = focused
@@ -1836,6 +1863,7 @@ class HomeActivity : AppCompatActivity() {
 
         if (editing) {
             binding.ivAddressLeading.visibility = View.GONE
+            binding.tvSecurityBadge.visibility = View.GONE
             binding.ivAddressTrailing.visibility = View.GONE
             // The clear button belongs to the focused field only; the dark
             // circle matches the address text, the glyph the white capsule.
@@ -1863,6 +1891,11 @@ class HomeActivity : AppCompatActivity() {
         binding.ivAddressLeading.contentDescription =
             getString(if (startPage) R.string.home_address_search else R.string.home_page_menu)
         binding.ivAddressLeading.setColorFilter(Color.parseColor("#8E8E93"))
+        if (startPage) {
+            binding.tvSecurityBadge.visibility = View.GONE
+        } else {
+            updateSecurityBadge(binding.etAddress.text.toString())
+        }
         binding.ivAddressTrailing.visibility = if (startPage) View.GONE else View.VISIBLE
         binding.ivAddressTrailing.setImageResource(R.drawable.ic_home_refresh)
         binding.ivAddressTrailing.setColorFilter(Color.parseColor("#8E8E93"))
