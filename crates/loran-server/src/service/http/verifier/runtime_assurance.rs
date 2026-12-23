@@ -28,8 +28,6 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const PROJECTION_TTL_MS: u64 = 15_000;
-
 pub(super) struct Source {
     realm: String,
     service_id: Uuid,
@@ -796,7 +794,7 @@ pub(super) async fn project(
         issued_at_ms: now,
         not_after_ms: current
             .not_after_ms
-            .min(now.saturating_add(PROJECTION_TTL_MS)),
+            .min(now.saturating_add(context.policy.ttl_ms)),
     };
     let signature = server
         .sign(

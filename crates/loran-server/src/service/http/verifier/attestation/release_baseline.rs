@@ -21,6 +21,7 @@ use tokio::time::timeout;
 
 const MAX_DOCUMENT_BYTES: usize = 64 * 1024;
 const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(5);
+pub const MAX_STATUS_TTL_MS: u64 = 300_000;
 const TRUST_FORMAT: &str = "nahwa.provision-trust/1";
 const TOOL_ROLES: [&str; 11] = [
     "actr",
@@ -59,7 +60,7 @@ pub struct ApprovedReleaseBaseline {
     /// Durable approval revision. Every replacement or revocation must change
     /// it; it must not be rolled back when the policy store is restored.
     pub revision: u64,
-    /// Deadline for this online status result, capped at fifteen seconds.
+    /// Deadline for this online status result, capped at MAX_STATUS_TTL_MS.
     pub expires_ms: u64,
 }
 
@@ -117,7 +118,7 @@ impl ApprovedReleaseBaseline {
                 && self.revision > 0
                 && self.revision < (1 << 53)
                 && now < self.expires_ms
-                && self.expires_ms <= now.saturating_add(15_000)
+                && self.expires_ms <= now.saturating_add(MAX_STATUS_TTL_MS)
                 && self.expires_ms < (1 << 53)
                 && self.statement_sha256 != [0; 32]
                 && self.provision_trust_sha256 != [0; 32]
@@ -501,7 +502,7 @@ mod tests {
             refreshed.validate(&guard.scope, now_ms()).unwrap(),
             guard.commitment
         );
-        refreshed.expires_ms = now_ms() + 60_000;
+        refreshed.expires_ms = now_ms() + MAX_STATUS_TTL_MS + 1_000;
         *authority.0.write().unwrap() = Some(refreshed);
         assert!(guard.check().await.is_err());
         let mut replacement = baseline.clone();

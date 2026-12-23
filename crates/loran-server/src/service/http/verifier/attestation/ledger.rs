@@ -737,7 +737,9 @@ impl Ledger {
                 ensure!(
                     audit.assessment_digest == claims.assessment_digest
                         && audit.expires_ms > u64::try_from(now)?
-                        && audit.expires_ms <= u64::try_from(now)?.saturating_add(15_000),
+                        && audit.expires_ms
+                            <= u64::try_from(now)?
+                                .saturating_add(super::release_baseline::MAX_STATUS_TTL_MS),
                     "release baseline does not match the grant"
                 );
                 sqlx::query(
