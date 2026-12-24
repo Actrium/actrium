@@ -478,7 +478,7 @@ test('distinguishes Controlled from Precheck Controlled and explains missing Hos
   await tap('node-' + front);
   expect(texts()).toContain('Declared permissions passed precheck; host runtime was not independently verified.');
   await tap('node-' + service);
-  expect(texts()).toContain('Verified: data stays within encrypted app boundaries and is not retained after use.');
+  expect(texts()).toContain('No data egress permissions were identified under the current policy.');
 });
 
 test('renders a complete local precheck while the Verifier leaves membership unconfirmed', async () => {
@@ -1403,7 +1403,7 @@ test('node details show friendly capability descriptions and collapse technical 
   expect(texts()).toContain('Actr details');
   expect(texts()).toContain('web-search-container');
   expect(texts()).toContain('Supporting service · v0.1.2');
-  expect(texts()).toContain('Can access external networks or store data outside verified boundaries.');
+  expect(texts()).toContain('Does not meet the current privacy policy.');
   expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
   expect(texts()).toContain('• Can copy content to your system clipboard');
   expect(texts()).not.toContain('Publisher');
@@ -1437,4 +1437,37 @@ test('node details show friendly capability descriptions and collapse technical 
   expect(texts()).not.toContain('actr.container/1 · 0.1.4');
   await press('More info');
   expect(texts()).toContain('actr.container/1 · 0.1.4');
+});
+
+test('an unsupported host permission as the sole finding explains the policy failure without claiming egress', async () => {
+  await show(async scope => ({
+    source: scope,
+    reviewId: 'review-' + scope.discoveryId,
+    application: { status: 'UNKNOWN', unavailableCode: 'MEMBERS_UNCONFIRMED' },
+    rows: [
+      {
+        actrId: 'front-' + scope.sourceTabId,
+        status: 'UNCONTROLLED',
+        validUntilMs: Date.now() + 30_000,
+        stateDigestHex: 'front-digest',
+        findings: [{ code: 'UNIMPLEMENTED_HOST_CAPABILITY', capabilityId: 'service.tell', result: 'UNCONTROLLED' }],
+      },
+      {
+        actrId: 'service-' + scope.sourceTabId,
+        status: 'PRECHECK_CONTROLLED',
+        validUntilMs: Date.now() + 30_000,
+        stateDigestHex: 'service-digest',
+        findings: [{ code: 'UNVERIFIED_HOST_EVIDENCE', result: 'PRECHECK_CONTROLLED' }],
+      },
+    ],
+  }));
+  await press('First app');
+  expect(node(front)).toBe(red);
+  expect(appColor()).toBe(red);
+  await tap('node-' + front);
+  expect(texts()).toContain('Actr details');
+  expect(texts()).toContain('Does not meet the current privacy policy.');
+  expect(texts()).toContain('• Requests an unsupported host permission');
+  expect(texts()).toContain('service.tell');
+  expect(texts().some(text => /external networks|retained/i.test(text))).toBe(false);
 });

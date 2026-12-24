@@ -43,10 +43,10 @@ export type AssuranceBridge = {
 };
 
 export const assuranceSummaries: Record<AssuranceStatus, string> = {
-  CONTROLLED: 'Verified: data stays within encrypted app boundaries and is not retained after use.',
+  CONTROLLED: 'No data egress permissions were identified under the current policy.',
   PRECHECK_CONTROLLED: 'Declared permissions passed precheck; host runtime was not independently verified.',
   UNKNOWN: 'Privacy guarantees could not be fully verified yet.',
-  UNCONTROLLED: 'Can access external networks or store data outside verified boundaries.',
+  UNCONTROLLED: 'Does not meet the current privacy policy.',
 };
 
 export const assuranceReasons: Record<string, string> = {
