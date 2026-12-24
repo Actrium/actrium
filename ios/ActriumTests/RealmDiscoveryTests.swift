@@ -235,4 +235,131 @@ final class RealmDiscoveryTests: XCTestCase {
         XCTAssertEqual(failure.code, "discovery_service_changed")
         XCTAssertEqual(failure.message, "changed")
     }
+
+    @MainActor
+    func testTargetedDiscoveryAddressValidationAndRoundTrip() throws {
+        let sourceA = Tab(
+            id: UUID(),
+            title: "Realm A",
+            url: URL(string: "actr://example.test/app-a")
+        )
+        let sourceB = Tab(
+            id: UUID(),
+            title: "Realm B",
+            url: URL(string: "actr://example.test/app-b")
+        )
+        let navTab = Tab(id: UUID(), title: "New Tab")
+
+        // Valid forms: bare discovery and discovery with a valid UUID suffix.
+        let bareURL = try XCTUnwrap(URL(string: "about:actr-discovery"))
+        XCTAssertEqual(SystemTabType.from(url: bareURL), .actrDiscovery)
+        XCTAssertNil(SystemTabType.discoverySource(in: bareURL))
+
+        let targetedString = "about:actr-discovery/\(sourceB.id.uuidString)"
+        let targetedURL = try XCTUnwrap(URL(string: targetedString))
+        XCTAssertEqual(SystemTabType.from(url: targetedURL), .actrDiscovery)
+        XCTAssertEqual(SystemTabType.discoverySource(in: targetedURL), sourceB.id)
+
+        // Invalid suffixes must be rejected rather than parsed as bare Discovery.
+        XCTAssertNil(SystemTabType.from(input: "about:actr-discovery/"))
+        XCTAssertNil(SystemTabType.from(input: "about:actr-discovery/bad"))
+        XCTAssertNil(SystemTabType.from(input: "about:actr-discovery/\(sourceB.id.uuidString)/extra"))
+
+        // Round-trip through submitAddress and history replay with two source tabs:
+        // losing the targeted UUID would make the selection ambiguous between sourceA and sourceB.
+        let vm = BrowserViewModel()
+        vm.tabs = [sourceA, sourceB, navTab]
+        vm.currentTabId = navTab.id
+
+        vm.submitAddress(targetedString)
+        XCTAssertEqual(vm.currentTab?.systemTabType, .actrDiscovery)
+        XCTAssertEqual(vm.currentTab?.url, targetedURL)
+        XCTAssertEqual(SystemTabType.discoverySource(in: vm.currentTab?.url), sourceB.id)
+        XCTAssertNotEqual(SystemTabType.discoverySource(in: vm.currentTab?.url), sourceA.id)
+
+        // Navigate away and replay back through tab history.
+        vm.submitAddress("about:bookmarks")
+        XCTAssertEqual(vm.currentTab?.systemTabType, .bookmarks)
+        XCTAssertEqual(vm.currentTab?.url, SystemTabType.bookmarks.aboutURL)
+
+        vm.goBack()
+        XCTAssertEqual(vm.currentTab?.systemTabType, .actrDiscovery)
+        XCTAssertEqual(vm.currentTab?.url, targetedURL)
+        XCTAssertEqual(SystemTabType.discoverySource(in: vm.currentTab?.url), sourceB.id)
+    }
+
+    // MARK: - Assurance & Active Downstream Dependencies
+
+    private func makeAssurance(
+        _ front: String,
+        _ service: String,
+        until: UInt64 = 100,
+        ids: Set<String> = [],
+        complete: Bool = true
+    ) throws -> RealmAssurance {
+        let serviceUntil = max(until, 200)
+        let dependencyUntil = max(until, 300)
+        let json = """
+        {"application":{"status":"UNKNOWN"},"rows":[
+          {"actrId":"front","status":"\(front)","stateDigestHex":"a","validUntilMs":\(until),"findings":[]},
+          {"actrId":"service","status":"\(service)","stateDigestHex":"b","validUntilMs":\(serviceUntil),"findings":[]},
+          {"actrId":"dependency","status":"UNCONTROLLED","stateDigestHex":"c","validUntilMs":\(dependencyUntil),"findings":[]}
+        ]}
+        """
+        return try RealmAssurance(
+            json: json, front: "front", service: "service", dependencies: ids, complete: complete
+        )
+    }
+
+    func testBadgeFollowsActiveDependencies() throws {
+        let edges = [["front", "service"], ["service", "search"], ["search", "service"], ["idle", "other"]]
+        XCTAssertEqual(RealmAssurance.reachable("front@1", edges), ["front", "service", "search"])
+        XCTAssertFalse(RealmAssurance.reachable("front@1", [edges[0]]).contains("search"))
+
+        let active = try makeAssurance("UNKNOWN", "CONTROLLED", ids: ["dependency"])
+        XCTAssertEqual(active.state(at: 0), .danger)
+        XCTAssertEqual(active.state(at: 300), .unknown)
+        XCTAssertEqual(try makeAssurance("CONTROLLED", "CONTROLLED", ids: ["missing"]).state(at: 0), .unknown)
+        XCTAssertEqual(try makeAssurance("CONTROLLED", "CONTROLLED", complete: false).state(at: 0), .unknown)
+    }
+
+    func testInactiveDependenciesDoNotAffectBadge() throws {
+        XCTAssertEqual(try makeAssurance("CONTROLLED", "CONTROLLED").state(at: 0), .trusted)
+        XCTAssertEqual(try makeAssurance("PRECHECK_CONTROLLED", "CONTROLLED").state(at: 0), .fair)
+        XCTAssertEqual(try makeAssurance("CONTROLLED", "UNKNOWN").state(at: 0), .unknown)
+        XCTAssertEqual(try makeAssurance("UNCONTROLLED", "CONTROLLED").state(at: 0), .danger)
+        XCTAssertEqual(try makeAssurance("CONTROLLED", "CONTROLLED", until: 50).state(at: 50), .unknown)
+    }
+
+    func testAssuranceMonitorInvalidatesAndRefreshesOnTopologyChange() async throws {
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        let danger = try makeAssurance("UNKNOWN", "CONTROLLED", until: now + 60_000, ids: ["dependency"])
+        let trusted = try makeAssurance("CONTROLLED", "CONTROLLED", until: now + 60_000)
+        var responses = [danger, trusted]
+        let (stream, continuation) = AsyncStream<TabSecurityState>.makeStream()
+        var iterator = stream.makeAsyncIterator()
+
+        let monitor = RealmAssuranceMonitor(
+            query: {
+                responses.isEmpty ? trusted : responses.removeFirst()
+            },
+            badge: { state in
+                continuation.yield(state)
+            }
+        )
+        defer {
+            monitor.stop()
+            continuation.finish()
+        }
+
+        monitor.refresh()
+        let first = await iterator.next()
+        XCTAssertEqual(first, .danger)
+
+        monitor.topologyChanged()
+        let invalidated = await iterator.next()
+        let refreshed = await iterator.next()
+        XCTAssertEqual(invalidated, .unknown)
+        XCTAssertEqual(refreshed, .trusted)
+    }
 }
