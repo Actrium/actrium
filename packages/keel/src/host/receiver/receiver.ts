@@ -38,6 +38,16 @@ import {
 export class Receiver {
   private attributionTracker: AttributionTracker;
   private nodeMap = new Map<number, NodeInstance>();
+  // A stream update can change one leaf in an otherwise identical history.
+  // Key by node instance so deleting and recreating an ID cannot revive old refs.
+  private readonly rendered = new WeakMap<
+    NodeInstance,
+    {
+      props: NodeInstance['props'];
+      children: (React.ReactElement | string)[];
+      element: React.ReactElement;
+    }
+  >();
   private rootChildren: number[] = [];
   // O(1) lookup index for rootChildren (Set mirrors array for fast has/delete)
   private rootChildrenSet = new Set<number>();
@@ -626,7 +636,7 @@ export class Receiver {
   private handleText(op: Extract<Operation, { op: 'TEXT' }>): void {
     const node = this.nodeMap.get(op.id);
     if (node) {
-      node.props.text = op.text;
+      node.props = { ...node.props, text: op.text };
     }
   }
 
@@ -772,6 +782,27 @@ export class Receiver {
     return callbacks;
   }
 
+  private renderText(node: NodeInstance): React.ReactElement | null {
+    const TextComponent =
+      this.opts.textNodeRenderer ??
+      this.registry.get('Text') ??
+      (React as unknown as { Text?: React.ComponentType }).Text;
+    if (!TextComponent) {
+      console.error('[keel] Text component not registered; cannot render text node');
+      return null;
+    }
+    const cached = this.rendered.get(node);
+    if (cached?.props === node.props && cached.element.type === TextComponent)
+      return cached.element;
+    const element = React.createElement(
+      TextComponent as React.ComponentType,
+      { key: `keel-text-${node.id}` },
+      node.props.text as string
+    );
+    this.rendered.set(node, { props: node.props, children: [], element });
+    return element;
+  }
+
   /**
    * Render single node
    *
@@ -785,25 +816,7 @@ export class Receiver {
       return null;
     }
 
-    // Handle text node
-    if (node.type === '__TEXT__') {
-      // React Native needs a Text renderer. Hosts without a dedicated renderer
-      // retain the existing lookup through their component registry.
-      const TextComponent =
-        this.opts.textNodeRenderer ??
-        this.registry.get('Text') ??
-        // Reason: Some React hosts provide a Text export outside the standard type definitions.
-        (React as unknown as { Text?: unknown }).Text;
-      if (!TextComponent) {
-        console.error('[keel] Text component not registered; cannot render text node');
-        return null;
-      }
-      return React.createElement(
-        TextComponent as React.ComponentType,
-        { key: `keel-text-${id}` },
-        node.props.text as string
-      );
-    }
+    if (node.type === '__TEXT__') return this.renderText(node);
 
     // Get component implementation
     const Component = this.registry.get(node.type);
@@ -816,6 +829,16 @@ export class Receiver {
     const children = node.children
       .map((childId) => this.renderNode(childId))
       .filter((child): child is React.ReactElement | string => child !== null);
+
+    const cached = this.rendered.get(node);
+    if (
+      cached?.props === node.props &&
+      cached.element.type === Component &&
+      cached.children.length === children.length &&
+      children.every((child, i) => child === cached.children[i])
+    ) {
+      return cached.element;
+    }
 
     // Create or fetch the ref that Remote Ref support hangs off
     let nodeRef = this.refMap.get(id);
@@ -835,7 +858,9 @@ export class Receiver {
       ref: nodeRef, // Inject ref for Remote Ref method calls
     };
 
-    return React.createElement(Component, props, ...children);
+    const element = React.createElement(Component, props, ...children);
+    this.rendered.set(node, { props: node.props, children, element });
+    return element;
   }
 
   /**

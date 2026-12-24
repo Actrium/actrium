@@ -341,3 +341,13 @@ test.each(['light', 'dark'])('HTML card shows a compact %s label and opens only 
   await untitled.props.onPress();
   expect(onOpenHtmlPage.mock.calls).toEqual([[{ title: '', html: '<p>other</p>' }]]);
 });
+
+test('unrelated history updates leave an unchanged document mounted without rendering it again', async () => {
+  const history = { markdown: 'Saved answer', sourceState: 'complete', theme: 'light' };
+  await render(history);
+  const first = renderer.root.findByType(Renderer).props;
+  await render({ ...history });
+  expect(renderer.root.findByType(Renderer).props).toBe(first);
+  await render({ ...history, theme: 'dark' });
+  expect(renderer.root.findByType(Renderer).props.theme).toBe('dark');
+});

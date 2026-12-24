@@ -557,3 +557,127 @@ test('history cells are ready on the next scroll step in either direction', asyn
     frames.restore();
   }
 });
+
+test('macOS end history mounts only returned rows and keeps measured gaps stable', async () => {
+  const frames = animationFrames();
+  const ids = Array.from({ length: 1000 }, (_, i) => String(i));
+  const requests: string[][] = [];
+  const offsets: number[] = [];
+  const initial: number[] = [];
+  const ref = React.createRef<any>();
+  const tree = (visible: string[], request?: ScrollRequest) => (
+    <FlatList ref={ref} nativeEndFollowing initialScrollPosition="end" rowIds={ids} renderedRowIds={visible}
+      scrollRequest={request} onRenderRows={rows => requests.push(rows)}
+      onInitialScrollComplete={event => initial.push(event.y)}>
+      {visible.map(id => <Text key={id}>{id}</Text>)}
+    </FlatList>
+  );
+  let list: ReturnType<typeof create> | undefined;
+  const native = () => list!.root.findAll(node => typeof node.type === 'string' && node.props.nativeID === 'keel-history')[0]!;
+  const cells = () => list!.root.findAll(node => typeof node.type === 'string' && node.props.nativeID === 'keel-history-row');
+  const layout = (width: number) => native().props.onLayout({ nativeEvent: { layout: { width, height: 700 } } });
+  const scroll = (y: number) => native().props.onScroll({ nativeEvent: {
+    contentOffset: { x: 0, y }, contentSize: { width: 860, height: 180000 },
+    layoutMeasurement: { width: 860, height: 700 },
+  } });
+  try {
+    await act(async () => { list = create(tree(['998', '999']), {
+      createNodeMock: () => ({ scrollTo: ({ y }: { y: number }) => offsets.push(y), scrollToEnd() {} }),
+    }); });
+    await act(async () => { layout(860); native().props.onContentSizeChange(860, 180000); frames.flush(); });
+    expect(initial).toEqual([179300]);
+    expect(requests.at(-1)?.at(-1)).toBe('999');
+    expect(cells()).toHaveLength(2);
+    const beforeWheel = requests.length;
+    await act(async () => { scroll(54000); scroll(90000); scroll(89880); });
+    expect(requests).toHaveLength(beforeWheel);
+    await act(async () => { frames.flush(); });
+    expect(requests).toHaveLength(beforeWheel + 1);
+    expect(requests.at(-1)).toContain('500');
+    const page = requests.at(-1)!;
+    expect(page.length).toBeLessThan(100);
+    // Ordinary movement adds a bounded batch. A jump to the leading edge
+    // cannot wait for subsequent scroll events to reach the requested rows.
+    await act(async () => { scroll(480 * 180); frames.flush(); });
+    const shifted = requests.at(-1)!;
+    expect(shifted.filter(id => !page.includes(id))).toHaveLength(4);
+    const edge = Number(shifted[0]) + 1;
+    await act(async () => { scroll(edge * 180); frames.flush(); });
+    expect(requests.at(-1)).toContain(String(edge - 15));
+    await act(async () => { list!.update(tree(['500', '501'])); });
+    const before = native().props.children[0].props.style.height;
+    const measure = (height: number) => cells()[0]!.props.onLayout({ nativeEvent: { layout: { height } } });
+    await act(async () => { measure(5678); measure(7538); list!.update(tree(['501'])); });
+    expect(native().props.children[0].props.style.height).toBe(before + 7538);
+    await act(async () => { layout(420); });
+    expect(native().props.children[0].props.style.height).toBe(before + 180);
+    await act(async () => { list!.update(tree(['501'], {id:1,target:2200})); });
+    await act(async () => { frames.flush(); });
+    expect(offsets.at(-1)).toBe(2200);
+    await act(async () => { ref.current.scrollToOffset({offset:500}); });
+    expect(offsets.at(-1)).toBe(500);
+  } finally {
+    await act(async () => { list?.unmount(); });
+    frames.restore();
+  }
+});
+
+test('macOS requests the missing tail and honors reading, branching and explicit end requests', async () => {
+  const frames = animationFrames();
+  let ids = Array.from({length: 120}, (_,i) => String(i));
+  const offsets: (number | 'end')[] = [];
+  const requests: string[][] = [];
+  let list: ReturnType<typeof create> | undefined;
+  const ref = React.createRef<any>();
+  const tree = (rows: string[], following = true, request?: ScrollRequest) => (
+    <FlatList ref={ref} rowIds={ids} renderedRowIds={rows} nativeEndFollowing initialScrollPosition="end"
+      scrollRequest={request} scrollToEndOnLayout={following} onRenderRows={next => requests.push(next)}>
+      {rows.map(id => <Text key={id}>{id}</Text>)}
+    </FlatList>
+  );
+  const native = () => list!.root.findAll(n => typeof n.type === 'string' && n.props.nativeID === 'keel-history')[0]!;
+  const update = async (view: React.ReactElement) => {
+    await act(async () => { list!.update(view); });
+    await act(async () => { frames.flush(); });
+  };
+  try {
+    await act(async () => { list = create(tree([]), {createNodeMock: () => ({
+      scrollTo: ({y}: {y:number}) => offsets.push(y),
+      scrollToEnd: () => offsets.push('end'),
+    })}); });
+    await act(async () => {
+      native().props.onLayout({nativeEvent:{layout:{width:860,height:680}}});
+      native().props.onContentSizeChange(860,21600);
+      frames.flush();
+    });
+    expect(requests.at(-1)).toContain('119');
+    expect(offsets).toEqual([]);
+    await update(tree(['119']));
+    expect(offsets).toEqual(['end']);
+    // Native following has already advanced by the time the JS size event arrives.
+    await act(async () => {
+      native().props.onContentSizeChange(860,21831);
+      frames.flush();
+    });
+    expect(offsets).toEqual(['end']);
+    await act(async () => {
+      native().props.onScroll({nativeEvent:{contentOffset:{y:18000,x:0},contentSize:{height:21600},layoutMeasurement:{height:680}}});
+      native().props.onContentSizeChange(860,22500);
+      frames.flush();
+    });
+    expect(offsets).toEqual(['end']);
+    await update(tree(['119'],false));
+    expect(native().props.maintainVisibleContentPosition).toEqual({minIndexForVisible:0});
+    await update(tree(['119'],true,{id:3,target:'end'}));
+    expect(offsets).toEqual(['end', 'end']);
+    await act(async () => { ref.current.scrollToItem({item:'10',animated:false}); });
+    expect(offsets.at(-1)).toBe(1800);
+    expect(requests.at(-1)).toContain('10');
+    ids = ids.map((id, i) => i === 10 ? 'alternate' : id);
+    await update(tree(['119'],false));
+    expect(requests.at(-1)).toContain('alternate');
+  } finally {
+    await act(async () => {list?.unmount();});
+    frames.restore();
+  }
+});

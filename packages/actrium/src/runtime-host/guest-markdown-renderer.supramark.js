@@ -8,7 +8,12 @@ import { DocumentSelectionContext, useCopyCode } from './DocumentSelectionSurfac
 import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
 
-const config = { options: { cache: true }, features: [{ id: '@supramark/feature-math', enabled: true }] };
+// Keep adjacent history windows warm while retaining the renderer's byte limit.
+const config = {
+  options: { cache: true },
+  diagram: { defaultCache: { maxSize: 256 } },
+  features: [{ id: '@supramark/feature-math', enabled: true }],
+};
 const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 
 function useMarkdownSelection() {
@@ -83,6 +88,6 @@ export function GuestMarkdown({
   </InitialScrollContent>;
 }
 
-export function Supramark(props) {
+export const Supramark = React.memo(function Supramark(props) {
   return <GuestMarkdown {...props} createMessageScheduler={createIndependentMessageScheduler} />;
-}
+});
