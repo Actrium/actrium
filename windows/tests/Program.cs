@@ -12,7 +12,7 @@ const string LegacyBookmarksAddress = "actro://bookmarks";
 var tests = new (string Name, Func<Task> Run)[]
 {
     ("keeps tab badges readable in both themes", TabSecurityTests.BadgeContrast),
-    ("rates only live connected ACTR endpoints", TabSecurityTests.Endpoints),
+    ("rates connected ACTR endpoints and active dependencies", TabSecurityTests.Endpoints),
     ("uses the four badge colors and verified web state", TabSecurityTests.Web),
     ("refreshes the Discovery picker when a restored app becomes available", ActrDiscoverySessionTests.RefreshesPickerWhenSourceOpensAsync),
     ("keeps Discovery graph and Verifier responses bound to the live Realm source", ActrDiscoverySessionTests.RunAsync),
