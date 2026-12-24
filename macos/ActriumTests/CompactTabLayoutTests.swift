@@ -60,6 +60,11 @@ struct CompactTabLayoutTests {
                 fallbackSymbol: "globe", securityState: state
             )
             let identityWidth = NSHostingView(rootView: icon).fittingSize.width
+            if state == .unknown {
+                #expect(identityWidth == 16)
+            } else {
+                #expect(identityWidth > 16 + CompactToolbarLayout.badgeSpacing + CompactToolbarLayout.inactiveBadgeWidth)
+            }
             // Navigation, outer padding and divider take 74 pt. Keep the 7 pt gap and 44 pt for editing.
             let available = CompactToolbarLayout.activeTabCompressedMinWidth - 74 - identityWidth - 7 - 44
             let width = host.sizeThatFits(in: CGSize(width: available, height: 32)).width
@@ -78,10 +83,10 @@ struct CompactTabLayoutTests {
 
     @Test @MainActor func onlyGuestTabsShowAddressSecurity() {
         var tab = Tab(title: "New Tab", systemTabType: .startPage)
-        func width(expanded: Bool) -> CGFloat {
+        func width(expanded: Bool, assurance: TabSecurityState? = nil) -> CGFloat {
             let icon = TabIdentityIcon(
                 tab: tab, isCurrent: expanded, isExpanded: expanded, isLoading: false,
-                fallbackSymbol: "house", securityState: tab.securityBadgeState(assurance: nil)
+                fallbackSymbol: "house", securityState: tab.securityBadgeState(assurance: assurance)
             )
             return NSHostingView(rootView: icon).fittingSize.width
         }
@@ -106,7 +111,8 @@ struct CompactTabLayoutTests {
         #expect(width(expanded: true) == 16)
         tab.actrOpenFailure = nil
         tab.unifiedScript = "guest"
-        #expect(width(expanded: true) > 16)
+        #expect(width(expanded: true) == 16)
+        #expect(width(expanded: true, assurance: .trusted) > 16)
     }
 
     @Test @MainActor func foldedCurrentTabUsesCompactBadgeEvenWhileLoading() {

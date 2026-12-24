@@ -10,6 +10,8 @@ internal static partial class Program
         VerifySystemPageBadge(form, tab);
         VerifyActiveBadgeLayout(form, tab);
         VerifyInactiveBadgeRepaint();
+        VerifyBadgeRevealExpiry();
+        VerifyBadgeRevealClip();
         VerifySecurityOwnership();
         await VerifyBadgeExpiryAsync();
         await VerifyBadgeReconnectAsync();
@@ -79,6 +81,56 @@ internal static partial class Program
             if (!invalidated.Contains(0, strip.Height / 2) || invalidated.IntersectsWith(strip.ActiveBounds))
                 throw new InvalidOperationException($"Expected only the background tab to be invalidated for {state}.");
         }
+    }
+
+    private static void VerifyBadgeRevealExpiry()
+    {
+        using var strip = new BrowserTabStrip { Size = new Size(1200, 100) };
+        strip.CreateControl();
+        var active = new BrowserTabHeader(Guid.NewGuid(), "Active", false, null, ShowsAddressSecurity: true);
+        var background = new BrowserTabHeader(Guid.NewGuid(), "Background", false, null, ShowsAddressSecurity: true);
+        var web = new BrowserTabHeader(Guid.NewGuid(), "Web", false, null);
+        strip.UpdateTabs([background, active, web], active.Id);
+        strip.UpdateSecurityState(web.Id, State.Trusted);
+        strip.UpdateSecurityState(active.Id, State.Trusted);
+        strip.UpdateSecurityState(background.Id, State.Unavailable);
+        strip.UpdateTabs([background with { SecurityState = State.Unavailable }], background.Id);
+
+        var starts = (Dictionary<Guid, long>)typeof(BrowserTabStrip).GetField("badgeRevealStart", PrivateInstance)!.GetValue(strip)!;
+        var timer = (System.Windows.Forms.Timer)typeof(BrowserTabStrip).GetField("animTimer", PrivateInstance)!.GetValue(strip)!;
+        var step = typeof(BrowserTabStrip).GetMethod("StepAnimation", PrivateInstance)!;
+        if (starts.ContainsKey(web.Id))
+            throw new InvalidOperationException("Web verdicts must not start a badge reveal.");
+        starts[background.Id] = long.MaxValue;
+        step.Invoke(strip, null);
+        if (!timer.Enabled)
+            throw new InvalidOperationException("The timer stopped during a badge reveal.");
+
+        foreach (var id in starts.Keys)
+            starts[id] = Environment.TickCount64 - 1000;
+        step.Invoke(strip, null);
+        if (starts.Count != 0 || timer.Enabled)
+            throw new InvalidOperationException("Closed and unpainted tabs kept the badge timer running.");
+    }
+
+    private static void VerifyBadgeRevealClip()
+    {
+        using var strip = new BrowserTabStrip();
+        var tab = new BrowserTabHeader(Guid.NewGuid(), "Active", false, null, SecurityState: State.Unavailable, ShowsAddressSecurity: true);
+        var starts = (Dictionary<Guid, long>)typeof(BrowserTabStrip).GetField("badgeRevealStart", PrivateInstance)!.GetValue(strip)!;
+        using var bitmap = new Bitmap(160, 32);
+        using var graphics = Graphics.FromImage(bitmap);
+        graphics.Clear(Color.Magenta);
+        // Clamp progress to zero so only the initial circle can be painted.
+        starts[tab.Id] = long.MaxValue;
+        typeof(BrowserTabStrip).GetMethod("DrawSecurityBadge", PrivateInstance)!.Invoke(strip,
+            [graphics, new Rectangle(0, 0, 160, 32), tab, true]);
+        if (bitmap.GetPixel(16, 16).ToArgb() == Color.Magenta.ToArgb())
+            throw new InvalidOperationException("The initial badge circle was not painted.");
+        for (var x = 32; x < bitmap.Width; x++)
+            for (var y = 0; y < bitmap.Height; y++)
+                if (bitmap.GetPixel(x, y).ToArgb() != Color.Magenta.ToArgb())
+                    throw new InvalidOperationException("Badge text escaped the initial reveal circle.");
     }
 
     private static void VerifyActiveBadgeLayout(Form form, BrowserTab tab)
@@ -165,22 +217,23 @@ internal static partial class Program
         var iconWidth = BrowserTheme.Metrics.Scale(16, strip.DeviceDpi);
         var gap = BrowserTheme.Metrics.Scale(4, strip.DeviceDpi);
         var hPad = BrowserTheme.Metrics.Scale(4, strip.DeviceDpi);
-        (State State, string Label)[] labels =
+        (State State, string? Label)[] labels =
         [
             (State.Trusted, "✓ Sealed"), (State.Fair, "* Accepted"), (State.Warning, "! Broken"),
-            (State.Danger, "! Danger"), (State.Unavailable, "Unavailable"), (State.Unknown, "Unknown")
+            (State.Danger, "! Danger"), (State.Unavailable, "Unavailable"), (State.Unknown, null)
         ];
         foreach (var (state, label) in labels)
         {
             strip.UpdateSecurityState(id, state);
             var expanded = strip.ActiveIconBounds;
-            var width = TextRenderer.MeasureText(graphics, label, font, Size.Empty,
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
-            var expectedWidth = iconWidth + gap + width + 2 * hPad;
+            var expectedWidth = label is null
+                ? iconWidth
+                : iconWidth + gap + TextRenderer.MeasureText(graphics, label, font, Size.Empty,
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + 2 * hPad;
             if (expanded.Width != expectedWidth)
-                throw new InvalidOperationException($"{label} has width {expanded.Width}px, expected {expectedWidth}px.");
+                throw new InvalidOperationException($"{label ?? "Unknown"} has width {expanded.Width}px, expected {expectedWidth}px.");
             if (editor.Left < expanded.Right)
-                throw new InvalidOperationException($"The address editor covers {label}.");
+                throw new InvalidOperationException($"The address editor covers {label ?? "Unknown"}.");
         }
     }
 
