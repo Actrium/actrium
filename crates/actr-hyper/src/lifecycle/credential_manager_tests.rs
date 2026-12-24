@@ -1647,7 +1647,7 @@ async fn post_expiry_proactive_scheduler_honors_retry_after_on_both_paths() {
             tokio::task::yield_now().await;
         }
         tokio::time::advance(Duration::from_millis(110)).await;
-        for _ in 0..100 {
+        for _ in 0..1500 {
             if manager.rate_limit_deadline().await.is_some() {
                 break;
             }
@@ -1697,7 +1697,7 @@ async fn post_expiry_proactive_scheduler_honors_retry_after_on_both_paths() {
 
         // Cross the 30s Retry-After boundary: renewal must now succeed.
         tokio::time::advance(Duration::from_secs(2)).await;
-        for _ in 0..100 {
+        for _ in 0..1500 {
             if session.snapshot().await.credential.key_id == 9 {
                 break;
             }

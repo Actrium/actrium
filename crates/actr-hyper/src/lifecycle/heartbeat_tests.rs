@@ -1707,13 +1707,15 @@ async fn disconnected_heartbeat_respects_issuer_retry_after_on_both_paths() {
             membership,
         ));
 
-        // First tick fires immediately and receives 429 Retry-After: 30.
-        for _ in 0..80 {
+        // First tick fires immediately at virtual t=0 and receives 429 Retry-After: 30.
+        // Give loopback TCP I/O real wall-clock time without advancing Tokio's
+        // paused virtual clock.
+        for _ in 0..1500 {
             if manager.rate_limit_deadline().await.is_some() {
                 break;
             }
+            std::thread::sleep(Duration::from_millis(2));
             tokio::task::yield_now().await;
-            tokio::time::advance(Duration::from_millis(10)).await;
         }
         assert!(
             manager.rate_limit_deadline().await.is_some(),
@@ -1765,8 +1767,8 @@ async fn disconnected_heartbeat_respects_issuer_retry_after_on_both_paths() {
             .create_async()
             .await;
 
-        // Step through 12 heartbeat ticks (24s < 30s Retry-After): must NOT re-hit `/renew`.
-        for _ in 0..12 {
+        // Step through 14 heartbeat ticks (28s < 30s Retry-After): must NOT re-hit `/renew`.
+        for _ in 0..14 {
             tokio::time::advance(Duration::from_secs(2)).await;
             yield_many(20).await;
         }
@@ -1776,18 +1778,19 @@ async fn disconnected_heartbeat_respects_issuer_retry_after_on_both_paths() {
             "disconnected heartbeat must not bypass Retry-After window (enable_membership={enable_membership})"
         );
 
-        // Step past the 30s Retry-After window: next heartbeat tick must renew.
-        for _ in 0..5 {
+        // Cross the 30s Retry-After boundary (28s -> 32s) and give the loopback
+        // HTTP 200 round-trip real wall-clock time without auto-advancing
+        // Tokio's virtual clock.
+        for _ in 0..2 {
             tokio::time::advance(Duration::from_secs(2)).await;
-            for _ in 0..40 {
-                if session.credential().await.key_id == 9 {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
+            yield_many(20).await;
+        }
+        for _ in 0..1500 {
             if session.credential().await.key_id == 9 {
                 break;
             }
+            std::thread::sleep(Duration::from_millis(2));
+            tokio::task::yield_now().await;
         }
         assert_eq!(
             session.credential().await.key_id,
