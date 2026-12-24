@@ -1,3 +1,4 @@
+import AppKit
 import ActrBindings
 import ActriumCore
 import Foundation
@@ -7,6 +8,18 @@ import Testing
 @MainActor
 struct URLParsingTests {
     private let vm = BrowserViewModel()
+
+    @Test func coldLaunchQueuesOnlyRealmLinksWithHosts() throws {
+        let delegate = AppDelegate()
+        let link = try #require(URL(string: "ACTR://realm.example/demo?args=%7B%22invite%22%3A%22ri_test%22%7D"))
+        let web = try #require(URL(string: "https://example.com"))
+        let invalid = try #require(URL(string: "actr:///tmp/demo.actr"))
+        let package = ActriumAppURLScheme.appURL(bundleId: "com.example.demo")
+
+        delegate.application(NSApplication.shared, open: [web, link, package, invalid])
+
+        #expect(delegate.pendingRealmURLs == [link])
+    }
 
     @Test func libraryLinksLoadInNewTabsAndKeepTheSourcePage() throws {
         let viewModel = BrowserViewModel(saveBrowserSession: { _, _ in })

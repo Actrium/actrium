@@ -22,3 +22,16 @@ enum ActriumUniversalLink {
         return appId
     }
 }
+
+extension BrowserViewModel {
+    func openExternalRealmLink(_ url: URL) -> Bool {
+        guard url.host?.isEmpty == false,
+              let route = RealmLinkRouter.route(url.absoluteString) else { return false }
+
+        currentSystemTabType = nil
+        // The current start page may already be waiting for another Realm.
+        addNewTab()
+        openRealmRoute(route)
+        return true
+    }
+}

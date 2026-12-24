@@ -138,6 +138,37 @@ final class HistoryVisitAlignmentTests: XCTestCase {
         XCTAssertEqual(viewModel.currentTab?.url, secondURL)
     }
 
+    func testExternalRealmLinkPreservesInviteAndExistingTab() throws {
+        let viewModel = HistoryRoutingBrowserViewModel()
+        let source = viewModel.addNewTab()
+        viewModel.submitAddress("about:history")
+        let address = "ACTR://realm.example/demo?args=%7B%22invite%22%3A%22ri_test%22%7D"
+        let link = try XCTUnwrap(URL(string: address))
+
+        XCTAssertTrue(viewModel.openExternalRealmLink(link))
+        XCTAssertEqual(viewModel.openedRealmRoutes, [.address(address)])
+        XCTAssertNotEqual(viewModel.currentTabId, source.id)
+        XCTAssertTrue(viewModel.tabs.contains { $0.id == source.id })
+
+        // A pending discovery still looks like a blank start page.
+        let first = viewModel.currentTabId
+        let second = try XCTUnwrap(URL(string: "actr://realm.example/next"))
+        XCTAssertTrue(viewModel.openExternalRealmLink(second))
+        XCTAssertNotEqual(viewModel.currentTabId, first)
+        XCTAssertEqual(viewModel.openedRealmRoutes.last, .address(second.absoluteString))
+    }
+
+    func testExternalRealmLinkIgnoresOtherSchemesAndMissingHosts() throws {
+        let viewModel = HistoryRoutingBrowserViewModel()
+        let original = viewModel.currentTabId
+        for address in ["https://go.actrium.example/?appId=demo", "wx123://callback", "actr:///tmp/demo.actr"] {
+            let url = try XCTUnwrap(URL(string: address))
+            XCTAssertFalse(viewModel.openExternalRealmLink(url))
+        }
+        XCTAssertTrue(viewModel.openedRealmRoutes.isEmpty)
+        XCTAssertEqual(viewModel.currentTabId, original)
+    }
+
     func testOpenHistoryEntryRoutesRealmToRealmLoader() throws {
         let address = "actr://history-\(UUID().uuidString.lowercased()).example/realm"
         let url = try XCTUnwrap(URL(string: address))

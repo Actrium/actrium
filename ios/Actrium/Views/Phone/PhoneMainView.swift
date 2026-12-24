@@ -161,7 +161,7 @@ struct PhoneMainView: View {
             }
         }
         .onOpenURL { url in
-            handleUniversalLink(url)
+            handleIncomingURL(url)
         }
     }
 
@@ -177,8 +177,11 @@ struct PhoneMainView: View {
         }
     }
 
-    /// Processing generic links: matching Actrium Create new pagemark and open full screen when a domain name is created
-    private func handleUniversalLink(_ url: URL) {
+    private func handleIncomingURL(_ url: URL) {
+        if viewModel.openExternalRealmLink(url) {
+            isTabSwitcherPresented = false
+            return
+        }
         guard let appId = ActriumUniversalLink.appId(from: url) else { return }
 
         // Create a new page sign, which will appId Import RN Side

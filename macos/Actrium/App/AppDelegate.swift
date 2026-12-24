@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     /// restoring again would clone the live session into a second window,
     /// including tab UUIDs, which shared per-tab surfaces cannot span.
     private var didRestoreLaunchSession = false
+    private(set) var pendingRealmURLs: [URL] = []
 
     // MARK: - NSApplicationDelegate
 
@@ -49,9 +50,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         // Create initial window
         createNewWindow()
 
+        openPendingRealmURLs()
+
         // Ensure focusedViewModel is set after the run loop settles
         DispatchQueue.main.async { [weak self] in
             self?.refreshFocusedViewModel()
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        pendingRealmURLs.append(contentsOf: urls.filter {
+            $0.scheme?.lowercased() == "actr" && $0.host?.isEmpty == false
+        })
+        // Launch Services can deliver links before the initial window restores its tabs.
+        if didRestoreLaunchSession { openPendingRealmURLs() }
+    }
+
+    private func openPendingRealmURLs() {
+        guard !pendingRealmURLs.isEmpty else { return }
+        if windowControllers.isEmpty { createNewWindow() }
+        guard let controller = windowControllers.first(where: { $0.window?.isKeyWindow == true })
+            ?? windowControllers.first(where: { $0.window?.isMainWindow == true })
+            ?? windowControllers.last else { return }
+
+        let urls = pendingRealmURLs
+        pendingRealmURLs.removeAll()
+        controller.showWindow()
+        for url in urls {
+            controller.viewModel.openURLInNewTab(url)
         }
     }
 

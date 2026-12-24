@@ -33,7 +33,7 @@ struct MainWindowView: View {
                 }
             }
         }
-        .onOpenURL(perform: handleUniversalLink)
+        .onOpenURL(perform: handleIncomingURL)
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first else { return false }
 
@@ -57,7 +57,8 @@ struct MainWindowView: View {
         }
     }
 
-    private func handleUniversalLink(_ url: URL) {
+    private func handleIncomingURL(_ url: URL) {
+        if viewModel.openExternalRealmLink(url) { return }
         guard let appId = ActriumUniversalLink.appId(from: url) else { return }
 
         let newTab = Tab(

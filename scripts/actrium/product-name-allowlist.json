@@ -144,9 +144,6 @@
     "examples/actrium/echo/run-macos.sh": {
       "actro://": 1
     },
-    "ios/Actrium/Info.plist": {
-      "actro": 1
-    },
     "macos/Actrium/Actrium.entitlements": {
       "io.actrium.actro": 2
     },
@@ -194,9 +191,6 @@
       "com.actro.xpc.connection": 1,
       "com.actro.xpcEndpoint": 1,
       "com.actro.xpcEndpoint.\\": 1
-    },
-    "macos/Actrium/Info.plist": {
-      "actro": 1
     },
     "macos/Actrium/Models/ActriumAppURLScheme.swift": {
       "actro": 1
@@ -413,10 +407,6 @@
     },
     "packages/actrium/src/runtime-host/generated/actriumCoreContract.ts": {
       "actro": 2
-    },
-    "scripts/actrium/check-migration-hygiene.sh": {
-      "actro": 4,
-      "actro://": 1
     },
     "scripts/actrium/check-windows-layout.sh": {
       "ACTRO_USER_DATA_ROOT": 1,

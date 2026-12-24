@@ -254,7 +254,7 @@ struct ActriumApp: App {
                     // SwiftUI App lifecycle may deliver URL callbacks here instead of AppDelegate.
                     // Micro-mail Retrieval Path Contains weChatAppId, priority is given to micro-credit;
                     // Actrium Universal Link (paths do not contain) weChatAppId) By Ends View onOpenURL Deal.
-                    if url.path.contains(AppConstants.weChatAppId) {
+                    if url.scheme?.lowercased() != "actr", url.path.contains(AppConstants.weChatAppId) {
                         _ = WeChatManager.shared.handleOpenURL(url)
                     }
                 }
