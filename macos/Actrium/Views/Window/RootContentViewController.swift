@@ -2658,7 +2658,20 @@ struct TabIdentityIcon: View {
     let securityState: TabSecurityState
 
     @State private var loadedFavicon: NSImage?
-    @State private var badgeRevealed = false
+    @State private var badgeRevealed: Bool
+
+    init(
+        tab: Tab, isCurrent: Bool, isExpanded: Bool, isLoading: Bool,
+        fallbackSymbol: String, securityState: TabSecurityState
+    ) {
+        self.tab = tab
+        self.isCurrent = isCurrent
+        self.isExpanded = isExpanded
+        self.isLoading = isLoading
+        self.fallbackSymbol = fallbackSymbol
+        self.securityState = securityState
+        _badgeRevealed = State(initialValue: securityState != .unknown)
+    }
 
     private var badgeColor: Color {
         switch securityState {

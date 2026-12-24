@@ -60,6 +60,11 @@ struct CompactTabLayoutTests {
                 fallbackSymbol: "globe", securityState: state
             )
             let identityWidth = NSHostingView(rootView: icon).fittingSize.width
+            if state == .unknown {
+                #expect(identityWidth == 16)
+            } else {
+                #expect(identityWidth > 16 + CompactToolbarLayout.badgeSpacing + CompactToolbarLayout.inactiveBadgeWidth)
+            }
             // Navigation, outer padding and divider take 74 pt. Keep the 7 pt gap and 44 pt for editing.
             let available = CompactToolbarLayout.activeTabCompressedMinWidth - 74 - identityWidth - 7 - 44
             let width = host.sizeThatFits(in: CGSize(width: available, height: 32)).width
