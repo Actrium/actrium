@@ -2658,6 +2658,7 @@ struct TabIdentityIcon: View {
     let securityState: TabSecurityState
 
     @State private var loadedFavicon: NSImage?
+    @State private var badgeRevealed = false
 
     private var badgeColor: Color {
         switch securityState {
@@ -2703,7 +2704,9 @@ struct TabIdentityIcon: View {
 
     var body: some View {
         let isHome = tab.isShowingStartPage
-        let exposesSecurity = isCurrent && !isHome
+        let hasResolvedSecurity = securityState != .unknown
+        let exposesSecurity = isCurrent && !isHome && hasResolvedSecurity
+        let showsBadge = !isHome && hasResolvedSecurity && (isExpanded || securityState.securitySymbol != nil)
         HStack(spacing: CompactToolbarLayout.badgeSpacing) {
             ZStack {
                 if let favicon {
@@ -2728,7 +2731,7 @@ struct TabIdentityIcon: View {
             }
             .frame(width: 16, height: 16)
 
-            if !isHome && (isExpanded || securityState.securitySymbol != nil) {
+            if showsBadge {
                 HStack(spacing: 2) {
                     if let symbol = securityState.securitySymbol {
                         Text(symbol)
@@ -2750,6 +2753,8 @@ struct TabIdentityIcon: View {
                 )
                 .padding(.horizontal, isExpanded ? 3.5 : 4)
                 .frame(minWidth: isExpanded ? nil : CompactToolbarLayout.inactiveBadgeWidth, minHeight: 13, maxHeight: 13)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(width: badgeRevealed ? nil : 13, height: 13, alignment: .leading)
                 .background(
                     Capsule()
                         .fill(
@@ -2758,7 +2763,23 @@ struct TabIdentityIcon: View {
                                 : badgeColor.opacity(0.11)
                         )
                 )
-                .fixedSize(horizontal: true, vertical: false)
+                .clipShape(Capsule())
+                .transition(.opacity)
+            }
+        }
+        .onAppear {
+            badgeRevealed = hasResolvedSecurity
+        }
+        .onChange(of: securityState) { oldState, newState in
+            if newState == .unknown {
+                badgeRevealed = false
+            } else if oldState == .unknown {
+                badgeRevealed = false
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                    badgeRevealed = true
+                }
+            } else {
+                badgeRevealed = true
             }
         }
         .task(id: webURL?.host) {
