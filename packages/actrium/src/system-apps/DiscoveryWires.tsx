@@ -7,10 +7,10 @@ const wire = '#95a8c7';
 
 export type EdgeStrokeProps = { vertical: boolean; connected: boolean };
 
-export function EdgeStroke({ vertical, connected }: EdgeStrokeProps) {
+export function EdgeStroke({ vertical }: EdgeStrokeProps) {
   // Clip one uniform native border to a single side.
   return <View pointerEvents="none" style={vertical ? styles.verticalStroke : styles.horizontalStroke}>
-    <View style={[styles.stroke, connected ? styles.solid : styles.dashed]} />
+    <View style={[styles.stroke, styles.solid]} />
   </View>;
 }
 
@@ -26,7 +26,6 @@ const styles = StyleSheet.create({
   horizontalStroke: { height: 2, width: '100%', overflow: 'hidden' },
   stroke: { position: 'absolute', top: 0, left: 0, right: -6, bottom: -6, borderWidth: 2, borderColor: wire },
   solid: { borderStyle: 'solid' },
-  dashed: { borderStyle: 'dashed' },
   arrow: { position: 'absolute', borderLeftWidth: 5, borderRightWidth: 5, borderTopWidth: 7,
     borderLeftColor: 'transparent', borderRightColor: 'transparent', borderTopColor: wire },
 });

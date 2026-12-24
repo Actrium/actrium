@@ -4,10 +4,10 @@ import type { EdgeStrokeProps } from './DiscoveryWires';
 import type { edgeSegments } from './discovery-graph';
 
 type Segments = ReturnType<typeof edgeSegments>;
-type Run = { start: number; end: number; center: number; vertical: boolean; solid: boolean; active: boolean };
+type Run = { start: number; end: number; center: number; vertical: boolean; active: boolean };
 
 const wire = '#95a8c7';
-// Keep each RNW surface narrow and restart the dash pattern on a full period.
+// Keep each RNW surface narrow.
 const tileLength = 1024;
 
 // Keep the original Pressables for hit testing. Paint shared runs only once.
@@ -22,9 +22,9 @@ function drawing(segments: Segments) {
     const center = vertical ? rect.left + rect.width / 2 : rect.top + rect.height / 2;
     const start = vertical ? rect.top : rect.left;
     const end = start + (vertical ? rect.height : rect.width);
-    const key = [vertical, center, link.connected, link.active].join('/');
+    const key = [vertical, center, link.active].join('/');
     const runs = lines.get(key) ?? [];
-    runs.push({ start, end: last ? end - 8 : end, center, vertical, solid: link.connected, active: link.active });
+    runs.push({ start, end: last ? end - 8 : end, center, vertical, active: link.active });
     lines.set(key, runs);
     if (last) arrows.set(center + '/' + end, { x: center, y: end, active: link.active });
   }
@@ -43,17 +43,17 @@ function drawing(segments: Segments) {
   return { merged, arrows };
 }
 
-function tiles({ start, end, center, vertical, solid, active }: Run) {
+function tiles({ start, end, center, vertical, active }: Run) {
   const result = [];
   for (let offset = start; offset < end; offset += tileLength) {
     const length = Math.min(tileLength, Math.ceil(end - offset));
     const left = vertical ? center - 1 : offset;
     const top = vertical ? offset : center - 1;
     result.push(
-      <Svg key={[vertical, solid, active, left, top].join('/')} pointerEvents="none"
+      <Svg key={[vertical, active, left, top].join('/')} pointerEvents="none"
         style={{ position: 'absolute', left, top }} width={vertical ? 2 : length} height={vertical ? length : 2}>
         <Path d={vertical ? `M1 0 V${length}` : `M0 1 H${length}`} stroke={active ? wire : '#485267'}
-          fill="none" strokeWidth={2} strokeDasharray={solid ? undefined : [4, 4]} />
+          fill="none" strokeWidth={2} />
       </Svg>,
     );
   }
