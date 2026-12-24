@@ -1,27 +1,15 @@
-//! Stage an authenticated VM Service download. The caller controls the
-//! destination directory, pins the origin and CA, and authenticates the task.
+//! Stage a downloaded VM Service package without download-stage archive
+//! verification. The caller controls the destination directory, pins the
+//! origin and CA, and authenticates the task; verification and loading happen
+//! at launch.
 use crate::{PACKAGE_DOWNLOAD_TIMEOUT, asp_client, stage_download};
-use actr_pack::oci::{
-    CONTAINER_PROFILE, OciLimits,
-    resources::{LocalPackage, ResourceLimits},
-};
-use actr_protocol::verifier::decode_digest;
+use actr_pack::oci::CONTAINER_PROFILE;
 use anyhow::{Context, Result, anyhow, ensure};
-use asp_protocol::{Artifact, Deployment, artifact::verify_artifact};
+use asp_protocol::{Artifact, Deployment};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::VerifyingKey;
 use reqwest::{StatusCode, Url};
-use std::{
-    fs,
-    io::{self, ErrorKind},
-    os::unix::fs::PermissionsExt,
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
-use tempfile::NamedTempFile;
+use std::{fs, io::ErrorKind, os::unix::fs::PermissionsExt, path::Path};
 
 fn package_url(origin: &str, href: &str, artifact: &Artifact) -> Result<Url> {
     let base = Url::parse(origin).map_err(|_| anyhow!("invalid package origin"))?;
@@ -57,56 +45,6 @@ fn publisher(artifact: &Artifact) -> Result<VerifyingKey> {
     Ok(key)
 }
 
-fn verify(
-    staged: NamedTempFile,
-    profile: &str,
-    service: &Artifact,
-    key: &VerifyingKey,
-    limit: u64,
-    cancelled: &AtomicBool,
-) -> Result<tempfile::TempPath> {
-    let file = staged.as_file();
-    file.set_permissions(fs::Permissions::from_mode(0o400))?;
-    file.sync_all()?;
-    let path = staged.into_temp_path();
-    if profile == CONTAINER_PROFILE {
-        // LocalPackage checks the assigned digest and Publisher signature while
-        // leaving model resources in the single read-only archive.
-        let archive = LocalPackage::verify(
-            fs::File::open(&path)?,
-            key,
-            decode_digest(&service.sha256).context("invalid Service digest")?,
-            ResourceLimits {
-                oci: OciLimits {
-                    archive_bytes: limit,
-                    ..OciLimits::default()
-                },
-                staging_bytes: limit,
-                resource_bytes: limit,
-            },
-            path.parent().context("missing staging directory")?,
-            || {
-                if cancelled.load(Ordering::Acquire) {
-                    Err(io::Error::new(
-                        ErrorKind::Interrupted,
-                        "package verification cancelled",
-                    ))
-                } else {
-                    Ok(())
-                }
-            },
-        )?;
-        let manifest = archive.package().manifest();
-        ensure!(
-            manifest.actr_type() == service.actor_type && manifest.workload.profile == profile,
-            "unexpected Service identity or profile"
-        );
-    } else {
-        verify_artifact(&path, service, Some(profile))?;
-    }
-    Ok(path)
-}
-
 pub(super) async fn fetch(
     deployment: &Deployment,
     origin: &str,
@@ -123,7 +61,7 @@ pub(super) async fn fetch(
         "unsupported VM Service profile"
     );
     let url = package_url(origin, &deployment.service_href, service)?;
-    let key = publisher(service)?;
+    let _ = publisher(service)?;
     let limit = deployment.storage_bytes.min(actr_pack::MAX_ARCHIVE_BYTES);
     ensure!(limit > 0, "missing package storage budget");
     let parent = destination
@@ -153,26 +91,12 @@ pub(super) async fn fetch(
     let staged = stage_download(response, destination, limit)
         .await
         .map_err(|_| anyhow!("package transfer failed or exceeded its byte budget"))?;
-    let service = service.clone();
-    let profile = profile.to_owned();
-    struct CancelOnDrop(Arc<AtomicBool>);
-    impl Drop for CancelOnDrop {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let _cancel_guard = CancelOnDrop(Arc::clone(&cancelled));
-    let path = tokio::task::spawn_blocking(move || {
-        verify(staged, &profile, &service, &key, limit, &cancelled)
-    })
-    .await
-    .map_err(|_| anyhow!("package verification interrupted"))?
-    .map_err(|_| anyhow!("package verification failed"))?;
-    // Only this awaiting task may publish. Cancellation during verification
-    // drops the temporary path even if the blocking verifier is still running.
+    let file = staged.as_file();
+    file.set_permissions(fs::Permissions::from_mode(0o400))?;
+    file.sync_all()?;
+    let path = staged.into_temp_path();
     path.persist_noclobber(destination)
-        .map_err(|_| anyhow!("cannot publish verified package"))?;
+        .map_err(|_| anyhow!("cannot publish downloaded package"))?;
     fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
@@ -181,7 +105,7 @@ pub(super) async fn fetch(
 mod tests {
     use super::*;
     use crate::{fetch_vm_package, tests::tls_package_response};
-    use actr_pack::oci::pack_oci_package;
+    use actr_pack::oci::{OciLimits, pack_oci_package};
     use ed25519_dalek::SigningKey;
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
@@ -396,15 +320,46 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let ca = dir.path().join("ca.pem");
         let file = dir.path().join("new.actr");
-        for case in [
-            "digest",
-            "actor",
-            "profile",
-            "signature",
-            "truncated",
-            "oversize",
-            "redirect",
-        ] {
+        for case in ["truncated", "oversize", "redirect", "empty"] {
+            let mut deployment = d.clone();
+            let mut bytes = data.clone();
+            let declared_length = match case {
+                "truncated" => {
+                    bytes.truncate(bytes.len() / 2);
+                    data.len()
+                }
+                "oversize" => {
+                    deployment.storage_bytes -= 1;
+                    data.len()
+                }
+                "redirect" => data.len(),
+                "empty" => {
+                    bytes.clear();
+                    0
+                }
+                _ => unreachable!(),
+            };
+            let (pem, origin, server) =
+                tls_package_response(bytes, declared_length, case == "redirect").await;
+            fs::write(&ca, pem)?;
+            deployment.service_href = href(&origin, &deployment);
+            let failure = fetch_vm_package(&deployment, &origin, &ca, &file)
+                .await
+                .unwrap_err();
+            assert!(!format!("{failure:#}").contains(&origin), "{case}");
+            server.await?;
+            assert_eq!(fs::read_dir(dir.path())?.count(), 1, "{case}");
+            assert!(!file.exists(), "{case}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vm_download_skips_archive_verification_and_stages_private_file() -> Result<()> {
+        let (data, d) = fixture();
+        let dir = tempfile::tempdir()?;
+        let ca = dir.path().join("ca.pem");
+        for case in ["digest", "actor", "profile", "signature", "non-archive"] {
             let mut deployment = d.clone();
             let mut bytes = data.clone();
             match case {
@@ -416,22 +371,25 @@ mod tests {
                     deployment.package.service.key_id = actr_pack::compute_key_id(&other);
                     deployment.package.service.public_key = STANDARD.encode(other);
                 }
-                "truncated" => bytes.truncate(bytes.len() / 2),
-                "oversize" => deployment.storage_bytes -= 1,
-                "redirect" => {}
+                "non-archive" => {
+                    bytes = b"not an actr zip archive".to_vec();
+                    deployment.storage_bytes = bytes.len() as u64;
+                }
                 _ => unreachable!(),
             }
+            let file = dir.path().join(format!("{case}.actr"));
             let (pem, origin, server) =
-                tls_package_response(bytes, data.len(), case == "redirect").await;
+                tls_package_response(bytes.clone(), bytes.len(), false).await;
             fs::write(&ca, pem)?;
             deployment.service_href = href(&origin, &deployment);
-            let failure = fetch_vm_package(&deployment, &origin, &ca, &file)
-                .await
-                .unwrap_err();
-            assert!(!format!("{failure:#}").contains(&origin), "{case}");
+            fetch_vm_package(&deployment, &origin, &ca, &file).await?;
             server.await?;
+            let md = file.symlink_metadata()?;
+            assert_eq!(md.mode() & 0o7777, 0o400, "{case}");
+            assert_eq!(md.nlink(), 1, "{case}");
+            assert_eq!(fs::read(&file)?, bytes, "{case}");
+            fs::remove_file(&file)?;
             assert_eq!(fs::read_dir(dir.path())?.count(), 1, "{case}");
-            assert!(!file.exists(), "{case}");
         }
         Ok(())
     }

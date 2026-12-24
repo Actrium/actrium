@@ -3,9 +3,9 @@ mod prepositioned;
 pub mod vm_control;
 mod vm_packages;
 
-/// Fetch the signed Service selected by an authenticated VM deployment.
-/// The host independently supplies the trusted package origin and CA. A
-/// successful transfer grants no permission to execute the archive.
+/// Fetch the Service selected by an authenticated VM deployment without
+/// download-stage archive verification. The host independently supplies the
+/// trusted package origin and CA; verification and loading happen at launch.
 pub async fn fetch_vm_package(
     deployment: &asp_protocol::Deployment,
     package_origin: &str,
@@ -32,8 +32,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use asp_protocol::{
     Action, Artifact, Backend, Capacity, DeliveredTask, Deployment, Enroll, Enrollment,
     KubernetesCapacity, NodeResources, Phase, Poll, RenewEnrollment, Report, ServiceAdmission,
-    ServiceAdmissionReceipt, Task, WorkloadHealth, WorkloadObservation,
-    artifact::{validate_digest, verify_artifact},
+    ServiceAdmissionReceipt, Task, WorkloadHealth, WorkloadObservation, artifact::validate_digest,
 };
 use clap::{Parser, Subcommand};
 use reqwest::{Client, Url};
@@ -2379,8 +2378,6 @@ async fn download_with_trust(
     path: &Path,
     limit: u64,
     timeout: Duration,
-    artifact: &Artifact,
-    profile: &str,
 ) -> Result<()> {
     let url = Url::parse(href)?;
     ensure!(
@@ -2403,8 +2400,6 @@ async fn download_with_trust(
         .await?
         .error_for_status()?;
     let staged = stage_download(response, path, limit).await?;
-    verify_artifact(staged.path(), artifact, Some(profile))
-        .context("downloaded Service package failed verification")?;
     staged.persist(path)?;
     Ok(())
 }
@@ -2414,8 +2409,9 @@ async fn stage_download(
     path: &Path,
     limit: u64,
 ) -> Result<tempfile::NamedTempFile> {
+    let expected = response.content_length();
     ensure!(
-        response.content_length().is_none_or(|len| len <= limit),
+        expected.is_none_or(|len| len <= limit),
         "package exceeds download limit"
     );
     let directory = path.parent().context("invalid package location")?;
@@ -2429,6 +2425,11 @@ async fn stage_download(
         ensure!(total <= limit, "package exceeds download limit");
         file.write_all(&chunk).await?;
     }
+    ensure!(total > 0, "package download is empty");
+    ensure!(
+        expected.is_none_or(|len| total == len),
+        "package download truncated"
+    );
     file.sync_all().await?;
     drop(file);
     Ok(staged)
@@ -2439,7 +2440,6 @@ async fn cache_package_with_trust(
     state: &Path,
     href: &str,
     artifact: &Artifact,
-    profile: &str,
     limit: u64,
     timeout: Duration,
 ) -> Result<PathBuf> {
@@ -2447,19 +2447,10 @@ async fn cache_package_with_trust(
     let directory = state.join("packages");
     fs::create_dir_all(&directory)?;
     let target = directory.join(format!("{}.actr", artifact.sha256));
-    if fs::metadata(&target).is_ok_and(|m| m.len() <= limit)
-        && verify_artifact(&target, artifact, Some(profile)).is_ok()
-    {
+    if fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= limit) {
         return Ok(target);
     }
-    let legacy = state.join("echo.actr");
-    if fs::metadata(&legacy).is_ok_and(|m| m.len() <= limit)
-        && verify_artifact(&legacy, artifact, Some(profile)).is_ok()
-    {
-        fs::rename(&legacy, &target).context("migrate the verified Service package")?;
-        return Ok(target);
-    }
-    download_with_trust(trust, href, &target, limit, timeout, artifact, profile).await?;
+    download_with_trust(trust, href, &target, limit, timeout).await?;
     Ok(target)
 }
 
@@ -2469,7 +2460,6 @@ async fn cache_package(
     state: &Path,
     href: &str,
     artifact: &Artifact,
-    profile: &str,
     limit: u64,
     timeout: Duration,
 ) -> Result<PathBuf> {
@@ -2482,7 +2472,6 @@ async fn cache_package(
         state,
         href,
         artifact,
-        profile,
         limit,
         timeout,
     )
@@ -2734,7 +2723,6 @@ async fn workload(
             state,
             &deployment.service_href,
             &deployment.package.service,
-            &deployment.package.profile,
             service_limit,
             PACKAGE_DOWNLOAD_TIMEOUT,
         )
@@ -3963,7 +3951,7 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
     }
 
     #[tokio::test]
-    async fn corrupt_cache_is_replaced_only_after_verified_download() {
+    async fn download_rejects_truncated_oversize_or_empty_without_clobbering_cache() {
         let dir = tempfile::tempdir().unwrap();
         let (old_bytes, old) = native_package("1.0.0");
         let (bytes, artifact) = native_package("1.0.1");
@@ -3972,25 +3960,6 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
         let old_path = cache.join(format!("{}.actr", old.sha256));
         let target = cache.join(format!("{}.actr", artifact.sha256));
         fs::write(&old_path, &old_bytes).unwrap();
-        fs::write(&target, b"damaged").unwrap();
-
-        let (client, url, server) = package_server(old_bytes.clone(), old_bytes.len()).await;
-        assert!(
-            cache_package(
-                &client,
-                dir.path(),
-                &url,
-                &artifact,
-                "actr.native/1",
-                1024 * 1024,
-                Duration::from_secs(5)
-            )
-            .await
-            .is_err()
-        );
-        server.await.unwrap();
-        assert_eq!(fs::read(&target).unwrap(), b"damaged");
-        assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
 
         let (client, url, server) =
             package_server(bytes[..bytes.len() / 2].to_vec(), bytes.len()).await;
@@ -4000,7 +3969,6 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
                 dir.path(),
                 &url,
                 &artifact,
-                "actr.native/1",
                 1024 * 1024,
                 Duration::from_secs(5),
             )
@@ -4008,15 +3976,59 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
             .is_err()
         );
         server.await.unwrap();
-        assert_eq!(fs::read(&target).unwrap(), b"damaged");
+        assert!(!target.exists());
+        assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
 
         let (client, url, server) = package_server(bytes.clone(), bytes.len()).await;
+        assert!(
+            cache_package(
+                &client,
+                dir.path(),
+                &url,
+                &artifact,
+                (bytes.len() - 1) as u64,
+                Duration::from_secs(5),
+            )
+            .await
+            .is_err()
+        );
+        server.await.unwrap();
+        assert!(!target.exists());
+        assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
+
+        let (client, url, server) = package_server(Vec::new(), 0).await;
+        assert!(
+            cache_package(
+                &client,
+                dir.path(),
+                &url,
+                &artifact,
+                1024 * 1024,
+                Duration::from_secs(5),
+            )
+            .await
+            .is_err()
+        );
+        server.await.unwrap();
+        assert!(!target.exists());
+        assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn cache_package_downloads_without_verification_and_reuses_cached_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, artifact) = native_package("1.0.0");
+        let cache = dir.path().join("packages");
+        let target = cache.join(format!("{}.actr", artifact.sha256));
+        let payload = b"unverified package payload".to_vec();
+
+        let (client, url, server) = package_server(payload.clone(), payload.len()).await;
         let result = cache_package(
             &client,
             dir.path(),
             &url,
             &artifact,
-            "actr.native/1",
             1024 * 1024,
             Duration::from_secs(5),
         )
@@ -4024,91 +4036,65 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
         .unwrap();
         server.await.unwrap();
         assert_eq!(result, target);
-        assert_eq!(fs::read(&target).unwrap(), bytes);
-        assert_eq!(fs::read(old_path).unwrap(), old_bytes);
+        assert_eq!(fs::read(&target).unwrap(), payload);
 
         let reused = cache_package(
             &client,
             dir.path(),
             "http://invalid",
             &artifact,
-            "actr.native/1",
             1024 * 1024,
             Duration::from_secs(1),
         )
         .await
         .unwrap();
         assert_eq!(reused, target);
-    }
 
-    #[tokio::test]
-    async fn verified_legacy_package_is_migrated_and_reused() {
-        let dir = tempfile::tempdir().unwrap();
-        let (bytes, artifact) = native_package("1.0.0");
-        fs::write(dir.path().join("echo.actr"), &bytes).unwrap();
-        let client = Client::new();
-        let target = cache_package(
+        fs::write(&target, b"").unwrap();
+        let (client, url, server) = package_server(payload.clone(), payload.len()).await;
+        let refetched = cache_package(
             &client,
             dir.path(),
-            "http://invalid",
+            &url,
             &artifact,
-            "actr.native/1",
             1024 * 1024,
-            Duration::from_secs(1),
+            Duration::from_secs(5),
         )
         .await
         .unwrap();
-        assert_eq!(
-            target,
-            dir.path()
-                .join("packages")
-                .join(format!("{}.actr", artifact.sha256))
-        );
-        assert_eq!(fs::read(&target).unwrap(), bytes);
-        assert!(!dir.path().join("echo.actr").exists());
-    }
+        server.await.unwrap();
+        assert_eq!(refetched, target);
+        assert_eq!(fs::read(&target).unwrap(), payload);
 
-    #[tokio::test]
-    async fn damaged_or_old_packages_are_not_used_after_download_failure() {
-        let dir = tempfile::tempdir().unwrap();
-        let (old_bytes, old) = native_package("1.0.0");
-        let (_, current) = native_package("1.0.1");
-        let cache = dir.path().join("packages");
-        fs::create_dir(&cache).unwrap();
-        let old_path = cache.join(format!("{}.actr", old.sha256));
-        let target = cache.join(format!("{}.actr", current.sha256));
-        fs::write(&old_path, &old_bytes).unwrap();
-        fs::write(&target, b"damaged").unwrap();
-        let error = cache_package(
-            &Client::new(),
+        let oversize = vec![0u8; 64];
+        fs::write(&target, &oversize).unwrap();
+        let (client, url, server) = package_server(payload.clone(), payload.len()).await;
+        let replaced = cache_package(
+            &client,
             dir.path(),
-            "http://invalid",
-            &current,
-            "actr.native/1",
-            1024 * 1024,
-            Duration::from_secs(1),
+            &url,
+            &artifact,
+            payload.len() as u64,
+            Duration::from_secs(5),
         )
-        .await;
-        assert!(error.is_err());
-        assert_eq!(fs::read(old_path).unwrap(), old_bytes);
-        assert_eq!(fs::read(target).unwrap(), b"damaged");
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(replaced, target);
+        assert_eq!(fs::read(&target).unwrap(), payload);
     }
 
     #[tokio::test]
-    async fn cached_package_must_match_profile_and_safe_digest() {
+    async fn cache_package_rejects_unsafe_digest_and_non_https() {
         let dir = tempfile::tempdir().unwrap();
-        let (bytes, mut artifact) = native_package("1.0.0");
-        let cache = dir.path().join("packages");
-        fs::create_dir(&cache).unwrap();
-        fs::write(cache.join(format!("{}.actr", artifact.sha256)), bytes).unwrap();
+        let (_, mut artifact) = native_package("1.0.0");
         let client = Client::new();
         assert!(
             cache_package(
                 &client,
                 dir.path(),
-                "http://invalid",
+                "http://example.invalid/package.actr",
                 &artifact,
-                "actr.component/1",
                 1024 * 1024,
                 Duration::from_secs(1),
             )
@@ -4120,9 +4106,8 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
             cache_package(
                 &client,
                 dir.path(),
-                "http://invalid",
+                "https://example.invalid/package.actr",
                 &artifact,
-                "actr.native/1",
                 1024 * 1024,
                 Duration::from_secs(1),
             )
