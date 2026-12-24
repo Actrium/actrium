@@ -4272,8 +4272,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("searches all visits before paging and matches only visible titles and addresses", () =>
     {
         var history = Enumerable.Range(1, 201).Select(i =>
-            new BrowserHistoryVisit($"v{i}", $"https://user:secret@example.com/{i}", $"文档 {i}", i)).ToArray();
-        var result = BrowserLibrarySnapshot.History(history, 1, "档 201");
+            new BrowserHistoryVisit($"v{i}", $"https://user:secret@example.com/{i}", $"\u6587\u6863 {i}", i)).ToArray();
+        var result = BrowserLibrarySnapshot.History(history, 1, "\u6863 201");
         AssertEqual(new BrowserLibraryPage(0, 1), result.Page);
         AssertEqual("v201", result.Items.Single().VisitId);
         AssertEqual("v201", BrowserLibrarySnapshot.History(history, 1, "EXAMPLE.com").Items.Single().VisitId);
