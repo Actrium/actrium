@@ -38,6 +38,7 @@ import {
 export class Receiver {
   private attributionTracker: AttributionTracker;
   private nodeMap = new Map<number, NodeInstance>();
+  private readonly rowGenerations = new WeakMap<NodeInstance, Map<BridgeValue, symbol>>();
   // A stream update can change one leaf in an otherwise identical history.
   // Key by node instance so deleting and recreating an ID cannot revive old refs.
   private readonly rendered = new WeakMap<
@@ -376,8 +377,8 @@ export class Receiver {
     }
 
     // Merge new properties
-    const newProps = op.props;
-    node.props = { ...node.props, ...newProps };
+    const previous = node.props;
+    node.props = { ...previous, ...op.props };
 
     // Remove deleted properties
     if (op.removedProps) {
@@ -385,6 +386,8 @@ export class Receiver {
         delete node.props[key];
       }
     }
+
+    if (node.type === 'FlatList') this.updateLiveRows(node, previous.rowIds);
 
     // Track new function references
     const fnIds = (op as Operation & { _fnIds?: Set<string> })._fnIds;
@@ -782,8 +785,54 @@ export class Receiver {
     return callbacks;
   }
 
+  // TODO(#1014): Retire callback IDs on Host commit and move event policy out of Receiver.
+  // A fresh array with the same ordered IDs or an appended tail keeps the old
+  // view valid. Invalidate at UPDATE, even if React skips the intermediate tree.
+  private updateLiveRows(node: NodeInstance, previous: BridgeValue) {
+    const live = this.rowGenerations.get(node);
+    if (!live) return;
+    const { rowIds, onRenderRows } = node.props;
+    if (
+      'data' in node.props ||
+      typeof onRenderRows !== 'function' ||
+      !Array.isArray(rowIds) ||
+      !Array.isArray(previous)
+    ) {
+      this.rowGenerations.delete(node);
+      return;
+    }
+    if (previous === rowIds) return;
+    if (
+      previous.length &&
+      previous.length <= rowIds.length &&
+      previous.every((id, index) => id === rowIds[index])
+    ) {
+      if (previous.length === rowIds.length) return;
+      const generation = Symbol();
+      for (let i = previous.length; i < rowIds.length; i++) live.set(rowIds[i], generation);
+      return;
+    }
+    // Both list implementations deduplicate requests. Keep a pending window
+    // valid if every requested ID stayed in place across all intervening updates.
+    const next = new Map<BridgeValue, symbol>();
+    const generation = Symbol();
+    rowIds.forEach((id, i) => {
+      next.set(id, previous[i] === id ? (live.get(id) ?? generation) : generation);
+    });
+    this.rowGenerations.set(node, next);
+  }
+
   private getLiveRowCallbacks(node: NodeInstance) {
-    if (typeof node.props.onRenderRows !== 'function') return;
+    const { rowIds, onRenderRows } = node.props;
+    if ('data' in node.props || !Array.isArray(rowIds) || typeof onRenderRows !== 'function')
+      return;
+    let live = this.rowGenerations.get(node);
+    if (!live) {
+      live = new Map<BridgeValue, symbol>();
+      const generation = Symbol();
+      for (const id of rowIds) live.set(id, generation);
+      this.rowGenerations.set(node, live);
+    }
     // A stream update can release callback IDs before React commits the new
     // list. Losing a window request leaves a gap, and losing the last scroll
     // event prevents the Guest from resuming end following.
@@ -799,6 +848,16 @@ export class Receiver {
       if (typeof node.props[name] !== 'function') continue;
       callbacks[name] = (...args) => {
         if (this.nodeMap.get(node.id) !== node) return;
+        const current = this.rowGenerations.get(node);
+        if (!current) return;
+        if (name === 'onRenderRows') {
+          const ids = args[0];
+          if (!Array.isArray(ids) || (!ids.length && current !== live)) return;
+          for (const id of ids) {
+            if (typeof id !== 'string' || !live.has(id) || live.get(id) !== current.get(id)) return;
+          }
+        } else if (current !== live) return;
+        if (name === 'onRowLayout' && (typeof args[0] !== 'string' || !live.has(args[0]))) return;
         const callback = node.props[name];
         if (typeof callback === 'function') callback(...args);
       };

@@ -110,3 +110,99 @@ test('the last native scroll event reaches the live Guest during a stream update
   onScroll({ y: 416 });
   expect(events).toEqual(['412']);
 });
+
+function rowEvents(ids: string[]) {
+  const { registry, receiver, apply } = history();
+  registry.register('FlatList', () => null);
+  const events: string[] = [];
+  const props = (rowIds: string[], version: string) => ({
+    rowIds,
+    onRenderRows: (rows: string[]) => events.push(version + '/request/' + rows.join(',')),
+    onRowLayout: (id: string) => events.push(version + '/row/' + id),
+    onScroll: () => events.push(version + '/scroll'),
+    onLayout: () => events.push(version + '/layout'),
+    onContentSizeChange: () => events.push(version + '/content'),
+    onInitialScrollComplete: () => events.push(version + '/initial'),
+  });
+  const initial = apply(
+    { op: 'CREATE', type: 'FlatList', id: 5, props: props(ids, 'old') },
+    { op: 'APPEND', id: 1, parentId: 1, childId: 5 }
+  ).props.children[2]!.props as unknown as ReturnType<typeof props>;
+  const update = (next: string[]) => {
+    const op = { op: 'UPDATE', id: 5, props: props(next, 'new') } as const;
+    expect(receiver.applyBatch({ version: 1, batchId: 3, operations: [op] }).failed).toBe(0);
+  };
+  const fire = () => {
+    initial.onRenderRows(ids);
+    initial.onRowLayout(ids[0]!);
+    initial.onScroll();
+    initial.onLayout();
+    initial.onContentSizeChange();
+    initial.onInitialScrollComplete();
+  };
+  return { initial, update, fire, events, apply };
+}
+
+test('a reused FlatList cannot route old events into another dataset before React commits', () => {
+  const { update, fire, events, apply } = rowEvents(['a']);
+  update(['b']);
+  fire();
+  expect(events).toEqual([]);
+  const current = apply().props.children[2]!.props as unknown as { onRenderRows(ids: string[]): void };
+  current.onRenderRows(['b']);
+  expect(events).toEqual(['new/request/b']);
+});
+
+test('reordering or restoring earlier IDs cannot revive an obsolete list snapshot', () => {
+  const { update, fire, events } = rowEvents(['a', 'b']);
+  update(['b', 'a']);
+  fire();
+  update(['a', 'b']);
+  fire();
+  expect(events).toEqual([]);
+});
+
+test('fresh arrays with the same IDs and tail appends keep pending requests and scroll events', () => {
+  const { initial, update, fire, events } = rowEvents(['a', 'b']);
+  update(['a', 'b']);
+  fire();
+  update(['a', 'b', 'c']);
+  initial.onRenderRows(['b']);
+  initial.onScroll();
+  expect(events).toEqual([
+    'new/request/a,b', 'new/row/a', 'new/scroll', 'new/layout', 'new/content', 'new/initial',
+    'new/request/b', 'new/scroll',
+  ]);
+});
+
+test('switching to a data-backed list invalidates pending Guest row events', () => {
+  const { apply, fire, events } = rowEvents(['a']);
+  apply({
+    op: 'UPDATE', id: 5, props: { data: ['a'], onScroll: () => events.push('data') },
+    removedProps: ['rowIds', 'onRenderRows'],
+  });
+  fire();
+  expect(events).toEqual([]);
+});
+
+test('a change outside a pending window preserves the request for rows still in place', () => {
+  const { initial, update, events } = rowEvents(['a', 'b', 'c']);
+  update(['a', 'b', 'replacement']);
+  initial.onRenderRows(['a', 'b']);
+  initial.onRenderRows(['b', 'c']);
+  initial.onRowLayout('c');
+  initial.onScroll();
+  expect(events).toEqual(['new/request/a,b']);
+});
+
+test('an empty list or a removed row cannot send stale requests after population', () => {
+  const { initial, update, events } = rowEvents([]);
+  update(['added']);
+  initial.onRenderRows([]);
+  initial.onScroll();
+  expect(events).toEqual([]);
+  const next = rowEvents(['added']);
+  next.initial.onRowLayout('removed');
+  next.initial.onRenderRows(['added', 'removed']);
+  expect(next.events).toEqual([]);
+});
