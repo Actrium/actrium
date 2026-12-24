@@ -436,3 +436,58 @@ async fn proactive_rate_limit_does_not_hold_controller_or_block_realm_denied() {
     shutdown.cancel();
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn concurrent_same_revision_reports_coalesce_during_transient_issuer_outage() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let actr_id = actr(1);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hit_count = Arc::new(AtomicU64::new(0));
+    let hit_count_server = hit_count.clone();
+    let server_task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        hit_count_server.fetch_add(1, Ordering::SeqCst);
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf).await;
+        // Hold the single-flight HTTP request briefly so all concurrent
+        // reporters enqueue before the 503 response arrives.
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        stream
+            .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+
+    let shutdown = CancellationToken::new();
+    let (controller, handle) = controller(
+        &actr_id,
+        session(&actr_id, 1, true),
+        format!("http://{addr}"),
+        Arc::new(|_| {}),
+        shutdown.clone(),
+    );
+    let task = spawn_membership_controller(controller);
+
+    let tasks: Vec<_> = (0..6)
+        .map(|_| {
+            let handle = handle.clone();
+            tokio::spawn(async move { handle.resolve(AuthVerdict::Rejected, 1).await })
+        })
+        .collect();
+
+    for t in tasks {
+        assert_eq!(t.await.unwrap(), MembershipResolution::Deferred);
+    }
+    assert_eq!(
+        hit_count.load(Ordering::SeqCst),
+        1,
+        "concurrent heartbeat/relay/signaling rejections during an Issuer outage must coalesce into one HTTP request"
+    );
+
+    server_task.await.unwrap();
+    shutdown.cancel();
+    task.await.unwrap();
+}

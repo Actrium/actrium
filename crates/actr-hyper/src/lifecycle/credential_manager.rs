@@ -341,6 +341,39 @@ impl CredentialManager {
         }
     }
 
+    /// Single-flight legacy renewal for post-expiry recovery when
+    /// `MembershipController` is explicitly disabled.
+    pub(crate) async fn reacquire_legacy_once(&self) -> MembershipResolution {
+        let Some(_guard) = self.try_renewing() else {
+            return MembershipResolution::Deferred;
+        };
+        if self.session.phase().await == SessionPhase::RealmUnavailable {
+            return MembershipResolution::Denied;
+        }
+        let handles = self.hard_rebind_handles.lock().await.clone();
+        let hook_callback = self.hook_callback.lock().await.clone();
+        match run_renewal_once(
+            self.session.clone(),
+            self.issuer_endpoint.clone(),
+            self.client_key.clone(),
+            self.registration_ctx.clone(),
+            handles,
+            hook_callback,
+            self.pending_control_attempts.clone(),
+        )
+        .await
+        {
+            Ok(()) => MembershipResolution::Published,
+            Err(_) if self.session.phase().await == SessionPhase::RealmUnavailable => {
+                MembershipResolution::Denied
+            }
+            Err(reason) => {
+                tracing::warn!(%reason, "credential: post-expiry legacy recovery deferred");
+                MembershipResolution::Deferred
+            }
+        }
+    }
+
     /// Entry point for all renewal triggers. Returns immediately if a
     /// renewal is already in flight (single-flight).
     pub(crate) fn trigger_renewal(&self) {
@@ -414,6 +447,35 @@ impl CredentialManager {
     }
 }
 
+fn timestamp_to_system_time(value: prost_types::Timestamp) -> Option<SystemTime> {
+    if !(0..=253_402_300_799).contains(&value.seconds) || !(0..1_000_000_000).contains(&value.nanos)
+    {
+        return None;
+    }
+    UNIX_EPOCH.checked_add(Duration::new(value.seconds as u64, value.nanos as u32))
+}
+
+pub(crate) fn access_credential_deadline(snapshot: &SessionSnapshot) -> Option<SystemTime> {
+    let ts_expiry = (snapshot.credential_expires_at.seconds > 0
+        || snapshot.credential_expires_at.nanos > 0)
+        .then(|| timestamp_to_system_time(snapshot.credential_expires_at))
+        .flatten();
+    let claims_expiry = IdentityClaims::decode(snapshot.credential.claims.as_ref())
+        .ok()
+        .filter(|claims| claims.actr_id == snapshot.actr_id.to_string_repr())
+        .and_then(|claims| UNIX_EPOCH.checked_add(Duration::from_secs(claims.expires_at)));
+    match (ts_expiry, claims_expiry) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+pub(crate) fn is_access_credential_expired(snapshot: &SessionSnapshot, now: SystemTime) -> bool {
+    access_credential_deadline(snapshot).is_some_and(|deadline| deadline <= now)
+}
+
 fn proactive_deadline(snapshot: &SessionSnapshot) -> Option<SystemTime> {
     if snapshot.renewal_token.is_empty() {
         return None;
@@ -422,20 +484,20 @@ fn proactive_deadline(snapshot: &SessionSnapshot) -> Option<SystemTime> {
     if claims.actr_id != snapshot.actr_id.to_string_repr() {
         return None;
     }
-    fn timestamp(value: prost_types::Timestamp) -> Option<SystemTime> {
-        if !(0..=253_402_300_799).contains(&value.seconds)
-            || !(0..1_000_000_000).contains(&value.nanos)
-        {
-            return None;
-        }
-        UNIX_EPOCH.checked_add(Duration::new(value.seconds as u64, value.nanos as u32))
-    }
     let signed_expiry = UNIX_EPOCH.checked_add(Duration::from_secs(claims.expires_at))?;
     Some(
-        timestamp(snapshot.credential_expires_at)?
-            .min(timestamp(snapshot.renewal_token_expires_at)?)
+        timestamp_to_system_time(snapshot.credential_expires_at)?
+            .min(timestamp_to_system_time(snapshot.renewal_token_expires_at)?)
             .min(signed_expiry),
     )
+}
+
+fn post_expiry_retry_delay(attempt: u32) -> Duration {
+    if attempt == 0 {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs(1u64 << (attempt - 1).min(6)).min(Duration::from_secs(60))
+    }
 }
 
 fn proactive_delay(deadline: SystemTime, now: SystemTime) -> Option<Duration> {
@@ -490,8 +552,15 @@ pub(crate) async fn proactive_renewal_task(
                 .and_then(|deadline| proactive_delay(deadline, now))
                 .and_then(|delay| now.checked_add(delay));
         }
+        let expired = is_access_credential_expired(&snapshot, now);
         let delay = if session.phase().await != SessionPhase::Active {
             None
+        } else if expired {
+            let base = post_expiry_retry_delay(attempt);
+            let floor = rate_limit_until
+                .and_then(|until| until.duration_since(now).ok())
+                .unwrap_or_default();
+            Some(base.max(floor))
         } else if attempt == 0 {
             planned.map(|when| {
                 when.duration_since(now)
@@ -517,7 +586,7 @@ pub(crate) async fn proactive_renewal_task(
             }
             continue;
         };
-        let timer = if attempt == 0 {
+        let timer = if !expired && attempt == 0 {
             crate::timer::ids::CREDENTIAL_PROACTIVE_RENEWAL
         } else if rate_limit_until.is_some_and(|until| until > now) {
             crate::timer::ids::CREDENTIAL_RATE_LIMIT
@@ -536,13 +605,26 @@ pub(crate) async fn proactive_renewal_task(
             }
             _ = crate::timer::sleep(timer, delay) => {}
         }
-        if attempt == 0 && planned.is_some_and(|when| when > SystemTime::now()) {
+        let now_after_sleep = SystemTime::now();
+        let expired_now = is_access_credential_expired(&snapshot, now_after_sleep);
+        if !expired_now && attempt == 0 && planned.is_some_and(|when| when > now_after_sleep) {
             continue;
         }
         let outcome = tokio::select! {
             _ = shutdown.cancelled() => return,
             outcome = async {
-                if let Some(membership) = &membership {
+                if expired_now {
+                    if let Some(membership) = &membership {
+                        membership
+                            .resolve(
+                                crate::transport::AuthVerdict::Rejected,
+                                membership.current_revision(),
+                            )
+                            .await
+                    } else {
+                        manager.reacquire_legacy_once().await
+                    }
+                } else if let Some(membership) = &membership {
                     membership.resolve_proactive().await
                 } else {
                     match manager.proactive_renewal().await {
@@ -801,6 +883,7 @@ async fn run_renewal_once(
             )
             .await;
     }
+    session.publish_legacy_credential_refresh().await;
 
     fire_credential_renewed(hook_callback.as_ref(), &credential_expires_at).await;
 
@@ -1477,7 +1560,9 @@ async fn run_credential_only_hard_rebind(
         .commit_hard_rebind_unpublished(new_snapshot.clone())
         .await;
 
-    let has_runtime_handles = hard_rebind_handles.is_some();
+    let signaling_already_connected = hard_rebind_handles
+        .as_ref()
+        .is_none_or(|handles| handles.signaling_client.is_connected());
     if let Some(handles) = hard_rebind_handles {
         handles
             .credential_state
@@ -1506,7 +1591,7 @@ async fn run_credential_only_hard_rebind(
     session
         .publish_session_activated(new_snapshot.generation)
         .await;
-    if !has_runtime_handles {
+    if signaling_already_connected {
         session.set_active().await;
     }
 

@@ -7,7 +7,6 @@ use crate::lifecycle::session_state::SessionPhase;
 use crate::lifecycle::{SessionSnapshot, SessionState, SignalingRecoveryRequestCause};
 use crate::transport::{NetworkError, NetworkResult};
 use crate::wire::webrtc::{DisconnectReason, SignalingEvent, SignalingStats};
-use actr_protocol::prost::Message as _;
 use actr_protocol::{
     AIdCredential, ActrType, CredentialWarning, IdentityClaims, Pong, RegisterResponse,
     RenewCredentialResponse, RouteCandidatesRequest, RouteCandidatesResponse, SignalingEnvelope,
