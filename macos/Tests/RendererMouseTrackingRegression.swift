@@ -64,6 +64,33 @@ struct RendererMouseTrackingRegression {
         checkScrollbarTracking(.legacy)
         checkScrollbarTracking(.overlay)
         checkScrollFrames()
+        checkScrollMerging()
+    }
+
+    @MainActor
+    private static func checkScrollMerging() {
+        let p = NSPoint(x: 10, y: 20)
+        let other = NSPoint(x: 11, y: 20)
+        var pending: ArraySlice<RendererScrollFrames.Event> = [
+            (p, NSPoint(x: 0, y: -2)), (p, NSPoint(x: 0, y: -3)),
+            (p, NSPoint(x: 0, y: 4)), (other, NSPoint(x: 0, y: 2)),
+            (other, NSPoint(x: 0, y: 1)), (other, NSPoint(x: 0.5, y: 1)),
+            (other, NSPoint(x: 5, y: 0)), (other, NSPoint(x: 2, y: 0)),
+            (other, NSPoint(x: 0.5, y: 0)), (other, NSPoint(x: 0.5, y: 0))
+        ]
+        func next(_ sameTarget: Bool = true) -> NSPoint {
+            let first = pending.removeFirst()
+            return RendererScrollFrames.mergedDelta(first, pending: &pending) { _ in sameTarget }
+        }
+        precondition(next() == NSPoint(x: 0, y: -5))
+        precondition(next() == NSPoint(x: 0, y: 4))
+        precondition(next(false) == NSPoint(x: 0, y: 2))
+        precondition(next() == NSPoint(x: 0, y: 1))
+        precondition(next() == NSPoint(x: 0.5, y: 1))
+        precondition(next() == NSPoint(x: 7, y: 0))
+        precondition(next() == NSPoint(x: 0.5, y: 0))
+        precondition(next() == NSPoint(x: 0.5, y: 0))
+        precondition(pending.isEmpty)
     }
 
     @MainActor

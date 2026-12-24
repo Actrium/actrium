@@ -1594,13 +1594,15 @@ private final class RendererTabSurface {
     }
 
     private func applyScrollFrame(_ events: [RendererScrollFrames.Event]) {
-        // Hit-test each move in order: the preceding delta may expose a nested scroll view.
         var moved = false
-        for (location, delta) in events {
-            window.hostMouseLocation = location
-            if let hit = hitTest(at: location), ActriumScrollRendererContent(hit, delta) {
-                moved = true
+        var pending = events[...]
+        while let first = pending.popFirst() {
+            window.hostMouseLocation = first.location
+            guard let hit = hitTest(at: first.location) else { continue }
+            let delta = RendererScrollFrames.mergedDelta(first, pending: &pending) {
+                ActriumRendererCanExtendScroll(hit, first.location, $0)
             }
+            if ActriumScrollRendererContent(hit, delta) { moved = true }
         }
         guard moved, let location = events.last?.location else { return }
         // The existing remote layer tree participates in the run loop's CA transaction.
