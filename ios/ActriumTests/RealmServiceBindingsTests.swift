@@ -1,18 +1,25 @@
 import XCTest
 @testable import Actrium
 
-private final class StubRealmServiceBinding: RealmServiceBindingHandle, @unchecked Sendable {
+private final class StubRealmServiceBinding: RealmServiceTopologyControlling, @unchecked Sendable {
     let id = UUID()
+    let topologyAllowed: Bool
     private let response: Data
+    private(set) var activeEdges: String?
 
-    init(response: String) {
+    init(response: String, topologyAllowed: Bool = true) {
         self.response = Data(response.utf8)
+        self.topologyAllowed = topologyAllowed
     }
 
     func call(_ request: RealmServiceCall) async throws -> Data { response }
     func subscribe(events: [String], generation: UInt64) async throws {}
     func suspendEvents(ifGeneration generation: UInt64) async {}
     func stop() async {}
+
+    func setActiveTopology(edgesJson: String) throws {
+        activeEdges = edgesJson
+    }
 }
 
 final class RealmServiceBindingsTests: XCTestCase {
@@ -186,5 +193,44 @@ final class RealmServiceBindingsTests: XCTestCase {
         streamA.continuation.finish()
         streamB.continuation.finish()
         XCTAssertNil(registry.badge(for: tabId, windowId: windowA))
+    }
+
+    @MainActor
+    func testActiveTopologyUpdatesStayScopedToTheirWindowAndRejectClosedWindow() throws {
+        let registry = RealmServiceBindings()
+        let tabId = UUID()
+        let windowA = UUID()
+        let windowB = UUID()
+        let bindingA = StubRealmServiceBinding(response: "a")
+        let bindingB = StubRealmServiceBinding(response: "b")
+
+        registry.attach(bindingA, to: tabId, windowId: windowA)
+        registry.attach(bindingB, to: tabId, windowId: windowB)
+
+        // Two restored windows sharing a tab UUID can select different edges independently.
+        try registry.setActiveTopology("[[\"front\",\"svcA\"]]", tabId: tabId, windowId: windowA)
+        try registry.setActiveTopology("[[\"front\",\"svcB\"]]", tabId: tabId, windowId: windowB)
+        XCTAssertEqual(bindingA.activeEdges, "[[\"front\",\"svcA\"]]")
+        XCTAssertEqual(bindingB.activeEdges, "[[\"front\",\"svcB\"]]")
+
+        // A legacy tab-only call (nil windowId) fails when ambiguous across two live windows.
+        XCTAssertThrowsError(
+            try registry.setActiveTopology("[[\"front\",\"ambiguous\"]]", tabId: tabId, windowId: nil)
+        )
+        XCTAssertEqual(bindingA.activeEdges, "[[\"front\",\"svcA\"]]")
+        XCTAssertEqual(bindingB.activeEdges, "[[\"front\",\"svcB\"]]")
+
+        // After window A closes, a late update carrying A's window ID must not fall back to B.
+        registry.remove(tabId, windowId: windowA)
+        XCTAssertThrowsError(
+            try registry.setActiveTopology("[[\"front\",\"staleA\"]]", tabId: tabId, windowId: windowA)
+        )
+        XCTAssertEqual(bindingB.activeEdges, "[[\"front\",\"svcB\"]]")
+
+        // Window B continues to accept its own updates, and legacy tab-only works when unambiguous.
+        try registry.setActiveTopology("[[\"front\",\"svcB2\"]]", tabId: tabId, windowId: windowB)
+        XCTAssertEqual(bindingB.activeEdges, "[[\"front\",\"svcB2\"]]")
+        try registry.setActiveTopology("[[\"front\",\"legacy\"]]", tabId: tabId, windowId: nil)
+        XCTAssertEqual(bindingB.activeEdges, "[[\"front\",\"legacy\"]]")
     }
 }

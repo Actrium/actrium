@@ -64,6 +64,11 @@ nonisolated protocol RealmServiceBindingHandle: AnyObject, Sendable {
     func stop() async
 }
 
+nonisolated protocol RealmServiceTopologyControlling: RealmServiceBindingHandle {
+    var topologyAllowed: Bool { get }
+    func setActiveTopology(edgesJson: String) throws
+}
+
 nonisolated protocol RealmServiceUploading: RealmServiceBindingHandle {
     func callUpload(_ request: RealmServiceCall, _ upload: RealmServiceCall.Upload) async throws -> Data
 }
@@ -461,11 +466,11 @@ final class RealmServiceBindings: ObservableObject {
     }
 
     func setActiveTopology(_ edges: String, tabId: UUID, windowId: UUID? = nil) throws {
-        let session = try session(for: tabId, windowId: windowId, allowsTabFallback: true)
-        guard let source = bindings[session] as? RealmServiceBinding, source.topologyAllowed else {
+        let session = try session(for: tabId, windowId: windowId, allowsTabFallback: windowId == nil)
+        guard let source = bindings[session] as? any RealmServiceTopologyControlling, source.topologyAllowed else {
             throw RealmServiceError(message: "No application topology for this tab.")
         }
-        try source.topology.setActiveTopology(edgesJson: edges)
+        try source.setActiveTopology(edgesJson: edges)
         monitors[session]?.topologyChanged()
         for tab in openTabs() where tab.systemTabType == .actrDiscovery {
             topologyHandler?(tab.id, source.id)
@@ -843,7 +848,7 @@ actor RealmServiceEventPeerController {
     }
 }
 
-actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
+actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, RealmServiceTopologyControlling {
     private struct Provider: Decodable {
         struct Signaling: Decodable {
             let url: String
@@ -928,6 +933,10 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
     nonisolated let hasVerifier: Bool
     nonisolated let topology: ActrTabTopology
     nonisolated let topologyAllowed: Bool
+
+    nonisolated func setActiveTopology(edgesJson: String) throws {
+        try topology.setActiveTopology(edgesJson: edgesJson)
+    }
     nonisolated let runtimeChanges = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private var badgePeer: (id: UUID, subscription: ActrBindings.RtcPeerStateSubscription?)?
     private let profile: AppProfileInfo

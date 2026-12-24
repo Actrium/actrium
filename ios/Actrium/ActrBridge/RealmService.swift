@@ -137,14 +137,42 @@ final class RealmService: RCTEventEmitter {
         resolver resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
+        setActiveTopology(tabId, windowId: nil, edges: edges, resolve: resolve, reject: reject)
+    }
+
+    @objc(setActiveTopology:windowId:edges:resolver:rejecter:)
+    func setActiveTopologyInWindow(
+        _ tabId: String,
+        windowId: String,
+        edges: String,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        setActiveTopology(tabId, windowId: windowId, edges: edges, resolve: resolve, reject: reject)
+    }
+
+    private func setActiveTopology(
+        _ tabId: String,
+        windowId: String?,
+        edges: String,
+        resolve: @escaping RCTPromiseResolveBlock,
+        reject: @escaping RCTPromiseRejectBlock
+    ) {
+        let parsedWindowId: UUID?
+        do {
+            parsedWindowId = try Self.parsedWindowId(windowId)
+        } catch {
+            reject("realm_service_call_failed", "Invalid window ID.", nil)
+            return
+        }
         guard let tabUUID = UUID(uuidString: tabId) else {
             reject("realm_service_call_failed", "Invalid tab ID.", nil)
             return
         }
-        Self.register(self, forTab: tabId)
+        Self.register(self, forTab: tabId, windowId: windowId)
         Task { @MainActor in
             do {
-                try RealmServiceBindings.shared.setActiveTopology(edges, tabId: tabUUID)
+                try RealmServiceBindings.shared.setActiveTopology(edges, tabId: tabUUID, windowId: parsedWindowId)
                 resolve(nil)
             } catch let failure as RealmServiceFailure {
                 reject(failure.code, failure.message, nil)
