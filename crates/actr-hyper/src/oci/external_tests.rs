@@ -494,10 +494,12 @@ async fn rejects_changed_capabilities_before_start() {
     worker.await.unwrap();
 }
 
+type RecordedCalls = Arc<tokio::sync::Mutex<Vec<(ActrId, String, Vec<u8>)>>>;
+
 #[derive(Clone)]
 struct RecordingCallContext {
     inner: DummyContext,
-    calls: Arc<tokio::sync::Mutex<Vec<(ActrId, String, Vec<u8>)>>>,
+    calls: RecordedCalls,
 }
 
 #[async_trait::async_trait]
