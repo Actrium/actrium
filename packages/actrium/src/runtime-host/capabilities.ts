@@ -147,6 +147,15 @@ export const FRONT_CAPABILITY_SPECS = {
   'host:file-import.release': {
     module: 'host:file-import', hostModule: 'host:file-import', hostMethod: 'release',
   },
+  'host:file-storage.get': {
+    module: 'host:file-storage', hostModule: 'host:file-storage', hostMethod: 'get',
+  },
+  'host:file-storage.remove': {
+    module: 'host:file-storage', hostModule: 'host:file-storage', hostMethod: 'remove',
+  },
+  'host:file-storage.save': {
+    module: 'host:file-storage', hostModule: 'host:file-storage', hostMethod: 'save',
+  },
   'host:file-export.save': {
     module: 'host:file-export',
     hostModule: 'host:file-export',

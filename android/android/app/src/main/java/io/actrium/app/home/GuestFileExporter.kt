@@ -35,9 +35,11 @@ internal class GuestFileExporter(
     private var picking = false
     private val launcher = activity.registerForActivityResult(ActivityResultContracts.CreateDocument("*/*"), ::destination)
 
-    private fun requireAccess(request: KeelCapabilityRequest, reference: Boolean) {
+    private fun requireAccess(request: KeelCapabilityRequest, fileId: String?) {
         check(hasGrant(request, "host:file-export.save")) { "File export permission is unavailable" }
-        if (reference) check(hasGrant(request, "host:file-import.pick")) { "File access was revoked" }
+        if (fileId != null && !importer.isStored(request, fileId)) {
+            check(hasGrant(request, "host:file-import.pick")) { "File access was revoked" }
+        }
     }
 
     override fun save(request: KeelCapabilityRequest, input: JSONObject, completion: (KeelCapabilityResult) -> Unit) {
@@ -49,7 +51,7 @@ internal class GuestFileExporter(
             try {
                 check(current(request.tabId, request.frontRevision)) { "The document closed" }
                 val action = input.getString("action")
-                if (action != "abort") requireAccess(request, action == "reference")
+                if (action != "abort") requireAccess(request, if (action == "reference") input.getString("fileId") else null)
                 if (action == "reference") {
                     val id = input.getString("fileId")
                     val name = importer.exportName(request, id)
@@ -65,14 +67,14 @@ internal class GuestFileExporter(
         }
     }
 
-    private fun copyReference(item: Pending, id: String, output: RandomAccessFile) {
+    private fun copyReference(item: Pending, id: String, write: (ByteArray) -> Unit) {
         importer.openUpload(item.request, id).use { file ->
             var offset = 0L
             while (offset < file.size) {
                 check(pending === item) { "The document closed" }
                 val bytes = file.read(offset, CHUNK)
                 check(bytes.isNotEmpty()) { "Unexpected end of file" }
-                output.write(bytes)
+                write(bytes)
                 offset += bytes.size
             }
         }
@@ -158,7 +160,7 @@ internal class GuestFileExporter(
         activity.lifecycleScope.launch {
             try {
                 if (uri != null) {
-                    requireAccess(item.request, item.fileId != null)
+                    requireAccess(item.request, item.fileId)
                     withContext(Dispatchers.IO) { writeDestination(item, uri) }
                 }
                 if (pending === item) item.complete(result(uri != null))
@@ -181,9 +183,13 @@ internal class GuestFileExporter(
             copySpool(checkNotNull(item.source), open)
             return
         }
+        if (importer.isStored(item.request, id)) {
+            open().use { output -> copyReference(item, id, output::write) }
+            return
+        }
         importer.checkExportDestination(item.request, id, uri)
         createSpool().use { spool ->
-            stageReference(spool, { copyReference(item, id, spool) }, open)
+            stageReference(spool, { copyReference(item, id, spool::write) }, open)
         }
     }
 

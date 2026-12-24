@@ -1311,6 +1311,10 @@ internal open class UniffiVTableCallbackInterfaceGuestLocalStorageDeadline(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1878,6 +1882,8 @@ fun uniffi_actrium_core_checksum_method_guestlocalstorage_accepted_publishers(
 ): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_authorized_signed_origin(
 ): Short
+fun uniffi_actrium_core_checksum_method_guestlocalstorage_file_operation(
+): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_get_item(
 ): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_keep_storage_separate(
@@ -1893,6 +1899,8 @@ fun uniffi_actrium_core_checksum_method_guestlocalstorage_resolve_signed_origin(
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_set_item(
 ): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_storage_migration_token(
+): Short
+fun uniffi_actrium_core_checksum_method_guestlocalstorage_stored_file_path(
 ): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_write_authorized(
 ): Short
@@ -1972,6 +1980,8 @@ fun uniffi_actrium_core_fn_method_guestlocalstorage_accepted_publishers(`ptr`: P
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_method_guestlocalstorage_authorized_signed_origin(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_method_guestlocalstorage_file_operation(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`document`: RustBuffer.ByValue,`request`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_method_guestlocalstorage_get_item(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_method_guestlocalstorage_keep_storage_separate(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -1987,6 +1997,8 @@ fun uniffi_actrium_core_fn_method_guestlocalstorage_resolve_signed_origin(`ptr`:
 fun uniffi_actrium_core_fn_method_guestlocalstorage_set_item(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 fun uniffi_actrium_core_fn_method_guestlocalstorage_storage_migration_token(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_method_guestlocalstorage_stored_file_path(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`fileId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_method_guestlocalstorage_write_authorized(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`principal`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,`mutation`: RustBuffer.ByValue,`deadline`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
@@ -3490,6 +3502,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_authorized_signed_origin() != 27590.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_file_operation() != 4386.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_get_item() != 63346.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3512,6 +3527,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_storage_migration_token() != 44068.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_stored_file_path() != 53196.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_write_authorized() != 37044.toShort()) {
@@ -4029,6 +4047,8 @@ public interface GuestLocalStorageInterface {
 
     fun `authorizedSignedOrigin`(`origin`: kotlin.String, `publisherIdentity`: kotlin.String?): kotlin.String
 
+    fun `fileOperation`(`origin`: kotlin.String, `document`: kotlin.String, `request`: kotlin.String): kotlin.String
+
     fun `getItem`(`origin`: kotlin.String, `key`: kotlin.String): kotlin.String?
 
     fun `keepStorageSeparate`(`origin`: kotlin.String, `publisherIdentity`: kotlin.String): kotlin.String
@@ -4044,6 +4064,8 @@ public interface GuestLocalStorageInterface {
     fun `setItem`(`origin`: kotlin.String, `key`: kotlin.String, `value`: kotlin.String)
 
     fun `storageMigrationToken`(`origin`: kotlin.String, `publisherIdentity`: kotlin.String): kotlin.String?
+
+    fun `storedFilePath`(`origin`: kotlin.String, `fileId`: kotlin.String): kotlin.String
 
     fun `writeAuthorized`(`origin`: kotlin.String, `principal`: kotlin.String, `publisherIdentity`: kotlin.String, `mutation`: GuestLocalStorageMutation, `deadline`: GuestLocalStorageDeadline)
 
@@ -4195,6 +4217,19 @@ open class GuestLocalStorage: Disposable, AutoCloseable, GuestLocalStorageInterf
 
 
 
+    @Throws(GuestFileException::class)override fun `fileOperation`(`origin`: kotlin.String, `document`: kotlin.String, `request`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(GuestFileException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_method_guestlocalstorage_file_operation(
+        it, FfiConverterString.lower(`origin`),FfiConverterString.lower(`document`),FfiConverterString.lower(`request`),_status)
+}
+    }
+    )
+    }
+
+
+
     @Throws(GuestLocalStorageException::class)override fun `getItem`(`origin`: kotlin.String, `key`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     callWithPointer {
@@ -4289,6 +4324,19 @@ open class GuestLocalStorage: Disposable, AutoCloseable, GuestLocalStorageInterf
     uniffiRustCallWithError(GuestLocalStorageException) { _status ->
     UniffiLib.INSTANCE.uniffi_actrium_core_fn_method_guestlocalstorage_storage_migration_token(
         it, FfiConverterString.lower(`origin`),FfiConverterString.lower(`publisherIdentity`),_status)
+}
+    }
+    )
+    }
+
+
+
+    @Throws(GuestFileException::class)override fun `storedFilePath`(`origin`: kotlin.String, `fileId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(GuestFileException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_method_guestlocalstorage_stored_file_path(
+        it, FfiConverterString.lower(`origin`),FfiConverterString.lower(`fileId`),_status)
 }
     }
     )
@@ -7963,6 +8011,62 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
             }
             is CoreException.RealmRetired -> {
                 buf.putInt(16)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
+
+
+
+
+
+sealed class GuestFileException(message: String): kotlin.Exception(message) {
+
+        class Invalid(message: String) : GuestFileException(message)
+
+        class QuotaExceeded(message: String) : GuestFileException(message)
+
+        class Io(message: String) : GuestFileException(message)
+
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<GuestFileException> {
+        override fun lift(error_buf: RustBuffer.ByValue): GuestFileException = FfiConverterTypeGuestFileError.lift(error_buf)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGuestFileError : FfiConverterRustBuffer<GuestFileException> {
+    override fun read(buf: ByteBuffer): GuestFileException {
+
+            return when(buf.getInt()) {
+            1 -> GuestFileException.Invalid(FfiConverterString.read(buf))
+            2 -> GuestFileException.QuotaExceeded(FfiConverterString.read(buf))
+            3 -> GuestFileException.Io(FfiConverterString.read(buf))
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+
+    }
+
+    override fun allocationSize(value: GuestFileException): ULong {
+        return 4UL
+    }
+
+    override fun write(value: GuestFileException, buf: ByteBuffer) {
+        when(value) {
+            is GuestFileException.Invalid -> {
+                buf.putInt(1)
+                Unit
+            }
+            is GuestFileException.QuotaExceeded -> {
+                buf.putInt(2)
+                Unit
+            }
+            is GuestFileException.Io -> {
+                buf.putInt(3)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

@@ -32,6 +32,7 @@ export {
 export type { KeelKeyEvent } from '../shared/keyboard';
 export type { FileImageSource, ScrollRequest } from '../shared/style-types';
 export { createFileSaver, type ExportRequest } from './file-export';
+export { createFileStorage, type FileStorageHost, type StorageRequest } from './file-storage';
 // Component prop types and event types
 export type {
   ActivityIndicatorProps,

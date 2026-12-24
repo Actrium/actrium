@@ -229,6 +229,9 @@ class GuestFileImportController(
         require(!source.isOriginal(uri)) { "Choose a different destination from the original file" }
     }
 
+    internal fun isStored(request: KeelCapabilityRequest, fileId: String): Boolean =
+        requireCurrentReference(request, UUID.fromString(fileId)).stored
+
     internal fun exportName(request: KeelCapabilityRequest, fileId: String): String =
         requireCurrentReference(request, UUID.fromString(fileId)).name
 
@@ -523,6 +526,22 @@ class GuestFileImportController(
                 synchronized(registryLock) { cachedFiles.remove(id) }?.file?.delete()
             }
             throw e
+        }
+    }
+
+    internal fun registerStored(request: KeelCapabilityRequest, path: File): String {
+        val file = GuestSelectedFile.stored(path)
+        try {
+            synchronized(registryLock) {
+                check(!closed) { "The browser closed" }
+                val active = references.getOrPut(request.tabId) { mutableMapOf() }
+                check(active.size < MAX_REFERENCES_PER_TAB) { "Too many active file previews" }
+                active[file.fileId] = file
+            }
+            return file.fileId.toString()
+        } catch (error: Exception) {
+            file.close()
+            throw error
         }
     }
 

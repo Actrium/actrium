@@ -18,6 +18,7 @@ import type {
   SpeechRecognizeOutput,
   SpeechStateHandler,
 } from './contract';
+import { parseStoredFile } from './contract';
 import type { ServiceUploadFile, ServiceUploadId } from './contract';
 import type { FrontCapability } from './capabilities';
 import type { LocalStorageCall } from './local-storage';
@@ -59,6 +60,7 @@ export const HOST_SUPPORTED_METHODS: Readonly<Record<string, ReadonlySet<string>
   'host:speech': new Set(['recognize', 'onInterimResult', 'stop', 'onStateChange']),
   'host:tts': new Set(['speak', 'stop']),
   'host:file-import': new Set(['pick', 'openPreview', 'release', 'read', 'thumbnail']),
+  'host:file-storage': new Set(['save', 'get', 'remove']),
   'host:file-export': new Set(['save']),
 };
 
@@ -117,6 +119,8 @@ export function createHostModules(options: {
   /** Runtime tab title update, analogous to `document.title`. */
   setTabTitle?: (title: string) => void | Promise<void>;
   localStorage?: LocalStorageCall;
+  bindStoredReference?: (resolve: (id: string) => Promise<string>) => void;
+  storedFile?: (method: 'get' | 'remove' | 'save', request: object) => Promise<unknown>;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
   saveFile?: HostModules['host:file-export']['save'];
   openFilePreview?: (fileId: string, reference?: boolean, name?: string) => Promise<void>;
@@ -141,6 +145,41 @@ export function createHostModules(options: {
     if (!options.localStorage) throw new Error('The host local storage module is unavailable.');
     return options.localStorage(operation, input);
   };
+  const stored = new Map<string, { name: string; size: number; type: string; fileId: string }>();
+  async function storage(method: 'get' | 'remove' | 'save', request: object) {
+    await options.authorizeCapability(`host:file-storage.${method}`);
+    if (!options.storedFile) throw new Error('File storage is unavailable.');
+    return options.storedFile(method, request);
+  }
+  const activePreview = new Map<string, string>();
+  const previews = new Map<string, Promise<string>>();
+  async function resolveReference(id: string): Promise<string> {
+    if (!stored.has(id)) return id;
+    let pending = previews.get(id);
+    if (!pending) {
+      pending = storage('get', { action: 'open', fileId: id }).then(result => {
+        if (typeof result !== 'string') throw new Error('Missing native preview reference.');
+        activePreview.set(result, id);
+        return result;
+      }).catch(error => {
+        previews.delete(id);
+        throw error;
+      });
+      previews.set(id, pending);
+    }
+    return pending;
+  }
+  options.bindStoredReference?.(resolveReference);
+  async function releaseStored(id: string) {
+    const pending = previews.get(id);
+    previews.delete(id);
+    stored.delete(id);
+    if (pending) {
+      const alias = await pending;
+      activePreview.delete(alias);
+      await options.releaseCachedFile?.(alias, true);
+    }
+  }
   let cancelSpeechAuthorization: (() => void) | undefined;
   const speechListeners = new Set<SpeechInterimHandler>();
   const speechStateListeners = new Set<SpeechStateHandler>();
@@ -421,29 +460,57 @@ export function createHostModules(options: {
       read: async (input) => {
         await options.authorizeCapability('host:file-import.read');
         if (!options.readFile) throw new Error('The selected file reader is unavailable.');
-        return options.readFile(input);
+        return options.readFile({ ...input, fileId: await resolveReference(input.fileId) });
       },
       thumbnail: async ({ fileId }) => {
         await options.authorizeCapability('host:file-import.thumbnail');
         if (!options.fileThumbnail) throw new Error('The selected file thumbnail is unavailable.');
-        return options.fileThumbnail(fileId);
+        return options.fileThumbnail(await resolveReference(fileId));
       },
       openPreview: async ({ fileId, reference }) => {
         await options.authorizeCapability('host:file-import.openPreview');
         if (!options.openFilePreview) throw new Error('The attachment preview is unavailable.');
-        await options.openFilePreview(fileId, reference, previewNames.get(fileId.toLowerCase()));
+        await options.openFilePreview(await resolveReference(fileId), reference, stored.get(fileId)?.name ?? previewNames.get(fileId.toLowerCase()));
       },
       release: async ({ fileId, reference }) => {
         await options.authorizeCapability('host:file-import.release');
+        if (stored.has(fileId)) return releaseStored(fileId);
         if (!options.releaseCachedFile) throw new Error('The attachment cache is unavailable.');
         if (reference === undefined) await options.releaseCachedFile(fileId);
         else await options.releaseCachedFile(fileId, reference);
         previewNames.delete(fileId.toLowerCase());
       },
     },
+    'host:file-storage': {
+      save: async input => {
+        const result = await storage('save', input);
+        if (input.action !== 'finish') return null;
+        const file = parseStoredFile(result);
+        stored.set(file.fileId, file);
+        return file;
+      },
+      get: async ({ fileId }) => {
+        const file = parseStoredFile(await storage('get', { action: 'get', fileId }));
+        if (file.fileId !== fileId) throw new Error('Unexpected stored file.');
+        stored.set(fileId, file);
+        return file;
+      },
+      remove: async ({ fileId }) => {
+        await releaseStored(fileId);
+        await storage('remove', { action: 'remove', fileId });
+      },
+    },
     'host:file-export': {
       save: async (input) => {
-        if (input.action === 'reference') await options.authorizeCapability('host:file-import.pick');
+        if (input.action === 'reference') {
+          const file = stored.get(input.fileId) ?? stored.get(activePreview.get(input.fileId) ?? '');
+          if (file) {
+            await options.authorizeCapability('host:file-export.save');
+            if (!options.saveFile) throw new Error('File export is unavailable.');
+            return options.saveFile({ action: 'reference', fileId: await resolveReference(file.fileId) });
+          }
+          await options.authorizeCapability('host:file-import.pick');
+        }
         await options.authorizeCapability('host:file-export.save');
         if (!options.saveFile) throw new Error('The host file export module is unavailable.');
         return options.saveFile(input);

@@ -90,7 +90,7 @@ class HomeActivity : AppCompatActivity() {
         rendererPool.emitGuestEvent(tabId, eventName, payload)
     }
     private val guestTts = GuestTtsController(this)
-    private val guestStorage: GuestLocalStorage by lazy { GuestLocalStorage(applicationContext) }
+    private val guestStorage: GuestLocalStorage by lazy { GuestLocalStorage(applicationContext, importer = guestFileImporter) }
     private val browserDataRepository: BrowserDataRepository by lazy {
         BrowserSyncStack.getInstance(applicationContext).repository
     }

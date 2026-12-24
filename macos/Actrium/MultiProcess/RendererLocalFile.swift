@@ -24,7 +24,10 @@ nonisolated final class RendererLocalFile: Sendable {
     private let modificationSeconds: Int
     private let modificationNanoseconds: Int
 
-    init(url: URL, type: UTType? = nil) throws {
+    let stored: Bool
+
+    init(url: URL, type: UTType? = nil, stored: Bool = false) throws {
+        self.stored = stored
         let scoped = url.startAccessingSecurityScopedResource()
         var opened = false
         defer { if scoped && !opened { url.stopAccessingSecurityScopedResource() } }

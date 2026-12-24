@@ -475,7 +475,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const localStorage = bindNativeLocalStorage(
       storageBridge, tab.id, tab.localStorageDocumentId
     );
-    if (v1?.ok && v1.linkage.links.some(([id]) => id === 'host:local-storage') && !localStorage) {
+    if (v1?.ok && v1.linkage.links.some(([id]) => id === 'host:local-storage' || id === 'host:file-storage') && !localStorage) {
       failMissingFeature('Local storage is unavailable.');
       return;
     }
@@ -586,9 +586,10 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     };
     const start = async () => {
       if (disposed) return;
+    let resolveStored = async (id: string) => id;
     const resolveFileImage = async (fileId: string, variant: 'image' | 'thumbnail') => {
       if (disposed || !accessReferencedFile) throw new Error('The selected image is unavailable.');
-      const value = await accessReferencedFile(variant, fileId, 0);
+      const value = await accessReferencedFile(variant, await resolveStored(fileId), 0);
       if (value != null && typeof value !== 'string') throw new Error('Invalid native image preview.');
       return value ?? null;
     };
@@ -619,6 +620,14 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       writeClipboardText: nativeModules?.Clipboard?.setString ?? writeClipboardText,
       setTabTitle: (title) => setTabTitle(tab.id, tab.reloadKey ?? 0, title, nativeModules?.TabTitle),
       localStorage,
+      bindStoredReference: resolve => { resolveStored = resolve; },
+      storedFile: async (method, request) => {
+        if (disposed || !storageBridge || !tab.localStorageDocumentId) throw new Error('File storage is unavailable.');
+        const operation = { save: 'fileSave', get: 'fileGet', remove: 'fileRemove' } as const;
+        const result = await storageBridge.perform(tab.id, tab.localStorageDocumentId, operation[method],
+          JSON.stringify({ key: tab.windowId ?? '', value: JSON.stringify(request) }));
+        return JSON.parse(JSON.parse(result));
+      },
       saveFile: nativeSave && ((input: FileExportSaveInput) => {
         if (disposed) throw new Error('The file export session has ended.');
         return nativeSave(JSON.stringify(input));

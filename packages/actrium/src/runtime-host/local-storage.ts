@@ -11,7 +11,7 @@ type NativeLocalStorage = {
   perform(
     tabId: string,
     documentId: string,
-    operation: LocalStorageOperation,
+    operation: LocalStorageOperation | 'fileSave' | 'fileGet' | 'fileRemove',
     inputJSON: string
   ): Promise<string>;
 };

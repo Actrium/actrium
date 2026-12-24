@@ -73,7 +73,9 @@ public final class GuestLocalStorageClient {
     private nonisolated static func prepareJSON(_ call: GuestLocalStorageCall) throws -> String? {
         let deadline = call.deadlineUptimeNanoseconds
         guard DispatchTime.now().uptimeNanoseconds < deadline else { return nil }
-        let data = try JSONEncoder().encode(call)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let data = try encoder.encode(call)
         guard data.count <= call.operation.maxRequestBytes else { throw RequestError.tooLarge }
         return String(decoding: data, as: UTF8.self)
     }

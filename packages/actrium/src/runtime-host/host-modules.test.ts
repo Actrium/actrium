@@ -27,6 +27,8 @@ function createTestHostModules(options?: {
   openFilePreview?: (fileId: string, reference?: boolean, name?: string) => Promise<void>;
   releaseCachedFile?: (id: string, reference?: boolean) => Promise<void>;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
+  readFile?: Parameters<typeof createHostModules>[0]['readFile'];
+  storedFile?: (method: 'get' | 'remove' | 'save', request: object) => Promise<unknown>;
   saveFile?: HostModules['host:file-export']['save'];
   recognizeSpeech?: Parameters<typeof createHostModules>[0]['recognizeSpeech'];
   onVoiceUnavailable?: (message: string) => void;
@@ -47,6 +49,8 @@ function createTestHostModules(options?: {
     openFilePreview: options?.openFilePreview,
     releaseCachedFile: options?.releaseCachedFile,
     pickFiles: options?.pickFiles,
+    readFile: options?.readFile,
+    storedFile: options?.storedFile,
     saveFile: options?.saveFile,
     recognizeSpeech: options?.recognizeSpeech,
     onVoiceUnavailable: options?.onVoiceUnavailable,
@@ -945,4 +949,88 @@ test('preview titles use native picker metadata and expire with the reference', 
   await modules.release({ fileId, reference: true });
   await modules.openPreview({ fileId, reference: true });
   expect(names).toEqual(['draft.PDF', undefined]);
+});
+
+test('private files reuse the native reference for preview and export without a picker grant', async () => {
+  const fileId = '10203040-1020-4030-b010-102030405060';
+  const grants: string[] = [];
+  const writes: string[] = [];
+  const modules = createTestHostModules({
+    authorizeCapability: async capability => { grants.push(capability); },
+    storedFile: async (_, request) => {
+      const { action } = request as { action: string };
+      if (action === 'open') return 'preview';
+      return { fileId, name: 'note.txt', type: 'text/plain', size: 2 };
+    },
+    openFilePreview: async (id, reference, name) => {
+      expect([id, reference, name]).toEqual(['preview', true, 'note.txt']);
+    },
+    saveFile: async input => {
+      writes.push(input.action === 'reference' ? input.fileId : input.action);
+      return { saved: input.action === 'reference' };
+    },
+  });
+  await modules['host:file-storage'].get({ fileId });
+  await modules['host:file-import'].openPreview({ fileId, reference: true });
+  expect(await modules['host:file-export'].save({ action: 'reference', fileId })).toEqual({ saved: true });
+  expect(writes).toEqual(['preview']);
+  expect(grants).not.toContain('host:file-import.pick');
+  expect(grants).toContain('host:file-export.save');
+});
+
+test('the Guest can reopen, preview, export and delete a streamed file after rebinding', async () => {
+  const { createFileStorage } = await import('../../../keel/src/sdk/file-storage');
+  const { createFileSaver } = await import('../../../keel/src/sdk/file-export');
+  const fileId = 'a1111111-aaaa-4bbb-8ccc-000000000001';
+  const chunks = new Map<number, string>();
+  const exports: string[] = [];
+  let exists = false;
+  let previewed = false;
+  function bind() {
+    const host = createTestHostModules({
+      storedFile: async (_, input) => {
+        const r = input as { action: string; offset: number; base64: string };
+        if (r.action === 'write') { chunks.set(r.offset, r.base64); return null; }
+        if (r.action === 'finish') exists = true;
+        if (!exists) throw new Error('File unavailable');
+        if (r.action === 'open') return 'native-preview';
+        if (r.action === 'remove') { exists = false; return null; }
+        return { fileId, size: 3, name: 'a.txt', type: 'text/plain' };
+      },
+      readFile: async ({ fileId, offset }) => {
+        expect(fileId).toBe('native-preview');
+        return chunks.get(offset)!;
+      },
+      openFilePreview: async id => { previewed = id === 'native-preview'; },
+      saveFile: async r => {
+        if (r.action === 'reference') exports.push(r.fileId);
+        return { saved: r.action === 'reference' };
+      },
+    });
+    const dispatch = createHostModuleDispatch(contract, host);
+    const files = dispatch['host:file-storage'];
+    const access = dispatch['host:file-import'];
+    const storage = createFileStorage({
+      save: async input => await files.save(input) as Awaited<ReturnType<typeof host['host:file-storage']['save']>>,
+      get: async input => await files.get(input) as Awaited<ReturnType<typeof host['host:file-storage']['get']>>,
+      remove: async input => { await files.remove(input); },
+    }, {
+      read: async input => await access.read(input) as string,
+      openPreview: async input => { await access.openPreview(input); },
+      release: async input => { await access.release(input); },
+    });
+    const exportFile = createFileSaver(async input => await dispatch['host:file-export'].save(input) as { saved: boolean });
+    return { storage, exportFile };
+  }
+  async function* stream() { yield Uint8Array.of(97); yield Uint8Array.of(98, 99); }
+  const saved = await bind().storage.save({ name: 'a.txt', type: 'text/plain', data: stream() });
+  const { storage, exportFile } = bind();
+  const file = await storage.get(saved.fileId);
+  expect(await file.text()).toBe('abc');
+  await file.preview();
+  expect(previewed).toBe(true);
+  expect(await exportFile(file)).toEqual({ saved: true });
+  expect(exports).toEqual(['native-preview']);
+  await storage.remove(file.fileId);
+  await expect(storage.get(file.fileId)).rejects.toThrow('File unavailable');
 });

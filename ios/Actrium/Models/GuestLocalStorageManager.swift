@@ -92,6 +92,13 @@ final class GuestLocalStorageManager {
         let deadline = min(call.deadlineUptimeNanoseconds, (now + .seconds(GuestLocalStorageCall.timeoutSeconds)).uptimeNanoseconds)
         guard now.uptimeNanoseconds < deadline else { return .expiredBeforeStart(id: call.id) }
         do {
+            if call.operation == .fileGet, let input = call.value,
+               let request = try JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: String],
+               request["action"] == "open", let id = request["fileId"] {
+                let alias = try await openFile(id, document: document, tab: tabId, window: call.key, deadline: deadline)
+                let result = try JSONEncoder().encode(alias)
+                return GuestLocalStorageReply(id: call.id, value: String(decoding: result, as: UTF8.self))
+            }
             // Accepted database operations may finish after revocation.
             // Reject subsequent calls and prevent replies from reaching a replaced document.
             let value = try await execute(call, origin: document.origin, principal: document.principal, publisherIdentity: document.publisherIdentity, deadline: deadline)
@@ -105,8 +112,10 @@ final class GuestLocalStorageManager {
             return GuestLocalStorageReply(id: call.id, error: "Too many pending local storage operations.")
         } catch GuestLocalStorageError.InvalidPublisher, GuestLocalStorageError.IdentityChanged {
             return GuestLocalStorageReply(id: call.id, error: "Local storage access was denied.")
-        } catch GuestLocalStorageError.QuotaExceeded(let message) {
+        } catch GuestLocalStorageError.QuotaExceeded(let message), GuestFileError.QuotaExceeded(let message) {
             return GuestLocalStorageReply(id: call.id, error: message, errorCode: .quotaExceeded)
+        } catch let error as GuestFileError {
+            return GuestLocalStorageReply(id: call.id, error: error.localizedDescription)
         } catch GuestLocalStorageError.Conflict(let message) {
             return GuestLocalStorageReply(id: call.id, error: message, errorCode: .conflict)
         } catch GuestLocalStorageError.InvalidKey(let message),
@@ -122,8 +131,30 @@ final class GuestLocalStorageManager {
         }
     }
 
+    private func openFile(_ id: String, document: Document, tab: UUID, window: String, deadline: UInt64) async throws -> String {
+        let path = try await databaseAccess.run(deadline: deadline) { store in
+            guard try store.authorizedSignedOrigin(origin: document.principal, publisherIdentity: document.publisherIdentity) == document.origin else {
+                throw GuestLocalStorageError.InvalidPublisher(message: "The file storage identity changed.")
+            }
+            return try store.storedFilePath(origin: document.origin, fileId: id)
+        }
+        let url = URL(fileURLWithPath: path)
+        let data = try await Task.detached { try Data(contentsOf: url, options: .alwaysMapped) }.value
+        guard documents[tab]?.id == document.id else {
+            throw GuestLocalStorageError.InvalidValue(message: "The storage document changed.")
+        }
+        return try GuestFileImportModule.registerStored(url, data: data, tabId: tab.uuidString,
+            reloadKey: document.reloadKey, windowId: window.isEmpty ? nil : window)
+    }
+
     private func execute(_ call: GuestLocalStorageCall, origin: String, principal: String, publisherIdentity: String?, deadline: UInt64) async throws -> String? {
         try await databaseAccess.run(deadline: deadline) { store in
+            if call.operation.fileMethod != nil {
+                guard call.hasValidArguments, let request = call.value,
+                      try store.authorizedSignedOrigin(origin: principal, publisherIdentity: publisherIdentity) == origin
+                else { throw GuestLocalStorageError.InvalidPublisher(message: "The file storage identity changed.") }
+                return try store.fileOperation(origin: origin, document: call.documentId.uuidString, request: request)
+            }
             let mutation = try Self.mutation(for: call)
             if let publisherIdentity {
                 let expiry = StorageDeadline(uptimeNanoseconds: deadline)
@@ -162,7 +193,7 @@ final class GuestLocalStorageManager {
 
     private nonisolated static func mutation(for call: GuestLocalStorageCall) throws -> GuestLocalStorageMutation? {
         switch call.operation {
-        case .getItem:
+        case .fileSave, .fileGet, .fileRemove, .getItem:
             return nil
         case .setItem:
             guard let value = call.value else {
@@ -201,12 +232,13 @@ final class GuestLocalStorageManager {
     private static func allowedMethods(
         manifest: String, permissions: [String]
     ) -> Set<GuestLocalStorageCall.Operation>? {
-        let module = "host:local-storage"
-        let decoded = try? JSONDecoder().decode(Manifest.self, from: Data(manifest.utf8))
-        guard let methods = decoded?.hostModules["local-storage"]?.rpc else { return nil }
-        return Set(methods.compactMap { method in
-            guard permissions.contains(module) || permissions.contains("\(module).\(method)") else { return nil }
-            return GuestLocalStorageCall.Operation(rawValue: method)
-        })
+        guard let decoded = try? JSONDecoder().decode(Manifest.self, from: Data(manifest.utf8)) else { return nil }
+        let allowed = GuestLocalStorageCall.Operation.allCases.filter { operation in
+            let module = operation.fileMethod == nil ? "local-storage" : "file-storage"
+            let method = operation.fileMethod ?? operation.rawValue
+            return decoded.hostModules[module]?.rpc?.contains(method) == true &&
+                (permissions.contains("host:\(module)") || permissions.contains("host:\(module).\(method)"))
+        }
+        return allowed.isEmpty ? nil : Set(allowed)
     }
 }

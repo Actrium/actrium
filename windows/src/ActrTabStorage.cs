@@ -24,6 +24,8 @@ internal sealed class ActrTabStorage : IDisposable
     }
 #endif
 
+    internal Func<string, Guid>? RegisterPreview { get; set; }
+
     public string DocumentId { get; } = Guid.NewGuid().ToString("N");
 
     public static ActrTabStorage? Prepare(string root, string? privateRoot, VerifiedActrLaunch package,
@@ -31,7 +33,8 @@ internal sealed class ActrTabStorage : IDisposable
     {
 #if ACTRIUM_CORE_BINDINGS
         var permissions = package.RequiredCapabilities.Concat(package.OptionalCapabilities).ToArray();
-        if (!permissions.Any(value => value == "host:local-storage"
+        if (!permissions.Any(value => value == "host:file-storage" || value.StartsWith("host:file-storage.", StringComparison.Ordinal)
+            || value == "host:local-storage"
             || value.StartsWith("host:local-storage.", StringComparison.Ordinal)))
             return null;
         var program = package.ActorType[..package.ActorType.LastIndexOf('@')];
@@ -62,6 +65,36 @@ internal sealed class ActrTabStorage : IDisposable
 #if ACTRIUM_CORE_BINDINGS
         var documentId = payload.GetProperty("documentId").GetString();
         var operation = payload.GetProperty("operation").GetString();
+        if (documentId == DocumentId && operation is "fileSave" or "fileGet" or "fileRemove")
+        {
+            var method = operation[4..].ToLowerInvariant();
+            if (!permissions.Contains("host:file-storage") && !permissions.Contains("host:file-storage." + method))
+                throw new InvalidOperationException("File storage is outside this document's permissions.");
+            using var envelope = JsonDocument.Parse(payload.GetProperty("inputJson").GetString()!);
+            var request = envelope.RootElement.GetProperty("value").GetString()!;
+            using var command = JsonDocument.Parse(request);
+            var action = command.RootElement.GetProperty("action").GetString();
+            var allowed = method switch
+            {
+                "save" => action is "write" or "abort" or "finish",
+                "get" => action is "get" or "open",
+                _ => action == "remove"
+            };
+            if (!allowed) throw new InvalidDataException("Invalid file operation.");
+            lock (gate)
+            {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed), this);
+                if (action == "open")
+                {
+                    var register = RegisterPreview ?? throw new InvalidOperationException("No file preview registry.");
+                    var id = command.RootElement.GetProperty("fileId").GetGuid();
+                    var path = (storage ??= OpenDatabase(storageDirectory)).StoredFilePath(origin, id.ToString());
+                    return JsonSerializer.Serialize(JsonSerializer.Serialize(register(path)));
+                }
+                return JsonSerializer.Serialize((storage ??= OpenDatabase(storageDirectory))
+                    .FileOperation(origin, DocumentId, request));
+            }
+        }
         if (documentId != DocumentId || string.IsNullOrEmpty(operation)
             || !(permissions.Contains("host:local-storage") || permissions.Contains("host:local-storage." + operation)))
             throw new InvalidOperationException("The ACTR storage operation is outside this document's permissions.");
