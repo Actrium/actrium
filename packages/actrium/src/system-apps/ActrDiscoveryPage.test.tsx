@@ -229,14 +229,17 @@ test('a deep link opens the target overview only on initial navigation', async (
   await act(async () => {
     screen = create(<ActrDiscoveryPage tabId="system" bridge={{ ...bridge, listDiscoveryTabs }} />);
   });
+  expect(texts()).toContain('Application details');
+  expect(texts()).not.toContain('Application ID');
+  await press('More info');
   expect(texts()).toContain('Application ID');
   expect(texts()).toContain('second@localhost');
   await press('Close');
-  expect(texts()).not.toContain('Application ID');
+  expect(texts()).not.toContain('Application details');
   await press('Application Tabs');
   expect(texts()).toContain('Choose an application tab');
   await press('Second app');
-  expect(texts()).not.toContain('Application ID');
+  expect(texts()).not.toContain('Application details');
 });
 
 test('discovery uses application terminology without changing the underlying identifier', async () => {
@@ -245,6 +248,9 @@ test('discovery uses application terminology without changing the underlying ide
   expect(texts()).toContain('first@localhost');
   await press('First app');
   await tap('inspect-app');
+  expect(texts()).not.toContain('Application ID');
+  expect(texts().some(label => /\bRealm\b/i.test(label))).toBe(false);
+  await press('More info');
   expect(texts()).toContain('Application ID');
   expect(texts()).toContain('first@localhost');
   expect(texts().some(label => /\bRealm\b/i.test(label))).toBe(false);
@@ -297,11 +303,11 @@ test('an independent macOS renderer can discover an application without a Verifi
   expect(appColor()).toBe(yellow);
   expect(node(front)).toBe(yellow);
   expect(node(service)).toBe(yellow);
-  expect(texts()).not.toContain('Verifier application assurance');
+  expect(texts()).not.toContain('Remote application check');
   await tap('inspect-app');
-  expect(texts()).toContain('This application has no Verifier to check package permissions.');
+  expect(texts()).toContain('No verifier is configured to check permissions for this application.');
   await tap('edge-a-b');
-  expect(texts()).toContain('Attach');
+  expect(texts()).toContain('Encrypted & authenticated session (Attach)');
   expect(queryCount).toBe(1);
 });
 
@@ -341,14 +347,17 @@ test('the Windows bridge supplies the whole graph and distinguishes the RPC conn
   expect(node('worker-two')).toBe(yellow);
   expect(texts()).not.toContain('worker-one');
   await tap('edge-a-b');
-  expect(texts()).toContain('RPC');
+  expect(texts()).toContain('Encrypted & authenticated RPC channel');
   await act(async () => finish?.());
   await tap('node-worker-two');
-  expect(texts()).toContain('Discovered by type');
+  expect(texts()).not.toContain('Matched by service type (binding unconfirmed)');
+  await press('More info');
+  expect(texts()).toContain('Matched by service type (binding unconfirmed)');
   await tap('inspect-app');
-  expect(texts()).toContain('1/3 packages covered · 1/4 instances with signed conclusions');
-  expect(texts()).toContain('Verifier application assurance');
-  expect(texts()).toContain('Application members are unconfirmed');
+  expect(texts()).toContain('1 of 3 active components verified · 1 of 4 running instances checked');
+  await press('More info');
+  expect(texts()).toContain('Remote application check');
+  expect(texts()).toContain('Application membership is not confirmed remotely; status above is summarized from verified components.');
 });
 
 test('a late round from another source cannot color the current nodes', async () => {
@@ -375,15 +384,15 @@ test('expiry retracts color and closes open node details', async () => {
   await show(async scope => review(scope, 'PRECHECK_CONTROLLED', 1_000));
   await press('First app');
   await tap('node-' + front);
-  expect(texts()).toContain('Node details');
+  expect(texts()).toContain('Actr details');
   await act(async () => {
     jest.advanceTimersByTime(1_000);
   });
   expect(line('detail-status')).toBeUndefined();
-  expect(texts()).not.toContain('Node details');
+  expect(texts()).not.toContain('Actr details');
   expect(node(front)).toBe(yellow);
   await tap('node-' + front);
-  expect(texts()).toContain('The signed conclusion has expired');
+  expect(texts()).toContain('Verification check expired. Refresh to check again.');
 });
 
 test('each node expires at its own signed deadline without another request', async () => {
@@ -411,9 +420,11 @@ test('signed findings stay visible after raw evidence is denied', async () => {
   await show(async scope => review(scope, 'UNCONTROLLED'));
   await press('First app');
   await tap('node-' + front);
+  await press('More info');
   await press('Show evidence');
-  expect(texts()).toContain('Capability may send data outside the Actr system · net.https');
-  expect(texts()).toContain('You do not have access to this evidence');
+  expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
+  expect(texts()).toContain('net.https');
+  expect(texts()).toContain('You do not have permission to view detailed runtime evidence.');
 });
 
 test('a Service change invalidates colors and details and requests a fresh graph', async () => {
@@ -424,15 +435,15 @@ test('a Service change invalidates colors and details and requests a fresh graph
   });
   await press('First app');
   await tap('node-' + front);
-  expect(texts()).toContain('Node details');
+  expect(texts()).toContain('Actr details');
   await act(async () => progress({ sourceChanged: 'app-tab-a' }));
   await act(async () => { jest.advanceTimersByTime(60_000); });
   expect(queryCount).toBe(2);
   expect(line('detail-status')).toBeUndefined();
-  expect(texts()).not.toContain('Node details');
+  expect(texts()).not.toContain('Actr details');
   expect(appColor()).toBe(yellow);
   await tap('inspect-app');
-  expect(texts()).toContain('The Service connection changed. Refresh the graph.');
+  expect(texts()).toContain('The service connection changed. Refresh the graph.');
 });
 
 test('distinguishes Controlled from Precheck Controlled and explains missing Host evidence', async () => {
@@ -465,7 +476,9 @@ test('distinguishes Controlled from Precheck Controlled and explains missing Hos
   expect(node(service)).toBe(deep);
   expect(appColor()).toBe(light);
   await tap('node-' + front);
-  expect(texts()).toContain('Package declarations passed precheck; Host runtime was not independently verified');
+  expect(texts()).toContain('Declared permissions passed precheck; host runtime was not independently verified.');
+  await tap('node-' + service);
+  expect(texts()).toContain('Verified: data stays within encrypted app boundaries and is not retained after use.');
 });
 
 test('renders a complete local precheck while the Verifier leaves membership unconfirmed', async () => {
@@ -501,17 +514,18 @@ test('renders a complete local precheck while the Verifier leaves membership unc
   await press('First app');
   expect(appColor()).toBe(light);
   await tap('inspect-app');
-  expect(texts()).toContain('Application members are unconfirmed');
-  expect(texts()).toContain('2/2 packages covered · 2/2 instances with signed conclusions');
+  expect(texts()).toContain('2 of 2 active components verified · 2 of 2 running instances checked');
   expect(texts().filter(label => label === 'Precheck Controlled')).toHaveLength(2);
+  await press('More info');
+  expect(texts()).toContain('Application membership is not confirmed remotely; status above is summarized from verified components.');
 
   // Switching to another source tab invalidates the previous coverage.
   await press('Application Tabs');
   await press('Second app');
-  expect(texts()).not.toContain('2/2 packages covered · 2/2 instances with signed conclusions');
+  expect(texts()).not.toContain('2 of 2 active components verified · 2 of 2 running instances checked');
   expect(appColor()).toBe(yellow);
   await tap('inspect-app');
-  expect(texts()).toContain('The Service connection changed. Refresh the graph.');
+  expect(texts()).toContain('The service connection changed. Refresh the graph.');
 });
 
 function graphReview(scope: AssuranceScope, nodes: [string, AssuranceStatus][]): AssuranceReview {
@@ -561,13 +575,15 @@ test('a bound downstream instance survives off → on → off without promoting 
   expect(appColor()).toBe(yellow);
   expect(node('bound-worker')).toBe(yellow);
   await tap('node-bound-worker');
-  expect(texts()).toContain('Managed deployment binding');
+  expect(texts()).not.toContain('Linked by deployment platform (not directly connected)');
+  await press('More info');
+  expect(texts()).toContain('Linked by deployment platform (not directly connected)');
   enabled = false;
   await act(async () => { notify?.({ topologyChanged: 'binding-a' }); });
   expect(appColor()).toBe(light);
   expect(node('bound-worker')).toBe(yellow);
   await tap('inspect-app');
-  expect(texts()).toContain('2/2 packages covered · 2/2 instances with signed conclusions');
+  expect(texts()).toContain('2 of 2 active components verified · 2 of 2 running instances checked');
 });
 
 test('topology refresh keeps both inactive replicas inspectable and excludes them from status', async () => {
@@ -603,9 +619,9 @@ test('topology refresh keeps both inactive replicas inspectable and excludes the
   expect(texts().filter(text => text.startsWith('Inactive · Worker'))).toHaveLength(2);
   expect(button('edge-b-c-0-1')).toBeDefined();
   await tap('edge-b-c');
-  expect(texts()).toContain('Inactive');
+  expect(texts()).toContain('Not currently used by this tab');
   await tap('inspect-app');
-  expect(texts()).toContain('2/2 packages covered · 2/2 instances with signed conclusions');
+  expect(texts()).toContain('2 of 2 active components verified · 2 of 2 running instances checked');
 });
 
 test('a red transitive node colors the application and links to its signed finding', async () => {
@@ -615,9 +631,10 @@ test('a red transitive node colors the application and links to its signed findi
   expect(appColor()).toBe(red);
   expect(node('worker-one')).toBe(red);
   await tap('inspect-app');
-  expect(texts()).toContain('3/3 packages covered · 3/3 instances with signed conclusions');
-  await press('View finding · c · worker-one');
-  expect(texts()).toContain('Capability may send data outside the Actr system · net.https');
+  expect(texts()).toContain('3 of 3 active components verified · 3 of 3 running instances checked');
+  await tap('node-worker-one');
+  expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
+  expect(texts()).toContain('net.https');
 });
 
 test('an undiscovered package stays in the graph and leaves the application pending', async () => {
@@ -628,9 +645,9 @@ test('an undiscovered package stays in the graph and leaves the application pend
   expect(appColor()).toBe(yellow);
   expect(node('missing-c')).toBe(yellow);
   await tap('node-missing-c');
-  expect(texts()).toContain('No instances discovered');
+  expect(texts()).toContain('No running instances found');
   await tap('inspect-app');
-  expect(texts()).toContain('2/3 packages covered · 2/2 instances with signed conclusions');
+  expect(texts()).toContain('2 of 3 active components verified · 2 of 2 running instances checked');
   expect(texts().filter(label => label === 'Unknown').length).toBeGreaterThan(1);
   expect(node(front)).toBe(light);
   expect(node(service)).toBe(light);
@@ -646,10 +663,13 @@ test('two instances of the same package have distinct IDs and either can color t
   expect(texts()).toContain('Worker · 2');
   expect(appColor()).toBe(red);
   await tap('inspect-app');
-  expect(texts()).toContain('3/3 packages covered · 4/4 instances with signed conclusions');
+  expect(texts()).toContain('3 of 3 active components verified · 4 of 4 running instances checked');
   await tap('node-worker-two');
+  expect(texts()).not.toContain('worker-two');
+  expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
+  expect(texts()).toContain('net.https');
+  await press('More info');
   expect(texts()).toContain('worker-two');
-  expect(texts()).toContain('Capability may send data outside the Actr system · net.https');
 });
 
 test('a red unpinned candidate, expired claim, or limited lookup cannot count as complete', async () => {
@@ -678,13 +698,20 @@ test('precheck and connection have independent colors and inspectable targets', 
   expect(node(front)).toBe(light);
   expect(node('worker-one')).toBe(red);
   await tap('edge-a-b');
+  expect(texts()).toContain('Encrypted & authenticated session (Attach)');
+  expect(texts()).not.toContain(front);
+  await press('More info');
   expect(texts()).toContain(front);
   expect(texts()).toContain(service);
   expect(texts()).toContain('Attach');
   await tap('edge-b-c');
+  expect(texts()).toContain('Echo → Worker');
+  expect(texts()).toContain('Declared in the app configuration; no live connection is currently confirmed.');
+  await press('More info');
   expect(texts()).toContain('b → c');
-  expect(texts()).toContain('Declared by the Application Profile. No live connection has been confirmed.');
   await tap('node-worker-one');
+  expect(texts()).not.toContain('worker-one');
+  await press('More info');
   expect(texts()).toContain('worker-one');
   await press('Raw JSON');
   expect(texts().some(text => text.includes('"kind": "attach"'))).toBe(true);
@@ -708,13 +735,16 @@ test('a profile without a connection keeps cycles and never authenticates candid
   });
   await press('First app');
   await tap('node-candidate');
-  expect(texts()).toContain('Discovered by type');
+  await press('More info');
+  expect(texts()).toContain('Matched by service type (binding unconfirmed)');
   await tap('edge-b-a');
-  expect(texts()).toContain('b → a');
+  expect(texts()).toContain('Echo → Front');
   expect(texts()).toContain('back');
+  await press('More info');
+  expect(texts()).toContain('b → a');
   expect(texts()).not.toContain('Authenticated channel');
   await tap('node-candidate');
-  expect(texts()).toContain('Primary Service');
+  expect(texts()).toContain('Main backend service');
   await tap('inspect-app');
   expect(texts()).toContain('Application details');
 });
@@ -730,6 +760,7 @@ test('unconfirmed package membership stays unknown and refresh closes inspection
   expect(node('worker')).toBe(yellow);
   expect(appColor()).toBe(yellow);
   await tap('edge-a-b');
+  await press('More info');
   await press('Raw JSON');
   await press('Refresh');
   expect(texts()).not.toContain('Hide JSON');
@@ -760,12 +791,13 @@ test('discovery progress and lookup failure never imply an RPC error', async () 
   await press('First app');
   expect(node('missing-a')).toBe(yellow);
   await tap('node-missing-a');
-  expect(texts()).toContain('Discovering instances…');
+  expect(texts()).toContain('Checking running instances…');
   await act(async () => finish());
   expect(appColor()).toBe(yellow);
   await tap('node-' + service);
   expect(texts()).toContain('Lookup timed out');
-  expect(texts()).toContain('Authenticated endpoint');
+  await press('More info');
+  expect(texts()).toContain('Directly connected & authenticated');
 });
 
 test('a missing Verifier does not imply that a channel was authenticated', async () => {
@@ -779,8 +811,9 @@ test('a missing Verifier does not imply that a channel was authenticated', async
   await press('First app');
   expect(appColor()).toBe(yellow);
   await tap('inspect-app');
-  expect(texts()).toContain('This application has no Verifier to check package permissions.');
+  expect(texts()).toContain('No verifier is configured to check permissions for this application.');
   await tap('edge-a-b');
+  await press('More info');
   expect(texts()).not.toContain('Authenticated channel');
 });
 
@@ -792,9 +825,14 @@ test('the outer view shows only names, colors and controls, with metadata in the
     expect(texts()).not.toContain(field);
   }
   await tap('inspect-app');
+  for (const field of ['first@localhost', 'provider.example', '42', 'Raw JSON']) {
+    expect(texts()).not.toContain(field);
+  }
+  await press('More info');
   expect(texts()).toContain('first@localhost');
   expect(texts()).toContain('provider.example');
   expect(texts()).toContain('42');
+  expect(texts()).toContain('Raw JSON');
   await press('Close');
   expect(texts()).not.toContain('Application details');
   await press('−');
@@ -829,8 +867,8 @@ test('signed unknown findings keep their reason and cannot mask an uncontrolled 
   expect(node(front)).toBe(yellow);
   expect(appColor()).toBe(yellow);
   await tap('node-' + front);
-  expect(texts()).toContain('Capability has no classification');
-  expect(texts()).not.toContain('Application members are unconfirmed');
+  expect(texts()).toContain('Requests a permission with unknown privacy impact');
+  expect(texts()).not.toContain('Application membership is not confirmed remotely; status above is summarized from verified components.');
   await press('Close');
   risk = true;
   await press('Refresh');
@@ -847,7 +885,7 @@ test('an unsupported bridge status cannot produce a controlled summary', async (
   expect(node(front)).toBe(yellow);
   expect(appColor()).toBe(yellow);
   await tap('node-' + front);
-  expect(texts()).toContain('The signed conclusion could not be verified');
+  expect(texts()).toContain('Verification signature could not be validated.');
 });
 
 test('native conclusions are yellow, while all verified nodes give a dark green summary', async () => {
@@ -863,7 +901,7 @@ test('native conclusions are yellow, while all verified nodes give a dark green 
   expect(node(service)).toBe(yellow);
   expect(appColor()).toBe(yellow);
   await tap('node-' + service);
-  expect(texts()).toContain('Native workload');
+  expect(texts()).toContain('Runs as native code outside a verifiable sandbox.');
   await press('Close');
   native = false;
   await press('Refresh');
@@ -902,6 +940,7 @@ test('raw evidence is requested only on demand and a stale response cannot follo
   await show(async scope => graphReview(scope, []));
   await press('First app');
   await tap('node-' + front);
+  await press('More info');
   expect(calls).toBe(0);
   const showButton = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Show evidence'));
   await act(() => { void showButton!.props.onPress!(); });
@@ -909,6 +948,8 @@ test('raw evidence is requested only on demand and a stale response cannot follo
   await tap('node-' + service);
   await act(async () => resolve());
   expect(texts()).not.toContain('keel');
+  expect(texts()).not.toContain(service);
+  await press('More info');
   expect(texts()).toContain(service);
 });
 
@@ -959,9 +1000,9 @@ test('two downstream references share a lookup without claiming candidates in pr
   expect(screen!.root.findAllByType('Pressable').filter(n => n.props.testID === 'node-worker1')).toHaveLength(1);
   for (const reference of ['c', 'other']) {
     await tap('node-missing-' + reference);
-    expect(texts()).toContain('Shared candidates · membership unconfirmed');
-    expect(texts()).not.toContain('No instances discovered');
-    await press('Shared candidate · worker1');
+    expect(texts()).toContain('Multiple matching instances · assignment unconfirmed');
+    expect(texts()).not.toContain('No running instances found');
+    await press('Unconfirmed instance · worker1');
     expect(texts()).toContain('c, other');
   }
 });
@@ -992,7 +1033,7 @@ test('Windows paints the overlay after both hit areas without drawing native bor
   }
   expect(layers[2].findAllByType('Path')[0].props).toMatchObject({ fill: 'none' });
   await tap('edge-a-b');
-  expect(texts()).toContain('Attach');
+  expect(texts()).toContain('Encrypted & authenticated session (Attach)');
 });
 
 test('the default renderer keeps native borders, arrows and both hit areas', async () => {
@@ -1006,7 +1047,7 @@ test('the default renderer keeps native borders, arrows and both hit areas', asy
     Array.isArray(style) && style[0]?.borderTopWidth === 7 ? [style[1]] : []);
   expect(arrows).toEqual([{ left: 96, top: 165 }]);
   await tap('edge-a-b');
-  expect(texts()).toContain('Attach');
+  expect(texts()).toContain('Encrypted & authenticated session (Attach)');
 });
 
 async function drawWindows(snapshot: DiscoverySnapshot, zoom: number) {
@@ -1112,12 +1153,13 @@ test('an open dependency inspector follows authentication during discovery', asy
   });
   await press('First app');
   await tap('edge-a-b');
-  expect(texts().some(text => text.includes('No live connection'))).toBe(true);
+  expect(texts().some(text => text.includes('no live connection'))).toBe(true);
   await act(async () => finish());
-  expect(texts()).toContain('Attach');
+  expect(texts()).toContain('Encrypted & authenticated session (Attach)');
+  expect(texts().some(text => text.includes('no live connection'))).toBe(false);
+  await press('More info');
   expect(texts()).toContain(front);
   expect(texts()).toContain(service);
-  expect(texts().some(text => text.includes('No live connection'))).toBe(false);
 });
 
 function signedReview(scope: AssuranceScope) {
@@ -1137,6 +1179,7 @@ test('idle discovery does not poll and evidence expires at its own deadline', as
   await show(async scope => signedReview(scope));
   await press('First app');
   await tap('node-' + front);
+  await press('More info');
   await press('Show evidence');
   for (const elapsed of [10_000, 15_000]) {
     await act(async () => { jest.advanceTimersByTime(elapsed); });
@@ -1162,10 +1205,12 @@ test('a late evidence response from a prior review cannot replace a newer reques
   await show(async scope => signedReview(scope));
   await press('First app');
   await tap('node-' + front);
+  await press('More info');
   const first = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Show evidence'))!;
   await act(() => { void first.props.onPress!(); });
   await press('Refresh');
   await tap('node-' + front);
+  await press('More info');
   await press('Show evidence');
   await act(async () => release());
   expect(texts()).toContain('round-2');
@@ -1182,11 +1227,14 @@ test('a changed digest closes the inspector even with unexpired evidence', async
   });
   await press('First app');
   await tap('node-' + front);
+  await press('More info');
   await press('Show evidence');
   expect(texts()).toContain('keel');
   await act(async () => progress({ topologyChanged: 'binding-a' }));
-  expect(texts()).not.toContain('Node details');
+  expect(texts()).not.toContain('Actr details');
   await tap('node-' + front);
+  expect(texts()).not.toContain('Show evidence');
+  await press('More info');
   expect(texts()).toContain('Show evidence');
   expect(texts()).not.toContain('keel');
 });
@@ -1225,11 +1273,12 @@ test('a pending evidence request cannot keep an expired conclusion alive', async
   await show(async scope => signedReview(scope));
   await press('First app');
   await tap('node-' + front);
+  await press('More info');
   const button = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Show evidence'))!;
   await act(() => { void button.props.onPress!(); });
   await act(async () => { jest.advanceTimersByTime(40_000); });
   expect(node(front)).toBe(yellow);
-  expect(texts()).not.toContain('Node details');
+  expect(texts()).not.toContain('Actr details');
   await act(async () => release());
   expect(texts()).not.toContain('keel');
   expect(queryCount).toBe(1);
@@ -1290,4 +1339,102 @@ test('a late review cannot replace the new binding in the same tab', async () =>
   } finally {
     sources[0] = previous;
   }
+});
+
+test('node details show friendly capability descriptions and collapse technical identifiers by default', async () => {
+  const sharedDeadline = Date.now() + 60_000;
+  downstream = ['search-instance'];
+  detail = async input => ({
+    reviewId: input.reviewId,
+    evidence: {
+      actrId: input.actrId,
+      stateDigestHex: input.expectedStateDigestHex,
+      verifierUrl: 'https://afp-dev.askaway.chat/verifier/v1',
+      expiresAtMs: sharedDeadline,
+      workloadProfile: 'actr.container/1',
+      workloadVersion: '0.1.4',
+      findings: [],
+      requestedCapabilities: [
+        { id: 'net.https', optional: false },
+        { id: 'host:local-storage.getItem', optional: true },
+      ],
+      components: [],
+    },
+  });
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      discover: async (...args) => {
+        const snapshot = await bridge.discover(...args);
+        snapshot.packages[2] = {
+          reference: 'search',
+          actrType: 'afp-dev.askaway.chat/web-search-container@0.1.2',
+          dependencies: [],
+        };
+        snapshot.instances[2] = {
+          actrType: 'afp-dev.askaway.chat/web-search-container@0.1.2',
+          actrIds: ['search-instance'],
+          limitReached: false,
+          managedBinding: true,
+        };
+        snapshot.activeEdges = [['Front', 'Echo']];
+        return snapshot;
+      },
+      getApplicationAssurance: async scope => ({
+        ...graphReview(scope, [['search-instance', 'UNCONTROLLED']]),
+        rows: [
+          ...graphReview(scope, []).rows,
+          {
+            actrId: 'search-instance',
+            status: 'UNCONTROLLED',
+            stateDigestHex: 'digest-search',
+            validUntilMs: sharedDeadline,
+            findings: [
+              { code: 'POSSIBLE_EGRESS', capabilityId: 'net.https', result: 'UNCONTROLLED' },
+              { code: 'POSSIBLE_EGRESS', capabilityId: 'host:clipboard.write', result: 'UNCONTROLLED' },
+            ],
+          },
+        ],
+      }),
+    }} />);
+  });
+  await press('First app');
+  await tap('node-search-instance');
+  expect(texts()).toContain('Actr details');
+  expect(texts()).toContain('web-search-container');
+  expect(texts()).toContain('Supporting service · v0.1.2');
+  expect(texts()).toContain('Can access external networks or store data outside verified boundaries.');
+  expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
+  expect(texts()).toContain('• Can copy content to your system clipboard');
+  expect(texts()).not.toContain('Publisher');
+  for (const hidden of [
+    'Status in this tab', 'Not currently used by this tab', 'Connection', 'Calls services',
+    'ActrId', 'Verification valid until', 'search-instance', 'afp-dev.askaway.chat/web-search-container@0.1.2', 'Show evidence', 'Raw JSON',
+  ]) {
+    expect(texts()).not.toContain(hidden);
+  }
+  await press('More info');
+  expect(texts()).toContain('Not currently used by this tab');
+  expect(texts()).toContain('Declared by this app, but inactive in the current tab.');
+  expect(texts()).toContain('Linked by deployment platform (not directly connected)');
+  expect(texts()).toContain('ActrId');
+  expect(texts()).toContain('Verification valid until');
+  expect(texts()).toContain('Show evidence');
+  expect(texts()).toContain('Raw JSON');
+  expect(texts()).toContain('search');
+  expect(texts()).toContain('search-instance');
+  expect(texts()).toContain('afp-dev.askaway.chat/web-search-container@0.1.2');
+  await press('Show evidence');
+  expect(texts()).toContain('actr.container/1 · 0.1.4');
+  expect(texts()).toContain('https://afp-dev.askaway.chat/verifier/v1');
+  expect(texts()).toContain('Evidence valid until');
+  expect(texts()).toContain([
+    'Can connect to external websites or APIs over HTTPS (net.https)',
+    'host:local-storage.getItem (optional)',
+  ].join('\n'));
+  // Collapsing More info hides evidence without losing it when re-expanded.
+  await press('More info');
+  expect(texts()).not.toContain('actr.container/1 · 0.1.4');
+  await press('More info');
+  expect(texts()).toContain('actr.container/1 · 0.1.4');
 });

@@ -42,36 +42,93 @@ export type AssuranceBridge = {
   }): Promise<{ reviewId: string; evidence: AssuranceEvidence }>;
 };
 
+export const assuranceSummaries: Record<AssuranceStatus, string> = {
+  CONTROLLED: 'Verified: data stays within encrypted app boundaries and is not retained after use.',
+  PRECHECK_CONTROLLED: 'Declared permissions passed precheck; host runtime was not independently verified.',
+  UNKNOWN: 'Privacy guarantees could not be fully verified yet.',
+  UNCONTROLLED: 'Can access external networks or store data outside verified boundaries.',
+};
+
 export const assuranceReasons: Record<string, string> = {
-  NATIVE_RUNTIME: 'Native workload',
+  NATIVE_RUNTIME: 'Runs as native code outside a verifiable sandbox.',
   CONFIDENTIAL_RUNTIME_VERIFIED: 'Current confidential runtime admission verified.',
   CONFIDENTIAL_RUNTIME_SCOPE: 'Deployment and GPU lease commitment',
-  UNKNOWN_PROFILE: 'Unknown workload profile',
-  UNKNOWN_HOST_CAPABILITY_CATALOG: 'Host capability catalog could not be verified',
-  UNIMPLEMENTED_HOST_CAPABILITY: 'Host capability is not implemented',
-  POSSIBLE_EGRESS: 'Capability may send data outside the Actr system',
-  UI_OUTPUT: 'Keel declares interface output',
-  UNCLASSIFIED_CAPABILITY: 'Capability has no classification',
-  UNVERIFIED_PACKAGE_ARTIFACT: 'Signed package artifact is not available to the Verifier',
-  UNVERIFIED_HOST_EVIDENCE: 'Package declarations passed precheck; Host runtime was not independently verified',
-  EVIDENCE_UNAVAILABLE: 'This Actr has not reported evidence',
-  EVIDENCE_INVALID: 'Actr evidence could not be verified',
-  ASSURANCE_PENDING: 'Waiting for a signed conclusion',
-  ASSURANCE_EXPIRED: 'The signed conclusion has expired',
-  ASSURANCE_INVALID: 'The signed conclusion could not be verified',
-  ASSURANCE_QUERY_LIMIT: 'The batch limit was reached before this instance could be checked',
-  PACKAGE_UNCONFIRMED: 'This candidate is not confirmed as an instance of the selected package',
-  MEMBERS_UNCONFIRMED: 'Application members are unconfirmed',
-  MEMBER_ASSURANCE_UNAVAILABLE: 'A member lacks a current signed conclusion',
-  VERIFIER_NOT_CONFIGURED: 'This application has no Verifier to check package permissions.',
-  VERIFIER_UNAVAILABLE: 'The Verifier is unavailable',
-  VERIFIER_TRUST_INVALID: 'The Verifier configuration or connection could not be verified',
-  POLICY_UNSUPPORTED: 'The application precheck policy changed or is unavailable',
-  STATE_CHANGED: 'Actr state changed. Refresh the graph.',
-  discovery_service_changed: 'The Service connection changed. Refresh the graph.',
-  PERMISSION_DENIED: 'You do not have access to this evidence',
-  UNAUTHENTICATED: 'The Front identity could not be authenticated',
+  UNKNOWN_PROFILE: 'Uses an unrecognized runtime profile.',
+  UNKNOWN_HOST_CAPABILITY_CATALOG: 'Host permission catalog could not be verified.',
+  UNKNOWN_HOST_COMPONENT: 'Uses an interface component not recognized by the verifier.',
+  UNIMPLEMENTED_HOST_CAPABILITY: 'Requests an unsupported host permission',
+  POSSIBLE_EGRESS: 'Can send or store data outside verified app boundaries',
+  UI_OUTPUT: 'Displays user interface on your screen.',
+  UNCLASSIFIED_CAPABILITY: 'Requests a permission with unknown privacy impact',
+  UNVERIFIED_PACKAGE_ARTIFACT: 'Signed package archive was not available to the verifier.',
+  UNVERIFIED_HOST_EVIDENCE: 'Declared permissions passed precheck; host runtime was not independently verified.',
+  EVIDENCE_UNAVAILABLE: 'This component has not reported its verification status yet.',
+  EVIDENCE_INVALID: 'Runtime verification report could not be validated.',
+  ASSURANCE_PENDING: 'Verification in progress…',
+  ASSURANCE_EXPIRED: 'Verification check expired. Refresh to check again.',
+  ASSURANCE_INVALID: 'Verification signature could not be validated.',
+  ASSURANCE_QUERY_LIMIT: 'Too many instances to verify in a single check.',
+  PACKAGE_UNCONFIRMED: 'Could not confirm that this instance runs the declared package.',
+  MEMBERS_UNCONFIRMED: 'Application membership is not confirmed remotely; status above is summarized from verified components.',
+  MEMBER_ASSURANCE_UNAVAILABLE: 'One or more components lack a current verification check.',
+  VERIFIER_NOT_CONFIGURED: 'No verifier is configured to check permissions for this application.',
+  VERIFIER_UNAVAILABLE: 'Verification service is currently unavailable.',
+  VERIFIER_TRUST_INVALID: 'Verification service configuration or connection could not be trusted.',
+  POLICY_UNSUPPORTED: 'Application verification policy changed or is unavailable.',
+  STATE_CHANGED: 'Component state changed. Refresh the graph.',
+  discovery_service_changed: 'The service connection changed. Refresh the graph.',
+  PERMISSION_DENIED: 'You do not have permission to view detailed runtime evidence.',
+  UNAUTHENTICATED: 'This tab could not be authenticated with the verifier.',
 };
+
+const egressCapabilityDescriptions: Record<string, string> = {
+  'net.https': 'Can connect to external websites or APIs over HTTPS',
+  'net.http': 'Can make unencrypted HTTP requests to external networks',
+  'fs.data.read-write': 'Can save persistent files to storage',
+  'wasi.data.read-write': 'Can save persistent files to storage',
+  'host:local-storage.setItem': 'Can store data locally on this device',
+  'host:local-storage.replaceItems': 'Can store or replace local data on this device',
+  'host:clipboard.write': 'Can copy content to your system clipboard',
+  'host:file-export.save': 'Can export or save files to your device',
+  'host:file-import.openPreview': 'Can open imported files in an external preview',
+  'host:speech.recognize': 'Can send audio to speech recognition services',
+  'host:tts.speak': 'Can send text to speech synthesis services',
+  'host:tab.setTitle': 'Can update the tab title',
+  'host:oci.guest-log': 'Can write container logs on the host',
+  'host:wasm.guest-log': 'Can write runtime logs on the host',
+  'host:wasm.legacy-rpc': 'Can send legacy RPC calls without scoped boundary checks',
+  'actr.stream.send': 'Can send data streams outside scoped RPC checks',
+};
+
+const internalCapabilityDescriptions: Record<string, string> = {
+  'actr.call': 'Call connected app services',
+  'actr.receive': 'Receive requests from connected components',
+  'actr.stream.receive': 'Receive incoming data streams',
+  'host:wasm.data-stream': 'Stream data between app components',
+  'fs.data.read-only': 'Read bundled or read-only data',
+  'wasi.data.read-only': 'Read bundled or read-only data',
+  'service.call': 'Communicate with the main app service',
+  'service.on': 'Receive updates from the main app service',
+  'host:tab.setActiveTopology': 'Report active service usage for this tab',
+};
+
+export function describeFinding({ code, capabilityId }: Finding): { description: string; capabilityId?: string } {
+  if (code === 'POSSIBLE_EGRESS' && capabilityId) {
+    if (Object.hasOwn(egressCapabilityDescriptions, capabilityId)) {
+      return { description: egressCapabilityDescriptions[capabilityId], capabilityId };
+    }
+    if (capabilityId.startsWith('net:https://')) {
+      return { description: egressCapabilityDescriptions['net.https'], capabilityId };
+    }
+  }
+  return { description: assuranceReasons[code] ?? code, capabilityId };
+}
+
+export function describeCapability(id: string, optional?: boolean): string {
+  const suffix = optional ? ' (optional)' : '';
+  const description = egressCapabilityDescriptions[id] ?? internalCapabilityDescriptions[id];
+  return description ? `${description} (${id})${suffix}` : `${id}${suffix}`;
+}
 
 export function sameScope(a: AssuranceScope, b: AssuranceScope): boolean {
   return a.tabId.toLowerCase() === b.tabId.toLowerCase()
