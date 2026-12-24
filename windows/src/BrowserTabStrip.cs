@@ -323,6 +323,12 @@ internal sealed class BrowserTabStrip : Panel
 
     private void StepAnimation()
     {
+        // Hidden or closed tabs may never paint another frame.
+        var now = Environment.TickCount64;
+        foreach (var (id, start) in badgeRevealStart)
+            if (now - start >= BadgeRevealDurationMs)
+                badgeRevealStart.Remove(id);
+
         var anyMoving = false;
         for (var index = 0; index < tabs.Count; index++)
         {
@@ -555,11 +561,6 @@ internal sealed class BrowserTabStrip : Panel
     {
         if (!badgeRevealStart.TryGetValue(tabId, out var start)) return 1f;
         var elapsed = Environment.TickCount64 - start;
-        if (elapsed >= BadgeRevealDurationMs)
-        {
-            badgeRevealStart.Remove(tabId);
-            return 1f;
-        }
         var t = Math.Clamp((float)elapsed / BadgeRevealDurationMs, 0f, 1f);
         // Ease-out cubic so the capsule smoothly pushes right from a circle.
         var inv = 1f - t;
@@ -648,7 +649,8 @@ internal sealed class BrowserTabStrip : Panel
         graphics.SetClip(capsulePath, CombineMode.Intersect);
         using var badgeFont = CreateBadgeFont();
         const TextFormatFlags centerFlags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
-            | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+            | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding
+            | TextFormatFlags.PreserveGraphicsClipping;
         TextRenderer.DrawText(graphics, text, badgeFont, capsule, textColor, centerFlags);
         graphics.Restore(saved);
     }
