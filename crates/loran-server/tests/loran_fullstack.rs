@@ -5710,8 +5710,14 @@ async fn signaling_relay_allows_reverse_webrtc_handshake_for_one_way_acl() {
     let forwarded_answer = recv_envelope(&mut caller_r).await;
     match forwarded_answer.flow {
         Some(signaling_envelope::Flow::ActrRelay(relay_msg)) => {
-            assert_eq!(relay_msg.source.serial_number, callee_ok.actr_id.serial_number);
-            assert_eq!(relay_msg.target.serial_number, caller_ok.actr_id.serial_number);
+            assert_eq!(
+                relay_msg.source.serial_number,
+                callee_ok.actr_id.serial_number
+            );
+            assert_eq!(
+                relay_msg.target.serial_number,
+                caller_ok.actr_id.serial_number
+            );
             match relay_msg.payload {
                 Some(actr_relay::Payload::SessionDescription(sd)) => {
                     assert_eq!(
@@ -5750,8 +5756,14 @@ async fn signaling_relay_allows_reverse_webrtc_handshake_for_one_way_acl() {
     let forwarded_ice = recv_envelope(&mut caller_r).await;
     match forwarded_ice.flow {
         Some(signaling_envelope::Flow::ActrRelay(relay_msg)) => {
-            assert_eq!(relay_msg.source.serial_number, callee_ok.actr_id.serial_number);
-            assert_eq!(relay_msg.target.serial_number, caller_ok.actr_id.serial_number);
+            assert_eq!(
+                relay_msg.source.serial_number,
+                callee_ok.actr_id.serial_number
+            );
+            assert_eq!(
+                relay_msg.target.serial_number,
+                caller_ok.actr_id.serial_number
+            );
             match relay_msg.payload {
                 Some(actr_relay::Payload::IceCandidate(candidate)) => {
                     assert!(candidate.candidate.contains("54401"));
