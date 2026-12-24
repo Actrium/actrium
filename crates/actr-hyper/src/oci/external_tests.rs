@@ -550,7 +550,10 @@ impl actr_framework::Context for RecordingCallContext {
             .send_data_chunk(target, chunk, payload_type)
             .await
     }
-    async fn discover_route_candidate(&self, target_type: &actr_protocol::ActrType) -> ActrResult<ActrId> {
+    async fn discover_route_candidate(
+        &self,
+        target_type: &actr_protocol::ActrType,
+    ) -> ActrResult<ActrId> {
         self.inner.discover_route_candidate(target_type).await
     }
     async fn call_raw(
@@ -600,7 +603,11 @@ impl actr_framework::Context for RecordingCallContext {
             .add_media_track(target, track_id, codec, media_type)
             .await
     }
-    async fn remove_media_track(&self, target: &actr_framework::Dest, track_id: &str) -> ActrResult<()> {
+    async fn remove_media_track(
+        &self,
+        target: &actr_framework::Dest,
+        track_id: &str,
+    ) -> ActrResult<()> {
         self.inner.remove_media_track(target, track_id).await
     }
 }
@@ -712,7 +719,7 @@ async fn forwards_authorized_host_call_and_denies_unauthorized_alias_or_route() 
                 session,
                 sequence: inv_seq,
                 body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
-                    b"done".to_vec(),
+                    b"done".to_vec()
                 )))),
             },
         )
@@ -836,6 +843,26 @@ async fn wrong_token_non_monotonic_sequence_and_https_op_close_socket() {
     assert_host_request_closes_socket(0).await;
     assert_host_request_closes_socket(1).await;
     assert_host_request_closes_socket(2).await;
+}
+
+#[tokio::test]
+async fn rejects_dependencies_without_actr_call_capability() {
+    let (service, _, _, _, gate) = fixture();
+    let (_, deps) = search_deps();
+    let (client, _server) = UnixStream::pair().unwrap();
+    let err = match ExternalGuest::start_with_dependencies(
+        client,
+        service,
+        vec!["actr.receive".into()],
+        gate,
+        deps,
+    )
+    .await
+    {
+        Ok(_) => panic!("expected PermissionDenied"),
+        Err(err) => err,
+    };
+    assert!(matches!(err, ActrError::PermissionDenied(_)), "{err:?}");
 }
 
 #[tokio::test]

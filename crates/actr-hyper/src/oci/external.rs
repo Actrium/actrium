@@ -61,6 +61,9 @@ impl ExternalGuest {
         gate: Arc<SessionGate>,
         dependencies: BTreeMap<String, ExternalDependencyGrant>,
     ) -> ActrResult<Self> {
+        if !dependencies.is_empty() && !capabilities.iter().any(|cap| cap == "actr.call") {
+            return Err(denied());
+        }
         for grant in dependencies.values() {
             if grant.target == id || grant.target.realm != id.realm || grant.routes.is_empty() {
                 return Err(denied());
