@@ -1016,6 +1016,20 @@ async function drawWindows(snapshot: DiscoverySnapshot, zoom: number) {
   return screen!.root.findAllByType('Svg');
 }
 
+test('the default renderer draws solid native borders for connected and declared edges', async () => {
+  downstream = [];
+  await showSnapshot(await bridge.discover('system', 'app-tab-a', 'binding-a', 1));
+  const strokes = screen!.root.findAll(n => n.type === defaultWires.EdgeStroke);
+  expect(strokes.length).toBeGreaterThanOrEqual(2);
+  for (const stroke of strokes) {
+    const [, inner] = stroke.findAllByType('View');
+    const borderStyles = Array.isArray(inner.props.style) ? inner.props.style : [inner.props.style];
+    expect(borderStyles.find((entry: { borderStyle?: string } | undefined) => entry?.borderStyle)).toMatchObject({ borderStyle: 'solid' });
+  }
+  await tap('edge-b-c');
+  expect(texts()).toContain('Declared by the Application Profile. No live connection has been confirmed.');
+});
+
 test('Windows joins aligned strokes and draws one centered arrow per target', async () => {
   downstream = [];
   const snapshot = await bridge.discover('system', 'app-tab-a', 'binding-a', 1);
@@ -1023,7 +1037,7 @@ test('Windows joins aligned strokes and draws one centered arrow per target', as
   expect(surfaces).toHaveLength(4);
   const strokes = surfaces.filter(n => n.props.width === 2);
   expect(strokes).toHaveLength(2);
-  expect(strokes.map(n => n.findAllByType('Path')[0].props.strokeDasharray)).toEqual([undefined, [4, 4]]);
+  expect(strokes.map(n => n.findAllByType('Path')[0].props.strokeDasharray)).toEqual([undefined, undefined]);
   const arrows = surfaces.filter(n => n.props.width === 12);
   expect(arrows).toHaveLength(2);
   expect(arrows[0].props.style).toMatchObject({ left: 101 * 0.8 - 6, top: 172 * 0.8 - 9 });
@@ -1052,7 +1066,7 @@ test('Windows bounds native surfaces and shares overlapping wires on a large gra
   }
 });
 
-test('long dashed segments have bounded drawing cost on a 10 by 10 graph with 32 replicas per package', async () => {
+test('long solid segments have bounded drawing cost on a 10 by 10 graph with 32 replicas per package', async () => {
   const snapshot = await layeredSnapshot(10, 32);
   const graph = topologyLayout(discoveredPackages(snapshot), snapshot.connection);
   expect(graph.paths).toHaveLength(111);
