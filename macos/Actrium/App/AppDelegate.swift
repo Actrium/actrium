@@ -18,11 +18,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     /// Multi-window session store (persists all open windows + frames across ⌘Q).
     var windowSessionStore: MacOSWindowSessionStore = .shared
+    /// Factory for browser view models (injectable in tests to isolate persistence side effects).
+    var makeBrowserViewModel: () -> BrowserViewModel = { BrowserViewModel() }
     private var isTerminating = false
     private var isRestoringLaunchWindows = false
 
-    /// Currently focused browser view model
-    @Published var focusedViewModel: BrowserViewModel?
+    /// Currently focused browser view model (nil when a non-browser window such as Settings is key).
+    @Published var focusedViewModel: BrowserViewModel? {
+        didSet {
+            if let focusedViewModel {
+                lastFocusedBrowserViewModel = focusedViewModel
+            }
+        }
+    }
+
+    /// Most recently focused browser view model while its window remains open,
+    /// preserved when auxiliary windows (e.g. Settings) become key so quit
+    /// snapshots restore focus to the last active browser window.
+    private(set) weak var lastFocusedBrowserViewModel: BrowserViewModel?
 
     private let zoomMenu = ZoomMenu()
     private var cancellables = Set<AnyCancellable>()
@@ -199,15 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Track key window changes so SwiftUI menus re-evaluate
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
-            NotificationCenter.default.publisher(for: name)
-                .receive(on: RunLoop.main)
-                .sink { [weak self] _ in
-                    self?.refreshFocusedViewModel()
-                }
-                .store(in: &cancellables)
-        }
+        installWindowFocusObservers()
 
         NotificationCenter.default.publisher(
             for: XPCNotificationBridge.capabilityPermissionRequest
@@ -283,7 +288,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    private func refreshFocusedViewModel() {
+    func installWindowFocusObservers() {
+        // Track key window changes so SwiftUI menus re-evaluate
+        NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] notification in
+                self?.refreshFocusedViewModel(keyWindow: notification.object as? NSWindow)
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.refreshFocusedViewModel()
+            }
+            .store(in: &cancellables)
+    }
+
+    func refreshFocusedViewModel(keyWindow: NSWindow? = nil) {
+        if let keyWindow {
+            focusedViewModel = windowControllers.first { $0.window === keyWindow }?.viewModel
+            return
+        }
         focusedViewModel = windowControllers.first { $0.window?.isKeyWindow == true }?.viewModel
     }
 
@@ -321,7 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         guard let snapshot = windowSessionStore.load() else {
             // No multi-window snapshot yet — fall back to legacy single-window restore.
-            createWindow()
+            createWindow(show: showWindows)
             return
         }
 
@@ -338,7 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         var restoredControllers: [MainWindowController] = []
         for (index, entry) in snapshot.windows.enumerated() {
-            let viewModel = BrowserViewModel()
+            let viewModel = makeBrowserViewModel()
             viewModel.historyVM = historyVM
 
             let frame = entry.frame?.clamped(to: visibleFrames)
@@ -375,7 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         initialFrame: NSRect? = nil,
         show: Bool = true
     ) {
-        let viewModel = BrowserViewModel()
+        let viewModel = makeBrowserViewModel()
         viewModel.historyVM = historyVM
 
         let windowController = MainWindowController(
@@ -455,6 +481,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             // Keep the restart snapshot owned by a live window.
             heir.viewModel.adoptSessionPersistence()
         }
+        if lastFocusedBrowserViewModel === controller.viewModel {
+            lastFocusedBrowserViewModel = nil
+        }
         refreshFocusedViewModel()
         if !isTerminating {
             persistWindowSession()
@@ -472,6 +501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
         let activeIndex = windowControllers.firstIndex { $0.window?.isKeyWindow == true }
             ?? windowControllers.firstIndex { $0.viewModel === focusedViewModel }
+            ?? windowControllers.firstIndex { $0.viewModel === lastFocusedBrowserViewModel }
             ?? 0
         windowSessionStore.save(
             MacOSWindowSessionSnapshot(windows: entries, activeWindowIndex: activeIndex)

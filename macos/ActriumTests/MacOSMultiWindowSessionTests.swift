@@ -5,6 +5,11 @@ import XCTest
 @MainActor
 final class MacOSMultiWindowSessionTests: XCTestCase {
 
+    private struct RecordedSessionWrite: Equatable {
+        let urls: [String]
+        let activeURL: String?
+    }
+
     private func makeTempStore() throws -> (store: MacOSWindowSessionStore, dir: URL) {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("actrium-multi-window-\(UUID().uuidString)", isDirectory: true)
@@ -13,6 +18,18 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
             fileURL: dir.appendingPathComponent("macos-window-session.json", isDirectory: false)
         )
         return (store, dir)
+    }
+
+    private func makeIsolatedAppDelegate(
+        store: MacOSWindowSessionStore,
+        onSaveBrowserSession: @escaping ([Tab], UUID?) -> Void = { _, _ in }
+    ) -> AppDelegate {
+        let appDelegate = AppDelegate()
+        appDelegate.windowSessionStore = store
+        appDelegate.makeBrowserViewModel = {
+            BrowserViewModel(saveBrowserSession: onSaveBrowserSession)
+        }
+        return appDelegate
     }
 
     private func makeController(
@@ -44,8 +61,7 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
         let frameA = NSRect(x: 60, y: 100, width: 900, height: 700)
         let frameB = NSRect(x: 980, y: 120, width: 840, height: 680)
 
-        let firstLaunch = AppDelegate()
-        firstLaunch.windowSessionStore = store
+        let firstLaunch = makeIsolatedAppDelegate(store: store)
 
         let winA = try makeController(
             urls: ["https://one.example/", "https://two.example/"],
@@ -68,15 +84,33 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
         winB.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: winB.window))
         winA.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: winA.window))
 
-        // Relaunch into a fresh AppDelegate.
-        let relaunch = AppDelegate()
-        relaunch.windowSessionStore = store
+        // Relaunch into a fresh AppDelegate with an isolated in-memory session recorder
+        // so restoreSessionIfNeeded never writes fixture tabs to BrowserDataRepository.shared.
+        var relaunchWrites: [RecordedSessionWrite] = []
+        let relaunch = makeIsolatedAppDelegate(store: store) { tabs, currentTabId in
+            let activeURL = tabs.first { $0.id == currentTabId }?.url?.absoluteString
+            relaunchWrites.append(
+                RecordedSessionWrite(
+                    urls: tabs.compactMap { $0.url?.absoluteString },
+                    activeURL: activeURL
+                )
+            )
+        }
         relaunch.restoreLaunchWindowsOrCreateDefault(visibleFrames: [screenFrame], showWindows: false)
         defer {
             relaunch.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
         }
 
         XCTAssertEqual(relaunch.activeWindowControllers.count, 2)
+        XCTAssertEqual(
+            relaunchWrites,
+            [
+                RecordedSessionWrite(
+                    urls: ["https://one.example/", "https://two.example/"],
+                    activeURL: "https://two.example/"
+                )
+            ]
+        )
 
         let restoredA = relaunch.activeWindowControllers[0]
         XCTAssertEqual(
@@ -97,6 +131,61 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
         XCTAssertTrue(relaunch.focusedViewModel === restoredB.viewModel)
     }
 
+    func testSettingsFocusAtQuitPreservesLastActiveBrowserWindow() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let screenFrame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let frameA = NSRect(x: 60, y: 100, width: 900, height: 700)
+        let frameB = NSRect(x: 980, y: 120, width: 840, height: 680)
+
+        let firstLaunch = makeIsolatedAppDelegate(store: store)
+        firstLaunch.installWindowFocusObservers()
+
+        let winA = try makeController(urls: ["https://window-a.example/"], frame: frameA)
+        let winB = try makeController(urls: ["https://window-b.example/"], frame: frameB)
+        firstLaunch.registerWindowController(winA)
+        firstLaunch.assignSessionOwnership(to: winB.viewModel, isLaunchRestoreWindow: false)
+        firstLaunch.registerWindowController(winB)
+
+        let windowA = try XCTUnwrap(winA.window)
+        let windowB = try XCTUnwrap(winB.window)
+        let settingsWindow = NSWindow(
+            contentRect: NSRect(x: 400, y: 300, width: 520, height: 420),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: true
+        )
+
+        // Focus A, then focus B, then make Settings key so no browser window is key.
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: windowA)
+        RunLoop.main.run(until: Date())
+        XCTAssertTrue(firstLaunch.focusedViewModel === winA.viewModel)
+
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: windowA)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: windowB)
+        RunLoop.main.run(until: Date())
+        XCTAssertTrue(firstLaunch.focusedViewModel === winB.viewModel)
+        XCTAssertTrue(firstLaunch.lastFocusedBrowserViewModel === winB.viewModel)
+
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: windowB)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: settingsWindow)
+        RunLoop.main.run(until: Date())
+        XCTAssertNil(firstLaunch.focusedViewModel)
+        XCTAssertTrue(firstLaunch.lastFocusedBrowserViewModel === winB.viewModel)
+
+        XCTAssertEqual(firstLaunch.applicationShouldTerminate(NSApp), .terminateNow)
+
+        let relaunch = makeIsolatedAppDelegate(store: store)
+        relaunch.restoreLaunchWindowsOrCreateDefault(visibleFrames: [screenFrame], showWindows: false)
+        defer {
+            relaunch.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+
+        XCTAssertEqual(relaunch.activeWindowControllers.count, 2)
+        XCTAssertTrue(relaunch.focusedViewModel === relaunch.activeWindowControllers[1].viewModel)
+    }
+
     func testManuallyClosedWindowIsNotRestoredOnRelaunch() throws {
         let (store, dir) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -105,8 +194,7 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
         let frameA = NSRect(x: 80, y: 120, width: 900, height: 700)
         let frameB = NSRect(x: 980, y: 120, width: 840, height: 680)
 
-        let firstLaunch = AppDelegate()
-        firstLaunch.windowSessionStore = store
+        let firstLaunch = makeIsolatedAppDelegate(store: store)
 
         let winA = try makeController(urls: ["https://keep.example/"], frame: frameA)
         let winB = try makeController(urls: ["https://closed.example/"], frame: frameB)
@@ -119,8 +207,7 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
         XCTAssertEqual(firstLaunch.applicationShouldTerminate(NSApp), .terminateNow)
         winA.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: winA.window))
 
-        let relaunch = AppDelegate()
-        relaunch.windowSessionStore = store
+        let relaunch = makeIsolatedAppDelegate(store: store)
         relaunch.restoreLaunchWindowsOrCreateDefault(visibleFrames: [screenFrame], showWindows: false)
         defer {
             relaunch.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
@@ -139,8 +226,7 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let screenFrame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
-        let firstLaunch = AppDelegate()
-        firstLaunch.windowSessionStore = store
+        let firstLaunch = makeIsolatedAppDelegate(store: store)
 
         let winA = try makeController(
             urls: ["https://closed-only.example/"],
@@ -150,8 +236,7 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
         winA.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: winA.window))
         XCTAssertEqual(firstLaunch.applicationShouldTerminate(NSApp), .terminateNow)
 
-        let relaunch = AppDelegate()
-        relaunch.windowSessionStore = store
+        let relaunch = makeIsolatedAppDelegate(store: store)
         relaunch.restoreLaunchWindowsOrCreateDefault(visibleFrames: [screenFrame], showWindows: false)
         defer {
             relaunch.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
