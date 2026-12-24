@@ -404,11 +404,12 @@ async fn guest_cannot_make_host_requests() {
     let mut guest = ExternalGuest {
         service: service.clone(),
         gate: Arc::default(),
-        connection: Some(client),
+        connection: Some(GuestConnection::new(client)),
         token: vec![4; 16],
         sequence: 6,
         dependencies: BTreeMap::new(),
         last_guest_sequence: None,
+        expired_invocations: BTreeMap::new(),
     };
     let task = tokio::spawn(async move {
         let mut frame = oci::read_frame(&mut server).await.unwrap();
@@ -431,11 +432,12 @@ async fn wrong_sequence_irrevocably_closes_a_session() {
     let mut guest = ExternalGuest {
         service: ActrId::from_string_repr("2.service@example.test").unwrap(),
         gate: Arc::default(),
-        connection: Some(client),
+        connection: Some(GuestConnection::new(client)),
         token: vec![4; 16],
         sequence: 6,
         dependencies: BTreeMap::new(),
         last_guest_sequence: None,
+        expired_invocations: BTreeMap::new(),
     };
     let task = tokio::spawn(async move {
         let mut call = oci::read_frame(&mut server).await.unwrap();
@@ -453,11 +455,12 @@ async fn wrong_session_token_irrevocably_closes_a_session() {
     let mut guest = ExternalGuest {
         service: ActrId::from_string_repr("2.service@example.test").unwrap(),
         gate: Arc::default(),
-        connection: Some(client),
+        connection: Some(GuestConnection::new(client)),
         token: vec![4; 16],
         sequence: 6,
         dependencies: BTreeMap::new(),
         last_guest_sequence: None,
+        expired_invocations: BTreeMap::new(),
     };
     let task = tokio::spawn(async move {
         let mut call = oci::read_frame(&mut server).await.unwrap();
@@ -916,4 +919,614 @@ async fn guest_error_reply_propagates_and_keeps_connection_alive() {
         .unwrap();
     assert_eq!(ok, vec![42, 7]);
     server_task.await.unwrap();
+}
+
+#[derive(Clone)]
+struct ControlledCallContext {
+    inner: DummyContext,
+    delay: Duration,
+    timeouts: Arc<tokio::sync::Mutex<Vec<i64>>>,
+    calls: Arc<tokio::sync::Mutex<usize>>,
+}
+
+#[async_trait::async_trait]
+impl actr_framework::Context for ControlledCallContext {
+    fn self_id(&self) -> &ActrId {
+        self.inner.self_id()
+    }
+    fn caller_id(&self) -> Option<&ActrId> {
+        self.inner.caller_id()
+    }
+    fn request_id(&self) -> &str {
+        self.inner.request_id()
+    }
+    async fn call<R: actr_protocol::RpcRequest>(
+        &self,
+        target: &actr_framework::Dest,
+        request: R,
+        timeout_ms: i64,
+    ) -> ActrResult<R::Response> {
+        self.inner.call(target, request, timeout_ms).await
+    }
+    async fn tell<R: actr_protocol::RpcRequest>(
+        &self,
+        target: &actr_framework::Dest,
+        message: R,
+    ) -> ActrResult<()> {
+        self.inner.tell(target, message).await
+    }
+    async fn register_stream<F>(&self, stream_id: String, callback: F) -> ActrResult<()>
+    where
+        F: Fn(
+                actr_protocol::DataChunk,
+                ActrId,
+            ) -> actr_framework::MaybeSendBoxFuture<'static, ActrResult<()>>
+            + actr_framework::MaybeSendSync
+            + 'static,
+    {
+        self.inner.register_stream(stream_id, callback).await
+    }
+    async fn unregister_stream(&self, stream_id: &str) -> ActrResult<()> {
+        self.inner.unregister_stream(stream_id).await
+    }
+    async fn send_data_chunk(
+        &self,
+        target: &actr_framework::Dest,
+        chunk: actr_protocol::DataChunk,
+        payload_type: actr_protocol::PayloadType,
+    ) -> ActrResult<()> {
+        self.inner
+            .send_data_chunk(target, chunk, payload_type)
+            .await
+    }
+    async fn discover_route_candidate(
+        &self,
+        target_type: &actr_protocol::ActrType,
+    ) -> ActrResult<ActrId> {
+        self.inner.discover_route_candidate(target_type).await
+    }
+    async fn call_raw(
+        &self,
+        _target: &ActrId,
+        _route_key: &str,
+        _payload: bytes::Bytes,
+        timeout_ms: i64,
+    ) -> ActrResult<bytes::Bytes> {
+        *self.calls.lock().await += 1;
+        self.timeouts.lock().await.push(timeout_ms);
+        if !self.delay.is_zero() {
+            tokio::time::sleep(self.delay).await;
+        }
+        Ok(bytes::Bytes::from_static(b"slow-ok"))
+    }
+    async fn register_media_track<F>(&self, track_id: String, callback: F) -> ActrResult<()>
+    where
+        F: Fn(
+                actr_framework::MediaSample,
+                ActrId,
+            ) -> futures_util::future::BoxFuture<'static, ActrResult<()>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.inner.register_media_track(track_id, callback).await
+    }
+    async fn unregister_media_track(&self, track_id: &str) -> ActrResult<()> {
+        self.inner.unregister_media_track(track_id).await
+    }
+    async fn send_media_sample(
+        &self,
+        target: &actr_framework::Dest,
+        track_id: &str,
+        sample: actr_framework::MediaSample,
+    ) -> ActrResult<()> {
+        self.inner.send_media_sample(target, track_id, sample).await
+    }
+    async fn add_media_track(
+        &self,
+        target: &actr_framework::Dest,
+        track_id: &str,
+        codec: &str,
+        media_type: &str,
+    ) -> ActrResult<()> {
+        self.inner
+            .add_media_track(target, track_id, codec, media_type)
+            .await
+    }
+    async fn remove_media_track(
+        &self,
+        target: &actr_framework::Dest,
+        track_id: &str,
+    ) -> ActrResult<()> {
+        self.inner.remove_media_track(target, track_id).await
+    }
+}
+
+#[tokio::test]
+async fn slow_host_call_times_out_before_business_deadline_and_keeps_connection_alive() {
+    let (service, peer, claims, mut env, gate) = fixture();
+    env.timeout_ms = 600;
+    let (_, deps) = search_deps();
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let server_task = tokio::spawn(async move {
+        acknowledge_start(&mut server, &expected_service).await;
+        // RPC 1: Guest makes a slow dependency call requesting a huge timeout.
+        let frame1 = oci::read_frame(&mut server).await.unwrap();
+        let session = frame1.session.clone();
+        let inv1_seq = frame1.sequence;
+        let Some(Body::Invoke(inv1)) = frame1.body else {
+            panic!("expected Invoke");
+        };
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: 1,
+                body: Some(Body::HostRequest(HostRequest {
+                    token: inv1.token,
+                    operation: HostOperation::Call as i32,
+                    alias: "search".into(),
+                    route: "actrium.websearch.v1.WebSearchService.Search".into(),
+                    payload: b"query".to_vec(),
+                    timeout_ms: 30_000,
+                    ..Default::default()
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        let host_res = oci::read_frame(&mut server).await.unwrap();
+        assert_eq!(host_res.sequence, 1);
+        let Some(Body::HostResult(op)) = host_res.body else {
+            panic!("expected HostResult");
+        };
+        assert!(matches!(op.into_actr_result(), Err(ActrError::TimedOut)));
+        // Guest handles the dependency timeout and returns cleanly.
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: inv1_seq,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"fallback".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+
+        // RPC 2: Connection remains usable for subsequent calls.
+        let frame2 = oci::read_frame(&mut server).await.unwrap();
+        assert_eq!(frame2.sequence, inv1_seq + 1);
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session,
+                sequence: frame2.sequence,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"next-ok".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let mut guest = ExternalGuest::start_with_dependencies(
+        client,
+        service.clone(),
+        vec!["actr.call".into(), "actr.receive".into()],
+        gate,
+        deps,
+    )
+    .await
+    .unwrap();
+    let timeouts = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let calls = Arc::new(tokio::sync::Mutex::new(0));
+    let ctx = ControlledCallContext {
+        inner: DummyContext::new(service)
+            .with_request_id("one")
+            .with_caller_id(peer),
+        delay: Duration::from_secs(5),
+        timeouts: timeouts.clone(),
+        calls: calls.clone(),
+    };
+    let reply1 = guest
+        .dispatch_with_verifier(env.clone(), &ctx, |_, _, _| Ok((claims.clone(), [11; 32])))
+        .await
+        .unwrap();
+    assert_eq!(reply1, b"fallback");
+    assert!(guest.connection.is_some());
+    assert_eq!(*calls.lock().await, 1);
+    let recorded_timeouts = timeouts.lock().await;
+    assert_eq!(recorded_timeouts.len(), 1);
+    // Clamped well below the 600ms business deadline (25% margin = 150ms -> <= 450ms).
+    assert!(
+        recorded_timeouts[0] <= 460,
+        "expected clamped timeout <= 460ms, got {}ms",
+        recorded_timeouts[0]
+    );
+    drop(recorded_timeouts);
+
+    let env2 = RpcEnvelope {
+        request_id: "two".into(),
+        ..env
+    };
+    let ctx2 = ControlledCallContext {
+        inner: ctx.inner.with_request_id("two"),
+        delay: Duration::ZERO,
+        timeouts,
+        calls,
+    };
+    let reply2 = guest
+        .dispatch_with_verifier(env2, &ctx2, |_, _, _| Ok((claims.clone(), [11; 32])))
+        .await
+        .unwrap();
+    assert_eq!(reply2, b"next-ok");
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn host_call_without_margin_returns_timed_out_immediately() {
+    let (service, peer, claims, mut env, gate) = fixture();
+    env.timeout_ms = 40;
+    let (_, deps) = search_deps();
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let server_task = tokio::spawn(async move {
+        acknowledge_start(&mut server, &expected_service).await;
+        let frame = oci::read_frame(&mut server).await.unwrap();
+        let session = frame.session.clone();
+        let inv_seq = frame.sequence;
+        let Some(Body::Invoke(inv)) = frame.body else {
+            panic!("expected Invoke");
+        };
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: 1,
+                body: Some(Body::HostRequest(HostRequest {
+                    token: inv.token,
+                    operation: HostOperation::Call as i32,
+                    alias: "search".into(),
+                    route: "actrium.websearch.v1.WebSearchService.Search".into(),
+                    ..Default::default()
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        let host_res = oci::read_frame(&mut server).await.unwrap();
+        let Some(Body::HostResult(op)) = host_res.body else {
+            panic!("expected HostResult");
+        };
+        assert!(matches!(op.into_actr_result(), Err(ActrError::TimedOut)));
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session,
+                sequence: inv_seq,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"no-dep-call".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let mut guest = ExternalGuest::start_with_dependencies(
+        client,
+        service.clone(),
+        vec!["actr.call".into(), "actr.receive".into()],
+        gate,
+        deps,
+    )
+    .await
+    .unwrap();
+    let calls = Arc::new(tokio::sync::Mutex::new(0));
+    let ctx = ControlledCallContext {
+        inner: DummyContext::new(service)
+            .with_request_id("one")
+            .with_caller_id(peer),
+        delay: Duration::from_secs(5),
+        timeouts: Arc::default(),
+        calls: calls.clone(),
+    };
+    let reply = guest
+        .dispatch_with_verifier(env, &ctx, |_, _, _| Ok((claims.clone(), [11; 32])))
+        .await
+        .unwrap();
+    assert_eq!(reply, b"no-dep-call");
+    assert_eq!(*calls.lock().await, 0);
+    assert!(guest.connection.is_some());
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn single_rpc_timeout_keeps_connection_alive_and_isolates_late_frames() {
+    let (service, peer, claims, mut env, gate) = fixture();
+    env.timeout_ms = 200;
+    let (_, deps) = search_deps();
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let (rpc1_timed_out_tx, rpc1_timed_out_rx) = oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        acknowledge_start(&mut server, &expected_service).await;
+        // RPC 1 (seq 3): Guest holds off past the 200ms deadline.
+        let frame1 = oci::read_frame(&mut server).await.unwrap();
+        let session = frame1.session.clone();
+        let Some(Body::Invoke(inv1)) = frame1.body else {
+            panic!("expected Invoke 1");
+        };
+        assert_eq!(frame1.sequence, 3);
+        rpc1_timed_out_rx.await.unwrap();
+
+        // RPC 2 (seq 4): receives a late HostRequest for inv1, late InvokeResult
+        // for seq 3, then finally replies to seq 4.
+        let frame2 = oci::read_frame(&mut server).await.unwrap();
+        assert_eq!(frame2.sequence, 4);
+        assert!(matches!(frame2.body, Some(Body::Invoke(_))));
+
+        // Late HostRequest with expired inv1 token must return TimedOut without executing.
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: 1,
+                body: Some(Body::HostRequest(HostRequest {
+                    token: inv1.token.clone(),
+                    operation: HostOperation::Call as i32,
+                    alias: "search".into(),
+                    route: "actrium.websearch.v1.WebSearchService.Search".into(),
+                    ..Default::default()
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        let late_host_res = oci::read_frame(&mut server).await.unwrap();
+        assert_eq!(late_host_res.sequence, 1);
+        let Some(Body::HostResult(op)) = late_host_res.body else {
+            panic!("expected HostResult");
+        };
+        assert!(matches!(op.into_actr_result(), Err(ActrError::TimedOut)));
+
+        // Late InvokeResult for seq 3 must be discarded, not returned to RPC 2.
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: 3,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"stale-1".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Real InvokeResult for seq 4 completes RPC 2 cleanly.
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: 4,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"fresh-2".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+
+        // RPC 3 (seq 5): reusing the now-settled inv1 token must close the socket.
+        let frame3 = oci::read_frame(&mut server).await.unwrap();
+        assert_eq!(frame3.sequence, 5);
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session,
+                sequence: 2,
+                body: Some(Body::HostRequest(HostRequest {
+                    token: inv1.token,
+                    operation: HostOperation::Call as i32,
+                    alias: "search".into(),
+                    route: "actrium.websearch.v1.WebSearchService.Search".into(),
+                    ..Default::default()
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        let mut byte = [0; 1];
+        assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+    });
+    let mut guest = ExternalGuest::start_with_dependencies(
+        client,
+        service.clone(),
+        vec!["actr.call".into(), "actr.receive".into()],
+        gate,
+        deps,
+    )
+    .await
+    .unwrap();
+    let calls = Arc::new(tokio::sync::Mutex::new(0));
+    let ctx1 = ControlledCallContext {
+        inner: DummyContext::new(service)
+            .with_request_id("one")
+            .with_caller_id(peer),
+        delay: Duration::ZERO,
+        timeouts: Arc::default(),
+        calls: calls.clone(),
+    };
+    let err1 = guest
+        .dispatch_with_verifier(env.clone(), &ctx1, |_, _, _| Ok((claims.clone(), [11; 32])))
+        .await
+        .unwrap_err();
+    assert!(matches!(err1, ActrError::DeliveryUncertain { .. }));
+    assert!(guest.connection.is_some());
+    assert_eq!(guest.sequence, 4);
+    rpc1_timed_out_tx.send(()).unwrap();
+
+    let env2 = RpcEnvelope {
+        request_id: "two".into(),
+        timeout_ms: 2_000,
+        ..env.clone()
+    };
+    let ctx2 = ControlledCallContext {
+        inner: ctx1.inner.clone().with_request_id("two"),
+        delay: Duration::ZERO,
+        timeouts: Arc::default(),
+        calls: calls.clone(),
+    };
+    let reply2 = guest
+        .dispatch_with_verifier(env2, &ctx2, |_, _, _| Ok((claims.clone(), [11; 32])))
+        .await
+        .unwrap();
+    assert_eq!(reply2, b"fresh-2");
+    assert_eq!(*calls.lock().await, 0);
+    assert!(guest.connection.is_some());
+    assert!(guest.expired_invocations.is_empty());
+
+    let env3 = RpcEnvelope {
+        request_id: "three".into(),
+        timeout_ms: 2_000,
+        ..env
+    };
+    let ctx3 = ControlledCallContext {
+        inner: ctx1.inner.with_request_id("three"),
+        delay: Duration::ZERO,
+        timeouts: Arc::default(),
+        calls,
+    };
+    let err3 = guest
+        .dispatch_with_verifier(env3, &ctx3, |_, _, _| Ok((claims.clone(), [11; 32])))
+        .await
+        .unwrap_err();
+    assert!(matches!(err3, ActrError::DeliveryUncertain { .. }));
+    assert!(guest.connection.is_none());
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn unknown_invoke_result_sequence_still_closes_socket() {
+    let (service, peer, claims, env, gate) = fixture();
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let server_task = tokio::spawn(async move {
+        acknowledge_start(&mut server, &expected_service).await;
+        let frame = oci::read_frame(&mut server).await.unwrap();
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: frame.session,
+                sequence: 999,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(vec![1])))),
+            },
+        )
+        .await
+        .unwrap();
+        let mut byte = [0; 1];
+        assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+    });
+    let mut guest = ExternalGuest::start(client, service.clone(), vec![], gate)
+        .await
+        .unwrap();
+    let ctx = DummyContext::new(service)
+        .with_request_id("one")
+        .with_caller_id(peer);
+    let err = guest
+        .dispatch_with_verifier(env, &ctx, |_, _, _| Ok((claims.clone(), [11; 32])))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ActrError::DeliveryUncertain { .. }));
+    assert!(guest.connection.is_none());
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn timeout_unblocks_pending_host_request_and_closes_on_partial_write_or_overflow() {
+    let (service, _, _, _, gate) = fixture();
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let mut guest = ExternalGuest {
+        service: service.clone(),
+        gate: gate.clone(),
+        connection: Some(GuestConnection::new(client)),
+        token: vec![7; oci::SESSION_BYTES],
+        sequence: 4,
+        dependencies: BTreeMap::new(),
+        last_guest_sequence: Some(1),
+        expired_invocations: BTreeMap::new(),
+    };
+    let err = guest
+        .handle_dispatch_timeout(
+            "req-1".into(),
+            3,
+            vec![8; oci::SESSION_BYTES],
+            DispatchState {
+                invoke_sent: true,
+                reply_received: false,
+                write_in_progress: false,
+                pending_host_seq: Some(1),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ActrError::DeliveryUncertain { .. }));
+    assert!(guest.connection.is_some());
+    let host_res = oci::read_frame(&mut server).await.unwrap();
+    assert_eq!(host_res.sequence, 1);
+    let Some(Body::HostResult(op)) = host_res.body else {
+        panic!("expected HostResult");
+    };
+    assert!(matches!(op.into_actr_result(), Err(ActrError::TimedOut)));
+
+    // A timeout while writing must fail-closed because framing may be corrupted.
+    let _ = guest
+        .handle_dispatch_timeout(
+            "req-2".into(),
+            4,
+            vec![9; oci::SESSION_BYTES],
+            DispatchState {
+                invoke_sent: true,
+                reply_received: false,
+                write_in_progress: true,
+                pending_host_seq: None,
+            },
+        )
+        .await;
+    assert!(guest.connection.is_none());
+    let mut byte = [0; 1];
+    assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+
+    // Overflowing expired_invocations must also fail-closed.
+    let (client2, mut server2) = UnixStream::pair().unwrap();
+    let mut guest2 = ExternalGuest {
+        service,
+        gate,
+        connection: Some(GuestConnection::new(client2)),
+        token: vec![7; oci::SESSION_BYTES],
+        sequence: MAX_EXPIRED_INVOCATIONS as u64,
+        dependencies: BTreeMap::new(),
+        last_guest_sequence: None,
+        expired_invocations: (0..MAX_EXPIRED_INVOCATIONS as u64)
+            .map(|seq| (seq, vec![1; oci::SESSION_BYTES]))
+            .collect(),
+    };
+    let _ = guest2
+        .handle_dispatch_timeout(
+            "req-overflow".into(),
+            MAX_EXPIRED_INVOCATIONS as u64,
+            vec![2; oci::SESSION_BYTES],
+            DispatchState {
+                invoke_sent: true,
+                reply_received: false,
+                write_in_progress: false,
+                pending_host_seq: None,
+            },
+        )
+        .await;
+    assert!(guest2.connection.is_none());
+    assert_eq!(server2.read(&mut byte).await.unwrap(), 0);
 }
