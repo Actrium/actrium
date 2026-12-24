@@ -51,8 +51,13 @@ using namespace facebook::react;
 
 - (void)layOutList:(RCTScrollViewComponentView *)list
 {
+    [self layOutList:list contentSize:facebook::react::Size{300, 600}];
+}
+
+- (void)layOutList:(RCTScrollViewComponentView *)list contentSize:(facebook::react::Size)size
+{
     auto data = std::make_shared<ScrollViewState>();
-    data->contentBoundingRect = {{0, 0}, {300, 600}};
+    data->contentBoundingRect = {{0, 0}, size};
     auto state = std::make_shared<ScrollViewShadowNode::ConcreteState>(data, ShadowNodeFamily::Weak{});
 
     // Match Fabric's insert order. The content state arrives before the viewport layout.
@@ -60,7 +65,8 @@ using namespace facebook::react;
     LayoutMetrics layout = {};
     layout.frame = {{0, 0}, {300, 300}};
     [list updateLayoutMetrics:layout oldLayoutMetrics:EmptyLayoutMetrics];
-    RCTViewComponentView *content = [[RCTViewComponentView alloc] initWithFrame:NSMakeRect(16, 16, 268, 568)];
+    NSRect frame = NSMakeRect(16, 16, size.width - 32, size.height - 32);
+    RCTViewComponentView *content = [[RCTViewComponentView alloc] initWithFrame:frame];
     [list mountChildComponentView:content index:0];
 }
 
@@ -107,6 +113,76 @@ using namespace facebook::react;
     XCTAssertEqualWithAccuracy(after.y - before.y, 145, 0.01);
     XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 90, 0.01);
     XCTAssertEqualWithAccuracy(inner.reportedOffset.y, 55, 0.01);
+    [window close];
+}
+
+- (void)testVerticalWheelOverHorizontalContentScrollsOnlyTheOuterList
+{
+    OffsetRecordingScrollView *outer = [[OffsetRecordingScrollView alloc] initWithFrame:NSZeroRect];
+    NSWindow *window = [self mountList:outer];
+    OffsetRecordingScrollView *row = [[OffsetRecordingScrollView alloc] initWithFrame:NSZeroRect];
+    auto props = std::make_shared<ScrollViewProps>();
+    props->horizontal = true;
+    [row updateProps:props oldProps:[row props]];
+    [self layOutList:row contentSize:facebook::react::Size{600, 300}];
+    [outer mountChildComponentView:row index:1];
+    [window.contentView layoutSubtreeIfNeeded];
+
+    NSView *content = [outer hitTest:NSMakePoint(40, 100)];
+    XCTAssertTrue([content isDescendantOf:row.scrollView.documentView]);
+    XCTAssertTrue(ActriumScrollRendererContent(content, NSMakePoint(0, -90)));
+    XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 90, 0.01);
+    XCTAssertTrue(ActriumScrollRendererContent(row, NSMakePoint(-2, 30)));
+    XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 60, 0.01);
+    XCTAssertEqualWithAccuracy(row.reportedOffset.x, 0, 0.01);
+
+    XCTAssertTrue(ActriumScrollRendererContent(content, NSMakePoint(-50, -2)));
+    XCTAssertEqualWithAccuracy(row.reportedOffset.x, 50, 0.01);
+    XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 60, 0.01);
+
+    row.scrollView.scrollerStyle = NSScrollerStyleLegacy;
+    row.scrollView.hasHorizontalScroller = YES;
+    [row.scrollView tile];
+    XCTAssertTrue(ActriumScrollRendererContent(content, NSMakePoint(0, 30)));
+    XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 30, 0.01);
+    XCTAssertEqualWithAccuracy(row.reportedOffset.x, 50, 0.01);
+    XCTAssertEqualWithAccuracy(row.reportedOffset.y, 0, 0.01);
+    [window close];
+}
+
+- (void)testWheelOverContentThatFitsItsViewport
+{
+    OffsetRecordingScrollView *outer = [[OffsetRecordingScrollView alloc] initWithFrame:NSZeroRect];
+    NSWindow *window = [self mountList:outer];
+    RCTScrollViewComponentView *inner = [[RCTScrollViewComponentView alloc] initWithFrame:NSZeroRect];
+    [self layOutList:inner contentSize:facebook::react::Size{300, 300}];
+    [outer mountChildComponentView:inner index:1];
+    [window.contentView layoutSubtreeIfNeeded];
+    XCTAssertTrue(ActriumScrollRendererContent(inner, NSMakePoint(0, -30)));
+    XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 30, 0.01);
+    XCTAssertTrue(ActriumScrollRendererContent(inner, NSMakePoint(-30, -2)));
+    XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 30, 0.01);
+    [window close];
+}
+
+- (void)testSameAxisScrollStaysInTheInnerListAtItsBoundary
+{
+    OffsetRecordingScrollView *outer = [[OffsetRecordingScrollView alloc] initWithFrame:NSZeroRect];
+    NSWindow *window = [self mountList:outer];
+    OffsetRecordingScrollView *inner = [[OffsetRecordingScrollView alloc] initWithFrame:NSZeroRect];
+    [self layOutList:inner];
+    [outer mountChildComponentView:inner index:1];
+    [window.contentView layoutSubtreeIfNeeded];
+    XCTAssertTrue(ActriumScrollRendererContent(inner, NSMakePoint(0, -300)));
+    XCTAssertTrue(ActriumScrollRendererContent(inner, NSMakePoint(0, -50)));
+    XCTAssertEqualWithAccuracy(inner.reportedOffset.y, 300, 0.01);
+    XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 0, 0.01);
+
+    inner.scrollView.scrollEnabled = NO;
+    XCTAssertTrue(ActriumScrollRendererContent(inner, NSMakePoint(0, -50)));
+    XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 50, 0.01);
+    outer.scrollView.scrollEnabled = NO;
+    XCTAssertFalse(ActriumScrollRendererContent(inner, NSMakePoint(0, 50)));
     [window close];
 }
 
