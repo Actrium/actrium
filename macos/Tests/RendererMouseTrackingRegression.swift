@@ -65,6 +65,27 @@ struct RendererMouseTrackingRegression {
         checkScrollbarTracking(.overlay)
         checkScrollFrames()
         checkScrollMerging()
+        checkScrollMergingStopsAtTargetChange()
+    }
+
+    @MainActor
+    private static func checkScrollMergingStopsAtTargetChange() {
+        let step: RendererScrollFrames.Event = (.zero, NSPoint(x: 0, y: -5))
+        for count in [2, 3] {
+            var pending = ArraySlice(Array(repeating: step, count: count - 1))
+            let delta = RendererScrollFrames.mergedDelta(step, pending: &pending) { $0.y >= -5 }
+            precondition(delta == step.delta, "Do not merge across a nested scroll target")
+            precondition(pending.count == count - 1, "Leave rejected moves for the next hit test")
+        }
+
+        var pending: ArraySlice<RendererScrollFrames.Event> = [step, step]
+        var checked: [CGFloat] = []
+        let delta = RendererScrollFrames.mergedDelta(step, pending: &pending) {
+            checked.append($0.y)
+            return $0.y >= -10
+        }
+        precondition(checked == [-5, -10, -15], "Check each projected position once")
+        precondition(delta.y == -10 && pending.count == 1)
     }
 
     @MainActor
