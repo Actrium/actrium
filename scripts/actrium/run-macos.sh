@@ -7,9 +7,9 @@ die() {
   exit 1
 }
 
-if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
+print_usage() {
   cat <<'USAGE'
-Usage: scripts/actrium/run-macos.sh [--init]
+Usage: scripts/actrium/run-macos.sh [--init] [--manual-sign]
 
 Quit Actrium normally, rebuild and sign the macOS Debug app, and launch it.
 The Xcode renderer build phase regenerates the RN bundle.
@@ -25,14 +25,18 @@ ACTRIUM_LOG_ROOT   Directory for startup logs. Defaults to /tmp.
 
 Press Ctrl+C to stop collecting logs. Actrium stays open.
 USAGE
-  exit 0
-fi
+}
+
 initialize_dependencies=0
 manual_sign=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --init) initialize_dependencies=1 ;;
     --manual-sign) manual_sign=1 ;;
+    -h|--help)
+      print_usage
+      exit 0
+      ;;
     *) die "Usage: scripts/actrium/run-macos.sh [--init] [--manual-sign] [--help]" ;;
   esac
   shift
@@ -103,18 +107,20 @@ if [[ -n "$identity" ]]; then
   fi
 else
   printf 'Building Actrium Debug with Xcode automatic signing...\n'
-  if ! {
-    node "$repo_root/packages/actrium/scripts/patch-react-native-macos.js"
-    "$repo_root/scripts/actrium/filter-xcodebuild-output.sh" xcodebuild \
-      -workspace "$repo_root/macos/Actrium.xcworkspace" \
-      -scheme Actrium \
-      -configuration Debug \
-      -destination "platform=macOS,arch=$(uname -m)" \
-      -derivedDataPath "$derived_data" \
-      build
-  } > "$log_dir/build.log" 2>&1; then
+  if ! node "$repo_root/packages/actrium/scripts/patch-react-native-macos.js" > "$log_dir/build.log" 2>&1; then
     tail -40 "$log_dir/build.log" >&2
-    die "Actrium build failed. Full log: $log_dir/build.log"
+    die "React Native macOS patch failed. Full log: $log_dir/build.log"
+  fi
+  if ! "$repo_root/scripts/actrium/filter-xcodebuild-output.sh" xcodebuild \
+    -workspace "$repo_root/macos/Actrium.xcworkspace" \
+    -scheme Actrium \
+    -configuration Debug \
+    -destination "platform=macOS,arch=$(uname -m)" \
+    -derivedDataPath "$derived_data" \
+    -allowProvisioningUpdates \
+    build >> "$log_dir/build.log" 2>&1; then
+    tail -40 "$log_dir/build.log" >&2
+    die "Actrium build failed. Full log: $log_dir/build.log (if no local Development provisioning profile is available, retry with --manual-sign and IDENTITY_NAME)"
   fi
 fi
 if [[ ! -x "$app/Contents/MacOS/Actrium" || ! "$generated_bundle" -nt "$build_started" || \
