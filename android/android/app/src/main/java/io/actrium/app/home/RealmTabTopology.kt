@@ -88,7 +88,9 @@ internal class RealmTabTopology private constructor(
 
         /** Directed `publisher/name` pairs from a `host:tab.setActiveTopology` payload. */
         fun parseEdges(input: JSONObject): List<Pair<String, String>> {
-            val edges = input.optJSONArray("edges") ?: return emptyList()
+            val edges = requireNotNull(input.optJSONArray("edges")) {
+                "Expected directed pairs of publisher/name"
+            }
             return (0 until edges.length()).map { index ->
                 val pair = edges.optJSONArray(index)
                 require(pair != null && pair.length() == 2) {

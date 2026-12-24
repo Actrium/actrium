@@ -543,6 +543,7 @@ class RealmServiceInvoker(
             frontId = renderActrId(runtime.reference.actrId()),
             serviceId = renderActrId(runtime.target),
             kind = "rpc",
+            generation = runtime.generation,
             discoverProfileCandidates = { type ->
                 runtime.reference.discoverProfileCandidates(actrType(type), DISCOVERY_CANDIDATE_LIMIT)
             },
@@ -562,18 +563,56 @@ class RealmServiceInvoker(
     internal fun topology(tabId: String, frontRevision: String, profileJson: String): RealmTabTopology? =
         topologies.topology(tabId, frontRevision, profileJson)
 
-    /** Applies a Front's `host:tab.setActiveTopology` selection. */
-    internal fun selectTopology(
-        tabId: String,
-        frontRevision: String,
-        profileJson: String,
+    /**
+     * Applies a Front's `host:tab.setActiveTopology` selection once its staged
+     * revision is active. The Host publishes a committed candidate before the
+     * registry activates it, and activation clears the tab topology; applying
+     * earlier would let that cleanup erase the startup selection.
+     */
+    internal suspend fun selectTopology(
+        request: KeelCapabilityRequest,
         edges: List<Pair<String, String>>,
-    ): List<Pair<String, String>> =
-        topologies.select(tabId, frontRevision, profileJson, edges)
+    ): List<Pair<String, String>> {
+        awaitRequestRevisionActive(request)
+        val profileJson = request.profileJson
+            ?: error("The verified Realm metadata is unavailable")
+        check(isRequestRevisionCurrent(request)) {
+            "The Front changed before the topology was applied"
+        }
+        val active = topologies.select(request.tabId, request.frontRevision, profileJson, edges)
+        check(isRequestRevisionCurrent(request)) {
+            "The Front changed while the topology was applied"
+        }
+        return active
+    }
 
     /** The active edges of [tabId] at [frontRevision], or null before it exists. */
     internal fun activeEdges(tabId: String, frontRevision: String): List<Pair<String, String>>? =
         topologies.activeEdges(tabId, frontRevision)
+
+    /**
+     * Rejects a Verifier response whose runtime was replaced while the query
+     * was in flight (macOS `badgeAssurance` / Windows `BadgeAsync`).
+     */
+    internal fun confirmDiscoveryEndpoint(
+        tabId: String,
+        frontRevision: String,
+        endpoint: DiscoveryEndpoint,
+    ) {
+        check(frontRevisions.isCurrent(tabId, frontRevision)) {
+            "The Front changed while the Verifier replied"
+        }
+        val generation = runtimeGenerations[tabId] ?: 0L
+        val runtime = runtimes[tabId]?.takeIf { it.generation == generation }
+            ?: error("The Service connection changed while the Verifier replied")
+        check(
+            runtime.generation == endpoint.generation &&
+                renderActrId(runtime.reference.actrId()) == endpoint.frontId &&
+                renderActrId(runtime.target) == endpoint.serviceId,
+        ) {
+            "The Service connection changed while the Verifier replied"
+        }
+    }
 
     private suspend fun openDiscoveryRuntime(
         tabId: String,
@@ -607,6 +646,8 @@ class RealmServiceInvoker(
         val frontId: String,
         val serviceId: String,
         val kind: String,
+        /** Runtime generation the endpoint was opened at. */
+        val generation: Long,
         val discoverProfileCandidates: suspend (actrType: String) -> List<ActrId>,
         /** Managed binding lookup for indirect App Profile types. */
         val discoverProfileBinding: suspend (actrType: String) -> List<ActrId>,

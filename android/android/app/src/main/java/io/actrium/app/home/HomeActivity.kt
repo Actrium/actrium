@@ -165,18 +165,20 @@ class HomeActivity : AppCompatActivity() {
             },
             systemPageHandler = systemPageHandler,
             topologySelector = KeelCapabilityBroker.TopologySelector { request, edges, completion ->
-                try {
-                    val profileJson = request.profileJson
-                        ?: error("The verified Realm metadata is unavailable")
-                    realmServiceInvoker.selectTopology(request.tabId, request.frontRevision, profileJson, edges)
-                    onTopologyChanged(request.tabId, request.frontRevision)
-                    completion(KeelCapabilityResult.success())
-                } catch (e: Exception) {
-                    completion(
-                        KeelCapabilityResult.failure(
-                            e.message ?: "Could not select the application topology",
-                        ),
-                    )
+                lifecycleScope.launch {
+                    try {
+                        realmServiceInvoker.selectTopology(request, edges)
+                        onTopologyChanged(request.tabId, request.frontRevision)
+                        completion(KeelCapabilityResult.success())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        completion(
+                            KeelCapabilityResult.failure(
+                                e.message ?: "Could not select the application topology",
+                            ),
+                        )
+                    }
                 }
             },
             isFrontRevisionCurrent = ::isFrontRevisionLive,
@@ -269,6 +271,7 @@ class HomeActivity : AppCompatActivity() {
     private var assuranceTabId: String? = null
     private var assuranceFrontRevision: String? = null
     private var assurancePoll: Job? = null
+    private var assuranceExpiry: Job? = null
 
     /** True while the WebView's next history callback comes from a shell
      *  navigation or a back/forward traversal, not a new in-page branch. */
@@ -1556,6 +1559,8 @@ class HomeActivity : AppCompatActivity() {
         // The badge's Verifier polling only runs while the bar is on screen.
         assurancePoll?.cancel()
         assurancePoll = null
+        assuranceExpiry?.cancel()
+        assuranceExpiry = null
         assuranceTabId = null
         assuranceFrontRevision = null
         guestFileImporter.showVideosFor(null)
@@ -2044,30 +2049,55 @@ class HomeActivity : AppCompatActivity() {
         if (tab?.tabId == assuranceTabId && tab?.frontRevision == assuranceFrontRevision) return
         assurancePoll?.cancel()
         assurancePoll = null
+        assuranceExpiry?.cancel()
+        assuranceExpiry = null
         assuranceTabId = tab?.tabId
         assuranceFrontRevision = tab?.frontRevision
         val revision = tab?.frontRevision
         if (tab != null && revision != null) {
             assurancePoll = lifecycleScope.launch {
                 while (isActive) {
-                    // Apply an expiry that passed while the round was waiting.
-                    updateSecurityBadge()
                     val assurance = queryAssurance(tab, revision)
-                    if (assuranceTabId == tab.tabId && assuranceFrontRevision == revision) {
-                        if (assurance == null) {
-                            assuranceVerdicts.remove(tab.tabId)
-                        } else {
-                            assuranceVerdicts[tab.tabId] = AssuranceVerdict(revision, assurance)
-                        }
-                        updateSecurityBadge()
+                    if (assuranceTabId != tab.tabId || assuranceFrontRevision != revision) {
+                        return@launch
                     }
-                    val now = System.currentTimeMillis()
-                    val untilExpiry = assurance?.nextExpiry(now)?.minus(now) ?: ASSURANCE_POLL_MS
-                    delay(untilExpiry.coerceIn(1L, ASSURANCE_POLL_MS))
+                    if (assurance == null) {
+                        assuranceVerdicts.remove(tab.tabId)
+                        assuranceExpiry?.cancel()
+                        assuranceExpiry = null
+                    } else {
+                        assuranceVerdicts[tab.tabId] = AssuranceVerdict(revision, assurance)
+                        scheduleAssuranceExpiry(tab.tabId, revision)
+                    }
+                    updateSecurityBadge()
+                    delay(ASSURANCE_POLL_MS)
                 }
             }
         }
         updateSecurityBadge()
+    }
+
+    /**
+     * Re-evaluates the cached round at the earliest endpoint expiry, without
+     * querying. The 10s Verifier poll normally refreshes first; this only
+     * downgrades the badge when a refresh stalls or fails.
+     */
+    private fun scheduleAssuranceExpiry(tabId: String, frontRevision: String) {
+        assuranceExpiry?.cancel()
+        assuranceExpiry = lifecycleScope.launch {
+            while (isActive) {
+                val assurance = assuranceVerdicts[tabId]
+                    ?.takeIf { it.frontRevision == frontRevision }
+                    ?.assurance ?: return@launch
+                val now = System.currentTimeMillis()
+                val next = assurance.nextExpiry(now) ?: return@launch
+                delay((next - now).coerceAtLeast(1L))
+                if (assuranceTabId != tabId || assuranceFrontRevision != frontRevision) {
+                    return@launch
+                }
+                updateSecurityBadge()
+            }
+        }
     }
 
     /**
@@ -2076,10 +2106,17 @@ class HomeActivity : AppCompatActivity() {
      * Windows `ActrBadgeMonitor` on `TopologyChanged`).
      */
     private fun onTopologyChanged(tabId: String, frontRevision: String) {
-        assuranceVerdicts.remove(tabId)
+        assuranceVerdicts[tabId]
+            ?.takeIf { it.frontRevision == frontRevision }
+            ?.let { assuranceVerdicts.remove(tabId) }
         realmDiscovery.topologyChanged(tabId, frontRevision)
-        if (assuranceTabId == tabId) {
-            restartAssurancePoll()
+        val displayed = displayedTab()
+        if (displayed?.tabId == tabId && displayed.frontRevision == frontRevision) {
+            if (assuranceTabId == tabId && assuranceFrontRevision == frontRevision) {
+                restartAssurancePoll()
+            } else {
+                syncAssurance()
+            }
         } else {
             updateSecurityBadge()
         }
@@ -2087,13 +2124,14 @@ class HomeActivity : AppCompatActivity() {
 
     /**
      * A Service reconnect invalidates one badge round (Windows
-     * `ActrBadgeMonitor.OnReconnect`): the cached verdict is dropped and the
-     * tab is queried again immediately.
+     * `ActrBadgeMonitor.OnReconnect`) and tells an open Discovery page to drop
+     * its stale connection (`sourceChanged`).
      */
     private fun onServiceReconnect(tabId: String) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             assuranceVerdicts.remove(tabId)
+            realmDiscovery.sourceChanged(tabId)
             if (assuranceTabId == tabId) restartAssurancePoll() else updateSecurityBadge()
         }
     }
@@ -2101,6 +2139,8 @@ class HomeActivity : AppCompatActivity() {
     private fun restartAssurancePoll() {
         assurancePoll?.cancel()
         assurancePoll = null
+        assuranceExpiry?.cancel()
+        assuranceExpiry = null
         assuranceTabId = null
         assuranceFrontRevision = null
         syncAssurance()
@@ -2156,6 +2196,9 @@ class HomeActivity : AppCompatActivity() {
             val response = withContext(Dispatchers.IO) {
                 endpoint.applicationAssurance(endpoint.frontId, endpoint.serviceId, dependencyIds.sorted())
             }
+            // A hard rebind or a replaced runtime must not publish a verdict
+            // for the previous Front/Service connection.
+            realmServiceInvoker.confirmDiscoveryEndpoint(tab.tabId, frontRevision, endpoint)
             val json = response.valueJson ?: return null
             RealmAssurance.parse(
                 json = json,

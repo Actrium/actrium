@@ -68,7 +68,8 @@ class RealmTabTopologyTest {
                 )
             }.isFailure,
         )
-        assertEquals(emptyList<Pair<String, String>>(), RealmTabTopology.parseEdges(JSONObject()))
+        // A malformed payload must not silently deactivate every edge.
+        assertTrue(runCatching { RealmTabTopology.parseEdges(JSONObject()) }.isFailure)
         assertNull(RealmTabTopology.fromProfile("{}"))
         assertNull(RealmTabTopology.fromProfile("not json"))
     }

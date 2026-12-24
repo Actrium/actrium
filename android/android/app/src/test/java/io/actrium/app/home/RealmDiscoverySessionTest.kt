@@ -88,6 +88,8 @@ class RealmDiscoverySessionTest {
 
         fun topologyChanged(sourceTabId: String, bindingId: String) =
             session.topologyChanged(sourceTabId, bindingId)
+
+        fun sourceChanged(sourceTabId: String) = session.sourceChanged(sourceTabId)
     }
 
     @Test
@@ -354,6 +356,19 @@ class RealmDiscoverySessionTest {
 
         val failure = failureJson(harness.handle("discoveryAssurance", scope("6")))
         assertEquals(RealmDiscoverySession.CODE_CHANGED, failure.getString("code"))
+    }
+
+    @Test
+    fun `a source reconnect refreshes only the bound Discovery page`() {
+        val harness = harness()
+        json(harness.handle("discoveryGraph", graphInput("binding-a", 7)))
+        harness.published.clear()
+
+        harness.sourceChanged("tab-a")
+        assertEquals("tab-a", harness.published.single().getString("sourceChanged"))
+        // Another source tab's reconnect must not reload this graph.
+        harness.sourceChanged("tab-b")
+        assertEquals(1, harness.published.size)
     }
 
     @Test

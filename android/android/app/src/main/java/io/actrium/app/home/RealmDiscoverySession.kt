@@ -218,6 +218,20 @@ class RealmDiscoverySession(
         }
     }
 
+    /**
+     * Tells every open Discovery page bound to [sourceTabId] that its
+     * authenticated connection changed, so it drops the stale snapshot
+     * (Windows `ActrDiscoverySession.Refresh` / macOS reconnect watch).
+     */
+    fun sourceChanged(sourceTabId: String) {
+        val payload = JSONObject().put("sourceChanged", sourceTabId).toString()
+        states.forEach { (discoveryTabId, state) ->
+            if (state.source.tabId == sourceTabId) {
+                publish(discoveryTabId, payload)
+            }
+        }
+    }
+
     private suspend fun listTabs(discoveryTabId: String): JSONArray {
         requireDiscoveryTab(discoveryTabId)
         mutex.withLock { states.remove(discoveryTabId) }
