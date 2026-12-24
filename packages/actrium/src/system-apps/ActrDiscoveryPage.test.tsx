@@ -732,7 +732,8 @@ test('a profile without a connection keeps cycles and never authenticates candid
   expect(texts()).toContain('back');
   expect(texts()).not.toContain('Authenticated channel');
   await tap('node-candidate');
-  expect(texts()).toContain('Primary Service');
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes('"role": "Primary Service"'))).toBe(true);
   await tap('inspect-app');
   expect(texts()).toContain('Application details');
 });
@@ -811,10 +812,9 @@ test('the outer view shows only names, colors and controls, with metadata in the
     expect(texts()).not.toContain(field);
   }
   await tap('inspect-app');
+  expect(texts()).toContain('provider.example/first@42');
   expect(texts()).toContain('Raw JSON');
-  for (const field of ['first@localhost', 'provider.example', '42']) {
-    expect(texts()).not.toContain(field);
-  }
+  expect(texts()).not.toContain('first@localhost');
   await press('Raw JSON');
   expect(texts().some(text => text.includes('"applicationId": "first@localhost"'))).toBe(true);
   expect(texts().some(text => text.includes('"provider": "provider.example"'))).toBe(true);
@@ -1346,6 +1346,21 @@ test('node details show friendly capability descriptions and move raw metadata a
       ...bridge,
       discover: async (...args) => {
         const snapshot = await bridge.discover(...args);
+        snapshot.app = {
+          displayName: 'Safe Chat',
+          applicationTemplateId: 'safe-chat',
+          providerId: 'afp-dev.askaway.chat',
+          profileSequence: '1',
+        };
+        snapshot.packages[1] = {
+          ...snapshot.packages[1],
+          displayName: 'AI Assistant',
+          actrType: 'afp-dev.askaway.chat/responses-container-qwen-search@0.1.2',
+        };
+        snapshot.instances[1] = {
+          ...snapshot.instances[1],
+          actrType: 'afp-dev.askaway.chat/responses-container-qwen-search@0.1.2',
+        };
         snapshot.packages[2] = {
           reference: 'search',
           actrType: 'afp-dev.askaway.chat/web-search-container@0.1.2',
@@ -1357,7 +1372,7 @@ test('node details show friendly capability descriptions and move raw metadata a
           limitReached: false,
           managedBinding: true,
         };
-        snapshot.activeEdges = [['Front', 'Echo']];
+        snapshot.activeEdges = [['Front', 'afp-dev.askaway.chat/responses-container-qwen-search']];
         return snapshot;
       },
       getApplicationAssurance: async scope => ({
@@ -1379,10 +1394,22 @@ test('node details show friendly capability descriptions and move raw metadata a
     }} />);
   });
   await press('First app');
+  await tap('inspect-app');
+  expect(texts()).toContain('Application details');
+  expect(texts()).toContain('Safe Chat');
+  expect(texts()).toContain('afp-dev.askaway.chat/safe-chat@1');
+
+  // When displayName is provided on a package, show displayName + publisher/name@version.
+  await tap('node-' + service);
+  expect(texts()).toContain('Actr details');
+  expect(texts()).toContain('AI Assistant');
+  expect(texts()).toContain('afp-dev.askaway.chat/responses-container-qwen-search@0.1.2');
+
+  // When displayName is omitted, fall back to the package name + publisher/name@version.
   await tap('node-search-instance');
   expect(texts()).toContain('Actr details');
   expect(texts()).toContain('web-search-container');
-  expect(texts()).toContain('Service · 0.1.2');
+  expect(texts()).toContain('afp-dev.askaway.chat/web-search-container@0.1.2');
   expect(texts()).toContain('Does not meet the current privacy policy.');
   expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
   expect(texts()).toContain('• Can copy content to your system clipboard');
@@ -1390,7 +1417,7 @@ test('node details show friendly capability descriptions and move raw metadata a
   expect(texts()).toContain('Raw JSON');
   for (const hidden of [
     'More info', 'Publisher', 'Package', 'Topology', 'Discovery',
-    'ActrId', 'Valid until', 'search-instance', 'afp-dev.askaway.chat/web-search-container@0.1.2',
+    'ActrId', 'Valid until', 'search-instance',
   ]) {
     expect(texts()).not.toContain(hidden);
   }

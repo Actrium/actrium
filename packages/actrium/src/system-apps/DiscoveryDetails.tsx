@@ -37,9 +37,13 @@ function packageName(item: DiscoveredPackage) {
   return parseActrType(item.actrType).name || item.reference;
 }
 
+function packageDisplayName(item: DiscoveredPackage) {
+  return item.displayName?.trim() || packageName(item);
+}
+
 function nodeTitle(item: DiscoveredPackage, id?: string) {
-  const name = packageName(item);
-  if (!id && item.shared) return item.reference;
+  const name = packageDisplayName(item);
+  if (!id && item.shared) return item.displayName?.trim() || item.reference;
   if (item.instances.length > 1 && id) {
     const index = item.instances.findIndex(instance => instance.id === id);
     if (index >= 0) return `${name} · ${index + 1}`;
@@ -47,10 +51,28 @@ function nodeTitle(item: DiscoveredPackage, id?: string) {
   return name;
 }
 
+function applicationIdentitySubtitle(snapshot: DiscoverySnapshot, title: string): string | undefined {
+  const { app, realm } = snapshot;
+  const at = realm.indexOf('@');
+  const realmId = at >= 0 ? realm.slice(0, at) : realm;
+  const realmDomain = at >= 0 ? realm.slice(at + 1) : '';
+  const provider = app?.providerId?.trim() || realmDomain;
+  const identifier = app?.applicationTemplateId?.trim() || realmId;
+  const sequence = app?.profileSequence?.trim();
+  const base = provider && identifier ? `${provider}/${identifier}` : (identifier || provider);
+  if (!base) return undefined;
+  const formatted = sequence ? `${base}@${sequence}` : base;
+  return formatted !== title ? formatted : undefined;
+}
+
 function headerMeta(props: Props): { eyebrow: string; heading: string; subtitle?: string } {
-  const { selection, packages, title } = props;
+  const { selection, snapshot, packages, title } = props;
   if (selection.kind === 'Overview') {
-    return { eyebrow: 'Application details', heading: title };
+    return {
+      eyebrow: 'Application details',
+      heading: title,
+      subtitle: applicationIdentitySubtitle(snapshot, title),
+    };
   }
   if (selection.kind === 'Links') {
     return { eyebrow: 'Connection details', heading: 'Multiple connections' };
@@ -60,7 +82,7 @@ function headerMeta(props: Props): { eyebrow: string; heading: string; subtitle?
     const target = packages.find(item => item.reference === selection.target);
     return {
       eyebrow: 'Connection details',
-      heading: `${source ? packageName(source) : selection.source} → ${target ? packageName(target) : selection.target}`,
+      heading: `${source ? packageDisplayName(source) : selection.source} → ${target ? packageDisplayName(target) : selection.target}`,
     };
   }
   if (selection.kind === 'Candidate') {
@@ -68,11 +90,11 @@ function headerMeta(props: Props): { eyebrow: string; heading: string; subtitle?
   }
   const item = packages.find(pkg => pkg.reference === selection.reference);
   if (!item) return { eyebrow: 'Actr details', heading: selection.reference };
-  const { version } = parseActrType(item.actrType);
+  const baseHeading = packageDisplayName(item);
   return {
     eyebrow: 'Actr details',
     heading: nodeTitle(item, selection.id),
-    subtitle: [item.role ?? 'Service', version].filter(Boolean).join(' · '),
+    subtitle: item.actrType !== baseHeading ? item.actrType : undefined,
   };
 }
 
@@ -213,6 +235,7 @@ function buildRawPayload(props: Props, evidence?: AssuranceEvidence) {
     return {
       application: {
         name: title,
+        applicationTemplateId: app?.applicationTemplateId ?? null,
         applicationId: snapshot.realm,
         provider: app?.providerId ?? null,
         profileSequence: app?.profileSequence ?? null,
@@ -244,6 +267,7 @@ function buildRawPayload(props: Props, evidence?: AssuranceEvidence) {
     const { instance, source, missing } = nodeDiscoveryState(props, item);
     return {
       actr: {
+        displayName: item.displayName ?? null,
         package: item.reference,
         version: item.actrType.split('@')[1] ?? null,
         role: item.role ?? 'Service',
