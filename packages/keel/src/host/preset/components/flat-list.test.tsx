@@ -3,6 +3,8 @@ import React from 'react';
 import { Text } from 'react-native';
 import { act, create } from 'react-test-renderer';
 import type { ScrollRequest } from '../../../shared/style-types';
+import { Receiver } from '../../receiver';
+import { ComponentRegistry } from '../../registry';
 
 const nativeComponents = { ...await import('react-native') };
 const nativeListTag = 'FlatList' as unknown as typeof nativeComponents.FlatList;
@@ -715,6 +717,115 @@ async function mountHistory(ids: string[], following = true) {
     },
   };
 }
+
+test('macOS keeps the same message in view across a prepend and falls back if it disappears', async () => {
+  const ids = Array.from({ length: 200 }, (_, i) => String(i));
+  const history = await mountHistory(ids, false);
+  try {
+    const older = Array.from({ length: 90 }, (_, i) => 'older-' + i);
+    await history.update([...older, ...ids]);
+    expect(history.requests.at(-1)).toContain('196');
+    expect(history.requests.at(-1)).not.toContain('106');
+    const replacement = Array.from({ length: 400 }, (_, i) => 'replacement-' + i);
+    await history.update(replacement);
+    expect(history.requests.at(-1)).toContain('replacement-286');
+    expect(history.scrollToEnd).toHaveBeenCalledTimes(1);
+  } finally {
+    await history.close();
+  }
+});
+
+function receiverList(nativeEndFollowing: boolean, hasTail: boolean) {
+  const events: string[] = [];
+  const registry = new ComponentRegistry();
+  registry.register('FlatList', FlatList);
+  const receiver = new Receiver(registry, () => {}, () => {});
+  const props = (id: string) => ({
+    rowIds: [id], renderedRowIds: hasTail ? [id] : [], nativeEndFollowing, initialScrollPosition: 'end',
+    onRenderRows: (ids: string[]) => events.push('requested', ...ids),
+    onInitialScrollComplete: () => events.push('ready', id),
+  });
+  receiver.applyBatch({ version: 1, batchId: 1, operations: [
+    { op: 'CREATE', type: 'FlatList', id: 1, props: props('a') },
+    { op: 'CREATE', type: '__TEXT__', id: 2, props: { text: 'A' } },
+    { op: 'APPEND', id: 0, parentId: 0, childId: 1 },
+  ] });
+  registry.register('Text', () => null);
+  const showTail = () => receiver.applyBatch({ version: 1, batchId: hasTail ? 2 : 4, operations: [
+    { op: 'UPDATE', id: 1, props: { renderedRowIds: ['a'] } },
+    { op: 'APPEND', id: 1, parentId: 1, childId: 2 },
+  ] });
+  if (hasTail) showTail();
+  return {
+    events,
+    showTail,
+    render: () => receiver.render() as React.ReactElement,
+    replace() {
+      receiver.applyBatch({ version: 1, batchId: 3, operations: [
+        { op: 'UPDATE', id: 1, props: props('b') },
+        { op: 'UPDATE', id: 1, props: props('a') },
+      ] });
+    },
+  };
+}
+
+test('virtual rows retry a rejected mount request even if the mounted IDs did not change', async () => {
+  const guest = receiverList(false, false);
+  const obsolete = guest.render();
+  guest.replace();
+  let list: ReturnType<typeof create>;
+  mountedIndexes = [0];
+  try {
+    await act(async () => { list = create(obsolete); });
+    expect(guest.events).toEqual([]);
+    await act(async () => { list.update(guest.render()); });
+    expect(guest.events).toEqual(['requested', 'a']);
+  } finally {
+    await act(async () => { list?.unmount(); });
+    mountedIndexes = [];
+  }
+});
+
+test.each([[true, true], [false, true], [true, false]] as const)(
+  'a skipped list replacement retries initial delivery after commit (native %s, tail %s)', async (native, hasTail) => {
+    const frames = animationFrames();
+    const guest = receiverList(native, hasTail);
+    let list: ReturnType<typeof create>;
+    mountedIndexes = [0];
+    const view = () => native
+      ? list.root.findAll(n => typeof n.type === 'string' && n.props.nativeID === 'keel-history')[0]!
+      : list.root.findByType(nativeListTag);
+    try {
+      await act(async () => {
+        list = create(guest.render(), { createNodeMock: () => ({ scrollToEnd() {}, scrollToOffset() {} }) });
+      });
+      await act(async () => {
+        view().props.onLayout({ nativeEvent: { layout: { width: 600, height: 700 } } });
+        view().props.onContentSizeChange(600, 180);
+        guest.replace();
+        frames.flush();
+      });
+      expect(guest.events).not.toContain('ready');
+      expect(view().props.pointerEvents).toBe('none');
+      await act(async () => { list.update(guest.render()); });
+      if (!hasTail) {
+        expect(guest.events).toEqual(['requested', 'a']);
+        expect(view().props.pointerEvents).toBe('none');
+        guest.showTail();
+        await act(async () => { list.update(guest.render()); });
+      }
+      await act(async () => { frames.flush(); });
+      expect(guest.events).toEqual(['requested', 'a', 'ready', 'a']);
+      expect(view().props.pointerEvents).toBeUndefined();
+      await act(async () => { frames.flush(); });
+      expect(guest.events).toHaveLength(4);
+    } finally {
+      await act(async () => { list?.unmount(); });
+      mountedIndexes = [];
+      frames.restore();
+    }
+  }
+);
 
 test('macOS waits for populated history before completing the initial scroll', async () => {
   const history = await mountHistory([]);

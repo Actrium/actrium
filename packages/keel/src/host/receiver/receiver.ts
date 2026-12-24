@@ -19,6 +19,7 @@ import {
   type SerializedError,
   type SerializedFunction,
 } from '../types';
+import { skippedRowCallback } from './row-callback';
 import { AttributionTracker } from './stats';
 import {
   type ReceiverApplyStats,
@@ -836,7 +837,10 @@ export class Receiver {
     // A stream update can release callback IDs before React commits the new
     // list. Losing a window request leaves a gap, and losing the last scroll
     // event prevents the Guest from resuming end following.
-    const callbacks: Record<string, (...args: ReviewedUnknown[]) => void> = {};
+    const callbacks: Record<
+      string,
+      (...args: ReviewedUnknown[]) => undefined | typeof skippedRowCallback
+    > = {};
     for (const name of [
       'onRenderRows',
       'onScroll',
@@ -847,19 +851,23 @@ export class Receiver {
     ]) {
       if (typeof node.props[name] !== 'function') continue;
       callbacks[name] = (...args) => {
-        if (this.nodeMap.get(node.id) !== node) return;
+        if (this.nodeMap.get(node.id) !== node) return skippedRowCallback;
         const current = this.rowGenerations.get(node);
-        if (!current) return;
+        if (!current) return skippedRowCallback;
         if (name === 'onRenderRows') {
           const ids = args[0];
-          if (!Array.isArray(ids) || (!ids.length && current !== live)) return;
+          if (!Array.isArray(ids) || (!ids.length && current !== live)) return skippedRowCallback;
           for (const id of ids) {
-            if (typeof id !== 'string' || !live.has(id) || live.get(id) !== current.get(id)) return;
+            if (typeof id !== 'string' || !live.has(id) || live.get(id) !== current.get(id))
+              return skippedRowCallback;
           }
-        } else if (current !== live) return;
-        if (name === 'onRowLayout' && (typeof args[0] !== 'string' || !live.has(args[0]))) return;
+        } else if (current !== live) return skippedRowCallback;
+        if (name === 'onRowLayout' && (typeof args[0] !== 'string' || !live.has(args[0])))
+          return skippedRowCallback;
         const callback = node.props[name];
-        if (typeof callback === 'function') callback(...args);
+        if (typeof callback !== 'function') return skippedRowCallback;
+        callback(...args);
+        return undefined;
       };
     }
     return callbacks;

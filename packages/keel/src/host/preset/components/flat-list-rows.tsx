@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import type { LayoutEvent, ScrollEvent, ScrollRequest } from '../../../shared/style-types';
+import { skippedRowCallback } from '../../receiver/row-callback';
 
 type NativeProps = FlatListProps<string>;
 type NativeList = FlatList<string>;
@@ -109,7 +110,7 @@ function useRenderRows({ onRenderRows, rowIds, initialScrollPosition }: RowsFlat
   const mounted = React.useRef<MountedRows>(new Map());
   const callback = React.useRef<(() => void) | undefined>(undefined);
   const pending = React.useRef(false);
-  const previous = React.useRef<string[]>([]);
+  const previous = React.useRef<string[] | undefined>([]);
   const schedule = React.useCallback(() => {
     if (pending.current) return;
     pending.current = true;
@@ -122,15 +123,11 @@ function useRenderRows({ onRenderRows, rowIds, initialScrollPosition }: RowsFlat
   React.useLayoutEffect(() => {
     callback.current = () => {
       const ids = requestedRows(mounted.current, history);
-      if (
-        ids.length === previous.current.length &&
-        ids.every((id, i) => id === previous.current[i])
-      )
-        return;
-      previous.current = ids;
-      onRenderRows(ids);
+      const last = previous.current;
+      if (ids.length === last?.length && ids.every((id, i) => id === last[i])) return;
+      previous.current = Object.is(onRenderRows(ids), skippedRowCallback) ? undefined : ids;
     };
-    if (history && mounted.current.size) schedule();
+    if (!previous.current || (history && mounted.current.size)) schedule();
     return () => {
       callback.current = undefined;
     };
@@ -351,15 +348,17 @@ function useEndPosition(
     const offset = Math.max(0, content - viewport);
     scrollToMeasuredEnd(list.current, offset, position.hidden);
     if (position.hidden) {
+      const result = props.onInitialScrollComplete?.({ x: 0, y: offset });
+      if (Object.is(result, skippedRowCallback)) return;
       size.current.offset = offset;
       setPosition({ ...position, hidden: false });
-      props.onInitialScrollComplete?.({ x: 0, y: offset });
     }
   });
 
   React.useLayoutEffect(() => {
+    // A new commit can restore delivery without changing the tail ID.
     if (position.hidden && readyForEnd) schedule();
-  }, [position.hidden, readyForEnd, schedule]);
+  });
   React.useLayoutEffect(() => {
     if (props.scrollToEndOnLayout) size.current.scrolledAway = false;
     else size.current.pendingEndId = undefined;
@@ -536,9 +535,20 @@ type HistoryScroll = React.ComponentRef<typeof ScrollView> & {
   getNativeScrollRef?: () => React.ComponentRef<typeof View> | null;
 };
 
-type HistoryWindow = { first: number; index: number; count: number; rows: string[] };
+type HistoryWindow = {
+  first: number;
+  index: number;
+  count: number;
+  rows: string[];
+  pending?: boolean;
+};
 
-function useHistoryRange(props: RowsFlatListProps) {
+function requestHistoryRows(window: HistoryWindow, send: RowsFlatListProps['onRenderRows']) {
+  window.pending = Object.is(send(window.rows), skippedRowCallback);
+  return !window.pending;
+}
+
+function useHistoryRange(props: RowsFlatListProps, layout: HistoryLayout) {
   const { rowIds: ids, onRenderRows, scrollToEndOnLayout } = props;
   const previous = React.useRef<HistoryWindow | undefined>(undefined);
   // A short list can grow without moving the native scroll offset. Keep the
@@ -551,25 +561,35 @@ function useHistoryRange(props: RowsFlatListProps) {
       return;
     }
     const { first, index, count, rows } = current;
-    if (count === ids.length && rows.every((id, i) => ids[first + i] === id)) return;
-    const next = scrollToEndOnLayout ? index + ids.length - count : index;
+    if (count === ids.length && rows.every((id, i) => ids[first + i] === id)) {
+      if (current.pending) requestHistoryRows(current, onRenderRows);
+      return;
+    }
+    const anchorId = rows[index - first]!;
+    const next = scrollToEndOnLayout
+      ? index + ids.length - count
+      : (layout.positions.get(anchorId) ?? index);
     const anchor = Math.min(ids.length - 1, Math.max(0, next));
     const start = Math.max(0, anchor - historyRadius);
     const replacement = ids.slice(start, anchor + historyRadius);
     previous.current = { first: start, index: anchor, count: ids.length, rows: replacement };
-    if (rows.length !== replacement.length || rows.some((id, i) => replacement[i] !== id))
-      onRenderRows(replacement);
-  }, [ids, onRenderRows, scrollToEndOnLayout]);
+    if (
+      current.pending ||
+      rows.length !== replacement.length ||
+      rows.some((id, i) => replacement[i] !== id)
+    )
+      requestHistoryRows(previous.current, onRenderRows);
+  }, [ids, layout, onRenderRows, scrollToEndOnLayout]);
   return previous;
 }
 
 function useHistoryWindow(props: RowsFlatListProps, layout: HistoryLayout) {
   const { rowIds: ids, onRenderRows } = props;
-  const previous = useHistoryRange(props);
+  const previous = useHistoryRange(props, layout);
   const style = StyleSheet.flatten(props.contentContainerStyle);
   const padding = style?.paddingBottom ?? style?.paddingVertical ?? style?.padding;
   return (y: number, content: number) => {
-    if (!ids.length) return;
+    if (!ids.length) return false;
     // The offset and content size come from the same native event. Measuring
     // from the tail tolerates a pending layout change above the viewport.
     const remaining = content - y - (typeof padding === 'number' ? padding : 0);
@@ -587,7 +607,7 @@ function useHistoryWindow(props: RowsFlatListProps, layout: HistoryLayout) {
       window.every((id, i) => ids[start + i] === id)
     ) {
       current.index = index;
-      return;
+      return !current.pending;
     }
     // Spread prefetch over frames while there is a reserve on each side.
     // Near an edge or after a jump, restore the full window immediately.
@@ -598,7 +618,7 @@ function useHistoryWindow(props: RowsFlatListProps, layout: HistoryLayout) {
       : index + historyRadius;
     const next = ids.slice(first, end);
     previous.current = { first, index, count: ids.length, rows: next };
-    onRenderRows(next);
+    return requestHistoryRows(previous.current, onRenderRows);
   };
 }
 
@@ -707,7 +727,7 @@ function useHistoryPosition(
   list: React.RefObject<HistoryScroll | null>,
   size: ListSize,
   rows: Map<string, React.ReactNode>,
-  refresh: (y: number, content: number) => void
+  refresh: (y: number, content: number) => boolean
 ) {
   const last = props.rowIds.at(-1);
   const hasTail = last !== undefined && rows.has(last);
@@ -725,18 +745,18 @@ function useHistoryPosition(
     // mount or a new explicit request, never replay an old content size.
     if (ready && !pending) return;
     const target = ready && pending ? req.target : 'end';
-    if (pending) request.current = req.id;
     if (target !== 'end' && !Number.isFinite(target)) return;
     if (pending && typeof req.animated !== 'undefined' && typeof req.animated !== 'boolean') return;
     const y = target === 'end' ? Math.max(0, size.content - size.viewport) : Math.max(0, target);
+    if (!refresh(y, size.content)) return;
+    if (pending) request.current = req.id;
     size.offset = y;
     const animated = !!(ready && pending && req.animated);
     if (target === 'end') list.current.scrollToEnd({ animated });
     else list.current.scrollTo({ y, animated });
-    refresh(y, size.content);
     if (!ready) {
-      setReady(true);
-      props.onInitialScrollComplete?.({ x: 0, y });
+      const result = props.onInitialScrollComplete?.({ x: 0, y });
+      if (!Object.is(result, skippedRowCallback)) setReady(true);
     }
   });
   React.useLayoutEffect(() => {
@@ -747,7 +767,7 @@ function useHistoryPosition(
     }
     if ((!ready && hasTail) || (props.scrollRequest && props.scrollRequest.id > request.current))
       position();
-  }, [position, props.scrollRequest, ready, size, last, hasTail]);
+  });
   return { ready, position };
 }
 
