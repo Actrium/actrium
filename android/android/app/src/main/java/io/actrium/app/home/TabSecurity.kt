@@ -152,6 +152,9 @@ internal class RealmAssurance private constructor(
  * row (macOS `Tab.securityBadgeState` and `BrowserViewModel.openDiscovery`).
  */
 internal object TabSecurityPolicy {
+    fun showsAddressSecurity(address: String?, showingErrorPage: Boolean): Boolean =
+        !showingErrorPage && !address.isNullOrBlank() && AddressEntry.parse(address) !is AddressEntry.System
+
 
     /**
      * The badge verdict for the tab whose address is [address], with

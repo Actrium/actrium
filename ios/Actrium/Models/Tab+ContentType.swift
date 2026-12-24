@@ -1,6 +1,10 @@
 import Foundation
 
 extension Tab {
+    var showsAddressSecurity: Bool {
+        url != nil && systemTabType == nil
+    }
+
     /// True when this tab renders an ordinary web page (http/https) in a
     /// `WKWebView` instead of the React Native guest runtime.
     ///

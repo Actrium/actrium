@@ -7,7 +7,7 @@ internal static partial class Program
     private static async Task VerifyTabBadgeAsync(Form form, BrowserTab tab)
     {
         await Task.Delay(350);
-        VerifyHomeBadge(form, tab);
+        VerifySystemPageBadge(form, tab);
         VerifyActiveBadgeLayout(form, tab);
         VerifyInactiveBadgeRepaint();
         VerifySecurityOwnership();
@@ -17,7 +17,7 @@ internal static partial class Program
         Console.WriteLine("[ok] Active tab capsule, address layout, hit testing and expiry");
     }
 
-    private static void VerifyHomeBadge(Form form, BrowserTab tab)
+    private static void VerifySystemPageBadge(Form form, BrowserTab tab)
     {
         var toolbar = (BrowserToolbar)form.GetType().GetField("toolbar", PrivateInstance)!.GetValue(form)!;
         var strip = toolbar.TabStrip;
@@ -44,14 +44,23 @@ internal static partial class Program
                 .Invoke(strip, [graphics, home, icon, false])!;
             if (bounds != icon)
                 throw new InvalidOperationException("An inactive Home tab must not reserve capsule spacing.");
+
+            tab.IsShowingStartPage = false;
+            tab.LibraryContent = new BrowserLibrarySession(NavigationPolicy.BookmarksAddress,
+                new BrowserLibrarySnapshot([], null), false, (_, _, _) => Task.FromResult<object?>(null));
+            sync.Invoke(form, null);
+            if (strip.ActiveIconBounds.Width != size)
+                throw new InvalidOperationException("The bookmarks page must reserve only the icon width.");
         }
         finally
         {
+            tab.LibraryContent?.Dispose();
+            tab.LibraryContent = null;
             tab.IsShowingStartPage = false;
             sync.Invoke(form, null);
         }
         if (strip.ActiveIconBounds != original || original.Width <= size || editor.Left != originalLeft)
-            throw new InvalidOperationException("Leaving Home must restore the page badge.");
+            throw new InvalidOperationException("Leaving a system page must restore the page badge.");
     }
 
     private static void VerifyInactiveBadgeRepaint()
@@ -97,12 +106,8 @@ internal static partial class Program
                 tab.ActrOpenError = error;
                 form.GetType().GetMethod("SyncTabStrip", PrivateInstance)!.Invoke(form, null);
                 var failed = strip.ActiveIconBounds;
-                if (editor.Left < failed.Right)
-                    throw new InvalidOperationException("The error badge overlaps the address editor.");
-                if (error is null && failed.Width <= expanded.Width)
-                    throw new InvalidOperationException("A failed web page must show Unavailable.");
-                if (error is not null && (tab.SecurityState != State.Unknown || failed.Width != expanded.Width))
-                    throw new InvalidOperationException("A failed ACTR launch must show Unknown without a session.");
+                if (failed.Width != BrowserTheme.Metrics.Scale(16, strip.DeviceDpi) || editor.Left < failed.Right)
+                    throw new InvalidOperationException("Failed web and ACTR tabs must reserve only the icon width.");
                 if (ClickBadge(strip, failed))
                     throw new InvalidOperationException("A failed page emitted an icon click.");
             }

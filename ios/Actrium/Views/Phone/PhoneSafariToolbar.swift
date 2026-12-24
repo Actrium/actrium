@@ -238,13 +238,8 @@ struct PhoneSafariToolbar: View {
         .onTapGesture(perform: beginEditingAddress)
     }
 
-    /// Security verdict for the current tab (mirrors Android `TabSecurityPolicy`
-    /// and macOS `Tab.securityBadgeState`): built-in `about:` pages are `.trusted`,
-    /// web pages use scheme + `WKWebView.hasOnlySecureContent`, and ACTR apps
-    /// follow their live Verifier assurance verdict.
-    private var currentSecurityState: TabSecurityState {
-        guard let tab else { return .unknown }
-        if tab.systemTabType != nil { return .trusted }
+    private var currentSecurityState: TabSecurityState? {
+        guard let tab, tab.showsAddressSecurity else { return nil }
         if tab.isWebPage {
             let hasOnlySecureContent = viewModel.webNavigationState[tab.id]?.hasOnlySecureContent
             return TabSecurityState.resolve(url: tab.url, hasOnlySecureContent: hasOnlySecureContent)
@@ -264,15 +259,12 @@ struct PhoneSafariToolbar: View {
                 isMenuPresented.toggle()
             }
         } label: {
-            PhoneAddressMenuIdentityIcon(
-                url: tab?.url,
-                securityState: state
-            )
+            PhoneAddressMenuIdentityIcon(securityState: state)
         }
         .buttonStyle(.plain)
         .disabled(tab == nil)
         .accessibilityLabel("Page menu")
-        .accessibilityValue(tab?.url != nil ? state.phoneAccessibilityDescription : "")
+        .accessibilityValue(state?.phoneAccessibilityDescription ?? "")
     }
 
     /// A static magnifier for the resting cursor-less state: it carries no
@@ -305,7 +297,7 @@ struct PhoneSafariToolbar: View {
         let securityState = currentSecurityState
         let canOpenDiscovery = viewModel.canOpenDiscovery(for: tab)
         return VStack(spacing: 0) {
-            if hasPage {
+            if let securityState {
                 if canOpenDiscovery, let tabId = tab?.id {
                     Button {
                         isMenuPresented = false
@@ -718,17 +710,14 @@ private extension TabSecurityState {
 }
 
 private struct PhoneAddressMenuIdentityIcon: View {
-    let url: URL?
-    let securityState: TabSecurityState
-
-    private var hasPage: Bool { url != nil }
+    let securityState: TabSecurityState?
 
     var body: some View {
         HStack(spacing: 5) {
             iconContent
                 .frame(width: 18, height: 18)
 
-            if hasPage, let symbol = securityState.phoneSymbol {
+            if let securityState, let symbol = securityState.phoneSymbol {
                 Text(symbol)
                     .font(.system(
                         size: securityState == .fair ? 11 : 8.5,

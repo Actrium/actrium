@@ -3,6 +3,13 @@ import XCTest
 
 @MainActor
 final class WebTabContentTypeTests: XCTestCase {
+    func testAddressSecurityVisibility() {
+        XCTAssertFalse(Tab(title: "Home").showsAddressSecurity)
+        XCTAssertFalse(Tab(title: "History", url: URL(string: "about:history"), systemTabType: .history).showsAddressSecurity)
+        XCTAssertTrue(Tab(title: "Web", url: URL(string: "https://example.com")).showsAddressSecurity)
+        XCTAssertTrue(Tab(title: "App", url: URL(string: "actr://realm.example/app")).showsAddressSecurity)
+    }
+
     func testHTTPAndHTTPSURLsAreWebPages() {
         let http = Tab(title: "Example", url: URL(string: "http://example.com")!)
         let https = Tab(title: "Example", url: URL(string: "https://example.com/path")!)

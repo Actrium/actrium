@@ -345,6 +345,12 @@ struct Tab: Identifiable {
         contentType == .native(type: .startPage)
     }
 
+    var showsAddressSecurity: Bool {
+        guard actrOpenFailure == nil else { return false }
+        guard let systemTabType else { return true }
+        return contentType != systemTabType.contentType
+    }
+
     var showsGuest: Bool {
         guard case .reactNative = contentType else { return false }
         return actrOpenFailure == nil && bundleFingerprint != nil

@@ -11,6 +11,15 @@ import org.junit.Test
 class TabSecurityTest {
 
     @Test
+    fun securityVisibilityFollowsTheDisplayedPage() {
+        assertFalse(TabSecurityPolicy.showsAddressSecurity(null, false))
+        assertFalse(TabSecurityPolicy.showsAddressSecurity("about:actr-discovery/tab-a", false))
+        assertFalse(TabSecurityPolicy.showsAddressSecurity("https://example.com", true))
+        assertTrue(TabSecurityPolicy.showsAddressSecurity("https://example.com", false))
+        assertTrue(TabSecurityPolicy.showsAddressSecurity("actr://realm.example/app", false))
+    }
+
+    @Test
     fun webVerdictFollowsTheSchemeAndMixedContent() {
         assertEquals(TabSecurityState.Trusted, TabSecurityState.resolve("https://example.com", true))
         assertEquals(TabSecurityState.Fair, TabSecurityState.resolve("https://example.com", false))

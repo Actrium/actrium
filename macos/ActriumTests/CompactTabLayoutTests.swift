@@ -76,7 +76,7 @@ struct CompactTabLayoutTests {
         #expect(compactHost.sizeThatFits(in: CGSize(width: 71, height: 32)).width == 24)
     }
 
-    @Test @MainActor func homeKeepsOnlyTheIconUntilNavigation() {
+    @Test @MainActor func systemAndFailedTabsKeepOnlyTheIcon() {
         var tab = Tab(title: "New Tab", systemTabType: .startPage)
         func width(expanded: Bool) -> CGFloat {
             let icon = TabIdentityIcon(
@@ -95,8 +95,15 @@ struct CompactTabLayoutTests {
         #expect(width(expanded: true) == 16)
         tab.systemTabType = .history
         tab.url = SystemTabType.history.aboutURL
+        #expect(width(expanded: true) == 16)
+        #expect(width(expanded: false) == 16)
+        tab.systemTabType = nil
+        tab.url = URL(string: "actr://realm.example/app")
+        tab.actrOpenFailure = .downloadFailed
+        #expect(width(expanded: true) == 16)
+        tab.actrOpenFailure = nil
+        tab.unifiedScript = "guest"
         #expect(width(expanded: true) > 16)
-        #expect(width(expanded: false) > 16)
     }
 
     @Test @MainActor func foldedCurrentTabUsesCompactBadgeEvenWhileLoading() {

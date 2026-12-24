@@ -1085,7 +1085,7 @@ struct MainWindowTabsView: View {
             ).width
         )
         let state = tab.securityBadgeState(assurance: bindings.badges[tab.id])
-        let hasBadge = !tab.isShowingStartPage && state.securitySymbol != nil
+        let hasBadge = tab.showsAddressSecurity && state.securitySymbol != nil
         return CompactToolbarLayout.inactiveTabWidths(titleWidth: titleWidth, hasBadge: hasBadge)
     }
 
@@ -2702,8 +2702,8 @@ struct TabIdentityIcon: View {
     }
 
     var body: some View {
-        let isHome = tab.isShowingStartPage
-        let exposesSecurity = isCurrent && !isHome
+        let showsBadge = tab.showsAddressSecurity
+        let exposesSecurity = isCurrent && showsBadge
         HStack(spacing: CompactToolbarLayout.badgeSpacing) {
             ZStack {
                 if let favicon {
@@ -2728,7 +2728,7 @@ struct TabIdentityIcon: View {
             }
             .frame(width: 16, height: 16)
 
-            if !isHome && (isExpanded || securityState.securitySymbol != nil) {
+            if showsBadge && (isExpanded || securityState.securitySymbol != nil) {
                 HStack(spacing: 2) {
                     if let symbol = securityState.securitySymbol {
                         Text(symbol)
