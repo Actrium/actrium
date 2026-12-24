@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
-  assuranceError, assuranceReasons, assuranceSummaries, describeCapability, describeFinding,
+  assuranceError, assuranceReasons, assuranceSummaries, describeFinding,
   type AssuranceBridge, type AssuranceEvidence, type AssuranceScope, type Finding, type Health, type NodeHealth,
 } from './discovery-assurance';
 import type { DiscoveredPackage, DiscoverySnapshot, Inspection, Summary } from './discovery-graph';
@@ -150,73 +150,6 @@ function Verdict({
   );
 }
 
-function Evidence({
-  row, scope, reviewId, bridge, evidenceKey, onEvidenceChange,
-}: Pick<Props, 'row' | 'scope' | 'reviewId' | 'bridge'> & {
-  evidenceKey: string;
-  onEvidenceChange(key: string, value?: AssuranceEvidence): void;
-}) {
-  const [evidence, setEvidence] = useState<AssuranceEvidence>();
-  const [error, setError] = useState<string>();
-  const [loading, setLoading] = useState(false);
-  // New reviews invalidate pending authorizations, not already accepted evidence.
-  // Scope, ActrId and state digest are part of the component key below.
-  const activeReview = useRef(reviewId);
-  useLayoutEffect(() => {
-    activeReview.current = reviewId;
-    setLoading(false);
-    setError(undefined);
-    return () => { activeReview.current = undefined; };
-  }, [reviewId]);
-  useEffect(() => () => onEvidenceChange(evidenceKey, undefined), [evidenceKey, onEvidenceChange]);
-  useEffect(() => {
-    if (!evidence) return;
-    const timer = setTimeout(() => {
-      setEvidence(undefined);
-      onEvidenceChange(evidenceKey, undefined);
-    }, Math.max(0, evidence.expiresAtMs - Date.now()));
-    return () => clearTimeout(timer);
-  }, [evidence, evidenceKey, onEvidenceChange]);
-  if (!row?.stateDigestHex || !scope || !reviewId || !bridge?.queryActrAssuranceDetail) return null;
-  const query = async () => {
-    if (!row.stateDigestHex || !bridge.queryActrAssuranceDetail) return;
-    setLoading(true);
-    setError(undefined);
-    try {
-      const result = await bridge.queryActrAssuranceDetail({
-        ...scope, reviewId, actrId: row.actrId, expectedStateDigestHex: row.stateDigestHex,
-      });
-      if (activeReview.current !== reviewId) return;
-      const value = result.evidence;
-      if (result.reviewId !== reviewId || value.actrId !== row.actrId
-        || value.stateDigestHex !== row.stateDigestHex || value.expiresAtMs <= Date.now()) {
-        setError('STATE_CHANGED');
-      } else {
-        setEvidence(value);
-        onEvidenceChange(evidenceKey, value);
-      }
-    } catch (failure) {
-      if (activeReview.current === reviewId) setError(assuranceError(failure));
-    } finally {
-      if (activeReview.current === reviewId) setLoading(false);
-    }
-  };
-  return evidence ? <>
-    <Field label="Runtime" value={[evidence.workloadProfile, evidence.workloadVersion].filter(Boolean).join(' · ')} />
-    <Field label="Requested permissions" value={evidence.requestedCapabilities.map(capability =>
-      describeCapability(capability.id, capability.optional)).join('\n')} />
-    <Field label="Components" value={evidence.components.join(', ')} />
-    <Field label="State digest" value={evidence.stateDigestHex} />
-    <Field label="Verifier" value={evidence.verifierUrl} />
-    <Field label="Evidence valid until" value={new Date(evidence.expiresAtMs).toLocaleString()} />
-  </> : <>
-    {error && <Text accessibilityRole="alert" style={styles.text}>{assuranceReasons[error] ?? error}</Text>}
-    <Pressable accessibilityRole="button" disabled={loading} onPress={query}>
-      <Text style={styles.action}>{loading ? 'Checking access…' : 'Show evidence'}</Text>
-    </Pressable>
-  </>;
-}
-
 function nodeDiscoveryState(props: Props, item: DiscoveredPackage) {
   const instance = item.instances.find(i => i.id === (props.selection.kind === 'Node' ? props.selection.id : undefined));
   const source = instance?.connected ? 'Authenticated endpoint'
@@ -284,6 +217,93 @@ function buildRawPayload(props: Props, evidence?: AssuranceEvidence) {
     };
   }
   return snapshot;
+}
+
+function RawJsonSection(props: Props) {
+  const { row, scope, reviewId, bridge, selection } = props;
+  const [raw, setRaw] = useState(false);
+  const [taggedEvidence, setTaggedEvidence] = useState<{ key: string; value: AssuranceEvidence }>();
+  const [error, setError] = useState<string>();
+  const [loading, setLoading] = useState(false);
+
+  const canQueryEvidence = Boolean(
+    (selection.kind === 'Node' || selection.kind === 'Candidate')
+      && row?.stateDigestHex && scope && reviewId && bridge?.queryActrAssuranceDetail,
+  );
+  const evidenceKey = canQueryEvidence ? JSON.stringify([scope, row!.actrId, row!.stateDigestHex]) : '';
+  const currentEvidence = canQueryEvidence && taggedEvidence?.key === evidenceKey ? taggedEvidence.value : undefined;
+
+  // New reviews invalidate pending authorizations, not already accepted evidence.
+  const activeReview = useRef(reviewId);
+  useLayoutEffect(() => {
+    activeReview.current = reviewId;
+    setLoading(false);
+    setError(undefined);
+    return () => { activeReview.current = undefined; };
+  }, [reviewId]);
+
+  useLayoutEffect(() => {
+    setLoading(false);
+    setError(undefined);
+  }, [evidenceKey]);
+
+  useEffect(() => {
+    if (!currentEvidence) return;
+    const timer = setTimeout(() => {
+      setTaggedEvidence(prev => (prev?.key === evidenceKey ? undefined : prev));
+    }, Math.max(0, currentEvidence.expiresAtMs - Date.now()));
+    return () => clearTimeout(timer);
+  }, [currentEvidence, evidenceKey]);
+
+  const queryEvidence = async () => {
+    if (!canQueryEvidence || !row?.stateDigestHex || !scope || !reviewId || !bridge?.queryActrAssuranceDetail) return;
+    const requestKey = evidenceKey;
+    const requestReview = reviewId;
+    setLoading(true);
+    setError(undefined);
+    try {
+      const result = await bridge.queryActrAssuranceDetail({
+        ...scope, reviewId: requestReview, actrId: row.actrId, expectedStateDigestHex: row.stateDigestHex,
+      });
+      if (activeReview.current !== requestReview) return;
+      const value = result.evidence;
+      if (result.reviewId !== requestReview || value.actrId !== row.actrId
+        || value.stateDigestHex !== row.stateDigestHex || value.expiresAtMs <= Date.now()) {
+        setError('STATE_CHANGED');
+      } else {
+        setTaggedEvidence({ key: requestKey, value });
+      }
+    } catch (failure) {
+      if (activeReview.current === requestReview) setError(assuranceError(failure));
+    } finally {
+      if (activeReview.current === requestReview) setLoading(false);
+    }
+  };
+
+  const toggleRaw = () => {
+    const next = !raw;
+    setRaw(next);
+    if (next && canQueryEvidence && !currentEvidence && !loading) {
+      void queryEvidence();
+    }
+  };
+
+  return (
+    <>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: raw }} onPress={toggleRaw}>
+        <Text style={styles.action}>{raw ? 'Hide JSON' : 'Raw JSON'}</Text>
+      </Pressable>
+      {raw && (
+        <>
+          {loading && <Text style={styles.mutedNote}>Checking access…</Text>}
+          {error && <Text accessibilityRole="alert" style={styles.text}>{assuranceReasons[error] ?? error}</Text>}
+          <Text selectable style={styles.codeBlock}>
+            {JSON.stringify(buildRawPayload(props, currentEvidence), null, 2)}
+          </Text>
+        </>
+      )}
+    </>
+  );
 }
 
 function PrimaryContents(props: Props) {
@@ -364,18 +384,7 @@ function PrimaryContents(props: Props) {
 }
 
 export function DiscoveryDetails(props: Props) {
-  const [raw, setRaw] = useState(false);
-  const [taggedEvidence, setTaggedEvidence] = useState<{ key: string; value: AssuranceEvidence }>();
   const meta = headerMeta(props);
-  const showEvidence = Boolean((props.selection.kind === 'Node' || props.selection.kind === 'Candidate') && props.row);
-  const evidenceKey = showEvidence ? JSON.stringify([props.scope, props.row!.actrId, props.row!.stateDigestHex]) : '';
-  const handleEvidenceChange = React.useCallback((key: string, value?: AssuranceEvidence) => {
-    setTaggedEvidence(prev => {
-      if (value) return { key, value };
-      return prev?.key === key ? undefined : prev;
-    });
-  }, []);
-  const currentEvidence = showEvidence && taggedEvidence?.key === evidenceKey ? taggedEvidence.value : undefined;
   return (
     <View style={styles.drawer}>
       <View style={styles.header}>
@@ -390,26 +399,7 @@ export function DiscoveryDetails(props: Props) {
       </View>
       <ScrollView contentContainerStyle={styles.content}>
         <PrimaryContents {...props} />
-        {showEvidence && (
-          <Evidence
-            key={evidenceKey}
-            evidenceKey={evidenceKey}
-            onEvidenceChange={handleEvidenceChange}
-            {...props}
-          />
-        )}
-        {props.selection.kind !== 'Links' && (
-          <>
-            <Pressable accessibilityRole="button" accessibilityState={{ expanded: raw }} onPress={() => setRaw(!raw)}>
-              <Text style={styles.action}>{raw ? 'Hide JSON' : 'Raw JSON'}</Text>
-            </Pressable>
-            {raw && (
-              <Text selectable style={styles.codeBlock}>
-                {JSON.stringify(buildRawPayload(props, currentEvidence), null, 2)}
-              </Text>
-            )}
-          </>
-        )}
+        {props.selection.kind !== 'Links' && <RawJsonSection {...props} />}
       </ScrollView>
     </View>
   );

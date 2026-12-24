@@ -100,18 +100,6 @@ const egressCapabilityDescriptions: Record<string, string> = {
   'actr.stream.send': 'Can send data streams outside scoped RPC checks',
 };
 
-const internalCapabilityDescriptions: Record<string, string> = {
-  'actr.call': 'Call connected app services',
-  'actr.receive': 'Receive requests from connected components',
-  'actr.stream.receive': 'Receive incoming data streams',
-  'host:wasm.data-stream': 'Stream data between app components',
-  'fs.data.read-only': 'Read bundled or read-only data',
-  'wasi.data.read-only': 'Read bundled or read-only data',
-  'service.call': 'Communicate with the main app service',
-  'service.on': 'Receive updates from the main app service',
-  'host:tab.setActiveTopology': 'Report active service usage for this tab',
-};
-
 export function describeFinding({ code, capabilityId }: Finding): { description: string; capabilityId?: string } {
   if (code === 'POSSIBLE_EGRESS' && capabilityId) {
     if (Object.hasOwn(egressCapabilityDescriptions, capabilityId)) {
@@ -122,12 +110,6 @@ export function describeFinding({ code, capabilityId }: Finding): { description:
     }
   }
   return { description: assuranceReasons[code] ?? code, capabilityId };
-}
-
-export function describeCapability(id: string, optional?: boolean): string {
-  const suffix = optional ? ' (optional)' : '';
-  const description = egressCapabilityDescriptions[id] ?? internalCapabilityDescriptions[id];
-  return description ? `${description} (${id})${suffix}` : `${id}${suffix}`;
 }
 
 export function sameScope(a: AssuranceScope, b: AssuranceScope): boolean {

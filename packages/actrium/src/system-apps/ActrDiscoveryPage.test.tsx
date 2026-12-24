@@ -35,7 +35,20 @@ const sources = [
   { tabId: 'app-tab-b', bindingId: 'binding-b', title: 'Second app', realm: 'second@localhost' },
 ];
 let query: AssuranceBridge['getApplicationAssurance'];
-let detail: AssuranceBridge['queryActrAssuranceDetail'];
+const defaultDetail: AssuranceBridge['queryActrAssuranceDetail'] = async input => ({
+  reviewId: input.reviewId,
+  evidence: {
+    actrId: input.actrId,
+    stateDigestHex: input.expectedStateDigestHex,
+    verifierUrl: 'https://example.test',
+    expiresAtMs: Date.now() + 30_000,
+    workloadProfile: 'keel',
+    findings: [],
+    requestedCapabilities: [],
+    components: [],
+  },
+});
+let detail: AssuranceBridge['queryActrAssuranceDetail'] = defaultDetail;
 let queryCount = 0;
 let progress: (event: DiscoveryProgressEvent) => void;
 let visibility: (state: string) => void;
@@ -153,6 +166,7 @@ afterEach(async () => {
   } finally {
     subscriptions.length = 0;
     activeWires = defaultWires;
+    detail = defaultDetail;
     screen = undefined;
     downstream = undefined;
     jest.useRealTimers();
@@ -417,10 +431,12 @@ test('signed findings stay visible after raw evidence is denied', async () => {
   await show(async scope => review(scope, 'UNCONTROLLED'));
   await press('First app');
   await tap('node-' + front);
-  await press('Show evidence');
+  expect(texts()).not.toContain('Show evidence');
+  await press('Raw JSON');
   expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
   expect(texts()).toContain('net.https');
   expect(texts()).toContain('You do not have permission to view detailed runtime evidence.');
+  expect(texts().some(text => text.includes(`"actrId": "${front}"`))).toBe(true);
 });
 
 test('a Service change invalidates colors and details and requests a fresh graph', async () => {
@@ -927,14 +943,15 @@ test('raw evidence is requested only on demand and a stale response cannot follo
   await press('First app');
   await tap('node-' + front);
   expect(calls).toBe(0);
-  const showButton = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Show evidence'));
-  await act(() => { void showButton!.props.onPress!(); });
+  const rawButton = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Raw JSON'));
+  await act(() => { void rawButton!.props.onPress!(); });
   expect(calls).toBe(1);
   await tap('node-' + service);
   await act(async () => resolve());
-  expect(texts()).not.toContain('keel');
+  expect(texts().some(text => text.includes('keel'))).toBe(false);
   expect(texts()).not.toContain(service);
-  await press('Raw JSON');
+  const serviceRaw = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Raw JSON'));
+  await act(() => { void serviceRaw!.props.onPress!(); });
   expect(texts().some(text => text.includes(`"actrId": "${service}"`))).toBe(true);
   expect(texts().some(text => text.includes('"evidence"'))).toBe(false);
 });
@@ -1164,17 +1181,16 @@ test('idle discovery does not poll and evidence expires at its own deadline', as
   await show(async scope => signedReview(scope));
   await press('First app');
   await tap('node-' + front);
-  await press('Show evidence');
+  await press('Raw JSON');
   for (const elapsed of [10_000, 15_000]) {
     await act(async () => { jest.advanceTimersByTime(elapsed); });
     expect(queryCount).toBe(1);
     expect(node(front)).toBe(light);
-    expect(texts()).toContain('keel');
-    expect(texts()).not.toContain('Show evidence');
+    expect(texts().some(text => text.includes('"workloadProfile": "keel"'))).toBe(true);
   }
   await act(async () => { jest.advanceTimersByTime(5_000); });
-  expect(texts()).not.toContain('keel');
-  expect(texts()).toContain('Show evidence');
+  expect(texts().some(text => text.includes('"workloadProfile": "keel"'))).toBe(false);
+  expect(texts().some(text => text.includes('"evidence"'))).toBe(false);
 });
 
 test('a late evidence response from a prior review cannot replace a newer request', async () => {
@@ -1189,14 +1205,14 @@ test('a late evidence response from a prior review cannot replace a newer reques
   await show(async scope => signedReview(scope));
   await press('First app');
   await tap('node-' + front);
-  const first = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Show evidence'))!;
+  const first = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Raw JSON'))!;
   await act(() => { void first.props.onPress!(); });
   await press('Refresh');
   await tap('node-' + front);
-  await press('Show evidence');
+  await press('Raw JSON');
   await act(async () => release());
-  expect(texts()).toContain('round-2');
-  expect(texts()).not.toContain('round-1');
+  expect(texts().some(text => text.includes('"workloadProfile": "round-2"'))).toBe(true);
+  expect(texts().some(text => text.includes('"workloadProfile": "round-1"'))).toBe(false);
 });
 
 test('a changed digest closes the inspector even with unexpired evidence', async () => {
@@ -1209,13 +1225,13 @@ test('a changed digest closes the inspector even with unexpired evidence', async
   });
   await press('First app');
   await tap('node-' + front);
-  await press('Show evidence');
-  expect(texts()).toContain('keel');
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes('"workloadProfile": "keel"'))).toBe(true);
   await act(async () => progress({ topologyChanged: 'binding-a' }));
   expect(texts()).not.toContain('Actr details');
   await tap('node-' + front);
-  expect(texts()).toContain('Show evidence');
-  expect(texts()).not.toContain('keel');
+  expect(texts()).toContain('Raw JSON');
+  expect(texts().some(text => text.includes('"workloadProfile": "keel"'))).toBe(false);
 });
 
 test('only the current topology, page re-entry and manual refresh query again', async () => {
@@ -1252,13 +1268,13 @@ test('a pending evidence request cannot keep an expired conclusion alive', async
   await show(async scope => signedReview(scope));
   await press('First app');
   await tap('node-' + front);
-  const button = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Show evidence'))!;
+  const button = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Raw JSON'))!;
   await act(() => { void button.props.onPress!(); });
   await act(async () => { jest.advanceTimersByTime(40_000); });
   expect(node(front)).toBe(yellow);
   expect(texts()).not.toContain('Actr details');
   await act(async () => release());
-  expect(texts()).not.toContain('keel');
+  expect(texts().some(text => text.includes('keel'))).toBe(false);
   expect(queryCount).toBe(1);
 });
 
@@ -1413,10 +1429,9 @@ test('node details show friendly capability descriptions and move raw metadata a
   expect(texts()).toContain('Does not meet the current privacy policy.');
   expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
   expect(texts()).toContain('• Can copy content to your system clipboard');
-  expect(texts()).toContain('Show evidence');
   expect(texts()).toContain('Raw JSON');
   for (const hidden of [
-    'More info', 'Publisher', 'Package', 'Topology', 'Discovery',
+    'More info', 'Show evidence', 'Publisher', 'Package', 'Topology', 'Discovery',
     'ActrId', 'Valid until', 'search-instance',
   ]) {
     expect(texts()).not.toContain(hidden);
@@ -1427,24 +1442,15 @@ test('node details show friendly capability descriptions and move raw metadata a
   expect(texts().some(text => text.includes('"discovery": "Managed deployment binding"'))).toBe(true);
   expect(texts().some(text => text.includes('"actrId": "search-instance"'))).toBe(true);
   expect(texts().some(text => text.includes('"actrType": "afp-dev.askaway.chat/web-search-container@0.1.2"'))).toBe(true);
-  expect(texts().some(text => text.includes('"evidence"'))).toBe(false);
-
-  await press('Show evidence');
-  expect(texts()).toContain('actr.container/1 · 0.1.4');
-  expect(texts()).toContain('https://afp-dev.askaway.chat/verifier/v1');
-  expect(texts()).toContain('Evidence valid until');
-  expect(texts()).toContain([
-    'Can connect to external websites or APIs over HTTPS (net.https)',
-    'host:local-storage.getItem (optional)',
-  ].join('\n'));
   expect(texts().some(text => text.includes('"evidence"'))).toBe(true);
   expect(texts().some(text => text.includes('"workloadProfile": "actr.container/1"'))).toBe(true);
+  expect(texts().some(text => text.includes('"verifierUrl": "https://afp-dev.askaway.chat/verifier/v1"'))).toBe(true);
 
-  // Evidence expiry clears both the rendered evidence block and the evidence field in Raw JSON.
+  // Evidence expiry clears the evidence field from Raw JSON without extra polling.
   await act(async () => { jest.advanceTimersByTime(20_000); });
-  expect(texts()).not.toContain('actr.container/1 · 0.1.4');
+  expect(texts().some(text => text.includes('"workloadProfile": "actr.container/1"'))).toBe(false);
   expect(texts().some(text => text.includes('"evidence"'))).toBe(false);
-  expect(texts()).toContain('Show evidence');
+  expect(texts().some(text => text.includes('"package": "search"'))).toBe(true);
 });
 
 test('an unsupported host permission as the sole finding explains the policy failure without claiming egress', async () => {
