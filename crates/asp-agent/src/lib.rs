@@ -877,8 +877,9 @@ async fn run(config: Config) -> Result<()> {
         {
             let client = client.clone();
             let url = probe_url.clone();
+            let template = config.oci_template.clone();
             inspector = Some(tokio::spawn(async move {
-                if let Err(error) = prepositioned::probe(client, url).await {
+                if let Err(error) = prepositioned::probe(client, url, template).await {
                     tracing::debug!(%error,"Local package inspection unavailable");
                 }
                 tokio::time::sleep(Duration::from_secs(3)).await;
@@ -894,6 +895,10 @@ async fn run(config: Config) -> Result<()> {
                 capacity
             }
         };
+        let fresh_asp_deployment_v1 = config
+            .vm_control
+            .as_ref()
+            .is_some_and(|control| control.accepts_direct_deployments());
         let response = client
             .post(endpoint.clone())
             .json(&Poll {
@@ -902,6 +907,7 @@ async fn run(config: Config) -> Result<()> {
                 observations: fresh_observations(&mut observations, &mut completed_starts),
                 busy: false,
                 managed_service_invite_v1: true,
+                fresh_asp_deployment_v1,
             })
             .send()
             .await;
@@ -923,6 +929,7 @@ async fn run(config: Config) -> Result<()> {
         };
         if let Some(control) = &config.vm_control
             && control.accepts_authorizations()
+            && !fresh_asp_deployment_v1
             && refresh_authorizations(task.as_ref().map(|d| d.task.action))
         {
             let stage = async {
@@ -953,12 +960,32 @@ async fn run(config: Config) -> Result<()> {
         if let Some(DeliveredTask {
             mut task,
             service_admission,
+            direct_deployment,
         }) = task
         {
             ensure!(
                 task.pool_id == pool_id,
                 "task is assigned to a different resource pool"
             );
+            if matches!(task.action, Action::Start | Action::Restart) {
+                let matches = fresh_asp_deployment_v1 == direct_deployment.is_some()
+                    && direct_deployment
+                        .as_ref()
+                        .is_none_or(|approval| approval.matches_task(&task));
+                if !matches {
+                    let result = Report {
+                        operation_id: task.operation_id,
+                        service_id: task.service_id,
+                        revision: task.revision,
+                        phase: Phase::Failed,
+                        actr_id: None,
+                        detail: "task does not match the Agent deployment authority".into(),
+                    };
+                    private_write(&pending_path, &serde_json::to_vec(&result)?)?;
+                    report = Some(result);
+                    continue;
+                }
+            }
             match admit_service(&config, client, &mut task, service_admission).await {
                 Ok(true) => {}
                 Ok(false) => {
@@ -991,6 +1018,7 @@ async fn run(config: Config) -> Result<()> {
                             capacity: current, reports: Vec::new(),
                             observations: fresh_observations(&mut observations, &mut completed_starts), busy: true,
                             managed_service_invite_v1: true,
+                            fresh_asp_deployment_v1,
                         }).send();
                         if let Ok(Err(error)) = tokio::time::timeout(Duration::from_secs(5), heartbeat).await {
                             tracing::warn!(%error, "Agent heartbeat failed while executing an operation");
@@ -2587,6 +2615,7 @@ async fn workload(
                 }),
             "managed dependency bindings do not match the signed Profile"
         );
+        verifier = actr_protocol::verifier::VerifierBinding::from_profile(&profile);
         deployment.issuer = profile.issuer.url;
         deployment.signaling = profile
             .provider
@@ -2603,12 +2632,6 @@ async fn workload(
             .collect();
         deployment.service_href = package.href.clone();
         deployment.open_join = profile.policy.membership == MembershipMode::Open;
-        verifier = profile
-            .verifier
-            .map(|config| actr_protocol::verifier::VerifierBinding {
-                config,
-                profile_sequence: profile.sequence,
-            });
         if let Some(obs) = &profile.observability {
             obs.validate().map_err(anyhow::Error::msg)?;
         }
@@ -2752,6 +2775,10 @@ async fn workload(
             http_terminals: deployment.http_terminals,
         };
         if let Some((_, oci)) = &mut oci_settings {
+            if deployment.pool_package_file.is_none() {
+                oci.allowed_capabilities
+                    .retain(|c| c != actr_pack::oci::GPU_CUDA);
+            }
             configure_oci_network(oci, &egress);
         }
         config["hyper"]["egress"] = serde_json::to_value(egress)?;

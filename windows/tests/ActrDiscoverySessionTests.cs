@@ -5,6 +5,41 @@ internal static class ActrDiscoverySessionTests
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    public static async Task RefreshesPickerWhenSourceOpensAsync()
+    {
+        var page = Guid.NewGuid();
+        var tab = Guid.NewGuid();
+        var source = new Source();
+        var tabs = new List<ActrDiscoverySourceTab>();
+        var session = new ActrDiscoverySession(page, new SynchronizationContext(), () => true, () => tabs, null);
+        var updates = new List<Guid>();
+        Task Publish(string kind, object value)
+        {
+            Equal("realmDiscoveryProgress", kind);
+            var update = JsonSerializer.SerializeToElement(value, Json);
+            if (update.TryGetProperty("topologyChanged", out var binding)) updates.Add(binding.GetGuid());
+            return Task.CompletedTask;
+        }
+        async Task<JsonElement> Send(string method, object payload) => JsonSerializer.SerializeToElement(
+            await session.ReceiveAsync(JsonSerializer.SerializeToElement(new { method, payload }),
+                Publish, CancellationToken.None), Json);
+
+        Equal(0, (await Send("discovery.list", new { tabId = page })).GetArrayLength());
+        tabs.Add(new(tab, "Test Realm", source));
+        await session.SourceAvailableAsync(source.BindingId);
+        Equal(source.BindingId, updates.Single());
+        var list = await Send("discovery.list", new { tabId = page });
+        Equal(tab, list[0].GetProperty("tabId").GetGuid());
+
+        await Send("discovery.graph", new { tabId = page, sourceTabId = tab, sourceBindingId = source.BindingId, requestId = 1 });
+        await session.SourceAvailableAsync(Guid.NewGuid());
+        Equal(1, updates.Count);
+        await Send("discovery.list", new { tabId = page });
+        session.StopWatching();
+        await session.SourceAvailableAsync(Guid.NewGuid());
+        Equal(1, updates.Count);
+    }
+
     public static async Task RunAsync()
     {
         var source = new Source();

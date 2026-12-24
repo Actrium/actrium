@@ -467,12 +467,13 @@ fn empty_pending() -> crate::transport::correlation::PendingRequestsMap {
 
 /// Insert an inbound-sink entry for `peer` with a verified
 /// secure cell. Tests that need a different state construct the tuple inline.
-async fn insert_sink_entry(inbound_sinks: &InboundSinkMap, peer: &ActrId, sink: WsSink) {
-    inbound_sinks.write().await.insert(
+fn insert_sink_entry(inbound_sinks: &InboundSinkMap, peer: &ActrId, sink: WsSink) {
+    inbound_sinks.insert(
         peer.clone(),
         (
             sink,
             SecureCell::new_verified(crate::transport::secure_channel::test_context(1)),
+            None,
         ),
     );
 }
@@ -481,13 +482,12 @@ async fn insert_sink_entry(inbound_sinks: &InboundSinkMap, peer: &ActrId, sink: 
 async fn finish_lane_task_last_lane_removes_sink_and_fires_disconnect() {
     let peer = test_actr_id(298);
     let active_lanes = Arc::new(AtomicUsize::new(1));
-    let inbound_sinks: InboundSinkMap = Arc::new(RwLock::new(HashMap::new()));
+    let inbound_sinks: InboundSinkMap = Arc::new(DashMap::new());
     insert_sink_entry(
         &inbound_sinks,
         &peer,
         Arc::new(tokio::sync::Mutex::new(None)),
-    )
-    .await;
+    );
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let hook: HookCallback = Arc::new(move |event| {
@@ -497,7 +497,7 @@ async fn finish_lane_task_last_lane_removes_sink_and_fires_disconnect() {
         })
     });
 
-    let expected_sink = inbound_sinks.read().await.get(&peer).unwrap().0.clone();
+    let expected_sink = inbound_sinks.get(&peer).unwrap().0.clone();
     WebSocketGate::finish_lane_task(
         active_lanes.clone(),
         Some(peer.clone()),
@@ -509,7 +509,7 @@ async fn finish_lane_task_last_lane_removes_sink_and_fires_disconnect() {
     .await;
 
     assert_eq!(active_lanes.load(Ordering::SeqCst), 0);
-    assert!(!inbound_sinks.read().await.contains_key(&peer));
+    assert!(!inbound_sinks.contains_key(&peer));
 
     let event = rx.recv().await.expect("disconnect hook should fire");
     assert!(matches!(
@@ -522,13 +522,12 @@ async fn finish_lane_task_last_lane_removes_sink_and_fires_disconnect() {
 async fn finish_lane_task_non_last_lane_keeps_sink_and_skips_disconnect() {
     let peer = test_actr_id(299);
     let active_lanes = Arc::new(AtomicUsize::new(2));
-    let inbound_sinks: InboundSinkMap = Arc::new(RwLock::new(HashMap::new()));
+    let inbound_sinks: InboundSinkMap = Arc::new(DashMap::new());
     insert_sink_entry(
         &inbound_sinks,
         &peer,
         Arc::new(tokio::sync::Mutex::new(None)),
-    )
-    .await;
+    );
 
     let hook_calls = Arc::new(AtomicUsize::new(0));
     let hook_calls_for_hook = hook_calls.clone();
@@ -541,7 +540,7 @@ async fn finish_lane_task_non_last_lane_keeps_sink_and_skips_disconnect() {
         })
     });
 
-    let expected_sink = inbound_sinks.read().await.get(&peer).unwrap().0.clone();
+    let expected_sink = inbound_sinks.get(&peer).unwrap().0.clone();
     WebSocketGate::finish_lane_task(
         active_lanes.clone(),
         Some(peer.clone()),
@@ -553,7 +552,7 @@ async fn finish_lane_task_non_last_lane_keeps_sink_and_skips_disconnect() {
     .await;
 
     assert_eq!(active_lanes.load(Ordering::SeqCst), 1);
-    assert!(inbound_sinks.read().await.contains_key(&peer));
+    assert!(inbound_sinks.contains_key(&peer));
     assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
 }
 
@@ -561,7 +560,7 @@ async fn finish_lane_task_non_last_lane_keeps_sink_and_skips_disconnect() {
 async fn spawn_connection_tasks_get_lane_failure_removes_sink_and_fires_disconnect() {
     let peer = test_actr_id(300);
     let source_id = actr_protocol::prost::Message::encode_to_vec(&peer);
-    let inbound_sinks: InboundSinkMap = Arc::new(RwLock::new(HashMap::new()));
+    let inbound_sinks: InboundSinkMap = Arc::new(DashMap::new());
     let peer_types = PeerTypes::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let hook: HookCallback = Arc::new(move |event| {
@@ -580,11 +579,13 @@ async fn spawn_connection_tasks_get_lane_failure_removes_sink_and_fires_disconne
         CapturingMailbox::new(),
         Some(hook),
         inbound_sinks.clone(),
+        None,
         true,
         None,
         peer_types.clone(),
     )
-    .await;
+    .await
+    .unwrap();
 
     let disconnected_peer = tokio::time::timeout(std::time::Duration::from_secs(1), async {
         loop {
@@ -601,7 +602,7 @@ async fn spawn_connection_tasks_get_lane_failure_removes_sink_and_fires_disconne
     .expect("get_lane failure should finish lane tasks and fire disconnect");
 
     assert_eq!(disconnected_peer, peer);
-    assert!(!inbound_sinks.read().await.contains_key(&peer));
+    assert!(!inbound_sinks.contains_key(&peer));
     assert_eq!(
         peer_types.get(&peer),
         None,
@@ -620,7 +621,13 @@ async fn verified_websocket_request_persists_its_actual_channel_context() {
         peer_member: "member".into(),
         peer_client_key: "client-key".into(),
         peer_role: "owner".into(),
-        peer_actr_public_key: vec![1],
+        local_actr_public_key: vec![1; 32],
+        peer_actr_public_key: vec![2; 32],
+        local_noise_public_key: vec![3; 32],
+        peer_noise_public_key: vec![4; 32],
+        handshake_hash: vec![5; 32],
+        transport_binding: vec![6; 32],
+        transport_kind: "relay".into(),
         channel_id: "channel-2".into(),
         channel_generation: 2,
         transcript_digest: vec![2],
@@ -1106,7 +1113,7 @@ async fn send_response_returns_false_when_sink_is_none() {
     // Insert a None sink for the peer.
     let peer = test_actr_id(2);
     let sink: WsSink = Arc::new(tokio::sync::Mutex::new(None));
-    insert_sink_entry(&gate.inbound_sinks, &peer, sink).await;
+    insert_sink_entry(&gate.inbound_sinks, &peer, sink);
     let sent = gate
         .send_response(&peer, RpcEnvelope::default())
         .await
@@ -1504,9 +1511,9 @@ async fn send_response_falls_back_before_sending_when_channel_not_ready() {
         }
     });
     let sink: WsSink = Arc::new(tokio::sync::Mutex::new(Some(Box::pin(sink))));
-    gate.inbound_sinks.write().await.insert(
+    gate.inbound_sinks.insert(
         peer.clone(),
-        (sink, SecureCell::new(SecureChannelState::Handshaking)),
+        (sink, SecureCell::new(SecureChannelState::Handshaking), None),
     );
 
     let result = gate.send_response(&peer, RpcEnvelope::default()).await;
@@ -1516,7 +1523,7 @@ async fn send_response_falls_back_before_sending_when_channel_not_ready() {
     );
     assert_eq!(writes.load(Ordering::SeqCst), 0);
     // Registration is kept: the session is alive and may become sendable.
-    assert!(gate.inbound_sinks.read().await.contains_key(&peer));
+    assert!(gate.inbound_sinks.contains_key(&peer));
 }
 
 #[tokio::test]
@@ -1539,9 +1546,9 @@ async fn send_response_strict_cell_rejects_unverified_channel_without_writing() 
         }
     });
     let sink: WsSink = Arc::new(tokio::sync::Mutex::new(Some(Box::pin(sink))));
-    gate.inbound_sinks.write().await.insert(
+    gate.inbound_sinks.insert(
         peer.clone(),
-        (sink, SecureCell::new(SecureChannelState::New)),
+        (sink, SecureCell::new(SecureChannelState::New), None),
     );
 
     let result = gate.send_response(&peer, RpcEnvelope::default()).await;
@@ -1554,7 +1561,7 @@ async fn send_response_strict_cell_rejects_unverified_channel_without_writing() 
         0,
         "no application response may reach the raw WebSocket sink before Verified"
     );
-    assert!(gate.inbound_sinks.read().await.contains_key(&peer));
+    assert!(gate.inbound_sinks.contains_key(&peer));
 }
 
 #[tokio::test]
@@ -1571,7 +1578,7 @@ async fn send_response_preserves_uncertain_sink_errors() {
         Err::<(), _>(tokio_tungstenite::tungstenite::Error::ConnectionClosed)
     });
     let sink: WsSink = Arc::new(tokio::sync::Mutex::new(Some(Box::pin(sink))));
-    insert_sink_entry(&gate.inbound_sinks, &peer, sink).await;
+    insert_sink_entry(&gate.inbound_sinks, &peer, sink);
     assert!(matches!(
         gate.send_response(&peer, RpcEnvelope::default()).await,
         Err(ActrError::Unavailable(_))
@@ -1600,9 +1607,7 @@ async fn send_response_falls_back_if_session_closes_while_waiting_for_sink() {
     let sink: WsSink = Arc::new(tokio::sync::Mutex::new(Some(Box::pin(sink))));
     let secure = SecureCell::new_verified(crate::transport::secure_channel::test_context(1));
     gate.inbound_sinks
-        .write()
-        .await
-        .insert(peer.clone(), (sink.clone(), secure.clone()));
+        .insert(peer.clone(), (sink.clone(), secure.clone(), None));
     let _guard = sink.lock().await;
     let response = gate.send_response(&peer, RpcEnvelope::default());
     tokio::pin!(response);
@@ -1637,9 +1642,7 @@ async fn send_response_keeps_an_inflight_write_uncertain_on_close() {
     let sink: WsSink = Arc::new(tokio::sync::Mutex::new(Some(Box::pin(sink))));
     let secure = SecureCell::new_verified(crate::transport::secure_channel::test_context(1));
     gate.inbound_sinks
-        .write()
-        .await
-        .insert(peer.clone(), (sink, secure.clone()));
+        .insert(peer.clone(), (sink, secure.clone(), None));
     let response = gate.send_response(&peer, RpcEnvelope::default());
     tokio::pin!(response);
     assert!(futures_util::poll!(response.as_mut()).is_pending());
@@ -1673,9 +1676,7 @@ async fn send_response_rechecks_sendability_after_acquiring_sink() {
     let sink: WsSink = Arc::new(tokio::sync::Mutex::new(Some(Box::pin(sink))));
     let secure = SecureCell::new_verified(crate::transport::secure_channel::test_context(1));
     gate.inbound_sinks
-        .write()
-        .await
-        .insert(peer.clone(), (sink.clone(), secure.clone()));
+        .insert(peer.clone(), (sink.clone(), secure.clone(), None));
     let guard = sink.lock().await;
     let response = gate.send_response(&peer, RpcEnvelope::default());
     tokio::pin!(response);
@@ -1705,9 +1706,9 @@ async fn send_response_terminal_state_removes_registration() {
     );
     let peer = test_actr_id(311);
     let sink: WsSink = Arc::new(tokio::sync::Mutex::new(None));
-    gate.inbound_sinks.write().await.insert(
+    gate.inbound_sinks.insert(
         peer.clone(),
-        (sink, SecureCell::new(SecureChannelState::Closed)),
+        (sink, SecureCell::new(SecureChannelState::Closed), None),
     );
 
     let sent = gate
@@ -1716,7 +1717,110 @@ async fn send_response_terminal_state_removes_registration() {
         .expect("terminal session should yield Ok(false), not an error");
     assert!(!sent);
     assert!(
-        !gate.inbound_sinks.read().await.contains_key(&peer),
+        !gate.inbound_sinks.contains_key(&peer),
         "terminal session registration must be removed"
     );
+}
+
+#[tokio::test]
+async fn pinned_response_rejects_a_raw_websocket_even_when_its_cell_is_verified() {
+    let (_tx, rx) = tokio::sync::mpsc::channel::<InboundWsConn>(1);
+    let gate = WebSocketGate::new(
+        rx,
+        empty_pending(),
+        Arc::new(DataChunkRegistry::new()),
+        None,
+    );
+    let context = Arc::new(crate::transport::secure_channel::test_context(1));
+    let peer = context.peer_actr_id.clone();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let observed = writes.clone();
+    let sink = futures_util::sink::unfold((), move |(), _: WsMessage| {
+        let observed = observed.clone();
+        async move {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, tokio_tungstenite::tungstenite::Error>(())
+        }
+    });
+    let sink: WsSink = Arc::new(tokio::sync::Mutex::new(Some(Box::pin(sink))));
+    gate.inbound_sinks.insert(
+        peer.clone(),
+        (sink, SecureCell::new_verified((*context).clone()), None),
+    );
+    let pin = crate::transport::RpcPin {
+        channel: context.clone(),
+        not_after_ms: actr_protocol::verifier::now_ms() + 30_000,
+    };
+
+    assert!(!gate.verified_channel_is_current(&peer, &context));
+    assert!(
+        gate.send_response_on_pinned_channel(&peer, RpcEnvelope::default(), &pin)
+            .await
+            .is_err()
+    );
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn inflight_send_does_not_block_other_peer_updates_or_channel_checks() {
+    let (_tx, rx) = tokio::sync::mpsc::channel::<InboundWsConn>(1);
+    let gate = WebSocketGate::new(
+        rx,
+        empty_pending(),
+        Arc::new(DataChunkRegistry::new()),
+        None,
+    );
+    let mut context_a = crate::transport::secure_channel::test_context(1);
+    context_a.peer_actr_id = test_actr_id(501);
+    let peer_a = context_a.peer_actr_id.clone();
+    let peer_b = test_actr_id(502);
+
+    let (write_started_tx, write_started_rx) = tokio::sync::oneshot::channel::<()>();
+    let write_started = Arc::new(std::sync::Mutex::new(Some(write_started_tx)));
+    let (release_write_tx, release_write_rx) = tokio::sync::oneshot::channel::<()>();
+    let release_write = Arc::new(tokio::sync::Mutex::new(Some(release_write_rx)));
+    let sink_a = futures_util::sink::unfold((), move |(), _: WsMessage| {
+        let write_started = write_started.clone();
+        let release_write = release_write.clone();
+        async move {
+            if let Some(tx) = write_started.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_write.lock().await.take() {
+                let _ = rx.await;
+            }
+            Ok::<_, tokio_tungstenite::tungstenite::Error>(())
+        }
+    });
+    let sink_a: WsSink = Arc::new(tokio::sync::Mutex::new(Some(Box::pin(sink_a))));
+    let secure_a = SecureCell::new_verified(context_a.clone());
+    gate.inbound_sinks
+        .insert(peer_a.clone(), (sink_a, secure_a, None));
+
+    let response = gate.send_response(&peer_a, RpcEnvelope::default());
+    tokio::pin!(response);
+    assert!(futures_util::poll!(response.as_mut()).is_pending());
+    write_started_rx.await.expect("peer A write should start");
+
+    // While peer A's send is in flight, peer B can concurrently insert and
+    // remove its sink without blocking on a node-wide RwLock.
+    let sink_b: WsSink = Arc::new(tokio::sync::Mutex::new(None));
+    insert_sink_entry(&gate.inbound_sinks, &peer_b, sink_b);
+    assert!(gate.inbound_sinks.contains_key(&peer_b));
+    gate.inbound_sinks.remove(&peer_b);
+    assert!(!gate.inbound_sinks.contains_key(&peer_b));
+
+    // Peer A's entry remains readable and verified_channel_is_current does not
+    // block (note: returns false here because no RelayPinnedSender is attached
+    // in gate_tests; relay_tests covers the true path with a real sender).
+    assert!(gate.inbound_sinks.contains_key(&peer_a));
+    assert!(!gate.verified_channel_is_current(&peer_a, &context_a));
+
+    let _ = release_write_tx.send(());
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), response)
+            .await
+            .expect("peer A send must finish"),
+        Ok(true)
+    ));
 }

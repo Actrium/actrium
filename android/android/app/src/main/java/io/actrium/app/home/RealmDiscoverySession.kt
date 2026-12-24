@@ -22,14 +22,16 @@ import java.util.concurrent.ConcurrentHashMap
  * the host process. State is scoped to the Discovery tab, so a reload of the
  * page, a closed source tab or a replaced Front invalidates queued replies.
  *
- * [openSources], [isDiscoveryTabOpen], [connect] and [publish] are invoked on
- * the session's dispatcher (the host main thread); only the Realm RPCs inside
- * [connect] hop to [ioDispatcher].
+ * [openSources], [isDiscoveryTabOpen], [discoverySourceTabId], [connect] and
+ * [publish] are invoked on the session's dispatcher (the host main thread);
+ * only the Realm RPCs inside [connect] hop to [ioDispatcher].
  */
 class RealmDiscoverySession(
     private val scope: CoroutineScope,
     private val openSources: () -> List<Source>,
     private val isDiscoveryTabOpen: (tabId: String) -> Boolean,
+    /** The tab a Discovery page was opened for, named in its own address. */
+    private val discoverySourceTabId: (discoveryTabId: String) -> String?,
     private val connect: suspend (Source) -> Endpoint,
     private val publish: (discoveryTabId: String, payloadJson: String) -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
@@ -155,6 +157,9 @@ class RealmDiscoverySession(
     private suspend fun listTabs(discoveryTabId: String): JSONArray {
         requireDiscoveryTab(discoveryTabId)
         mutex.withLock { states.remove(discoveryTabId) }
+        // macOS RealmDiscoveryTab.initialSource: the page selects the tab it
+        // was opened for instead of showing the application picker.
+        val initialSource = discoverySourceTabId(discoveryTabId)
         return JSONArray().apply {
             openSources().forEach { source ->
                 put(
@@ -162,7 +167,8 @@ class RealmDiscoverySession(
                         .put("tabId", source.tabId)
                         .put("bindingId", source.bindingId)
                         .put("title", source.title)
-                        .put("realm", source.realm),
+                        .put("realm", source.realm)
+                        .put("initialSource", source.tabId == initialSource),
                 )
             }
         }

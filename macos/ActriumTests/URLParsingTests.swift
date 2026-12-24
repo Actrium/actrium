@@ -53,6 +53,45 @@ struct URLParsingTests {
         #expect(url?.absoluteString == "about:blank")
     }
 
+    @Test func opensDiscoveryInANewTabOnlyForBoundApplications() throws {
+        let source = try #require(vm.currentTabId)
+        vm.openDiscovery(for: source)
+        #expect(vm.currentTabId == source)
+        let bindings = RealmServiceBindings.shared
+        bindings.attach(try makeRealmBinding(), to: source)
+        defer { bindings.remove(source) }
+        let index = try #require(vm.tabs.firstIndex { $0.id == source })
+        vm.openDiscovery(for: source)
+        #expect(vm.currentTabId == source)
+        vm.tabs[index] = Tab(title: "Guest", id: source, unifiedScript: "guest")
+        let existing = vm.openSystemTab(.actrDiscovery)
+        vm.switchToTab(id: source)
+        vm.openDiscovery(for: source)
+        let detail = try #require(vm.currentTab)
+        #expect(detail.id != existing.id && detail.id != source)
+        #expect(detail.systemTabType == .actrDiscovery)
+        #expect(detail.url?.absoluteString == "about:actr-discovery/\(source.uuidString)")
+        #expect(SystemTabType.discoverySource(in: detail.url) == source)
+        #expect(SystemTabType.discoverySource(in: URL(string: "about:actr-discovery/invalid")) == nil)
+        #expect(bindings.binding(for: source) != nil)
+    }
+
+    @Test func failedTabCannotOpenDiscoveryEvenWithALiveBinding() throws {
+        let source = try #require(vm.currentTabId)
+        let index = try #require(vm.tabs.firstIndex { $0.id == source })
+        let bindings = RealmServiceBindings.shared
+        bindings.attach(try makeRealmBinding(), to: source)
+        defer { bindings.remove(source) }
+        vm.tabs[index] = Tab(title: "Guest", id: source, unifiedScript: "guest")
+        #expect(vm.canOpenDiscovery(for: vm.tabs[index]))
+        vm.tabs[index].actrOpenFailure = .unknown
+        #expect(!vm.canOpenDiscovery(for: vm.tabs[index]))
+        let count = vm.tabs.count
+        vm.openDiscovery(for: source)
+        #expect(vm.currentTabId == source)
+        #expect(vm.tabs.count == count)
+    }
+
     @Test func actrDiscoveryNavigatesInTheCurrentTab() throws {
         let sourceId = try #require(vm.currentTabId)
         let bindings = RealmServiceBindings.shared

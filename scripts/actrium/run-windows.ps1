@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $portableDirectory = $null
 $configuration = 'Debug'
+$init = $false
 $rebuildRenderer = $false
 $index = 0
 :launcherOptions while ($index -lt $args.Count) {
@@ -13,6 +14,8 @@ $index = 0
             $configuration = $args[++$index]
             if ($configuration -notin @('Debug', 'Release')) { throw 'Pass Debug or Release after -Configuration.' }
         }
+        '--init' { $init = $true }
+        '--portable-dir' { throw 'Pass --portable-dir first when launching a portable build.' }
         '-RebuildRenderer' { $rebuildRenderer = $true }
         '--' { $index++; break launcherOptions }
         default { break launcherOptions }
@@ -22,6 +25,7 @@ $index = 0
 $appArguments = @($args | Select-Object -Skip $index)
 
 if ($PortableDirectory) {
+    if ($init) { throw '--init requires a source build.' }
     $executable = Join-Path (Resolve-Path -LiteralPath $PortableDirectory).Path 'Actrium.exe'
     & $executable @appArguments
     exit $LASTEXITCODE
@@ -78,6 +82,14 @@ foreach ($tool in $cargo, $dotnet) {
 
 $coreGenerator = Resolve-Bindgen $env:ACTRIUM_WINDOWS_CORE_BINDGEN 'core-patched'
 $runtimeGenerator = Resolve-Bindgen $env:ACTRIUM_WINDOWS_RUNTIME_BINDGEN 'runtime-patched'
+if ($init) {
+    Push-Location -LiteralPath $repo
+    try {
+        Invoke-Checked 'npx.cmd' @('--yes', 'pnpm@9.15.9', '--filter', '@actrium/runtime', 'install', '--frozen-lockfile')
+    }
+    finally { Pop-Location }
+    $rebuildRenderer = $true
+}
 $helper = $env:ACTRIUM_WINDOWS_RNW_HELPER
 if ($RebuildRenderer -or -not $helper) {
     $helper = & (Join-Path $repo 'windows/rnw/Build.ps1') -Incremental -Force:$RebuildRenderer

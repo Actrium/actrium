@@ -990,10 +990,12 @@ impl ActrRefWrapper {
     pub async fn prepare_peer_rpc(&self, target: ActrId, timeout_ms: i64) -> ActrResult<()> {
         let session = self.current_otel_session();
         scope_otel_session(session.as_ref(), async {
+            let peer = target.into();
             self.inner
-                .prepare_peer_rpc(&target.into(), timeout_ms)
+                .prepare_peer_rpc(&peer, timeout_ms)
                 .await
-                .map_err(ActrError::from)
+                .map_err(ActrError::from)?;
+            Ok(())
         })
         .await
     }
@@ -1116,12 +1118,13 @@ impl ActrRefWrapper {
     ) -> ActrResult<Vec<u8>> {
         let session = self.current_otel_session();
         scope_otel_session(session.as_ref(), async {
+            let peer = target.into();
             let response = self
                 .inner
                 .app_context()
                 .await
                 .call_raw(
-                    &Dest::Peer(target.into()),
+                    &Dest::Peer(peer),
                     route_key,
                     actr_protocol::PayloadType::RpcReliable,
                     Bytes::from(request_payload),
@@ -1311,10 +1314,11 @@ async fn new_from_front_inner(
         let otel_session =
             crate::logger::register_node_observability(&init.runtime_config().observability)?;
         let init = init.with_otel_session(otel_session.clone());
+        let service_type: actr_protocol::ActrType = service_type.into();
         let attached = scope_otel_session(otel_session.as_ref(), async {
             Box::pin(init.attach_front_with_events(
                 &WorkloadPackage::new(front_archive),
-                &service_type.into(),
+                &service_type,
                 event_router.clone(),
             ))
             .await

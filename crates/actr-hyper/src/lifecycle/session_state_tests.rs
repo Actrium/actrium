@@ -50,6 +50,99 @@ async fn soft_renew_preserves_identity() {
 }
 
 #[tokio::test]
+async fn credential_subscribers_observe_each_committed_pair() {
+    let state = SessionState::new(SessionSnapshot::empty_with_id(test_actr_id(), 1));
+    let mut changes = state.subscribe_credentials();
+    for key in 1..=3 {
+        state
+            .update_credentials(
+                AIdCredential {
+                    key_id: key,
+                    ..Default::default()
+                },
+                Timestamp {
+                    seconds: 100 + key as i64,
+                    nanos: 0,
+                },
+                TurnCredential::default(),
+                Bytes::from(vec![key as u8]),
+                Timestamp {
+                    seconds: 200 + key as i64,
+                    nanos: 0,
+                },
+            )
+            .await;
+        changes.changed().await.unwrap();
+        let snapshot = state.snapshot().await;
+        assert_eq!(snapshot.credential.key_id, key);
+        assert_eq!(snapshot.renewal_token, Bytes::from(vec![key as u8]));
+    }
+}
+
+#[tokio::test]
+async fn proactive_commit_rejects_expired_denied_and_stale_authority() {
+    let initial = SessionSnapshot::empty_with_id(test_actr_id(), 1);
+    let state = SessionState::new(initial.clone());
+    let mut next = initial.clone();
+    next.credential.key_id = 2;
+    let now = SystemTime::now();
+    let future = now + std::time::Duration::from_secs(60);
+    assert!(
+        !state
+            .update_credentials_if_current(&initial, now, next.clone())
+            .await
+    );
+    state.set_realm_unavailable().await;
+    assert!(
+        !state
+            .update_credentials_if_current(&initial, future, next.clone())
+            .await
+    );
+    state.set_active().await;
+    let mut changed = initial.clone();
+    changed.credential.key_id = 3;
+    assert!(
+        state
+            .update_credentials_if_current(&initial, future, changed.clone())
+            .await
+    );
+    assert!(
+        !state
+            .update_credentials_if_current(&initial, future, next.clone())
+            .await
+    );
+    assert!(
+        state
+            .update_credentials_if_current(&changed, future, next)
+            .await
+    );
+    assert_eq!(state.snapshot().await.credential.key_id, 2);
+}
+
+#[tokio::test]
+async fn verifier_identity_uses_the_current_signed_expiry_and_active_phase() {
+    use actr_protocol::prost::Message;
+    let actr_id = test_actr_id();
+    let mut initial = SessionSnapshot::empty_with_id(actr_id.clone(), 1);
+    initial.credential.claims = actr_protocol::IdentityClaims {
+        actr_id: actr_id.to_string_repr(),
+        expires_at: 300,
+        actr_public_key: Some(vec![42; 32].into()),
+        ..Default::default()
+    }
+    .encode_to_vec()
+    .into();
+    let state = SessionState::new(initial);
+    assert_eq!(
+        state.verifier_identity_sync(&[42; 32]),
+        Some((actr_id, 1, 300_000))
+    );
+    assert!(state.verifier_identity_sync(&[43; 32]).is_none());
+    state.set_realm_unavailable().await;
+    assert!(state.verifier_identity_sync(&[42; 32]).is_none());
+}
+
+#[tokio::test]
 async fn hard_rebind_bumps_generation() {
     let old = SessionSnapshot::empty_with_id(test_actr_id(), 1);
     let state = SessionState::new(old);

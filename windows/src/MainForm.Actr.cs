@@ -136,7 +136,7 @@ internal sealed partial class MainForm
         if (session.DiscoverySource is ActrTabService { CanAssessBadge: true } service)
         {
             tab.BadgeMonitor = new ActrBadgeMonitor(service.BadgeAsync, () => UpdateTabBadge(tab),
-                service.WatchReconnectAsync);
+                service.WatchReconnectAsync, service);
             tab.BadgeMonitor.Refresh();
         }
 #endif
@@ -178,6 +178,8 @@ internal sealed partial class MainForm
         ScheduleSnapshotCapture(tab, 500);
         SyncActiveTabUi();
         SyncTabStrip();
+        if (session.DiscoverySource is { } source)
+            NotifyDiscoveryPickers(source.BindingId);
         if (session.RendererStopped is { } stopped)
             _ = WatchActrRendererAsync(tab, session, stopped);
     }

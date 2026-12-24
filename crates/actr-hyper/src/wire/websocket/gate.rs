@@ -20,8 +20,9 @@ use crate::lifecycle::node::PeerTypes;
 use crate::transport::WsSink;
 use crate::transport::handover::HandoverBook;
 use crate::transport::secure_channel::SecureCell;
-use crate::transport::{VerifiedPeerContext, correlation::PendingRequestsMap};
+use crate::transport::{RpcPin, VerifiedPeerContext, correlation::PendingRequestsMap};
 use crate::wire::SignalingKeyFetcher;
+use crate::wire::relay::RelayPinnedSender;
 use crate::wire::webrtc::SignalingClient;
 use crate::wire::webrtc::{HookCallback, HookEvent};
 use crate::wire::{DirectionError, direction_for_routing};
@@ -33,11 +34,11 @@ use actr_protocol::{
 };
 use actr_protocol::{ActrError, ActrResult};
 use actr_runtime_mailbox::{Mailbox, MessagePriority};
+use dashmap::DashMap;
 use ed25519_dalek::{Signature, Verifier as Ed25519Verifier};
 use futures_util::SinkExt;
-use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 pub(crate) type InboundWsConn = (WebSocketConnection, Vec<u8>, Option<AIdCredential>);
@@ -61,8 +62,7 @@ pub(crate) struct WsAuthContext {
     pub(crate) peer_types: PeerTypes,
 }
 
-/// Registry type: inbound peer ActrId → (write-half, secure cell) of the
-/// WebSocket connection.
+/// Registry type: inbound peer ActrId → (write-half, secure cell, relay sender).
 ///
 /// Populated when a peer connects inbound (after credential verification).
 /// Used by `send_response` to route server-to-client responses back over the
@@ -70,7 +70,8 @@ pub(crate) struct WsAuthContext {
 /// a reverse WebRTC/WebSocket dial which would fail in test environments.
 /// The cell travels with the sink so this raw-sink send path is gated on the
 /// same secure-session state as the wrapped `SecureDataLane`s (RFC-0563).
-type InboundSinkMap = Arc<RwLock<HashMap<ActrId, (WsSink, SecureCell)>>>;
+type InboundSink = (WsSink, SecureCell, Option<Arc<RelayPinnedSender>>);
+type InboundSinkMap = Arc<DashMap<ActrId, InboundSink>>;
 
 /// WebSocketGate - receives and routes inbound WebSocket messages
 pub(crate) struct WebSocketGate {
@@ -125,7 +126,7 @@ impl WebSocketGate {
             data_chunk_registry,
             auth_ctx: auth_ctx.map(Arc::new),
             hook_callback: OnceLock::new(),
-            inbound_sinks: Arc::new(RwLock::new(HashMap::new())),
+            inbound_sinks: Arc::new(DashMap::new()),
             relay_mailbox: OnceLock::new(),
             mailbox_ready: tokio::sync::Notify::new(),
             relay_mode: false,
@@ -151,11 +152,12 @@ impl WebSocketGate {
         gate
     }
 
-    pub(crate) async fn attach_relay(
+    pub(in crate::wire) async fn attach_relay(
         &self,
         conn: WebSocketConnection,
         peer: ActrId,
         actr_type: ActrType,
+        sender: Arc<RelayPinnedSender>,
     ) -> ActrResult<()> {
         if !self.relay_mode {
             return Err(ActrError::Internal("Relay ingress not configured".into()));
@@ -185,12 +187,12 @@ impl WebSocketGate {
             mailbox,
             self.hook_callback.get().cloned(),
             self.inbound_sinks.clone(),
+            Some(sender),
             false,
             self.handover.get().cloned(),
             self.relay_peer_types.clone(),
         )
-        .await;
-        Ok(())
+        .await
     }
 
     pub(crate) fn relay_ready(&self, peer: ActrId) {
@@ -203,11 +205,12 @@ impl WebSocketGate {
 
     #[cfg(test)]
     pub(crate) async fn install_response_sink_for_test(&self, peer: ActrId, sink: WsSink) {
-        self.inbound_sinks.write().await.insert(
+        self.inbound_sinks.insert(
             peer,
             (
                 sink,
                 SecureCell::new_verified(crate::transport::secure_channel::test_context(1)),
+                None,
             ),
         );
     }
@@ -218,6 +221,70 @@ impl WebSocketGate {
     /// during node startup.
     pub fn set_hook_callback(&self, cb: HookCallback) {
         let _ = self.hook_callback.set(cb);
+    }
+
+    /// Check the currently registered, authenticated relay channel without
+    /// waiting on other peers' in-flight sends.
+    pub(crate) fn verified_channel_is_current(
+        &self,
+        peer: &ActrId,
+        context: &VerifiedPeerContext,
+    ) -> bool {
+        if &context.peer_actr_id != peer {
+            return false;
+        }
+        self.inbound_sinks.get(peer).is_some_and(|entry| {
+            let (_, secure, sender) = entry.value();
+            secure.verified_peer().as_deref() == Some(context)
+                && sender
+                    .as_ref()
+                    .is_some_and(|sender| sender.verified_channel_is_current(context))
+        })
+    }
+
+    /// Send only through the authenticated relay writer for the ingress channel.
+    /// The registry lookup clones the pinned sender and drops its shard guard
+    /// before awaiting; the relay writer rechecks the pin at the actual
+    /// physical submission.
+    pub(crate) async fn send_response_on_pinned_channel(
+        &self,
+        peer: &ActrId,
+        mut envelope: RpcEnvelope,
+        pin: &RpcPin,
+    ) -> ActrResult<bool> {
+        if &pin.channel.peer_actr_id != peer {
+            return Err(ActrError::Unavailable(
+                "WebSocket response peer does not match the pinned channel".into(),
+            ));
+        }
+
+        envelope.direction = Some(Direction::Response as i32);
+        let payload = Bytes::from(envelope.encode_to_vec());
+        let (secure, sender) = {
+            let entry = self.inbound_sinks.get(peer).ok_or_else(|| {
+                ActrError::Unavailable("Pinned WebSocket response channel has retired".into())
+            })?;
+            let (_, secure, sender) = entry.value();
+            (
+                secure.clone(),
+                sender.clone().ok_or_else(|| {
+                    ActrError::Unavailable("Pinned response requires an authenticated relay".into())
+                })?,
+            )
+        };
+        pin.check(secure.verified_peer()).map_err(ActrError::from)?;
+        if !sender.verified_channel_is_current(&pin.channel) {
+            return Err(ActrError::Unavailable(
+                "Pinned relay response channel has retired".into(),
+            ));
+        }
+
+        sender
+            .send_pinned(PayloadType::RpcReliable, payload, pin)
+            .await
+            .result
+            .map(|()| true)
+            .map_err(ActrError::from)
     }
 
     /// Send a response envelope back to a peer that connected to us inbound.
@@ -236,12 +303,12 @@ impl WebSocketGate {
         mut envelope: RpcEnvelope,
         expected: Option<&VerifiedPeerContext>,
     ) -> ActrResult<bool> {
-        let entry_opt = {
-            let map = self.inbound_sinks.read().await;
-            map.get(peer).cloned()
-        };
+        let entry_opt = self
+            .inbound_sinks
+            .get(peer)
+            .map(|entry| entry.value().clone());
 
-        let (sink, secure) = match entry_opt {
+        let (sink, secure, _) = match entry_opt {
             Some(entry) => entry,
             None => return Ok(false),
         };
@@ -252,13 +319,8 @@ impl WebSocketGate {
         // non-sendable session has not submitted bytes and can fall back.
         let state = secure.state();
         if state.is_terminal() {
-            let mut sinks = self.inbound_sinks.write().await;
-            if sinks
-                .get(peer)
-                .is_some_and(|(current, _)| Arc::ptr_eq(current, &sink))
-            {
-                sinks.remove(peer);
-            }
+            self.inbound_sinks
+                .remove_if(peer, |_, (current, _, _)| Arc::ptr_eq(current, &sink));
             return Ok(false);
         }
         let can_send = || {
@@ -492,15 +554,13 @@ impl WebSocketGate {
             .saturating_sub(1);
         if remaining == 0 {
             if let Some(ref peer) = peer_id_for_lane {
-                let mut sinks = sinks_for_lane.write().await;
+                let removed = sinks_for_lane
+                    .remove_if(peer, |_, (sink, _, _)| Arc::ptr_eq(sink, &expected_sink))
+                    .is_some();
                 peer_types.connection_closed(peer);
-                if !sinks
-                    .get(peer)
-                    .is_some_and(|(sink, _)| Arc::ptr_eq(sink, &expected_sink))
-                {
+                if !removed {
                     return;
                 }
-                sinks.remove(peer);
                 tracing::debug!(peer = %peer, "WS inbound sink removed (all lanes closed)");
             }
             if let (Some(peer), Some(cb)) = (peer_id_for_lane, hook_cb_for_lane) {
@@ -645,10 +705,11 @@ impl WebSocketGate {
         mailbox: Arc<dyn Mailbox>,
         hook_callback: Option<HookCallback>,
         inbound_sinks: InboundSinkMap,
+        relay_sender: Option<Arc<RelayPinnedSender>>,
         emit_connected: bool,
         handover: Option<Arc<HandoverBook>>,
         peer_types: PeerTypes,
-    ) {
+    ) -> ActrResult<()> {
         // Fire `WebSocketConnected` for the peer once the connection is
         // accepted. Decoding the peer `ActrId` may fail if the source-id
         // header is malformed — in that case we skip hooks but still run
@@ -672,13 +733,21 @@ impl WebSocketGate {
         if let Some(ref peer) = peer_id {
             let sink = conn.sink();
             let secure = conn.secure_cell();
-            inbound_sinks
-                .write()
-                .await
-                .insert(peer.clone(), (sink, secure));
+            if let Some(sender) = relay_sender.as_ref()
+                && secure.verified_peer().is_none_or(|context| {
+                    &context.peer_actr_id != peer
+                        || context.peer_actr_type != actr_type
+                        || !sender.can_register(&context)
+                })
+            {
+                return Err(ActrError::Unavailable(
+                    "Relay channel retired before ingress registration".into(),
+                ));
+            }
             // Counted until the last lane exits (`finish_lane_task`).
             peer_types.record(peer.clone(), actr_type.clone());
             peer_types.connection_opened(peer);
+            inbound_sinks.insert(peer.clone(), (sink, secure, relay_sender));
         }
 
         // Count active per-lane reader tasks. When the last one exits
@@ -881,6 +950,7 @@ impl WebSocketGate {
                 .await;
             });
         }
+        Ok(())
     }
 
     /// Start the connection accept loop (called by ActrNode, can only be called once)
@@ -958,7 +1028,7 @@ impl WebSocketGate {
                         }
                     };
 
-                    Self::spawn_connection_tasks(
+                    if let Err(error) = Self::spawn_connection_tasks(
                         conn,
                         source_id,
                         actr_type,
@@ -967,11 +1037,15 @@ impl WebSocketGate {
                         mailbox.clone(),
                         hook_cb.clone(),
                         inbound_sinks.clone(),
+                        None,
                         true,
                         handover.clone(),
                         ctx.peer_types.clone(),
                     )
-                    .await;
+                    .await
+                    {
+                        tracing::warn!(%error, "WS ingress registration failed");
+                    }
                 } else {
                     tracing::error!(
                         "WS auth_ctx not configured, rejecting connection (configuration error)"

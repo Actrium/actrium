@@ -193,6 +193,10 @@ impl Store {
             !occupied,
             "resource pool already has another Service placement"
         );
+        ensure!(
+            super::direct_deployment::fresh_test_pool(tx, pool)?.is_none(),
+            "fresh Test pool cannot receive fixed legacy placements"
+        );
         tx.execute(
             "INSERT INTO fixed_pool_services(pool_id,service_id) VALUES (?1,?2)",
             params![pool.to_string(), service.to_string()],
@@ -216,6 +220,10 @@ impl Store {
         let raw = serde_json::to_vec(approval)?;
         self.placement_tx(|tx| {
             let verified = approval.verify(operator, r.pool_id, &r.audience, now_ms())?;
+            ensure!(
+                super::direct_deployment::fresh_test_pool(tx, r.pool_id)?.is_none(),
+                "fresh Test pool cannot use legacy local releases"
+            );
             #[cfg(test)]
             super::authority::install_fixture(tx,r,None)?;
             super::authority::check_release(tx,r)?;
@@ -772,6 +780,7 @@ files = [{{ path = "worker.proto", fingerprint = "semantic:fixture" }}]
                 pool,
                 "fixture",
                 false,
+                false,
                 Some(&release.audience),
                 |_| unreachable!(),
                 |_| panic!("signed pool-local package should not access the external catalog"),
@@ -815,6 +824,30 @@ files = [{{ path = "worker.proto", fingerprint = "semantic:fixture" }}]
         };
         observation(WorkloadHealth::Ready, super::super::now())?;
         assert!(state(Action::Start, Uuid::new_v4())?.ready);
+
+        // Evaluate freshness using a supplied time so the exact boundary and
+        // a backwards clock cannot turn an old or future sample into health.
+        observation(WorkloadHealth::Ready, 100)?;
+        let health_at = |at| store.tx(|tx| Ok(load_service(tx, id)?.workload_health(at)));
+        assert_eq!(health_at(99)?, (WorkloadHealth::Unknown, None, None));
+        assert_eq!(health_at(100)?, (WorkloadHealth::Ready, None, Some(100)));
+        assert_eq!(health_at(159)?, (WorkloadHealth::Ready, None, Some(100)));
+        assert_eq!(health_at(160)?, (WorkloadHealth::Unknown, None, None));
+        store.tx(|tx| {
+            apply_observation(
+                tx,
+                pool,
+                &WorkloadObservation {
+                    service_id: id,
+                    revision: start.revision + 1,
+                    health: WorkloadHealth::NotReady,
+                    reason: None,
+                },
+                101,
+            )
+        })?;
+        assert_eq!(health_at(101)?, (WorkloadHealth::Ready, None, Some(100)));
+
         observation(
             WorkloadHealth::Ready,
             super::super::now().saturating_sub(61),
@@ -824,6 +857,18 @@ files = [{{ path = "worker.proto", fingerprint = "semantic:fixture" }}]
         assert_eq!(stale.health, WorkloadHealth::Unknown);
         assert!(!stale.ready);
         observation(WorkloadHealth::NotReady, super::super::now())?;
+
+        // A completed Start is history, not evidence that the current
+        // workload is healthy. An idempotent replay does not enqueue work.
+        let unhealthy = state(Action::Start, original_request)?;
+        assert_eq!(unhealthy.operation.id, start.id);
+        assert_eq!(unhealthy.operation.phase, Phase::Succeeded);
+        assert_eq!(unhealthy.operation.revision, store.service(id)?.revision);
+        assert_eq!(unhealthy.service_state, "running");
+        assert_eq!(unhealthy.health, WorkloadHealth::NotReady);
+        assert!(!unhealthy.ready);
+        assert!(poll()?.is_none());
+
         let retry = state(Action::Start, Uuid::new_v4())?;
         assert!(!retry.ready);
         assert_eq!(retry.operation.action, Action::Restart);
@@ -884,7 +929,14 @@ files = [{{ path = "worker.proto", fingerprint = "semantic:fixture" }}]
         })?;
         let stop = desired(Action::Stop, Uuid::new_v4())?;
         assert_eq!(desired(Action::Stop, Uuid::new_v4())?.id, stop.id);
-        assert_eq!(desired(Action::Start, original_request)?.id, start.id);
+        // The response's desired_state describes the replayed request. The
+        // current operation remains Stop and must be read independently.
+        let replayed_start = state(Action::Start, original_request)?;
+        assert_eq!(replayed_start.operation.id, start.id);
+        assert_eq!(replayed_start.desired_state, "running");
+        assert_eq!(replayed_start.service_state, "pending");
+        assert_eq!(replayed_start.health, WorkloadHealth::Unknown);
+        assert_eq!(store.tx(|tx| latest_service_operation(tx, id))?.id, stop.id);
         let stopped = poll()?.context("fixed stop was not dispatched")?.task;
         assert_eq!(stopped.action, Action::Stop);
         assert_eq!(stopped.pool_id, pool);
@@ -903,6 +955,12 @@ files = [{{ path = "worker.proto", fingerprint = "semantic:fixture" }}]
             )
         })?;
         assert_eq!(desired(Action::Stop, Uuid::new_v4())?.id, stop.id);
+        let replayed_start = state(Action::Start, original_request)?;
+        assert_eq!(replayed_start.operation.id, start.id);
+        assert_eq!(replayed_start.service_state, "stopped");
+        assert_eq!(replayed_start.health, WorkloadHealth::Unknown);
+        assert_eq!(store.tx(|tx| latest_service_operation(tx, id))?.id, stop.id);
+        assert!(poll()?.is_none());
         assert!(desired(Action::Start, Uuid::new_v4()).is_err());
 
         // Once re-enabled, the same already reserved pool can restart the
@@ -1243,6 +1301,201 @@ files = [{{ path = "worker.proto", fingerprint = "semantic:fixture" }}]
         assert!(
             store
                 .local_application(&substituted, &a.audience, &selected)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn local_release_rejects_foreign_operator_and_stale_or_changed_revision() -> Result<()> {
+        let (_home, store, pool) = local_store()?;
+        let other_pool = Uuid::new_v4();
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools SELECT ?1,'Second','fixture-b',enabled,capacity,last_seen FROM pools WHERE id=?2",
+                params![other_pool.to_string(), pool.to_string()],
+            )?;
+            Ok(())
+        })?;
+        let id = Uuid::new_v4();
+        let (release, manifest, sig, lock, operator) =
+            fixture(pool, id, "backend", "model", &"01".repeat(32), false)?;
+        let signed = release.clone().sign(&operator)?;
+        let prepare = |approval: &SignedRelease, key: &VerifyingKey| {
+            store.prepare_local(approval, key, &manifest, &sig, lock.as_deref())
+        };
+        let service = prepare(&signed, &operator.verifying_key())?;
+        assert_eq!(prepare(&signed, &operator.verifying_key())?.id, id);
+
+        let foreign = SigningKey::from_bytes(&[22; 32]);
+        assert!(prepare(&signed, &foreign.verifying_key()).is_err());
+        let foreign_signed = release.clone().sign(&foreign)?;
+        assert!(
+            prepare(&foreign_signed, &foreign.verifying_key())
+                .err()
+                .context("foreign operator was accepted")?
+                .to_string()
+                .contains("conflicting local release or operator")
+        );
+
+        store.tx(|tx| {
+            let mut service = load_service(tx, id)?;
+            service.state = "stopped".into();
+            super::super::save_service(tx, &service)
+        })?;
+        let mut next = release.clone();
+        next.generation += 1;
+        next.issued_ms += 1;
+        assert!(
+            prepare(&next.clone().sign(&foreign)?, &foreign.verifying_key()).is_err(),
+            "a different operator must not replace a stopped Service's release"
+        );
+        let mut changed = next.clone();
+        changed.package_ref = "other".into();
+        assert!(
+            prepare(&changed.sign(&operator)?, &operator.verifying_key())
+                .err()
+                .context("changed package reference was accepted")?
+                .to_string()
+                .contains("different local Service release")
+        );
+        let mut moved = next.clone();
+        moved.pool_id = other_pool;
+        assert!(prepare(&moved.sign(&operator)?, &operator.verifying_key()).is_err());
+        assert_eq!(
+            store
+                .local_selection(&service, &release.audience)?
+                .context("original release was changed by a rejected update")?
+                .generation,
+            release.generation
+        );
+
+        let next_signed = next.clone().sign(&operator)?;
+        let current = prepare(&next_signed, &operator.verifying_key())?;
+        assert_eq!(prepare(&next_signed, &operator.verifying_key())?.id, id);
+        assert!(prepare(&signed, &operator.verifying_key()).is_err());
+        assert_eq!(
+            store
+                .local_selection(&current, &next.audience)?
+                .context("current release was changed by a stale retry")?
+                .digest()?,
+            next.digest()?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn local_release_rotation_requires_stopped_and_released_accelerator() -> Result<()> {
+        let (_home, store, pool) = local_store()?;
+        let id = Uuid::new_v4();
+        let (release, manifest, sig, lock, operator) =
+            fixture(pool, id, "backend", "model", &"01".repeat(32), false)?;
+        let prepare = |approval: &SignedRelease| {
+            store.prepare_local(
+                approval,
+                &operator.verifying_key(),
+                &manifest,
+                &sig,
+                lock.as_deref(),
+            )
+        };
+        prepare(&release.clone().sign(&operator)?)?;
+        let mut next = release;
+        next.generation += 1;
+        next.issued_ms += 1;
+        let signed = next.clone().sign(&operator)?;
+        assert!(prepare(&signed).is_err(), "available is not stopped");
+
+        store.tx(|tx| {
+            let mut service = load_service(tx, id)?;
+            let operation = begin_operation(tx, &mut service, Action::Start)?;
+            service.state = "stopped".into();
+            super::super::save_service(tx, &service)?;
+            tx.execute(
+                "INSERT INTO accelerator_leases
+                 (pool_id,slot,operation_id,instance_id,owner,initial_ttl_ms,issued_ms,expires_ms,observed_ms,state)
+                 VALUES (?1,0,?2,?3,?4,1,1,2,1,'active')",
+                params![
+                    pool.to_string(),
+                    operation.id.to_string(),
+                    Uuid::new_v4().to_string(),
+                    json!({"service_id": id}).to_string(),
+                ],
+            )?;
+            Ok(())
+        })?;
+        for state in ["active", "fenced", "quarantined"] {
+            store.tx(|tx| {
+                tx.execute(
+                    "UPDATE accelerator_leases SET state=?1 WHERE pool_id=?2",
+                    params![state, pool.to_string()],
+                )?;
+                Ok(())
+            })?;
+            assert!(
+                prepare(&signed).is_err(),
+                "an expired {state} accelerator must not allow rotation"
+            );
+        }
+        // This fixture simulates a separately confirmed release; it does not
+        // exercise the production accelerator cleanup transition.
+        store.tx(|tx| {
+            tx.execute(
+                "UPDATE accelerator_leases SET state='released' WHERE pool_id=?1",
+                [pool.to_string()],
+            )?;
+            Ok(())
+        })?;
+        let current = prepare(&signed)?;
+        assert_eq!(
+            store
+                .local_selection(&current, &next.audience)?
+                .context("missing rotated local release")?
+                .generation,
+            next.generation
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn local_release_revocation_blocks_selection_but_preserves_verified_shutdown() -> Result<()> {
+        let (_home, store, pool) = local_store()?;
+        let id = Uuid::new_v4();
+        let (release, manifest, sig, lock, operator) =
+            fixture(pool, id, "backend", "model", &"01".repeat(32), false)?;
+        let signed = release.clone().sign(&operator)?;
+        let service = store.prepare_local(
+            &signed,
+            &operator.verifying_key(),
+            &manifest,
+            &sig,
+            lock.as_deref(),
+        )?;
+        store.tx(|tx| {
+            tx.execute(
+                "UPDATE temp.fixture_authority SET pins=json_set(pins,'$.release.state','revoked') WHERE service=?1",
+                [id.to_string()],
+            )?;
+            Ok(())
+        })?;
+        assert!(store.local_selection(&service, &release.audience).is_err());
+        assert!(
+            store
+                .tx(|tx| Store::checked_local_selection(tx, &service, &release.audience, true))?
+                .is_some()
+        );
+        let mut corrupt = signed;
+        corrupt.signature = "00".repeat(64);
+        store.tx(|tx| {
+            tx.execute(
+                "UPDATE local_releases SET approval=?1 WHERE service_id=?2",
+                params![serde_json::to_vec(&corrupt)?, id.to_string()],
+            )?;
+            Ok(())
+        })?;
+        assert!(
+            store
+                .tx(|tx| Store::checked_local_selection(tx, &service, &release.audience, true))
                 .is_err()
         );
         Ok(())

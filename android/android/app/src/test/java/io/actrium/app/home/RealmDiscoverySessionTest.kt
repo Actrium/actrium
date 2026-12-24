@@ -32,6 +32,7 @@ class RealmDiscoverySessionTest {
         val published: MutableList<JSONObject> = Collections.synchronizedList(mutableListOf())
         val assuranceCalls: MutableList<List<String>> = Collections.synchronizedList(mutableListOf())
         var discoveryTabOpen = true
+        var initialSourceTabId: String? = null
         var sources: List<RealmDiscoverySession.Source> = listOf(
             source("tab-a", "binding-a"),
             source("tab-b", "binding-b"),
@@ -41,6 +42,7 @@ class RealmDiscoverySessionTest {
             scope = CoroutineScope(Dispatchers.Unconfined),
             openSources = { sources },
             isDiscoveryTabOpen = { discoveryTabOpen && it == SystemPage.ActrDiscovery.tabId },
+            discoverySourceTabId = { initialSourceTabId },
             connect = { source ->
                 RealmDiscoverySession.Endpoint(
                     frontId = "1.${source.realm}",
@@ -81,6 +83,17 @@ class RealmDiscoverySessionTest {
         assertEquals("binding-a", tabs.getJSONObject(0).getString("bindingId"))
         assertEquals("Realm tab-a", tabs.getJSONObject(0).getString("title"))
         assertEquals("realm@example.test", tabs.getJSONObject(0).getString("realm"))
+        assertFalse(tabs.getJSONObject(0).getBoolean("initialSource"))
+        assertFalse(tabs.getJSONObject(1).getBoolean("initialSource"))
+    }
+
+    @Test
+    fun `listTabs marks the source named by the Discovery address`() {
+        val harness = harness().apply { initialSourceTabId = "tab-b" }
+        val tabs = JSONArray((harness.handle("discoveryTabs", JSONObject()) as Result.Success).payload)
+
+        assertFalse(tabs.getJSONObject(0).getBoolean("initialSource"))
+        assertTrue(tabs.getJSONObject(1).getBoolean("initialSource"))
     }
 
     @Test

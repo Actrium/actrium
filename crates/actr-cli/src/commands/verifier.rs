@@ -79,12 +79,8 @@ impl Command for VerifierArgs {
                     profile.sequence >= *minimum_sequence,
                     "Realm Profile is older than the configured minimum"
                 );
-                let binding = VerifierBinding {
-                    config: profile
-                        .verifier
-                        .context("the verified Realm Profile does not configure a Verifier")?,
-                    profile_sequence: profile.sequence,
-                };
+                let binding = VerifierBinding::from_profile(&profile)
+                    .context("the verified Realm Profile does not configure a Verifier")?;
                 #[derive(serde::Serialize)]
                 struct Section {
                     verifier: VerifierBinding,

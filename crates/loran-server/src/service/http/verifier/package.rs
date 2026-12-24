@@ -110,7 +110,7 @@ pub(super) async fn check(
     kind: &ActrType,
     evidence: &SubmitActrStateEvidenceRequest,
 ) -> Result<bool> {
-    let (Some(workload), Some(capabilities), Some(_)) =
+    let (Some(workload), Some(_), Some(_)) =
         (&evidence.workload, &evidence.capabilities, &evidence.host)
     else {
         return Err(Error::Invalid);
@@ -138,6 +138,29 @@ pub(super) async fn check(
     } else {
         return Ok(false);
     };
+    compare_manifest(context, kind, evidence, manifest, components)
+}
+
+/// Check an independently authenticated manifest against the current report.
+/// The caller verifies its Publisher and operator authorization first.
+pub(super) fn compare_manifest(
+    context: &Context,
+    kind: &ActrType,
+    evidence: &SubmitActrStateEvidenceRequest,
+    manifest: &ActrPackageManifest,
+    components: Option<&[String]>,
+) -> Result<bool> {
+    let (Some(workload), Some(capabilities), Some(_)) =
+        (&evidence.workload, &evidence.capabilities, &evidence.host)
+    else {
+        return Err(Error::Invalid);
+    };
+    if !supports_precheck(&workload.profile) {
+        return Ok(false);
+    }
+    let caller_type = kind.to_string_repr();
+    let pinned = pinned_digest(context, &caller_type)
+        == Some(hex::encode(&workload.artifact_digest).as_str());
     if manifest.actr_type() != caller_type
         || manifest.workload.profile != workload.profile
         || workload.version.as_deref() != Some(manifest.actr.version.as_str())

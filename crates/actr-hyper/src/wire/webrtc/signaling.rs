@@ -1256,7 +1256,9 @@ impl WebSocketSignalingClient {
                 }
                 AuthVerdictAction::Reacquired
             }
-            MembershipResolution::Deferred => AuthVerdictAction::RetrySameCredential,
+            MembershipResolution::Deferred | MembershipResolution::DeferredAfter(_) => {
+                AuthVerdictAction::RetrySameCredential
+            }
             MembershipResolution::Denied => AuthVerdictAction::Denied,
             MembershipResolution::Shutdown => AuthVerdictAction::ShutdownWhileParked,
         }

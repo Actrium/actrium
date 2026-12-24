@@ -221,8 +221,8 @@ impl Loran {
         let local = store.local_selection(service, asp_audience)?;
         if local.is_some() {
             ensure!(
-                !open && signed.is_some(),
-                "a local release requires an invite-only signed Application Profile"
+                signed.is_some(),
+                "a local release requires a signed Application Profile"
             );
         }
         let (profile, signed_profile) = if let Some(document) = signed {

@@ -2,9 +2,9 @@
 
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -19,14 +19,44 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use super::image::ImageLease;
-use super::supervisor::{Event, GuestExit, Launch, LogStream, guest_peer};
+use super::supervisor::{Event, GuestExit, Launch, guest_peer};
 
 pub(super) const START_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const EXIT_REPORT_GRACE: Duration = Duration::from_millis(300);
 const POLICY_MAX_BYTES: u64 = 64 * 1024;
+const GUEST_LOG_LIMIT: usize = 1024 * 1024;
+
+fn local_guest_log(directory: &Path) -> Result<mpsc::Sender<Event>> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(directory.join("guest.log"))?;
+    let (sender, mut receiver) = mpsc::channel::<Event>(64);
+    std::thread::spawn(move || {
+        let mut remaining = GUEST_LOG_LIMIT;
+        while let Some(event) = receiver.blocking_recv() {
+            let Ok(line) = serde_json::to_vec(&event) else {
+                break;
+            };
+            if line.len() + 1 > remaining {
+                break;
+            }
+            if file
+                .write_all(&line)
+                .and_then(|()| file.write_all(b"\n"))
+                .is_err()
+            {
+                break;
+            }
+            remaining -= line.len() + 1;
+        }
+    });
+    Ok(sender)
+}
 
 /// Check the configured Linux host without launching a workload.
 pub async fn doctor(config: &OciRuntimeConfig) -> Result<()> {
@@ -201,9 +231,10 @@ impl Container {
         owner.lock_shared()?;
         let launch = Launch {
             runtime: host.syd_oci.clone(),
+            standard_cuda: standard_cuda(capabilities).then(|| host.package_sha256.clone()),
             bundle: directory.clone(),
             cgroup: cgroup.clone(),
-            instance: instance.clone(),
+            instance,
             image_lock: image.lock_path.clone(),
             guest_log: capabilities
                 .iter()
@@ -213,6 +244,10 @@ impl Container {
         serde_json::to_writer(launch_file.as_file_mut(), &launch)?;
         launch_file.as_file().sync_all()?;
         launch_file.persist_noclobber(directory.join("launch.json"))?;
+        let logs = launch
+            .guest_log
+            .then(|| local_guest_log(&directory))
+            .transpose()?;
 
         let mut task = Command::new(&host.supervisor)
             .arg(directory.join("launch.json"))
@@ -255,7 +290,6 @@ impl Container {
                     anyhow::bail!("OCI supervisor sent logs before the Guest started");
                 }
             };
-            let guest_log = launch.guest_log;
             crate::observability::spawn_otel_scoped(async move {
                 loop {
                     match read_supervisor_event(&mut state).await {
@@ -263,16 +297,10 @@ impl Container {
                             send_exit.send_replace(Some(report));
                             break;
                         }
-                        Ok(Event::Log { stream, message }) if guest_log => match stream {
-                            LogStream::Stdout => {
-                                tracing::info!(%instance, stream = "stdout", guest_output = ?message, "OCI Guest log")
-                            }
-                            LogStream::Stderr => {
-                                tracing::warn!(%instance, stream = "stderr", guest_output = ?message, "OCI Guest log")
-                            }
-                        },
-                        Ok(Event::LogsDropped { count }) if guest_log => {
-                            tracing::warn!(%instance, count, "OCI Guest log chunks dropped");
+                        Ok(event @ (Event::Log { .. } | Event::LogsDropped { .. })) => {
+                            // Guest output is deliberately outside the tracing pipeline.
+                            let Some(logs) = &logs else { break };
+                            let _ = logs.try_send(event);
                         }
                         _ => break,
                     }
@@ -343,6 +371,10 @@ impl Container {
     }
 }
 
+fn standard_cuda(caps: &[String]) -> bool {
+    caps.iter().any(|c| c == actr_pack::oci::GPU_CUDA)
+}
+
 fn bundle(
     host: &OciRuntimeConfig,
     workload: &OciWorkloadDescriptor,
@@ -355,6 +387,7 @@ fn bundle(
     let gid = unsafe { libc::getegid() };
     let ipc_dir = dir.join("ipc");
     let mount = |destination: &str, kind: &str, source: &Path, options: &[&str]| json!({"destination": destination, "type": kind, "source": source, "options": options});
+    let gpu = standard_cuda(capabilities);
     let mut mounts = vec![
         mount(
             "/proc",
@@ -381,6 +414,50 @@ fn bundle(
             &["bind", "ro", "nosuid", "nodev", "noexec"],
         ),
     ];
+    if gpu {
+        use actr_config::standard_cuda::{DEVICES, ROOT, release};
+        let assets = release(&host.package_sha256)?;
+        mounts.retain(|m| m["destination"] != "/tmp");
+        mounts.push(mount(
+            "/tmp",
+            "tmpfs",
+            Path::new("tmpfs"),
+            &["nosuid", "nodev", "mode=1777", "size=4g"],
+        ));
+        mounts.push(mount(
+            "/dev/shm",
+            "tmpfs",
+            Path::new("shm"),
+            &["nosuid", "nodev", "noexec", "mode=1777", "size=4g"],
+        ));
+        // A self-contained image needs no external runtime.
+        if assets.join("runtime").try_exists()? {
+            for name in ["usr", "opt", "etc"] {
+                actr_config::standard_cuda::check_directory(&assets.join("runtime").join(name))?;
+                mounts.push(mount(
+                    &format!("/{name}"),
+                    "bind",
+                    &assets.join("runtime").join(name),
+                    &["bind", "ro", "nosuid", "nodev"],
+                ));
+            }
+        }
+        mounts.push(mount(
+            "/run/driver",
+            "bind",
+            &Path::new(ROOT).join("driver"),
+            &["bind", "ro", "nosuid", "nodev"],
+        ));
+        for name in DEVICES {
+            let device = format!("/dev/{name}");
+            mounts.push(mount(
+                &device,
+                "bind",
+                Path::new(&device),
+                &["bind", "rw", "nosuid", "noexec"],
+            ));
+        }
+    }
     if let Some((data, write)) = data_grant(host, capabilities)? {
         mounts.push(mount(
             "/data",
@@ -400,6 +477,9 @@ fn bundle(
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>();
+    if gpu {
+        env.extend(["ACTR_OCI_STANDARD_CUDA=1", "CUDA_VISIBLE_DEVICES=0"].map(String::from));
+    }
     if !workload.env.contains_key("PATH") {
         env.push("PATH=/usr/bin:/bin".to_owned());
     }
@@ -437,7 +517,7 @@ fn bundle(
             "resources": {
                 "memory": {"limit": host.memory_limit_bytes},
                 "unified": unified,
-                "cpu":{"quota":100000,"period":100000}, "pids":{"limit":64}
+                "cpu":{"quota":100000,"period":100000}, "pids":{"limit":if gpu {1024} else {64}}
             },
             "devices": []
         }
@@ -456,6 +536,11 @@ pub(super) fn data_grant(
         .any(|capability| capability == DATA_READ_ONLY);
     if !write && !read {
         return Ok(None);
+    }
+    if read && !write && host.data.is_none() && standard_cuda(capabilities) {
+        let data = actr_config::standard_cuda::release(&host.package_sha256)?.join("data");
+        actr_config::standard_cuda::check_directory(&data)?;
+        return Ok(Some((data, false)));
     }
     let grant = host
         .data
@@ -565,3 +650,7 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
     file.sync_all()?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "runtime_tests.rs"]
+mod guest_log_tests;

@@ -370,6 +370,16 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         return newTab
     }
 
+    func canOpenDiscovery(for tab: Tab) -> Bool {
+        tab.showsGuest && RealmServiceBindings.shared.binding(for: tab.id) != nil
+    }
+
+    func openDiscovery(for source: UUID) {
+        guard let tab = currentTab, tab.id == source, canOpenDiscovery(for: tab) else { return }
+        addNewTab(focusAddressBar: false)
+        navigateCurrentTab(to: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(source.uuidString)")
+    }
+
     /// Open or switch to a system tab (History, Bookmarks)
     /// Returns the existing tab if already open, otherwise creates a new one
     @discardableResult
@@ -1050,7 +1060,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// The verdict is therefore only read when the tab's address is exactly
     /// the one the committed document reports (the holder's `committedURL`,
     /// advanced only by a finished navigation or a same-document URL change);
-    /// otherwise https resolves to `.unknown` (grey) until the navigation that
+    /// otherwise https resolves to `.unknown` until the navigation that
     /// owns the address finishes and re-reports.
     func refreshTabSecurityState(for tabId: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
@@ -3337,12 +3347,17 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
         // The persisted session is the source of truth on launch: drop the
         // placeholder Start Page created in init() so restoring does not leave
-        // an extra blank tab next to the restored ones.
+        // an extra blank tab next to the restored ones, but restore it if no
+        // saved tab could be rebuilt so launch never lands on an empty overview.
+        let placeholderStartTab: Tab?
         if tabs.count == 1, let only = tabs.first,
            only.systemTabType == .startPage, only.url == nil {
+            placeholderStartTab = only
             tabs.removeAll()
             tabSlotPositions.removeAll()
             currentTabId = nil
+        } else {
+            placeholderStartTab = nil
         }
 
         let restored = session.tabs.map(restoreSavedTab)
@@ -3350,6 +3365,16 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         if let activeTabId = activeTab ?? restored.compactMap({ $0 }).last {
             currentTabId = activeTabId
             actriumMode = .focus(tabId: activeTabId)
+        } else if tabs.isEmpty {
+            let startTab = placeholderStartTab ?? Tab(
+                title: "Start Page",
+                systemTabType: .startPage,
+                backgroundColor: AppColors.nativeTabBackgroundHex
+            )
+            tabs.append(startTab)
+            tabSlotPositions[startTab.id] = 0
+            currentTabId = startTab.id
+            actriumMode = .focus(tabId: startTab.id)
         }
         restoringSession = false
         if restored.contains(where: { $0 != nil }) {

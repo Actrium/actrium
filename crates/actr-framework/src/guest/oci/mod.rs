@@ -244,7 +244,23 @@ async fn serve<W: Workload>(
             Some(wire::Body::Invoke(invocation))
                 if invocation.token.len() == wire::SESSION_BYTES =>
             {
+                let measured = match (
+                    invocation.measured_channel.as_slice(),
+                    invocation.measured_until_ms,
+                ) {
+                    ([], 0) => None,
+                    (raw, until)
+                        if invocation.kind == wire::InvocationKind::Dispatch as i32
+                            && until > 0
+                            && raw.len() == 32
+                            && raw != [0; 32] =>
+                    {
+                        Some((raw.try_into().map_err(|_| protocol_error())?, until))
+                    }
+                    _ => return Err(protocol_error()),
+                };
                 let ctx = GuestContext {
+                    measured,
                     port: Arc::clone(&port),
                     active: Arc::new(AtomicBool::new(true)),
                     token: invocation.token.clone(),

@@ -62,6 +62,10 @@ struct FakeWire {
     lane_send_closed: bool,
     lane_non_established: bool,
     lane_healthy: bool,
+    verified_context: bool,
+    context_expired: bool,
+    signal_only: bool,
+    pinnable: bool,
     retry_get_lane_closed_after_invalidate: bool,
     connected: AtomicBool,
     invalidated: AtomicBool,
@@ -81,6 +85,10 @@ impl FakeWire {
             lane_send_closed: false,
             lane_non_established: false,
             lane_healthy: true,
+            verified_context: true,
+            context_expired: false,
+            signal_only: false,
+            pinnable: true,
             retry_get_lane_closed_after_invalidate: false,
             connected: AtomicBool::new(false),
             invalidated: AtomicBool::new(false),
@@ -115,6 +123,26 @@ impl FakeWire {
         self
     }
 
+    fn without_verified_context(mut self) -> Self {
+        self.verified_context = false;
+        self
+    }
+
+    fn expired_context(mut self) -> Self {
+        self.context_expired = true;
+        self
+    }
+
+    fn signal_only(mut self) -> Self {
+        self.signal_only = true;
+        self
+    }
+
+    fn without_pinned_lane(mut self) -> Self {
+        self.pinnable = false;
+        self
+    }
+
     fn retry_get_lane_closed_after_invalidate(mut self) -> Self {
         self.retry_get_lane_closed_after_invalidate = true;
         self
@@ -136,7 +164,13 @@ impl WireHandle for FakeWire {
     fn verified_peer_context(
         &self,
     ) -> Option<std::sync::Arc<crate::transport::VerifiedPeerContext>> {
+        if !self.verified_context {
+            return None;
+        }
         let mut context = crate::transport::secure_channel::test_context(1);
+        if self.context_expired {
+            context.peer_credential_expires_at_epoch_secs = 1;
+        }
         context.channel_id = format!("test-{:?}", self.conn_type);
         Some(Arc::new(context))
     }
@@ -169,7 +203,12 @@ impl WireHandle for FakeWire {
         Ok(())
     }
 
-    async fn get_lane(&self, _payload_type: PayloadType) -> NetworkResult<Arc<dyn DataLane>> {
+    async fn get_lane(&self, payload_type: PayloadType) -> NetworkResult<Arc<dyn DataLane>> {
+        if self.signal_only && payload_type != PayloadType::RpcSignal {
+            return Err(NetworkError::DataChannelNotOpen(
+                "signal-only test wire".into(),
+            ));
+        }
         if self.retry_get_lane_closed_after_invalidate && self.invalidated.load(Ordering::Relaxed) {
             return Err(NetworkError::PeerConnectionClosed(
                 "test peer connection closed".to_string(),
@@ -191,6 +230,17 @@ impl WireHandle for FakeWire {
             send_closed: self.lane_send_closed,
             healthy: self.lane_healthy,
         }))
+    }
+
+    async fn get_pinned_lane(
+        &self,
+        payload_type: PayloadType,
+        channel: &crate::transport::VerifiedPeerContext,
+    ) -> NetworkResult<Arc<dyn DataLane>> {
+        if !self.pinnable || self.verified_peer_context().as_deref() != Some(channel) {
+            return Err(NetworkError::PermissionError("test channel changed".into()));
+        }
+        self.get_lane(payload_type).await
     }
 
     async fn invalidate_lane(&self, _payload_type: PayloadType) {
@@ -508,6 +558,148 @@ async fn test_transport(connections: Vec<Arc<dyn WireHandle>>) -> DestTransport 
         handover: Arc::new(HandoverBook::default()),
         reliable: Mutex::new(ReliableRoute::default()),
     }
+}
+
+async fn wait_for_ready_count(transport: &DestTransport, count: usize) {
+    let mut ready = transport.watch_ready();
+    timeout(Duration::from_secs(1), async {
+        while ready.borrow_and_update().len() < count {
+            ready.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn verified_rpc_context_skips_unhealthy_preferred_lane() {
+    let transport = test_transport(vec![
+        Arc::new(FakeWire::new(ConnType::WebRTC).lane_unhealthy()),
+        Arc::new(FakeWire::new(ConnType::WebSocket)),
+    ])
+    .await;
+    wait_for_ready_count(&transport, 2).await;
+    let (kind, context) = transport
+        .verified_rpc_context(PayloadType::RpcReliable, None)
+        .await
+        .unwrap();
+    assert_eq!(kind, ConnType::WebSocket);
+    assert_eq!(context.channel_id, "test-WebSocket");
+    assert!(
+        transport
+            .verified_rpc_context(PayloadType::RpcReliable, Some(ConnType::WebRTC))
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn verified_rpc_context_respects_send_priority_and_payload_lane() {
+    let rtc = Arc::new(FakeWire::new(ConnType::WebRTC));
+    let relay = Arc::new(FakeWire::new(ConnType::WebSocket));
+    relay.priority.store(2, Ordering::Relaxed);
+    let transport = test_transport(vec![rtc, relay]).await;
+    wait_for_ready_count(&transport, 2).await;
+    let (kind, _) = transport
+        .verified_rpc_context(PayloadType::RpcReliable, None)
+        .await
+        .unwrap();
+    assert_eq!(kind, ConnType::WebSocket);
+    let (kind, _) = transport
+        .verified_rpc_context(PayloadType::RpcReliable, Some(ConnType::WebRTC))
+        .await
+        .unwrap();
+    assert_eq!(kind, ConnType::WebRTC);
+    assert!(
+        transport
+            .verified_rpc_context(PayloadType::StreamReliable, None)
+            .await
+            .is_none()
+    );
+
+    let signal = test_transport(vec![Arc::new(
+        FakeWire::new(ConnType::WebSocket).signal_only(),
+    )])
+    .await;
+    wait_for_ready_count(&signal, 1).await;
+    signal
+        .wait_for_rpc_payload_lane(PayloadType::RpcSignal)
+        .await
+        .unwrap();
+    assert!(
+        signal
+            .verified_rpc_context(PayloadType::RpcSignal, None)
+            .await
+            .is_some()
+    );
+    assert!(
+        signal
+            .verified_rpc_context(PayloadType::RpcReliable, None)
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn verified_rpc_context_never_selects_an_unverified_wire() {
+    let legacy = Arc::new(FakeWire::new(ConnType::WebRTC).without_verified_context());
+    // The pool may immediately retire an unverified physical connection.
+    legacy.connect().await.unwrap();
+    assert!(legacy.is_connected() && legacy.verified_peer_context().is_none());
+    let transport = test_transport(vec![
+        legacy.clone(),
+        Arc::new(FakeWire::new(ConnType::WebSocket)),
+    ])
+    .await;
+    wait_for_ready_count(&transport, 1).await;
+    assert!(legacy.recordings.lock().unwrap().is_empty());
+    assert!(
+        transport
+            .verified_rpc_context(PayloadType::RpcReliable, Some(ConnType::WebRTC))
+            .await
+            .is_none()
+    );
+    let (kind, _) = transport
+        .verified_rpc_context(PayloadType::RpcReliable, None)
+        .await
+        .unwrap();
+    assert_eq!(kind, ConnType::WebSocket);
+}
+
+#[tokio::test]
+async fn verified_rpc_context_rejects_a_wire_without_a_pinned_lane() {
+    let transport = test_transport(vec![Arc::new(
+        FakeWire::new(ConnType::WebSocket).without_pinned_lane(),
+    )])
+    .await;
+    wait_for_ready_count(&transport, 1).await;
+    assert!(
+        transport
+            .verified_rpc_context(PayloadType::RpcReliable, None)
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn verified_rpc_context_skips_an_expired_preferred_channel() {
+    let transport = test_transport(vec![
+        Arc::new(FakeWire::new(ConnType::WebRTC).expired_context()),
+        Arc::new(FakeWire::new(ConnType::WebSocket)),
+    ])
+    .await;
+    wait_for_ready_count(&transport, 2).await;
+    assert!(
+        transport
+            .verified_rpc_context(PayloadType::RpcReliable, Some(ConnType::WebRTC))
+            .await
+            .is_none()
+    );
+    let (kind, _) = transport
+        .verified_rpc_context(PayloadType::RpcReliable, None)
+        .await
+        .unwrap();
+    assert_eq!(kind, ConnType::WebSocket);
 }
 
 #[tokio::test]
@@ -1226,4 +1418,117 @@ async fn wait_for_rpc_lane_surfaces_underlying_transport_setup_failure() {
         detail.contains("WebRTC:") && detail.contains("PeerConnectionBuildFailed"),
         "expected underlying WebRTC setup failure detail, got: {detail}"
     );
+}
+
+#[derive(Debug)]
+struct PinnedUnknownSecureLane {
+    send_attempts: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl DataLane for PinnedUnknownSecureLane {
+    async fn send(&self, _data: bytes::Bytes) -> NetworkResult<()> {
+        unreachable!("driven through send_pinned_with_progress")
+    }
+
+    async fn send_pinned_with_progress(
+        &self,
+        _data: bytes::Bytes,
+        _channel: &crate::transport::VerifiedPeerContext,
+        _not_after_ms: u64,
+    ) -> SendAttemptResult {
+        self.send_attempts.fetch_add(1, Ordering::Relaxed);
+        SendAttemptResult::failed(
+            NetworkError::SecureChannelNotReady("epoch rotated after encrypt".into()),
+            DeliveryProgress::Unknown,
+        )
+    }
+
+    fn lane_type(&self) -> &'static str {
+        "pinned-unknown-secure"
+    }
+}
+
+#[derive(Debug)]
+struct PinnedStaticLaneWire {
+    lane: Arc<dyn DataLane>,
+    channel: Arc<crate::transport::VerifiedPeerContext>,
+}
+
+#[async_trait]
+impl WireHandle for PinnedStaticLaneWire {
+    fn secure_channel_state(&self) -> crate::transport::SecureChannelState {
+        crate::transport::SecureChannelState::Verified
+    }
+    fn verified_peer_context(&self) -> Option<Arc<crate::transport::VerifiedPeerContext>> {
+        Some(self.channel.clone())
+    }
+    fn connection_type(&self) -> ConnType {
+        ConnType::WebSocket
+    }
+    fn priority(&self) -> u8 {
+        0
+    }
+    async fn connect(&self) -> NetworkResult<()> {
+        Ok(())
+    }
+    fn is_connected(&self) -> bool {
+        true
+    }
+    async fn close(&self) -> NetworkResult<()> {
+        Ok(())
+    }
+    async fn get_lane(&self, _payload_type: PayloadType) -> NetworkResult<Arc<dyn DataLane>> {
+        Ok(self.lane.clone())
+    }
+    async fn get_pinned_lane(
+        &self,
+        _payload_type: PayloadType,
+        channel: &crate::transport::VerifiedPeerContext,
+    ) -> NetworkResult<Arc<dyn DataLane>> {
+        if self.channel.as_ref() != channel {
+            return Err(NetworkError::PermissionError("test channel changed".into()));
+        }
+        Ok(self.lane.clone())
+    }
+    async fn invalidate_lane(&self, _payload_type: PayloadType) {}
+    fn identity(&self) -> Option<WireIdentity> {
+        Some(WireIdentity::WebSocket {
+            peer_id: self.channel.peer_actr_id.clone(),
+            session_id: 1,
+        })
+    }
+}
+
+#[tokio::test]
+async fn pinned_secure_not_ready_with_unknown_progress_does_not_retry() {
+    let send_attempts = Arc::new(AtomicUsize::new(0));
+    let channel = Arc::new(crate::transport::secure_channel::test_context(1));
+    let transport = test_transport(vec![Arc::new(PinnedStaticLaneWire {
+        lane: Arc::new(PinnedUnknownSecureLane {
+            send_attempts: send_attempts.clone(),
+        }),
+        channel: channel.clone(),
+    })])
+    .await;
+    wait_for_ready_count(&transport, 1).await;
+
+    let pin = crate::transport::secure_channel::RpcPin {
+        channel,
+        not_after_ms: u64::MAX,
+    };
+    let attempt = timeout(
+        Duration::from_secs(1),
+        transport.send_pinned_with_progress(PayloadType::RpcReliable, b"payload", None, Some(&pin)),
+    )
+    .await
+    .expect("pinned ambiguous send must not hang");
+
+    assert_eq!(send_attempts.load(Ordering::Relaxed), 1);
+    assert_eq!(attempt.progress, DeliveryProgress::Unknown);
+    assert!(!attempt.proven_pre_send);
+    assert!(matches!(
+        attempt.result,
+        Err(NetworkError::SecureChannelNotReady(_))
+    ));
 }

@@ -36,8 +36,10 @@
   #error PublishDir must be defined to the dotnet publish output folder
 #endif
 
+#define WindowsAppId "io.actrium.windows"
+
 [Setup]
-AppId={{6D0C8B48-51B2-4E60-9E5F-3A8C21D9B7A4}
+AppId={#WindowsAppId}
 AppName=Actrium
 AppVersion={#AppVersion}
 AppPublisher=Actrium
@@ -68,7 +70,7 @@ Source: "{#BootstrapperPath}"; DestDir: "{tmp}"; DestName: "MicrosoftEdgeWebView
 #endif
 
 [Icons]
-Name: "{autoprograms}\Actrium"; Filename: "{app}\Actrium.exe"
+Name: "{autoprograms}\Actrium"; Filename: "{app}\Actrium.exe"; AppUserModelID: "{#WindowsAppId}"
 
 [Run]
 #ifdef BootstrapperPath

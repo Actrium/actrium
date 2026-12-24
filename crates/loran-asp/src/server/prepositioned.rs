@@ -162,6 +162,7 @@ impl Server {
                 &ed25519_dalek::VerifyingKey::from_bytes(&inspection.key)?,
             )?;
             let item = PoolPackage {
+                standard_gpu: metadata.standard_gpu.clone(),
                 size: metadata.size,
                 pool_id: pool,
                 href: package_url(&origin, &metadata.sha256)?,

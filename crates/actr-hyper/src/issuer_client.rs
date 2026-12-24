@@ -615,25 +615,32 @@ impl IssuerClient {
             }
             let pending = builder.body(body.clone()).send();
 
-            let response = match tokio::task::spawn(pending).await {
-                Ok(Ok(response)) => response,
-                Ok(Err(error)) => {
-                    last_transport_error = Some(format!("HTTP request failed: {error}"));
-                    if retry_control_attempt(deadline, control_attempt_backoff(retry_count)).await {
-                        retry_count = retry_count.saturating_add(1);
-                        continue;
+            // Cancellation must also stop the spawned request; otherwise an
+            // expired proactive attempt can continue sending in the background.
+            let response =
+                match tokio_util::task::AbortOnDropHandle::new(tokio::task::spawn(pending)).await {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(error)) => {
+                        last_transport_error = Some(format!("HTTP request failed: {error}"));
+                        if retry_control_attempt(deadline, control_attempt_backoff(retry_count))
+                            .await
+                        {
+                            retry_count = retry_count.saturating_add(1);
+                            continue;
+                        }
+                        break;
                     }
-                    break;
-                }
-                Err(error) => {
-                    last_transport_error = Some(format!("spawn failed: {error}"));
-                    if retry_control_attempt(deadline, control_attempt_backoff(retry_count)).await {
-                        retry_count = retry_count.saturating_add(1);
-                        continue;
+                    Err(error) => {
+                        last_transport_error = Some(format!("spawn failed: {error}"));
+                        if retry_control_attempt(deadline, control_attempt_backoff(retry_count))
+                            .await
+                        {
+                            retry_count = retry_count.saturating_add(1);
+                            continue;
+                        }
+                        break;
                     }
-                    break;
-                }
-            };
+                };
 
             let status = response.status();
             let retry_after =
@@ -865,11 +872,13 @@ fn control_attempt_backoff(retry_count: u32) -> Duration {
     (CONTROL_ATTEMPT_BASE_RETRY_DELAY * multiplier).min(CONTROL_ATTEMPT_MAX_RETRY_DELAY)
 }
 
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
+
 fn parse_retry_after(value: Option<&reqwest::header::HeaderValue>) -> Option<Duration> {
     value
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok())
-        .map(Duration::from_secs)
+        .map(|secs| Duration::from_secs(secs).min(MAX_RETRY_AFTER))
 }
 
 fn classify_renew_error(error: &ErrorResponse) -> RenewError {

@@ -46,7 +46,11 @@ internal static class ActrDiscoveryGraph
 }
 
 internal sealed record ActrDiscoverySourceTab(Guid TabId, string Title, IActrDiscoverySource Source);
-internal sealed record ActrDiscoveryAssurance(string? ValueJson, string? UnavailableCode);
+internal sealed record ActrDiscoveryAssurance(string? ValueJson, string? UnavailableCode)
+{
+    internal string[] BadgeDependencies { get; init; } = [];
+    internal bool Complete { get; init; } = true;
+}
 
 internal interface IActrDiscoverySource
 {
@@ -83,10 +87,27 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
     private CancellationTokenRegistration sourceClosed;
     private IDisposable? peerSubscription;
 
+    private Func<string, object, Task>? publishToPicker;
+
     public Guid TabId => tabId;
+
+    public Task SourceAvailableAsync(Guid bindingId) =>
+        publishToPicker is { } publish && isOpen()
+            ? PublishChangeAsync(publish, new { topologyChanged = bindingId })
+            : Task.CompletedTask;
+
+    private static async Task PublishChangeAsync(Func<string, object, Task> publish, object change)
+    {
+        try { await publish("realmDiscoveryProgress", change); }
+        catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Could not deliver the Discovery update ({0}).", error.GetType().Name);
+        }
+    }
 
     public void StopWatching()
     {
+        publishToPicker = null;
         discoveryId = Guid.Empty;
         selection = null;
         stopWatching?.Invoke();
@@ -137,7 +158,7 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
             throw Changed();
         return request.GetProperty("method").GetString() switch
         {
-            "discovery.list" => ListTabs(),
+            "discovery.list" => ListTabs(publish),
             "discovery.graph" => await DiscoverAsync(payload, publish, cancellation),
             "discovery.assurance" => await ReviewAsync(payload, cancellation),
             "discovery.detail" => await DetailAsync(payload, cancellation),
@@ -145,9 +166,10 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
         };
     }
 
-    private object ListTabs()
+    private object ListTabs(Func<string, object, Task> publish)
     {
         StopWatching();
+        publishToPicker = publish;
         return openTabs().Select(tab => new
         {
             tab.TabId, tab.Source.BindingId, tab.Title, realm = tab.Source.RealmName,
@@ -170,16 +192,9 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
         {
             if (!isOpen() || discoveryId != scope.DiscoveryId) return;
             if (serviceChanged) StopWatching();
-            try
-            {
-                await publish("realmDiscoveryProgress", serviceChanged
-                    ? new { sourceChanged = scope.SourceTabId }
-                    : new { topologyChanged = scope.SourceBindingId });
-            }
-            catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
-            {
-                System.Diagnostics.Trace.TraceWarning("Could not deliver the Discovery update ({0}).", error.GetType().Name);
-            }
+            await PublishChangeAsync(publish, serviceChanged
+                ? new { sourceChanged = scope.SourceTabId }
+                : new { topologyChanged = scope.SourceBindingId });
         }, null);
         source.TopologyChanged += TopologyChanged;
         stopWatching = () => source.TopologyChanged -= TopologyChanged;

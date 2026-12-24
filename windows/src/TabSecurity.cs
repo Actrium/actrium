@@ -28,7 +28,9 @@ internal static class TabSecurity
                 (theme.IsDark ? green : Color.FromArgb(0x38, 0x60, 0x09), Color.FromArgb(28, green)),
             BrowserTabSecurityState.Warning or BrowserTabSecurityState.Danger =>
                 (theme.IsDark ? Color.FromArgb(0xFF, 0xA6, 0xA6) : Color.FromArgb(0xAD, 0x1C, 0x1C), Color.FromArgb(28, red)),
-            BrowserTabSecurityState.Unavailable or BrowserTabSecurityState.Unknown =>
+            BrowserTabSecurityState.Unknown =>
+                (Color.FromArgb(0x40, 0x35, 0x23), ColorFor(state)),
+            BrowserTabSecurityState.Unavailable =>
                 (theme.BarForeground, Color.FromArgb(28, theme.BarForegroundMuted)),
             _ => throw new ArgumentOutOfRangeException(nameof(state))
         };
@@ -67,17 +69,32 @@ internal readonly record struct ActrBadge
         public BrowserTabSecurityState At(long now) => Until > now ? State : BrowserTabSecurityState.Unknown;
     }
 
-    private readonly Endpoint front;
-    private readonly Endpoint service;
+    private readonly Endpoint[]? endpoints;
 
-    private ActrBadge(Endpoint front, Endpoint service) => (this.front, this.service) = (front, service);
+    private ActrBadge(Endpoint[] endpoints) => this.endpoints = endpoints;
 
-    public static ActrBadge Parse(ActrDiscoveryConnection pair, string? json)
+    public static HashSet<string> Reachable(string frontType, string[][] edges)
+    {
+        var targets = edges.ToLookup(edge => edge[0], edge => edge[1], StringComparer.Ordinal);
+        var pending = new Queue<string>();
+        pending.Enqueue(frontType.Split('@')[0]);
+        var active = new HashSet<string>(StringComparer.Ordinal);
+        while (pending.TryDequeue(out var type))
+            if (active.Add(type))
+                foreach (var target in targets[type]) pending.Enqueue(target);
+        return active;
+    }
+
+    public static ActrBadge Parse(ActrDiscoveryConnection pair, string? json,
+        string[]? dependencies = null, bool complete = true)
     {
         if (json is null) return default;
         using var document = JsonDocument.Parse(json);
         var rows = document.RootElement.GetProperty("rows");
-        return new(Read(rows, pair.FrontId), Read(rows, pair.ServiceId));
+        var ids = new[] { pair.FrontId, pair.ServiceId }.Concat(dependencies ?? []);
+        var results = ids.Select(id => Read(rows, id)).ToList();
+        if (!complete) results.Add(default);
+        return new(results.ToArray());
     }
 
     private static Endpoint Read(JsonElement rows, string id)
@@ -100,14 +117,15 @@ internal readonly record struct ActrBadge
         return default;
     }
 
-    public long NextExpiry(long now) =>
-        Math.Min(front.Until > now ? front.Until : long.MaxValue, service.Until > now ? service.Until : long.MaxValue);
+    public long NextExpiry(long now) => (endpoints ?? []).Select(row => row.Until)
+        .Where(until => until > now).DefaultIfEmpty(long.MaxValue).Min();
 
-    public BrowserTabSecurityState At(long now) => (front.At(now), service.At(now)) switch
+    public BrowserTabSecurityState At(long now)
     {
-        (BrowserTabSecurityState.Danger, _) or (_, BrowserTabSecurityState.Danger) => BrowserTabSecurityState.Danger,
-        (BrowserTabSecurityState.Unknown, _) or (_, BrowserTabSecurityState.Unknown) => BrowserTabSecurityState.Unknown,
-        (BrowserTabSecurityState.Trusted, BrowserTabSecurityState.Trusted) => BrowserTabSecurityState.Trusted,
-        _ => BrowserTabSecurityState.Fair
-    };
+        if (endpoints is null) return BrowserTabSecurityState.Unknown;
+        var states = endpoints.Select(row => row.At(now)).ToArray();
+        if (states.Contains(BrowserTabSecurityState.Danger)) return BrowserTabSecurityState.Danger;
+        if (states.Contains(BrowserTabSecurityState.Unknown)) return BrowserTabSecurityState.Unknown;
+        return states.Contains(BrowserTabSecurityState.Fair) ? BrowserTabSecurityState.Fair : BrowserTabSecurityState.Trusted;
+    }
 }

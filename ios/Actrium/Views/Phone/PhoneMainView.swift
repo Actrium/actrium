@@ -65,7 +65,7 @@ struct PhoneMainView: View {
                     // is ignored so keyboard avoidance still works while
                     // editing the address.
                     PhoneBrowserView(tab: tab, viewModel: viewModel, historyVM: historyVM)
-                        .id("\(tab.id.uuidString):\(tab.runtimeFingerprint)")
+                        .id(tab.id)
                         .ignoresSafeArea(.container, edges: .all)
                 }
             }

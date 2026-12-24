@@ -148,6 +148,30 @@ impl Observation {
         self.verify(signer, signature, owner, expected_challenge, now_ms)
     }
 
+    /// Validate an observation already authenticated by the ASP mTLS channel.
+    pub fn verify_authenticated(
+        &self,
+        owner: &Owner,
+        expected_device_digest: [u8; 32],
+        expected_deployment_digest: [u8; 32],
+        expected_challenge: [u8; 32],
+        now_ms: u64,
+    ) -> Result<()> {
+        self.signing_input()?;
+        ensure!(
+            &self.lease.owner == owner
+                && self.device_digest == expected_device_digest
+                && self.deployment_digest == expected_deployment_digest
+                && self.challenge == expected_challenge
+                && now_ms
+                    .checked_sub(self.observed_at_ms)
+                    .is_some_and(|age| age < MAX_OBSERVATION_MS)
+                && (self.revoked || now_ms < self.lease.expires_at_ms),
+            "stale or unrelated accelerator observation"
+        );
+        Ok(())
+    }
+
     /// Verify the independently selected slot and a single-use lookup challenge.
     /// A revoked observation is suitable only for fencing and cleanup.
     pub fn verify(
@@ -171,6 +195,34 @@ impl Observation {
         signer.verify_strict(&self.signing_input()?, &Signature::from_slice(signature)?)?;
         Ok(())
     }
+}
+
+/// Cleanup attestations supplied by the Launcher when releasing an ASP slot.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSlotCleanup {
+    pub cgroup_drained: bool,
+    pub nodes_removed: bool,
+    pub engine_idle: bool,
+}
+
+/// Slot allocation and reclamation request sent directly to ASP over mTLS.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSlotRequest {
+    pub owner: Owner,
+    pub lease: Option<Lease>,
+    pub device_digest: [u8; 32],
+    pub deployment_digest: [u8; 32],
+    pub challenge: [u8; 32],
+    pub cleanup: Option<AgentSlotCleanup>,
+}
+
+/// Response from ASP's mTLS slot authority.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSlotResponse {
+    pub observation: Observation,
 }
 
 #[cfg(test)]

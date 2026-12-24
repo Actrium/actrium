@@ -56,7 +56,11 @@ import io.actrium.app.renderer.RendererExitKind
 import io.actrium.app.renderer.RendererProcessPool
 import io.actrium.app.renderer.RendererTabAttachment
 import io.actrium.app.renderer.KeelCapabilityResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -109,6 +113,13 @@ class HomeActivity : AppCompatActivity() {
             openSources = ::discoverySources,
             isDiscoveryTabOpen = { tabId ->
                 tabId == SystemPage.ActrDiscovery.tabId && GuestTabStore.tabs().any { it.tabId == tabId }
+            },
+            // A Discovery page opened from a tab's page menu names that tab in
+            // its address; the page selects it instead of the picker.
+            discoverySourceTabId = { tabId ->
+                GuestTabStore.tabs()
+                    .firstOrNull { it.tabId == tabId }
+                    ?.let { SystemPage.discoverySource(it.address) }
             },
             connect = ::connectDiscoverySource,
             publish = { tabId, payload ->
@@ -229,6 +240,14 @@ class HomeActivity : AppCompatActivity() {
     )
 
     private var pendingRestore: PendingRestore? = null
+
+    /** The last Verifier verdict per tab, keyed by the Front revision it judged. */
+    private class AssuranceVerdict(val frontRevision: String, val state: TabSecurityState)
+
+    private val assuranceVerdicts = mutableMapOf<String, AssuranceVerdict>()
+    private var assuranceTabId: String? = null
+    private var assuranceFrontRevision: String? = null
+    private var assurancePoll: Job? = null
 
     /** True while the WebView's next history callback comes from a shell
      *  navigation or a back/forward traversal, not a new in-page branch. */
@@ -360,7 +379,12 @@ class HomeActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        guestSurfaceController = GuestSurfaceController(surfaceView, rendererPool, guestFileImporter::showVideosFor)
+        guestSurfaceController = GuestSurfaceController(surfaceView, rendererPool) { tabId ->
+            guestFileImporter.showVideosFor(tabId)
+            // The bar names whatever page the content area shows, so a surface
+            // commit or a blank switch repaints it.
+            renderAddressBarText()
+        }
 
         // Web pages share the content area with the guest surface; exactly
         // one of the two is visible at a time.
@@ -434,10 +458,6 @@ class HomeActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     viewModel.state.collect { state ->
-                        if (binding.etAddress.text.toString() != state.addressBarText) {
-                            binding.etAddress.setText(state.addressBarText)
-                            binding.etAddress.setSelection(state.addressBarText.length)
-                        }
                         state.guestTitles.forEach { (tabId, title) ->
                             GuestTabStore.updateTitle(tabId, title)
                             // Same as onReceivedTitle for web pages: refresh
@@ -450,6 +470,9 @@ class HomeActivity : AppCompatActivity() {
                                 ?.takeIf { it.startsWith("actr://") }
                                 ?.let { address -> HistoryStore.updateTitle(title, address) }
                         }
+                        // The guest titles above feed the resting text, so
+                        // render after applying them.
+                        renderAddressBarText(state.addressBarText)
                         updateAddressBarMode()
                     }
                 }
@@ -660,6 +683,7 @@ class HomeActivity : AppCompatActivity() {
                     .put("url", verifier.url)
                     .put("publicKey", verifier.publicKey)
                     .put("policyDigest", verifier.policyDigest)
+                    .put("allowUnboundStreams", verifier.allowUnboundStreams)
             })
             .put(
                 "packages",
@@ -688,20 +712,26 @@ class HomeActivity : AppCompatActivity() {
             .toString()
         val previousActive = GuestTabStore.activeTab()
         // A blank state means the user asked for a new tab, so the Realm gets
-        // a fresh id instead of replacing its already-open canonical tab.
+        // a fresh id instead of replacing the tab that already carries it.
         // A back/forward restore is the opposite: it owns the tab it started
-        // from, so the restored Realm replaces that tab in place even though
-        // the Realm has a canonical id. Otherwise the restored page would land
-        // in a second tab while the restore's forward entry stays on the tab
-        // the user came from, leaving Forward disabled on screen.
+        // from, so the restored Realm replaces that tab in place. Otherwise
+        // the restored page would land in a second tab while the restore's
+        // forward entry stays on the tab the user came from, leaving Forward
+        // disabled on screen.
         val restoreTabId = pendingRestore
             ?.takeIf { it.generation == front.navigationGeneration }
             ?.tabId
+        // An open tab already carrying this Realm keeps its UUID; the Realm
+        // key is separate from the tab's identity.
+        val openTabs = GuestTabStore.tabs()
+        val existingTabId = openTabs.firstOrNull { it.realmName == resolved.realmName }?.tabId
+            ?: openTabs.firstOrNull { it.address == resolved.address }?.tabId
         val targetTabId = RealmTabTargetPolicy.targetTabId(
             active = previousActive,
             realmName = resolved.realmName,
             address = resolved.address,
             restoreTabId = restoreTabId,
+            existingTabId = existingTabId,
             freshTabId = { UUID.randomUUID().toString() },
         )
         val previousRegistration = previousActive?.let { frontRevisionRegistry.registration(it.tabId) }
@@ -721,6 +751,7 @@ class HomeActivity : AppCompatActivity() {
             tabId = targetTabId,
             title = resolved.displayName,
             address = resolved.address,
+            realmName = resolved.realmName,
             fingerprint = resolved.publisherDomain,
             packageBytes = resolved.archiveBytes,
             profileJson = profileJson,
@@ -759,6 +790,9 @@ class HomeActivity : AppCompatActivity() {
                 // but only an actual embed may replace the user's selection.
                 if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
                 GuestTabStore.upsert(tab, activate = embedded)
+                // The tab now carries the actr program name, so the resting
+                // bar can name the page instead of the address.
+                renderAddressBarText()
                 recordNavigation(tab.tabId, tab.address, front.navigationGeneration)
                 // A Realm page is a visit like a web page: the start page
                 // lists the settled actr:// address by day. A background
@@ -982,6 +1016,9 @@ class HomeActivity : AppCompatActivity() {
                 // only refresh the history title in place, without inserting
                 // another browser_history_visits event.
                 view.url?.let { url -> HistoryStore.updateTitle(title, url) }
+                // The resting bar names the page; the title usually arrives
+                // after the address, so repaint it here.
+                renderAddressBarText()
             }
         }
     }
@@ -1029,6 +1066,9 @@ class HomeActivity : AppCompatActivity() {
         }
         guestSurfaceController.showBlank()
         currentWebTabId = tabId
+        // The tab exists with its site name, so the bar can name the page
+        // while the document loads; onReceivedTitle refines it later.
+        renderAddressBarText()
         // This WebView change is shell-driven, not an in-page branch.
         webHistoryTraversal = true
         if (stateToRestore != null || isRestore || previousWebTabId != tabId) {
@@ -1079,12 +1119,13 @@ class HomeActivity : AppCompatActivity() {
                 }
                 return@launch
             }
-            attachSystemPage(page, profileJson, navigation.navigationGeneration)
+            attachSystemPage(page, navigation.address, profileJson, navigation.navigationGeneration)
         }
     }
 
     private fun attachSystemPage(
         page: SystemPage,
+        address: String,
         profileJson: String,
         navigationGeneration: Int,
     ) {
@@ -1128,14 +1169,17 @@ class HomeActivity : AppCompatActivity() {
                     GuestTabStore.GuestTab(
                         tabId = tabId,
                         title = page.title,
-                        address = page.aboutUrl,
+                        address = address,
                         fingerprint = SystemPage.SYSTEM_PAGE_FINGERPRINT,
                         packageBytes = null,
                         profileJson = null,
                         frontRevision = frontRevision,
                     ),
                 )
-                recordNavigation(tabId, page.aboutUrl, navigationGeneration)
+                // The tab now carries the page title, so the resting bar can
+                // name the page instead of its about: address.
+                renderAddressBarText()
+                recordNavigation(tabId, address, navigationGeneration)
             } else {
                 frontRevisionRegistry.closeAttachmentIfCurrent(tabId, frontRevision, attachmentId)
                 restorePreviousRegistration(previousRegistration)
@@ -1147,8 +1191,11 @@ class HomeActivity : AppCompatActivity() {
     private suspend fun refreshSystemPage(tabId: String) {
         if (GuestTabStore.activeTabId != tabId || guestSurfaceController.showingTabId != tabId) return
         val page = SystemPage.entries.firstOrNull { it.tabId == tabId } ?: return
+        // A Discovery page keeps the source tab in its address; a refresh must
+        // not drop it or the page forgets what it was opened for.
+        val address = GuestTabStore.tabs().firstOrNull { it.tabId == tabId }?.address ?: page.aboutUrl
         val profileJson = buildSystemPageProfile(page)
-        attachSystemPage(page, profileJson, viewModel.currentGeneration())
+        attachSystemPage(page, address, profileJson, viewModel.currentGeneration())
     }
 
     /** Mirrors macOS LibraryTabData.configuration: timestamps in milliseconds,
@@ -1264,7 +1311,10 @@ class HomeActivity : AppCompatActivity() {
             historyFor(tabId).forwardStack.clear()
         }
         webHistoryTraversal = false
-        if (!binding.etAddress.isFocused) viewModel.displayAddress(url)
+        // The address is the navigation source of truth, not the edit buffer:
+        // keep it current even while the user edits. The resting bar never
+        // overwrites a focused field, so this cannot clobber typing.
+        viewModel.displayAddress(url)
         // In-page history (links, SPA pushState) moves within the tab's
         // current entry; it never touches the tab's stacks.
         historyFor(tabId).currentAddress = url
@@ -1274,19 +1324,24 @@ class HomeActivity : AppCompatActivity() {
             HistoryStore.record(title, url, shared = !isReload)
         }
         updateNavButtons()
-        if (GuestTabStore.activeTabId != tabId) return
-        val tab = GuestTabStore.tabs().firstOrNull { it.tabId == tabId } ?: return
-        if (tab.address == url) return
-        GuestTabStore.upsert(
-            GuestTabStore.GuestTab(
-                tabId = tabId,
-                title = tab.title,
-                address = url,
-                fingerprint = null,
-                packageBytes = null,
-                profileJson = null,
-            ),
-        )
+        if (GuestTabStore.activeTabId == tabId) {
+            val tab = GuestTabStore.tabs().firstOrNull { it.tabId == tabId }
+            if (tab != null && tab.address != url) {
+                GuestTabStore.upsert(
+                    GuestTabStore.GuestTab(
+                        tabId = tabId,
+                        title = tab.title,
+                        address = url,
+                        fingerprint = null,
+                        packageBytes = null,
+                        profileJson = null,
+                    ),
+                )
+            }
+            // The tab now carries the displayed address, so the resting bar
+            // can name the page instead of the URL.
+            renderAddressBarText()
+        }
     }
 
     /** Puts a previously shown web tab back on screen after a guest
@@ -1326,6 +1381,8 @@ class HomeActivity : AppCompatActivity() {
             awaitingOverviewResult = false
             applyOverviewChanges()
         }
+        // Polling stops on pause; the badge resumes with the Verifier verdict.
+        syncAssurance()
     }
 
     override fun onPostResume() {
@@ -1475,6 +1532,11 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        // The badge's Verifier polling only runs while the bar is on screen.
+        assurancePoll?.cancel()
+        assurancePoll = null
+        assuranceTabId = null
+        assuranceFrontRevision = null
         guestFileImporter.showVideosFor(null)
         webView.onPause()
         super.onPause()
@@ -1825,10 +1887,210 @@ class HomeActivity : AppCompatActivity() {
         updateAddressBarMode()
     }
 
+    /** The tab owning the content area, whatever is showing it. */
+    private fun displayedTab(): GuestTabStore.GuestTab? =
+        displayedContentTabId?.let { tabId -> GuestTabStore.tabs().firstOrNull { it.tabId == tabId } }
+
+    /** The badge verdict for the tab on screen, with its cached Verifier answer. */
+    private fun displayedSecurityState(): TabSecurityState {
+        val tab = displayedTab() ?: return TabSecurityState.Unknown
+        val assurance = assuranceVerdicts[tab.tabId]
+            ?.takeIf { it.frontRevision == tab.frontRevision }
+            ?.state
+        return TabSecurityPolicy.state(tab.address, assurance)
+    }
+
+    /** Symbol, label and colors for one verdict (macOS badge labels + colors). */
+    private class SecurityStyle(
+        val symbol: String?,
+        val label: String,
+        val badgeText: Int,
+        val badgeFill: Int,
+        val accent: Int,
+        val description: String,
+    )
+
+    private fun securityStyle(state: TabSecurityState): SecurityStyle = when (state) {
+        TabSecurityState.Trusted -> SecurityStyle(
+            symbol = "✓",
+            label = "Sealed",
+            badgeText = Color.WHITE,
+            badgeFill = Color.parseColor("#09603E"),
+            accent = Color.parseColor("#09603E"),
+            description = "Secure connection",
+        )
+        TabSecurityState.Fair -> SecurityStyle(
+            symbol = "*",
+            label = "Accepted",
+            badgeText = Color.parseColor("#93D629"),
+            badgeFill = Color.parseColor("#1C93D629"),
+            accent = Color.parseColor("#93D629"),
+            description = "Secure connection with insecure content",
+        )
+        TabSecurityState.Warning -> SecurityStyle(
+            symbol = "!",
+            label = "Broken",
+            badgeText = Color.parseColor("#D92E2E"),
+            badgeFill = Color.parseColor("#1CD92E2E"),
+            accent = Color.parseColor("#D92E2E"),
+            description = "Not secure: plain HTTP",
+        )
+        TabSecurityState.Danger -> SecurityStyle(
+            symbol = "!",
+            label = "Danger",
+            badgeText = Color.parseColor("#D92E2E"),
+            badgeFill = Color.parseColor("#1CD92E2E"),
+            accent = Color.parseColor("#D92E2E"),
+            description = "Danger",
+        )
+        TabSecurityState.Unavailable -> SecurityStyle(
+            symbol = null,
+            label = "Unavailable",
+            badgeText = Color.parseColor("#8E8E93"),
+            badgeFill = Color.parseColor("#1C8E8E93"),
+            accent = Color.parseColor("#8E8E93"),
+            description = "Unavailable",
+        )
+        TabSecurityState.Unknown -> SecurityStyle(
+            symbol = null,
+            label = "Unknown",
+            badgeText = Color.parseColor("#8E8E93"),
+            badgeFill = Color.parseColor("#1C8E8E93"),
+            accent = Color.parseColor("#8E8E93"),
+            description = "Connection security not determined yet",
+        )
+    }
+
+    /**
+     * Draws the resting address bar's security capsule. Editing and the start
+     * page hide it; a verdict without a symbol (unknown, unavailable) leaves
+     * the bar clean, like the macOS identity badge without a symbol.
+     */
+    private fun updateSecurityBadge() {
+        val badge = binding.tvSecurityBadge
+        val style = if (isEditingAddress || isStartPageVisible()) {
+            null
+        } else {
+            securityStyle(displayedSecurityState())
+        }
+        val symbol = style?.symbol
+        if (style == null || symbol == null) {
+            badge.visibility = View.GONE
+            return
+        }
+        badge.text = symbol
+        badge.setTextColor(style.badgeText)
+        badge.contentDescription = style.description
+        badge.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 999f
+            setColor(style.badgeFill)
+        }
+        badge.visibility = View.VISIBLE
+    }
+
+    /**
+     * Keeps the badge's Verifier verdict in step with the tab on screen
+     * (macOS RealmAssuranceMonitor): polls only that tab's Front and Service,
+     * and drops the verdict as soon as the address is no longer an ACTR
+     * application or another tab owns the content area.
+     */
+    private fun syncAssurance() {
+        val tab = displayedTab()?.takeIf(::canPollAssurance)
+        if (tab?.tabId == assuranceTabId && tab?.frontRevision == assuranceFrontRevision) return
+        assurancePoll?.cancel()
+        assurancePoll = null
+        assuranceTabId = tab?.tabId
+        assuranceFrontRevision = tab?.frontRevision
+        val revision = tab?.frontRevision
+        if (tab != null && revision != null) {
+            assurancePoll = lifecycleScope.launch {
+                while (isActive) {
+                    val verdict = queryAssurance(tab, revision)
+                    if (assuranceTabId == tab.tabId && assuranceFrontRevision == revision) {
+                        assuranceVerdicts[tab.tabId] = AssuranceVerdict(revision, verdict)
+                        updateSecurityBadge()
+                    }
+                    delay(ASSURANCE_POLL_MS)
+                }
+            }
+        }
+        updateSecurityBadge()
+    }
+
+    /** A loaded ACTR application whose App Profile carries a Verifier. */
+    private fun canPollAssurance(tab: GuestTabStore.GuestTab): Boolean {
+        if (!tab.isLoaded || !TabSecurityPolicy.canOpenDiscovery(tab.address)) return false
+        val profileJson = tab.profileJson ?: return false
+        return runCatching { JSONObject(profileJson).optJSONObject("verifier") }.getOrNull() != null
+    }
+
+    /**
+     * One Verifier round over the application's Front and Service. The
+     * Service runtime is shared with the Guest and Discovery, so an already
+     * open one is reused (macOS `badgeAssurance`).
+     */
+    private suspend fun queryAssurance(
+        tab: GuestTabStore.GuestTab,
+        frontRevision: String,
+    ): TabSecurityState {
+        return try {
+            val profileJson = tab.profileJson ?: return TabSecurityState.Unknown
+            val packageBytes = tab.packageBytes ?: return TabSecurityState.Unknown
+            val endpoint = withContext(Dispatchers.IO) {
+                realmServiceInvoker.discoveryEndpoint(
+                    tabId = tab.tabId,
+                    frontRevision = frontRevision,
+                    profileJson = profileJson,
+                    packageBytes = packageBytes,
+                )
+            }
+            val response = withContext(Dispatchers.IO) {
+                endpoint.applicationAssurance(endpoint.frontId, endpoint.serviceId, emptyList())
+            }
+            val json = response.valueJson ?: return TabSecurityState.Unknown
+            RealmAssurance.parse(json, endpoint.frontId, endpoint.serviceId)
+                .stateAt(System.currentTimeMillis())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w(TAG, e) { "ACTR badge assurance query failed for ${tab.tabId}" }
+            TabSecurityState.Unknown
+        }
+    }
+
     private fun onAddressFocusChanged(focused: Boolean) {
         if (focused == isEditingAddress) return
         isEditingAddress = focused
+        if (focused) {
+            // The resting bar names the page on screen; editing needs the
+            // address itself. Rendered here, not from the resting text, so the
+            // field never shows a name the user cannot edit.
+            val address = viewModel.state.value.addressBarText
+            if (binding.etAddress.text.toString() != address) {
+                binding.etAddress.setText(address)
+                binding.etAddress.setSelection(address.length)
+            }
+        } else {
+            renderAddressBarText()
+        }
         updateAddressBarMode()
+    }
+
+    /** Paints the bar for its current mode: the address while the field is
+     *  focused (the user's edit must survive every state update), the page
+     *  name while it rests. */
+    private fun renderAddressBarText(address: String = viewModel.state.value.addressBarText) {
+        if (isEditingAddress) return
+        val tab = displayedTab()
+        val text = AddressBarText.resting(
+            address = address,
+            displayedAddress = tab?.address,
+            displayedTitle = tab?.title,
+        )
+        if (binding.etAddress.text.toString() == text) return
+        binding.etAddress.setText(text)
+        binding.etAddress.setSelection(text.length)
     }
 
     /**
@@ -1859,6 +2121,7 @@ class HomeActivity : AppCompatActivity() {
             binding.llNavButtons.visibility = View.GONE
             binding.ivTabs.setImageResource(R.drawable.ic_close)
             binding.ivTabs.setColorFilter(Color.parseColor("#1D1D1F"))
+            updateSecurityBadge()
             return
         }
 
@@ -1872,6 +2135,7 @@ class HomeActivity : AppCompatActivity() {
         binding.ivAddressLeading.contentDescription =
             getString(if (startPage) R.string.home_address_search else R.string.home_page_menu)
         binding.ivAddressLeading.setColorFilter(Color.parseColor("#8E8E93"))
+        updateSecurityBadge()
         binding.ivAddressTrailing.visibility = if (startPage) View.GONE else View.VISIBLE
         binding.ivAddressTrailing.setImageResource(R.drawable.ic_home_refresh)
         binding.ivAddressTrailing.setColorFilter(Color.parseColor("#8E8E93"))
@@ -1961,6 +2225,7 @@ class HomeActivity : AppCompatActivity() {
                         tabId = tab.tabId,
                         title = tab.title,
                         address = tab.address,
+                        realmName = tab.realmName,
                         fingerprint = tab.fingerprint,
                         packageBytes = tab.packageBytes,
                         profileJson = tab.profileJson,
@@ -1990,7 +2255,9 @@ class HomeActivity : AppCompatActivity() {
 
     private fun pageAddress(): String? =
         GuestTabStore.activeTab()?.address?.takeIf { it.isNotEmpty() }
-            ?: binding.etAddress.text.toString().takeIf { it.isNotEmpty() }
+            // The bar names the page at rest, so the menu's address comes
+            // from the navigation state rather than the field's text.
+            ?: viewModel.state.value.addressBarText.takeIf { it.isNotEmpty() }
 
     /** The page menu, opening upward from the capsule: bookmark/unbookmark,
      *  open in a new tab, copy the URL. It never covers the address field. */
@@ -2011,6 +2278,16 @@ class HomeActivity : AppCompatActivity() {
         }
         val favorited = FavoriteStore.contains(favoriteAddress)
         var popup: PopupWindow? = null
+
+        val source = displayedTab()?.takeIf(::canOpenDiscovery)
+        val jump = source?.let { tab ->
+            {
+                popup?.dismiss()
+                openDiscovery(tab)
+            }
+        }
+        menu.addView(securityMenuRow(displayedSecurityState(), jump))
+        menu.addView(menuDivider())
 
         // System pages (`about:`) and other non-addressable targets cannot be
         // bookmarked, so they never offer an action that would do nothing.
@@ -2034,7 +2311,6 @@ class HomeActivity : AppCompatActivity() {
                     ).show()
                 }
             })
-            menu.addView(menuDivider())
         }
         menu.addView(menuRow("Open in New Tab") {
             popup?.dismiss()
@@ -2044,7 +2320,6 @@ class HomeActivity : AppCompatActivity() {
                 navigate = ::submitNavigation,
             )
         })
-        menu.addView(menuDivider())
         menu.addView(menuRow("Copy URL") {
             popup?.dismiss()
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -2062,6 +2337,69 @@ class HomeActivity : AppCompatActivity() {
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
         )
         window.showAsDropDown(anchor, 0, -(anchor.height + menu.measuredHeight + dp(8)))
+    }
+
+    /**
+     * The page menu's first row: the badge verdict in full, and — for the ACTR
+     * application on screen — the jump into its Discovery graph, the same page
+     * macOS opens from the tab's identity badge.
+     */
+    private fun securityMenuRow(state: TabSecurityState, jump: (() -> Unit)?): LinearLayout {
+        val style = securityStyle(state)
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
+            minimumHeight = dp(44)
+            if (jump != null) setOnClickListener { jump() }
+
+            addView(TextView(context).apply {
+                text = style.symbol ?: "?"
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(style.badgeText)
+                setPadding(dp(4), 0, dp(4), 0)
+                minWidth = dp(18)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 999f
+                    setColor(style.badgeFill)
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(14)))
+
+            addView(TextView(context).apply {
+                text = style.label
+                gravity = Gravity.CENTER_VERTICAL
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(style.accent)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8)
+            })
+
+            if (jump != null) {
+                addView(TextView(context).apply {
+                    text = "›"
+                    gravity = Gravity.CENTER_VERTICAL
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                    setTextColor(Color.parseColor("#8E8E93"))
+                })
+            }
+        }
+    }
+
+    /** macOS `canOpenDiscovery`: the loaded ACTR application on screen. */
+    private fun canOpenDiscovery(tab: GuestTabStore.GuestTab): Boolean =
+        tab.isLoaded &&
+            tab.tabId == displayedContentTabId &&
+            guestSurfaceController.showingTabId == tab.tabId &&
+            TabSecurityPolicy.canOpenDiscovery(tab.address)
+
+    /** Opens the Discovery graph for [source], keeping its tab open. */
+    private fun openDiscovery(source: GuestTabStore.GuestTab) {
+        submitNavigation(TabSecurityPolicy.discoveryAddress(source.tabId))
     }
 
     private fun menuRow(title: String, action: () -> Unit): TextView = TextView(this).apply {
@@ -2228,6 +2566,7 @@ class HomeActivity : AppCompatActivity() {
         binding.ivNavForward.isEnabled = forwardEnabled
         binding.ivNavBack.alpha = if (backEnabled) 1f else DISABLED_NAV_ALPHA
         binding.ivNavForward.alpha = if (forwardEnabled) 1f else DISABLED_NAV_ALPHA
+        syncAssurance()
     }
 
     companion object {
@@ -2241,6 +2580,9 @@ class HomeActivity : AppCompatActivity() {
 
         /** Opacity of a nav glyph with no history in that direction. */
         private const val DISABLED_NAV_ALPHA = 0.35f
+
+        /** How often the displayed application's Verifier verdict refreshes. */
+        private const val ASSURANCE_POLL_MS = 10_000L
 
         /** Fresh tabs opened from the blank state get this prefix. A web
          *  address submitted inside an existing tab converts that tab in

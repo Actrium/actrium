@@ -47,6 +47,7 @@ pub struct MediaFrameRegistry {
     pub(crate) topology: Arc<crate::topology::Topology>,
     /// Concurrent mapping of track_id → callback function
     callbacks: DashMap<String, MediaTrackCallback>,
+    rpc_authorizer: std::sync::OnceLock<Arc<dyn crate::outbound::OutboundRpcAuthorizer>>,
 }
 
 impl Default for MediaFrameRegistry {
@@ -60,7 +61,23 @@ impl MediaFrameRegistry {
         Self {
             topology: Arc::default(),
             callbacks: DashMap::new(),
+            rpc_authorizer: std::sync::OnceLock::new(),
         }
+    }
+
+    pub(crate) fn install_rpc_authorizer(
+        &self,
+        authorizer: Arc<dyn crate::outbound::OutboundRpcAuthorizer>,
+    ) -> ActrResult<()> {
+        self.rpc_authorizer.set(authorizer).map_err(|_| {
+            actr_protocol::ActrError::InvalidArgument("RPC authorizer already installed".into())
+        })
+    }
+
+    pub(crate) fn allows_unbound_stream(&self, peer: &ActrId) -> bool {
+        self.rpc_authorizer
+            .get()
+            .is_none_or(|authorizer| authorizer.allows_unbound_stream(peer))
     }
 
     /// Register media track callback
@@ -119,6 +136,14 @@ impl MediaFrameRegistry {
         sender_id: ActrId,
         graph: Option<Arc<crate::topology::Graph>>,
     ) {
+        if !self.allows_unbound_stream(&sender_id) {
+            tracing::warn!(
+                track_id,
+                sender = %sender_id.to_string_repr(),
+                "dropping unauthorized inbound unbound media sample"
+            );
+            return;
+        }
         let start = std::time::Instant::now();
 
         if let Some(callback) = self.callbacks.get(track_id) {

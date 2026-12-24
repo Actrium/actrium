@@ -25,7 +25,7 @@ use actr_protocol::PayloadType;
 
 use crate::transport::{DataLane, NetworkError, NetworkResult, SendAttemptResult};
 use crate::wire::webrtc::rtc::peer::handle::RtcPeerControllerHandle;
-use crate::wire::webrtc::rtc::peer::send::RtcSendError;
+use crate::wire::webrtc::rtc::peer::send::{RtcSendAttempt, RtcSendError};
 use crate::wire::webrtc::rtc::status::LaneKind;
 
 /// A transport-layer [`DataLane`] backed by the RTC send path.
@@ -64,7 +64,7 @@ impl RtcDataLane {
     }
 
     /// Map a RTC send error to a transport `NetworkError`.
-    fn map_error(err: RtcSendError) -> NetworkError {
+    pub(crate) fn map_error(err: RtcSendError) -> NetworkError {
         match err {
             RtcSendError::ConnectionNotReady => {
                 NetworkError::ConnectionError("RTC peer not sendable".into())
@@ -81,6 +81,23 @@ impl RtcDataLane {
             RtcSendError::MessageTooLarge => {
                 NetworkError::InvalidArgument("RTC message too large for lane fragmentation".into())
             }
+            RtcSendError::PinnedExpired | RtcSendError::PinnedExpiredUncertain => {
+                NetworkError::CredentialExpired("RTC channel authorization expired".into())
+            }
+            RtcSendError::PinnedRejected | RtcSendError::PinnedRejectedUncertain => {
+                NetworkError::PermissionError("RTC channel authorization changed".into())
+            }
+        }
+    }
+
+    pub(crate) fn into_send_attempt(result: RtcSendAttempt) -> SendAttemptResult {
+        match result.result {
+            Ok(()) => SendAttemptResult::submitted(),
+            Err(error) => SendAttemptResult::failed_with_proof(
+                Self::map_error(error),
+                result.progress,
+                result.proven_pre_send,
+            ),
         }
     }
 }
@@ -119,6 +136,23 @@ impl DataLane for RtcDataLane {
                 )
             }
         }
+    }
+
+    async fn send_pinned_with_progress(
+        &self,
+        data: bytes::Bytes,
+        channel: &crate::transport::VerifiedPeerContext,
+        not_after_ms: u64,
+    ) -> SendAttemptResult {
+        let pin = crate::transport::RpcPin {
+            channel: std::sync::Arc::new(channel.clone()),
+            not_after_ms,
+        };
+        let result = self
+            .handle
+            .send_pinned_with_progress(self.lane, self.generation, data, self.non_blocking, &pin)
+            .await;
+        Self::into_send_attempt(result)
     }
 
     fn lane_type(&self) -> &'static str {

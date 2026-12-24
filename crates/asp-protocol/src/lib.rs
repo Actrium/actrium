@@ -100,7 +100,7 @@ impl Resources {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Artifact {
     pub sha256: String,
     pub actor_type: String,
@@ -108,7 +108,7 @@ pub struct Artifact {
     pub key_id: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Package {
     pub name: String,
     pub profile: String,
@@ -451,6 +451,8 @@ pub struct DeliveredTask {
     pub task: Task,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_admission: Option<ServiceAdmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_deployment: Option<authorization::DirectDeploymentApproval>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -509,6 +511,8 @@ pub struct Poll {
     pub busy: bool,
     #[serde(default)]
     pub managed_service_invite_v1: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_asp_deployment_v1: bool,
 }
 
 #[cfg(test)]

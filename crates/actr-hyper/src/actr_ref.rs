@@ -327,6 +327,31 @@ impl ActrRef {
         }
     }
 
+    /// Expiry of the latest authenticated report for this exact Actor.
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    pub fn verifier_state_deadline_ms(&self) -> Option<u64> {
+        use crate::issuer_client::ActrKeySigner;
+
+        let (actr_id, generation, credential_expiry) = self
+            .shared
+            .session_state
+            .as_ref()?
+            .verifier_identity_sync(&self.shared.actr_signer.public_key())?;
+        let report = self
+            .shared
+            .verifier
+            .get()?
+            .report_deadline(&actr_id.to_string_repr(), generation)?;
+        let deadline = report.min(credential_expiry);
+        (deadline > actr_protocol::verifier::now_ms()).then_some(deadline)
+    }
+
+    /// Whether the Realm Verifier authenticated a current state for this Actor.
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    pub fn has_fresh_verifier_state(&self) -> bool {
+        self.verifier_state_deadline_ms().is_some()
+    }
+
     /// Trigger Actr shutdown
     ///
     /// This signals the Actr to stop, but does not wait for completion.

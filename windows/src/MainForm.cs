@@ -3780,7 +3780,9 @@ internal sealed partial class MainForm : Form
                 tab.IsNavigating,
                 tab.Favicon,
                 tab.GroupId,
-                tab.SecurityState)).ToList(),
+                tab.SecurityState,
+                tab.IsUnavailable,
+                tab.IsShowingStartPage)).ToList(),
             tabGroups.Select(g => new BrowserTabGroupHeader(g.Id, g.Name, g.Color, g.IsCollapsed)).ToList(),
             activeTab?.Id);
         if (overviewPanel.Visible)

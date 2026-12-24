@@ -205,7 +205,7 @@ struct PhoneSafariToolbar: View {
                     .font(ActriumTheme.Typography.iosAddress)
                     .foregroundStyle(ActriumTheme.label)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(displayTruncationMode)
                     .frame(maxWidth: .infinity, alignment: .center)
             }
 
@@ -237,22 +237,28 @@ struct PhoneSafariToolbar: View {
         .onTapGesture(perform: beginEditingAddress)
     }
 
-    /// The capsule's leading control: a three-line button that opens the page
-    /// menu card above the bar.
+    /// The capsule's leading control: displays the page menu glyph paired with
+    /// a compact symbol-only security capsule for pages with a resolved verdict.
     private var menuButton: some View {
-        Button {
+        let hasOnlySecureContent = tab.flatMap { viewModel.webNavigationState[$0.id]?.hasOnlySecureContent }
+        let tier = PhoneTabSecurityTier.resolve(
+            url: tab?.url,
+            hasOnlySecureContent: hasOnlySecureContent
+        )
+        return Button {
             withAnimation(.easeOut(duration: 0.16)) {
                 isMenuPresented.toggle()
             }
         } label: {
-            Image(systemName: "line.3.horizontal")
-                .font(ActriumTheme.Typography.iosControlGlyph)
-                .foregroundStyle(ActriumTheme.secondaryLabel)
-                .frame(width: 30, height: 30)
-                .contentShape(Rectangle())
+            PhoneAddressMenuIdentityIcon(
+                url: tab?.url,
+                securityTier: tier
+            )
         }
+        .buttonStyle(.plain)
         .disabled(tab == nil)
         .accessibilityLabel("Page menu")
+        .accessibilityValue(tab?.url != nil ? tier.accessibilityDescription : "")
     }
 
     /// A static magnifier for the resting cursor-less state: it carries no
@@ -282,7 +288,34 @@ struct PhoneSafariToolbar: View {
     private var pageMenuCapsule: some View {
         let isBookmarked = tab?.isBookmarked ?? false
         let hasPage = tab?.url != nil
+        let hasOnlySecureContent = tab.flatMap { viewModel.webNavigationState[$0.id]?.hasOnlySecureContent }
+        let securityTier = PhoneTabSecurityTier.resolve(
+            url: tab?.url,
+            hasOnlySecureContent: hasOnlySecureContent
+        )
         return VStack(spacing: 0) {
+            if hasPage {
+                HStack(spacing: 12) {
+                    Image(systemName: securityTier.iconName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(securityTier.color)
+                        .frame(width: 20)
+
+                    Text(securityTier.label)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(securityTier.color)
+
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 44)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Connection security")
+                .accessibilityValue(securityTier.accessibilityDescription)
+
+                Divider()
+            }
+
             menuRow(
                 title: isBookmarked ? "Remove Bookmark" : "Add Bookmark",
                 systemImage: isBookmarked ? "star.slash" : "star",
@@ -296,8 +329,6 @@ struct PhoneSafariToolbar: View {
                 isMenuPresented = false
             }
 
-            Divider()
-
             menuRow(
                 title: "Open in New Tab",
                 systemImage: "plus.square.on.square",
@@ -308,8 +339,6 @@ struct PhoneSafariToolbar: View {
                 }
                 isMenuPresented = false
             }
-
-            Divider()
 
             menuRow(
                 title: "Copy URL",
@@ -409,6 +438,14 @@ struct PhoneSafariToolbar: View {
     private var displayText: String {
         guard let tab else { return "" }
         return viewModel.addressDisplayText(for: tab)
+    }
+
+    private var displayTruncationMode: Text.TruncationMode {
+        guard let tab else { return .tail }
+        if tab.systemTabType != nil || tab.isWebPage || tab.title.isEmpty {
+            return .middle
+        }
+        return .tail
     }
 
     private func beginEditingAddress() {
@@ -583,5 +620,128 @@ private struct PhoneAddBookmarkSheet: View {
         }
         errorMessage = nil
         dismiss()
+    }
+}
+
+private enum PhoneTabSecurityTier {
+    case trusted
+    case fair
+    case warning
+    case unknown
+
+    static func resolve(url: URL?, hasOnlySecureContent: Bool? = nil) -> PhoneTabSecurityTier {
+        guard let scheme = url?.scheme?.lowercased() else { return .unknown }
+        switch scheme {
+        case "https":
+            guard let hasOnlySecureContent else { return .unknown }
+            return hasOnlySecureContent ? .trusted : .fair
+        case "http":
+            return .warning
+        default:
+            // actr:// apps require a live Verifier assurance verdict before
+            // showing Sealed; report .unknown until live verdicts are wired.
+            return .unknown
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .trusted: Color(red: 0x09 / 255.0, green: 0x60 / 255.0, blue: 0x3E / 255.0)
+        case .fair: Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0, alpha: 1)
+                : UIColor(red: 0x38 / 255.0, green: 0x60 / 255.0, blue: 0x09 / 255.0, alpha: 1)
+        })
+        case .warning: Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 1.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1)
+                : UIColor(red: 0xC6 / 255.0, green: 0x28 / 255.0, blue: 0x28 / 255.0, alpha: 1)
+        })
+        case .unknown: Color(red: 142 / 255.0, green: 142 / 255.0, blue: 147 / 255.0)
+        }
+    }
+
+    var symbol: String? {
+        switch self {
+        case .trusted: "✓"
+        case .fair: "*"
+        case .warning: "!"
+        case .unknown: nil
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .trusted: "checkmark.shield.fill"
+        case .fair: "checkmark.shield"
+        case .warning: "exclamationmark.shield.fill"
+        case .unknown: "shield"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .trusted: "Sealed"
+        case .fair: "Accepted"
+        case .warning: "Broken"
+        case .unknown: "Unknown"
+        }
+    }
+
+    var accessibilityDescription: String {
+        switch self {
+        case .trusted: "Secure connection"
+        case .fair: "Secure connection with insecure content"
+        case .warning: "Not secure: plain HTTP"
+        case .unknown: "Connection security not determined yet"
+        }
+    }
+}
+
+private struct PhoneAddressMenuIdentityIcon: View {
+    let url: URL?
+    let securityTier: PhoneTabSecurityTier
+
+    private var hasPage: Bool { url != nil }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            iconContent
+                .frame(width: 18, height: 18)
+
+            if hasPage, let symbol = securityTier.symbol {
+                Text(symbol)
+                    .font(.system(
+                        size: securityTier == .fair ? 11 : 8.5,
+                        weight: .semibold
+                    ))
+                    .offset(y: securityTier == .fair ? 1.5 : 0)
+                    .foregroundStyle(
+                        securityTier == .trusted
+                            ? Color.white
+                            : (securityTier == .fair ? securityTier.color : securityTier.color.opacity(0.85))
+                    )
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 17, minHeight: 13, maxHeight: 13)
+                    .background(
+                        Capsule()
+                            .fill(
+                                securityTier == .trusted
+                                    ? securityTier.color
+                                    : securityTier.color.opacity(0.11)
+                            )
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .frame(minWidth: 30, minHeight: 30)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var iconContent: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(ActriumTheme.Typography.iosControlGlyph)
+            .foregroundStyle(ActriumTheme.secondaryLabel)
     }
 }

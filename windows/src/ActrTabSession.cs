@@ -21,7 +21,6 @@ internal sealed class ActrTabSession : IDisposable
     private bool permissionUpdatesReady;
     private int disposed;
     private bool active = true;
-    private readonly Guid? discoveryTabId;
 
     public ActrTabSession(IActrTabPresentation presentation, VerifiedActrLaunch package, string address,
         Func<JsonElement, CancellationToken, Task<object?>>? broker = null, Func<ValueTask>? closeBroker = null,
@@ -43,13 +42,14 @@ internal sealed class ActrTabSession : IDisposable
         Presentation = presentation;
         Address = address;
         title = defaultTitle = "ACTR Discovery";
-        discoveryTabId = discovery.TabId;
+        Discovery = discovery;
         broker = (request, cancellation) => discovery.ReceiveAsync(request, PublishAsync, cancellation);
         closeBroker = () => { discovery.StopWatching(); return ValueTask.CompletedTask; };
     }
 
     public IActrTabPresentation Presentation { get; }
     public VerifiedActrLaunch? Package { get; }
+    public ActrDiscoverySession? Discovery { get; }
     public IActrDiscoverySource? DiscoverySource { get; }
     public string Address { get; }
     public string Title => title;
@@ -63,8 +63,8 @@ internal sealed class ActrTabSession : IDisposable
     {
         if (!active) deactivate?.Invoke();
         Presentation.SetActive(active);
-        if (active && !this.active && discoveryTabId is Guid tabId)
-            _ = PublishReentryAsync(tabId);
+        if (active && !this.active && Discovery is { } discovery)
+            _ = PublishReentryAsync(discovery.TabId);
         this.active = active;
     }
 

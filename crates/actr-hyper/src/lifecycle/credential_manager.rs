@@ -2,7 +2,7 @@
 //!
 //! # Trigger sources
 //!
-//! - Access credential expiry scheduler (5 min before expiry + 0–30s jitter).
+//! - The proactive scheduler for the earlier credential or renewal-token expiry.
 //! - Heartbeat / signaling returns 401.
 //! - (Legacy) signaling credential warning.
 //!
@@ -29,6 +29,7 @@ use actr_protocol::{
     renew_credential_response,
 };
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::issuer_client::{
@@ -37,7 +38,7 @@ use crate::issuer_client::{
 use crate::transport::PeerTransport;
 use crate::wire::webrtc::{HookCallback, HookEvent, SignalingClient};
 
-use super::membership::PublishedCredential;
+use super::membership::{MembershipHandle, MembershipResolution, PublishedCredential};
 use super::network_event::SignalingRecoveryRequestCause;
 use super::node::CredentialState;
 use super::session_state::{SessionPhase, SessionSnapshot, SessionState};
@@ -71,6 +72,12 @@ pub(crate) enum ReacquireOutcome {
     Denied,
     /// A transient failure — retry later on the backoff ladder.
     Deferred(String),
+    /// Rate limited by Issuer (HTTP 429). Carries capped `Retry-After` so
+    /// callers can wait outside `RenewalGuard` / `MembershipController`.
+    RateLimited {
+        reason: String,
+        retry_after: Option<Duration>,
+    },
 }
 
 // ---- Registration Context --------------------------------------------------
@@ -145,6 +152,14 @@ struct PendingControlAttempts {
     reissue: Option<ReissueCredentialRequest>,
 }
 
+struct RenewalGuard(Arc<AtomicBool>);
+
+impl Drop for RenewalGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct HardRebindHandles {
     pub signaling_client: Arc<dyn SignalingClient>,
@@ -159,6 +174,13 @@ pub(crate) struct HardRebindHandles {
 }
 
 impl CredentialManager {
+    fn try_renewing(&self) -> Option<RenewalGuard> {
+        self.renewing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| RenewalGuard(self.renewing.clone()))
+    }
+
     pub(crate) fn new(
         session: SessionState,
         registration_ctx: RegistrationContext,
@@ -235,6 +257,9 @@ impl CredentialManager {
         tracing::instrument(name = "credential.reacquire", skip_all)
     )]
     pub(crate) async fn reacquire(&self) -> ReacquireOutcome {
+        let Some(_guard) = self.try_renewing() else {
+            return ReacquireOutcome::Deferred("credential renewal in flight".into());
+        };
         let handles = self.hard_rebind_handles.lock().await.clone();
         let hook_callback = self.hook_callback.lock().await.clone();
         run_reacquire_once(
@@ -256,12 +281,12 @@ impl CredentialManager {
     /// the heal for a relay-identity enrollment rejected with 403. Shares the
     /// `renewing` single-flight with [`Self::trigger_renewal`].
     pub(crate) async fn reissue_now(&self) -> ReacquireOutcome {
-        if self.renewing.swap(true, Ordering::AcqRel) {
+        let Some(_guard) = self.try_renewing() else {
             return ReacquireOutcome::Deferred("credential renewal in flight".to_string());
-        }
+        };
         let handles = self.hard_rebind_handles.lock().await.clone();
         let hook_callback = self.hook_callback.lock().await.clone();
-        let outcome = run_credential_only_hard_rebind(
+        run_credential_only_hard_rebind(
             self.session.clone(),
             self.issuer_endpoint.clone(),
             self.client_key.clone(),
@@ -270,25 +295,65 @@ impl CredentialManager {
             hook_callback,
             self.pending_control_attempts.clone(),
         )
-        .await;
-        self.renewing.store(false, Ordering::Release);
-        outcome
+        .await
+    }
+
+    /// Renew only while the existing signed credential and token remain valid.
+    /// A timeout cancels the operation, preserving the idempotent attempt for a
+    /// subsequent retry rather than switching identities after expiry.
+    pub(crate) async fn proactive_renewal(&self) -> ReacquireOutcome {
+        let Some(_guard) = self.try_renewing() else {
+            return ReacquireOutcome::Deferred("credential renewal in flight".into());
+        };
+        if self.session.phase().await != SessionPhase::Active {
+            return ReacquireOutcome::Deferred("session is not active".into());
+        }
+        let snapshot = self.session.snapshot().await;
+        let handles = self.hard_rebind_handles.lock().await.clone();
+        let hook_callback = self.hook_callback.lock().await.clone();
+        let Some(deadline) =
+            proactive_deadline(&snapshot).filter(|deadline| *deadline > SystemTime::now())
+        else {
+            return ReacquireOutcome::Deferred("credential or renewal token expired".into());
+        };
+        match run_soft_renew(
+            &self.session,
+            &self.issuer_endpoint,
+            self.client_key.as_ref(),
+            handles.as_ref(),
+            hook_callback.as_ref(),
+            &snapshot,
+            &self.pending_control_attempts,
+            Some(deadline),
+        )
+        .await
+        {
+            SoftRenewOutcome::Renewed(published) => ReacquireOutcome::Renewed(published),
+            SoftRenewOutcome::Denied => ReacquireOutcome::Denied,
+            SoftRenewOutcome::Deferred(reason) => ReacquireOutcome::Deferred(reason),
+            SoftRenewOutcome::RateLimited { retry_after } => ReacquireOutcome::RateLimited {
+                reason: "renewal rate limited".into(),
+                retry_after,
+            },
+            SoftRenewOutcome::FallThroughToHardRebind => {
+                ReacquireOutcome::Deferred("renewal token rejected".into())
+            }
+        }
     }
 
     /// Entry point for all renewal triggers. Returns immediately if a
     /// renewal is already in flight (single-flight).
     pub(crate) fn trigger_renewal(&self) {
         // Fast-path: if already renewing, skip.
-        if self.renewing.swap(true, Ordering::AcqRel) {
+        let Some(guard) = self.try_renewing() else {
             tracing::debug!("CredentialManager: renewal already in flight, skipping trigger");
             return;
-        }
+        };
 
         let session = self.session.clone();
         let issuer_endpoint = self.issuer_endpoint.clone();
         let client_key = self.client_key.clone();
         let registration_ctx = self.registration_ctx.clone();
-        let renewing = self.renewing.clone();
         let hard_rebind_handles = self.hard_rebind_handles.clone();
         let hook_callback = self.hook_callback.clone();
         let non_transient_failures = self.non_transient_failures.clone();
@@ -298,6 +363,7 @@ impl CredentialManager {
         let renewal_span = tracing::info_span!("credential.renew");
         let handle = crate::observability::spawn_otel_scoped(
             async move {
+                let _guard = guard;
                 let handles = hard_rebind_handles.lock().await.clone();
                 let hook_callback = hook_callback.lock().await.clone();
                 let result = run_renewal_once(
@@ -328,7 +394,6 @@ impl CredentialManager {
                         }
                     },
                 }
-                renewing.store(false, Ordering::Release);
             }
             .instrument(renewal_span),
         );
@@ -348,7 +413,177 @@ impl CredentialManager {
         if let Some(handle) = guard.take() {
             handle.abort();
         }
-        self.renewing.store(false, Ordering::Release);
+    }
+}
+
+fn proactive_deadline(snapshot: &SessionSnapshot) -> Option<SystemTime> {
+    if snapshot.renewal_token.is_empty() {
+        return None;
+    }
+    let claims = IdentityClaims::decode(snapshot.credential.claims.as_ref()).ok()?;
+    if claims.actr_id != snapshot.actr_id.to_string_repr() {
+        return None;
+    }
+    fn timestamp(value: prost_types::Timestamp) -> Option<SystemTime> {
+        if !(0..=253_402_300_799).contains(&value.seconds)
+            || !(0..1_000_000_000).contains(&value.nanos)
+        {
+            return None;
+        }
+        UNIX_EPOCH.checked_add(Duration::new(value.seconds as u64, value.nanos as u32))
+    }
+    let signed_expiry = UNIX_EPOCH.checked_add(Duration::from_secs(claims.expires_at))?;
+    Some(
+        timestamp(snapshot.credential_expires_at)?
+            .min(timestamp(snapshot.renewal_token_expires_at)?)
+            .min(signed_expiry),
+    )
+}
+
+fn proactive_delay(deadline: SystemTime, now: SystemTime) -> Option<Duration> {
+    let remaining = deadline.duration_since(now).ok()?;
+    if remaining.is_zero() {
+        return None;
+    }
+    let lead = (remaining / 4).min(Duration::from_secs(60 * 60));
+    Some(remaining.saturating_sub(lead))
+}
+
+fn proactive_retry_delay(remaining: Duration, attempt: u32) -> Option<Duration> {
+    if remaining <= Duration::from_millis(200) {
+        return None;
+    }
+    let exponential = Duration::from_secs(1u64 << attempt.min(6)).min(Duration::from_secs(60));
+    Some(exponential.min(remaining / 2))
+}
+
+/// Keep the identity and its rotating renewal token fresh on both runtime paths.
+/// The membership controller remains the publisher when it is enabled.
+pub(crate) async fn proactive_renewal_task(
+    manager: CredentialManager,
+    membership: Option<MembershipHandle>,
+    shutdown: CancellationToken,
+) {
+    let session = manager.session_state();
+    let mut changes = session.subscribe_credentials();
+    let mut readiness = session.subscribe_readiness();
+    let mut attempt = 0u32;
+    let mut observed = None;
+    let mut planned = None;
+    let mut rate_limit_until: Option<SystemTime> = None;
+    loop {
+        changes.borrow_and_update();
+        readiness.borrow_and_update();
+        let snapshot = session.snapshot().await;
+        let now = SystemTime::now();
+        let deadline = proactive_deadline(&snapshot);
+        let pair = (
+            snapshot.actr_id.clone(),
+            snapshot.credential.clone(),
+            snapshot.credential_expires_at,
+            snapshot.renewal_token.clone(),
+            snapshot.renewal_token_expires_at,
+        );
+        if observed.as_ref() != Some(&pair) {
+            observed = Some(pair);
+            attempt = 0;
+            rate_limit_until = None;
+            planned = deadline
+                .and_then(|deadline| proactive_delay(deadline, now))
+                .and_then(|delay| now.checked_add(delay));
+        }
+        let delay = if session.phase().await != SessionPhase::Active {
+            None
+        } else if attempt == 0 {
+            planned.map(|when| {
+                when.duration_since(now)
+                    .unwrap_or_default()
+                    .min(Duration::from_secs(60))
+            })
+        } else {
+            deadline
+                .and_then(|deadline| deadline.duration_since(now).ok())
+                .and_then(|remaining| {
+                    let base = proactive_retry_delay(remaining, attempt - 1)?;
+                    let floor = rate_limit_until
+                        .and_then(|until| until.duration_since(now).ok())
+                        .unwrap_or_default();
+                    Some(base.max(floor).min(remaining))
+                })
+        };
+        let Some(delay) = delay else {
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                changed = changes.changed() => if changed.is_err() { return },
+                changed = readiness.changed() => if changed.is_err() { return },
+            }
+            continue;
+        };
+        let timer = if attempt == 0 {
+            crate::timer::ids::CREDENTIAL_PROACTIVE_RENEWAL
+        } else if rate_limit_until.is_some_and(|until| until > now) {
+            crate::timer::ids::CREDENTIAL_RATE_LIMIT
+        } else {
+            crate::timer::ids::CREDENTIAL_PROACTIVE_RETRY
+        };
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            changed = changes.changed() => {
+                if changed.is_err() { return; }
+                continue;
+            }
+            changed = readiness.changed() => {
+                if changed.is_err() { return; }
+                continue;
+            }
+            _ = crate::timer::sleep(timer, delay) => {}
+        }
+        if attempt == 0 && planned.is_some_and(|when| when > SystemTime::now()) {
+            continue;
+        }
+        let outcome = tokio::select! {
+            _ = shutdown.cancelled() => return,
+            outcome = async {
+                if let Some(membership) = &membership {
+                    membership.resolve_proactive().await
+                } else {
+                    match manager.proactive_renewal().await {
+                        ReacquireOutcome::Renewed(_) => MembershipResolution::Published,
+                        ReacquireOutcome::Denied => MembershipResolution::Denied,
+                        ReacquireOutcome::Deferred(reason) => {
+                            tracing::warn!(%reason, "credential: proactive renewal deferred");
+                            MembershipResolution::Deferred
+                        }
+                        ReacquireOutcome::RateLimited {
+                            reason,
+                            retry_after,
+                        } => {
+                            tracing::warn!(%reason, ?retry_after, "credential: proactive renewal rate limited");
+                            retry_after.map_or(
+                                MembershipResolution::Deferred,
+                                MembershipResolution::DeferredAfter,
+                            )
+                        }
+                    }
+                }
+            } => outcome,
+        };
+        match outcome {
+            MembershipResolution::Published | MembershipResolution::Superseded => {
+                attempt = 0;
+                rate_limit_until = None;
+            }
+            MembershipResolution::Deferred => attempt = attempt.saturating_add(1),
+            MembershipResolution::DeferredAfter(delay) => {
+                attempt = attempt.saturating_add(1);
+                rate_limit_until = SystemTime::now().checked_add(delay);
+            }
+            MembershipResolution::Denied => {
+                attempt = 0;
+                rate_limit_until = None;
+            }
+            MembershipResolution::Shutdown => return,
+        }
     }
 }
 
@@ -495,9 +730,7 @@ async fn run_renewal_once(
             .await;
         }
         Err(RenewError::RateLimited { retry_after }) => {
-            if let Some(delay) = retry_after {
-                crate::timer::sleep(crate::timer::ids::CREDENTIAL_RATE_LIMIT, delay).await;
-            }
+            tracing::warn!(?retry_after, "credential: reactive renewal rate limited");
             return Err("renewal rate limited".to_string());
         }
         Err(RenewError::Retryable(err)) => {
@@ -807,12 +1040,19 @@ async fn run_reacquire_once(
             hook_callback.as_ref(),
             &snapshot,
             &pending_control_attempts,
+            None,
         )
         .await
         {
             SoftRenewOutcome::Renewed(published) => return ReacquireOutcome::Renewed(published),
             SoftRenewOutcome::Denied => return ReacquireOutcome::Denied,
             SoftRenewOutcome::Deferred(reason) => return ReacquireOutcome::Deferred(reason),
+            SoftRenewOutcome::RateLimited { retry_after } => {
+                return ReacquireOutcome::RateLimited {
+                    reason: "renewal rate limited".into(),
+                    retry_after,
+                };
+            }
             // Token was rejected by Issuer — fall through to hard rebind.
             SoftRenewOutcome::FallThroughToHardRebind => {}
         }
@@ -836,12 +1076,14 @@ enum SoftRenewOutcome {
     Renewed(PublishedCredential),
     Denied,
     Deferred(String),
+    RateLimited { retry_after: Option<Duration> },
     FallThroughToHardRebind,
 }
 
 /// One soft-renew round-trip (`POST /renew`). Credential-only: updates session +
 /// credential_state, fires the renewed hook, and returns the published
 /// credential. Never touches the socket.
+#[allow(clippy::too_many_arguments)]
 async fn run_soft_renew(
     session: &SessionState,
     issuer_endpoint: &str,
@@ -850,16 +1092,29 @@ async fn run_soft_renew(
     hook_callback: Option<&HookCallback>,
     snapshot: &SessionSnapshot,
     pending_control_attempts: &Arc<Mutex<PendingControlAttempts>>,
+    deadline: Option<SystemTime>,
 ) -> SoftRenewOutcome {
     let issuer = issuer_client(issuer_endpoint, client_key);
 
     let request = pending_renew_request(pending_control_attempts, snapshot).await;
 
-    let response = match issuer.renew_credential(request.clone()).await {
-        Ok(response) => {
-            clear_pending_renew(pending_control_attempts, &request).await;
-            response
+    let result = if let Some(deadline) = deadline {
+        let Ok(remaining) = deadline.duration_since(SystemTime::now()) else {
+            return SoftRenewOutcome::Deferred("credential or renewal token expired".into());
+        };
+        let budget = (remaining / 2).min(Duration::from_secs(30));
+        tokio::select! {
+            biased;
+            _ = crate::timer::sleep(crate::timer::ids::CREDENTIAL_PROACTIVE_ATTEMPT, budget) => {
+                return SoftRenewOutcome::Deferred("proactive renewal exhausted its attempt budget".into());
+            }
+            response = issuer.renew_credential(request.clone()) => response,
         }
+    } else {
+        issuer.renew_credential(request.clone()).await
+    };
+    let response = match result {
+        Ok(response) => response,
         Err(RenewError::RealmUnavailable) => {
             clear_pending_renew(pending_control_attempts, &request).await;
             session.set_realm_unavailable().await;
@@ -869,8 +1124,8 @@ async fn run_soft_renew(
             clear_pending_renew(pending_control_attempts, &request).await;
             return SoftRenewOutcome::FallThroughToHardRebind;
         }
-        Err(RenewError::RateLimited { .. }) => {
-            return SoftRenewOutcome::Deferred("renewal rate limited".to_string());
+        Err(RenewError::RateLimited { retry_after }) => {
+            return SoftRenewOutcome::RateLimited { retry_after };
         }
         Err(RenewError::Retryable(err)) => {
             return SoftRenewOutcome::Deferred(format!("retryable renew error: {err}"));
@@ -915,6 +1170,17 @@ async fn run_soft_renew(
     if claims.actr_id != snapshot.actr_id.to_string_repr() {
         return SoftRenewOutcome::Deferred("renew credential claims actr_id mismatch".to_string());
     }
+    let old_claims = match IdentityClaims::decode(snapshot.credential.claims.as_ref()) {
+        Ok(claims) => claims,
+        Err(_) => return SoftRenewOutcome::Deferred("current credential claims invalid".into()),
+    };
+    if claims.realm != old_claims.realm
+        || claims.member != old_claims.member
+        || claims.actr_type != old_claims.actr_type
+        || claims.actr_public_key != old_claims.actr_public_key
+    {
+        return SoftRenewOutcome::Deferred("renew credential changed identity binding".into());
+    }
 
     let credential_expires_at = match ok.credential_expires_at {
         Some(v) => v,
@@ -935,15 +1201,71 @@ async fn run_soft_renew(
         }
     };
 
-    session
-        .update_credentials(
-            ok.credential.clone(),
-            credential_expires_at,
-            ok.turn_credential.clone(),
-            renewal_token,
-            renewal_token_expires_at,
-        )
-        .await;
+    let replacement = SessionSnapshot {
+        actr_id: snapshot.actr_id.clone(),
+        credential: ok.credential.clone(),
+        credential_expires_at,
+        turn_credential: ok.turn_credential.clone(),
+        renewal_token: renewal_token.clone(),
+        renewal_token_expires_at,
+        generation: snapshot.generation,
+    };
+    let next_deadline = proactive_deadline(&replacement);
+    let same_token = renewal_token == snapshot.renewal_token;
+    if (same_token && renewal_token_expires_at != snapshot.renewal_token_expires_at)
+        || next_deadline.is_none_or(|deadline| deadline <= SystemTime::now())
+    {
+        return SoftRenewOutcome::Deferred(
+            "renew response did not provide a live credential and consistent token".into(),
+        );
+    }
+    // Issuer retains a token outside its rotation window. Accept that when the
+    // signed credential has advanced; otherwise require the rotated token to
+    // extend its own expiry so an unchanged pair cannot cause a busy loop.
+    let credential_advanced = claims.expires_at > old_claims.expires_at
+        && (credential_expires_at.seconds, credential_expires_at.nanos)
+            > (
+                snapshot.credential_expires_at.seconds,
+                snapshot.credential_expires_at.nanos,
+            );
+    let token_advanced = !same_token
+        && (
+            renewal_token_expires_at.seconds,
+            renewal_token_expires_at.nanos,
+        ) > (
+            snapshot.renewal_token_expires_at.seconds,
+            snapshot.renewal_token_expires_at.nanos,
+        );
+    if deadline.is_some()
+        && proactive_deadline(snapshot)
+            .is_none_or(|old| old <= SystemTime::now() || !(credential_advanced || token_advanced))
+    {
+        return SoftRenewOutcome::Deferred(
+            "credential expired or renewal did not advance either lifetime".into(),
+        );
+    }
+
+    if let Some(deadline) = deadline {
+        if !session
+            .update_credentials_if_current(snapshot, deadline, replacement)
+            .await
+        {
+            return SoftRenewOutcome::Deferred(
+                "credential authority changed before renewal committed".into(),
+            );
+        }
+    } else {
+        session
+            .update_credentials(
+                ok.credential.clone(),
+                credential_expires_at,
+                ok.turn_credential.clone(),
+                renewal_token,
+                renewal_token_expires_at,
+            )
+            .await;
+    }
+    clear_pending_renew(pending_control_attempts, &request).await;
 
     if let Some(handles) = hard_rebind_handles {
         handles

@@ -146,6 +146,7 @@ async fn releases_pool_preserves_batch_errors_and_rechecks_authorization() -> an
         policies,
         pool: pool.clone(),
         packages: None,
+        runtime_assurance: None,
         nonces: SqliteNonceStorage::new_async(dir.path()).await?,
     };
     let scope = ProfileServiceScope {

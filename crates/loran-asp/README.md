@@ -309,8 +309,7 @@ resource budget for each Service. Preparation verifies and caches the release
 and reserves that pool's ASP budget. In **Applications**, choose **Create app**,
 select the template and match each Service package to a
 prepared Service. Each Service runs in its own selected pool; multiple Services
-may use different pools. Both join policies support multiple Services.
-Pool-local confidential releases require invite-only membership.
+may use different pools. Both join policies support multiple Services, including pool-local confidential releases.
 
 When `/admin/api/capabilities` advertises `managed_application_open_join`,
 Console sends `open: true`, `owner_device_public_key` and `owner_device_signature`.
@@ -418,7 +417,7 @@ A local release identifies the target package reference, Service ID, pool and
 resources. The release audience must match the configured ASP public URL's
 domain; it is independent of the Realm provider domain. A public URL without a
 domain cannot authenticate a local release. Preparing it does not start the
-Service or authorize an application. The managed application must supply an active, invite-only signed Realm Profile
+Service or authorize an application. The managed application must supply an active signed Realm Profile (invite-only or open)
 that selects the same target; that target can be a non-primary Service. Each
 protected Service needs its own approval. The worker must still verify the
 complete archive, its Privacy Contract and dependency contents before launch;

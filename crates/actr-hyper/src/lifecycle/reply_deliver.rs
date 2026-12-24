@@ -21,6 +21,7 @@ use actr_framework::{Deliver, ReplyOutcome};
 use actr_protocol::{ActrError, ActrId};
 use bytes::Bytes;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::lifecycle::dedup::{DedupKey, DedupState};
 use crate::lifecycle::incoming_guard::IncomingGuard;
@@ -42,6 +43,7 @@ pub(crate) enum ReplySink {
         caller: Result<ActrId, String>,
         msg_id: uuid::Uuid,
         span: tracing::Span,
+        authorization: Option<Arc<crate::lifecycle::node::MeasuredReplyAuthorization>>,
     },
     /// In-proc (Shell → Guest): reply via `HostTransport`, no ACK.
     Inproc {
@@ -65,11 +67,20 @@ struct ReplyShared {
     incoming_guard: Option<Arc<dyn IncomingGuard>>,
     metadata: Vec<actr_protocol::MetadataEntry>,
     reply_channel: Option<Arc<VerifiedPeerContext>>,
+    authorization: Option<Arc<crate::lifecycle::node::MeasuredReplyAuthorization>>,
     emit_response: bool,
     scope: Option<Arc<RequestScope>>,
     /// Runtime captured at admission so a movable Reply can be completed
     /// from a non-Tokio callback thread without losing its outcome.
     runtime_handle: Option<tokio::runtime::Handle>,
+}
+
+struct CancelOnDrop(CancellationToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 /// The `Deliver` impl for EXPLICIT dispatch. Cloned into a spawned task on
@@ -87,6 +98,11 @@ pub(crate) struct ReplyDeliver {
     state: Arc<AtomicU8>,
     delivered: Arc<AtomicBool>,
     retire: Arc<std::sync::Mutex<Option<RetireCallback>>>,
+    /// Cancelled after delivery completes or when all `ReplyDeliver` handles
+    /// drop without delivering. Wrapping in `Arc<CancelOnDrop>` avoids
+    /// prematurely stopping renewal while a clone (e.g. `deliver_async` or
+    /// `Reply<T>`) is still alive.
+    permit_watch_cancel: Arc<CancelOnDrop>,
 }
 
 // `ReplySink` is not `Clone` (it carries a `tracing::Span` which is Clone, but
@@ -122,23 +138,30 @@ impl ReplyDeliver {
         let state = Arc::new(AtomicU8::new(DELIVER_PENDING));
         let delivered = Arc::new(AtomicBool::new(false));
         let runtime_handle = tokio::runtime::Handle::try_current().ok();
-        let sink_clone = match sink {
+        let (sink_clone, authorization) = match sink {
             ReplySink::Mailbox {
                 caller,
                 msg_id,
                 span,
-            } => ReplySinkClone {
-                caller: Some(caller),
-                msg_id: Some(msg_id),
-                response_tx: None,
-                span,
-            },
-            ReplySink::Inproc { response_tx, span } => ReplySinkClone {
-                caller: None,
-                msg_id: None,
-                response_tx: Some(response_tx),
-                span,
-            },
+                authorization,
+            } => (
+                ReplySinkClone {
+                    caller: Some(caller),
+                    msg_id: Some(msg_id),
+                    response_tx: None,
+                    span,
+                },
+                authorization,
+            ),
+            ReplySink::Inproc { response_tx, span } => (
+                ReplySinkClone {
+                    caller: None,
+                    msg_id: None,
+                    response_tx: Some(response_tx),
+                    span,
+                },
+                None,
+            ),
         };
         (
             Self {
@@ -154,6 +177,7 @@ impl ReplyDeliver {
                     incoming_guard,
                     metadata,
                     reply_channel,
+                    authorization,
                     emit_response,
                     scope,
                     runtime_handle,
@@ -162,9 +186,35 @@ impl ReplyDeliver {
                 state,
                 delivered: delivered.clone(),
                 retire: Arc::new(std::sync::Mutex::new(None)),
+                permit_watch_cancel: Arc::new(CancelOnDrop(CancellationToken::new())),
             },
             delivered,
         )
+    }
+
+    /// Keep a deferred `EXPLICIT` handler's inbound permit renewing until
+    /// delivery finishes, the permit retires/expires, or all `ReplyDeliver`
+    /// handles drop.
+    pub(crate) fn watch_deferred_permit(&self, permit: crate::verifier::InboundPermit) {
+        if self.permit_watch_cancel.0.is_cancelled() || self.delivered.load(Ordering::Acquire) {
+            return;
+        }
+        let cancel = self.permit_watch_cancel.0.clone();
+        let task = crate::observability::inherit_current_otel_scope(async move {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {}
+                _ = permit.watch() => { permit.retire(); }
+            }
+        });
+        if let Some(handle) = tokio::runtime::Handle::try_current()
+            .ok()
+            .or_else(|| self.shared.runtime_handle.clone())
+        {
+            handle.spawn(task);
+        } else {
+            tokio::spawn(task);
+        }
     }
 
     /// Start a timeout reply through the same ownership gate as a normal reply.
@@ -314,6 +364,7 @@ impl ReplyDeliver {
                 self.shared.incoming_guard.clone(),
                 self.shared.metadata.clone(),
                 self.shared.reply_channel.clone(),
+                self.shared.authorization.clone(),
                 emit_response,
                 result,
                 self.sink.span.clone(),
@@ -335,6 +386,9 @@ impl ReplyDeliver {
             )
             .await;
         }
+        // Cancel permit renewal only after reply transmission (including
+        // `MeasuredReplyAuthorization::pin_for_reply`) has finished.
+        self.permit_watch_cancel.0.cancel();
     }
 }
 

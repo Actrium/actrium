@@ -10,8 +10,9 @@ internal sealed class ActrBadgeMonitor : IDisposable
     private readonly SynchronizationContext ui;
     private readonly Func<Action, CancellationToken, Task<IDisposable?>>? watch;
     private IDisposable? subscription;
+    private readonly IActrDiscoverySource? source;
     private bool watching;
-    private bool reconnected;
+    private bool invalidated;
     private readonly CancellationTokenSource lifetime = new();
     private readonly System.Windows.Forms.Timer timer = new();
     private ActrBadge verdict;
@@ -22,10 +23,13 @@ internal sealed class ActrBadgeMonitor : IDisposable
     public BrowserTabSecurityState State { get; private set; }
 
     public ActrBadgeMonitor(Func<CancellationToken, Task<(ActrDiscoveryConnection, ActrDiscoveryAssurance)>> query,
-        Action changed, Func<Action, CancellationToken, Task<IDisposable?>>? watch = null)
+        Action changed, Func<Action, CancellationToken, Task<IDisposable?>>? watch = null,
+        IActrDiscoverySource? source = null)
     {
         ui = SynchronizationContext.Current ?? throw new InvalidOperationException("A tab badge requires the UI thread.");
         this.watch = watch;
+        this.source = source;
+        if (source is not null) source.TopologyChanged += Invalidate;
         this.query = query;
         this.changed = changed;
         timer.Tick += (_, _) => Schedule();
@@ -39,10 +43,10 @@ internal sealed class ActrBadgeMonitor : IDisposable
         _ = RefreshAsync(lifetime.Token);
     }
 
-    private void OnReconnect() => ui.Post(_ =>
+    private void Invalidate() => ui.Post(_ =>
     {
         if (stopped) return;
-        reconnected = running;
+        invalidated = running;
         verdict = default;
         nextQuery = 0;
         Schedule();
@@ -56,7 +60,7 @@ internal sealed class ActrBadgeMonitor : IDisposable
             if (token.IsCancellationRequested) return;
             if (!watching && watch is not null)
             {
-                var observer = await watch(OnReconnect, token);
+                var observer = await watch(Invalidate, token);
                 if (token.IsCancellationRequested)
                 {
                     observer?.Dispose();
@@ -65,7 +69,7 @@ internal sealed class ActrBadgeMonitor : IDisposable
                 subscription = observer;
                 watching = true;
             }
-            verdict = ActrBadge.Parse(pair, report.ValueJson);
+            verdict = ActrBadge.Parse(pair, report.ValueJson, report.BadgeDependencies, report.Complete);
             if (report.UnavailableCode == "VERIFIER_NOT_CONFIGURED")
                 nextQuery = long.MaxValue;
         }
@@ -84,9 +88,9 @@ internal sealed class ActrBadgeMonitor : IDisposable
                 ? long.MaxValue : Environment.TickCount64 + 10_000;
         }
         running = false;
-        if (reconnected)
+        if (invalidated)
         {
-            reconnected = false;
+            invalidated = false;
             verdict = default;
             nextQuery = 0;
         }
@@ -118,6 +122,7 @@ internal sealed class ActrBadgeMonitor : IDisposable
     {
         if (stopped) return;
         stopped = true;
+        if (source is not null) source.TopologyChanged -= Invalidate;
         timer.Dispose();
         subscription?.Dispose();
         lifetime.Cancel();
