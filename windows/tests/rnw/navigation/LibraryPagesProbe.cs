@@ -81,6 +81,14 @@ internal static partial class Program
         CheckLibrary(LibraryItems(historySession).Length == 200, "History should have 200 visits on its first page.");
         await VerifyOverviewFocusAsync(form, history);
         await VerifyPrimaryClickAsync(history, "Older history", () => LibraryItems(historySession).Length == 1);
+        await LibraryRequestAsync(form, history, "library.search", new { query = "  VISIT 0 " });
+        CheckLibrary((int)Value(history, "HistoryPageIndex")! == 0
+            && (string?)Value(LibraryItems(historySession).Single(), "Title") == "Visit 0",
+            "Search should reset paging and find the oldest visit.");
+        await (Task)form.GetType().GetMethod("RefreshLibraryAsync", PrivateInstance)!.Invoke(form, [history, historySession])!;
+        CheckLibrary(LibraryItems(historySession).Length == 1, "Refresh should retain the history search.");
+        await LibraryRequestAsync(form, history, "library.search", new { query = " " });
+        await LibraryRequestAsync(form, history, "library.page", new { index = 1 });
         var older = LibraryItems(historySession).Single();
         CheckLibrary((string?)Value(older, "Title") == "Visit 0", "The second page should contain the oldest visit.");
         await LibraryRequestAsync(form, history, "library.remove", new { id = Value(older, "Id") });
@@ -104,7 +112,10 @@ internal static partial class Program
         await VerifyThumbnailAsync(bookmarks, previous);
         activate.Invoke(form, [Value(bookmarks, "Id")]);
         CheckLibrary(helper.Id == LibraryProcessId(bookmarksSession), "The two system pages should share one RNW process.");
-        await VerifyPrimaryClickAsync(bookmarks, "Remove Other bookmark", () => LibraryItems(bookmarksSession).Length == 1);
+        await LibraryRequestAsync(form, bookmarks, "library.search", new { query = "bookmark.example" });
+        CheckLibrary(LibraryItems(bookmarksSession).Length == 1, "Search should match the bookmark URL.");
+        await VerifyPrimaryClickAsync(bookmarks, "Remove Other bookmark", () => LibraryItems(bookmarksSession).Length == 0);
+        await LibraryRequestAsync(form, bookmarks, "library.search", new { query = "" });
         var bookmark = LibraryItems(bookmarksSession).Single();
         CheckLibrary((string?)Value(bookmark, "AppUrl") == page, "Bookmark removal should preserve other bookmarks.");
         await VerifyPrimaryClickAsync(bookmarks, "Local bookmark", () => !ReferenceEquals(ActiveLibraryProbeTab(form), bookmarks));
@@ -149,9 +160,15 @@ internal static partial class Program
         const uint leftClick = 0x02 | 0x04, rightClick = 0x08 | 0x10, middleClick = 0x20 | 0x40;
         var content = (Control)Value(Value(tab, "RendererPresentation")!, "Content")!;
         var handle = content.Handle;
-        var bounds = await Task.Run(() => AutomationElement.FromHandle(handle).FindFirst(TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.NameProperty, label))?.Current.BoundingRectangle
-            ?? throw new InvalidOperationException($"Could not find {label}."));
+        var bounds = await Task.Run(async () =>
+        {
+            var root = AutomationElement.FromHandle(handle);
+            var condition = new PropertyCondition(AutomationElement.NameProperty, label);
+            AutomationElement? target = null;
+            await WaitForAsync(() => (target = root.FindFirst(TreeScope.Descendants, condition)) != null,
+                $"Could not find {label}.");
+            return target!.Current.BoundingRectangle;
+        });
         var center = new Point((int)(bounds.Left + bounds.Width / 2), (int)(bounds.Top + bounds.Height / 2));
         var original = Cursor.Position;
         try
@@ -234,10 +251,20 @@ internal static partial class Program
         CheckLibrary(!initial.SequenceEqual(first), "Tab should move focus into history.");
         // Restoring the first control could mask a fallback to first-control navigation.
         PressTab();
-        var tabbed = await FrameAsync();
-        CheckLibrary(!first.SequenceEqual(tabbed) && !initial.SequenceEqual(tabbed), "Tab did not advance in history.");
+        // The search field has no focus ring. Type before Overview and submit after restoring focus.
+        var session = Value(history, "LibraryContent")!;
+        const uint WmChar = 0x0102;
+        foreach (var character in "visit 0")
+            SendMessage(GetFocus(), WmChar, character, 1);
+        await Task.Delay(500);
+        CheckLibrary(LibraryItems(session).Length == 200, "Typing should not filter before Enter.");
         await RoundTripAsync();
-        CheckLibrary(tabbed.SequenceEqual(await FrameAsync()), "Overview lost keyboard focus.");
+        SendMessage(GetFocus(), WmChar, '\r', 1);
+        await WaitForAsync(() => LibraryItems(session).Length == 1, "Restored search field did not submit on Enter.");
+        PressTab();
+        SendMessage(GetFocus(), WmKeyDown, (int)Keys.Space, 1);
+        SendMessage(GetFocus(), WmKeyUp, (int)Keys.Space, 1);
+        await WaitForAsync(() => LibraryItems(session).Length == 200, "Clear search did not restore history.");
         VerifyRendererShortcut(form, renderer, content);
     }
 
@@ -356,6 +383,8 @@ internal static partial class Program
         var session = Value(tab, "LibraryContent") ?? throw new InvalidOperationException("The RN library session closed before the action.");
         await (Task)form.GetType().GetMethod("DispatchLibraryRequestAsync", PrivateInstance)!
             .Invoke(form, [tab, session, request, CancellationToken.None])!;
+        // Direct probe requests bypass the renderer's normal response handler.
+        await (Task)session.GetType().GetMethod("PublishSnapshotAsync")!.Invoke(session, null)!;
     }
 
     private static Task CloseLibraryProbeTabAsync(Form form, object tab) =>
