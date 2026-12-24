@@ -69,7 +69,7 @@ export const assuranceReasons: Record<string, string> = {
   ASSURANCE_INVALID: 'Verification signature could not be validated.',
   ASSURANCE_QUERY_LIMIT: 'Too many instances to verify in a single check.',
   PACKAGE_UNCONFIRMED: 'Could not confirm that this instance runs the declared package.',
-  MEMBERS_UNCONFIRMED: 'Application membership is not confirmed remotely; status above is summarized from verified components.',
+  MEMBERS_UNCONFIRMED: 'Application membership is not confirmed remotely.',
   MEMBER_ASSURANCE_UNAVAILABLE: 'One or more components lack a current verification check.',
   VERIFIER_NOT_CONFIGURED: 'No verifier is configured to check permissions for this application.',
   VERIFIER_UNAVAILABLE: 'Verification service is currently unavailable.',

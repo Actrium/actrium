@@ -33,12 +33,6 @@ function parseActrType(actrType: string) {
   };
 }
 
-function roleLabel(role?: DiscoveredPackage['role']) {
-  if (role === 'Front Actr') return 'App interface (this tab)';
-  if (role === 'Primary Service') return 'Main backend service';
-  return 'Supporting service';
-}
-
 function packageName(item: DiscoveredPackage) {
   return parseActrType(item.actrType).name || item.reference;
 }
@@ -70,7 +64,7 @@ function headerMeta(props: Props): { eyebrow: string; heading: string; subtitle?
     };
   }
   if (selection.kind === 'Candidate') {
-    return { eyebrow: 'Actr details', heading: 'Unconfirmed instance', subtitle: 'Shared service type' };
+    return { eyebrow: 'Actr details', heading: 'Shared candidate' };
   }
   const item = packages.find(pkg => pkg.reference === selection.reference);
   if (!item) return { eyebrow: 'Actr details', heading: selection.reference };
@@ -78,16 +72,15 @@ function headerMeta(props: Props): { eyebrow: string; heading: string; subtitle?
   return {
     eyebrow: 'Actr details',
     heading: nodeTitle(item, selection.id),
-    subtitle: [roleLabel(item.role), version && `v${version}`].filter(Boolean).join(' · '),
+    subtitle: [item.role ?? 'Service', version].filter(Boolean).join(' · '),
   };
 }
 
-function Field({ label, value, hint }: { label: string; value?: string | null; hint?: string }) {
+function Field({ label, value }: { label: string; value?: string | null }) {
   return value ? (
     <View style={styles.field}>
       <Text style={styles.label}>{label}</Text>
       <Text selectable style={styles.text}>{value}</Text>
-      {hint && <Text style={styles.mutedNote}>{hint}</Text>}
     </View>
   ) : null;
 }
@@ -100,28 +93,30 @@ function Verdict({
   findings?: Finding[];
   indicatorId?: string;
 }) {
-  const tone = appearance[health.status] ?? appearance.UNKNOWN;
-  const reason = code ?? health.unavailableCode;
-  const summary = reason
-    ? (assuranceReasons[reason] ?? reason)
-    : (!findings?.length || health.status === 'UNCONTROLLED')
-      ? assuranceSummaries[health.status]
-      : undefined;
+  const statusInfo = appearance[health.status] ?? appearance.UNKNOWN;
+  const reasonCode = code ?? health.unavailableCode;
+  const singleReasonFinding = !reasonCode && findings?.length === 1 && !findings[0].capabilityId
+    ? (assuranceReasons[findings[0].code] ?? findings[0].code)
+    : undefined;
+  const summary = reasonCode
+    ? (assuranceReasons[reasonCode] ?? reasonCode)
+    : singleReasonFinding ?? assuranceSummaries[health.status];
+  const visibleFindings = singleReasonFinding ? [] : (findings ?? []);
   return (
-    <View style={[styles.verdictCard, { borderLeftColor: tone.color }]}>
+    <View style={[styles.verdictCard, { borderLeftColor: statusInfo.color }]}>
       <View style={styles.row}>
         <Indicator id={indicatorId} health={health} />
-        <Text style={styles.verdictTitle}>{tone.label}</Text>
+        <Text style={styles.verdictTitle}>{statusInfo.label}</Text>
       </View>
       {summary && <Text selectable style={styles.text}>{summary}</Text>}
-      {findings && findings.length > 0 && (
+      {visibleFindings.length > 0 && (
         <View style={styles.findingList}>
-          {findings.map((finding, index) => {
+          {visibleFindings.map((finding, index) => {
             const { description, capabilityId } = describeFinding(finding);
             return (
               <View key={index} style={styles.findingItem}>
                 <Text selectable style={styles.text}>
-                  {findings.length > 1 || summary ? '• ' : ''}{description}
+                  {visibleFindings.length > 1 || summary ? '• ' : ''}{description}
                 </Text>
                 {capabilityId && <Text selectable style={styles.codeTag}>{capabilityId}</Text>}
               </View>
@@ -134,8 +129,11 @@ function Verdict({
 }
 
 function Evidence({
-  row, scope, reviewId, bridge, visible,
-}: Pick<Props, 'row' | 'scope' | 'reviewId' | 'bridge'> & { visible: boolean }) {
+  row, scope, reviewId, bridge, evidenceKey, onEvidenceChange,
+}: Pick<Props, 'row' | 'scope' | 'reviewId' | 'bridge'> & {
+  evidenceKey: string;
+  onEvidenceChange(key: string, value?: AssuranceEvidence): void;
+}) {
   const [evidence, setEvidence] = useState<AssuranceEvidence>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
@@ -148,12 +146,16 @@ function Evidence({
     setError(undefined);
     return () => { activeReview.current = undefined; };
   }, [reviewId]);
+  useEffect(() => () => onEvidenceChange(evidenceKey, undefined), [evidenceKey, onEvidenceChange]);
   useEffect(() => {
     if (!evidence) return;
-    const timer = setTimeout(() => setEvidence(undefined), Math.max(0, evidence.expiresAtMs - Date.now()));
+    const timer = setTimeout(() => {
+      setEvidence(undefined);
+      onEvidenceChange(evidenceKey, undefined);
+    }, Math.max(0, evidence.expiresAtMs - Date.now()));
     return () => clearTimeout(timer);
-  }, [evidence]);
-  if (!visible || !row?.stateDigestHex || !scope || !reviewId || !bridge?.queryActrAssuranceDetail) return null;
+  }, [evidence, evidenceKey, onEvidenceChange]);
+  if (!row?.stateDigestHex || !scope || !reviewId || !bridge?.queryActrAssuranceDetail) return null;
   const query = async () => {
     if (!row.stateDigestHex || !bridge.queryActrAssuranceDetail) return;
     setLoading(true);
@@ -167,7 +169,10 @@ function Evidence({
       if (result.reviewId !== reviewId || value.actrId !== row.actrId
         || value.stateDigestHex !== row.stateDigestHex || value.expiresAtMs <= Date.now()) {
         setError('STATE_CHANGED');
-      } else setEvidence(value);
+      } else {
+        setEvidence(value);
+        onEvidenceChange(evidenceKey, value);
+      }
     } catch (failure) {
       if (activeReview.current === reviewId) setError(assuranceError(failure));
     } finally {
@@ -190,6 +195,73 @@ function Evidence({
   </>;
 }
 
+function nodeDiscoveryState(props: Props, item: DiscoveredPackage) {
+  const instance = item.instances.find(i => i.id === (props.selection.kind === 'Node' ? props.selection.id : undefined));
+  const source = instance?.connected ? 'Authenticated endpoint'
+    : item.lookup?.managedBinding ? 'Managed deployment binding' : 'Discovered by type';
+  const missing = item.shared ? 'Shared candidates · membership unconfirmed'
+    : props.discovering ? 'Discovering instances…'
+    : item.lookup?.errorMessage || (item.lookup?.managedBinding ? 'No current managed binding'
+      : item.lookup ? 'No instances discovered' : 'Instances unchecked');
+  return { instance, source, missing };
+}
+
+function buildRawPayload(props: Props, evidence?: AssuranceEvidence) {
+  const { snapshot, title, selection, summary, application, reason, packages, row } = props;
+  const { app } = snapshot;
+  if (selection.kind === 'Overview') {
+    return {
+      application: {
+        name: title,
+        applicationId: snapshot.realm,
+        provider: app?.providerId ?? null,
+        profileSequence: app?.profileSequence ?? null,
+        verifier: app?.verifierUrl ?? null,
+        verifierApplicationAssurance: {
+          status: application.status,
+          unavailableCode: reason ?? application.unavailableCode ?? null,
+          validUntilMs: application.validUntilMs ?? null,
+        },
+      },
+      snapshot,
+    };
+  }
+  if (selection.kind === 'Candidate') {
+    const shared = summary.shared.find(group => group.ids.includes(selection.id));
+    return {
+      actr: {
+        actrId: selection.id,
+        possiblePackages: shared?.references ?? [],
+        assurance: row ?? null,
+        ...(evidence ? { evidence } : {}),
+      },
+      snapshot,
+    };
+  }
+  if (selection.kind === 'Node') {
+    const item = packages.find(p => p.reference === selection.reference);
+    if (!item) return snapshot;
+    const { instance, source, missing } = nodeDiscoveryState(props, item);
+    return {
+      actr: {
+        package: item.reference,
+        version: item.actrType.split('@')[1] ?? null,
+        role: item.role ?? 'Service',
+        actrType: item.actrType,
+        actrId: instance?.id ?? null,
+        topology: item.active ? 'Active' : 'Inactive',
+        discovery: instance ? source : item.instances.length ? null : missing,
+        declaredDependencies: item.dependencies.map(dep => `${dep.alias} → ${dep.targetPackage}`),
+        validUntil: row?.validUntilMs ? new Date(row.validUntilMs).toLocaleString() : null,
+        assurance: row ?? null,
+        ...(evidence ? { evidence } : {}),
+      },
+      snapshot,
+    };
+  }
+  return snapshot;
+}
+
 function PrimaryContents(props: Props) {
   const { snapshot, selection, summary, reason, packages, row, inspect } = props;
   const { connection } = snapshot;
@@ -198,21 +270,21 @@ function PrimaryContents(props: Props) {
     return <>
       <Verdict health={summary.health} code={summary.currentConclusions === 0 ? primaryReason : undefined} />
       {summary.currentConclusions > 0 && primaryReason && (
-        <Field label="Verification notice" value={assuranceReasons[primaryReason] ?? primaryReason} />
+        <Field label="Verifier" value={assuranceReasons[primaryReason] ?? primaryReason} />
       )}
       <Text style={styles.text}>
-        {summary.coveredPackages} of {summary.totalPackages} active components verified · {summary.currentConclusions} of {summary.totalInstances} running instances checked
+        {summary.coveredPackages}/{summary.totalPackages} packages covered · {summary.currentConclusions}/{summary.totalInstances} instances with signed conclusions
       </Text>
       {packages.map(item => {
         const issue = item.lookup?.errorMessage || (item.lookup?.limitReached ? 'Instance lookup limit reached'
-          : item.shared ? 'Multiple matching instances · assignment unconfirmed'
-          : !item.instances.length ? (item.lookup ? 'No running instances found' : 'Not checked yet') : undefined);
+          : item.shared ? 'Shared candidates · membership unconfirmed'
+          : !item.instances.length ? (item.lookup ? 'No instances discovered' : 'Instances unchecked') : undefined);
         return issue && <Pressable key={item.reference} accessibilityRole="button"
           onPress={() => inspect({ kind: 'Node', reference: item.reference })}>
-          <Text style={styles.action}>{packageName(item)} · {issue}</Text>
+          <Text style={styles.action}>{item.reference} · {issue}</Text>
         </Pressable>;
       })}
-      <Field label="Discovery notice" value={props.error} />
+      <Field label="Discovery" value={props.error} />
     </>;
   }
   if (selection.kind === 'Links') return <>
@@ -227,13 +299,15 @@ function PrimaryContents(props: Props) {
     const source = packages.find(item => item.reference === selection.source);
     const aliases = source?.dependencies.filter(dep => dep.targetPackage === selection.target).map(dep => dep.alias);
     const connected = selection.source === snapshot.frontPackage && selection.target === snapshot.primaryPackage;
-    const active = source?.active && (source.activeTargets?.has(selection.target) ?? true);
     return <>
-      <Field label="Status in this tab" value={active ? 'In use by this tab' : 'Not currently used by this tab'} />
-      <Field label="Connection" value={connected && connection
-        ? (connection.kind === 'rpc' ? 'Encrypted & authenticated RPC channel' : 'Encrypted & authenticated session (Attach)')
-        : 'Declared in the app configuration; no live connection is currently confirmed.'} />
-      <Field label="Dependency role" value={aliases?.join(', ')} />
+      <Field label="Packages" value={selection.source + ' → ' + selection.target} />
+      <Field label="Topology" value={source?.active && (source.activeTargets?.has(selection.target) ?? true) ? 'Active' : 'Inactive'} />
+      <Field label="Declared dependencies" value={aliases?.join(', ')} />
+      {connected && connection ? <>
+        <Field label="Authenticated channel" value={connection.kind === 'rpc' ? 'RPC' : 'Attach'} />
+        <Field label="From" value={connection.frontId} />
+        <Field label="To" value={connection.serviceId} />
+      </> : <Text style={styles.text}>Declared by the Application Profile. No live connection has been confirmed.</Text>}
     </>;
   }
   if (selection.kind === 'Candidate') {
@@ -241,21 +315,15 @@ function PrimaryContents(props: Props) {
     if (!shared) return null;
     return <>
       <Verdict health={summary.instanceHealth.get(selection.id)!} findings={row?.findings} />
-      <Text style={styles.mutedNote}>
-        Multiple components in this app share the same service type, so this running instance cannot be assigned to a single component.
-      </Text>
-      <Field label="Possible components" value={shared.references.join(', ')} />
+      <Field label="Possible packages" value={shared.references.join(', ')} />
+      <Text style={styles.mutedNote}>The package reference for this candidate is unconfirmed.</Text>
     </>;
   }
 
   const item = packages.find(p => p.reference === selection.reference);
   if (!item) return null;
-  const instance = item.instances.find(i => i.id === selection.id);
+  const { instance, missing } = nodeDiscoveryState(props, item);
   const health = instance && summary.instanceHealth.get(instance.id);
-  const missing = item.shared ? 'Multiple matching instances · assignment unconfirmed'
-    : props.discovering ? 'Checking running instances…'
-    : item.lookup?.errorMessage || (item.lookup?.managedBinding ? 'No active deployment binding'
-      : item.lookup ? 'No running instances found' : 'Not checked yet');
   return <>
     {!instance && !item.instances.length && <Verdict health={{ status: 'UNKNOWN' }} code={missing} />}
     {health && <Verdict health={health} code={health.unavailableCode ??
@@ -263,77 +331,27 @@ function PrimaryContents(props: Props) {
       findings={row?.findings} />}
     {item.shared?.ids.map(id => (
       <Pressable key={id} accessibilityRole="button" onPress={() => inspect({ kind: 'Candidate', id })}>
-        <Text style={styles.action}>Unconfirmed instance · {id}</Text>
+        <Text style={styles.action}>Shared candidate · {id}</Text>
       </Pressable>
     ))}
-    <Field label="Discovery notice" value={item.lookup?.limitReached ? 'Instance lookup limit reached' :
+    <Field label="Lookup" value={item.lookup?.limitReached ? 'Instance lookup limit reached' :
       item.instances.length ? item.lookup?.errorMessage : undefined} />
   </>;
 }
 
-function TechnicalContents(props: Props) {
-  const { snapshot, selection, packages, application, reason, row } = props;
-  const { app, connection } = snapshot;
-  if (selection.kind === 'Overview') {
-    return <>
-      <Field label="Application ID" value={snapshot.realm} />
-      <Field label="Provider" value={app?.providerId} />
-      <Field label="Profile sequence" value={app?.profileSequence} />
-      <Field label="Verifier" value={app?.verifierUrl} />
-      <Text style={styles.label}>Remote application check</Text>
-      <Verdict indicatorId="verifier-detail-status" health={application} code={reason} />
-    </>;
-  }
-  if (selection.kind === 'Links') return null;
-  if (selection.kind === 'Link') {
-    const connected = selection.source === snapshot.frontPackage && selection.target === snapshot.primaryPackage;
-    return <>
-      <Field label="Package references" value={selection.source + ' → ' + selection.target} />
-      {connected && connection && <>
-        <Field label="Authenticated channel" value={connection.kind === 'rpc' ? 'RPC' : 'Attach'} />
-        <Field label="From" value={connection.frontId} />
-        <Field label="To" value={connection.serviceId} />
-      </>}
-    </>;
-  }
-  if (selection.kind === 'Candidate') {
-    return <Field label="ActrId" value={selection.id} />;
-  }
-  const item = packages.find(p => p.reference === selection.reference);
-  if (!item) return null;
-  const instance = item.instances.find(i => i.id === selection.id);
-  const source = instance?.connected ? 'Directly connected & authenticated'
-    : item.lookup?.managedBinding ? 'Linked by deployment platform (not directly connected)'
-    : 'Matched by service type (binding unconfirmed)';
-  const missing = item.shared ? 'Multiple matching instances · assignment unconfirmed'
-    : props.discovering ? 'Checking running instances…'
-    : item.lookup?.errorMessage || (item.lookup?.managedBinding ? 'No active deployment binding'
-      : item.lookup ? 'No running instances found' : 'Not checked yet');
-  const dependencies = item.dependencies.map(dep => {
-    const target = packages.find(p => p.reference === dep.targetPackage);
-    const targetLabel = target ? packageName(target) : dep.targetPackage;
-    return dep.alias === targetLabel ? targetLabel : `${dep.alias} → ${targetLabel}`;
-  }).join('\n');
-  return <>
-    <Field
-      label="Status in this tab"
-      value={item.active ? 'In use by this tab' : 'Not currently used by this tab'}
-      hint={!item.active ? 'Declared by this app, but inactive in the current tab.' : undefined}
-    />
-    <Field label="Connection" value={instance ? source : item.instances.length ? undefined : missing} />
-    <Field label="Calls services" value={dependencies} />
-    <Field label="Package alias" value={item.reference} />
-    <Field label="Actr type" value={item.actrType} />
-    <Field label="ActrId" value={instance?.id} />
-    <Field label="Verification valid until" value={row?.validUntilMs ? new Date(row.validUntilMs).toLocaleString() : undefined} />
-  </>;
-}
-
 export function DiscoveryDetails(props: Props) {
-  const [technical, setTechnical] = useState(false);
   const [raw, setRaw] = useState(false);
+  const [taggedEvidence, setTaggedEvidence] = useState<{ key: string; value: AssuranceEvidence }>();
   const meta = headerMeta(props);
-  const showEvidence = (props.selection.kind === 'Node' || props.selection.kind === 'Candidate') && props.row;
+  const showEvidence = Boolean((props.selection.kind === 'Node' || props.selection.kind === 'Candidate') && props.row);
+  const evidenceKey = showEvidence ? JSON.stringify([props.scope, props.row!.actrId, props.row!.stateDigestHex]) : '';
+  const handleEvidenceChange = React.useCallback((key: string, value?: AssuranceEvidence) => {
+    setTaggedEvidence(prev => {
+      if (value) return { key, value };
+      return prev?.key === key ? undefined : prev;
+    });
+  }, []);
+  const currentEvidence = showEvidence && taggedEvidence?.key === evidenceKey ? taggedEvidence.value : undefined;
   return (
     <View style={styles.drawer}>
       <View style={styles.header}>
@@ -348,36 +366,25 @@ export function DiscoveryDetails(props: Props) {
       </View>
       <ScrollView contentContainerStyle={styles.content}>
         <PrimaryContents {...props} />
+        {showEvidence && (
+          <Evidence
+            key={evidenceKey}
+            evidenceKey={evidenceKey}
+            onEvidenceChange={handleEvidenceChange}
+            {...props}
+          />
+        )}
         {props.selection.kind !== 'Links' && (
-          <View style={styles.technicalSection}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ expanded: technical }}
-              onPress={() => setTechnical(!technical)}
-              style={styles.disclosure}
-            >
-              <Text style={styles.disclosureLabel}>More info</Text>
-              <Text style={styles.disclosureToggle}>{technical ? 'Hide' : 'Show'}</Text>
+          <>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded: raw }} onPress={() => setRaw(!raw)}>
+              <Text style={styles.action}>{raw ? 'Hide JSON' : 'Raw JSON'}</Text>
             </Pressable>
-            <View style={technical ? styles.technicalBody : undefined}>
-              {technical && <TechnicalContents {...props} />}
-              {showEvidence && (
-                <Evidence
-                  key={JSON.stringify([props.scope, props.row!.actrId, props.row!.stateDigestHex])}
-                  visible={technical}
-                  {...props}
-                />
-              )}
-              {technical && (
-                <>
-                  <Pressable accessibilityRole="button" accessibilityState={{ expanded: raw }} onPress={() => setRaw(!raw)}>
-                    <Text style={styles.action}>{raw ? 'Hide JSON' : 'Raw JSON'}</Text>
-                  </Pressable>
-                  {raw && <Text selectable style={styles.codeBlock}>{JSON.stringify(props.snapshot, null, 2)}</Text>}
-                </>
-              )}
-            </View>
-          </View>
+            {raw && (
+              <Text selectable style={styles.codeBlock}>
+                {JSON.stringify(buildRawPayload(props, currentEvidence), null, 2)}
+              </Text>
+            )}
+          </>
         )}
       </ScrollView>
     </View>
@@ -420,10 +427,5 @@ const styles = StyleSheet.create({
   text: { fontSize: 14, lineHeight: 20, color: '#e0e7ef', flexShrink: 1 },
   mutedNote: { fontSize: 12, lineHeight: 18, color: '#95a5bd' },
   action: { fontSize: 14, color: '#a8ccff', paddingVertical: 6 },
-  technicalSection: { borderTopWidth: 1, borderTopColor: '#2c384c', paddingTop: 12, marginTop: 4, gap: 12 },
-  disclosure: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 4 },
-  disclosureLabel: { fontSize: 13, fontWeight: '600', color: '#b4c3d8' },
-  disclosureToggle: { fontSize: 13, color: '#a8ccff' },
-  technicalBody: { gap: 14, paddingTop: 2 },
   codeBlock: { fontSize: 12, lineHeight: 18, color: '#c8d4e6', backgroundColor: '#151c27', padding: 10, borderRadius: 6 },
 });
