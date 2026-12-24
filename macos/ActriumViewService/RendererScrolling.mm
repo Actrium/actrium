@@ -28,8 +28,20 @@ NSString *ActriumRendererCursorForHitView(NSView *hitView)
     return isText ? @"text" : @"default";
 }
 
-static NSScrollView *scrollViewForHit(NSView *hitView)
+static BOOL hasScrollRange(NSScrollView *scroll, BOOL horizontal)
 {
+    NSClipView *clip = scroll.contentView;
+    // Fabric measures content against the full viewport. A legacy scrollbar
+    // shrinks the clip view without adding content on the other axis.
+    NSRect viewport = [scroll isKindOfClass:RCTUIScrollView.class] ? scroll.bounds : clip.bounds;
+    return horizontal ? NSWidth(clip.documentRect) > NSWidth(viewport)
+                      : NSHeight(clip.documentRect) > NSHeight(viewport);
+}
+
+static NSScrollView *scrollViewForHit(NSView *hitView, NSPoint delta = NSZeroPoint)
+{
+    NSScrollView *nearest = nil;
+    const BOOL horizontal = fabs(delta.x) > fabs(delta.y);
     for (NSView *view = hitView; view != nil; view = view.superview) {
         NSScrollView *candidate = nil;
         if ([view isKindOfClass:NSScrollView.class]) {
@@ -39,12 +51,16 @@ static NSScrollView *scrollViewForHit(NSView *hitView)
             // scroll view is a child, so the ancestor walk alone misses it.
             candidate = ((RCTScrollViewComponentView *)view).scrollView;
         }
-        if (candidate != nil &&
-            (![candidate isKindOfClass:RCTUIScrollView.class] || ((RCTUIScrollView *)candidate).isScrollEnabled)) {
-            return candidate;
-        }
+        if (!candidate || candidate == nearest) continue;
+        if ([candidate isKindOfClass:RCTUIScrollView.class] && !((RCTUIScrollView *)candidate).isScrollEnabled) continue;
+        if (NSEqualPoints(delta, NSZeroPoint)) return candidate;
+        if (!nearest) nearest = candidate;
+
+        // Route wheel input by its dominant axis. A list at its edge still owns that axis.
+        if (hasScrollRange(candidate, horizontal)) return candidate;
     }
-    return nil;
+    // Keep the original target when no ancestor supports the dominant axis.
+    return nearest;
 }
 
 static BOOL scrollerContainsPoint(NSScroller *scroller, NSPoint location)
@@ -65,7 +81,7 @@ NSScroller *ActriumRendererScrollerForHitView(NSView *hitView, NSPoint location)
 
 BOOL ActriumScrollRendererContent(NSView *hitView, NSPoint delta)
 {
-    NSScrollView *scrollView = scrollViewForHit(hitView);
+    NSScrollView *scrollView = scrollViewForHit(hitView, delta);
     if (scrollView == nil) {
         return NO;
     }
