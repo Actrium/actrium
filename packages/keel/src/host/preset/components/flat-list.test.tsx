@@ -1,6 +1,6 @@
 import { afterAll, expect, mock, test } from 'bun:test';
 import React from 'react';
-import { Text } from 'react-native';
+import { Platform, Text } from 'react-native';
 import { act, create } from 'react-test-renderer';
 import type { ScrollRequest } from '../../../shared/style-types';
 import { Receiver } from '../../receiver';
@@ -100,6 +100,30 @@ test('does not associate a child with the wrong row while a Guest snapshot is in
     expect(cell!.root.findByType(Text).props.children).toBe('Latest');
   } finally {
     await act(async () => { cell?.unmount(); list?.unmount(); });
+  }
+});
+
+test.each([
+  ['windows', 'end', 'keel-history'],
+  ['windows', 'start', undefined],
+  ['ios', 'end', undefined],
+  ['android', 'end', undefined],
+] as const)('marks only Windows history for tail retention (%s, %s)', async (os, position, nativeID) => {
+  const original = Platform.OS;
+  let list: ReturnType<typeof create> | undefined;
+  try {
+    Object.assign(Platform, { OS: os });
+    await act(async () => {
+      list = create(<FlatList rowIds={['first', 'last']} renderedRowIds={[]} onRenderRows={() => {}}
+        initialScrollPosition={position} />);
+    });
+    const native = list!.root.findByType(nativeListTag);
+    expect(native.props.nativeID).toBe(nativeID);
+    expect(native.props.windowSize).toBe(7);
+    expect(native.props.initialNumToRender).toBe(12);
+  } finally {
+    Object.assign(Platform, { OS: original });
+    await act(async () => list?.unmount());
   }
 });
 

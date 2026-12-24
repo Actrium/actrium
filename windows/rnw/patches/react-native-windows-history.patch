@@ -1,0 +1,21 @@
+--- a/node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js
++++ b/node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js
+@@ -528,7 +528,17 @@
+
+       // The initially rendered cells are retained as part of the
+       // "scroll-to-top" optimization
+-      if (props.initialScrollIndex == null || props.initialScrollIndex <= 0) {
++      if (props.nativeID === 'keel-history') {
++        // Mirror scroll-to-top for end-positioned history. Keep only the
++        // latest batch as new messages arrive, even after a distant jump.
++        const count = initialNumToRenderOrDefault(props.initialNumToRender);
++        if (Number.isSafeInteger(count) && count > 0) {
++          renderMask.addCells({
++            first: Math.max(0, itemCount - count),
++            last: itemCount - 1,
++          });
++        }
++      } else if (props.initialScrollIndex == null || props.initialScrollIndex <= 0) {
+         const initialRegion = VirtualizedList._initialRenderRegion(props);
+         renderMask.addCells(initialRegion);
+       }
