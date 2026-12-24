@@ -976,3 +976,57 @@ test('private files preview by reference and export in chunks without a picker g
   expect(grants).not.toContain('host:file-import.pick');
   expect(grants).toContain('host:file-export.save');
 });
+
+test('the Guest can reopen, preview, export and delete a streamed file after rebinding', async () => {
+  const { createFileStorage } = await import('../../../keel/src/sdk/file-storage');
+  const { createFileSaver } = await import('../../../keel/src/sdk/file-export');
+  const fileId = 'a1111111-aaaa-4bbb-8ccc-000000000001';
+  const chunks = new Map<number, string>();
+  const exports: string[] = [];
+  let exists = false;
+  let previewed = false;
+  function bind() {
+    const host = createTestHostModules({
+      storedFile: async (_, input) => {
+        const r = input as { action: string; offset: number; base64: string };
+        if (r.action === 'write') { chunks.set(r.offset, r.base64); return null; }
+        if (r.action === 'finish') exists = true;
+        if (!exists) throw new Error('File unavailable');
+        if (r.action === 'open') return 'native-preview';
+        if (r.action === 'read') return chunks.get(r.offset);
+        if (r.action === 'remove') { exists = false; return null; }
+        return { fileId, size: 3, name: 'a.txt', type: 'text/plain' };
+      },
+      openFilePreview: async id => { previewed = id === 'native-preview'; },
+      saveFile: async r => {
+        if (r.action === 'write') exports.push(r.base64);
+        return { saved: r.action === 'finish' };
+      },
+    });
+    const dispatch = createHostModuleDispatch(contract, host);
+    const files = dispatch['host:file-storage'];
+    const access = dispatch['host:file-import'];
+    const storage = createFileStorage({
+      save: async input => await files.save(input) as Awaited<ReturnType<typeof host['host:file-storage']['save']>>,
+      get: async input => await files.get(input) as Awaited<ReturnType<typeof host['host:file-storage']['get']>>,
+      remove: async input => { await files.remove(input); },
+    }, {
+      read: async input => await access.read(input) as string,
+      openPreview: async input => { await access.openPreview(input); },
+      release: async input => { await access.release(input); },
+    });
+    const exportFile = createFileSaver(async input => await dispatch['host:file-export'].save(input) as { saved: boolean });
+    return { storage, exportFile };
+  }
+  async function* stream() { yield Uint8Array.of(97); yield Uint8Array.of(98, 99); }
+  const saved = await bind().storage.save({ name: 'a.txt', type: 'text/plain', data: stream() });
+  const { storage, exportFile } = bind();
+  const file = await storage.get(saved.fileId);
+  expect(await file.text()).toBe('abc');
+  await file.preview();
+  expect(previewed).toBe(true);
+  expect(await exportFile(file)).toEqual({ saved: true });
+  expect(exports).toEqual(['YQ==', 'YmM=']);
+  await storage.remove(file.fileId);
+  await expect(storage.get(file.fileId)).rejects.toThrow('File unavailable');
+});

@@ -1,7 +1,8 @@
-import { sendFile, type ExportRequest, type FileData } from './file-export';
+import { type ExportRequest, type FileData, sendFile } from './file-export';
 import { File, type SelectedFileAccess, type SelectedFileMetadata } from './selected-file';
 
-export type StorageRequest = Exclude<ExportRequest, { action: 'reference' | 'finish' }>
+export type StorageRequest =
+  | Exclude<ExportRequest, { action: 'reference' | 'finish' }>
   | (Extract<ExportRequest, { action: 'finish' }> & { type: string });
 
 export type FileStorageHost = {
@@ -13,7 +14,7 @@ export type FileStorageHost = {
 export function createFileStorage(host: FileStorageHost, access: SelectedFileAccess) {
   return {
     async save({ name, type, data }: { name: string; type: string; data: FileData }) {
-      const metadata = await sendFile(name, data, request =>
+      const metadata = await sendFile(name, data, (request) =>
         host.save(request.action === 'finish' ? { ...request, type } : request)
       );
       if (!metadata) throw new Error('The Host did not return a stored file.');

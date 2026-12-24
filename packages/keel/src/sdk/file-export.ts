@@ -13,14 +13,20 @@ export type FileData = string | Uint8Array | AsyncIterable<Uint8Array>;
 type WriteRequest = Exclude<ExportRequest, { action: 'reference' }>;
 
 export async function sendFile<T>(
-  name: string, data: FileData, send: (request: WriteRequest) => Promise<T>
+  name: string,
+  data: FileData,
+  send: (request: WriteRequest) => Promise<T>
 ): Promise<T> {
   const transfer = ++nextTransfer;
   let offset = 0;
   const limit = 256 * 1024;
   try {
-    const source = typeof data === 'string' ? [createUtf8Encoder()(data)] :
-      data instanceof Uint8Array ? [data] : data;
+    const source =
+      typeof data === 'string'
+        ? [createUtf8Encoder()(data)]
+        : data instanceof Uint8Array
+          ? [data]
+          : data;
     for await (const bytes of source) {
       if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected a byte chunk.');
       for (let start = 0; start < bytes.length; start += limit) {
@@ -34,7 +40,9 @@ export async function sendFile<T>(
     try {
       await send({ action: 'abort', transfer });
     } catch (cleanup) {
-      throw new Error(`File transfer failed (${String(error)}), cleanup failed (${String(cleanup)})`);
+      throw new Error(
+        `File transfer failed (${String(error)}), cleanup failed (${String(cleanup)})`
+      );
     }
     throw error;
   }
