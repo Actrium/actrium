@@ -568,7 +568,7 @@ internal sealed class BrowserTabStrip : Panel
 
     private (Rectangle Bounds, Rectangle Capsule) BadgeLayout(Rectangle icon, BrowserTabHeader tab, bool active)
     {
-        if (tab.IsShowingStartPage) return (icon, Rectangle.Empty);
+        if (!tab.ShowsAddressSecurity) return (icon, Rectangle.Empty);
         var text = BadgeDisplayText(tab.SecurityState, active);
         if (text is null) return (icon, Rectangle.Empty);
 
@@ -1000,7 +1000,7 @@ internal sealed record BrowserTabHeader(
     Guid? GroupId = null,
     BrowserTabSecurityState SecurityState = BrowserTabSecurityState.Unknown,
     bool IsUnavailable = false,
-    bool IsShowingStartPage = false);
+    bool ShowsAddressSecurity = false);
 
 internal sealed class BrowserTabRequestedEventArgs(Guid tabId, bool identityClick = false) : EventArgs
 {

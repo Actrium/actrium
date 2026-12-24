@@ -1940,8 +1940,9 @@ class HomeActivity : AppCompatActivity() {
         displayedContentTabId?.let { tabId -> GuestTabStore.tabs().firstOrNull { it.tabId == tabId } }
 
     /** The badge verdict for the tab on screen, with its cached Verifier answer. */
-    private fun displayedSecurityState(): TabSecurityState {
-        val tab = displayedTab() ?: return TabSecurityState.Unknown
+    private fun displayedSecurityState(): TabSecurityState? {
+        val tab = displayedTab() ?: return null
+        if (isStartPageVisible() || !TabSecurityPolicy.showsAddressSecurity(tab.address, tab.isLoaded)) return null
         val assurance = assuranceVerdicts[tab.tabId]
             ?.takeIf { it.frontRevision == tab.frontRevision }
             ?.assurance
@@ -2017,11 +2018,7 @@ class HomeActivity : AppCompatActivity() {
      */
     private fun updateSecurityBadge() {
         val badge = binding.tvSecurityBadge
-        val style = if (isEditingAddress || isStartPageVisible()) {
-            null
-        } else {
-            securityStyle(displayedSecurityState())
-        }
+        val style = if (isEditingAddress) null else displayedSecurityState()?.let(::securityStyle)
         val symbol = style?.symbol
         if (style == null || symbol == null) {
             badge.visibility = View.GONE
@@ -2435,15 +2432,17 @@ class HomeActivity : AppCompatActivity() {
         val favorited = FavoriteStore.contains(favoriteAddress)
         var popup: PopupWindow? = null
 
-        val source = displayedTab()?.takeIf(::canOpenDiscovery)
-        val jump = source?.let { tab ->
-            {
-                popup?.dismiss()
-                openDiscovery(tab)
+        displayedSecurityState()?.let { state ->
+            val source = displayedTab()?.takeIf(::canOpenDiscovery)
+            val jump = source?.let { tab ->
+                {
+                    popup?.dismiss()
+                    openDiscovery(tab)
+                }
             }
+            menu.addView(securityMenuRow(state, jump))
+            menu.addView(menuDivider())
         }
-        menu.addView(securityMenuRow(displayedSecurityState(), jump))
-        menu.addView(menuDivider())
 
         // System pages (`about:`) and other non-addressable targets cannot be
         // bookmarked, so they never offer an action that would do nothing.

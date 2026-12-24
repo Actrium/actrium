@@ -84,6 +84,9 @@ internal sealed class BrowserTab : IDisposable
 
     public bool IsUnavailable => IsShowingErrorPage || InitializationError is not null;
 
+    public bool ShowsAddressSecurity => !IsUnavailable && !IsShowingStartPage && LibraryContent is null
+        && ActrContent is { Package: not null };
+
     public BrowserTabSecurityState SecurityState
     {
         get
