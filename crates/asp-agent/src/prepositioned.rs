@@ -1,8 +1,11 @@
 //! VM-only, administrator-staged archives. Never follow a path from an App Profile.
 use super::*;
 use actr_pack::oci::{CONTAINER_PROFILE, OciArchive, writer::open_resource};
-use asp_protocol::prepositioned::{
-    Inspection, MAX_METADATA, Metadata, Report as InspectionReport, check_filename,
+use asp_protocol::{
+    artifact::verify_artifact,
+    prepositioned::{
+        Inspection, MAX_METADATA, Metadata, Report as InspectionReport, check_filename,
+    },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{cell::RefCell, io::Read};
