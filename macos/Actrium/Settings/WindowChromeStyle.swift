@@ -43,7 +43,14 @@ final class AppearanceManager {
         }
     }
 
-    func apply() { NSApplication.shared.appearance = mode.appKitAppearance }
+    func apply() {
+        NSApplication.shared.appearance = mode.appKitAppearance
+        NotificationCenter.default.post(name: .hostAppearanceDidChange, object: nil)
+    }
+}
+
+extension Notification.Name {
+    static let hostAppearanceDidChange = Notification.Name("hostAppearanceDidChange")
 }
 
 /// Tints for the opaque window frame and compact header chrome.
