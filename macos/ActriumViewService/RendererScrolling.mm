@@ -79,6 +79,24 @@ NSScroller *ActriumRendererScrollerForHitView(NSView *hitView, NSPoint location)
     return nil;
 }
 
+BOOL ActriumRendererCanExtendScroll(NSView *hitView, NSPoint location, NSPoint delta)
+{
+    NSScrollView *scroll = scrollViewForHit(hitView, delta);
+    NSClipView *clip = scroll.contentView;
+    if (![scroll isKindOfClass:RCTUIScrollView.class] || ![hitView isDescendantOf:scroll.documentView]) return NO;
+
+    // Look up the next target in document coordinates before moving the clip.
+    // Outside the current viewport a clipped child may not be attached yet.
+    NSPoint projected = [clip convertPoint:location fromView:nil];
+    projected.x -= delta.x;
+    projected.y -= delta.y;
+    if (!NSPointInRect(projected, clip.bounds)) return NO;
+    NSRect next = NSOffsetRect(clip.bounds, -delta.x, -delta.y);
+    if (!NSEqualPoints([clip constrainBoundsRect:next].origin, next.origin)) return NO;
+    NSView *hit = [scroll.documentView hitTest:projected];
+    return hit && scrollViewForHit(hit, delta) == scroll;
+}
+
 BOOL ActriumScrollRendererContent(NSView *hitView, NSPoint delta)
 {
     NSScrollView *scrollView = scrollViewForHit(hitView, delta);
