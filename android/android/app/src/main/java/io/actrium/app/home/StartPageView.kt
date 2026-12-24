@@ -307,7 +307,7 @@ class StartPageView(context: Context) : FrameLayout(context) {
         val address = TextView(context).apply {
             text = entry.address
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(SECONDARY)
+            setTextColor(URL_SECONDARY)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
         }
@@ -420,7 +420,8 @@ class StartPageView(context: Context) : FrameLayout(context) {
         return SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(day))
     }
 
-    private fun hostOf(address: String): String? = runCatching { Uri.parse(address).host }.getOrNull()
+    private fun hostOf(address: String): String? =
+        runCatching { Uri.parse(address).host?.takeIf { it.isNotEmpty() } }.getOrNull()
 
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
@@ -434,6 +435,7 @@ class StartPageView(context: Context) : FrameLayout(context) {
     private companion object {
         val LABEL = Color.parseColor("#1D1D1F")
         val SECONDARY = Color.parseColor("#8A8A8E")
+        val URL_SECONDARY = Color.parseColor("#636366")
         val PLATE = Color.parseColor("#E5E5EA")
         val TRACK = Color.parseColor("#EFEFF4")
         const val MENU_COPY = 1
