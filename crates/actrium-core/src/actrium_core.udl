@@ -1717,6 +1717,10 @@ callback interface GuestLocalStorageDeadline {
 
 /// A profile database. Callers supply an origin from the authorized Host document.
 interface GuestLocalStorage {
+    [Throws=GuestLocalStorageError]
+    string stage_file(string origin, string file_id, string directory);
+    [Throws=GuestLocalStorageError]
+    string file_operation(string origin, string document, string request);
     constructor(string path);
     [Name=new_split]
     constructor(string path, GuestLocalStorage publisher);

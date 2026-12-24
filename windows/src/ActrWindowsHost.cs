@@ -223,9 +223,16 @@ internal sealed class ActrWindowsHost(
         return files.Cached(action, ReadString(input, "fileId", 40));
     }
 
+    private void RequirePreview(Guid id)
+    {
+        RequireActive();
+        if (FileReferences.IsStored(id)) RequireCapability("host:file-storage.get");
+        else RequireGrant("host:file-import.pick");
+    }
+
     private async Task<object?> PreviewDocumentAsync(Guid id, bool external, CancellationToken cancellation)
     {
-        RequireActiveGrant("host:file-import.pick");
+        RequirePreview(id);
         using var selected = FileReferences.Acquire(id);
         if (!external && ActrFileReferences.IsTextDocument(selected.Name))
         {
@@ -234,7 +241,7 @@ internal sealed class ActrWindowsHost(
                 ? Encoding.UTF8.GetString(await selected.ReadAsync(0, (int)selected.Size, cancellation))
                 : null;
             cancellation.ThrowIfCancellationRequested();
-            RequireActiveGrant("host:file-import.pick");
+            RequirePreview(id);
             FileReferences.RequireCurrent(id);
             return new { name = selected.Name, text };
         }
@@ -258,7 +265,7 @@ internal sealed class ActrWindowsHost(
         // Use the system's restricted document launcher for allowed non-Office documents.
         var document = await global::Windows.Storage.StorageFile.GetFileFromPathAsync(path);
         cancellation.ThrowIfCancellationRequested();
-        RequireActiveGrant("host:file-import.pick");
+        RequirePreview(id);
         FileReferences.RequireCurrent(id);
         var options = new global::Windows.System.LauncherOptions { TreatAsUntrusted = true };
         if (!await global::Windows.System.Launcher.LaunchFileAsync(document, options))
@@ -278,7 +285,7 @@ internal sealed class ActrWindowsHost(
         }
         if (!top.TryGetDouble(out double inset) || !double.IsFinite(inset) || inset is < 52 or > 16384)
             throw new InvalidDataException("Invalid video preview placement.");
-        RequireActiveGrant("host:file-import.pick");
+        RequirePreview(fileId);
         using var selected = FileReferences.Acquire(fileId);
         if (!ActrFileReferences.IsVideoDocument(selected.Name))
             throw new InvalidDataException("Unsupported video type.");
@@ -328,7 +335,7 @@ internal sealed class ActrWindowsHost(
                     throw new InvalidDataException("Missing PDF page index.");
                 await OnUiAsync(() =>
                 {
-                    RequireActiveGrant("host:file-import.pick");
+                    RequirePreview(fileId);
                     return Task.FromResult<object?>(null);
                 }, deadline.Token);
                 var page = await ActrPdfPage.RenderAsync(file, index, deadline.Token).ConfigureAwait(false);

@@ -9,28 +9,40 @@ export type ExportRequest =
 
 let nextTransfer = 0;
 
-/** Await each write before encoding the next chunk. */
-export function createFileSaver(send: (request: ExportRequest) => Promise<{ saved: boolean }>) {
-  return async (source: File | { name: string; data: string | Uint8Array }) => {
-    if (source instanceof File) return send({ action: 'reference', fileId: source.fileId });
-    const bytes = typeof source.data === 'string' ? createUtf8Encoder()(source.data) : source.data;
-    const transfer = ++nextTransfer;
-    try {
-      const chunk = 256 * 1024;
-      for (let offset = 0; offset < bytes.length; offset += chunk) {
-        const base64 = encodeBase64(bytes.subarray(offset, offset + chunk));
-        await send({ action: 'write', transfer, offset, base64 });
+export type FileData = string | Uint8Array | AsyncIterable<Uint8Array>;
+type WriteRequest = Exclude<ExportRequest, { action: 'reference' }>;
+
+export async function sendFile<T>(
+  name: string, data: FileData, send: (request: WriteRequest) => Promise<T>
+): Promise<T> {
+  const transfer = ++nextTransfer;
+  let offset = 0;
+  const limit = 256 * 1024;
+  try {
+    const source = typeof data === 'string' ? [createUtf8Encoder()(data)] :
+      data instanceof Uint8Array ? [data] : data;
+    for await (const bytes of source) {
+      if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected a byte chunk.');
+      for (let start = 0; start < bytes.length; start += limit) {
+        const part = bytes.subarray(start, start + limit);
+        await send({ action: 'write', transfer, offset, base64: encodeBase64(part) });
+        offset += part.byteLength;
       }
-      return await send({ action: 'finish', transfer, offset: bytes.length, name: source.name });
-    } catch (error) {
-      try {
-        await send({ action: 'abort', transfer });
-      } catch (cleanup) {
-        throw new Error(
-          `File export failed (${String(error)}), cleanup failed (${String(cleanup)})`
-        );
-      }
-      throw error;
     }
+    return await send({ action: 'finish', transfer, offset, name });
+  } catch (error) {
+    try {
+      await send({ action: 'abort', transfer });
+    } catch (cleanup) {
+      throw new Error(`File transfer failed (${String(error)}), cleanup failed (${String(cleanup)})`);
+    }
+    throw error;
+  }
+}
+
+export function createFileSaver(send: (request: ExportRequest) => Promise<{ saved: boolean }>) {
+  return async (source: File | { name: string; data: FileData }) => {
+    if (source instanceof File) return send({ action: 'reference', fileId: source.fileId });
+    return sendFile(source.name, source.data, send);
   };
 }

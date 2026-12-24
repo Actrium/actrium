@@ -258,7 +258,8 @@ class KeelCapabilityBroker(
         }
         request.moduleId == "host:clipboard" && request.method == "writeText" -> "host:clipboard.write"
         request.moduleId == "host:tab" && request.method == "setTitle" -> "host:tab.setTitle"
-        request.moduleId == "host:local-storage" && request.method in LOCAL_STORAGE_METHODS ->
+        (request.moduleId == "host:local-storage" && request.method in LOCAL_STORAGE_METHODS) ||
+            (request.moduleId == "host:file-storage" && request.method in setOf("save", "get", "remove")) ->
             "${request.moduleId}.${request.method}"
         request.moduleId == "host:speech" && request.method in setOf("recognize", "stop") ->
             "${request.moduleId}.${request.method}"
@@ -288,7 +289,8 @@ class KeelCapabilityBroker(
             request.moduleId == "host:clipboard" && request.method == "writeText" -> {
                 clipboardWriter.write(request, input.getString("text"), completion)
             }
-            request.moduleId == "host:local-storage" && request.method in LOCAL_STORAGE_METHODS -> {
+            (request.moduleId == "host:local-storage" && request.method in LOCAL_STORAGE_METHODS) ||
+            (request.moduleId == "host:file-storage" && request.method in setOf("save", "get", "remove")) -> {
                 localStorage.perform(request, request.method, input, completion)
             }
             request.moduleId == "host:file-import" && request.method == "pick" -> {

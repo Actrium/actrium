@@ -17,13 +17,14 @@ import uniffi.actrium_core.GuestLocalStorageMutation.Set
 import io.actrium.app.rust.GuestLocalStorage as CoreLocalStorage
 
 /**
- * Transactional, publisher-scoped storage for the four Keel local-storage methods.
+ * Transactional, publisher-scoped storage for Guest values and files.
  * Isolation matches macOS: the signed package principal carries the verified Realm's
  * applicationTemplateId, which actrium-core maps to `publisher-template:{identity}:{templateId}`.
  */
 class GuestLocalStorage(
     context: Context,
     storageDirectory: File? = null,
+    private val importer: GuestFileImportController? = null,
 ) : KeelCapabilityBroker.LocalStorage {
     private val appContext = context.applicationContext
     private val storageDirectory = storageDirectory
@@ -32,6 +33,7 @@ class GuestLocalStorage(
     private var closed = false
 
     private data class Binding(
+        val document: String = java.util.UUID.randomUUID().toString(),
         val frontRevision: String,
         val origin: String,
         val principal: String,
@@ -84,6 +86,26 @@ class GuestLocalStorage(
                 val deadline = OperationDeadline()
 
                 val result = when (operation) {
+                    "get", "save", "remove" -> {
+                        require(request.moduleId == "host:file-storage")
+                        val action = input.getString("action")
+                        require(when (operation) {
+                            "save" -> action in setOf("write", "abort", "finish")
+                            "get" -> action == "get" || action == "read" || action == "open"
+                            else -> action == "remove"
+                        })
+                        require(store.authorizedSignedOrigin(principal, publisherIdentity) == binding.origin)
+                        if (action == "open") {
+                            val registry = checkNotNull(importer)
+                            val id = input.getString("fileId")
+                            val metadata = JSONObject(store.fileOperation(binding.origin, binding.document,
+                                JSONObject().put("action", "get").put("fileId", id).toString()))
+                            val staged = File(store.stageFile(binding.origin, id, appContext.cacheDir.absolutePath))
+                            quote(registry.registerStored(request, staged, metadata.getString("name"), metadata.getString("type")))
+                        } else {
+                            store.fileOperation(binding.origin, binding.document, input.toString())
+                        }
+                    }
                     "getItem" -> store.readAuthorized(
                         binding.origin, binding.principal, binding.publisherIdentity,
                         input.getString("key"), deadline,

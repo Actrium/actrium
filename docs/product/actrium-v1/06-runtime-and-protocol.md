@@ -263,6 +263,7 @@ Examples:
 - `host:external-link`
 - `host:file-import`
 - `host:file-export`
+- `host:file-storage` provides persistent files scoped to the verified storage origin. Use `createFileStorage({save, get, remove}, {read, openPreview, release})` with file-storage and file-import bindings. Save an async byte stream and retain the returned `fileId` for later calls to `get`. The Host counts pending and completed bytes toward 1 GiB per origin with a 256 MiB limit per file. Releasing a preview keeps the file. Only `remove` deletes it. Export to a user-selected destination requires `host:file-export.save`.
 - `host:share`
 - `host:net` (an exceptional capability, off by default)
 

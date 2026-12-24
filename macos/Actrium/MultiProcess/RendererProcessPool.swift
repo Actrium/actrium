@@ -206,6 +206,7 @@ final class RendererProcessPool: ObservableObject {
     ) {
         self.residencyPolicy = residencyPolicy
         self.localStorage = localStorage
+        localStorage.fileImport = fileImport
         RealmServiceBindings.shared.discoveryRefreshHandler = { tabId, source in
             RendererProcessPool.shared.sendHostEvent(
                 name: RealmDiscoveryRequest.refreshEvent, userInfoJSON: source.uuidString, to: tabId

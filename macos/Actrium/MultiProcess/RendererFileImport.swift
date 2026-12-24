@@ -380,6 +380,17 @@ final class RendererFileImport {
         }
     }
 
+    func registerStored(_ url: URL, tabId: UUID, reloadKey: Int) throws -> String {
+        let file: RendererLocalFile
+        do { file = try RendererLocalFile(url: url, temporary: true) }
+        catch {
+            try FileManager.default.removeItem(at: url)
+            throw error
+        }
+        try register([file], tabId: tabId, reloadKey: reloadKey)
+        return file.reference.fileId.uuidString
+    }
+
     private func register(_ files: [RendererLocalFile], tabId: UUID, reloadKey: Int) throws {
         var current = references[tabId]?.reloadKey == reloadKey ? references[tabId]?.files ?? [:] : [:]
         guard files.count <= 64 - current.count else { throw RendererLocalFile.Failure.tooManyOpenFiles }

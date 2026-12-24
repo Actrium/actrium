@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.File
 import java.util.UUID
 
@@ -523,6 +524,27 @@ class GuestFileImportController(
                 synchronized(registryLock) { cachedFiles.remove(id) }?.file?.delete()
             }
             throw e
+        }
+    }
+
+    internal fun registerStored(request: KeelCapabilityRequest, path: File, name: String, type: String): String {
+        val file = try {
+            GuestSelectedFile.stored(path, name, type)
+        } catch (error: Exception) {
+            if (!path.delete()) throw IOException("Failed to remove staged preview", error)
+            throw error
+        }
+        try {
+            synchronized(registryLock) {
+                check(!closed) { "The browser closed" }
+                val active = references.getOrPut(request.tabId) { mutableMapOf() }
+                check(active.size < MAX_REFERENCES_PER_TAB) { "Too many active file previews" }
+                active[file.fileId] = file
+            }
+            return file.fileId.toString()
+        } catch (error: Exception) {
+            file.close()
+            throw error
         }
     }
 

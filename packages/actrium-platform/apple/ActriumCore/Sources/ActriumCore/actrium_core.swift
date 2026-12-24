@@ -582,6 +582,8 @@ public protocol GuestLocalStorageProtocol: AnyObject, Sendable {
 
     func authorizedSignedOrigin(origin: String, publisherIdentity: String?) throws  -> String
 
+    func fileOperation(origin: String, document: String, request: String) throws  -> String
+
     func getItem(origin: String, key: String) throws  -> String?
 
     func keepStorageSeparate(origin: String, publisherIdentity: String) throws  -> String
@@ -595,6 +597,8 @@ public protocol GuestLocalStorageProtocol: AnyObject, Sendable {
     func resolveSignedOrigin(origin: String, publisherIdentity: String?, migrationApproval: String?) throws  -> String
 
     func setItem(origin: String, key: String, value: String) throws
+
+    func stageFile(origin: String, fileId: String, directory: String) throws  -> String
 
     func storageMigrationToken(origin: String, publisherIdentity: String) throws  -> String?
 
@@ -719,6 +723,16 @@ open func authorizedSignedOrigin(origin: String, publisherIdentity: String?)thro
 })
 }
 
+open func fileOperation(origin: String, document: String, request: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
+    uniffi_actrium_core_fn_method_guestlocalstorage_file_operation(self.uniffiClonePointer(),
+        FfiConverterString.lower(origin),
+        FfiConverterString.lower(document),
+        FfiConverterString.lower(request),$0
+    )
+})
+}
+
 open func getItem(origin: String, key: String)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
     uniffi_actrium_core_fn_method_guestlocalstorage_get_item(self.uniffiClonePointer(),
@@ -785,6 +799,16 @@ open func setItem(origin: String, key: String, value: String)throws   {try rustC
         FfiConverterString.lower(value),$0
     )
 }
+}
+
+open func stageFile(origin: String, fileId: String, directory: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
+    uniffi_actrium_core_fn_method_guestlocalstorage_stage_file(self.uniffiClonePointer(),
+        FfiConverterString.lower(origin),
+        FfiConverterString.lower(fileId),
+        FfiConverterString.lower(directory),$0
+    )
+})
 }
 
 open func storageMigrationToken(origin: String, publisherIdentity: String)throws  -> String?  {
@@ -12929,6 +12953,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_authorized_signed_origin() != 27590) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_actrium_core_checksum_method_guestlocalstorage_file_operation() != 23322) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_get_item() != 63346) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -12948,6 +12975,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_set_item() != 45632) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_actrium_core_checksum_method_guestlocalstorage_stage_file() != 7956) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_storage_migration_token() != 44068) {

@@ -256,6 +256,7 @@ Actr Host 在内部固定 target 为当前 Service ActrId。Guest 不可传 targ
 - `host:external-link`
 - `host:file-import`
 - `host:file-export`
+- `host:file-storage` 按已验证的存储来源隔离持久化文件。使用 `createFileStorage({save, get, remove}, {read, openPreview, release})` 绑定文件存储和导入接口。保存异步字节流后保留 `fileId`，重启后可通过 `get` 恢复。每个来源上限 1 GiB，含未完成的写入，单文件上限 256 MiB。`release` 释放访问引用，`remove` 删除文件。导出到用户指定位置需要 `host:file-export.save`。
 - `host:share`
 - `host:net`（例外能力，默认关闭）
 

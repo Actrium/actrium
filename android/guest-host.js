@@ -38,6 +38,8 @@ import { DocumentSelectionSurface } from './actrium-runtime/src/runtime-host/Doc
 import { nativePreview } from './actrium-runtime/src/runtime-host/native-preview';
 import { AttachmentPreview } from './actrium-runtime/src/runtime-host/AttachmentPreview';
 import { textPreview } from './actrium-runtime/src/runtime-host/text-preview';
+import { guestImage } from './actrium-runtime/src/runtime-host/GuestFileImage';
+import { fileImageSource } from './actrium-runtime/src/runtime-host/image-asset';
 import { createFilePreviewRequests } from './actrium-runtime/src/runtime-host/image-asset';
 import { RecoverableScrollView, ScrollRecoveryProvider } from './actrium-runtime/src/runtime-host/scroll-recovery';
 
@@ -211,6 +213,7 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
           console.warn('[ActriumGuestHost] Tab title update failed', error);
         });
       },
+      storedFile: (method, input) => invoke('host:file-storage', method, input),
       localStorage: (operation, input) => invoke('host:local-storage', operation, input),
       pickFiles: (input) => invoke('host:file-import', 'pick', input),
       readFile: (input) => invoke('host:file-import', 'read', input),
@@ -440,8 +443,10 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     if (!source || !profile || !verification?.ok) return null;
     const native = createAndroidHostAdapters(tabId, frontRevision, profile);
     const subscriptions = new Set();
+    let resolveStored = async id => id;
     const hostModules = createHostModules({
       ...native.adapters,
+      bindStoredReference: resolve => { resolveStored = resolve; },
       openFilePreview: async (fileId, reference, name) => {
         await previewRequests.open(
           fileId,
@@ -501,7 +506,19 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       restrictToRegisteredComponents: true,
       textNodeRenderer: DefaultComponents.Text,
     });
-    engine.register(registeredComponents(verification.manifest, tabId));
+    const components = registeredComponents(verification.manifest, tabId);
+    if (components.Image) {
+      const FileImage = guestImage(async (id, variant) => {
+        const alias = await resolveStored(id);
+        if (variant === 'thumbnail') return native.adapters.fileThumbnail(alias);
+        await native.adapters.authorizeCapability('host:file-import.openPreview');
+        const uri = await native.adapters.openFilePreview(alias, true);
+        return typeof uri === 'string' ? uri.split(',')[1] : null;
+      });
+      const Image = components.Image;
+      components.Image = props => fileImageSource(props.source) ? <FileImage {...props} /> : <Image {...props} />;
+    }
+    engine.register(components);
     let settleTimer = null;
     engine.on('update', () => {
       if (settleTimer !== null) clearTimeout(settleTimer);

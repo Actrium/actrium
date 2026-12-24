@@ -27,6 +27,7 @@ function createTestHostModules(options?: {
   openFilePreview?: (fileId: string, reference?: boolean, name?: string) => Promise<void>;
   releaseCachedFile?: (id: string, reference?: boolean) => Promise<void>;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
+  storedFile?: (method: 'get' | 'remove' | 'save', request: object) => Promise<unknown>;
   saveFile?: HostModules['host:file-export']['save'];
   recognizeSpeech?: Parameters<typeof createHostModules>[0]['recognizeSpeech'];
   onVoiceUnavailable?: (message: string) => void;
@@ -47,6 +48,7 @@ function createTestHostModules(options?: {
     openFilePreview: options?.openFilePreview,
     releaseCachedFile: options?.releaseCachedFile,
     pickFiles: options?.pickFiles,
+    storedFile: options?.storedFile,
     saveFile: options?.saveFile,
     recognizeSpeech: options?.recognizeSpeech,
     onVoiceUnavailable: options?.onVoiceUnavailable,
@@ -945,4 +947,32 @@ test('preview titles use native picker metadata and expire with the reference', 
   await modules.release({ fileId, reference: true });
   await modules.openPreview({ fileId, reference: true });
   expect(names).toEqual(['draft.PDF', undefined]);
+});
+
+test('private files preview by reference and export in chunks without a picker grant', async () => {
+  const fileId = '10203040-1020-4030-b010-102030405060';
+  const grants: string[] = [];
+  const writes: string[] = [];
+  const modules = createTestHostModules({
+    authorizeCapability: async capability => { grants.push(capability); },
+    storedFile: async (_, request) => {
+      const { action, offset } = request as { action: string; offset?: number };
+      if (action === 'open') return 'preview';
+      if (action === 'read') return offset === 0 ? 'YQ==' : 'Yg==';
+      return { fileId, name: 'note.txt', type: 'text/plain', size: 2 };
+    },
+    openFilePreview: async (id, reference, name) => {
+      expect([id, reference, name]).toEqual(['preview', true, 'note.txt']);
+    },
+    saveFile: async input => {
+      writes.push(input.action === 'write' ? input.base64 : input.action);
+      return { saved: input.action === 'finish' };
+    },
+  });
+  await modules['host:file-storage'].get({ fileId });
+  await modules['host:file-import'].openPreview({ fileId, reference: true });
+  expect(await modules['host:file-export'].save({ action: 'reference', fileId })).toEqual({ saved: true });
+  expect(writes).toEqual(['YQ==', 'Yg==', 'finish']);
+  expect(grants).not.toContain('host:file-import.pick');
+  expect(grants).toContain('host:file-export.save');
 });

@@ -178,6 +178,23 @@ function parseExport(value: unknown): FileExportSaveInput {
   return { action, transfer, offset, base64 };
 }
 
+type StoredFile = { fileId: string; name: string; size: number; type: string };
+type StorageWrite = Exclude<FileExportSaveInput, { action: 'reference' | 'finish' }>
+  | { action: 'finish'; name: string; type: string; offset: number; transfer: number };
+
+function parseStorageWrite(value: unknown): StorageWrite {
+  const request = parseExport(value);
+  if (request.action === 'reference') throw new Error('Expected file data.');
+  if (request.action !== 'finish') return request;
+  return { ...request, type: requireString(asObject(value, 'stored file').type, 'file type', true) };
+}
+
+export function parseStoredFile(value: unknown): StoredFile {
+  const file = parsePickedFile(value, 'stored file');
+  if (!('fileId' in file)) throw new Error('Expected stored file metadata.');
+  return { fileId: file.fileId, type: file.type ?? '', name: file.name, size: file.size };
+}
+
 export type FileExportSaveOutput = { saved: boolean };
 
 export type ShareInput = { text?: string; url?: string };
@@ -915,6 +932,15 @@ export const contract = defineKeelContract({
       openPreview: rpc<CachedFileInput, void>({ schema: { parseInput: parseCachedFileInput } }),
       // Releasing an already absent file in the active document is idempotent.
       release: rpc<CachedFileInput, void>({ schema: { parseInput: parseCachedFileInput } }),
+    },
+    'host:file-storage': {
+      save: rpc<StorageWrite, StoredFile | null>({
+        schema: { parseInput: parseStorageWrite, parseOutput: value => value === null ? null : parseStoredFile(value) },
+      }),
+      get: rpc<CachedFileInput, StoredFile>({
+        schema: { parseInput: parseCachedFileInput, parseOutput: parseStoredFile },
+      }),
+      remove: rpc<CachedFileInput, void>({ schema: { parseInput: parseCachedFileInput } }),
     },
     'host:file-export': {
       save: rpc<FileExportSaveInput, FileExportSaveOutput>({

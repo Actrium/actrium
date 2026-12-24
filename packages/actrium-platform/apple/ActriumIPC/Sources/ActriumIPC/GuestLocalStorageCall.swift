@@ -12,6 +12,16 @@ public struct GuestLocalStorageCall: Codable, Sendable {
         case setItem
         case removeItem
         case replaceItems
+        case fileSave, fileGet, fileRemove
+
+        public var fileMethod: String? {
+            switch self {
+            case .fileSave: return "save"
+            case .fileGet: return "get"
+            case .fileRemove: return "remove"
+            default: return nil
+            }
+        }
 
         public var maxRequestBytes: Int {
             self == .replaceItems ? GuestLocalStorageCall.maxRequestBytes : GuestLocalStorageCall.maxSingleRequestBytes
@@ -60,6 +70,16 @@ public struct GuestLocalStorageCall: Codable, Sendable {
     }
 
     public var hasValidArguments: Bool {
+        if let method = operation.fileMethod {
+            guard (key.isEmpty || UUID(uuidString: key) != nil), replacement == nil, let value, value.utf8.count <= 360_000,
+                  let request = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any],
+                  let action = request["action"] as? String else { return false }
+            switch method {
+            case "save": return ["write", "finish", "abort"].contains(action)
+            case "get": return ["get", "read", "open"].contains(action)
+            default: return action == "remove"
+            }
+        }
         guard key.utf8.count <= 1024 && (value?.utf8.count ?? 0) <= 64 * 1024,
               (operation == .setItem) == (value != nil) else { return false }
         if operation == .replaceItems { return replacement?.hasValidArguments == true }

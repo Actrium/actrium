@@ -116,6 +116,18 @@ class GuestSelectedFile private constructor(
             }
         }
 
+        fun stored(file: File, name: String, type: String): GuestSelectedFile {
+            val descriptor = openCached(file)
+            try {
+                val stat = Os.fstat(descriptor.fileDescriptor)
+                return GuestSelectedFile(UUID.randomUUID(), name, stat.st_size, type, descriptor, stat,
+                    { openCached(file) }, file)
+            } catch (error: Exception) {
+                descriptor.close()
+                throw error
+            }
+        }
+
         /** Open a cached attachment file for a bounded borrow. */
         fun openCached(file: File): ParcelFileDescriptor =
             ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
