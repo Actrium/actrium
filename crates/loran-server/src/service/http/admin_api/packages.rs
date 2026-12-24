@@ -649,6 +649,7 @@ pub(super) async fn list_local_published(
             sha256.clone(),
             PublishedPackage {
                 actr_type,
+                display_name: None,
                 runtime,
                 signing_key_id: None,
                 profile_href: None,
@@ -745,6 +746,8 @@ impl<S: futures::Stream + Unpin> futures::Stream for PermitStream<S> {
 pub(super) struct PublicRelease {
     #[serde(rename = "type")]
     pub(super) actor_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) display_name: Option<String>,
     pub(super) sha256: String,
     pub(super) profile: String,
     pub(super) size: u64,
@@ -797,6 +800,7 @@ async fn public_inventory(
                 sha256.clone(),
                 PublicRelease {
                     actor_type,
+                    display_name: None,
                     sha256,
                     profile,
                     size,
@@ -831,6 +835,7 @@ async fn public_inventory(
                 sha256.clone(),
                 PublicRelease {
                     actor_type,
+                    display_name: manifest.display_name().map(str::to_owned),
                     sha256,
                     profile,
                     size,

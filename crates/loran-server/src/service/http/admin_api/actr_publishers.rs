@@ -91,6 +91,8 @@ struct UpdatePublisherInput {
 struct RemoteRelease {
     #[serde(rename = "type")]
     actor_type: String,
+    #[serde(default)]
+    display_name: Option<String>,
     sha256: String,
     profile: String,
     #[serde(default)]
@@ -319,6 +321,12 @@ async fn fetch_remote_packages(
         let href = resolve_package_href(origin, &item.sha256, item.href.as_deref());
         packages.push(PublishedPackage {
             actr_type: item.actor_type,
+            display_name: item
+                .display_name
+                .map(|name| name.trim().to_owned())
+                .filter(|name| {
+                    !name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control)
+                }),
             runtime: item.profile,
             signing_key_id: item.signing_key_id,
             profile_href: item

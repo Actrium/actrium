@@ -1436,6 +1436,9 @@ test('node details show friendly capability descriptions and move raw metadata a
     }} />);
   });
   await press('First app');
+  // Canvas cards also prefer displayName when provided and fall back to package name when omitted.
+  expect(texts()).toContain('AI Assistant');
+  expect(texts()).toContain('Inactive · web-search-container');
   await tap('inspect-app');
   expect(texts()).toContain('Application details');
   expect(texts()).toContain('Safe Chat');

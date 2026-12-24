@@ -70,6 +70,17 @@ export function parseSelection(text: string): ParsedSelection {
     if (!isObject(pkg) || typeof pkg.href !== "string" || typeof pkg.type !== "string") {
       return invalid(`Package "${ref}" needs string href and type fields.`);
     }
+    if (pkg.display_name !== undefined) {
+      if (
+        typeof pkg.display_name !== "string" ||
+        !pkg.display_name ||
+        pkg.display_name.trim() !== pkg.display_name ||
+        Array.from(pkg.display_name).length > 128 ||
+        /\p{Cc}/u.test(pkg.display_name)
+      ) {
+        return invalid(`Package "${ref}" display_name must be a non-empty trimmed string of at most 128 characters.`);
+      }
+    }
     const local = pkg.local_path;
     if (local !== undefined) {
       if (ref !== front_package || !isObject(local) || typeof local.allow_rebuild !== "boolean" ||
@@ -238,10 +249,13 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
 
   function pickPackage(ref: string, item: PublishedPackage) {
     const { href, sha256, actr_type: type } = item;
-    setSelection((current) => ({
-      ...current,
-      packages: { ...current.packages, [ref]: { ...current.packages[ref], href, sha256, type } },
-    }));
+    const displayName = item.display_name?.trim();
+    setSelection((current) => {
+      const next: AppPackage = { ...current.packages[ref], href, sha256, type };
+      if (displayName) next.display_name = displayName;
+      else delete next.display_name;
+      return { ...current, packages: { ...current.packages, [ref]: next } };
+    });
   }
 
   function updatePackage(ref: string, field: PackageField, value: string) {

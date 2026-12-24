@@ -72,7 +72,9 @@ internal static class ActrDiscoverySessionTests
 
         var graph = await Send("discovery.graph", new { tabId = page, sourceTabId = tab, sourceBindingId = source.BindingId, requestId = 41 });
         Equal("Sample", graph.GetProperty("app").GetProperty("displayName").GetString());
+        Equal("sample-template", graph.GetProperty("app").GetProperty("applicationTemplateId").GetString());
         Equal("9007199254740993", graph.GetProperty("app").GetProperty("profileSequence").GetString());
+        Equal("Chat", graph.GetProperty("packages")[0].GetProperty("displayName").GetString());
         Equal("front", graph.GetProperty("connection").GetProperty("frontId").GetString());
         Equal("rpc", graph.GetProperty("connection").GetProperty("kind").GetString());
         Equal("worker", graph.GetProperty("packages")[1].GetProperty("dependencies")[0].GetProperty("targetPackage").GetString());
@@ -179,12 +181,12 @@ internal static class ActrDiscoverySessionTests
         {
             ActrDiscoveryPackage[] packages =
             [
-                new("front", "front-type", [new("main", "service")]),
+                new("front", "front-type", [new("main", "service")], "Chat"),
                 new("service", "service-type", [new("search", "worker")]),
                 new("worker", "worker-type", []),
             ];
             var snapshot = new ActrDiscoverySnapshot(RealmName, "front", "service", packages, [],
-                App: new ActrDiscoveryApp("Sample", "example.test", "9007199254740993", null));
+                App: new ActrDiscoveryApp("Sample", "example.test", "9007199254740993", null, "sample-template"));
             await publish(new { kind = "profile", snapshot });
             return snapshot with
             {
