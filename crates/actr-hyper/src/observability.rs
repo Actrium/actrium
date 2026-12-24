@@ -323,11 +323,13 @@ struct OtelSessionInner {
 #[cfg(feature = "opentelemetry")]
 impl OtelSessionInner {
     fn shutdown(&self) {
-        let providers = self
+        // Hold `providers` lock across provider flush/shutdown so concurrent
+        // callers of `OtelSessionGuard::shutdown()` also wait until flush completes.
+        let mut providers_guard = self
             .providers
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let providers = providers_guard.take();
         let removed = {
             let mut guard = SCOPED_OTEL_SESSIONS
                 .write()
@@ -1217,6 +1219,53 @@ impl reqwest::dns::Resolve for PublicOtlpDnsResolver {
 }
 
 #[cfg(feature = "opentelemetry")]
+fn validate_public_reqwest_url(url: &reqwest::Url) -> std::io::Result<()> {
+    if url.scheme() != "https" {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Profile-provided OTLP HTTP exporter requires an https:// URL",
+        ));
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Profile-provided OTLP HTTP URL must not contain credentials, query, or fragment",
+        ));
+    }
+    let host_str = url.host_str().filter(|h| !h.is_empty()).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Profile-provided OTLP HTTP URL has no host",
+        )
+    })?;
+    let unbracketed = host_str
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host_str);
+    if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>()
+        && actr_protocol::uri::is_forbidden_address(ip)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("Profile-provided OTLP HTTP destination normalized to non-public IP {ip}"),
+        ));
+    }
+    if let Err(reason) = actr_protocol::app_profile::check_otlp_endpoint_url(url.as_str()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "Profile-provided OTLP HTTP destination '{url}' violates public destination policy: {reason}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "opentelemetry")]
 #[derive(Debug, Clone)]
 struct OtlpHttpClient {
     client: reqwest::Client,
@@ -1245,7 +1294,10 @@ impl HttpClient for OtlpHttpClient {
         self.runtime
             .handle()
             .spawn(async move {
-                let request = request.try_into()?;
+                let request: reqwest::Request = request.try_into()?;
+                if enforce_public_destination {
+                    validate_public_reqwest_url(request.url())?;
+                }
                 let response = client.execute(request).await?;
                 if enforce_public_destination && response.status().is_redirection() {
                     return Err(Box::new(std::io::Error::new(

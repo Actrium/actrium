@@ -1089,3 +1089,474 @@ async fn smoke_export_otlp_http_to_endpoint() {
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     drop(guard);
 }
+
+#[cfg(feature = "opentelemetry")]
+#[tokio::test]
+async fn profile_http_exporter_rejects_hosts_normalizing_to_non_public_ip_before_connect() {
+    use opentelemetry::trace::Tracer as _;
+    use opentelemetry_sdk::trace::{SpanData, SpanExporter as _};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt;
+
+    let trap_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_addr = trap_listener.local_addr().unwrap();
+    let trap_hits = Arc::new(AtomicUsize::new(0));
+    let trap_hits_task = Arc::clone(&trap_hits);
+    let trap_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = trap_listener.accept().await {
+            trap_hits_task.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let dns_lookups = Arc::new(AtomicUsize::new(0));
+    let dns_lookups_cb = Arc::clone(&dns_lookups);
+    let test_opts = TestPublicClientOptions {
+        dns_override: Some(Arc::new(move |host, port| {
+            dns_lookups_cb.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(host, "rebind.otel.example.test");
+            let effective_port = if port == 0 { trap_addr.port() } else { port };
+            Ok(vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+                effective_port,
+            )])
+        })),
+        allowed_fixture: None,
+        extra_root_pem: None,
+    };
+
+    // `0x7f000001` is treated as an RFC 3986 reg-name by the initial URI check,
+    // but WHATWG URL parsing inside `request.try_into()` normalizes it to the
+    // IPv4 literal `127.0.0.1`, which hyper-util would otherwise dial directly
+    // without consulting `PublicOtlpDnsResolver`.
+    let normalized_ip_cfg = ObservabilityConfig {
+        tracing_enabled: true,
+        tracing_endpoint: format!("otlp+https://0x7f000001:{}", trap_addr.port()),
+        enforce_public_destination: true,
+        ..cfg()
+    };
+    let http_client = build_http_client_inner(&normalized_ip_cfg, Some(&test_opts))
+        .expect("initial URI check treats 0x7f000001 as a DNS reg-name");
+
+    let seed_spans: Vec<SpanData> = {
+        #[derive(Clone, Default, Debug)]
+        struct SeedCapture(Arc<std::sync::Mutex<Vec<SpanData>>>);
+        impl opentelemetry_sdk::trace::SpanExporter for SeedCapture {
+            async fn export(
+                &self,
+                batch: Vec<SpanData>,
+            ) -> opentelemetry_sdk::error::OTelSdkResult {
+                self.0.lock().unwrap().extend(batch);
+                Ok(())
+            }
+        }
+        let cap = SeedCapture::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(cap.clone())
+            .build();
+        let tracer = provider.tracer("seed");
+        let mut span = tracer.start("probe");
+        opentelemetry::trace::Span::end(&mut span);
+        let _ = provider.shutdown();
+        cap.0.lock().unwrap().clone()
+    };
+
+    let http_exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_http()
+        .with_http_client(http_client.clone())
+        .with_endpoint(format!("https://0x7f000001:{}/v1/traces", trap_addr.port()))
+        .build()
+        .expect("build OTLP HTTP span exporter");
+    let export_res = http_exporter.export(seed_spans).await;
+    assert!(
+        export_res.is_err(),
+        "exporter targeting host normalized to 127.0.0.1 must fail before connecting"
+    );
+    let _ = http_exporter.shutdown();
+    assert_eq!(
+        trap_hits.load(Ordering::SeqCst),
+        0,
+        "must not attempt any TCP connection for normalized non-public IP"
+    );
+    assert_eq!(
+        dns_lookups.load(Ordering::SeqCst),
+        0,
+        "normalized IP literal must be rejected before DNS or socket I/O"
+    );
+
+    for raw_uri in [
+        format!("https://0x7f000001:{}/v1/traces", trap_addr.port()),
+        format!("https://2130706433:{}/v1/traces", trap_addr.port()),
+        format!("https://127.1:{}/v1/traces", trap_addr.port()),
+        format!("https://0177.0.0.1:{}/v1/traces", trap_addr.port()),
+        format!("https://0x0a000001:{}/v1/traces", trap_addr.port()),
+        format!("https://0xa9fe0001:{}/v1/traces", trap_addr.port()),
+        format!("https://0:{}/v1/traces", trap_addr.port()),
+    ] {
+        let req = opentelemetry_http::Request::builder()
+            .method("POST")
+            .uri(&raw_uri)
+            .header("content-type", "application/x-protobuf")
+            .body(opentelemetry_http::Bytes::from_static(b"otlp"))
+            .unwrap();
+        let err = http_client.send_bytes(req).await.expect_err(&format!(
+            "normalized non-public destination must fail: {raw_uri}"
+        ));
+        assert_eq!(
+            trap_hits.load(Ordering::SeqCst),
+            0,
+            "unexpected connection attempt for {raw_uri} ({err})"
+        );
+        assert_eq!(
+            dns_lookups.load(Ordering::SeqCst),
+            0,
+            "unexpected DNS lookup for {raw_uri} ({err})"
+        );
+    }
+
+    // Genuine DNS names must continue going through `PublicOtlpDnsResolver`.
+    let dns_req = opentelemetry_http::Request::builder()
+        .method("POST")
+        .uri(format!(
+            "https://rebind.otel.example.test:{}/v1/traces",
+            trap_addr.port()
+        ))
+        .header("content-type", "application/x-protobuf")
+        .body(opentelemetry_http::Bytes::from_static(b"otlp"))
+        .unwrap();
+    let dns_err = http_client
+        .send_bytes(dns_req)
+        .await
+        .expect_err("DNS name resolving to loopback must still be rejected by resolver");
+    assert_eq!(
+        dns_lookups.load(Ordering::SeqCst),
+        1,
+        "DNS resolver check must remain active for DNS names ({dns_err})"
+    );
+    assert_eq!(
+        trap_hits.load(Ordering::SeqCst),
+        0,
+        "DNS-rebound loopback address must not be dialed"
+    );
+
+    trap_task.abort();
+}
+
+#[cfg(all(feature = "opentelemetry", feature = "test-utils"))]
+#[test]
+fn concurrent_wait_for_shutdown_waiters_preserve_final_task_telemetry_and_return_after_flush() {
+    use crate::Node;
+    use actr_framework::{Bytes as FrameworkBytes, MessageDispatcher, Workload};
+    use actr_mock_loran::MockLoranServer;
+    use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
+    use opentelemetry_sdk::logs::{LogBatch, LogExporter, SdkLoggerProvider};
+    use opentelemetry_sdk::trace::{SpanData, SpanExporter};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+
+    #[derive(Clone, Debug)]
+    struct FlushGatedSpanExporter {
+        spans: Arc<Mutex<Vec<SpanData>>>,
+        shutdown_started: Arc<AtomicBool>,
+        flush_completed: Arc<AtomicBool>,
+        flush_entered_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+        release_flush_rx: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
+    }
+
+    impl SpanExporter for FlushGatedSpanExporter {
+        async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+            if self.shutdown_started.load(Ordering::SeqCst) {
+                return Err(OTelSdkError::AlreadyShutdown);
+            }
+            self.spans.lock().unwrap().extend(batch);
+            Ok(())
+        }
+
+        fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+            self.shutdown_started.store(true, Ordering::SeqCst);
+            if let Some(tx) = self.flush_entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.release_flush_rx.lock().unwrap().take() {
+                rx.recv_timeout(Duration::from_secs(5))
+                    .expect("test must release gated exporter flush");
+            }
+            self.flush_completed.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    struct FlushGatedLogExporter {
+        messages: Arc<Mutex<Vec<String>>>,
+        shutdown_started: Arc<AtomicBool>,
+    }
+
+    impl LogExporter for FlushGatedLogExporter {
+        async fn export(&self, batch: LogBatch<'_>) -> OTelSdkResult {
+            if self.shutdown_started.load(Ordering::SeqCst) {
+                return Err(OTelSdkError::AlreadyShutdown);
+            }
+            let mut out = self.messages.lock().unwrap();
+            for (record, _) in batch.iter() {
+                if let Some(body) = record.body() {
+                    out.push(format!("{body:?}"));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Clone)]
+    struct NoopWorkload;
+    struct NoopDispatcher;
+
+    #[async_trait::async_trait]
+    impl MessageDispatcher for NoopDispatcher {
+        type Workload = NoopWorkload;
+
+        async fn dispatch<C: actr_framework::Context>(
+            _workload: &Self::Workload,
+            _envelope: actr_protocol::RpcEnvelope,
+            _ctx: &C,
+        ) -> actr_protocol::ActrResult<FrameworkBytes> {
+            Ok(FrameworkBytes::new())
+        }
+    }
+
+    impl Workload for NoopWorkload {
+        type Dispatcher = NoopDispatcher;
+    }
+
+    ensure_text_map_propagator();
+    let otel_trace_layer = tracing_opentelemetry::layer()
+        .with_tracer(ScopedDispatchTracer)
+        .with_filter(ScopedActiveFilter);
+    let subscriber = tracing_subscriber::registry()
+        .with(ScopedSessionInheritanceLayer)
+        .with(otel_trace_layer)
+        .with(ScopedLogsRouterLayer);
+    let dispatch = tracing::Dispatch::new(subscriber);
+    let worker_dispatch = dispatch.clone();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(3)
+        .enable_all()
+        .on_thread_start(move || {
+            let guard = tracing::dispatcher::set_default(&worker_dispatch);
+            std::mem::forget(guard);
+        })
+        .build()
+        .expect("build multi-thread test runtime");
+
+    tracing::dispatcher::with_default(&dispatch, || {
+        rt.block_on(async {
+            let mut loran = MockLoranServer::start().await.expect("start mock loran");
+            let dir = tempfile::tempdir().unwrap();
+            let cfg_path = dir.path().join("actr.toml");
+            let data_dir = dir
+                .path()
+                .join("hyper")
+                .display()
+                .to_string()
+                .replace('\\', "/");
+            std::fs::write(
+                &cfg_path,
+                format!(
+                    "edition = 1\n\
+                     [signaling]\n\
+                     url = \"{}\"\n\
+                     [issuer_endpoint]\n\
+                     url = \"{}/issuer\"\n\
+                     [deployment]\n\
+                     realm = \"otel-concurrent-shutdown@example.com\"\n\
+                     [hyper]\n\
+                     data_dir = \"{}\"\n\
+                     [hyper.trust]\n\
+                     kind = \"dev_only\"\n\
+                     [observability]\n\
+                     tracing_enabled = true\n\
+                     tracing_endpoint = \"otlp+https://otel.example.com\"\n\
+                     tracing_service_name = \"concurrent-shutdown-node\"\n\
+                     logs_enabled = true\n\
+                     enforce_public_destination = true\n",
+                    loran.ws_url(),
+                    loran.http_url(),
+                    data_dir,
+                ),
+            )
+            .unwrap();
+
+            let exported_spans = Arc::new(Mutex::new(Vec::new()));
+            let exported_logs = Arc::new(Mutex::new(Vec::new()));
+            let shutdown_started = Arc::new(AtomicBool::new(false));
+            let flush_completed = Arc::new(AtomicBool::new(false));
+            let (flush_entered_tx, flush_entered_rx) = tokio::sync::oneshot::channel();
+            let (release_flush_tx, release_flush_rx) = std::sync::mpsc::channel();
+
+            let span_exporter = FlushGatedSpanExporter {
+                spans: Arc::clone(&exported_spans),
+                shutdown_started: Arc::clone(&shutdown_started),
+                flush_completed: Arc::clone(&flush_completed),
+                flush_entered_tx: Arc::new(Mutex::new(Some(flush_entered_tx))),
+                release_flush_rx: Arc::new(Mutex::new(Some(release_flush_rx))),
+            };
+            let log_exporter = FlushGatedLogExporter {
+                messages: Arc::clone(&exported_logs),
+                shutdown_started: Arc::clone(&shutdown_started),
+            };
+
+            let session = register_otel_session_with_providers(
+                &ObservabilityConfig {
+                    tracing_enabled: true,
+                    logs_enabled: true,
+                    tracing_service_name: "concurrent-shutdown-node".into(),
+                    ..cfg()
+                },
+                Some(
+                    SdkTracerProvider::builder()
+                        .with_simple_exporter(span_exporter)
+                        .build(),
+                ),
+                Some(
+                    SdkLoggerProvider::builder()
+                        .with_simple_exporter(log_exporter)
+                        .build(),
+                ),
+                None,
+            );
+
+            let init = Node::from_config_file(&cfg_path).await.unwrap();
+            let issuer = init.runtime_config().issuer_endpoint.clone();
+            let actr_ref = init
+                .with_actr_type(
+                    actr_protocol::ActrType::from_string_repr("acme/ShutdownNode@1.0.0").unwrap(),
+                )
+                .with_otel_session(Some(session.clone()))
+                .link(NoopWorkload)
+                .await
+                .unwrap()
+                .register(&issuer)
+                .await
+                .unwrap()
+                .start()
+                .await
+                .unwrap();
+
+            // Hold one runtime background task open inside `task_handles`. When
+            // released after shutdown starts, it emits a final span and log event.
+            let (held_ready_tx, held_ready_rx) = tokio::sync::oneshot::channel();
+            let release_held_task = Arc::new(tokio::sync::Notify::new());
+            let release_held_task_in_bg = Arc::clone(&release_held_task);
+            let held_handle = scope_otel_session_sync(Some(&session), || {
+                spawn_otel_scoped(async move {
+                    let _ = held_ready_tx.send(());
+                    release_held_task_in_bg.notified().await;
+                    let span = tracing::info_span!("held_shutdown_task.final_span");
+                    let _entered = span.enter();
+                    tracing::info!("held_shutdown_task.final_log");
+                })
+            });
+            actr_ref.shared.task_handles.lock().await.push(held_handle);
+            held_ready_rx.await.expect("held task started");
+
+            actr_ref.shutdown();
+
+            let (w1_entered_tx, w1_entered_rx) = tokio::sync::oneshot::channel();
+            let (w2_entered_tx, w2_entered_rx) = tokio::sync::oneshot::channel();
+            let waiter_1 = {
+                let r = actr_ref.clone();
+                let flush_done = Arc::clone(&flush_completed);
+                tokio::spawn(async move {
+                    let _ = w1_entered_tx.send(());
+                    r.wait_for_shutdown().await;
+                    flush_done.load(Ordering::SeqCst)
+                })
+            };
+            let waiter_2 = {
+                let r = actr_ref.clone();
+                let flush_done = Arc::clone(&flush_completed);
+                tokio::spawn(async move {
+                    let _ = w2_entered_tx.send(());
+                    r.wait_for_shutdown().await;
+                    flush_done.load(Ordering::SeqCst)
+                })
+            };
+
+            w1_entered_rx.await.unwrap();
+            w2_entered_rx.await.unwrap();
+            // Give both concurrent waiters time to poll into `wait_for_shutdown()`.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+
+            assert!(
+                !waiter_1.is_finished() && !waiter_2.is_finished(),
+                "neither waiter may return while a background task is still running"
+            );
+            assert!(
+                !shutdown_started.load(Ordering::SeqCst),
+                "a concurrent waiter must not shut down the exporter before tasks finish"
+            );
+
+            // Release the held task so it emits its final telemetry and exits.
+            release_held_task.notify_one();
+
+            // Wait until task teardown has completed and the shared flush has entered
+            // `shutdown_with_timeout`, where it remains paused until `release_flush_tx`.
+            tokio::time::timeout(Duration::from_secs(5), flush_entered_rx)
+                .await
+                .expect("shared shutdown flush should start after held task exits")
+                .expect("flush_entered_tx sent");
+
+            {
+                let spans = exported_spans.lock().unwrap();
+                assert!(
+                    spans
+                        .iter()
+                        .any(|s| s.name == "held_shutdown_task.final_span"),
+                    "final span from held background task must be exported before exporter shutdown"
+                );
+                let logs = exported_logs.lock().unwrap();
+                assert!(
+                    logs.iter()
+                        .any(|m| m.contains("held_shutdown_task.final_log")),
+                    "final log from held background task must be exported before exporter shutdown: {logs:?}"
+                );
+            }
+            assert!(
+                !flush_completed.load(Ordering::SeqCst),
+                "exporter flush is still gated open"
+            );
+            assert!(
+                !waiter_1.is_finished() && !waiter_2.is_finished(),
+                "both concurrent waiters must remain pending until the exporter flush completes"
+            );
+
+            // Unblock exporter flush completion and verify both waiters now finish
+            // and observed `flush_completed == true`.
+            release_flush_tx.send(()).unwrap();
+
+            let w1_saw_flushed = tokio::time::timeout(Duration::from_secs(5), waiter_1)
+                .await
+                .expect("waiter_1 completes after flush")
+                .expect("waiter_1 did not panic");
+            let w2_saw_flushed = tokio::time::timeout(Duration::from_secs(5), waiter_2)
+                .await
+                .expect("waiter_2 completes after flush")
+                .expect("waiter_2 did not panic");
+            assert!(
+                w1_saw_flushed && w2_saw_flushed,
+                "both waiters must return only after exporter flush completes"
+            );
+            assert!(
+                !session.is_active(),
+                "OTel session must be unregistered once wait_for_shutdown finishes"
+            );
+
+            loran.shutdown().await;
+        });
+    });
+}

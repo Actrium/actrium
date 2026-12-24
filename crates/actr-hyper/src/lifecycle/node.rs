@@ -6110,6 +6110,7 @@ impl Inner {
             },
             peer_runtime,
             otel_session: node_ref.otel_session.clone(),
+            shutdown_complete: std::sync::Mutex::new(None),
         });
 
         // Create ActrRef

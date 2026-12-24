@@ -84,6 +84,9 @@ pub(crate) struct ActrRefShared {
     /// Per-node OpenTelemetry session bound to this node's runtime tasks and
     /// explicitly finalized when the node shuts down.
     pub(crate) otel_session: Option<crate::observability::OtelSessionGuard>,
+    /// Shared single-flight completion state for `wait_for_shutdown()`, ensuring
+    /// all concurrent waiters await the same background task join and OTel flush.
+    pub(crate) shutdown_complete: std::sync::Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
 }
 
 /// ActrRef - Lightweight reference to a running Actr
@@ -368,31 +371,68 @@ impl ActrRef {
     ///
     /// This waits for the shutdown signal to be triggered, joins background
     /// tasks, and deterministically finalizes the node's OpenTelemetry session
-    /// regardless of whether any external handles remain retained.
+    /// regardless of whether any external handles remain retained. Concurrent
+    /// callers await the same shared join-and-flush operation.
     pub async fn wait_for_shutdown(&self) {
-        crate::observability::scope_otel_session(
-            self.shared.otel_session.as_ref(),
-            Box::pin(async move {
-                self.shared.shutdown_token.cancelled().await;
-                // Take ownership of the current handles so we can await them as Futures.
-                let mut guard = self.shared.task_handles.lock().await;
-                let handles = std::mem::take(&mut *guard);
-                drop(guard);
-                tracing::debug!("Waiting for tasks to complete: {:?}", handles.len());
+        self.shared.shutdown_token.cancelled().await;
 
-                // All tasks run concurrently after cancellation. Give the reconciler
-                // one shared outer join budget beyond its policy-owned teardown
-                // deadline, then abort and join anything still outstanding.
-                let deadline = tokio::time::Instant::now() + TASK_SHUTDOWN_TIMEOUT;
-                for handle in handles {
-                    wait_for_task_shutdown(handle, deadline).await;
-                }
-            }),
-        )
-        .await;
+        let mut completion_rx = {
+            let mut guard = self
+                .shared
+                .shutdown_complete
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(existing) = guard.as_ref() {
+                existing.clone()
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(false);
+                *guard = Some(rx.clone());
+                let shared = Arc::clone(&self.shared);
+                tokio::spawn(async move {
+                    // Hold `tx` across both task teardown and telemetry flush;
+                    // if this task ever aborts or panics, dropping `tx` still
+                    // wakes all waiters instead of stranding them.
+                    let _keep_tx = &tx;
+                    let otel_session = shared.otel_session.clone();
+                    crate::observability::scope_otel_session(
+                        otel_session.as_ref(),
+                        Box::pin(async {
+                            let mut handles_guard = shared.task_handles.lock().await;
+                            let handles = std::mem::take(&mut *handles_guard);
+                            drop(handles_guard);
+                            tracing::debug!("Waiting for tasks to complete: {:?}", handles.len());
 
-        if let Some(session) = self.shared.otel_session.clone() {
-            let _ = tokio::task::spawn_blocking(move || session.shutdown()).await;
+                            // All tasks run concurrently after cancellation. Give the reconciler
+                            // one shared outer join budget beyond its policy-owned teardown
+                            // deadline, then abort and join anything still outstanding.
+                            let deadline = tokio::time::Instant::now() + TASK_SHUTDOWN_TIMEOUT;
+                            for handle in handles {
+                                wait_for_task_shutdown(handle, deadline).await;
+                            }
+                        }),
+                    )
+                    .await;
+
+                    if let Some(session) = otel_session {
+                        let session_fallback = session.clone();
+                        if tokio::task::spawn_blocking(move || session.shutdown())
+                            .await
+                            .is_err()
+                        {
+                            session_fallback.shutdown();
+                        }
+                    }
+
+                    let _ = tx.send(true);
+                });
+                rx
+            }
+        };
+
+        while !*completion_rx.borrow_and_update() {
+            if completion_rx.changed().await.is_err() {
+                break;
+            }
         }
     }
 
