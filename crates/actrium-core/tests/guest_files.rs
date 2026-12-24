@@ -239,3 +239,35 @@ fn refuses_a_redirected_storage_root() {
     );
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn interrupted_publish_is_reclaimed_before_another_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        GuestLocalStorage::new(dir.path().join("profile.db").to_string_lossy().into_owned());
+    let write = |transfer| {
+        let input = json!({"action":"write","transfer":transfer,"offset":0,"base64":"YWJj"});
+        store
+            .file_operation("one".into(), "tab".into(), input.to_string())
+            .unwrap();
+    };
+    write(1);
+    let root = std::fs::read_dir(dir.path().join("GuestStorage"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let pending = std::fs::read_dir(root.join("tmp"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    // Simulate termination between the two renames in finish.
+    std::fs::create_dir(pending.join("content")).unwrap();
+    std::fs::rename(pending.join("part"), pending.join("content/a.txt")).unwrap();
+    write(2);
+    assert!(!pending.exists());
+    assert_eq!(std::fs::read_dir(root.join("files")).unwrap().count(), 0);
+}

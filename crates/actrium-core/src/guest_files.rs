@@ -262,19 +262,18 @@ impl Files {
             if !info.is_dir() {
                 return Err(Error::Invalid);
             }
+            // The origin lock covers finish. An incomplete publish cannot still be active.
             let part = dir.join("part");
-            let modified = if part.try_exists()? {
-                regular(&part)?.modified()?
-            } else {
-                info.modified()?
-            };
-            if starting && modified.elapsed().is_ok_and(|age| age > STALE) {
+            if !part.try_exists()? || dir.join("content").try_exists()? {
                 discard(&dir)?;
                 continue;
             }
-            if part.try_exists()? {
-                total += regular(&part)?.len();
+            let part = regular(&part)?;
+            if starting && part.modified()?.elapsed().is_ok_and(|age| age > STALE) {
+                discard(&dir)?;
+                continue;
             }
+            total += part.len();
         }
         Ok(total)
     }
