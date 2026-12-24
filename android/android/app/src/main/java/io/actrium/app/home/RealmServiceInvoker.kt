@@ -8,10 +8,13 @@ import io.actrium.actr.ActrRefWrapper
 import io.actrium.actr.ActrType
 import io.actrium.actr.DataChunk
 import io.actrium.actr.PayloadType
+import io.actrium.actr.RtcPeerStateListener
+import io.actrium.actr.RtcPeerStateSubscription
 import io.actrium.actr.ServiceEventBridge
 import io.actrium.actr.ServiceEventListener
 import io.actrium.actr.ServiceReplyStreamCallback
 import io.actrium.actr.VerifierResponse
+import io.actrium.actr.WebRtcPeerStateBridge
 import io.actrium.actr.dsl.RealmIdentityStore
 import io.actrium.app.core.log.AppLog
 import io.actrium.app.renderer.KeelCapabilityRequest
@@ -39,6 +42,7 @@ class RealmServiceInvoker(
     private val frontRevisions: FrontRevisionRegistry,
     private val isRevisionLive: (tabId: String, frontRevision: String) -> Boolean,
     private val eventSink: (tabId: String, eventName: String, payloadJson: String) -> Unit,
+    private val onReconnect: (tabId: String) -> Unit = {},
 ) : KeelCapabilityBroker.ServiceInvoker {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -48,6 +52,7 @@ class RealmServiceInvoker(
     private val replyStreams = ConcurrentHashMap<String, ReplyStream>()
     private val uploads = ConcurrentHashMap<String, Upload>()
     private val runtimeGenerations = ConcurrentHashMap<String, Long>()
+    private val topologies = RealmTabTopologies()
     private val closed = AtomicBoolean(false)
 
     override fun invoke(
@@ -360,6 +365,7 @@ class RealmServiceInvoker(
     fun closeTabs(tabIds: Set<String>) {
         val ids = tabIds.toSet()
         if (ids.isEmpty()) return
+        topologies.clear(ids)
         val generations = ids.associateWith { tabId ->
             runtimeGenerations.merge(tabId, 1L) { current, _ -> current + 1L } ?: 1L
         }
@@ -389,6 +395,7 @@ class RealmServiceInvoker(
         if (!closed.compareAndSet(false, true)) return
         eventSubscriptions.clear()
         runtimeGenerations.clear()
+        topologies.close()
         val retiredStreams = replyStreams.values.toList()
         replyStreams.clear()
         uploads.clear()
@@ -496,6 +503,7 @@ class RealmServiceInvoker(
             }
             val opened = openRuntime(
                 tabId = request.tabId,
+                frontRevision = request.frontRevision,
                 profileJson = request.profileJson
                     ?: error("The verified Realm metadata is unavailable"),
                 packageBytes = request.packageBytes
@@ -538,14 +546,34 @@ class RealmServiceInvoker(
             discoverProfileCandidates = { type ->
                 runtime.reference.discoverProfileCandidates(actrType(type), DISCOVERY_CANDIDATE_LIMIT)
             },
+            discoverProfileBinding = { type ->
+                runtime.reference.discoverProfileBinding(runtime.target, actrType(type))
+            },
             applicationAssurance = { frontId, serviceId, dependencyIds ->
                 runtime.reference.getApplicationAssurance(frontId, serviceId, dependencyIds)
             },
-            actrAssuranceDetail = { frontId, actrId, digest ->
-                runtime.reference.getActrAssuranceDetail(frontId, actrId, digest)
+            profileAssuranceDetail = { frontId, serviceId, actrId, digest ->
+                runtime.reference.getProfileAssuranceDetail(frontId, serviceId, actrId, digest)
             },
         )
     }
+
+    /** The tab's topology, shared by the badge, Discovery and its runtime. */
+    internal fun topology(tabId: String, frontRevision: String, profileJson: String): RealmTabTopology? =
+        topologies.topology(tabId, frontRevision, profileJson)
+
+    /** Applies a Front's `host:tab.setActiveTopology` selection. */
+    internal fun selectTopology(
+        tabId: String,
+        frontRevision: String,
+        profileJson: String,
+        edges: List<Pair<String, String>>,
+    ): List<Pair<String, String>> =
+        topologies.select(tabId, frontRevision, profileJson, edges)
+
+    /** The active edges of [tabId] at [frontRevision], or null before it exists. */
+    internal fun activeEdges(tabId: String, frontRevision: String): List<Pair<String, String>>? =
+        topologies.activeEdges(tabId, frontRevision)
 
     private suspend fun openDiscoveryRuntime(
         tabId: String,
@@ -562,7 +590,7 @@ class RealmServiceInvoker(
                 runtimes.remove(tabId, existing)
                 existing.shutdown()
             }
-            val opened = openRuntime(tabId, profileJson, packageBytes, generation)
+            val opened = openRuntime(tabId, frontRevision, profileJson, packageBytes, generation)
             if (closed.get() || (runtimeGenerations[tabId] ?: 0L) != generation ||
                 !frontRevisions.isCurrent(tabId, frontRevision)
             ) {
@@ -580,13 +608,16 @@ class RealmServiceInvoker(
         val serviceId: String,
         val kind: String,
         val discoverProfileCandidates: suspend (actrType: String) -> List<ActrId>,
+        /** Managed binding lookup for indirect App Profile types. */
+        val discoverProfileBinding: suspend (actrType: String) -> List<ActrId>,
         val applicationAssurance: suspend (
             frontId: String,
             serviceId: String?,
             dependencyIds: List<String>,
         ) -> VerifierResponse,
-        val actrAssuranceDetail: suspend (
+        val profileAssuranceDetail: suspend (
             frontId: String,
+            serviceId: String,
             actrId: String,
             expectedStateDigestHex: String,
         ) -> VerifierResponse,
@@ -629,6 +660,7 @@ class RealmServiceInvoker(
 
     private suspend fun openRuntime(
         tabId: String,
+        frontRevision: String,
         profileJson: String,
         packageBytes: ByteArray,
         generation: Long,
@@ -642,6 +674,7 @@ class RealmServiceInvoker(
             .optJSONObject("service") ?: capabilities.getJSONObject("hostModules").getJSONObject("host:service")
         val routes = serviceCapabilities.optJSONArray("rpc").stringSet()
         val events = serviceCapabilities.optJSONArray("events").stringSet()
+        val topology = topologies.topology(tabId, frontRevision, profileJson)
         val directory = File(appContext.filesDir, "realm-front-${UUID.randomUUID()}")
         if (!directory.mkdirs()) error("Could not create the Front runtime directory")
         val config = File(directory, "actr.toml")
@@ -671,12 +704,24 @@ class RealmServiceInvoker(
             node = openedNode
             val openedReference = openedNode.start()
             reference = openedReference
+            topology?.bind(openedReference)
             var lastError: Exception? = null
             val deadline = System.currentTimeMillis() + DISCOVERY_TIMEOUT_MS
             while (System.currentTimeMillis() < deadline) {
                 try {
                     val target = openedReference.discoverService(serviceType)
                     openedReference.preparePeerRpc(target, PEER_PREPARATION_TIMEOUT_MS)
+                    val peerSubscription = try {
+                        openedReference.subscribeRtcPeerStatus(
+                            target,
+                            ReconnectListener { onReconnect(tabId) },
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        AppLog.w(TAG, e) { "Could not watch the Service peer state for $tabId" }
+                        null
+                    }
                     return Runtime(
                         runtimeId,
                         generation,
@@ -686,6 +731,7 @@ class RealmServiceInvoker(
                         routes,
                         events,
                         directory,
+                        peerSubscription,
                     )
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
@@ -775,16 +821,34 @@ class RealmServiceInvoker(
         val routes: Set<String>,
         val events: Set<String>,
         private val directory: File,
+        private val peerSubscription: RtcPeerStateSubscription?,
     ) {
         private val closed = AtomicBoolean(false)
 
         suspend fun shutdown() {
             if (!closed.compareAndSet(false, true)) return
+            runCatching { peerSubscription?.close() }
             runCatching { reference.setServiceEventPeer(null) }
             runCatching { reference.shutdown() }
             runCatching { reference.waitForShutdown() }
             node.close()
             directory.deleteRecursively()
+        }
+    }
+
+    /** Invalidates a badge round when the Service peer recovers or rebuilds. */
+    private class ReconnectListener(private val onReconnect: () -> Unit) : RtcPeerStateListener {
+        private var previous: WebRtcPeerStateBridge? = null
+
+        override suspend fun onState(state: WebRtcPeerStateBridge) {
+            val last = previous
+            previous = state
+            // Ignore the initial replay and changes to ICE path statistics.
+            if (last != null && state.sendable &&
+                (!last.sendable || state.pcGeneration != last.pcGeneration)
+            ) {
+                onReconnect()
+            }
         }
     }
 
