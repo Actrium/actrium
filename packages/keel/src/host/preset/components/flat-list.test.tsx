@@ -3,6 +3,8 @@ import React from 'react';
 import { Text } from 'react-native';
 import { act, create } from 'react-test-renderer';
 import type { ScrollRequest } from '../../../shared/style-types';
+import { Receiver } from '../../receiver';
+import { ComponentRegistry } from '../../registry';
 
 const nativeComponents = { ...await import('react-native') };
 const nativeListTag = 'FlatList' as unknown as typeof nativeComponents.FlatList;
@@ -436,4 +438,463 @@ test.each(['scroll away', 'disable following', 'replace request'])('cancel pendi
     resize(1160);
     expect(offsets).toEqual(action === 'replace request' ? [120] : []);
   });
+});
+
+test('prepares adjacent exchanges for distant history windows without requesting the gap', async () => {
+  const frames = animationFrames();
+  const ids = Array.from({ length: 1000 }, (_, i) => String(i));
+  const requests: string[][] = [];
+  let list: ReturnType<typeof create> | undefined;
+  const tree = (history = ids) => (
+    <FlatList rowIds={history} renderedRowIds={[]} initialScrollPosition="end"
+      onRenderRows={(rows) => requests.push(rows)} />
+  );
+  try {
+    mountedIndexes = [0, 500, 501, 999];
+    await act(async () => { list = create(tree()); });
+    expect(requests.at(-1)).toEqual(['0', '1', '2', '498', '499', '500', '501', '502', '503', '997', '998', '999']);
+    mountedIndexes = [501];
+    await act(async () => { list!.update(tree()); });
+    expect(requests.at(-1)).toEqual(['499', '500', '501', '502', '503']);
+    await act(async () => { list!.update(tree()); });
+    expect(requests).toHaveLength(2);
+    const branch = ids.slice();
+    branch[502] = 'replacement';
+    await act(async () => { list!.update(tree(branch)); });
+    expect(requests.at(-1)).toEqual(['499', '500', '501', 'replacement', '503']);
+  } finally {
+    await act(async () => { list?.unmount(); });
+    mountedIndexes = [];
+    frames.restore();
+  }
+});
+
+test('a partial snapshot preserves matching rows without assigning new children by position', async () => {
+  let list: ReturnType<typeof create> | undefined;
+  const tree = (ids: string[], rendered: string[], text: string) => (
+    <FlatList rowIds={ids} renderedRowIds={rendered} onRenderRows={() => {}}>
+      <Text>{text}</Text>
+    </FlatList>
+  );
+  try {
+    mountedIndexes = [0, 1];
+    await act(async () => { list = create(tree(['a', 'b'], ['b'], 'B')); });
+    await act(async () => { list!.update(tree(['a', 'b'], ['a', 'b'], 'A')); });
+    const texts = () => list!.root.findAllByType(Text).map(node => node.props.children);
+    expect(texts()).toEqual(['B']);
+    await act(async () => { list!.update(tree(['a', 'c'], ['a', 'c'], 'C')); });
+    expect(texts()).toEqual([]);
+    await act(async () => { list!.update(tree(['a', 'c'], ['c'], 'C')); });
+    expect(texts()).toEqual(['C']);
+  } finally {
+    await act(async () => { list?.unmount(); });
+    mountedIndexes = [];
+  }
+});
+
+test('uses measured heights until width changes and only anchors history while reading', async () => {
+  const frames = animationFrames();
+  let list: ReturnType<typeof create> | undefined;
+  const native = () => list!.root.findByType(nativeListTag);
+  const tree = (following: boolean) => (
+    <FlatList rowIds={['a', 'b', 'c']} renderedRowIds={['a', 'c']} initialScrollPosition="end"
+      scrollToEndOnLayout={following} onRenderRows={() => {}}>
+      <Text>A</Text><Text>C</Text>
+    </FlatList>
+  );
+  const layout = (width: number) => native().props.onLayout({ nativeEvent: { layout: { width, height: 300 } } });
+  const estimate = (id: string) => native().props.renderItem({ item: id, index: 1 }).props.height;
+  try {
+    mountedIndexes = [0, 2];
+    await act(async () => { list = create(tree(true), { createNodeMock: () => ({ scrollToOffset() {} }) }); });
+    await act(async () => {
+      layout(600);
+      native().props.onContentSizeChange(600, 1000);
+      frames.flush();
+    });
+    expect(native().props.maintainVisibleContentPosition).toBeUndefined();
+    const cells = list!.root.findAll(node => typeof node.type === 'string' && node.props.collapsable === false && node.props.onLayout);
+    const measure = (index: number, height: number) =>
+      cells[index]!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 600, height } } });
+    await act(async () => { measure(0, 100); measure(0, 200); measure(1, 600); });
+    expect(estimate('a')).toBe(200);
+    expect(estimate('b')).toBe(400);
+    await act(async () => { list!.update(tree(false)); });
+    expect(native().props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
+    await act(async () => { layout(400); });
+    expect(estimate('a')).toBe(84);
+    await act(async () => { list!.update(tree(true)); });
+    expect(native().props.maintainVisibleContentPosition).toBeUndefined();
+  } finally {
+    await act(async () => { list?.unmount(); });
+    mountedIndexes = [];
+    frames.restore();
+  }
+});
+
+test('history cells are ready on the next scroll step in either direction', async () => {
+  const frames = animationFrames();
+  const ids = Array.from({ length: 1000 }, (_, i) => String(i));
+  let requested: string[] = [];
+  let list: ReturnType<typeof create> | undefined;
+  const tree = (rendered: string[]) => (
+    <FlatList rowIds={ids} renderedRowIds={rendered} initialScrollPosition="end"
+      onRenderRows={(rows) => { requested = rows; }}>
+      {rendered.map(id => <Text key={id}>{id}</Text>)}
+    </FlatList>
+  );
+  try {
+    mountedIndexes = [998, 999];
+    await act(async () => { list = create(tree(ids.slice(-12))); });
+    for (const start of [996, 994, 992, 994, 996, 998]) {
+      const ready = requested;
+      mountedIndexes = [start, start + 1];
+      await act(async () => { list!.update(tree(ready)); });
+      expect(list!.root.findAllByType(Text).map(node => node.props.children)).toEqual(ids.slice(start, start + 2));
+      expect(requested.length).toBeLessThanOrEqual(6);
+    }
+  } finally {
+    await act(async () => { list?.unmount(); });
+    mountedIndexes = [];
+    frames.restore();
+  }
+});
+
+test('macOS end history mounts only returned rows and keeps measured gaps stable', async () => {
+  const frames = animationFrames();
+  const ids = Array.from({ length: 1000 }, (_, i) => String(i));
+  const requests: string[][] = [];
+  const offsets: number[] = [];
+  const initial: number[] = [];
+  const ref = React.createRef<any>();
+  const tree = (visible: string[], request?: ScrollRequest) => (
+    <FlatList ref={ref} nativeEndFollowing initialScrollPosition="end" rowIds={ids} renderedRowIds={visible}
+      scrollRequest={request} onRenderRows={rows => requests.push(rows)}
+      onInitialScrollComplete={event => initial.push(event.y)}>
+      {visible.map(id => <Text key={id}>{id}</Text>)}
+    </FlatList>
+  );
+  let list: ReturnType<typeof create> | undefined;
+  const native = () => list!.root.findAll(node => typeof node.type === 'string' && node.props.nativeID === 'keel-history')[0]!;
+  const cells = () => list!.root.findAll(node => typeof node.type === 'string' && node.props.nativeID === 'keel-history-row');
+  const layout = (width: number) => native().props.onLayout({ nativeEvent: { layout: { width, height: 700 } } });
+  const scroll = (y: number) => native().props.onScroll({ nativeEvent: {
+    contentOffset: { x: 0, y }, contentSize: { width: 860, height: 180000 },
+    layoutMeasurement: { width: 860, height: 700 },
+  } });
+  try {
+    await act(async () => { list = create(tree(['998', '999']), {
+      createNodeMock: () => ({ scrollTo: ({ y }: { y: number }) => offsets.push(y), scrollToEnd() {} }),
+    }); });
+    await act(async () => { layout(860); native().props.onContentSizeChange(860, 180000); frames.flush(); });
+    expect(initial).toEqual([179300]);
+    expect(requests.at(-1)?.at(-1)).toBe('999');
+    expect(cells()).toHaveLength(2);
+    const beforeWheel = requests.length;
+    await act(async () => { scroll(54000); scroll(90000); scroll(89880); });
+    expect(requests).toHaveLength(beforeWheel);
+    await act(async () => { frames.flush(); });
+    expect(requests).toHaveLength(beforeWheel + 1);
+    expect(requests.at(-1)).toContain('500');
+    const page = requests.at(-1)!;
+    expect(page.length).toBeLessThan(100);
+    // Ordinary movement adds a bounded batch. A jump to the leading edge
+    // cannot wait for subsequent scroll events to reach the requested rows.
+    await act(async () => { scroll(480 * 180); frames.flush(); });
+    const shifted = requests.at(-1)!;
+    expect(shifted.filter(id => !page.includes(id))).toHaveLength(4);
+    const edge = Number(shifted[0]) + 1;
+    await act(async () => { scroll(edge * 180); frames.flush(); });
+    expect(requests.at(-1)).toContain(String(edge - 15));
+    await act(async () => { list!.update(tree(['500', '501'])); });
+    const before = native().props.children[0].props.style.height;
+    const measure = (height: number) => cells()[0]!.props.onLayout({ nativeEvent: { layout: { height } } });
+    await act(async () => { measure(5678); measure(7538); list!.update(tree(['501'])); });
+    expect(native().props.children[0].props.style.height).toBe(before + 7538);
+    await act(async () => { layout(420); });
+    expect(native().props.children[0].props.style.height).toBe(before + 180);
+    await act(async () => { list!.update(tree(['501'], {id:1,target:2200})); });
+    await act(async () => { frames.flush(); });
+    expect(offsets.at(-1)).toBe(2200);
+    await act(async () => { ref.current.scrollToOffset({offset:500}); });
+    expect(offsets.at(-1)).toBe(500);
+  } finally {
+    await act(async () => { list?.unmount(); });
+    frames.restore();
+  }
+});
+
+test('macOS requests the missing tail and honors reading, branching and explicit end requests', async () => {
+  const frames = animationFrames();
+  let ids = Array.from({length: 120}, (_,i) => String(i));
+  const offsets: (number | 'end')[] = [];
+  const requests: string[][] = [];
+  let list: ReturnType<typeof create> | undefined;
+  const ref = React.createRef<any>();
+  const tree = (rows: string[], following = true, request?: ScrollRequest) => (
+    <FlatList ref={ref} rowIds={ids} renderedRowIds={rows} nativeEndFollowing initialScrollPosition="end"
+      scrollRequest={request} scrollToEndOnLayout={following} onRenderRows={next => requests.push(next)}>
+      {rows.map(id => <Text key={id}>{id}</Text>)}
+    </FlatList>
+  );
+  const native = () => list!.root.findAll(n => typeof n.type === 'string' && n.props.nativeID === 'keel-history')[0]!;
+  const update = async (view: React.ReactElement) => {
+    await act(async () => { list!.update(view); });
+    await act(async () => { frames.flush(); });
+  };
+  try {
+    await act(async () => { list = create(tree([]), {createNodeMock: () => ({
+      scrollTo: ({y}: {y:number}) => offsets.push(y),
+      scrollToEnd: () => offsets.push('end'),
+    })}); });
+    await act(async () => {
+      native().props.onLayout({nativeEvent:{layout:{width:860,height:680}}});
+      native().props.onContentSizeChange(860,21600);
+      frames.flush();
+    });
+    expect(requests.at(-1)).toContain('119');
+    expect(offsets).toEqual([]);
+    await update(tree(['119']));
+    expect(offsets).toEqual(['end']);
+    // Native following has already advanced by the time the JS size event arrives.
+    await act(async () => {
+      native().props.onContentSizeChange(860,21831);
+      frames.flush();
+    });
+    expect(offsets).toEqual(['end']);
+    await act(async () => {
+      native().props.onScroll({nativeEvent:{contentOffset:{y:18000,x:0},contentSize:{height:21600},layoutMeasurement:{height:680}}});
+      native().props.onContentSizeChange(860,22500);
+      frames.flush();
+    });
+    expect(offsets).toEqual(['end']);
+    await update(tree(['119'],false));
+    expect(native().props.maintainVisibleContentPosition).toEqual({minIndexForVisible:0});
+    await update(tree(['119'],true,{id:3,target:'end'}));
+    expect(offsets).toEqual(['end', 'end']);
+    await act(async () => { ref.current.scrollToItem({item:'10',animated:false}); });
+    expect(offsets.at(-1)).toBe(1800);
+    expect(requests.at(-1)).toContain('10');
+    ids = ids.map((id, i) => i === 10 ? 'alternate' : id);
+    await update(tree(['119'],false));
+    expect(requests.at(-1)).toContain('alternate');
+  } finally {
+    await act(async () => {list?.unmount();});
+    frames.restore();
+  }
+});
+
+async function mountHistory(ids: string[], following = true) {
+  const frames = animationFrames();
+  const initial: number[] = [];
+  const requests: string[][] = [];
+  const scrollToEnd = mock(() => {});
+  const tree = (rows: string[]) => (
+    <FlatList rowIds={rows} renderedRowIds={rows.slice(-1)} nativeEndFollowing
+      initialScrollPosition="end" scrollToEndOnLayout={following}
+      onRenderRows={next => requests.push(next)} onInitialScrollComplete={({ y }) => initial.push(y)}>
+      {rows.slice(-1).map(id => <Text key={id}>{id}</Text>)}
+    </FlatList>
+  );
+  let list: ReturnType<typeof create>;
+  const native = () => list.root.findAll(n => typeof n.type === 'string' && n.props.nativeID === 'keel-history')[0]!;
+  const measure = (height: number) => act(async () => {
+    native().props.onContentSizeChange(860, height);
+    frames.flush();
+  });
+  await act(async () => { list = create(tree(ids), { createNodeMock: () => ({ scrollToEnd }) }); });
+  await act(async () => { native().props.onLayout({ nativeEvent: { layout: { width: 860, height: 700 } } }); });
+  await measure(ids.length * 180);
+  return {
+    initial, requests, scrollToEnd, native, measure,
+    async update(next: string[]) {
+      await act(async () => { list.update(tree(next)); });
+      await act(async () => { frames.flush(); });
+    },
+    async close() {
+      await act(async () => { list.unmount(); });
+      frames.restore();
+    },
+  };
+}
+
+test('macOS keeps the same message in view across a prepend and falls back if it disappears', async () => {
+  const ids = Array.from({ length: 200 }, (_, i) => String(i));
+  const history = await mountHistory(ids, false);
+  try {
+    const older = Array.from({ length: 90 }, (_, i) => 'older-' + i);
+    await history.update([...older, ...ids]);
+    expect(history.requests.at(-1)).toContain('196');
+    expect(history.requests.at(-1)).not.toContain('106');
+    const replacement = Array.from({ length: 400 }, (_, i) => 'replacement-' + i);
+    await history.update(replacement);
+    expect(history.requests.at(-1)).toContain('replacement-286');
+    expect(history.scrollToEnd).toHaveBeenCalledTimes(1);
+  } finally {
+    await history.close();
+  }
+});
+
+function receiverList(nativeEndFollowing: boolean, hasTail: boolean) {
+  const events: string[] = [];
+  const registry = new ComponentRegistry();
+  registry.register('FlatList', FlatList);
+  const receiver = new Receiver(registry, () => {}, () => {});
+  const props = (id: string) => ({
+    rowIds: [id], renderedRowIds: hasTail ? [id] : [], nativeEndFollowing, initialScrollPosition: 'end',
+    onRenderRows: (ids: string[]) => events.push('requested', ...ids),
+    onInitialScrollComplete: () => events.push('ready', id),
+  });
+  receiver.applyBatch({ version: 1, batchId: 1, operations: [
+    { op: 'CREATE', type: 'FlatList', id: 1, props: props('a') },
+    { op: 'CREATE', type: '__TEXT__', id: 2, props: { text: 'A' } },
+    { op: 'APPEND', id: 0, parentId: 0, childId: 1 },
+  ] });
+  registry.register('Text', () => null);
+  const showTail = () => receiver.applyBatch({ version: 1, batchId: hasTail ? 2 : 4, operations: [
+    { op: 'UPDATE', id: 1, props: { renderedRowIds: ['a'] } },
+    { op: 'APPEND', id: 1, parentId: 1, childId: 2 },
+  ] });
+  if (hasTail) showTail();
+  return {
+    events,
+    showTail,
+    render: () => receiver.render() as React.ReactElement,
+    replace() {
+      receiver.applyBatch({ version: 1, batchId: 3, operations: [
+        { op: 'UPDATE', id: 1, props: props('b') },
+        { op: 'UPDATE', id: 1, props: props('a') },
+      ] });
+    },
+  };
+}
+
+test('virtual rows retry a rejected mount request even if the mounted IDs did not change', async () => {
+  const guest = receiverList(false, false);
+  const obsolete = guest.render();
+  guest.replace();
+  let list: ReturnType<typeof create>;
+  mountedIndexes = [0];
+  try {
+    await act(async () => { list = create(obsolete); });
+    expect(guest.events).toEqual([]);
+    await act(async () => { list.update(guest.render()); });
+    expect(guest.events).toEqual(['requested', 'a']);
+  } finally {
+    await act(async () => { list?.unmount(); });
+    mountedIndexes = [];
+  }
+});
+
+test.each([[true, true], [false, true], [true, false]] as const)(
+  'a skipped list replacement retries initial delivery after commit (native %s, tail %s)', async (native, hasTail) => {
+    const frames = animationFrames();
+    const guest = receiverList(native, hasTail);
+    let list: ReturnType<typeof create>;
+    mountedIndexes = [0];
+    const view = () => native
+      ? list.root.findAll(n => typeof n.type === 'string' && n.props.nativeID === 'keel-history')[0]!
+      : list.root.findByType(nativeListTag);
+    try {
+      await act(async () => {
+        list = create(guest.render(), { createNodeMock: () => ({ scrollToEnd() {}, scrollToOffset() {} }) });
+      });
+      await act(async () => {
+        view().props.onLayout({ nativeEvent: { layout: { width: 600, height: 700 } } });
+        view().props.onContentSizeChange(600, 180);
+        guest.replace();
+        frames.flush();
+      });
+      expect(guest.events).not.toContain('ready');
+      expect(view().props.pointerEvents).toBe('none');
+      await act(async () => { list.update(guest.render()); });
+      if (!hasTail) {
+        expect(guest.events).toEqual(['requested', 'a']);
+        expect(view().props.pointerEvents).toBe('none');
+        guest.showTail();
+        await act(async () => { list.update(guest.render()); });
+      }
+      await act(async () => { frames.flush(); });
+      expect(guest.events).toEqual(['requested', 'a', 'ready', 'a']);
+      expect(view().props.pointerEvents).toBeUndefined();
+      await act(async () => { frames.flush(); });
+      expect(guest.events).toHaveLength(4);
+    } finally {
+      await act(async () => { list?.unmount(); });
+      mountedIndexes = [];
+      frames.restore();
+    }
+  }
+);
+
+test('macOS waits for populated history before completing the initial scroll', async () => {
+  const history = await mountHistory([]);
+  const ids = Array.from({ length: 100 }, (_, i) => String(i));
+  try {
+    expect(history.initial).toEqual([]);
+    expect(history.native().props.pointerEvents).toBeUndefined();
+    await history.update(ids);
+    expect(history.initial).toEqual([]);
+    await history.measure(18000);
+    expect(history.initial).toEqual([17300]);
+    expect(history.requests.at(-1)).toContain('99');
+    expect(history.requests.at(-1)).toContain('90');
+    await history.update([]);
+    await history.measure(32);
+    await history.update(['new']);
+    await history.measure(240);
+    expect(history.initial).toEqual([17300, 0]);
+    expect(history.scrollToEnd).toHaveBeenCalledTimes(2);
+    expect(history.requests.at(-1)).toEqual(['new']);
+  } finally {
+    await history.close();
+  }
+});
+
+test.each([true, false])('macOS requests appended short rows without wheel events (following %s)', async following => {
+  const history = await mountHistory(['a', 'b'], following);
+  try {
+    await history.update(['a', 'b', 'c']);
+    await history.measure(540);
+    expect(history.requests).toEqual([['a', 'b'], ['a', 'b', 'c']]);
+    await history.measure(570);
+    await history.measure(610);
+    expect(history.requests).toHaveLength(2);
+    expect(history.scrollToEnd).toHaveBeenCalledTimes(1);
+  } finally {
+    await history.close();
+  }
+});
+
+test.each([true, false])('macOS expands a short window after replacement (following %s)', async following => {
+  const history = await mountHistory(['a', 'b'], following);
+  try {
+    const ids = Array.from({ length: 100 }, (_, i) => String(i));
+    await history.update(ids);
+    await history.measure(18000);
+    expect(history.requests).toHaveLength(2);
+    const next = history.requests.at(-1)!;
+    expect(next.length).toBeGreaterThanOrEqual(40);
+    expect(next.length).toBeLessThan(100);
+    expect(next).toContain(following ? '99' : '0');
+    expect(history.scrollToEnd).toHaveBeenCalledTimes(1);
+  } finally {
+    await history.close();
+  }
+});
+
+test('macOS keeps the initial batch attached and clips rows only for longer histories', async () => {
+  const history = await mountHistory(['first', 'last']);
+  const clipped = () => history.native().props.children.find(
+    (child: React.ReactElement<{ nativeID?: string }>) => child.props.nativeID === 'keel-history-row'
+  ).props.removeClippedSubviews;
+  try {
+    expect(clipped()).toBe(false);
+    await history.update([...Array.from({ length: 12 }, (_, i) => String(i)), 'last']);
+    expect(clipped()).toBe(true);
+    await history.update(['first', 'last']);
+    expect(clipped()).toBe(false);
+  } finally {
+    await history.close();
+  }
 });

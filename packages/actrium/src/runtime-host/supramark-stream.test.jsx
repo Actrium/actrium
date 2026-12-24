@@ -268,3 +268,21 @@ test.each(hosts)('%s passes image URLs and custom links to native components', a
   await act(async () => link.props.onPress({}));
   expect(Linking.openURL.mock.calls).toEqual([[href]]);
 });
+
+test.each(hosts)('%s reuses completed history across remounts but never caches a live prefix', async (_, Host) => {
+  clearSupramarkRenderCache();
+  parse.mockImplementation(async text => doc(text));
+  const markdown = '# History\n\n|x|y|\n|-|-|\n|1|2|\n\n```ts\nconst x = 1\n```';
+  const mount = async state => {
+    await act(async () => {
+      tree = create(<Host markdown={markdown} sourceState={state} />);
+    });
+    await act(async () => tree.unmount());
+  };
+  await mount('streaming');
+  await mount('complete');
+  await mount('complete');
+  expect(parse).toHaveBeenCalledTimes(2);
+  await mount('streaming');
+  expect(parse).toHaveBeenCalledTimes(3);
+});

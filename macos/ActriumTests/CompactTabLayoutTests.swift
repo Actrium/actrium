@@ -56,7 +56,7 @@ struct CompactTabLayoutTests {
         let host = NSHostingController(rootView: actions)
         for state: TabSecurityState in [.trusted, .fair, .warning, .danger, .unknown, .unavailable] {
             let icon = TabIdentityIcon(
-                tab: Tab(title: "Page"), isCurrent: true, isExpanded: true, isLoading: false,
+                tab: Tab(title: "App", unifiedScript: "guest"), isCurrent: true, isExpanded: true, isLoading: false,
                 fallbackSymbol: "globe", securityState: state
             )
             let identityWidth = NSHostingView(rootView: icon).fittingSize.width
@@ -81,32 +81,43 @@ struct CompactTabLayoutTests {
         #expect(compactHost.sizeThatFits(in: CGSize(width: 71, height: 32)).width == 24)
     }
 
-    @Test @MainActor func homeKeepsOnlyTheIconUntilNavigation() {
+    @Test @MainActor func onlyGuestTabsShowAddressSecurity() {
         var tab = Tab(title: "New Tab", systemTabType: .startPage)
-        func width(expanded: Bool) -> CGFloat {
+        func width(expanded: Bool, assurance: TabSecurityState? = nil) -> CGFloat {
             let icon = TabIdentityIcon(
                 tab: tab, isCurrent: expanded, isExpanded: expanded, isLoading: false,
-                fallbackSymbol: "house", securityState: tab.securityBadgeState(assurance: nil)
+                fallbackSymbol: "house", securityState: tab.securityBadgeState(assurance: assurance)
             )
             return NSHostingView(rootView: icon).fittingSize.width
         }
         for expanded in [true, false] {
             #expect(width(expanded: expanded) == 16)
         }
-        tab.url = URL(string: "http://example.com")
-        #expect(width(expanded: true) > 16)
-        #expect(width(expanded: false) > 16)
+        for address in ["http://example.com", "https://example.com"] {
+            tab.url = URL(string: address)
+            tab.securityState = .trusted
+            #expect(width(expanded: true) == 16)
+            #expect(width(expanded: false) == 16)
+        }
         tab.url = SystemTabType.startPage.aboutURL
         #expect(width(expanded: true) == 16)
         tab.systemTabType = .history
         tab.url = SystemTabType.history.aboutURL
-        #expect(width(expanded: true) > 16)
-        #expect(width(expanded: false) > 16)
+        #expect(width(expanded: true) == 16)
+        #expect(width(expanded: false) == 16)
+        tab.systemTabType = nil
+        tab.url = URL(string: "actr://realm.example/app")
+        tab.actrOpenFailure = .downloadFailed
+        #expect(width(expanded: true) == 16)
+        tab.actrOpenFailure = nil
+        tab.unifiedScript = "guest"
+        #expect(width(expanded: true) == 16)
+        #expect(width(expanded: true, assurance: .trusted) > 16)
     }
 
     @Test @MainActor func foldedCurrentTabUsesCompactBadgeEvenWhileLoading() {
         let icon = TabIdentityIcon(
-            tab: Tab(title: "Page"), isCurrent: true, isExpanded: false, isLoading: true,
+            tab: Tab(title: "App", unifiedScript: "guest"), isCurrent: true, isExpanded: false, isLoading: true,
             fallbackSymbol: "globe", securityState: .fair
         )
         let width = NSHostingView(rootView: icon).fittingSize.width
