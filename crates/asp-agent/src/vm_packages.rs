@@ -1,7 +1,7 @@
-//! Stage a downloaded VM Service package without download-stage archive
-//! verification. The caller controls the destination directory, pins the
-//! origin and CA, and authenticates the task; verification and loading happen
-//! at launch.
+//! Stage a downloaded VM Service package while checking the streamed SHA-256
+//! against the deployment digest. The caller controls the destination
+//! directory, pins the origin and CA, and authenticates the task; full archive
+//! verification and loading happen at launch.
 use crate::{PACKAGE_DOWNLOAD_TIMEOUT, asp_client, stage_download};
 use actr_pack::oci::CONTAINER_PROFILE;
 use anyhow::{Context, Result, anyhow, ensure};
@@ -88,7 +88,7 @@ pub(super) async fn fetch(
         response.status() == StatusCode::OK,
         "package request rejected"
     );
-    let staged = stage_download(response, destination, limit)
+    let staged = stage_download(response, destination, limit, &service.sha256)
         .await
         .map_err(|_| anyhow!("package transfer failed or exceeded its byte budget"))?;
     let file = staged.as_file();
@@ -320,10 +320,14 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let ca = dir.path().join("ca.pem");
         let file = dir.path().join("new.actr");
-        for case in ["truncated", "oversize", "redirect", "empty"] {
+        for case in ["digest", "truncated", "oversize", "redirect", "empty"] {
             let mut deployment = d.clone();
             let mut bytes = data.clone();
             let declared_length = match case {
+                "digest" => {
+                    deployment.package.service.sha256 = "a".repeat(64);
+                    data.len()
+                }
                 "truncated" => {
                     bytes.truncate(bytes.len() / 2);
                     data.len()
@@ -359,11 +363,10 @@ mod tests {
         let (data, d) = fixture();
         let dir = tempfile::tempdir()?;
         let ca = dir.path().join("ca.pem");
-        for case in ["digest", "actor", "profile", "signature", "non-archive"] {
+        for case in ["actor", "profile", "signature", "non-archive"] {
             let mut deployment = d.clone();
             let mut bytes = data.clone();
             match case {
-                "digest" => deployment.package.service.sha256 = "a".repeat(64),
                 "actor" => deployment.package.service.actor_type = "example.org/other@1.0.0".into(),
                 "profile" => deployment.package.profile = "actr.native/1".into(),
                 "signature" => {
@@ -373,6 +376,7 @@ mod tests {
                 }
                 "non-archive" => {
                     bytes = b"not an actr zip archive".to_vec();
+                    deployment.package.service.sha256 = hex::encode(Sha256::digest(&bytes));
                     deployment.storage_bytes = bytes.len() as u64;
                 }
                 _ => unreachable!(),
