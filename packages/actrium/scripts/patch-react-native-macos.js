@@ -55,6 +55,31 @@ patchFile('Libraries/Components/ScrollView/ScrollViewNativeComponentType.js', (s
 
 if (runtimePropsOnly) process.exit(0);
 
+patchFile('React/Fabric/Mounting/ComponentViews/Text/RCTParagraphComponentView.mm', source => {
+  const layer = fs.readFileSync(path.join(__dirname, 'paragraph-layer.inc'), 'utf8') + '\n';
+  source = insertBefore(source, '#import <React/RCTViewAccessibilityElement.h>', '#import <React/RCTLog.h>\n');
+  const draw = '- (void)drawRect:(CGRect)rect\n';
+  const start = source.indexOf('// Let AppKit composite an unchanged paragraph');
+  if (start === -1) {
+    source = insertBefore(source, draw, layer);
+  } else {
+    const end = source.indexOf(draw, start);
+    if (end === -1) throw new Error('Missing drawRect after the macOS paragraph layer patch');
+    source = replaceRequired(source, source.slice(start, end), layer);
+  }
+  source = insertBefore(source, '  CAShapeLayer *_highlightLayer;\n', '  BOOL _paragraphDirty;\n');
+  source = insertBefore(source, '@property (nonatomic) ParagraphAttributes paragraphAttributes;\n',
+    '- (void)invalidateParagraph;\n- (void)clearParagraph;\n');
+  source = insertBefore(source, '  _paragraphAttributes = newParagraphProps.paragraphAttributes;\n',
+    '  if (_paragraphAttributes != newParagraphProps.paragraphAttributes) [_textView invalidateParagraph];\n');
+  source = replaceRequired(source, '  _textView.layoutMetrics = _layoutMetrics;\n  [_textView setNeedsDisplay];',
+    '  if (_textView.layoutMetrics.getContentFrame() != _layoutMetrics.getContentFrame()) [_textView invalidateParagraph];\n' +
+    '  _textView.layoutMetrics = _layoutMetrics;');
+  source = replaceRequired(source, '  _textView.state = std::static_pointer_cast<const ParagraphShadowNode::ConcreteState>(state);\n  [_textView setNeedsDisplay];',
+    '  _textView.state = std::static_pointer_cast<const ParagraphShadowNode::ConcreteState>(state);\n  [_textView invalidateParagraph];');
+  return insertBefore(source, '  _textView.state = nullptr;\n', '  [_textView clearParagraph];\n');
+}, true);
+
 patchFile('ReactCommon/hermes/executor/HermesExecutorFactory.cpp', (source) => {
   if (source.includes('#include <thread>')) {
     return source;

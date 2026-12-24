@@ -1263,6 +1263,7 @@ private final class RendererTabSurface {
     private var accessibilityPublishWork: DispatchWorkItem?
     private let mouseTracking = RendererMouseTracking()
     private let scrollerTracking = RendererScrollerTracking()
+    private lazy var scrollFrames = RendererScrollFrames { [weak self] in self?.applyScrollFrame($0) }
     private let hoverTracking = RendererHoverTracking(tracksHover: ActriumRendererTracksHover)
     private var mousePressEventNumbers: [UInt32: Int] = [:]
     private var textInputPresses: Set<UInt32> = []
@@ -1438,6 +1439,7 @@ private final class RendererTabSurface {
     }
 
     func close() {
+        scrollFrames.cancel()
         mouseTracking.cancel()
         scrollerTracking.cancel()
         mousePressEventNumbers.removeAll()
@@ -1540,7 +1542,24 @@ private final class RendererTabSurface {
         controller.publishAccessibilityTree(tabId: tabId)
     }
 
+    private func applyScrollFrame(_ events: [RendererScrollFrames.Event]) {
+        // Hit-test each move in order: the preceding delta may expose a nested scroll view.
+        var moved = false
+        for (location, delta) in events {
+            window.hostMouseLocation = location
+            if let hit = hitTest(at: location), ActriumScrollRendererContent(hit, delta) {
+                moved = true
+            }
+        }
+        guard moved, let location = events.last?.location else { return }
+        // The existing remote layer tree participates in the run loop's CA transaction.
+        let target = hitTest(at: location)
+        hoverTracking.update(hitView: target, windowNumber: window.windowNumber, location: location)
+        updateCursor(for: target)
+    }
+
     func dispatch(_ input: Actrium_Ipc_InputEvent) {
+        if input.type != .scroll { scrollFrames.drain() }
         let modifiers = modifierFlags(from: input.modifiers)
         // IPC coordinates are top-left based, while AppKit window events use
         // bottom-left based window coordinates.
@@ -1680,15 +1699,8 @@ private final class RendererTabSurface {
             window.sendEvent(event)
 
         case .scroll:
-            guard let hitView = hitTest(at: location) else { return }
-            window.hostMouseLocation = location
             let delta = NSPoint(x: input.scrollDeltaX, y: input.scrollDeltaY)
-            if ActriumScrollRendererContent(hitView, delta) {
-                commit()
-                let target = hitTest(at: location)
-                hoverTracking.update(hitView: target, windowNumber: window.windowNumber, location: location)
-                updateCursor(for: target)
-            }
+            scrollFrames.enqueue(at: location, delta: delta)
 
         case .keyDown, .keyUp:
             guard window.hasHostKeyboardFocus,

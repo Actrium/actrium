@@ -1,4 +1,48 @@
 import AppKit
+import QuartzCore
+
+/// The renderer's window is offscreen, so its own display link would never fire.
+@MainActor
+final class RendererScrollFrames {
+    typealias Event = (location: NSPoint, delta: NSPoint)
+    private let apply: ([Event]) -> Void
+    private var pending: [Event] = []
+    private var link: CADisplayLink?
+
+    init(apply: @escaping ([Event]) -> Void) {
+        self.apply = apply
+    }
+
+    func enqueue(at location: NSPoint, delta: NSPoint) {
+        guard delta != .zero else { return }
+        pending.append((location, delta))
+        if link == nil {
+            guard let screen = NSScreen.main else { return drain() }
+            let display = screen.displayLink(target: self, selector: #selector(tick(_:)))
+            display.add(to: .main, forMode: .common)
+            link = display
+        }
+        link?.isPaused = false
+    }
+
+    @objc private func tick(_ sender: CADisplayLink) {
+        drain()
+    }
+
+    func drain() {
+        guard !pending.isEmpty else { return }
+        link?.isPaused = true
+        let events = pending
+        pending = []
+        apply(events)
+    }
+
+    func cancel() {
+        link?.invalidate()
+        link = nil
+        pending = []
+    }
+}
 
 func extendMultiClickSelection(from start: NSRange, to target: NSRange, at index: Int) -> (range: NSRange, anchor: Int) {
     (NSUnionRange(start, target), index < start.location ? start.upperBound : start.location)
