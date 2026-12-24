@@ -295,10 +295,8 @@ impl WireHandle for RtcWireHandle {
         let epoch = secure.epoch();
         if !snapshot.sendable
             || channel.transport_kind != "webrtc"
-            || channel.channel_generation != generation
-            || !secure
-                .verified_peer()
-                .is_some_and(|current| current.as_ref() == channel)
+            || channel.channel_generation < generation
+            || !secure.accepts_pinned_channel(channel)
             || secure.epoch() != epoch
         {
             return Err(NetworkError::PermissionError(
@@ -358,7 +356,7 @@ impl WireHandle for RtcWireHandle {
             && current.pc_generation == snapshot.pc_generation
             && current.ice_generation == snapshot.ice_generation
             && current.transport_epoch == snapshot.transport_epoch
-            && context.channel_generation == snapshot.pc_generation)
+            && context.channel_generation >= snapshot.pc_generation)
             .then_some(context)
     }
 

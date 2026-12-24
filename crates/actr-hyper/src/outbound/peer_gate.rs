@@ -980,7 +980,11 @@ impl PeerGate {
         })
     }
 
-    async fn rpc_route_is_current(&self, target: &ActrId, route: &RpcRoute) -> ActrResult<()> {
+    async fn rpc_route_current_channel(
+        &self,
+        target: &ActrId,
+        route: &RpcRoute,
+    ) -> ActrResult<Arc<VerifiedPeerContext>> {
         let remaining = route
             .pin
             .not_after_ms
@@ -988,7 +992,7 @@ impl PeerGate {
             .filter(|remaining| *remaining > 0)
             .ok_or_else(|| ActrError::PermissionDenied("RPC authorization expired".into()))?;
         let dest = Self::actr_id_to_dest(target);
-        crate::timer::timeout(
+        let live_channel = crate::timer::timeout(
             crate::timer::ids::PEER_RPC_AUTHORIZATION_EXPIRY,
             Duration::from_millis(remaining.min(86_400_000)),
             async {
@@ -1002,22 +1006,33 @@ impl PeerGate {
                 let selected = current
                     .verified_rpc_context(route.payload_type, Some(route.conn_type))
                     .await;
+                let Some((_, context)) = selected else {
+                    return Err(ActrError::PermissionDenied(
+                        "RPC channel or runtime instance changed".into(),
+                    ));
+                };
                 if !Arc::ptr_eq(&current, &route.transport)
-                    || selected
-                        .as_ref()
-                        .is_none_or(|(_, context)| **context != *route.pin.channel)
+                    || !context.is_same_or_in_channel_rotation_of(&route.pin.channel)
                 {
                     return Err(ActrError::PermissionDenied(
                         "RPC channel or runtime instance changed".into(),
                     ));
                 }
-                Ok(())
+                Ok(context)
             },
         )
         .await
         .map_err(|_| ActrError::PermissionDenied("RPC authorization expired".into()))??;
-        Self::checked_rpc_pin(route.pin.channel.clone(), route.pin.not_after_ms)?;
-        Ok(())
+        // Validate the existing deadline against the live (possibly rotated)
+        // channel credential expiry.
+        Self::checked_rpc_pin(live_channel.clone(), route.pin.not_after_ms)?;
+        Ok(live_channel)
+    }
+
+    async fn rpc_route_is_current(&self, target: &ActrId, route: &RpcRoute) -> ActrResult<()> {
+        self.rpc_route_current_channel(target, route)
+            .await
+            .map(|_| ())
     }
 
     /// Resolve the physical channel before authorization. The returned pin is
@@ -1112,7 +1127,7 @@ impl PeerGate {
         envelope: &RpcEnvelope,
         route: &RpcRoute,
     ) -> ActrResult<RpcPin> {
-        self.rpc_route_is_current(target, route).await?;
+        let live_channel = self.rpc_route_current_channel(target, route).await?;
         let expiry = if let Some(authorizer) = &route.authorizer {
             let remaining = route
                 .pin
@@ -1123,13 +1138,17 @@ impl PeerGate {
             let permit = crate::timer::timeout(
                 crate::timer::ids::PEER_RPC_AUTHORIZATION_EXPIRY,
                 Duration::from_millis(remaining.min(86_400_000)),
-                authorizer.authorize(target, envelope, route.pin.channel.clone()),
+                authorizer.authorize(target, envelope, live_channel.clone()),
             )
             .await
             .map_err(|_| {
                 ActrError::PermissionDenied("RPC authorization refresh timed out".into())
             })??;
-            if *permit.pin.channel != *route.pin.channel
+            if *permit.pin.channel != *live_channel
+                || !permit
+                    .pin
+                    .channel
+                    .is_same_or_in_channel_rotation_of(&route.pin.channel)
                 || Some(permit.authority_id) != route.authority_id
             {
                 return Err(ActrError::PermissionDenied(
@@ -1137,13 +1156,22 @@ impl PeerGate {
                 ));
             }
             permit.pin.not_after_ms
+        } else if *live_channel != *route.pin.channel {
+            live_channel
+                .peer_credential_expires_at_epoch_secs
+                .saturating_mul(1_000)
         } else {
             route.pin.not_after_ms
         };
         // A renewal that finishes after the previous ticket expired must not
         // revive an old call, even if a fresh ticket is now available.
-        self.rpc_route_is_current(target, route).await?;
-        Self::checked_rpc_pin(route.pin.channel.clone(), expiry)
+        let post_channel = self.rpc_route_current_channel(target, route).await?;
+        if !post_channel.is_same_or_in_channel_rotation_of(&live_channel) {
+            return Err(ActrError::PermissionDenied(
+                "RPC channel or runtime instance changed".into(),
+            ));
+        }
+        Self::checked_rpc_pin(live_channel, expiry)
     }
 
     async fn await_pinned_response(

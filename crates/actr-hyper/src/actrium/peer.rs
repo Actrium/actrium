@@ -45,10 +45,13 @@ const SESSION_RPC_TIMEOUT_MS: i64 = 30_000;
 const CHANNEL_RECOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 const CHANNEL_RECOVERY_POLL: Duration = Duration::from_millis(200);
 /// Open the lease-migration window this far ahead of the lease deadline. RTC
-/// rotation starts 60 seconds before the channel credential expires, so the
-/// window has to open earlier for the replacement to be authenticated when we
-/// look for it.
-const LEASE_MIGRATION_LEAD_SECS: u64 = 90;
+/// rotation starts `WEBRTC_CHANNEL_ROTATION_MARGIN_SECS` (60s) before the
+/// channel credential expires, so the window has to open earlier for the
+/// replacement to be authenticated when we look for it.
+const LEASE_MIGRATION_LEAD_SECS: u64 = crate::wire::relay::CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS;
+const _: () = {
+    assert!(LEASE_MIGRATION_LEAD_SECS > crate::wire::relay::WEBRTC_CHANNEL_ROTATION_MARGIN_SECS);
+};
 /// Re-check for the authenticated replacement inside the migration window.
 const LEASE_MIGRATION_POLL: Duration = Duration::from_secs(1);
 
@@ -501,6 +504,24 @@ impl ActriumPeerSession {
         *self.heartbeat.lock().await = Some(handle);
     }
 
+    /// If the physical transport has already rotated its channel certificate
+    /// in-place ahead of the background migration poll, migrate the session
+    /// lease immediately so newly signed requests bind the current `channel_id`
+    /// and `lease_epoch`.
+    async fn sync_in_channel_rotation(&self) -> ActrResult<()> {
+        let current_channel = self.state.lock().await.channel.clone();
+        if let Ok((_, live)) = self
+            .runtime
+            .verified_context(&self.service, Some(self.session_transport))
+            .await
+            && live != current_channel
+            && live.is_same_or_in_channel_rotation_of(&current_channel)
+        {
+            self.resume().await?;
+        }
+        Ok(())
+    }
+
     async fn business_envelope_with_graph(
         &self,
         route: &str,
@@ -510,6 +531,7 @@ impl ActriumPeerSession {
         timeout: Duration,
         graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<(RpcEnvelope, PendingCall, Arc<VerifiedPeerContext>)> {
+        self.sync_in_channel_rotation().await?;
         let state = self.state.lock().await.clone();
         let now = now_secs();
         Self::ensure_usable(&state, now)?;
@@ -635,6 +657,7 @@ impl ActriumPeerSession {
         timeout: Duration,
         graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<()> {
+        self.sync_in_channel_rotation().await?;
         let state = self.state.lock().await.clone();
         let now = now_secs();
         Self::ensure_usable(&state, now)?;

@@ -26,6 +26,7 @@ mod topology;
 const REALM: &str = "test7@example.com";
 const READ: &str = "documents.read";
 const EXPLICIT_ECHO: &str = "echo.explicit";
+const SLOW_ECHO: &str = "echo.slow";
 
 /// Minimal typed RPC request used for the business call.
 #[derive(Clone, PartialEq, actr_protocol::prost::Message)]
@@ -50,6 +51,8 @@ impl RpcRequest for EchoRequest {
 #[derive(Default)]
 struct EchoWorkload {
     reply_ready: Arc<tokio::sync::Notify>,
+    slow_entered: Option<Arc<tokio::sync::Notify>>,
+    slow_release: Option<Arc<tokio::sync::Notify>>,
 }
 
 #[async_trait]
@@ -64,7 +67,7 @@ impl MessageDispatcher for EchoDispatcher {
     type Workload = EchoWorkload;
 
     fn reply_mode_for_route(route: &str) -> actr_protocol::ReplyMode {
-        if route == EXPLICIT_ECHO {
+        if route == EXPLICIT_ECHO || route == SLOW_ECHO {
             actr_protocol::ReplyMode::Explicit
         } else {
             actr_protocol::ReplyMode::Return
@@ -78,6 +81,34 @@ impl MessageDispatcher for EchoDispatcher {
     ) -> actr_protocol::ActrResult<Bytes> {
         match envelope.route_key.as_str() {
             "echo" => Ok(envelope.payload.unwrap_or_default()),
+            SLOW_ECHO => {
+                let request = EchoRequest::decode(envelope.payload.unwrap_or_default())
+                    .map_err(|error| actr_protocol::ActrError::DecodeFailure(error.to_string()))?;
+                let deliver = ctx
+                    .reply_deliver()
+                    .expect("explicit slow route has reply delivery");
+                let reply = actr_framework::Reply::new(
+                    ctx.request_id().to_string(),
+                    ctx.reply_deadline(),
+                    deliver,
+                    ctx.expects_response(),
+                );
+                let entered = workload.slow_entered.clone();
+                let release = workload.slow_release.clone();
+                tokio::spawn(async move {
+                    let release_wait = release.as_ref().map(|n| n.notified());
+                    if let Some(entered) = entered {
+                        entered.notify_waiters();
+                    }
+                    if let Some(wait) = release_wait {
+                        wait.await;
+                    }
+                    reply.send(Ok(EchoResponse {
+                        payload: request.payload,
+                    }));
+                });
+                Ok(Bytes::new())
+            }
             EXPLICIT_ECHO => {
                 let request = EchoRequest::decode(envelope.payload.unwrap_or_default())
                     .map_err(|error| actr_protocol::ActrError::DecodeFailure(error.to_string()))?;
@@ -308,6 +339,7 @@ fn make_service_config(
         program_capabilities: BTreeSet::from([READ.to_string()]),
         routes: BTreeMap::from([
             ("echo".to_string(), BTreeSet::from([READ.to_string()])),
+            (SLOW_ECHO.to_string(), BTreeSet::from([READ.to_string()])),
             (
                 EXPLICIT_ECHO.to_string(),
                 BTreeSet::from([READ.to_string()]),
@@ -380,7 +412,11 @@ async fn start_service_node(
         dir,
         service_type(),
         webrtc,
-        EchoWorkload { reply_ready },
+        EchoWorkload {
+            reply_ready,
+            slow_entered: None,
+            slow_release: None,
+        },
     )
     .await;
     start_registered_service(registered, heartbeat_interval).await
@@ -862,6 +898,151 @@ async fn certificate_rollover(heartbeat: Duration) {
         payload
     );
     session.detach().await.expect("detach after rollover");
+    service.shutdown();
+    front.shutdown();
+    service.wait_for_shutdown().await;
+    front.wait_for_shutdown().await;
+    server.shutdown().await;
+}
+
+/// Regression for #995: an in-flight long-running session RPC (such as LLM
+/// inference) must survive routine WebRTC Actr certificate rotations — and
+/// even outlive the original 300s certificate's `expires_at` — without tearing
+/// down `RpcReliable` / triggering Hard Recovery or failing with
+/// `PermissionDenied("RPC channel or runtime instance changed")`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inflight_session_rpc_survives_in_channel_certificate_rotation_and_original_expiry() {
+    let mut server = TestSignalingServer::start().await.unwrap();
+    server.set_actr_channel_certificate_ttl(8);
+    let service_dir = TempDir::new().unwrap();
+    let front_dir = TempDir::new().unwrap();
+    let slow_entered = Arc::new(tokio::sync::Notify::new());
+    let slow_release = Arc::new(tokio::sync::Notify::new());
+    let registered_service = register_node_with_webrtc(
+        &server,
+        &service_dir,
+        service_type(),
+        Default::default(),
+        EchoWorkload {
+            reply_ready: Arc::new(tokio::sync::Notify::new()),
+            slow_entered: Some(slow_entered.clone()),
+            slow_release: Some(slow_release.clone()),
+        },
+    )
+    .await;
+    let (service, service_id, registry) =
+        start_registered_service(registered_service, Duration::from_secs(60)).await;
+    let front = start_front_node(&server, &front_dir, Default::default()).await;
+    let front_id = front.actr_id();
+    let session = front
+        .attach_actrium(&service_id, attach_params())
+        .await
+        .expect("Attach with short-lived certificate");
+    let session_id = session.session_id().await;
+
+    let front_rtc = TestRtcControl::from_actr(&front).unwrap();
+    let service_rtc = TestRtcControl::from_actr(&service).unwrap();
+    let initial_front_channel = front_rtc.verified_channel(&service_id).await.unwrap();
+    let initial_expiry = initial_front_channel.peer_credential_expires_at_epoch_secs;
+    let initial_front_pc = front_rtc
+        .wait_state(&service_id, Duration::from_secs(5), |s| s.sendable)
+        .await
+        .unwrap()
+        .pc_generation;
+    let initial_service_pc = service_rtc
+        .wait_state(&front_id, Duration::from_secs(5), |s| s.sendable)
+        .await
+        .unwrap()
+        .pc_generation;
+
+    let entered_wait = slow_entered.notified();
+    tokio::pin!(entered_wait);
+    entered_wait.as_mut().enable();
+
+    let slow_payload = b"long-running-vllm-response".to_vec();
+    let slow_request = EchoRequest {
+        payload: slow_payload.clone(),
+    }
+    .encode_to_vec();
+    let call_session = session.clone();
+    let inflight = tokio::spawn(async move {
+        call_session
+            .call(SLOW_ECHO, READ, slow_request, Duration::from_secs(30))
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), entered_wait)
+        .await
+        .expect("slow RPC reaches the Service before rotation");
+
+    // Wait until at least two in-channel certificate rotations have completed,
+    // the session lease has migrated, AND wall time has passed the initial
+    // certificate's hard `expires_at`.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            if let Some(current) = front_rtc.verified_channel(&service_id).await
+                && let Some(record) = registry.session(&session_id).await
+                && current.channel_generation >= initial_front_channel.channel_generation + 2
+                && record.channel_id == current.channel_id
+                && now > initial_expiry
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("two in-channel rotations complete and pass initial certificate expiry");
+
+    // Routine certificate rotation must NOT trigger Hard Recovery (no PC rebuild).
+    let after_front_state = front_rtc
+        .wait_state(&service_id, Duration::from_secs(2), |s| s.sendable)
+        .await
+        .unwrap();
+    let after_service_state = service_rtc
+        .wait_state(&front_id, Duration::from_secs(2), |s| s.sendable)
+        .await
+        .unwrap();
+    assert_eq!(after_front_state.pc_generation, initial_front_pc);
+    assert_eq!(after_service_state.pc_generation, initial_service_pc);
+
+    // A fresh call while the slow call is still in-flight also works immediately.
+    let concurrent_payload = b"concurrent-echo-during-inflight".to_vec();
+    assert_eq!(
+        session
+            .call(
+                "echo",
+                READ,
+                concurrent_payload.clone(),
+                Duration::from_secs(8),
+            )
+            .await
+            .expect("concurrent call after in-channel rotation"),
+        concurrent_payload
+    );
+
+    // Release the long-running handler and verify the original call succeeds.
+    slow_release.notify_waiters();
+    let inflight_bytes = tokio::time::timeout(Duration::from_secs(10), inflight)
+        .await
+        .expect("in-flight RPC resolves promptly")
+        .expect("in-flight task did not panic")
+        .expect("in-flight RPC must not fail with PermissionDenied across rotation");
+    assert_eq!(
+        EchoResponse::decode(inflight_bytes.as_slice())
+            .unwrap()
+            .payload,
+        slow_payload
+    );
+
+    session
+        .detach()
+        .await
+        .expect("detach after in-flight rollover");
     service.shutdown();
     front.shutdown();
     service.wait_for_shutdown().await;

@@ -23,6 +23,7 @@ fn fixture() -> (InboundPermit, Claims, Arc<AtomicBool>) {
         authority_id: authority_id(&claims),
         state: Arc::new(RwLock::new(Some(claims.clone()))),
         live: Arc::new(move || observed.load(Ordering::SeqCst)),
+        live_channel: None,
         query: None,
         envelope_digest: [0; 32],
         test_issuer: None,

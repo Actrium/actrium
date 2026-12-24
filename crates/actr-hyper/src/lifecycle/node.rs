@@ -466,9 +466,7 @@ async fn send_on_ingress_channel(
         && let generation = handle.snapshot().pc_generation
         && handle
             .secure_cell_for(generation)
-            .verified_peer()
-            .as_deref()
-            == Some(ingress)
+            .accepts_pinned_channel(ingress)
     {
         // The receive lane may deliver a request before the controller
         // publishes sendability for that generation.
@@ -481,11 +479,9 @@ async fn send_on_ingress_channel(
         .await
         .is_ok_and(|snapshot| snapshot.is_ok_and(|snapshot| snapshot.pc_generation == generation));
         if !ready
-            || handle
+            || !handle
                 .secure_cell_for(generation)
-                .verified_peer()
-                .as_deref()
-                != Some(ingress)
+                .accepts_pinned_channel(ingress)
         {
             return Err(ActrError::Unavailable(
                 "the request's verified WebRTC channel is no longer sendable".into(),
@@ -849,7 +845,7 @@ fn session_reply_channel(
     })
 }
 
-type ChannelLiveness = Arc<dyn Fn() -> bool + Send + Sync>;
+type ChannelLiveness = crate::verifier::LiveChannelResolver;
 
 /// Resolve persisted ingress evidence back to its current physical channel.
 /// A mailbox record alone is not proof that the recorded channel still exists.
@@ -875,14 +871,15 @@ async fn measured_channel_liveness(
             })?;
             let generation = handle.snapshot().pc_generation;
             Arc::new(move || {
-                handle.snapshot().pc_generation == generation
-                    && channel.channel_generation == generation
-                    && handle.secure_cell_for(generation).is_io_sendable()
-                    && handle
-                        .secure_cell_for(generation)
-                        .verified_peer()
-                        .as_deref()
-                        == Some(channel.as_ref())
+                if handle.snapshot().pc_generation != generation
+                    || channel.channel_generation < generation
+                {
+                    return None;
+                }
+                handle
+                    .secure_cell_for(generation)
+                    .verified_peer()
+                    .filter(|current| current.is_same_or_in_channel_rotation_of(&channel))
             })
         }
         "relay" => {
@@ -890,7 +887,10 @@ async fn measured_channel_liveness(
                 ActrError::Unavailable("verified relay channel is unavailable".into())
             })?;
             let caller = caller.clone();
-            Arc::new(move || gate.verified_channel_is_current(&caller, &channel))
+            Arc::new(move || {
+                gate.verified_channel_is_current(&caller, &channel)
+                    .then(|| channel.clone())
+            })
         }
         _ => {
             return Err(ActrError::PermissionDenied(
@@ -898,7 +898,7 @@ async fn measured_channel_liveness(
             ));
         }
     };
-    if !live() {
+    if live().is_none() {
         return Err(ActrError::Unavailable(
             "the request's verified channel has retired".into(),
         ));
@@ -935,33 +935,37 @@ impl MeasuredReplyAuthorization {
             .channel
             .as_ref()
             .ok_or_else(|| ActrError::PermissionDenied("reply has no verified channel".into()))?;
-        admitted
-            .check(Some(channel.clone()))
-            .map_err(ActrError::from)?;
         let live = measured_channel_liveness(ws_gate, rtc_route, caller, channel.clone()).await?;
+        let live_channel = live().ok_or_else(|| {
+            ActrError::PermissionDenied("reply channel authorization has retired".into())
+        })?;
+        admitted
+            .check(Some(live_channel.clone()))
+            .map_err(ActrError::from)?;
         let permit = self
             .authorizer
-            .authorize_inbound(caller, &self.request, channel.clone())
+            .authorize_inbound(caller, &self.request, live_channel.clone())
             .await?;
-        if !live()
+        if live().as_deref() != Some(live_channel.as_ref())
             || permit.authority_id != admitted_permit.authority_id
-            || permit.pin.channel.as_ref() != channel.as_ref()
+            || permit.pin.channel.as_ref() != live_channel.as_ref()
         {
             return Err(ActrError::PermissionDenied(
                 "reply authorization does not match the current channel".into(),
             ));
         }
-        let permit = permit.with_liveness(live);
+        let permit = permit.with_live_channel(live);
         let mut pin = permit.current_pin().ok_or_else(|| {
             ActrError::PermissionDenied("reply authorization has expired or retired".into())
         })?;
-        if admitted.channel.as_ref() != pin.channel.as_ref() {
+        if !live_channel.is_same_or_in_channel_rotation_of(&admitted.channel) {
             return Err(ActrError::PermissionDenied(
                 "reply authorization changed the admitted channel".into(),
             ));
         }
+        pin.channel = live_channel.clone();
         pin.not_after_ms = pin.not_after_ms.min(admitted.not_after_ms);
-        pin.check(Some(channel.clone())).map_err(ActrError::from)?;
+        pin.check(Some(live_channel)).map_err(ActrError::from)?;
         Ok(pin)
     }
 }
@@ -2782,7 +2786,9 @@ impl Inner {
                         Ok(permit) => permit,
                         Err(error) => return ready_continuation(Err(error)),
                     };
-                    if !live() || permit.pin.channel.as_ref() != channel.as_ref() {
+                    if live().as_deref() != Some(channel.as_ref())
+                        || permit.pin.channel.as_ref() != channel.as_ref()
+                    {
                         return ready_continuation(Err(ActrError::PermissionDenied(
                             "request authorization does not match the current channel".into(),
                         )));
@@ -2790,7 +2796,7 @@ impl Inner {
                     if let Err(error) = permit.pin.check(Some(channel.clone())) {
                         return ready_continuation(Err(ActrError::from(error)));
                     }
-                    let permit = permit.with_liveness(live);
+                    let permit = permit.with_live_channel(live);
                     if let Some(crate::lifecycle::reply_deliver::ReplySink::Mailbox {
                         authorization,
                         ..
