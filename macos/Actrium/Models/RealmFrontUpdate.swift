@@ -10,15 +10,13 @@ enum RealmFrontRefreshAction: Equatable {
 
     init(
         running: RealmFrontSelection?,
-        installed: RealmFrontSelection?,
         available: RealmFrontSelection,
         reloadLocalFront: Bool = false
     ) {
         if running == available && !reloadLocalFront {
             self = .keepRunning
         } else {
-            let previous = running ?? installed
-            self = .loadAvailable(prepareService: previous.map { $0 != available } ?? false)
+            self = .loadAvailable(prepareService: running.map { $0 != available } ?? false)
         }
     }
 }

@@ -10,38 +10,33 @@ struct RealmFrontUpdateTests {
         let upgradedService = RealmFrontSelection(front: "front-1", service: "service-2", applicationTemplateId: "template-1")
 
         for (running, available) in [(original, upgradedFront), (original, upgradedService), (upgradedService, original)] {
-            let action = RealmFrontRefreshAction(running: running, installed: nil, available: available)
+            let action = RealmFrontRefreshAction(running: running, available: available)
             #expect(action == .loadAvailable(prepareService: true))
         }
     }
 
     @Test func unchangedSelectionKeepsRunning() {
-        let action = RealmFrontRefreshAction(running: original, installed: nil, available: original)
+        let action = RealmFrontRefreshAction(running: original, available: original)
         #expect(action == .keepRunning)
     }
 
     @Test func aTemplateChangeRebindsTheFrontEvenWhenThePackagesAreUnchanged() {
         let reassigned = RealmFrontSelection(front: original.front, service: original.service, applicationTemplateId: "template-2")
-        let action = RealmFrontRefreshAction(running: original, installed: nil, available: reassigned)
+        let action = RealmFrontRefreshAction(running: original, available: reassigned)
         #expect(action == .loadAvailable(prepareService: true))
     }
 
     @Test func manualReloadCanReadAnApprovedLocalFrontAgain() {
         let action = RealmFrontRefreshAction(
-            running: original, installed: nil, available: original, reloadLocalFront: true
+            running: original, available: original, reloadLocalFront: true
         )
         #expect(action == .loadAvailable(prepareService: false))
     }
 
-    @Test func reopeningAppliesAChangeToTheInstalledSelection() {
+    @Test func openingWithoutARunningFrontNeverWaitsForService() {
         let update = RealmFrontSelection(front: "front-2", service: "service-2", applicationTemplateId: "template-1")
-        let action = RealmFrontRefreshAction(running: nil, installed: original, available: update)
-        #expect(action == .loadAvailable(prepareService: true))
-    }
-
-    @Test func openingWithNoSelectionChangeLoadsTheAvailableFront() {
-        for installed in [nil, original] {
-            let action = RealmFrontRefreshAction(running: nil, installed: installed, available: original)
+        for available in [original, update] {
+            let action = RealmFrontRefreshAction(running: nil, available: available)
             #expect(action == .loadAvailable(prepareService: false))
         }
     }

@@ -2137,27 +2137,12 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     front: accepted.frontSelectionKey, service: accepted.serviceSelectionKey,
                     applicationTemplateId: profile.applicationTemplateId
                 )
-                let installedBody = previous == nil ? savedInstalledProfile : nil
-                let installed = installedBody.flatMap { body in
-                    try? ActriumCore.acceptAppProfileUpdate(
-                        body: body, realmName: realmName, signingKeysJson: guardedAuthority.signedKeys,
-                        previousStateJson: nil, authorityPinsJson: guardedAuthority.pins, installedProfileJson: nil
-                    )
-                }
-                let installedSelection: RealmFrontSelection? = installed.flatMap { snapshot in
-                    guard let profile = snapshot.profile else { return nil }
-                    return RealmFrontSelection(
-                        front: snapshot.frontSelectionKey, service: snapshot.serviceSelectionKey,
-                        applicationTemplateId: profile.applicationTemplateId
-                    )
-                }
                 let front = profile.packages.first { $0.reference == profile.frontPackage }
                 let reloadLocalFront = localFrontApprovals[replacingTabId] != nil && front?.localPath != nil
                 let loadedFront = LoadedRealmFront(address: address, selection: available)
                 let prepareService: Bool
                 switch RealmFrontRefreshAction(
                     running: previous?.selection,
-                    installed: installedSelection,
                     available: available,
                     reloadLocalFront: reloadLocalFront
                 ) {
