@@ -327,8 +327,14 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// whole application and closing every other window).
     var onRequestWindowClose: (() -> Void)?
 
+    /// Invoked whenever this window's restorable tab state changes so
+    /// AppDelegate can update the macOS multi-window session snapshot.
+    var onWindowSessionMutated: (() -> Void)?
+
     private func persistBrowserPageSession() {
-        guard ownsSessionPersistence, !restoringSession else { return }
+        guard !restoringSession else { return }
+        onWindowSessionMutated?()
+        guard ownsSessionPersistence else { return }
         saveBrowserSession(tabs, currentTabId)
     }
 
