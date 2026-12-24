@@ -28,13 +28,16 @@ function Assert-Stop([string] $name, [hashtable] $options, [string] $message) {
 function cargo {
     if (!(Test-Path "$root/renderer")) { throw 'Serial Cargo ran before RNW.' }
     $expected = 'build --locked --release -p actrium-core -p libactr --lib --features actrium-core/guest-storage-sqlcipher'
-    if (($args -join ' ') -ne "$expected --target-dir $(Join-Path $root 'target')") { throw "Unexpected Cargo arguments: $args" }
+    if (($args[0..($args.Count - 2)] -join ' ') -ne "$expected --target-dir") { throw "Unexpected Cargo arguments: $args" }
+    # TEMP may use an 8.3 alias. Verify directory identity through a fixture file.
+    if (!(Test-Path -LiteralPath (Join-Path $args[-1] 'marker'))) { throw "Unexpected target directory: $($args[-1])" }
     Set-Content "$root/serial" 'built'
     $global:LASTEXITCODE = 0
 }
 
 try {
     New-Item -ItemType Directory -Path "$root/windows/packaging", "$root/windows/rnw" -Force | Out-Null
+    New-Item -ItemType File -Path "$root/target/marker" -Force | Out-Null
     Copy-Item "$PSScriptRoot/../../packaging/*.ps1" "$root/windows/packaging"
     Set-Content "$root/windows/rnw/Build.ps1" @'
 Set-Content "$PWD/renderer" 'ready'
