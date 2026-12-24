@@ -147,7 +147,7 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         if containerSize.width > 0 && containerSize.height > 0 {
             container.frame = CGRect(origin: .zero, size: containerSize)
         }
-        mountRootView(in: container, coordinator: context.coordinator, includeScrollOffsets: true)
+        mountRootView(in: container, coordinator: context.coordinator)
         return container
         #else
         return UIView()
@@ -155,17 +155,21 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
     }
 
     #if canImport(React)
-    private func mountRootView(in container: UIView, coordinator: Coordinator, includeScrollOffsets: Bool) {
-        let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
+    private func mountRootView(in container: UIView, coordinator: Coordinator) {
         logger.notice("[SingleTabRootView] Getting RootView for Tab: \(tab.title) (\(tab.id.uuidString.prefix(8)))")
 
-        let properties = makeProperties(includeScrollOffsets: includeScrollOffsets)
+        let existingView = ActriumReactNativeHost.shared.cachedViewForTab(
+            tabId: tab.id,
+            windowId: viewModel.windowId
+        )
+        let initialProperties = makeProperties(includeScrollOffsets: true)
         let rootView = ActriumReactNativeHost.shared.viewForTab(
             tabId: tab.id,
             windowId: viewModel.windowId,
             fingerprint: tab.runtimeFingerprint,
-            initialProperties: properties
+            initialProperties: initialProperties
         )
+        let reusedCachedRoot = (existingView != nil && existingView === rootView)
 
         for subview in container.subviews where subview !== rootView {
             subview.removeFromSuperview()
@@ -189,6 +193,13 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
 
         if let rctRootView = rootView as? RCTRootView {
             coordinator.rootView = rctRootView
+            if reusedCachedRoot {
+                // `RuntimeInstance.loadContent` returns an existing cached root view
+                // without applying `initialProperties`. Push fresh props when remounting
+                // a cached root so tab re-entry and same-fingerprint content swaps pick up
+                // data and reloadNonce updates made while the tab was off screen.
+                rctRootView.appProperties = makeProperties(includeScrollOffsets: false)
+            }
             rctRootView.sizeFlexibility = .none
             if targetSize.width > 0 && targetSize.height > 0 {
                 setupRootViewOnce(rctRootView, frame: CGRect(origin: .zero, size: targetSize))
@@ -217,7 +228,7 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         if coordinator.lastIdentity != identity
             || coordinator.rootView == nil
             || coordinator.rootView?.superview !== uiView {
-            mountRootView(in: uiView, coordinator: coordinator, includeScrollOffsets: false)
+            mountRootView(in: uiView, coordinator: coordinator)
             return
         }
 
