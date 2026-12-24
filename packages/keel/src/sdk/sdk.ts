@@ -488,6 +488,10 @@ export const Supramark = declareHostComponent<{
   sourceState?: 'streaming' | 'complete';
   theme?: 'light' | 'dark';
   paddingHorizontal?: number;
+  /** Fixed height in dp for each diagram, including its streaming placeholder. Omit for automatic sizing. */
+  diagramHeight?: number;
+  /** Horizontal alignment of each diagram box and its drawing. */
+  diagramAlign?: 'left' | 'center' | 'right';
   variant?: 'error';
   /** Receives untrusted HTML as text when the user taps a :::html card. */
   onOpenHtmlPage?: (page: { title: string; html: string }) => void;

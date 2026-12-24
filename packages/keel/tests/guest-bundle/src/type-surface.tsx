@@ -13,7 +13,11 @@
  * file IS the test failing; there is nothing to run.
  */
 
-import { FlatList, type FlatListProps, SectionList, Text, TextInput, useRemoteRef, View, VirtualizedList } from 'keel/guest';
+import { FlatList, type FlatListProps, SectionList, Supramark, Text, TextInput, useRemoteRef, View, VirtualizedList } from 'keel/guest';
+
+export function DiagramLayout() {
+  return <Supramark markdown="Example" diagramHeight={300} diagramAlign="center" />;
+}
 
 // ============================================================
 // #161 — list components take an element type
