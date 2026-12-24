@@ -27,7 +27,7 @@ use crate::transport::{
 use crate::wire::webrtc::rtc::data_lane::RtcDataLane;
 use crate::wire::webrtc::rtc::manager::RtcConnectionManager;
 use crate::wire::webrtc::rtc::peer::handle::RtcPeerControllerHandle;
-use crate::wire::webrtc::rtc::status::{LaneKind, NetworkPath};
+use crate::wire::webrtc::rtc::status::LaneKind;
 
 /// A [`WireHandle`] backed by the RTC `RtcConnectionManager`.
 ///
@@ -82,14 +82,16 @@ impl WireHandle for RtcWireHandle {
     }
 
     fn priority(&self) -> u8 {
-        // Only a verified direct ICE pair outranks the WSS relay. TURN and
-        // an as-yet unclassified pair remain usable fallback paths.
+        // A classified ICE pair (direct or TURN) outranks the WSS relay: the
+        // relay socket is torn down before each certificate expiry, whereas
+        // WebRTC rotates channel certificates in-place (#1001). An as-yet
+        // unclassified pair remains a usable fallback path.
         if self
             .controller
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|handle| handle.snapshot().network_path == NetworkPath::Direct)
+            .is_some_and(|handle| handle.snapshot().network_path.outranks_wss_relay())
         {
             2
         } else {

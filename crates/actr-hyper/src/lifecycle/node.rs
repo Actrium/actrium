@@ -534,7 +534,8 @@ async fn send_on_ingress_channel(
 }
 
 /// Reply on the authenticated ingress generation for session RPCs.
-/// Ordinary RPCs use ready direct RTC, then the accepted relay, then other ready RTC.
+/// Ordinary RPCs use ready classified (direct or TURN) RTC, then the accepted
+/// relay, then other ready RTC.
 #[allow(clippy::too_many_arguments)]
 async fn send_envelope_to_caller(
     ws_gate: &Option<Arc<crate::wire::websocket::WebSocketGate>>,
@@ -575,13 +576,14 @@ async fn send_envelope_to_caller(
         "response send attempted: routing guest response back to caller"
     );
     // Promote responses too: retaining the relay receive path must not pin
-    // every reply to WSS after direct ICE becomes usable.
+    // every reply to WSS once a classified (direct or TURN) ICE pair is
+    // usable, since the relay socket rotates before each certificate expiry.
     let direct = if let Some(manager) = rtc_route {
         manager.get_controller(caller).await.and_then(|handle| {
             let snapshot = handle.snapshot();
             let generation = snapshot.pc_generation;
             (snapshot.sendable
-                && snapshot.network_path == crate::wire::webrtc::rtc::status::NetworkPath::Direct
+                && snapshot.network_path.outranks_wss_relay()
                 && handle.secure_cell_for(generation).is_io_sendable())
             .then_some((handle, generation))
         })
