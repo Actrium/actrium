@@ -219,6 +219,7 @@ class GuestPermissionController(
             "host:service-stream.closeUpload",
             "host:clipboard.write",
             "host:tab.setTitle",
+            "host:tab.setActiveTopology",
             "host:file-storage.get", "host:file-storage.save", "host:file-storage.remove",
             "host:local-storage.getItem",
             "host:local-storage.setItem",
