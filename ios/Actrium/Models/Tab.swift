@@ -62,6 +62,24 @@ enum SystemTabType: String, Codable {
         }
     }
 
+    static func discoverySource(in url: URL?) -> UUID? {
+        guard let url, url.scheme?.lowercased() == "about",
+              url.query == nil, url.fragment == nil, url.host == nil else { return nil }
+        let raw = String(url.absoluteString.dropFirst("about:".count))
+        let prefix = "actr-discovery/"
+        guard raw.lowercased().hasPrefix(prefix) else { return nil }
+        let suffix = String(raw.dropFirst(prefix.count))
+        guard !suffix.isEmpty, !suffix.contains("/") else { return nil }
+        return UUID(uuidString: suffix)
+    }
+
+    func canonicalURL(from url: URL) -> URL {
+        if self == .actrDiscovery, let source = Self.discoverySource(in: url) {
+            return URL(string: "\(aboutURL.absoluteString)/\(source.uuidString)")!
+        }
+        return aboutURL
+    }
+
     static func from(url: URL) -> SystemTabType? {
         guard url.scheme?.lowercased() == "about",
               url.query == nil,
@@ -71,8 +89,14 @@ enum SystemTabType: String, Codable {
             guard url.user == nil, url.port == nil, url.path.isEmpty || url.path == "/" else { return nil }
             path = host
         } else {
-            guard !url.path.hasPrefix("/") else { return nil }
-            path = url.path
+            let raw = String(url.absoluteString.dropFirst("about:".count))
+            guard !raw.hasPrefix("/") else { return nil }
+            path = raw
+        }
+        if path.lowercased().hasPrefix("actr-discovery/") {
+            let suffix = String(path.dropFirst("actr-discovery/".count))
+            guard !suffix.isEmpty, !suffix.contains("/"), UUID(uuidString: suffix) != nil else { return nil }
+            return .actrDiscovery
         }
         return from(path: path)
     }
@@ -92,6 +116,37 @@ enum SystemTabType: String, Codable {
         case "globalsearch": return .globalSearch
         case "actr-discovery": return .actrDiscovery
         default: return nil
+        }
+    }
+}
+
+/// Transport and Verifier security verdict for a tab (mirrors Android
+/// `TabSecurityState` and macOS `TabSecurityState`).
+enum TabSecurityState: Equatable, Sendable {
+    /// Address bar only: the tab is displaying an error page.
+    case unavailable
+    /// A built-in page, an HTTPS page carrying only secure content, or a
+    /// Verifier-sealed ACTR application.
+    case trusted
+    /// HTTPS with mixed content, or an ACTR application with a precheck-controlled endpoint.
+    case fair
+    /// Plain HTTP.
+    case warning
+    /// An authenticated ACTR endpoint reported UNCONTROLLED.
+    case danger
+    /// Nothing settled yet, or the address carries no verdict.
+    case unknown
+
+    static func resolve(url: URL?, hasOnlySecureContent: Bool? = nil) -> TabSecurityState {
+        guard let scheme = url?.scheme?.lowercased() else { return .unknown }
+        switch scheme {
+        case "https":
+            guard let hasOnlySecureContent else { return .unknown }
+            return hasOnlySecureContent ? .trusted : .fair
+        case "http":
+            return .warning
+        default:
+            return .unknown
         }
     }
 }

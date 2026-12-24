@@ -37,12 +37,14 @@ struct RealmDiscoveryTab: Codable, Sendable {
     let bindingId: UUID
     let title: String
     let realm: String
+    let initialSource: Bool
 
-    init(tabId: UUID, bindingId: UUID, title: String, realm: String) {
+    init(tabId: UUID, bindingId: UUID, title: String, realm: String, initialSource: Bool = false) {
         self.tabId = tabId
         self.bindingId = bindingId
         self.title = title
         self.realm = realm
+        self.initialSource = initialSource
     }
 }
 
@@ -54,11 +56,12 @@ struct RealmDiscoverySnapshot: Codable, Equatable, Sendable {
     let connection: RealmDiscoveryConnection?
     let instances: [RealmDiscoveryInstances]
     let discoveryId: UUID?
+    let activeEdges: [[String]]?
 
     init(
         realm: String, frontPackage: String, primaryPackage: String, packages: [RealmDiscoveryPackage],
         connection: RealmDiscoveryConnection? = nil, instances: [RealmDiscoveryInstances] = [],
-        discoveryId: UUID? = nil
+        discoveryId: UUID? = nil, activeEdges: [[String]]? = nil
     ) {
         self.realm = realm
         self.frontPackage = frontPackage
@@ -67,6 +70,7 @@ struct RealmDiscoverySnapshot: Codable, Equatable, Sendable {
         self.connection = connection
         self.instances = instances
         self.discoveryId = discoveryId
+        self.activeEdges = activeEdges
     }
 }
 
@@ -97,12 +101,17 @@ struct RealmDiscoveryInstances: Codable, Equatable, Sendable {
     let actrIds: [String]
     let limitReached: Bool
     let errorMessage: String?
+    let managedBinding: Bool?
 
-    init(actrType: String, actrIds: [String], limitReached: Bool = false, errorMessage: String? = nil) {
+    init(
+        actrType: String, actrIds: [String], limitReached: Bool = false,
+        errorMessage: String? = nil, managedBinding: Bool? = nil
+    ) {
         self.actrType = actrType
         self.actrIds = actrIds
         self.limitReached = limitReached
         self.errorMessage = errorMessage
+        self.managedBinding = managedBinding
     }
 }
 

@@ -2,6 +2,7 @@ using System.Collections;
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
+using System.Windows.Automation;
 using Microsoft.Web.WebView2.WinForms;
 
 internal static partial class Program
@@ -79,7 +80,7 @@ internal static partial class Program
         await (Task)form.GetType().GetMethod("RefreshLibraryAsync", PrivateInstance)!.Invoke(form, [history, historySession])!;
         CheckLibrary(LibraryItems(historySession).Length == 200, "History should have 200 visits on its first page.");
         await VerifyOverviewFocusAsync(form, history);
-        await LibraryRequestAsync(form, history, "library.page", new { index = 1 });
+        await VerifyPrimaryClickAsync(history, "Older history", () => LibraryItems(historySession).Length == 1);
         await LibraryRequestAsync(form, history, "library.search", new { query = "  VISIT 0 " });
         CheckLibrary((int)Value(history, "HistoryPageIndex")! == 0
             && (string?)Value(LibraryItems(historySession).Single(), "Title") == "Visit 0",
@@ -113,12 +114,11 @@ internal static partial class Program
         CheckLibrary(helper.Id == LibraryProcessId(bookmarksSession), "The two system pages should share one RNW process.");
         await LibraryRequestAsync(form, bookmarks, "library.search", new { query = "bookmark.example" });
         CheckLibrary(LibraryItems(bookmarksSession).Length == 1, "Search should match the bookmark URL.");
-        await LibraryRequestAsync(form, bookmarks, "library.remove", new { id = "https://bookmark.example/" });
-        CheckLibrary(LibraryItems(bookmarksSession).Length == 0, "Removal should retain the bookmark search.");
+        await VerifyPrimaryClickAsync(bookmarks, "Remove Other bookmark", () => LibraryItems(bookmarksSession).Length == 0);
         await LibraryRequestAsync(form, bookmarks, "library.search", new { query = "" });
         var bookmark = LibraryItems(bookmarksSession).Single();
         CheckLibrary((string?)Value(bookmark, "AppUrl") == page, "Bookmark removal should preserve other bookmarks.");
-        await LibraryRequestAsync(form, bookmarks, "library.open", new { id = Value(bookmark, "Id") });
+        await VerifyPrimaryClickAsync(bookmarks, "Local bookmark", () => !ReferenceEquals(ActiveLibraryProbeTab(form), bookmarks));
         await WaitForAsync(() => ((WebView2?)Value(ActiveLibraryProbeTab(form), "WebView"))?.Source?.AbsoluteUri == page,
             "A bookmark should open the local file in a new browser tab.");
         CheckLibrary(!ReferenceEquals(ActiveLibraryProbeTab(form), bookmarks), "Opening a bookmark should use a new tab.");
@@ -145,6 +145,51 @@ internal static partial class Program
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern nint GetFocus();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint WindowFromPoint(Point point);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsChild(nint parent, nint child);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern void mouse_event(uint flags, uint x, uint y, uint data, nuint extraInfo);
+
+    private static async Task VerifyPrimaryClickAsync(object tab, string label, Func<bool> activated)
+    {
+        const uint leftClick = 0x02 | 0x04, rightClick = 0x08 | 0x10, middleClick = 0x20 | 0x40;
+        var content = (Control)Value(Value(tab, "RendererPresentation")!, "Content")!;
+        var handle = content.Handle;
+        var bounds = await Task.Run(async () =>
+        {
+            var root = AutomationElement.FromHandle(handle);
+            var condition = new PropertyCondition(AutomationElement.NameProperty, label);
+            AutomationElement? target = null;
+            await WaitForAsync(() => (target = root.FindFirst(TreeScope.Descendants, condition)) != null,
+                $"Could not find {label}.");
+            return target!.Current.BoundingRectangle;
+        });
+        var center = new Point((int)(bounds.Left + bounds.Width / 2), (int)(bounds.Top + bounds.Height / 2));
+        var original = Cursor.Position;
+        try
+        {
+            Cursor.Position = center;
+            foreach (var (button, flags) in new[] { ("Right", rightClick), ("Middle", middleClick), ("Left", leftClick) })
+            {
+                CheckLibrary(Cursor.Position == center && IsChild(handle, WindowFromPoint(center)),
+                    $"{label} must be visible under the cursor.");
+                mouse_event(flags, 0, 0, 0, 0);
+                if (flags == leftClick) break;
+                await Task.Delay(500);
+                CheckLibrary(!activated(), $"{button} click activated {label}.");
+            }
+            await WaitForAsync(activated, $"Left click did not activate {label}.");
+        }
+        finally
+        {
+            Cursor.Position = original;
+        }
+    }
 
     private static void VerifyToolbarGap(Form form, Control content)
     {
@@ -186,6 +231,9 @@ internal static partial class Program
             await WaitForAsync(() => content.ContainsFocus && !content.Focused, "History did not regain keyboard input.");
         }
 
+        form.Activate();
+        renderer.GetType().GetMethod("RequestFocus")!.Invoke(renderer, null);
+        await WaitForAsync(() => content.ContainsFocus && !content.Focused, "History did not receive initial focus.");
         var initial = await FrameAsync();
         await RoundTripAsync();
         CheckLibrary(initial.SequenceEqual(await FrameAsync()), "Overview selected a history control.");
@@ -271,6 +319,14 @@ internal static partial class Program
         }, "ACTR Discovery should replace the RN bookmarks view in the same tab.");
         await VerifyThumbnailAsync(tab);
 
+        // With no application tabs, each Refresh registers the picker for source updates.
+        var discovery = Value(Value(tab, "ActrContent"), "Discovery")!;
+        var picker = discovery.GetType().GetField("publishToPicker", PrivateInstance)!;
+        bool Watching() => picker.GetValue(discovery) is not null;
+        await WaitForAsync(Watching, "Discovery did not request the initial application list.");
+        discovery.GetType().GetMethod("StopWatching")!.Invoke(discovery, null);
+        await VerifyPrimaryClickAsync(tab, "Refresh", Watching);
+
         Open(BookmarksAddress);
         var restored = await WaitForLibraryAsync(form, BookmarksAddress);
         CheckLibrary(ReferenceEquals(tab, restored) && Value(tab, "ActrContent") is null,
@@ -327,6 +383,8 @@ internal static partial class Program
         var session = Value(tab, "LibraryContent") ?? throw new InvalidOperationException("The RN library session closed before the action.");
         await (Task)form.GetType().GetMethod("DispatchLibraryRequestAsync", PrivateInstance)!
             .Invoke(form, [tab, session, request, CancellationToken.None])!;
+        // Direct probe requests bypass the renderer's normal response handler.
+        await (Task)session.GetType().GetMethod("PublishSnapshotAsync")!.Invoke(session, null)!;
     }
 
     private static Task CloseLibraryProbeTabAsync(Form form, object tab) =>
