@@ -292,15 +292,34 @@ class StartPageView(context: Context) : FrameLayout(context) {
         plate.addView(letter, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         row.addView(plate, LinearLayout.LayoutParams(dp(40), dp(40)))
 
+        val textColumn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val titleText = entry.title.trim().ifEmpty { hostOf(entry.address) ?: entry.address }
+        val title = TextView(context).apply {
+            text = titleText
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(Color.parseColor("#3A3A3C"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
         val address = TextView(context).apply {
             text = entry.address
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(LABEL)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(SECONDARY)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
         }
-        row.addView(
+        textColumn.addView(title)
+        textColumn.addView(
             address,
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(2)
+            },
+        )
+        row.addView(
+            textColumn,
             LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) },
         )
 
