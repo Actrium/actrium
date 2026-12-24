@@ -84,7 +84,7 @@ internal sealed class ActrWindowsHost(
                 {
                     RequireActiveGrant("host:file-export.save");
                     if (input.GetProperty("action").GetString() == "reference")
-                        RequireActiveGrant("host:file-import.pick");
+                        RequirePreview(ActrFileReferences.ReadId(input));
                 }, cancellation);
             default: throw new InvalidDataException("Unknown Windows Host operation.");
         }

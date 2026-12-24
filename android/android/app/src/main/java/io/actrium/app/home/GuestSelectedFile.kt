@@ -42,6 +42,7 @@ class GuestSelectedFile private constructor(
     private val openSource: () -> ParcelFileDescriptor,
     private val temporaryCopy: File?,
     private val documentUri: Uri? = null,
+    private val storedFile: File? = null,
 ) : Closeable {
 
     /** Open a fresh descriptor validated against the selection-time stat. */
@@ -59,9 +60,23 @@ class GuestSelectedFile private constructor(
 
     fun isOriginal(uri: Uri): Boolean = documentUri == uri
 
+    val stored: Boolean get() = storedFile != null
+    private var previewLink: File? = null
+
+    // FileProvider serves the cache directory. Only expose a read-only link for the external viewer.
+    @Synchronized
+    private fun previewFile(context: Context): File {
+        val source = storedFile ?: return checkNotNull(temporaryCopy)
+        previewLink?.let { return it }
+        val link = File(context.cacheDir, UUID.randomUUID().toString())
+        Os.link(source.absolutePath, link.absolutePath)
+        previewLink = link
+        return link
+    }
+
     fun previewUri(context: Context): Uri {
         val uri = documentUri ?: FileProvider.getUriForFile(
-            context, "${context.packageName}.fileprovider", checkNotNull(temporaryCopy), name,
+            context, "${context.packageName}.fileprovider", previewFile(context), name,
         )
         require(uri.scheme == ContentResolver.SCHEME_CONTENT) { "Invalid selected document URI" }
         return uri
@@ -70,6 +85,7 @@ class GuestSelectedFile private constructor(
     override fun close() {
         runCatching { pinned.close() }
         temporaryCopy?.delete()
+        previewLink?.delete()
     }
 
     companion object {
@@ -116,12 +132,12 @@ class GuestSelectedFile private constructor(
             }
         }
 
-        fun stored(file: File, name: String, type: String): GuestSelectedFile {
+        fun stored(file: File): GuestSelectedFile {
             val descriptor = openCached(file)
             try {
                 val stat = Os.fstat(descriptor.fileDescriptor)
-                return GuestSelectedFile(UUID.randomUUID(), name, stat.st_size, type, descriptor, stat,
-                    { openCached(file) }, file)
+                return GuestSelectedFile(UUID.randomUUID(), file.name, stat.st_size, mimeFromName(file.name),
+                    descriptor, stat, { openCached(file) }, temporaryCopy = null, storedFile = file)
             } catch (error: Exception) {
                 descriptor.close()
                 throw error

@@ -263,7 +263,7 @@ Examples:
 - `host:external-link`
 - `host:file-import`
 - `host:file-export`
-- `host:file-storage` provides persistent files scoped to the verified storage origin. Use `createFileStorage({save, get, remove}, {read, openPreview, release})` with file-storage and file-import bindings. Save an async byte stream and retain the returned `fileId` for later calls to `get`. The Host counts pending and completed bytes toward 1 GiB per origin with a 256 MiB limit per file. Releasing a preview keeps the file. Only `remove` deletes it. Export to a user-selected destination requires `host:file-export.save`.
+- `host:file-storage` provides persistent files scoped to the verified storage origin. Use `createFileStorage({save, get, remove}, {read, openPreview, release})` with file-storage and file-import bindings. Save an async byte stream and retain the returned `fileId` for later calls to `get`. The Host counts pending and completed bytes toward 1 GiB per origin with a 256 MiB limit per file. Releasing a preview keeps the file. Only `remove` deletes it. Export to a user-selected destination requires `host:file-export.save`. The Host appends chunks to a private temporary file and atomically publishes the completed file and its metadata under the verified origin. Both live on disk outside the KV database. Native previews and system exports share a file reference.
 - `host:share`
 - `host:net` (an exceptional capability, off by default)
 

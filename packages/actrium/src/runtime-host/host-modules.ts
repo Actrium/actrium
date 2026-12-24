@@ -18,7 +18,6 @@ import type {
   SpeechRecognizeOutput,
   SpeechStateHandler,
 } from './contract';
-import { base64DecodedLength } from './base64';
 import { parseStoredFile } from './contract';
 import type { ServiceUploadFile, ServiceUploadId } from './contract';
 import type { FrontCapability } from './capabilities';
@@ -152,11 +151,6 @@ export function createHostModules(options: {
     if (!options.storedFile) throw new Error('File storage is unavailable.');
     return options.storedFile(method, request);
   }
-  async function storedChunk(fileId: string, offset: number) {
-    const data = await storage('get', { action: 'read', fileId, offset });
-    if (typeof data !== 'string' || !data) throw new Error('Missing stored file chunk.');
-    return data;
-  }
   const activePreview = new Map<string, string>();
   const previews = new Map<string, Promise<string>>();
   async function resolveReference(id: string): Promise<string> {
@@ -184,27 +178,6 @@ export function createHostModules(options: {
       const alias = await pending;
       activePreview.delete(alias);
       await options.releaseCachedFile?.(alias, true);
-    }
-  }
-  let exportTransfer = Number.MAX_SAFE_INTEGER;
-  async function exportStored(file: { fileId: string; name: string; size: number }) {
-    const save = options.saveFile;
-    if (!save) throw new Error('File export is unavailable.');
-    const transfer = exportTransfer--;
-    let offset = 0;
-    try {
-      while (offset < file.size) {
-        const base64 = await storedChunk(file.fileId, offset);
-        const length = base64DecodedLength(base64);
-        if (!length || offset + length > file.size) throw new Error('Invalid stored file length.');
-        await save({ action: 'write', transfer, offset, base64 });
-        offset += length;
-      }
-      return await save({ action: 'finish', transfer, offset, name: file.name });
-    } catch (error) {
-      try { await save({ action: 'abort', transfer }); }
-      catch (cleanup) { throw new Error(`Export failed (${String(error)}), cleanup failed (${String(cleanup)})`); }
-      throw error;
     }
   }
   let cancelSpeechAuthorization: (() => void) | undefined;
@@ -486,9 +459,8 @@ export function createHostModules(options: {
       },
       read: async (input) => {
         await options.authorizeCapability('host:file-import.read');
-        if (stored.has(input.fileId)) return storedChunk(input.fileId, input.offset);
         if (!options.readFile) throw new Error('The selected file reader is unavailable.');
-        return options.readFile(input);
+        return options.readFile({ ...input, fileId: await resolveReference(input.fileId) });
       },
       thumbnail: async ({ fileId }) => {
         await options.authorizeCapability('host:file-import.thumbnail');
@@ -524,8 +496,8 @@ export function createHostModules(options: {
         return file;
       },
       remove: async ({ fileId }) => {
-        await storage('remove', { action: 'remove', fileId });
         await releaseStored(fileId);
+        await storage('remove', { action: 'remove', fileId });
       },
     },
     'host:file-export': {
@@ -534,7 +506,8 @@ export function createHostModules(options: {
           const file = stored.get(input.fileId) ?? stored.get(activePreview.get(input.fileId) ?? '');
           if (file) {
             await options.authorizeCapability('host:file-export.save');
-            return exportStored(file);
+            if (!options.saveFile) throw new Error('File export is unavailable.');
+            return options.saveFile({ action: 'reference', fileId: await resolveReference(file.fileId) });
           }
           await options.authorizeCapability('host:file-import.pick');
         }

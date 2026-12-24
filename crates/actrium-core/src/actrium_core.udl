@@ -1699,6 +1699,9 @@ enum GuestLocalStorageError {
     "DatabaseUnlockFailed",
 };
 
+[Error]
+enum GuestFileError { "Invalid", "QuotaExceeded", "Io" };
+
 dictionary GuestLocalStorageItem {
     string key;
     string value;
@@ -1717,9 +1720,9 @@ callback interface GuestLocalStorageDeadline {
 
 /// A profile database. Callers supply an origin from the authorized Host document.
 interface GuestLocalStorage {
-    [Throws=GuestLocalStorageError]
-    string stage_file(string origin, string file_id, string directory);
-    [Throws=GuestLocalStorageError]
+    [Throws=GuestFileError]
+    string stored_file_path(string origin, string file_id);
+    [Throws=GuestFileError]
     string file_operation(string origin, string document, string request);
     constructor(string path);
     [Name=new_split]

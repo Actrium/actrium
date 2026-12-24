@@ -77,7 +77,7 @@ internal sealed class ActrTabStorage : IDisposable
             var allowed = method switch
             {
                 "save" => action is "write" or "abort" or "finish",
-                "get" => action is "get" or "read" or "open",
+                "get" => action is "get" or "open",
                 _ => action == "remove"
             };
             if (!allowed) throw new InvalidDataException("Invalid file operation.");
@@ -88,7 +88,7 @@ internal sealed class ActrTabStorage : IDisposable
                 {
                     var register = RegisterPreview ?? throw new InvalidOperationException("No file preview registry.");
                     var id = command.RootElement.GetProperty("fileId").GetGuid();
-                    var path = (storage ??= OpenDatabase(storageDirectory)).StageFile(origin, id.ToString(), Path.GetTempPath());
+                    var path = (storage ??= OpenDatabase(storageDirectory)).StoredFilePath(origin, id.ToString());
                     return JsonSerializer.Serialize(JsonSerializer.Serialize(register(path)));
                 }
                 return JsonSerializer.Serialize((storage ??= OpenDatabase(storageDirectory))

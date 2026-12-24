@@ -54,8 +54,11 @@ final class GuestFileExportModule: NSObject {
         }
 
         DispatchQueue.main.async {
+            let stored = call.fileId.flatMap {
+                GuestFileImportModule.storedURL($0, tabId: tabId, reloadKey: call.reloadKey, windowId: windowId)
+            }
             guard let session = Self.owningSession(
-                tabId: tabId, windowId: windowId, reloadKey: call.reloadKey, reference: call.action == "reference"
+                tabId: tabId, windowId: windowId, reloadKey: call.reloadKey, reference: call.action == "reference" && stored == nil
             ) else {
                 reject("file_export_failed", GuestFileExportFailure.unavailable.localizedDescription, nil)
                 return
@@ -71,13 +74,17 @@ final class GuestFileExportModule: NSObject {
                 reject("file_export_failed", GuestFileExportFailure.unavailable.localizedDescription, nil)
                 return
             }
-            let staged: (directory: URL, fileURL: URL)
+            let staged: (directory: URL?, fileURL: URL)
             do {
-                guard let source = try Self.prepare(call, session, tabId, windowId) else {
-                    resolve(["saved": false])
-                    return
+                if let stored, call.action == "reference" {
+                    staged = (nil, stored)
+                } else {
+                    guard let source = try Self.prepare(call, session, tabId, windowId) else {
+                        resolve(["saved": false])
+                        return
+                    }
+                    staged = try Self.stage(source)
                 }
-                staged = try Self.stage(source)
             } catch {
                 let message = (error as? GuestExportSpool.Failure)?.localizedDescription ?? "Could not stage the file for export."
                 reject("file_export_failed", message, error as NSError)
@@ -290,7 +297,7 @@ final class GuestFileExportModule: NSObject {
 private final class GuestFileExportPicker: NSObject {
     fileprivate let windowId: UUID
     private let fileURL: URL
-    private let stagingDirectory: URL
+    private let stagingDirectory: URL?
     private let owningTab: () -> Bool
     private let invalidation: AnyPublisher<Void, Never>
     private weak var presenter: UIViewController?
@@ -300,7 +307,7 @@ private final class GuestFileExportPicker: NSObject {
     private var completion: ((Result<Bool, Error>) -> Void)?
 
     init(
-        windowId: UUID, fileURL: URL, stagingDirectory: URL,
+        windowId: UUID, fileURL: URL, stagingDirectory: URL?,
         owningTab: @escaping () -> Bool,
         invalidation: AnyPublisher<Void, Never>,
         presenter: UIViewController, completion: @escaping (Result<Bool, Error>) -> Void
@@ -347,7 +354,7 @@ private final class GuestFileExportPicker: NSObject {
         timeoutWorkItem = nil
         let picker = documentPicker
         documentPicker = nil
-        try? FileManager.default.removeItem(at: stagingDirectory)
+        if let stagingDirectory { try? FileManager.default.removeItem(at: stagingDirectory) }
         if dismiss {
             picker?.dismiss(animated: true)
         }

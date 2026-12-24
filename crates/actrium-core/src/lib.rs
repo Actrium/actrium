@@ -25,6 +25,7 @@ pub mod session;
 pub mod speech;
 
 pub use ffi::*;
+pub use guest_files::GuestFileError;
 pub use guest_local_storage::{
     GuestLocalStorage, GuestLocalStorageDeadline, GuestLocalStorageError, GuestLocalStorageItem,
     GuestLocalStorageMutation,

@@ -91,17 +91,15 @@ class GuestLocalStorage(
                         val action = input.getString("action")
                         require(when (operation) {
                             "save" -> action in setOf("write", "abort", "finish")
-                            "get" -> action == "get" || action == "read" || action == "open"
+                            "get" -> action == "get" || action == "open"
                             else -> action == "remove"
                         })
                         require(store.authorizedSignedOrigin(principal, publisherIdentity) == binding.origin)
                         if (action == "open") {
                             val registry = checkNotNull(importer)
                             val id = input.getString("fileId")
-                            val metadata = JSONObject(store.fileOperation(binding.origin, binding.document,
-                                JSONObject().put("action", "get").put("fileId", id).toString()))
-                            val staged = File(store.stageFile(binding.origin, id, appContext.cacheDir.absolutePath))
-                            quote(registry.registerStored(request, staged, metadata.getString("name"), metadata.getString("type")))
+                            val file = File(store.storedFilePath(binding.origin, id))
+                            quote(registry.registerStored(request, file))
                         } else {
                             store.fileOperation(binding.origin, binding.document, input.toString())
                         }

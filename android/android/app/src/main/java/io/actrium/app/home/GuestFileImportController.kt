@@ -21,7 +21,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.io.IOException
 import java.io.File
 import java.util.UUID
 
@@ -229,6 +228,9 @@ class GuestFileImportController(
         val source = requireCurrentReference(request, UUID.fromString(fileId))
         require(!source.isOriginal(uri)) { "Choose a different destination from the original file" }
     }
+
+    internal fun isStored(request: KeelCapabilityRequest, fileId: String): Boolean =
+        requireCurrentReference(request, UUID.fromString(fileId)).stored
 
     internal fun exportName(request: KeelCapabilityRequest, fileId: String): String =
         requireCurrentReference(request, UUID.fromString(fileId)).name
@@ -527,13 +529,8 @@ class GuestFileImportController(
         }
     }
 
-    internal fun registerStored(request: KeelCapabilityRequest, path: File, name: String, type: String): String {
-        val file = try {
-            GuestSelectedFile.stored(path, name, type)
-        } catch (error: Exception) {
-            if (!path.delete()) throw IOException("Failed to remove staged preview", error)
-            throw error
-        }
+    internal fun registerStored(request: KeelCapabilityRequest, path: File): String {
+        val file = GuestSelectedFile.stored(path)
         try {
             synchronized(registryLock) {
                 check(!closed) { "The browser closed" }

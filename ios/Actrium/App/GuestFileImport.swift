@@ -81,6 +81,7 @@ final class GuestFileImportModule: NSObject {
         let data: Data
         let thumbnail: Data?
         let canPreview: Bool
+        var storedURL: URL?
         var previewURL: URL?
         var interaction: UIDocumentInteractionController?
         var officeSource: GuestOfficePreview?
@@ -598,6 +599,22 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
+    static func registerStored(_ url: URL, data: Data, tabId: String, reloadKey: Int, windowId: String?) throws -> String {
+        guard cachedFiles.count < 64 else { throw GuestFileImportFailure.cacheFull }
+        let id = UUID()
+        cachedFiles[id] = CachedFile(tabId: tabId, windowId: windowId, reloadKey: reloadKey,
+            name: url.lastPathComponent, data: data, thumbnail: nil, canPreview: true, storedURL: url, previewURL: nil)
+        return id.uuidString
+    }
+
+    @MainActor
+    static func storedURL(_ id: UUID, tabId: String, reloadKey: Int, windowId: String?) -> URL? {
+        guard let file = cachedFiles[id], file.tabId == tabId, file.reloadKey == reloadKey,
+              file.windowId == windowId else { return nil }
+        return file.storedURL
+    }
+
+    @MainActor
     static func cache(
         _ files: [GuestImportedFile], tabId: String, reloadKey: Int, windowId: String?
     ) throws -> [[String: Any]] {
@@ -605,7 +622,7 @@ final class GuestFileImportModule: NSObject {
             file.tabId == tabId && file.windowId == windowId && file.reloadKey != reloadKey ? id : nil
         }
         stale.forEach(discard)
-        let used = cachedFiles.values.reduce(0) { $0 + $1.data.count }
+        let used = cachedFiles.values.reduce(0) { $0 + ($1.storedURL == nil ? $1.data.count : 0) }
         let added = files.reduce(0) { $0 + $1.data.count }
         guard files.count <= 64 - cachedFiles.count,
               added <= guestFileImportMaxReferenceBytes - used else {
@@ -768,7 +785,7 @@ final class GuestFileImportModule: NSObject {
         _ id: UUID, tabId: String, reloadKey: Int, windowId: String?
     ) throws -> Task<URL, Error> {
         let file = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
-        if let url = file.previewURL { return Task { url } }
+        if let url = file.storedURL ?? file.previewURL { return Task { url } }
         if let pending = file.preparation { return pending }
 
         // The file owns the write. A new placement may replace the player while the write is pending.
@@ -794,7 +811,7 @@ final class GuestFileImportModule: NSObject {
     ) throws -> URL {
         let file = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
         guard file.canPreview else { throw GuestFileImportFailure.notAnImage }
-        if let url = file.previewURL { return url }
+        if let url = file.storedURL ?? file.previewURL { return url }
 
         let url = try writePreview(id, name: file.name, data: file.data)
         cachedFiles[id]?.previewURL = url

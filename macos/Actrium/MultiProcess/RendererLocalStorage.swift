@@ -120,7 +120,7 @@ final class RendererLocalStorage {
             if call.operation == .fileGet, let input = call.value,
                let request = try JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: String],
                request["action"] == "open", let id = request["fileId"] {
-                let alias = try await openFile(id, document: document, tab: tabId, window: call.key, deadline: deadline)
+                let alias = try await openFile(id, document: document, tab: tabId, deadline: deadline)
                 let result = try JSONEncoder().encode(alias)
                 return GuestLocalStorageReply(id: call.id, value: String(decoding: result, as: UTF8.self))
             }
@@ -137,8 +137,10 @@ final class RendererLocalStorage {
             return GuestLocalStorageReply(id: call.id, error: "Too many pending local storage operations.")
         } catch GuestLocalStorageError.InvalidPublisher, GuestLocalStorageError.IdentityChanged {
             return GuestLocalStorageReply(id: call.id, error: "Local storage access was denied.")
-        } catch GuestLocalStorageError.QuotaExceeded(let message) {
+        } catch GuestLocalStorageError.QuotaExceeded(let message), GuestFileError.QuotaExceeded(let message) {
             return GuestLocalStorageReply(id: call.id, error: message, errorCode: .quotaExceeded)
+        } catch let error as GuestFileError {
+            return GuestLocalStorageReply(id: call.id, error: error.localizedDescription)
         } catch GuestLocalStorageError.Conflict(let message) {
             return GuestLocalStorageReply(id: call.id, error: message, errorCode: .conflict)
         } catch GuestLocalStorageError.InvalidKey(let message),
@@ -154,16 +156,15 @@ final class RendererLocalStorage {
         }
     }
 
-    private func openFile(_ id: String, document: Document, tab: UUID, window: String, deadline: UInt64) async throws -> String {
+    private func openFile(_ id: String, document: Document, tab: UUID, deadline: UInt64) async throws -> String {
         let path = try await databaseAccess.run(deadline: deadline) { store in
             guard try store.authorizedSignedOrigin(origin: document.principal, publisherIdentity: document.publisherIdentity) == document.origin else {
                 throw GuestLocalStorageError.InvalidPublisher(message: "The file storage identity changed.")
             }
-            return try store.stageFile(origin: document.origin, fileId: id, directory: FileManager.default.temporaryDirectory.path)
+            return try store.storedFilePath(origin: document.origin, fileId: id)
         }
         let url = URL(fileURLWithPath: path)
         guard documents[tab]?.id == document.id, let fileImport else {
-            try FileManager.default.removeItem(at: url)
             throw RendererLocalFile.Failure.unavailable
         }
         return try fileImport.registerStored(url, tabId: tab, reloadKey: document.reloadKey)

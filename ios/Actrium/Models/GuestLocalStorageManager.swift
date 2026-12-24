@@ -112,8 +112,10 @@ final class GuestLocalStorageManager {
             return GuestLocalStorageReply(id: call.id, error: "Too many pending local storage operations.")
         } catch GuestLocalStorageError.InvalidPublisher, GuestLocalStorageError.IdentityChanged {
             return GuestLocalStorageReply(id: call.id, error: "Local storage access was denied.")
-        } catch GuestLocalStorageError.QuotaExceeded(let message) {
+        } catch GuestLocalStorageError.QuotaExceeded(let message), GuestFileError.QuotaExceeded(let message) {
             return GuestLocalStorageReply(id: call.id, error: message, errorCode: .quotaExceeded)
+        } catch let error as GuestFileError {
+            return GuestLocalStorageReply(id: call.id, error: error.localizedDescription)
         } catch GuestLocalStorageError.Conflict(let message) {
             return GuestLocalStorageReply(id: call.id, error: message, errorCode: .conflict)
         } catch GuestLocalStorageError.InvalidKey(let message),
@@ -134,29 +136,15 @@ final class GuestLocalStorageManager {
             guard try store.authorizedSignedOrigin(origin: document.principal, publisherIdentity: document.publisherIdentity) == document.origin else {
                 throw GuestLocalStorageError.InvalidPublisher(message: "The file storage identity changed.")
             }
-            return try store.stageFile(origin: document.origin, fileId: id, directory: FileManager.default.temporaryDirectory.path)
+            return try store.storedFilePath(origin: document.origin, fileId: id)
         }
         let url = URL(fileURLWithPath: path)
-        let data = try await Task.detached {
-            do {
-                let bytes = try Data(contentsOf: url, options: .alwaysMapped)
-                try FileManager.default.removeItem(at: url)
-                return bytes
-            } catch {
-                if FileManager.default.fileExists(atPath: path) { try FileManager.default.removeItem(at: url) }
-                throw error
-            }
-        }.value
+        let data = try await Task.detached { try Data(contentsOf: url, options: .alwaysMapped) }.value
         guard documents[tab]?.id == document.id else {
             throw GuestLocalStorageError.InvalidValue(message: "The storage document changed.")
         }
-        let item = GuestImportedFile(name: url.lastPathComponent, data: data, thumbnail: nil, canPreview: true)
-        let files = try GuestFileImportModule.cache([item], tabId: tab.uuidString, reloadKey: document.reloadKey,
-                                                    windowId: window.isEmpty ? nil : window)
-        guard let alias = files.first?["fileId"] as? String else {
-            throw GuestLocalStorageError.InvalidValue(message: "File preview could not be prepared.")
-        }
-        return alias
+        return try GuestFileImportModule.registerStored(url, data: data, tabId: tab.uuidString,
+            reloadKey: document.reloadKey, windowId: window.isEmpty ? nil : window)
     }
 
     private func execute(_ call: GuestLocalStorageCall, origin: String, principal: String, publisherIdentity: String?, deadline: UInt64) async throws -> String? {

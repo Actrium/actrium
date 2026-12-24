@@ -598,9 +598,9 @@ public protocol GuestLocalStorageProtocol: AnyObject, Sendable {
 
     func setItem(origin: String, key: String, value: String) throws
 
-    func stageFile(origin: String, fileId: String, directory: String) throws  -> String
-
     func storageMigrationToken(origin: String, publisherIdentity: String) throws  -> String?
+
+    func storedFilePath(origin: String, fileId: String) throws  -> String
 
     func writeAuthorized(origin: String, principal: String, publisherIdentity: String, mutation: GuestLocalStorageMutation, deadline: GuestLocalStorageDeadline) throws
 
@@ -724,7 +724,7 @@ open func authorizedSignedOrigin(origin: String, publisherIdentity: String?)thro
 }
 
 open func fileOperation(origin: String, document: String, request: String)throws  -> String  {
-    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeGuestFileError_lift) {
     uniffi_actrium_core_fn_method_guestlocalstorage_file_operation(self.uniffiClonePointer(),
         FfiConverterString.lower(origin),
         FfiConverterString.lower(document),
@@ -801,21 +801,20 @@ open func setItem(origin: String, key: String, value: String)throws   {try rustC
 }
 }
 
-open func stageFile(origin: String, fileId: String, directory: String)throws  -> String  {
-    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
-    uniffi_actrium_core_fn_method_guestlocalstorage_stage_file(self.uniffiClonePointer(),
-        FfiConverterString.lower(origin),
-        FfiConverterString.lower(fileId),
-        FfiConverterString.lower(directory),$0
-    )
-})
-}
-
 open func storageMigrationToken(origin: String, publisherIdentity: String)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
     uniffi_actrium_core_fn_method_guestlocalstorage_storage_migration_token(self.uniffiClonePointer(),
         FfiConverterString.lower(origin),
         FfiConverterString.lower(publisherIdentity),$0
+    )
+})
+}
+
+open func storedFilePath(origin: String, fileId: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeGuestFileError_lift) {
+    uniffi_actrium_core_fn_method_guestlocalstorage_stored_file_path(self.uniffiClonePointer(),
+        FfiConverterString.lower(origin),
+        FfiConverterString.lower(fileId),$0
     )
 })
 }
@@ -8374,6 +8373,98 @@ extension CoreError: Foundation.LocalizedError {
 
 
 
+public enum GuestFileError: Swift.Error {
+
+
+
+    case Invalid(message: String)
+
+    case QuotaExceeded(message: String)
+
+    case Io(message: String)
+
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGuestFileError: FfiConverterRustBuffer {
+    typealias SwiftType = GuestFileError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GuestFileError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+
+
+
+        case 1: return .Invalid(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
+        case 2: return .QuotaExceeded(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
+        case 3: return .Io(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GuestFileError, into buf: inout [UInt8]) {
+        switch value {
+
+
+
+
+        case .Invalid(_ /* message is ignored*/):
+            writeInt(&buf, Int32(1))
+        case .QuotaExceeded(_ /* message is ignored*/):
+            writeInt(&buf, Int32(2))
+        case .Io(_ /* message is ignored*/):
+            writeInt(&buf, Int32(3))
+
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGuestFileError_lift(_ buf: RustBuffer) throws -> GuestFileError {
+    return try FfiConverterTypeGuestFileError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGuestFileError_lower(_ value: GuestFileError) -> RustBuffer {
+    return FfiConverterTypeGuestFileError.lower(value)
+}
+
+
+extension GuestFileError: Equatable, Hashable {}
+
+
+
+
+extension GuestFileError: Foundation.LocalizedError {
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+}
+
+
+
+
+
 public enum GuestLocalStorageError: Swift.Error {
 
 
@@ -12953,7 +13044,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_authorized_signed_origin() != 27590) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_actrium_core_checksum_method_guestlocalstorage_file_operation() != 23322) {
+    if (uniffi_actrium_core_checksum_method_guestlocalstorage_file_operation() != 4386) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_get_item() != 63346) {
@@ -12977,10 +13068,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_set_item() != 45632) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_actrium_core_checksum_method_guestlocalstorage_stage_file() != 7956) {
+    if (uniffi_actrium_core_checksum_method_guestlocalstorage_storage_migration_token() != 44068) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_actrium_core_checksum_method_guestlocalstorage_storage_migration_token() != 44068) {
+    if (uniffi_actrium_core_checksum_method_guestlocalstorage_stored_file_path() != 53196) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_write_authorized() != 37044) {

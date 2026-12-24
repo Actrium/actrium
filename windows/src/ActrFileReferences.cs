@@ -39,19 +39,11 @@ internal sealed class ActrFileReferences : IDisposable
 
     internal Guid RegisterStored(string path)
     {
-        try
+        lock (gate)
         {
-            lock (gate)
-            {
-                var info = Select([path])[0];
-                files[info.FileId].Stored = true;
-                return info.FileId;
-            }
-        }
-        catch
-        {
-            File.Delete(path);
-            throw;
+            var info = Select([path])[0];
+            files[info.FileId].Stored = true;
+            return info.FileId;
         }
     }
 
@@ -236,7 +228,7 @@ internal sealed class ActrFileReferences : IDisposable
     {
         file.Removed = true;
         if (file.Uses == 0)
-            file.Close();
+            file.Handle.Dispose();
     }
 
     private void ReleaseOperation(SelectedFile file)
@@ -244,7 +236,7 @@ internal sealed class ActrFileReferences : IDisposable
         lock (gate)
         {
             if (--file.Uses == 0 && file.Removed)
-                file.Close();
+                file.Handle.Dispose();
             operations--;
             GlobalOperations.Release();
         }
@@ -275,11 +267,6 @@ internal sealed class ActrFileReferences : IDisposable
         internal int Uses { get; set; }
         internal bool Removed { get; set; }
         internal bool Stored { get; set; }
-        internal void Close()
-        {
-            Handle.Dispose();
-            if (Stored) File.Delete(OriginalPath);
-        }
 
         internal void CheckUnchanged()
         {

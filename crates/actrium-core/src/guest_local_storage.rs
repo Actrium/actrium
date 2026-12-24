@@ -132,6 +132,10 @@ impl GuestLocalStorageMutation {
 }
 
 impl GuestLocalStorage {
+    pub(crate) fn profile_directory(&self) -> std::io::Result<&std::path::Path> {
+        self.path.parent().ok_or_else(|| std::io::Error::other("Missing profile directory"))
+    }
+
     pub fn new(path: String) -> Self {
         Self {
             path: path.into(),

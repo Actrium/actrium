@@ -76,7 +76,7 @@ public struct GuestLocalStorageCall: Codable, Sendable {
                   let action = request["action"] as? String else { return false }
             switch method {
             case "save": return ["write", "finish", "abort"].contains(action)
-            case "get": return ["get", "read", "open"].contains(action)
+            case "get": return ["get", "open"].contains(action)
             default: return action == "remove"
             }
         }

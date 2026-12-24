@@ -24,10 +24,10 @@ nonisolated final class RendererLocalFile: Sendable {
     private let modificationSeconds: Int
     private let modificationNanoseconds: Int
 
-    private let temporary: Bool
+    let stored: Bool
 
-    init(url: URL, type: UTType? = nil, temporary: Bool = false) throws {
-        self.temporary = temporary
+    init(url: URL, type: UTType? = nil, stored: Bool = false) throws {
+        self.stored = stored
         let scoped = url.startAccessingSecurityScopedResource()
         var opened = false
         defer { if scoped && !opened { url.stopAccessingSecurityScopedResource() } }
@@ -51,10 +51,6 @@ nonisolated final class RendererLocalFile: Sendable {
 
     deinit {
         close(descriptor)
-        if temporary {
-            do { try FileManager.default.removeItem(at: selectedURL) }
-            catch { NSLog("Could not release stored preview: %@", error.localizedDescription) }
-        }
         scopedURL?.stopAccessingSecurityScopedResource()
     }
 

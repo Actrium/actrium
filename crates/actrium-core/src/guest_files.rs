@@ -1,19 +1,31 @@
-use crate::{GuestLocalStorage, GuestLocalStorageError as Error};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use rusqlite::{Transaction, TransactionBehavior, params};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use crate::GuestLocalStorage;
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use uuid::Uuid;
 
 const MAX_FILE: u64 = 256 * 1024 * 1024;
 const MAX_ORIGIN: u64 = 1024 * 1024 * 1024;
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS guest_files(
-              id TEXT PRIMARY KEY, origin TEXT NOT NULL, pending TEXT, size INTEGER NOT NULL,
-              name TEXT, mime TEXT, touched INTEGER NOT NULL, UNIQUE(origin,pending));
-              CREATE TABLE IF NOT EXISTS guest_chunks(
-              id TEXT NOT NULL, pos INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(id,pos)) WITHOUT ROWID;
-              CREATE TRIGGER IF NOT EXISTS delete_guest_chunks AFTER DELETE ON guest_files
-              BEGIN DELETE FROM guest_chunks WHERE id=OLD.id; END;";
+const STALE: Duration = Duration::from_secs(3600);
+#[derive(Debug, thiserror::Error)]
+pub enum GuestFileError {
+    #[error("Invalid file or transfer")]
+    Invalid,
+    #[error("Guest file storage quota exceeded")]
+    QuotaExceeded,
+    #[error("Guest file operation failed: {0}")]
+    Io(#[from] io::Error),
+}
+use GuestFileError as Error;
+type Result<T> = std::result::Result<T, Error>;
 
 const CHUNK: usize = 256 * 1024;
 
@@ -41,86 +53,113 @@ enum Request {
     Get {
         file_id: Uuid,
     },
-    Read {
-        file_id: Uuid,
-        offset: u64,
-    },
     Remove {
         file_id: Uuid,
     },
 }
 
-fn io_error(error: std::io::Error) -> Error {
-    Error::DatabaseFailure(format!("Guest preview staging failed: {error}"))
-}
-
-fn invalid() -> Error {
-    Error::DatabaseFailure("Invalid or unavailable Guest file".into())
-}
-fn db(error: rusqlite::Error) -> Error {
-    Error::DatabaseFailure(format!("Guest file storage: {error}"))
-}
-
-fn copy_chunks(
-    tx: &Transaction<'_>,
-    id: String,
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Metadata {
+    file_id: Uuid,
+    name: String,
     size: u64,
-    file: &mut impl std::io::Write,
-) -> Result<(), Error> {
-    let mut query = tx
-        .prepare("SELECT data FROM guest_chunks WHERE id=?1 ORDER BY pos")
-        .map_err(db)?;
-    let mut rows = query.query([id]).map_err(db)?;
-    let mut total = 0;
-    while let Some(row) = rows.next().map_err(db)? {
-        let data: Vec<u8> = row.get(0).map_err(db)?;
-        file.write_all(&data).map_err(io_error)?;
-        total += data.len() as u64;
+    r#type: String,
+}
+
+fn digest(value: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(value.as_bytes()))
+}
+
+fn directory(path: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    match builder.create(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.symlink_metadata()?.is_dir() => {
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
     }
-    if total != size {
-        return Err(invalid());
+}
+
+fn regular(path: &Path) -> Result<fs::Metadata> {
+    let info = path.symlink_metadata()?;
+    if !info.is_file() {
+        return Err(Error::Invalid);
     }
-    file.flush().map_err(io_error)
+    Ok(info)
+}
+
+fn valid_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 255
+        || name.ends_with([' ', '.'])
+        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !matches!(
+            stem.as_bytes(),
+            [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+        )
+}
+
+struct Files {
+    tmp: PathBuf,
+    files: PathBuf,
+    _lock: File,
 }
 
 impl GuestLocalStorage {
-    /// Only the native Host supplies the staging directory. Never accept a Guest path.
-    pub fn stage_file(
-        &self,
-        origin: String,
-        file_id: String,
-        directory: String,
-    ) -> Result<String, Error> {
-        let id = Uuid::parse_str(&file_id)
-            .map_err(|_| invalid())?
-            .to_string();
-        self.with_connection(|conn| {
-            let tx = conn.transaction().map_err(db)?;
-            let (name, size): (String, u64) = tx.query_row(
-                "SELECT name, size FROM guest_files WHERE id=?1 AND origin=?2 AND pending IS NULL",
-                params![id, origin], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).map_err(db)?;
-            let suffix = name.rsplit_once('.').map_or("", |(_, ext)| ext);
-            let mut path = std::path::PathBuf::from(directory).join(Uuid::new_v4().to_string());
-            if suffix.len() <= 12 && suffix.bytes().all(|c| c.is_ascii_alphanumeric()) {
-                path.set_extension(suffix);
-            }
-            let mut options = std::fs::OpenOptions::new();
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let mut file = options
-                .create_new(true)
-                .write(true)
-                .open(&path)
-                .map_err(io_error)?;
-            let result = copy_chunks(&tx, id, size, &mut file);
-            drop(file);
-            if result.is_err() {
-                std::fs::remove_file(&path).map_err(io_error)?;
-            }
-            result?;
-            Ok(path.to_string_lossy().into_owned())
+    // Only the verified profile location is shared with key-value storage.
+    fn files(&self, origin: &str) -> Result<Files> {
+        if origin.is_empty() || !self.profile_directory()?.is_absolute() {
+            return Err(Error::Invalid);
+        }
+        let base = self.profile_directory()?.join("GuestStorage");
+        directory(&base)?;
+        let root = base.join(digest(origin));
+        directory(&root)?;
+        let lock_path = root.join("lock");
+        if lock_path.try_exists()? {
+            regular(&lock_path)?;
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)?;
+        lock.lock()?;
+        let tmp = root.join("tmp");
+        let files = root.join("files");
+        directory(&tmp)?;
+        directory(&files)?;
+        Ok(Files {
+            tmp,
+            files,
+            _lock: lock,
         })
+    }
+
+    /// Native-only resolution. The path never crosses the Guest boundary.
+    pub fn stored_file_path(&self, origin: String, file_id: String) -> Result<String> {
+        let id = Uuid::parse_str(&file_id).map_err(|_| Error::Invalid)?;
+        let files = self.files(&origin)?;
+        let (_, path) = files.resolve(id)?;
+        path.into_os_string()
+            .into_string()
+            .map_err(|_| Error::Invalid)
     }
 
     pub fn file_operation(
@@ -128,190 +167,162 @@ impl GuestLocalStorage {
         origin: String,
         document: String,
         request: String,
-    ) -> Result<String, Error> {
-        if origin.is_empty() || document.is_empty() || request.len() > 360_000 {
-            return Err(invalid());
+    ) -> Result<String> {
+        if document.is_empty() || request.len() > 360_000 {
+            return Err(Error::Invalid);
         }
-        let op: Request = serde_json::from_str(&request).map_err(|_| invalid())?;
-        self.with_connection(|conn| {
-            let behavior = if matches!(op, Request::Get { .. } | Request::Read { .. }) {
-                TransactionBehavior::Deferred
-            } else {
-                TransactionBehavior::Immediate
-            };
-            let tx = conn.transaction_with_behavior(behavior).map_err(db)?;
-            if matches!(
-                op,
-                Request::Write { offset: 0, .. }
-                    | Request::Finish { offset: 0, .. }
-                    | Request::Abort { .. }
-                    | Request::Remove { .. }
-            ) {
-                tx.execute_batch(SCHEMA).map_err(db)?;
-            }
-            let result = Files {
-                tx: &tx,
-                origin: &origin,
-                document: &document,
-            }
-            .apply(op)?;
-            tx.commit().map_err(db)?;
-            Ok(result.to_string())
-        })
+        let op = serde_json::from_str(&request).map_err(|_| Error::Invalid)?;
+        let files = self.files(&origin)?;
+        Ok(files.apply(op, &digest(&document))?.to_string())
     }
 }
 
-struct Files<'a> {
-    tx: &'a Transaction<'a>,
-    origin: &'a str,
-    document: &'a str,
-}
-
-impl Files<'_> {
-    fn apply(&self, op: Request) -> Result<Value, Error> {
+impl Files {
+    fn apply(&self, op: Request, document: &str) -> Result<Value> {
+        let pending = |transfer: u64| self.tmp.join(format!("{document}-{transfer}"));
         match op {
             Request::Write {
                 transfer,
                 offset,
                 base64,
             } => {
-                self.write(transfer, offset, base64)?;
+                let bytes = STANDARD.decode(base64).map_err(|_| Error::Invalid)?;
+                if transfer == 0 || bytes.is_empty() || bytes.len() > CHUNK {
+                    return Err(Error::Invalid);
+                }
+                self.write(&pending(transfer), offset, &bytes)?;
             }
             Request::Finish {
                 transfer,
                 offset,
                 name,
                 r#type,
-            } => return self.finish(transfer, offset, name, r#type),
-            Request::Abort { transfer } => {
-                self.tx
-                    .execute(
-                        "DELETE FROM guest_files WHERE origin=?1 AND pending=?2",
-                        params![self.origin, format!("{}:{transfer}", self.document)],
-                    )
-                    .map_err(db)?;
+            } => {
+                if transfer == 0
+                    || !valid_name(&name)
+                    || r#type.len() > 255
+                    || r#type.chars().any(char::is_control)
+                {
+                    return Err(Error::Invalid);
+                }
+                let meta = Metadata {
+                    file_id: Uuid::new_v4(),
+                    name,
+                    size: offset,
+                    r#type,
+                };
+                return self.finish(&pending(transfer), meta);
             }
-            Request::Get { file_id } => return self.get(file_id.to_string()),
-            Request::Read { file_id, offset } => {
-                let data: Vec<u8> = self
-                    .tx
-                    .query_row(
-                        "SELECT data FROM guest_chunks JOIN guest_files USING(id)
-                    WHERE origin=?1 AND pending IS NULL AND id=?2 AND pos=?3",
-                        params![self.origin, file_id.to_string(), offset],
-                        |r| r.get(0),
-                    )
-                    .map_err(db)?;
-                return Ok(Value::String(STANDARD.encode(data)));
+            Request::Abort { transfer } => discard(&pending(transfer))?,
+            Request::Get { file_id } => {
+                return serde_json::to_value(self.resolve(file_id)?.0).map_err(|_| Error::Invalid);
             }
-            Request::Remove { file_id } => {
-                self.tx
-                    .execute(
-                        "DELETE FROM guest_files WHERE origin=?1 AND id=?2 AND pending IS NULL",
-                        params![self.origin, file_id.to_string()],
-                    )
-                    .map_err(db)?;
-            }
+            Request::Remove { file_id } => discard(&self.files.join(file_id.to_string()))?,
         }
         Ok(Value::Null)
     }
 
-    fn write(&self, transfer: u64, offset: u64, base64: String) -> Result<(), Error> {
-        let bytes = STANDARD.decode(base64).map_err(|_| invalid())?;
-        if bytes.is_empty() || bytes.len() > CHUNK {
-            return Err(invalid());
+    fn resolve(&self, id: Uuid) -> Result<(Metadata, PathBuf)> {
+        let dir = self.files.join(id.to_string());
+        let info = dir.join("metadata.json");
+        if !dir.symlink_metadata()?.is_dir() || regular(&info)?.len() > 4096 {
+            return Err(Error::Invalid);
         }
-        let id = self.transfer(transfer, offset, bytes.len() as u64)?;
-        self.tx
-            .execute(
-                "INSERT INTO guest_chunks VALUES(?1,?2,?3)",
-                params![id, offset, bytes],
-            )
-            .map_err(db)?;
+        let meta: Metadata =
+            serde_json::from_slice(&fs::read(info)?).map_err(|_| Error::Invalid)?;
+        let content = dir.join("content");
+        if meta.file_id != id || !valid_name(&meta.name) || !content.symlink_metadata()?.is_dir() {
+            return Err(Error::Invalid);
+        }
+        let path = content.join(&meta.name);
+        if regular(&path)?.len() != meta.size {
+            return Err(Error::Invalid);
+        }
+        Ok((meta, path))
+    }
+
+    fn used(&self, starting: bool) -> Result<u64> {
+        let mut total = 0;
+        for item in fs::read_dir(&self.files)? {
+            let entry = item?;
+            if !entry.file_type()?.is_dir() {
+                return Err(Error::Invalid);
+            }
+            let content = entry.path().join("content");
+            if !content.symlink_metadata()?.is_dir() {
+                return Err(Error::Invalid);
+            }
+            for file in fs::read_dir(content)? {
+                total += regular(&file?.path())?.len();
+            }
+        }
+        for entry in fs::read_dir(&self.tmp)? {
+            let dir = entry?.path();
+            let info = dir.symlink_metadata()?;
+            if !info.is_dir() {
+                return Err(Error::Invalid);
+            }
+            let part = dir.join("part");
+            let modified = if part.try_exists()? {
+                regular(&part)?.modified()?
+            } else {
+                info.modified()?
+            };
+            if starting && modified.elapsed().is_ok_and(|age| age > STALE) {
+                discard(&dir)?;
+                continue;
+            }
+            if part.try_exists()? {
+                total += regular(&part)?.len();
+            }
+        }
+        Ok(total)
+    }
+
+    fn write(&self, dir: &Path, offset: u64, bytes: &[u8]) -> Result<()> {
+        let len = bytes.len() as u64;
+        if offset > MAX_FILE - len || self.used(offset == 0)? > MAX_ORIGIN - len {
+            return Err(Error::QuotaExceeded);
+        }
+        let part = dir.join("part");
+        if offset == 0 {
+            fs::create_dir(dir)?;
+            let mut file = File::create_new(part)?;
+            file.write_all(bytes)?;
+        } else {
+            if !dir.symlink_metadata()?.is_dir() || regular(&part)?.len() != offset {
+                return Err(Error::Invalid);
+            }
+            OpenOptions::new()
+                .append(true)
+                .open(part)?
+                .write_all(bytes)?;
+        }
         Ok(())
     }
 
-    fn finish(
-        &self,
-        transfer: u64,
-        offset: u64,
-        name: String,
-        r#type: String,
-    ) -> Result<Value, Error> {
-        if name.is_empty()
-            || name.len() > 255
-            || name == "."
-            || name == ".."
-            || name.contains(['/', '\\'])
-            || r#type.len() > 255
-            || name.chars().chain(r#type.chars()).any(char::is_control)
-        {
-            return Err(invalid());
+    // Publish the file and metadata together with a same-volume rename.
+    fn finish(&self, dir: &Path, meta: Metadata) -> Result<Value> {
+        let part = dir.join("part");
+        if meta.size == 0 {
+            self.write(dir, 0, &[])?;
         }
-        let id = self.transfer(transfer, offset, 0)?;
-        self.tx
-            .execute(
-                "UPDATE guest_files SET pending=NULL,name=?2,mime=?3 WHERE id=?1",
-                params![id, name, r#type],
-            )
-            .map_err(db)?;
-        self.get(id)
+        if !dir.symlink_metadata()?.is_dir() || regular(&part)?.len() != meta.size {
+            return Err(Error::Invalid);
+        }
+        let content = dir.join("content");
+        fs::create_dir(&content)?;
+        let value = serde_json::to_value(&meta).map_err(|_| Error::Invalid)?;
+        File::create_new(dir.join("metadata.json"))?.write_all(value.to_string().as_bytes())?;
+        fs::rename(&part, content.join(&meta.name))?;
+        fs::rename(dir, self.files.join(meta.file_id.to_string()))?;
+        Ok(value)
     }
+}
 
-    fn get(&self, id: String) -> Result<Value, Error> {
-        self.tx.query_row(
-            "SELECT name,mime,size FROM guest_files WHERE id=?1 AND origin=?2 AND pending IS NULL",
-            params![id, self.origin], |row| Ok(json!({
-                "fileId": id, "name": row.get::<_,String>(0)?,
-                "type": row.get::<_,String>(1)?, "size": row.get::<_,u64>(2)?
-            })),
-        ).map_err(db)
-    }
-
-    fn transfer(&self, transfer: u64, offset: u64, length: u64) -> Result<String, Error> {
-        if transfer == 0 {
-            return Err(invalid());
-        }
-        if offset > MAX_FILE - length {
-            return Err(Error::QuotaExceeded);
-        }
-        let key = format!("{}:{transfer}", self.document);
-        if offset == 0 {
-            self.tx.execute(
-                "DELETE FROM guest_files WHERE origin=?1 AND pending IS NOT NULL AND touched<unixepoch()-3600",
-                [self.origin],
-            ).map_err(db)?;
-            self.tx.execute("INSERT INTO guest_files(id,origin,pending,size,touched) VALUES(?1,?2,?3,0,unixepoch())",
-                params![Uuid::new_v4().to_string(),self.origin,key]).map_err(db)?;
-        }
-        let (id, size): (String, u64) = self
-            .tx
-            .query_row(
-                "SELECT id,size FROM guest_files WHERE origin=?1 AND pending=?2",
-                params![self.origin, key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(db)?;
-        if size != offset {
-            return Err(invalid());
-        }
-        let used: u64 = self
-            .tx
-            .query_row(
-                "SELECT SUM(size) FROM guest_files WHERE origin=?1",
-                [self.origin],
-                |r| r.get(0),
-            )
-            .map_err(db)?;
-        if used > MAX_ORIGIN - length {
-            return Err(Error::QuotaExceeded);
-        }
-        self.tx
-            .execute(
-                "UPDATE guest_files SET size=?2,touched=unixepoch() WHERE id=?1",
-                params![id, size + length],
-            )
-            .map_err(db)?;
-        Ok(id)
+fn discard(path: &Path) -> Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => Ok(result?),
     }
 }

@@ -1051,7 +1051,11 @@ final class RendererProcessPool: ObservableObject {
             let reply = await fileExport.reply(to: call, tabId: tabId, selectedFile: { id in
                 try self.fileImport.file(id, tabId: tabId, reloadKey: call.reloadKey)
             }) { reloadKey in
-                guard self.worker(for: tabId) === worker, call.action != "reference" || self.fileImportWindow?(tabId, reloadKey) != nil else { return nil }
+                guard self.worker(for: tabId) === worker else { return nil }
+                if let id = call.fileId, call.action == "reference" {
+                    guard let file = try? self.fileImport.file(id, tabId: tabId, reloadKey: reloadKey),
+                          file.stored || self.fileImportWindow?(tabId, reloadKey) != nil else { return nil }
+                }
                 return self.fileExportWindow?(tabId, reloadKey)
             }
             guard self.worker(for: tabId) === worker else { return }

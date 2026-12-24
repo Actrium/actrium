@@ -381,12 +381,7 @@ final class RendererFileImport {
     }
 
     func registerStored(_ url: URL, tabId: UUID, reloadKey: Int) throws -> String {
-        let file: RendererLocalFile
-        do { file = try RendererLocalFile(url: url, temporary: true) }
-        catch {
-            try FileManager.default.removeItem(at: url)
-            throw error
-        }
+        let file = try RendererLocalFile(url: url, stored: true)
         try register([file], tabId: tabId, reloadKey: reloadKey)
         return file.reference.fileId.uuidString
     }
