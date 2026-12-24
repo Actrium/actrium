@@ -203,16 +203,14 @@ internal static partial class Program
         CheckLibrary(!initial.SequenceEqual(first), "Tab should move focus into history.");
         // Restoring the first control could mask a fallback to first-control navigation.
         PressTab();
-        var tabbed = await FrameAsync();
-        CheckLibrary(!first.SequenceEqual(tabbed) && !initial.SequenceEqual(tabbed), "Tab did not advance in history.");
-        await RoundTripAsync();
-        // Verify restored input focus by using it. Text rendering can vary between captures.
+        // The search field has no focus ring. Type before Overview and submit after restoring focus.
         var session = Value(history, "LibraryContent")!;
         const uint WmChar = 0x0102;
         foreach (var character in "visit 0")
             SendMessage(GetFocus(), WmChar, character, 1);
         await Task.Delay(500);
         CheckLibrary(LibraryItems(session).Length == 200, "Typing should not filter before Enter.");
+        await RoundTripAsync();
         SendMessage(GetFocus(), WmChar, '\r', 1);
         await WaitForAsync(() => LibraryItems(session).Length == 1, "Restored search field did not submit on Enter.");
         PressTab();
