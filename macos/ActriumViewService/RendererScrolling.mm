@@ -92,7 +92,9 @@ BOOL ActriumScrollRendererContent(NSView *hitView, NSPoint delta)
     NSRect bounds = clip.bounds;
     bounds.origin.x -= delta.x;
     bounds.origin.y -= delta.y;
-    [clip scrollToPoint:[clip constrainBoundsRect:bounds].origin];
+    NSPoint target = [clip constrainBoundsRect:bounds].origin;
+    if (NSEqualPoints(target, clip.bounds.origin)) return NO;
+    [clip scrollToPoint:target];
     [scrollView reflectScrolledClipView:clip];
     return YES;
 }

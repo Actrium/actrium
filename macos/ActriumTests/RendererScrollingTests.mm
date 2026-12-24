@@ -1,4 +1,6 @@
 #import <XCTest/XCTest.h>
+#import <React/RCTParagraphComponentView.h>
+#import <react/renderer/components/text/ParagraphShadowNode.h>
 #import <React/RCTScrollViewComponentView.h>
 #import <react/renderer/components/scrollview/ScrollViewShadowNode.h>
 
@@ -89,11 +91,72 @@ using namespace facebook::react;
     NSPoint pointer = NSMakePoint(40, 100);
     NSView *document = list.scrollView.documentView;
     for (NSNumber *delta in @[@0, @(-120), @45]) {
-        XCTAssertTrue(ActriumScrollRendererContent(list, NSMakePoint(0, delta.doubleValue)));
+        XCTAssertEqual(ActriumScrollRendererContent(list, NSMakePoint(0, delta.doubleValue)), delta.doubleValue != 0);
         NSPoint nativePoint = [document convertPoint:pointer fromView:list];
         XCTAssertEqualWithAccuracy(pointer.y + list.reportedOffset.y, nativePoint.y, 0.01);
     }
     [window close];
+}
+
+- (void)testWheelSkipsClampedMovesAndAcceptsReversal
+{
+    RCTScrollViewComponentView *list = [[RCTScrollViewComponentView alloc] initWithFrame:NSZeroRect];
+    NSWindow *window = [self mountList:list];
+    XCTAssertFalse(ActriumScrollRendererContent(list, NSMakePoint(0, 40)));
+    XCTAssertTrue(ActriumScrollRendererContent(list, NSMakePoint(0, -400)));
+    XCTAssertFalse(ActriumScrollRendererContent(list, NSMakePoint(0, -40)));
+    XCTAssertTrue(ActriumScrollRendererContent(list, NSMakePoint(0, 10)));
+    XCTAssertEqual(NSMinY(list.scrollView.contentView.bounds), 290);
+    [window close];
+}
+
+- (void)testParagraphReusesRenderedContentsUntilTextOrSizeChanges
+{
+    RCTParagraphComponentView *paragraph = [[RCTParagraphComponentView alloc] initWithFrame:NSZeroRect];
+    auto manager = std::make_shared<TextLayoutManager>(std::make_shared<ContextContainer>());
+    auto setText = [&](const char *text) {
+        auto data = std::make_shared<ParagraphState>();
+        data->layoutManager = manager;
+        AttributedString::Fragment fragment;
+        fragment.string = text;
+        fragment.textAttributes = TextAttributes::defaultTextAttributes();
+        data->attributedString.appendFragment(std::move(fragment));
+        auto state = std::make_shared<ParagraphShadowNode::ConcreteState>(data, ShadowNodeFamily::Weak{});
+        [paragraph updateState:state oldState:nullptr];
+    };
+    LayoutMetrics metrics = {};
+    metrics.frame = {{0, 0}, {200, 40}};
+    [paragraph updateLayoutMetrics:metrics oldLayoutMetrics:EmptyLayoutMetrics];
+    NSView *text = paragraph.contentView;
+    text.wantsLayer = YES;
+    text.frame = NSMakeRect(0, 0, 200, 40);
+    setText("First paragraph");
+    XCTAssertTrue(text.wantsUpdateLayer);
+    [text updateLayer];
+    id first = text.layer.contents;
+    XCTAssertNotNil(first);
+    [text updateLayer];
+    XCTAssertEqual(first, text.layer.contents);
+    setText("Changed paragraph");
+    [text updateLayer];
+    id changed = text.layer.contents;
+    XCTAssertNotNil(changed);
+    XCTAssertNotEqual(first, changed);
+    text.frame = NSMakeRect(0, 0, 160, 40);
+    [text updateLayer];
+    XCTAssertNotEqual(changed, text.layer.contents);
+    id resized = text.layer.contents;
+    [text viewDidChangeEffectiveAppearance];
+    [text updateLayer];
+    XCTAssertNotEqual(resized, text.layer.contents);
+    id themed = text.layer.contents;
+    [text viewDidChangeBackingProperties];
+    [text updateLayer];
+    XCTAssertNotEqual(themed, text.layer.contents);
+    text.frame = NSMakeRect(0, 0, 2048, 4096);
+    XCTAssertFalse(text.wantsUpdateLayer);
+    [paragraph prepareForRecycle];
+    XCTAssertNil(text.layer.contents);
 }
 
 - (void)testNestedScrollingPublishesBothOffsetsForTheSameMousePosition

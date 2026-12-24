@@ -63,6 +63,31 @@ struct RendererMouseTrackingRegression {
         checkHoverTransitions()
         checkScrollbarTracking(.legacy)
         checkScrollbarTracking(.overlay)
+        checkScrollFrames()
+    }
+
+    @MainActor
+    private static func checkScrollFrames() {
+        _ = NSApplication.shared
+        guard NSScreen.main != nil else { return }
+        var frames: [[CGFloat]] = []
+        let scroll = RendererScrollFrames { events in
+            frames.append(events.map { $0.delta.y })
+        }
+        for y: CGFloat in [-20, -10, 5] {
+            scroll.enqueue(at: .zero, delta: NSPoint(x: 0, y: y))
+        }
+        precondition(frames.isEmpty)
+        scroll.drain()
+        scroll.drain()
+        precondition(frames == [[-20, -10, 5]], "Preserve reversals at the scroll limit")
+        scroll.enqueue(at: .zero, delta: NSPoint(x: 0, y: 7))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        precondition(frames.last == [7], "Deliver the final wheel event without another input")
+        scroll.enqueue(at: .zero, delta: NSPoint(x: 0, y: 10))
+        scroll.cancel()
+        scroll.drain()
+        precondition(frames.count == 2)
     }
 
     @MainActor
