@@ -290,6 +290,9 @@ class BrowserViewModel: ObservableObject {
         }
         // ACTR Discovery enumerates every open tab to build its Realm list.
         RealmServiceBindings.shared.openTabs = { BrowserViewModel.liveInstances.allObjects.flatMap(\.tabs) }
+        RealmServiceBindings.shared.topologyHandler = { tabId, bindingId in
+            RealmService.topologyChanged(tabId: tabId.uuidString, bindingId: bindingId.uuidString)
+        }
 
         // First, try to load persisted tabs
         loadPersistedTabGroups()
@@ -2897,7 +2900,9 @@ extension BrowserViewModel {
         // `about:` system pages never go through resolveAddress (which requires
         // a host) or fall back to global search. Unknown about: URLs are rejected.
         if trimmed.lowercased().hasPrefix("about:") {
-            guard let systemType = SystemTabType.from(input: trimmed) else { return }
+            guard let parsedURL = URL(string: trimmed),
+                  let systemType = SystemTabType.from(url: parsedURL) else { return }
+            let targetURL = systemType.canonicalURL(from: parsedURL)
             guard systemType.isTabBacked else {
                 // Overlay-backed pages (Settings, Global Search) keep the
                 // current tab intact and never enter its navigation stack.
@@ -2917,10 +2922,14 @@ extension BrowserViewModel {
                 return
             }
             if let tabId = currentTabId {
-                recordVisitedURL(systemType.aboutURL, for: tabId)
-                navigateCurrentTabToSystemPage(systemType, tabId: tabId)
+                recordVisitedURL(targetURL, for: tabId)
+                navigateCurrentTabToSystemPage(systemType, url: targetURL, tabId: tabId)
             } else {
-                openSystemTab(systemType)
+                let newTab = openSystemTab(systemType)
+                if targetURL != systemType.aboutURL {
+                    recordVisitedURL(targetURL, for: newTab.id)
+                    navigateCurrentTabToSystemPage(systemType, url: targetURL, tabId: newTab.id)
+                }
             }
             return
         }
@@ -3138,7 +3147,8 @@ extension BrowserViewModel {
             // the current index untouched if a stale entry is encountered.
             guard systemType.isTabBacked else { return }
             tabNavigationIndex[tabId] = index
-            navigateCurrentTabToSystemPage(systemType, tabId: tabId)
+            let targetURL = systemType.canonicalURL(from: url)
+            navigateCurrentTabToSystemPage(systemType, url: targetURL, tabId: tabId)
             return
         }
         tabNavigationIndex[tabId] = index
@@ -3161,13 +3171,25 @@ extension BrowserViewModel {
         scheduleSaveTabs()
     }
 
+    func canOpenDiscovery(for tab: Tab?) -> Bool {
+        tab?.url?.scheme?.lowercased() == "actr"
+    }
+
+    func openDiscovery(for sourceTabId: UUID) {
+        guard let tab = currentTab, tab.id == sourceTabId, canOpenDiscovery(for: tab) else { return }
+        let newTab = addNewTab()
+        let discoveryURL = URL(string: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(sourceTabId.uuidString)")!
+        recordVisitedURL(discoveryURL, for: newTab.id)
+        navigateCurrentTabToSystemPage(.actrDiscovery, url: discoveryURL, tabId: newTab.id)
+    }
+
     /// Converts the tab in place into a tab-backed `about:` system page,
     /// detaching any Guest runtime or WKWebView state previously hosted by it.
-    func navigateCurrentTabToSystemPage(_ type: SystemTabType, tabId: UUID? = nil) {
+    func navigateCurrentTabToSystemPage(_ type: SystemTabType, url customURL: URL? = nil, tabId: UUID? = nil) {
         guard let tabId = tabId ?? currentTabId,
               let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
 
-        let url = type.aboutURL
+        let url = customURL ?? type.aboutURL
 
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
         deferredRealmAddresses.removeValue(forKey: tabId)

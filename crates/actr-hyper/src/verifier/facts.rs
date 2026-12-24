@@ -141,8 +141,7 @@ fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
     let exe = std::env::current_exe()?;
     let app = exe
         .ancestors()
-        .nth(3)
-        .filter(|root| root.extension().is_some_and(|ext| ext == "app"))
+        .find(|root| root.extension().is_some_and(|ext| ext == "app"))
         .ok_or_else(|| anyhow::anyhow!("Keel Host does not run within an app bundle"))?;
     keel_host_manifest(app)
 }
@@ -211,7 +210,16 @@ pub fn oci_host_manifest() -> HostManifest {
 }
 
 pub fn keel_host_manifest(app: &Path) -> anyhow::Result<HostManifest> {
-    load_keel_catalog(&app.join("Contents/Resources"))
+    let resources = if app.join("Contents/Resources").is_dir() {
+        app.join("Contents/Resources")
+    } else {
+        anyhow::ensure!(
+            app.join("Actrium").is_file() && app.join("Info.plist").is_file(),
+            "expected a flat Actrium iOS app or macOS app bundle"
+        );
+        app.to_owned()
+    };
+    load_keel_catalog(&resources)
 }
 
 #[cfg(windows)]
@@ -344,6 +352,28 @@ mod tests {
         let windows = keel_windows_host_manifest(&resources).unwrap();
         assert_eq!(mac.catalog_digest(), windows.catalog_digest());
         fs::remove_file(file).unwrap();
+        assert!(keel_host_manifest(dir.path()).is_err());
+    }
+
+    #[test]
+    fn ios_flat_bundle_manifest_reads_root_catalog() {
+        const CATALOG: &[u8] =
+            br#"{"capabilities":{"service.call":true},"aliases":{},"components":["View"]}"#;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Actrium"), b"binary").unwrap();
+        fs::write(dir.path().join("Info.plist"), b"plist").unwrap();
+        fs::write(dir.path().join(CATALOG_FILE), CATALOG).unwrap();
+        let ios = keel_host_manifest(dir.path()).unwrap();
+        assert_eq!(ios.workload_profile, KEEL_PROFILE);
+        assert_eq!(
+            ios.catalog_digest(),
+            HostManifest {
+                workload_profile: KEEL_PROFILE.into(),
+                catalog: parse_catalog(CATALOG).unwrap(),
+            }
+            .catalog_digest()
+        );
+        fs::remove_file(dir.path().join(CATALOG_FILE)).unwrap();
         assert!(keel_host_manifest(dir.path()).is_err());
     }
 
