@@ -677,7 +677,10 @@ impl AppProfile {
         if self.app.status == AppStatus::Retired {
             return Err(AppProfileError::Retired(self.app.name.clone()));
         }
-        if self.verifier.is_some() && candidate.verifier.is_none() {
+        if self.verifier.is_some()
+            && candidate.verifier.is_none()
+            && candidate.app.status != AppStatus::Retired
+        {
             return Err(AppProfileError::Invalid(
                 "cannot remove Verifier from an accepted Realm Profile".into(),
             ));
@@ -1473,6 +1476,13 @@ mod tests {
         let error = accepted.check_successor(&verify(unsigned(2))).unwrap_err();
         assert_eq!(error.code(), "APP_PROFILE_INVALID");
         assert!(error.to_string().contains("cannot remove Verifier"));
+
+        // Retiring an accepted Realm Profile may omit verifier.
+        let mut retired = unsigned(2);
+        retired["app"]["status"] = json!("retired");
+        accepted
+            .check_successor(&verify(retired))
+            .expect("retiring profile may omit verifier");
 
         // Non-primary measured_rpc dependency replaced with differently named plain dependency.
         let mut measured_dep = unsigned(1);
