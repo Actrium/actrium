@@ -437,3 +437,123 @@ test.each(['scroll away', 'disable following', 'replace request'])('cancel pendi
     expect(offsets).toEqual(action === 'replace request' ? [120] : []);
   });
 });
+
+test('prepares adjacent exchanges for distant history windows without requesting the gap', async () => {
+  const frames = animationFrames();
+  const ids = Array.from({ length: 1000 }, (_, i) => String(i));
+  const requests: string[][] = [];
+  let list: ReturnType<typeof create> | undefined;
+  const tree = (history = ids) => (
+    <FlatList rowIds={history} renderedRowIds={[]} initialScrollPosition="end"
+      onRenderRows={(rows) => requests.push(rows)} />
+  );
+  try {
+    mountedIndexes = [0, 500, 501, 999];
+    await act(async () => { list = create(tree()); });
+    expect(requests.at(-1)).toEqual(['0', '1', '2', '498', '499', '500', '501', '502', '503', '997', '998', '999']);
+    mountedIndexes = [501];
+    await act(async () => { list!.update(tree()); });
+    expect(requests.at(-1)).toEqual(['499', '500', '501', '502', '503']);
+    await act(async () => { list!.update(tree()); });
+    expect(requests).toHaveLength(2);
+    const branch = ids.slice();
+    branch[502] = 'replacement';
+    await act(async () => { list!.update(tree(branch)); });
+    expect(requests.at(-1)).toEqual(['499', '500', '501', 'replacement', '503']);
+  } finally {
+    await act(async () => { list?.unmount(); });
+    mountedIndexes = [];
+    frames.restore();
+  }
+});
+
+test('a partial snapshot preserves matching rows without assigning new children by position', async () => {
+  let list: ReturnType<typeof create> | undefined;
+  const tree = (ids: string[], rendered: string[], text: string) => (
+    <FlatList rowIds={ids} renderedRowIds={rendered} onRenderRows={() => {}}>
+      <Text>{text}</Text>
+    </FlatList>
+  );
+  try {
+    mountedIndexes = [0, 1];
+    await act(async () => { list = create(tree(['a', 'b'], ['b'], 'B')); });
+    await act(async () => { list!.update(tree(['a', 'b'], ['a', 'b'], 'A')); });
+    const texts = () => list!.root.findAllByType(Text).map(node => node.props.children);
+    expect(texts()).toEqual(['B']);
+    await act(async () => { list!.update(tree(['a', 'c'], ['a', 'c'], 'C')); });
+    expect(texts()).toEqual([]);
+    await act(async () => { list!.update(tree(['a', 'c'], ['c'], 'C')); });
+    expect(texts()).toEqual(['C']);
+  } finally {
+    await act(async () => { list?.unmount(); });
+    mountedIndexes = [];
+  }
+});
+
+test('uses measured heights until width changes and only anchors history while reading', async () => {
+  const frames = animationFrames();
+  let list: ReturnType<typeof create> | undefined;
+  const native = () => list!.root.findByType(nativeListTag);
+  const tree = (following: boolean) => (
+    <FlatList rowIds={['a', 'b', 'c']} renderedRowIds={['a', 'c']} initialScrollPosition="end"
+      scrollToEndOnLayout={following} onRenderRows={() => {}}>
+      <Text>A</Text><Text>C</Text>
+    </FlatList>
+  );
+  const layout = (width: number) => native().props.onLayout({ nativeEvent: { layout: { width, height: 300 } } });
+  const estimate = (id: string) => native().props.renderItem({ item: id, index: 1 }).props.height;
+  try {
+    mountedIndexes = [0, 2];
+    await act(async () => { list = create(tree(true), { createNodeMock: () => ({ scrollToOffset() {} }) }); });
+    await act(async () => {
+      layout(600);
+      native().props.onContentSizeChange(600, 1000);
+      frames.flush();
+    });
+    expect(native().props.maintainVisibleContentPosition).toBeUndefined();
+    const cells = list!.root.findAll(node => typeof node.type === 'string' && node.props.collapsable === false && node.props.onLayout);
+    const measure = (index: number, height: number) =>
+      cells[index]!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 600, height } } });
+    await act(async () => { measure(0, 100); measure(0, 200); measure(1, 600); });
+    expect(estimate('a')).toBe(200);
+    expect(estimate('b')).toBe(400);
+    await act(async () => { list!.update(tree(false)); });
+    expect(native().props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
+    await act(async () => { layout(400); });
+    expect(estimate('a')).toBe(84);
+    await act(async () => { list!.update(tree(true)); });
+    expect(native().props.maintainVisibleContentPosition).toBeUndefined();
+  } finally {
+    await act(async () => { list?.unmount(); });
+    mountedIndexes = [];
+    frames.restore();
+  }
+});
+
+test('history cells are ready on the next scroll step in either direction', async () => {
+  const frames = animationFrames();
+  const ids = Array.from({ length: 1000 }, (_, i) => String(i));
+  let requested: string[] = [];
+  let list: ReturnType<typeof create> | undefined;
+  const tree = (rendered: string[]) => (
+    <FlatList rowIds={ids} renderedRowIds={rendered} initialScrollPosition="end"
+      onRenderRows={(rows) => { requested = rows; }}>
+      {rendered.map(id => <Text key={id}>{id}</Text>)}
+    </FlatList>
+  );
+  try {
+    mountedIndexes = [998, 999];
+    await act(async () => { list = create(tree(ids.slice(-12))); });
+    for (const start of [996, 994, 992, 994, 996, 998]) {
+      const ready = requested;
+      mountedIndexes = [start, start + 1];
+      await act(async () => { list!.update(tree(ready)); });
+      expect(list!.root.findAllByType(Text).map(node => node.props.children)).toEqual(ids.slice(start, start + 2));
+      expect(requested.length).toBeLessThanOrEqual(6);
+    }
+  } finally {
+    await act(async () => { list?.unmount(); });
+    mountedIndexes = [];
+    frames.restore();
+  }
+});

@@ -12,6 +12,7 @@ import type { LayoutEvent, ScrollEvent, ScrollRequest } from '../../../shared/st
 
 type NativeProps = FlatListProps<string>;
 type NativeList = FlatList<string>;
+type MountedRows = Map<string, number>;
 type RowLayout = LayoutEvent['nativeEvent']['layout'];
 type RowLayoutHandler = (id: string, layout: RowLayout) => void;
 
@@ -43,6 +44,8 @@ export interface RowsFlatListProps
 const rowLayoutContext = React.createContext<RowLayoutHandler | undefined>(undefined);
 const rowKey = (id: string) => id;
 const estimatedHeight = 84;
+const historyAnchor = { minIndexForVisible: 0 };
+const historyBuffer = 2;
 const followThreshold = 40;
 
 function RowCell({
@@ -70,69 +73,133 @@ function RowCell({
 
 function GuestRow({
   id,
+  index,
   children,
   height,
   mount,
 }: {
   id: string;
+  index: number;
   children?: React.ReactNode;
   height: number;
-  mount: (id: string, mounted: boolean) => void;
+  mount: (id: string, index?: number) => void;
 }) {
-  React.useEffect(() => {
-    mount(id, true);
-    return () => mount(id, false);
-  }, [id, mount]);
+  // Publish the new cell positions before the batched request reads the updated row IDs.
+  React.useLayoutEffect(() => {
+    mount(id, index);
+    return () => mount(id);
+  }, [id, index, mount]);
   return children ?? <View style={{ height }} />;
 }
 
-function useRenderRows(onRenderRows: RowsFlatListProps['onRenderRows']) {
-  const mounted = React.useRef(new Set<string>());
-  const callback = React.useRef<typeof onRenderRows | undefined>(undefined);
+function requestedRows(mounted: MountedRows, history?: readonly string[]) {
+  if (!history) return [...mounted.keys()];
+  const ids = new Set<string>();
+  for (const [id, index] of mounted) {
+    if (history[index] !== id) continue;
+    const end = Math.min(history.length, index + historyBuffer + 1);
+    for (let i = Math.max(0, index - historyBuffer); i < end; i++) ids.add(history[i]!);
+  }
+  return [...ids];
+}
+
+function useRenderRows({ onRenderRows, rowIds, initialScrollPosition }: RowsFlatListProps) {
+  const mounted = React.useRef<MountedRows>(new Map());
+  const callback = React.useRef<(() => void) | undefined>(undefined);
   const pending = React.useRef(false);
-  React.useLayoutEffect(() => {
-    callback.current = onRenderRows;
-    return () => {
-      callback.current = undefined;
-    };
-  }, [onRenderRows]);
-  const mount = React.useCallback((id: string, visible: boolean) => {
-    if (visible) mounted.current.add(id);
-    else mounted.current.delete(id);
+  const previous = React.useRef<string[]>([]);
+  const schedule = React.useCallback(() => {
     if (pending.current) return;
     pending.current = true;
     queueMicrotask(() => {
       pending.current = false;
-      callback.current?.([...mounted.current]);
+      callback.current?.();
     });
   }, []);
+  const history = initialScrollPosition === 'end' ? rowIds : undefined;
+  React.useLayoutEffect(() => {
+    callback.current = () => {
+      const ids = requestedRows(mounted.current, history);
+      if (
+        ids.length === previous.current.length &&
+        ids.every((id, i) => id === previous.current[i])
+      )
+        return;
+      previous.current = ids;
+      onRenderRows(ids);
+    };
+    if (history && mounted.current.size) schedule();
+    return () => {
+      callback.current = undefined;
+    };
+  }, [history, onRenderRows, schedule]);
+  const mount = React.useCallback(
+    (id: string, index?: number) => {
+      if (index !== undefined) mounted.current.set(id, index);
+      else mounted.current.delete(id);
+      schedule();
+    },
+    [schedule]
+  );
   return { mounted, mount };
 }
 
-function useRowContent(props: RowsFlatListProps) {
-  const { mount, mounted } = useRenderRows(props.onRenderRows);
-  const heights = React.useRef(new Map<string, number>());
+function useGuestRows({ children, renderedRowIds }: RowsFlatListProps) {
+  const committed = React.useRef(new Map<string, React.ReactNode>());
   const rows = React.useMemo(() => {
-    const children = React.Children.toArray(props.children);
-    // A partial snapshot cannot safely associate children with row IDs.
-    if (children.length !== props.renderedRowIds.length) return new Map<string, React.ReactNode>();
-    return new Map(props.renderedRowIds.map((id, index) => [id, children[index]]));
-  }, [props.children, props.renderedRowIds]);
+    const content = React.Children.toArray(children);
+    // Never pair a partial snapshot by position. Only reuse committed children by ID.
+    if (content.length !== renderedRowIds.length) {
+      const retained = new Map<string, React.ReactNode>();
+      for (const id of renderedRowIds) {
+        if (committed.current.has(id)) retained.set(id, committed.current.get(id));
+      }
+      return retained;
+    }
+    return new Map(renderedRowIds.map((id, index) => [id, content[index]]));
+  }, [children, renderedRowIds]);
+  React.useLayoutEffect(() => {
+    committed.current = rows;
+  }, [rows]);
+  return rows;
+}
+
+function createRowHeights(estimateHistory: boolean) {
+  const measured = new Map<string, number>();
+  let total = 0;
+  return {
+    get(id: string) {
+      return (
+        measured.get(id) ??
+        (estimateHistory && measured.size ? total / measured.size : estimatedHeight)
+      );
+    },
+    set(id: string, height: number) {
+      total += height - (measured.get(id) ?? 0);
+      measured.set(id, height);
+    },
+    clear() {
+      measured.clear();
+      total = 0;
+    },
+  };
+}
+
+function useRowContent(props: RowsFlatListProps) {
+  const { mount, mounted } = useRenderRows(props);
+  const history = props.initialScrollPosition === 'end';
+  const heights = React.useMemo(() => createRowHeights(history), [history]);
+  const rows = useGuestRows(props);
   const render: ListRenderItem<string> = React.useCallback(
-    ({ item }) => (
-      <GuestRow
-        key={item}
-        id={item}
-        height={heights.current.get(item) ?? estimatedHeight}
-        mount={mount}
-      >
+    ({ item, index }) => (
+      <GuestRow key={item} id={item} index={index} height={heights.get(item)} mount={mount}>
         {rows.get(item)}
       </GuestRow>
     ),
-    [mount, rows]
+    [mount, rows, heights]
   );
   const onRowLayout: RowLayoutHandler = (id, layout) => {
-    if (rows.has(id)) heights.current.set(id, layout.height);
+    if (rows.has(id)) heights.set(id, layout.height);
     props.onRowLayout?.(id, layout);
   };
   return { mounted, rows, render, onRowLayout, heights };
@@ -160,7 +227,7 @@ const unmeasured: ListSize = {
 
 function useScrollRequest(
   props: RowsFlatListProps,
-  mounted: React.RefObject<Set<string>>,
+  mounted: React.RefObject<MountedRows>,
   list: React.RefObject<NativeList | null>,
   size: React.RefObject<ListSize>,
   position: Position,
@@ -244,7 +311,7 @@ function scrollToMeasuredEnd(list: NativeList, offset: number, positioning: bool
 
 function useEndPosition(
   props: RowsFlatListProps,
-  mounted: React.RefObject<Set<string>>,
+  mounted: React.RefObject<MountedRows>,
   readyForEnd: boolean
 ) {
   const first = Math.max(0, props.rowIds.length - (props.initialNumToRender ?? 12));
@@ -315,14 +382,14 @@ function measureContent(size: ListSize, height: number, lastId: string | undefin
 function scrollEvents(
   props: RowsFlatListProps,
   size: React.RefObject<ListSize>,
-  heights: React.RefObject<Map<string, number>>,
+  heights: ReturnType<typeof createRowHeights>,
   schedule: (() => void) | undefined,
   positioning: boolean,
   list: React.RefObject<NativeList | null>
 ) {
   const layout = ({ nativeEvent }: LayoutChangeEvent) => {
     const { width, height } = nativeEvent.layout;
-    if (size.current.width !== width) heights.current.clear();
+    if (size.current.width !== width) heights.clear();
     size.current.width = width;
     size.current.viewport = height;
     props.onLayout?.({ nativeEvent: { layout: nativeEvent.layout } });
@@ -396,6 +463,13 @@ export const RowsFlatList = React.forwardRef<FlatList<unknown>, RowsFlatListProp
         initialNumToRender={props.initialNumToRender ?? 12}
         initialScrollIndex={position.first || undefined}
         onScrollToIndexFailed={schedule}
+        maintainVisibleContentPosition={
+          props.initialScrollPosition === 'end' &&
+          !position.hidden &&
+          props.scrollToEndOnLayout === false
+            ? historyAnchor
+            : undefined
+        }
         windowSize={7}
         removeClippedSubviews={false}
         CellRendererComponent={RowCell}

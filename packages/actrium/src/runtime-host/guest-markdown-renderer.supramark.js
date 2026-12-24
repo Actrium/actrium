@@ -8,7 +8,7 @@ import { DocumentSelectionContext, useCopyCode } from './DocumentSelectionSurfac
 import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
 
-const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
+const config = { options: { cache: true }, features: [{ id: '@supramark/feature-math', enabled: true }] };
 const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 
 function useMarkdownSelection() {
