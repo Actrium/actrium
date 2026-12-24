@@ -782,6 +782,30 @@ export class Receiver {
     return callbacks;
   }
 
+  private getLiveRowCallbacks(node: NodeInstance) {
+    if (typeof node.props.onRenderRows !== 'function') return;
+    // A stream update can release callback IDs before React commits the new
+    // list. Losing a window request leaves a gap, and losing the last scroll
+    // event prevents the Guest from resuming end following.
+    const callbacks: Record<string, (...args: ReviewedUnknown[]) => void> = {};
+    for (const name of [
+      'onRenderRows',
+      'onScroll',
+      'onInitialScrollComplete',
+      'onLayout',
+      'onContentSizeChange',
+      'onRowLayout',
+    ]) {
+      if (typeof node.props[name] !== 'function') continue;
+      callbacks[name] = (...args) => {
+        if (this.nodeMap.get(node.id) !== node) return;
+        const callback = node.props[name];
+        if (typeof callback === 'function') callback(...args);
+      };
+    }
+    return callbacks;
+  }
+
   private renderText(node: NodeInstance): React.ReactElement | null {
     const TextComponent =
       this.opts.textNodeRenderer ??
@@ -854,6 +878,7 @@ export class Receiver {
     const props: Record<string, unknown> = {
       ...filteredProps,
       ...(node.type === 'TextInput' && this.getLiveTextInputCallbacks(node)),
+      ...(node.type === 'FlatList' && this.getLiveRowCallbacks(node)),
       key: `keel-${id}`,
       ref: nodeRef, // Inject ref for Remote Ref method calls
     };

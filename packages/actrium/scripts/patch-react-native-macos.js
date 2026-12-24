@@ -313,9 +313,20 @@ function patchHistoryAnchor(source) {
   ].join('\n'));
 }
 
-// prepareForRecycle resets the active flag while retaining the last props.
-// Reusing a history shell with identical props must restore its clipping.
-patchFile('React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm', source =>
-  replaceRequired(source, 'if (oldViewProps.removeClippedSubviews != newViewProps.removeClippedSubviews) {',
+patchFile('React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm', source => {
+  // Recycled shells keep their old props but lose the active clipping flag.
+  source = replaceRequired(source, 'if (oldViewProps.removeClippedSubviews != newViewProps.removeClippedSubviews) {',
     'if (oldViewProps.removeClippedSubviews != newViewProps.removeClippedSubviews ||\n' +
-    '        (newViewProps.nativeId == "keel-history-row" && _removeClippedSubviews != newViewProps.removeClippedSubviews)) {'), true);
+    '        (newViewProps.nativeId == "keel-history-row" && _removeClippedSubviews != newViewProps.removeClippedSubviews)) {');
+  // Returning to a short branch disables clipping. Restore its detached child
+  // before Fabric resumes normal subview management.
+  return insertBefore(source, '      _removeClippedSubviews = newViewProps.removeClippedSubviews;\n', [
+    '      if (newViewProps.nativeId == "keel-history-row" && _removeClippedSubviews && !newViewProps.removeClippedSubviews) {',
+    '        for (RCTUIView *child in _reactSubviews) {',
+    '          if (!child.superview) [self.currentContainerView addSubview:child];',
+    '        }',
+    '        [_reactSubviews removeAllObjects];',
+    '      }',
+    '',
+  ].join('\n'));
+}, true);

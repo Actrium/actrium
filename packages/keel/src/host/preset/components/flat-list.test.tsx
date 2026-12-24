@@ -681,3 +681,109 @@ test('macOS requests the missing tail and honors reading, branching and explicit
     frames.restore();
   }
 });
+
+async function mountHistory(ids: string[], following = true) {
+  const frames = animationFrames();
+  const initial: number[] = [];
+  const requests: string[][] = [];
+  const scrollToEnd = mock(() => {});
+  const tree = (rows: string[]) => (
+    <FlatList rowIds={rows} renderedRowIds={rows.slice(-1)} nativeEndFollowing
+      initialScrollPosition="end" scrollToEndOnLayout={following}
+      onRenderRows={next => requests.push(next)} onInitialScrollComplete={({ y }) => initial.push(y)}>
+      {rows.slice(-1).map(id => <Text key={id}>{id}</Text>)}
+    </FlatList>
+  );
+  let list: ReturnType<typeof create>;
+  const native = () => list.root.findAll(n => typeof n.type === 'string' && n.props.nativeID === 'keel-history')[0]!;
+  const measure = (height: number) => act(async () => {
+    native().props.onContentSizeChange(860, height);
+    frames.flush();
+  });
+  await act(async () => { list = create(tree(ids), { createNodeMock: () => ({ scrollToEnd }) }); });
+  await act(async () => { native().props.onLayout({ nativeEvent: { layout: { width: 860, height: 700 } } }); });
+  await measure(ids.length * 180);
+  return {
+    initial, requests, scrollToEnd, native, measure,
+    async update(next: string[]) {
+      await act(async () => { list.update(tree(next)); });
+      await act(async () => { frames.flush(); });
+    },
+    async close() {
+      await act(async () => { list.unmount(); });
+      frames.restore();
+    },
+  };
+}
+
+test('macOS waits for populated history before completing the initial scroll', async () => {
+  const history = await mountHistory([]);
+  const ids = Array.from({ length: 100 }, (_, i) => String(i));
+  try {
+    expect(history.initial).toEqual([]);
+    expect(history.native().props.pointerEvents).toBeUndefined();
+    await history.update(ids);
+    expect(history.initial).toEqual([]);
+    await history.measure(18000);
+    expect(history.initial).toEqual([17300]);
+    expect(history.requests.at(-1)).toContain('99');
+    expect(history.requests.at(-1)).toContain('90');
+    await history.update([]);
+    await history.measure(32);
+    await history.update(['new']);
+    await history.measure(240);
+    expect(history.initial).toEqual([17300, 0]);
+    expect(history.scrollToEnd).toHaveBeenCalledTimes(2);
+    expect(history.requests.at(-1)).toEqual(['new']);
+  } finally {
+    await history.close();
+  }
+});
+
+test.each([true, false])('macOS requests appended short rows without wheel events (following %s)', async following => {
+  const history = await mountHistory(['a', 'b'], following);
+  try {
+    await history.update(['a', 'b', 'c']);
+    await history.measure(540);
+    expect(history.requests).toEqual([['a', 'b'], ['a', 'b', 'c']]);
+    await history.measure(570);
+    await history.measure(610);
+    expect(history.requests).toHaveLength(2);
+    expect(history.scrollToEnd).toHaveBeenCalledTimes(1);
+  } finally {
+    await history.close();
+  }
+});
+
+test.each([true, false])('macOS expands a short window after replacement (following %s)', async following => {
+  const history = await mountHistory(['a', 'b'], following);
+  try {
+    const ids = Array.from({ length: 100 }, (_, i) => String(i));
+    await history.update(ids);
+    await history.measure(18000);
+    expect(history.requests).toHaveLength(2);
+    const next = history.requests.at(-1)!;
+    expect(next.length).toBeGreaterThanOrEqual(40);
+    expect(next.length).toBeLessThan(100);
+    expect(next).toContain(following ? '99' : '0');
+    expect(history.scrollToEnd).toHaveBeenCalledTimes(1);
+  } finally {
+    await history.close();
+  }
+});
+
+test('macOS keeps the initial batch attached and clips rows only for longer histories', async () => {
+  const history = await mountHistory(['first', 'last']);
+  const clipped = () => history.native().props.children.find(
+    (child: React.ReactElement<{ nativeID?: string }>) => child.props.nativeID === 'keel-history-row'
+  ).props.removeClippedSubviews;
+  try {
+    expect(clipped()).toBe(false);
+    await history.update([...Array.from({ length: 12 }, (_, i) => String(i)), 'last']);
+    expect(clipped()).toBe(true);
+    await history.update(['first', 'last']);
+    expect(clipped()).toBe(false);
+  } finally {
+    await history.close();
+  }
+});

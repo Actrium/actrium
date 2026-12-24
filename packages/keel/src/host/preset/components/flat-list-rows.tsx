@@ -536,21 +536,36 @@ type HistoryScroll = React.ComponentRef<typeof ScrollView> & {
   getNativeScrollRef?: () => React.ComponentRef<typeof View> | null;
 };
 
-function useHistoryWindow(props: RowsFlatListProps, layout: HistoryLayout) {
-  const previous = React.useRef<readonly string[]>([]);
-  const first = React.useRef(0);
-  const { rowIds: ids, onRenderRows } = props;
-  // A version switch replaces IDs before the Guest can measure the new anchor.
-  // Refresh that window even if the user hasn't generated another scroll event.
+type HistoryWindow = { first: number; index: number; count: number; rows: string[] };
+
+function useHistoryRange(props: RowsFlatListProps) {
+  const { rowIds: ids, onRenderRows, scrollToEndOnLayout } = props;
+  const previous = React.useRef<HistoryWindow | undefined>(undefined);
+  // A short list can grow without moving the native scroll offset. Keep the
+  // reading position or its distance to the tail, even before the next layout.
   React.useLayoutEffect(() => {
     const current = previous.current;
-    if (current.every((id, i) => ids[first.current + i] === id)) return;
-    const start = Math.min(first.current, Math.max(0, ids.length - current.length));
-    const replacement = ids.slice(start, start + current.length);
-    previous.current = replacement;
-    first.current = start;
-    onRenderRows(replacement);
-  }, [ids, onRenderRows]);
+    if (!current) return;
+    if (!ids.length) {
+      previous.current = undefined;
+      return;
+    }
+    const { first, index, count, rows } = current;
+    if (count === ids.length && rows.every((id, i) => ids[first + i] === id)) return;
+    const next = scrollToEndOnLayout ? index + ids.length - count : index;
+    const anchor = Math.min(ids.length - 1, Math.max(0, next));
+    const start = Math.max(0, anchor - historyRadius);
+    const replacement = ids.slice(start, anchor + historyRadius);
+    previous.current = { first: start, index: anchor, count: ids.length, rows: replacement };
+    if (rows.length !== replacement.length || rows.some((id, i) => replacement[i] !== id))
+      onRenderRows(replacement);
+  }, [ids, onRenderRows, scrollToEndOnLayout]);
+  return previous;
+}
+
+function useHistoryWindow(props: RowsFlatListProps, layout: HistoryLayout) {
+  const { rowIds: ids, onRenderRows } = props;
+  const previous = useHistoryRange(props);
   const style = StyleSheet.flatten(props.contentContainerStyle);
   const padding = style?.paddingBottom ?? style?.paddingVertical ?? style?.padding;
   return (y: number, content: number) => {
@@ -559,26 +574,30 @@ function useHistoryWindow(props: RowsFlatListProps, layout: HistoryLayout) {
     // from the tail tolerates a pending layout change above the viewport.
     const remaining = content - y - (typeof padding === 'number' ? padding : 0);
     const index = layout.indexAt(layout.offset(ids.length) - remaining);
-    const window = previous.current;
+    const current = previous.current;
+    const window = current?.rows ?? [];
     const at = window.indexOf(ids[index]!);
     const start = index - at;
     if (
+      current &&
       at >= 0 &&
       (at >= historyRadius - historyStride || start === 0) &&
       (at < window.length - historyRadius + historyStride ||
         start + window.length === ids.length) &&
       window.every((id, i) => ids[start + i] === id)
-    )
+    ) {
+      current.index = index;
       return;
+    }
     // Spread prefetch over frames while there is a reserve on each side.
     // Near an edge or after a jump, restore the full window immediately.
     const buffered = at >= historyRadius / 2 && window.length - at >= historyRadius / 2;
-    first.current = Math.max(0, index - historyRadius, buffered ? start - historyStride : 0);
+    const first = Math.max(0, index - historyRadius, buffered ? start - historyStride : 0);
     const end = buffered
       ? Math.min(index + historyRadius, start + window.length + historyStride)
       : index + historyRadius;
-    const next = ids.slice(first.current, end);
-    previous.current = next;
+    const next = ids.slice(first, end);
+    previous.current = { first, index, count: ids.length, rows: next };
     onRenderRows(next);
   };
 }
@@ -614,7 +633,7 @@ function historyCells(
       <View
         key={`row-${id}`}
         nativeID="keel-history-row"
-        removeClippedSubviews
+        removeClippedSubviews={props.rowIds.length > (props.initialNumToRender ?? 12)}
         collapsable={false}
         onLayout={({ nativeEvent }: LayoutChangeEvent) => {
           layout.set(id, nativeEvent.layout.height);
@@ -691,11 +710,12 @@ function useHistoryPosition(
   refresh: (y: number, content: number) => void
 ) {
   const last = props.rowIds.at(-1);
+  const hasTail = last !== undefined && rows.has(last);
   const [ready, setReady] = React.useState(false);
   const request = React.useRef(-1);
   const position = useNextFrame(() => {
-    if (!size.viewport || !size.contentReady || !list.current) return;
-    if (!ready && last && !rows.has(last)) {
+    if (last === undefined || !size.viewport || !size.contentReady || !list.current) return;
+    if (!ready && !hasTail) {
       refresh(size.content, size.content);
       return;
     }
@@ -720,9 +740,14 @@ function useHistoryPosition(
     }
   });
   React.useLayoutEffect(() => {
-    if (ready && size.contentReady && last && !rows.size) refresh(size.offset, size.content);
-    if (!ready || (props.scrollRequest && props.scrollRequest.id > request.current)) position();
-  }, [position, props.scrollRequest, ready, refresh, size, last, rows]);
+    if (last === undefined) {
+      size.contentReady = false;
+      setReady(false);
+      return;
+    }
+    if ((!ready && hasTail) || (props.scrollRequest && props.scrollRequest.id > request.current))
+      position();
+  }, [position, props.scrollRequest, ready, size, last, hasTail]);
   return { ready, position };
 }
 
@@ -736,6 +761,7 @@ const HistoryRows = React.forwardRef<unknown, RowsFlatListProps>((props, ref) =>
   const refresh = useHistoryWindow(props, layout);
   useHistoryRef(ref, list, ids, layout, size, refresh);
   const { ready, position } = useHistoryPosition(props, list, size, rows, refresh);
+  const hidden = !ready && ids.length > 0;
   const [width, setWidth] = React.useState(0);
   // Coalesce only history work. Forward scroll events immediately, and use the
   // offset and content height from the same sample for the next window.
@@ -749,8 +775,8 @@ const HistoryRows = React.forwardRef<unknown, RowsFlatListProps>((props, ref) =>
       nativeID="keel-history"
       ref={list}
       testID={props.testID}
-      style={ready ? props.style : [props.style, { opacity: 0 }]}
-      pointerEvents={ready ? undefined : 'none'}
+      style={hidden ? [props.style, { opacity: 0 }] : props.style}
+      pointerEvents={hidden ? 'none' : undefined}
       scrollEventThrottle={16}
       contentContainerStyle={props.contentContainerStyle}
       keyboardShouldPersistTaps={props.keyboardShouldPersistTaps}
@@ -783,7 +809,7 @@ function historyEvents(
     },
     onContentSizeChange: (width: number, height: number) => {
       size.content = height;
-      size.contentReady = true;
+      size.contentReady = props.rowIds.length > 0;
       props.onContentSizeChange?.(width, height);
       if (!ready) position();
     },

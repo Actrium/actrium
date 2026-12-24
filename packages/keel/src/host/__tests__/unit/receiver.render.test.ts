@@ -61,3 +61,52 @@ test('order, removal, node reuse and registration changes reach the next render'
   receiver.clear();
   expect(receiver.render()).toBeNull();
 });
+
+test('a pending row request follows the active Guest callback but never a replacement list', () => {
+  const { registry, receiver, apply } = history();
+  registry.register('FlatList', () => null);
+  const calls: string[] = [];
+  const create = (version: string): Operation => ({
+    op: 'CREATE',
+    type: 'FlatList',
+    id: 5,
+    props: { rowIds: ['a'], onRenderRows: (ids: string[]) => calls.push(version, ...ids) },
+  });
+  const append = { op: 'APPEND', id: 1, parentId: 1, childId: 5 } as const;
+  const list = apply(create('initial'), append).props.children[2]!;
+  const request = (list.props as unknown as { onRenderRows: (ids: string[]) => void }).onRenderRows;
+  // The receiver releases the old callback during applyBatch. The native
+  // frame still holds the last committed React props until the next commit.
+  receiver.applyBatch({
+    version: 1,
+    batchId: 2,
+    operations: [
+      { op: 'UPDATE', id: 5, props: { onRenderRows: (ids: string[]) => calls.push('current', ...ids) } },
+    ],
+  });
+  request(['a']);
+  expect(calls).toEqual(['current', 'a']);
+  apply({ op: 'DELETE', id: 5 }, create('reused'), append);
+  request(['a']);
+  expect(calls).toEqual(['current', 'a']);
+});
+
+test('the last native scroll event reaches the live Guest during a stream update', () => {
+  const { registry, apply } = history();
+  registry.register('FlatList', () => null);
+  const events: string[] = [];
+  const list = apply(
+    {
+      op: 'CREATE', type: 'FlatList', id: 5,
+      props: { rowIds: ['a'], onRenderRows: () => {}, onScroll: () => events.push('old') },
+    },
+    { op: 'APPEND', id: 1, parentId: 1, childId: 5 }
+  ).props.children[2]!;
+  const { onScroll } = list.props as unknown as { onScroll: (event: { y: number }) => void };
+  apply({ op: 'UPDATE', id: 5, props: { onScroll: ({ y }: { y: number }) => events.push(String(y)) } });
+  onScroll({ y: 412 });
+  expect(events).toEqual(['412']);
+  apply({ op: 'UPDATE', id: 5, props: {}, removedProps: ['onScroll'] });
+  onScroll({ y: 416 });
+  expect(events).toEqual(['412']);
+});
