@@ -1427,7 +1427,10 @@ service Echo {{ rpc Echo(shared.Request) returns (shared.Request); }}
         let mut m = manifest();
         m.actr.display_name = Some("AI Assistant".to_string());
         let encoded = m.to_toml().unwrap();
-        assert!(encoded.contains("display-name = \"AI Assistant\""), "{encoded}");
+        assert!(
+            encoded.contains("display-name = \"AI Assistant\""),
+            "{encoded}"
+        );
         let decoded = ActrPackageManifest::from_toml(&encoded).unwrap();
         assert_eq!(decoded.display_name(), Some("AI Assistant"));
 

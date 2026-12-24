@@ -325,7 +325,9 @@ async fn fetch_remote_packages(
                 .display_name
                 .map(|name| name.trim().to_owned())
                 .filter(|name| {
-                    !name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control)
+                    !name.is_empty()
+                        && name.chars().count() <= 128
+                        && !name.chars().any(char::is_control)
                 }),
             runtime: item.profile,
             signing_key_id: item.signing_key_id,
