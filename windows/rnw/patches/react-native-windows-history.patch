@@ -1,18 +1,24 @@
 --- a/node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js
 +++ b/node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js
-@@ -528,7 +528,17 @@
+@@ -528,7 +528,23 @@
 
        // The initially rendered cells are retained as part of the
        // "scroll-to-top" optimization
 -      if (props.initialScrollIndex == null || props.initialScrollIndex <= 0) {
 +      if (props.nativeID === 'keel-history') {
-+        // Mirror scroll-to-top for end-positioned history. Keep only the
-+        // latest batch as new messages arrive, even after a distant jump.
 +        const count = initialNumToRenderOrDefault(props.initialNumToRender);
 +        if (Number.isSafeInteger(count) && count > 0) {
++          // A single reply can span the entire pixel window. Split one
++          // extra batch across both directions so nearby rows can finish
++          // Markdown layout before a fling or a reversal exposes them.
++          const buffer = Math.ceil(count / 2);
++          const tail = Math.max(0, itemCount - count);
++          renderMask.addCells({first: tail, last: itemCount - 1});
++          // While reading the tail, buffer from its start, not the last
++          // visible row. Leave distant gaps virtualized.
 +          renderMask.addCells({
-+            first: Math.max(0, itemCount - count),
-+            last: itemCount - 1,
++            first: Math.max(0, Math.min(tail, cellsAroundViewport.first) - buffer),
++            last: Math.min(itemCount - 1, cellsAroundViewport.last + buffer),
 +          });
 +        }
 +      } else if (props.initialScrollIndex == null || props.initialScrollIndex <= 0) {

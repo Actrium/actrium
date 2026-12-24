@@ -33,14 +33,29 @@ function mounted(count, first, last, overrides) {
     .filter(region => !region.isSpacer).map(region => [region.first, region.last]);
 }
 
-assert.deepEqual(mounted(100, 95, 99), [[88, 99]]);
-assert.deepEqual(mounted(100, 5, 8), [[5, 8], [88, 99]]);
-assert.deepEqual(mounted(101, 5, 8), [[5, 8], [89, 100]]);
+// A long reply can consume the entire viewport window. The last two
+// exchanges before the tail must stay mounted on the way up and back.
+for (const [first, last] of [[4, 15], [13, 15], [3, 3], [0, 1], [13, 15]]) {
+  assert.deepEqual(mounted(16, first, last, {initialScrollIndex: 4}), [[0, 15]]);
+}
+assert.deepEqual(mounted(100, 95, 99), [[82, 99]]);
+assert.deepEqual(mounted(100, 45, 45), [[39, 51], [88, 99]]);
+assert.deepEqual(mounted(100, 5, 8), [[0, 14], [88, 99]]);
+assert.deepEqual(mounted(101, 5, 8), [[0, 14], [89, 100]]);
 assert.deepEqual(mounted(3, 2, 2), [[0, 2]]);
-assert.deepEqual(mounted(100, 5, 8, {initialNumToRender: 2}), [[5, 8], [98, 99]]);
+assert.deepEqual(mounted(100, 5, 8, {initialNumToRender: 2}), [[4, 9], [98, 99]]);
 assert.deepEqual(mounted(100, 5, 8, {initialNumToRender: 0}), [[5, 8]]);
-assert.deepEqual(mounted(100, 5, 8, {initialScrollIndex: 0}), [[5, 8], [88, 99]]);
+assert.deepEqual(mounted(100, 5, 8, {initialScrollIndex: 0}), [[0, 14], [88, 99]]);
 assert.deepEqual(mounted(0, 0, -1), []);
 assert.deepEqual(mounted(100, 5, 8, {nativeID: undefined}), [[5, 8]]);
 assert.deepEqual(mounted(100, 80, 85, {nativeID: undefined, initialScrollIndex: 0}), [[0, 11], [80, 85]]);
+
+// Sweeping across a large history must not accumulate every visited cell.
+for (let index = 0; index < 1000; index++) {
+  const regions = mounted(1000, index, index, {initialScrollIndex: 988});
+  assert.ok(regions.some(([first, last]) =>
+    first <= Math.max(0, index - 6) && last >= Math.min(999, index + 6)));
+  assert.ok(regions.some(([first, last]) => first <= 988 && last === 999));
+  assert.ok(regions.reduce((total, [first, last]) => total + last - first + 1, 0) <= 25);
+}
 console.log('Windows history render mask passed.');
