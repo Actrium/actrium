@@ -282,12 +282,17 @@ impl MembershipController {
                     queued.finish(MembershipResolution::Superseded);
                     continue;
                 }
-                if !was_proactive || queued.proactive {
+                if resolution != MembershipResolution::Published
+                    && (!was_proactive || queued.proactive)
+                {
                     queued.finish(resolution);
                 } else {
-                    // A non-proactive `Rejected` arrived during a failed
-                    // proactive soft-renew; preserve it so `/reissue` fallback
-                    // can run immediately on the next iteration.
+                    // Either `resolution == Published` and `queued` already
+                    // targets the newly published `post_revision` (so that
+                    // fresh revision itself was rejected and needs its own
+                    // recovery round), or a non-proactive `Rejected` arrived
+                    // during a failed proactive soft-renew (so `/reissue`
+                    // fallback must run immediately on the next iteration).
                     deferred_next = Some(queued);
                     break;
                 }
@@ -365,7 +370,10 @@ impl MembershipController {
                     ?retry_after,
                     "membership: on-demand re-acquire rate limited; awaiting another external trigger"
                 );
-                MembershipResolution::Deferred
+                retry_after.map_or(
+                    MembershipResolution::Deferred,
+                    MembershipResolution::DeferredAfter,
+                )
             }
         }
     }
