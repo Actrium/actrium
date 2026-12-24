@@ -196,7 +196,6 @@ function PrimaryContents(props: Props) {
   if (selection.kind === 'Overview') {
     const primaryReason = reason && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined;
     return <>
-      <Text style={styles.label}>Current application privacy summary</Text>
       <Verdict health={summary.health} code={summary.currentConclusions === 0 ? primaryReason : undefined} />
       {summary.currentConclusions > 0 && primaryReason && (
         <Field label="Verification notice" value={assuranceReasons[primaryReason] ?? primaryReason} />
