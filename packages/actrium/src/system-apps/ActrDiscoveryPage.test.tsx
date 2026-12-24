@@ -366,8 +366,10 @@ test('the Windows bridge supplies the whole graph and distinguishes the RPC conn
   await press('Raw JSON');
   expect(texts().some(text => text.includes('"discovery": "Discovered by type"'))).toBe(true);
   await tap('inspect-app');
-  expect(texts()).toContain('1/3 packages covered · 1/4 instances with signed conclusions');
+  expect(texts().some(text => text.includes('packages covered'))).toBe(false);
   await press('Raw JSON');
+  expect(texts().some(text => text.includes('"coveredPackages": 1') && text.includes('"totalPackages": 3')
+    && text.includes('"currentConclusions": 1') && text.includes('"totalInstances": 4'))).toBe(true);
   expect(texts().some(text => text.includes('"unavailableCode": "MEMBERS_UNCONFIRMED"'))).toBe(true);
 });
 
@@ -526,15 +528,15 @@ test('renders a complete local precheck while the Verifier leaves membership unc
   await press('First app');
   expect(appColor()).toBe(light);
   await tap('inspect-app');
-  expect(texts()).toContain('2/2 packages covered · 2/2 instances with signed conclusions');
   expect(texts().filter(label => label === 'Precheck Controlled')).toHaveLength(2);
   await press('Raw JSON');
+  expect(texts().some(text => text.includes('"coveredPackages": 2') && text.includes('"totalPackages": 2'))).toBe(true);
   expect(texts().some(text => text.includes('"unavailableCode": "MEMBERS_UNCONFIRMED"'))).toBe(true);
 
   // Switching to another source tab invalidates the previous coverage.
   await press('Application Tabs');
   await press('Second app');
-  expect(texts()).not.toContain('2/2 packages covered · 2/2 instances with signed conclusions');
+  expect(texts().some(text => text.includes('"coveredPackages": 2'))).toBe(false);
   expect(appColor()).toBe(yellow);
   await tap('inspect-app');
   expect(texts()).toContain('The service connection changed. Refresh the graph.');
@@ -595,7 +597,9 @@ test('a bound downstream instance survives off → on → off without promoting 
   expect(appColor()).toBe(light);
   expect(node('bound-worker')).toBe(yellow);
   await tap('inspect-app');
-  expect(texts()).toContain('2/2 packages covered · 2/2 instances with signed conclusions');
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes('"coveredPackages": 2') && text.includes('"totalPackages": 2')
+    && text.includes('"currentConclusions": 2') && text.includes('"totalInstances": 2'))).toBe(true);
 });
 
 test('topology refresh keeps both inactive replicas inspectable and excludes them from status', async () => {
@@ -633,7 +637,9 @@ test('topology refresh keeps both inactive replicas inspectable and excludes the
   await tap('edge-b-c');
   expect(texts()).toContain('Inactive');
   await tap('inspect-app');
-  expect(texts()).toContain('2/2 packages covered · 2/2 instances with signed conclusions');
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes('"coveredPackages": 2') && text.includes('"totalPackages": 2')
+    && text.includes('"currentConclusions": 2') && text.includes('"totalInstances": 2'))).toBe(true);
 });
 
 test('a red transitive node colors the application and links to its signed finding', async () => {
@@ -643,7 +649,9 @@ test('a red transitive node colors the application and links to its signed findi
   expect(appColor()).toBe(red);
   expect(node('worker-one')).toBe(red);
   await tap('inspect-app');
-  expect(texts()).toContain('3/3 packages covered · 3/3 instances with signed conclusions');
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes('"coveredPackages": 3') && text.includes('"totalPackages": 3')
+    && text.includes('"currentConclusions": 3') && text.includes('"totalInstances": 3'))).toBe(true);
   await tap('node-worker-one');
   expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
   expect(texts()).toContain('net.https');
@@ -659,8 +667,10 @@ test('an undiscovered package stays in the graph and leaves the application pend
   await tap('node-missing-c');
   expect(texts()).toContain('No instances discovered');
   await tap('inspect-app');
-  expect(texts()).toContain('2/3 packages covered · 2/2 instances with signed conclusions');
   expect(texts().filter(label => label === 'Unknown').length).toBeGreaterThan(1);
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes('"coveredPackages": 2') && text.includes('"totalPackages": 3')
+    && text.includes('"currentConclusions": 2') && text.includes('"totalInstances": 2'))).toBe(true);
   expect(node(front)).toBe(light);
   expect(node(service)).toBe(light);
 });
@@ -675,7 +685,9 @@ test('two instances of the same package have distinct IDs and either can color t
   expect(texts()).toContain('Worker · 2');
   expect(appColor()).toBe(red);
   await tap('inspect-app');
-  expect(texts()).toContain('3/3 packages covered · 4/4 instances with signed conclusions');
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes('"coveredPackages": 3') && text.includes('"totalPackages": 3')
+    && text.includes('"currentConclusions": 4') && text.includes('"totalInstances": 4'))).toBe(true);
   await tap('node-worker-two');
   expect(texts()).not.toContain('worker-two');
   expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');

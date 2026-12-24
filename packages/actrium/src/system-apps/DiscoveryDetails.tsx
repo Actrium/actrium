@@ -173,6 +173,13 @@ function buildRawPayload(props: Props, evidence?: AssuranceEvidence) {
         provider: app?.providerId ?? null,
         profileSequence: app?.profileSequence ?? null,
         verifier: app?.verifierUrl ?? null,
+        summary: {
+          status: summary.health.status,
+          coveredPackages: summary.coveredPackages,
+          totalPackages: summary.totalPackages,
+          currentConclusions: summary.currentConclusions,
+          totalInstances: summary.totalInstances,
+        },
         verifierApplicationAssurance: {
           status: application.status,
           unavailableCode: reason ?? application.unavailableCode ?? null,
@@ -316,9 +323,6 @@ function PrimaryContents(props: Props) {
       {summary.currentConclusions > 0 && primaryReason && (
         <Field label="Verifier" value={assuranceReasons[primaryReason] ?? primaryReason} />
       )}
-      <Text style={styles.text}>
-        {summary.coveredPackages}/{summary.totalPackages} packages covered · {summary.currentConclusions}/{summary.totalInstances} instances with signed conclusions
-      </Text>
       {packages.map(item => {
         const issue = item.lookup?.errorMessage || (item.lookup?.limitReached ? 'Instance lookup limit reached'
           : item.shared ? 'Shared candidates · membership unconfirmed'
