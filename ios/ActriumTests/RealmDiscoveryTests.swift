@@ -1,3 +1,4 @@
+import ActriumCore
 import XCTest
 @testable import Actrium
 
@@ -119,6 +120,92 @@ final class RealmDiscoveryTests: XCTestCase {
         XCTAssertTrue(emitted.isEmpty)
     }
 
+    func testCompletedDiscoveryReplyRetainsApplicationMetadata() async throws {
+        let registry = RealmServiceBindings()
+        let discoveryTabId = UUID()
+        let sourceTabId = UUID()
+        let realm = "acme@example.com"
+        let packages = [
+            RealmPackageInfo(
+                reference: "front",
+                href: "https://cdn.example/front.actr",
+                sha256: String(repeating: "a", count: 64),
+                actrType: "example.test/front@1.0.0",
+                displayName: "Chat",
+                dependencies: [RealmDependencyInfo(alias: "primary", targetPackage: "service")],
+                localPath: nil
+            ),
+            RealmPackageInfo(
+                reference: "service",
+                href: "https://cdn.example/service.actr",
+                sha256: String(repeating: "b", count: 64),
+                actrType: "example.test/service@1.0.0",
+                displayName: "AI Assistant",
+                dependencies: [],
+                localPath: nil
+            ),
+        ]
+        let profile = AppProfileInfo(
+            realmName: realm,
+            applicationTemplateId: "safe-chat",
+            displayName: "Safe Chat",
+            status: "active",
+            sequence: 7,
+            primaryPackage: "service",
+            frontPackage: "front",
+            packages: packages,
+            packageHref: packages[0].href,
+            packageSha256: packages[0].sha256,
+            packageType: packages[0].actrType,
+            serviceHref: packages[1].href,
+            serviceSha256: packages[1].sha256,
+            serviceType: packages[1].actrType,
+            issuerUrl: "https://issuer.example",
+            providerId: "provider.example",
+            verifier: nil
+        )
+        let binding = try RealmServiceBinding.makeForDiscoveryTesting(
+            profile: profile, tabId: sourceTabId.uuidString
+        )
+        registry.openTabs = {
+            [
+                Tab(id: discoveryTabId, title: "Discovery", systemTabType: .actrDiscovery),
+                Tab(id: sourceTabId, title: "Safe Chat"),
+            ]
+        }
+        registry.attach(binding, to: sourceTabId)
+        defer { registry.remove(sourceTabId) }
+
+        var progressSnapshots: [RealmDiscoverySnapshot] = []
+        let requestId = UUID()
+        let reply = try await registry.discoveryReply(
+            for: RealmDiscoveryRequest(
+                id: requestId,
+                operation: .discover(sourceTabId: sourceTabId, sourceBindingId: binding.id)
+            ),
+            from: discoveryTabId
+        ) { update in
+            if case .profile(let snapshot) = update {
+                progressSnapshots.append(snapshot)
+            }
+        }
+
+        let progressApp = try XCTUnwrap(progressSnapshots.first?.app)
+        XCTAssertEqual(progressApp.applicationTemplateId, "safe-chat")
+        XCTAssertEqual(progressApp.displayName, "Safe Chat")
+
+        guard case .snapshot(let completed) = reply.payload else {
+            return XCTFail("Expected a completed snapshot reply, got \(reply.payload)")
+        }
+        XCTAssertEqual(completed.discoveryId, requestId)
+        XCTAssertEqual(completed.app, progressApp)
+        XCTAssertEqual(completed.app?.applicationTemplateId, "safe-chat")
+        XCTAssertEqual(completed.app?.displayName, "Safe Chat")
+        XCTAssertEqual(completed.app?.providerId, "provider.example")
+        XCTAssertEqual(completed.app?.profileSequence, "7")
+        XCTAssertEqual(completed.packages.map(\.displayName), ["Chat", "AI Assistant"])
+    }
+
     // MARK: - DTO contract
 
     private let encoder: JSONEncoder = {
@@ -136,18 +223,29 @@ final class RealmDiscoveryTests: XCTestCase {
                 RealmDiscoveryPackage(
                     reference: "pkg/reference",
                     actrType: "pub/app@1.0.0",
-                    dependencies: [RealmDiscoveryDependency(alias: "db", targetPackage: "db/pkg")]
+                    dependencies: [RealmDiscoveryDependency(alias: "db", targetPackage: "db/pkg")],
+                    displayName: "Chat"
                 )
             ],
             connection: RealmDiscoveryConnection(frontId: "ff.acme@example.com", serviceId: "01.acme@example.com", kind: .rpc),
             instances: [RealmDiscoveryInstances(actrType: "pub/app@1.0.0", actrIds: ["01.acme@example.com"], limitReached: true)],
-            discoveryId: UUID()
+            discoveryId: UUID(),
+            app: RealmDiscoveryApp(
+                displayName: "Safe Chat",
+                providerId: "provider.example",
+                profileSequence: "7",
+                verifierUrl: "https://verifier.example",
+                applicationTemplateId: "safe-chat"
+            )
         )
 
         let decoded = try JSONDecoder().decode(
             RealmDiscoverySnapshot.self, from: encoder.encode(snapshot)
         )
         XCTAssertEqual(decoded, snapshot)
+        XCTAssertEqual(decoded.app?.applicationTemplateId, "safe-chat")
+        XCTAssertEqual(decoded.app?.displayName, "Safe Chat")
+        XCTAssertEqual(decoded.packages.first?.displayName, "Chat")
     }
 
     func testConnectionAndInstancesRoundTrip() throws {
