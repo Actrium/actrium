@@ -21,6 +21,32 @@ pub struct VerifierConfig {
     pub policies: BTreeMap<String, VerifierRealmConfig>,
     #[serde(default)]
     pub realms: BTreeMap<String, VerifierRealmConfig>,
+    /// Optional read-only source for verified runtime admissions.
+    pub runtime_assurance: Option<RuntimeAssuranceConfig>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeAssuranceConfig {
+    pub realm: String,
+    pub service_id: uuid::Uuid,
+    /// The shared ASP placement and runtime-admission authority database.
+    pub asp_store: PathBuf,
+    pub hardware_profile_sha256: String,
+    /// Port of the loopback compute authority for release-baseline grants.
+    pub baseline_status_port: Option<u16>,
+    /// Independently approved release and Syd policy for closed OCI networking.
+    pub controlled_oci: Option<ControlledOciConfig>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlledOciConfig {
+    pub operator_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct_test: bool,
+    pub release_attestation_sha256: String,
+    pub syd_policy_sha256: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -37,6 +63,7 @@ pub struct VerifierPolicies {
     pub inspection: Option<InspectionPolicy>,
     pub url: String,
     pub realms: BTreeMap<String, Option<Arc<LoadedPolicy>>>,
+    pub runtime_assurance: Option<RuntimeAssuranceConfig>,
     default_policy: Option<String>,
     versions: BTreeMap<String, Arc<LoadedPolicy>>,
 }
@@ -148,6 +175,7 @@ impl VerifierConfig {
             inspection: self.inspection.clone(),
             url,
             realms,
+            runtime_assurance: self.runtime_assurance.clone(),
             default_policy: self.default_policy.clone(),
             versions,
         }

@@ -70,6 +70,10 @@ fn eligible(tx: &Transaction<'_>, pool: Uuid, peer: Option<&str>) -> Result<()> 
                 .any(|p| p == actr_pack::oci::CONTAINER_PROFILE),
         "expected an online OCI VM pool"
     );
+    ensure!(
+        direct_deployment::fresh_test_pool(tx, pool)?.is_none(),
+        "fresh Test pool cannot use ordinary prepositioned packages"
+    );
     Ok(())
 }
 

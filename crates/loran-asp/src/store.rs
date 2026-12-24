@@ -1,8 +1,12 @@
 pub mod accelerator;
 pub(crate) mod authority;
+mod direct_deployment;
+pub use direct_deployment::DirectDeploymentMetadata;
 pub mod discovery;
 mod local_release;
 pub(crate) mod prepositioned;
+#[cfg(feature = "runtime-projection")]
+pub mod runtime_projection;
 pub(crate) use local_release::FixedState;
 
 use std::{
@@ -258,6 +262,11 @@ impl Store {
                  id TEXT PRIMARY KEY, name TEXT NOT NULL, certificate_hash TEXT NOT NULL UNIQUE,
                  enabled INTEGER NOT NULL DEFAULT 0, capacity TEXT NOT NULL, last_seen INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS pool_agent_keys (
+                 pool_id TEXT PRIMARY KEY REFERENCES pools(id),
+                 certificate_hash TEXT NOT NULL,
+                 spki_sha256 BLOB NOT NULL CHECK(length(spki_sha256)=32)
+             );
              CREATE TABLE IF NOT EXISTS pool_authorizations (
                  pool_id TEXT PRIMARY KEY REFERENCES pools(id),
                  sequence INTEGER NOT NULL,
@@ -305,6 +314,7 @@ impl Store {
         )?;
         accelerator::ensure_schema(&connection)?;
         prepositioned::schema(&connection)?;
+        direct_deployment::ensure_schema(&connection)?;
         for suffix in ["-wal", "-shm"] {
             let mut sidecar = path.as_os_str().to_os_string();
             sidecar.push(suffix);
@@ -340,6 +350,17 @@ impl Store {
             .lock()
             .map_err(|_| anyhow::anyhow!("database lock failed"))?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = run(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    fn read_tx<T>(&self, run: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut connection = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("database lock failed"))?;
+        let tx = connection.transaction()?;
         let value = run(&tx)?;
         tx.commit()?;
         Ok(value)
@@ -1417,12 +1438,14 @@ impl Store {
         self.record_poll(
             pool,
             certificate,
+            None,
             &Poll {
                 capacity: capacity.clone(),
                 reports: reports.to_vec(),
                 observations: observations.to_vec(),
                 busy,
                 managed_service_invite_v1: false,
+                fresh_asp_deployment_v1: false,
             },
         )?;
         if busy {
@@ -1442,6 +1465,10 @@ impl Store {
             "invalid pool authorization delivery"
         );
         self.tx(|tx| {
+            ensure!(
+                direct_deployment::fresh_test_pool(tx, pool)?.is_none(),
+                "fresh Test pool cannot receive legacy pool authorizations"
+            );
             let id = pool.to_string();
             let document = serde_json::to_string(authorization)?;
             let updated = tx.execute(
@@ -1484,7 +1511,13 @@ impl Store {
         })
     }
 
-    pub(crate) fn record_poll(&self, pool: Uuid, certificate: &str, request: &Poll) -> Result<()> {
+    pub(crate) fn record_poll(
+        &self,
+        pool: Uuid,
+        certificate: &str,
+        spki_sha256: Option<[u8; 32]>,
+        request: &Poll,
+    ) -> Result<()> {
         self.tx(|tx| {
             let id = pool.to_string();
             // Keep the current certificate usable until the Agent polls with its persisted replacement.
@@ -1508,6 +1541,16 @@ impl Store {
                 prior.backend == request.capacity.backend,
                 "resource pool backend changed"
             );
+            if let Some(spki_sha256) = spki_sha256 {
+                ensure!(spki_sha256 != [0; 32], "missing authenticated Agent key");
+                tx.execute(
+                    "INSERT INTO pool_agent_keys(pool_id,certificate_hash,spki_sha256) VALUES(?1,?2,?3)
+                     ON CONFLICT(pool_id) DO UPDATE SET certificate_hash=excluded.certificate_hash,
+                         spki_sha256=excluded.spki_sha256
+                     WHERE certificate_hash!=excluded.certificate_hash OR spki_sha256!=excluded.spki_sha256",
+                    params![id, certificate, spki_sha256.as_slice()],
+                )?;
+            }
             tx.execute(
                 "UPDATE pools SET capacity=?2,last_seen=?3 WHERE id=?1",
                 params![pool.to_string(), serde_json::to_string(&request.capacity)?, now()],
@@ -1524,6 +1567,12 @@ impl Store {
         })
     }
 
+    /// Read the public key observed on the currently registered certificate.
+    /// A key from the old certificate cannot authorize a renewed identity.
+    pub fn authenticated_pool_key(&self, pool: Uuid) -> Result<[u8; 32]> {
+        self.read_tx(|tx| authenticated_pool_key(tx, pool))
+    }
+
     #[cfg(test)]
     pub(crate) fn poll_next_task(
         &self,
@@ -1536,17 +1585,20 @@ impl Store {
             pool,
             certificate,
             invite_capable,
+            false,
             None,
             offer_invite,
             |_| Ok(()),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn poll_with_grants(
         &self,
         pool: Uuid,
         certificate: &str,
         invite_capable: bool,
+        direct_capable: bool,
         audience: Option<&str>,
         offer_invite: impl FnMut(&Task) -> Result<ServiceAdmission>,
         grant: impl Fn(&mut Deployment) -> Result<()>,
@@ -1565,6 +1617,7 @@ impl Store {
                 pool,
                 enabled,
                 invite_capable,
+                direct_capable,
                 offer_invite,
                 |service| self.open_workload_config(pool, service),
                 |tx, service, deployment| {
@@ -1655,7 +1708,8 @@ impl Store {
             let mut service = load_service(tx, service_id)?;
             let operation = load_operation(tx, operation_id)?;
             ensure!(
-                operation.claimed
+                operation.id == operation_id
+                    && operation.claimed
                     && operation.phase == Phase::Running
                     && operation.service_id == service_id
                     && operation.revision == service.revision
@@ -1675,26 +1729,33 @@ impl Store {
             )?;
             let task: Task = serde_json::from_str(&task)?;
             ensure!(
-                task.agent_redeems_invite,
-                "Service task does not use invitations"
+                task.agent_redeems_invite
+                    && current_task_matches(&task, &operation, &service, pool),
+                "Service invitation task differs from the current operation"
             );
-            let local_manifest = Self::verified_local_selection(tx, &service, audience)?
-                .map(|release| {
-                    ensure!(
-                        task.deployment.package_ref.as_deref()
-                            == Some(release.package_ref.as_str())
-                            && serde_json::to_value(&task.deployment.package)?
-                                == serde_json::to_value(&release.package)?,
-                        "Service task differs from the approved local release"
-                    );
-                    actr_protocol::verifier::decode_digest(&release.manifest_sha256)
-                        .context("invalid local manifest commitment")
-                })
-                .transpose()?;
-            let local_manifest = match local_manifest {
-                Some(hash) => Some(hash),
-                None => prepositioned::for_task(tx, pool, &task.deployment)?
-                    .map(|r| r.metadata.manifest_digest()),
+            let local_manifest = if direct_deployment::fresh_test_pool(tx, pool)?.is_some() {
+                let approval = direct_deployment::approved_dispatch(tx, &service, &task)?
+                    .context("no current direct deployment approval for this invitation")?;
+                Some(approval.deployment.manifest)
+            } else {
+                let local_manifest = Self::verified_local_selection(tx, &service, audience)?
+                    .map(|release| {
+                        ensure!(
+                            task.deployment.package_ref.as_deref()
+                                == Some(release.package_ref.as_str())
+                                && serde_json::to_value(&task.deployment.package)?
+                                    == serde_json::to_value(&release.package)?,
+                            "Service task differs from the approved local release"
+                        );
+                        actr_protocol::verifier::decode_digest(&release.manifest_sha256)
+                            .context("invalid local manifest commitment")
+                    })
+                    .transpose()?;
+                match local_manifest {
+                    Some(hash) => Some(hash),
+                    None => prepositioned::for_task(tx, pool, &task.deployment)?
+                        .map(|r| r.metadata.manifest_digest()),
+                }
             };
             run(task, local_manifest)
         })
@@ -2144,15 +2205,29 @@ fn remember(tx: &Transaction<'_>, key: &str, fingerprint: &str, id: Uuid) -> Res
     Ok(())
 }
 
+fn current_task_matches(task: &Task, operation: &Operation, service: &Service, pool: Uuid) -> bool {
+    task.pool_id == pool
+        && service.pool_id == Some(pool)
+        && task.service_id == service.id
+        && task.service_id == operation.service_id
+        && task.operation_id == operation.id
+        && task.revision == service.revision
+        && task.revision == operation.revision
+        && task.action == operation.action
+}
+
+#[allow(clippy::too_many_arguments)]
 fn claim_next_task(
     tx: &Transaction<'_>,
     pool: Uuid,
     enabled: bool,
     invite_capable: bool,
+    direct_capable: bool,
     mut offer_invite: impl FnMut(&Task) -> Result<ServiceAdmission>,
     prepare_config: impl Fn(&Service) -> Result<PreparedConfig>,
     grant: impl Fn(&Transaction<'_>, &Service, &mut Deployment) -> Result<()>,
 ) -> Result<Option<DeliveredTask>> {
+    let fresh_test_pool = direct_deployment::fresh_test_pool(tx, pool)?;
     let authorization: Option<String> = tx
         .query_row(
             "SELECT document FROM pool_authorizations WHERE pool_id=?1",
@@ -2181,13 +2256,7 @@ fn claim_next_task(
             continue;
         }
         let mut service = load_service(tx, task.service_id)?;
-        if service.pool_id != Some(pool)
-            || service.revision != task.revision
-            || operation.id != task.operation_id
-            || operation.service_id != task.service_id
-            || operation.revision != task.revision
-            || operation.action != task.action
-        {
+        if !current_task_matches(&task, &operation, &service, pool) {
             continue;
         }
         let starts_workload = matches!(task.action, Action::Start | Action::Restart);
@@ -2202,6 +2271,52 @@ fn claim_next_task(
             continue;
         }
         let fixed = Store::has_fixed_placement(tx, service.id)?;
+        let mut direct = None;
+        if starts_workload && let Some(binding) = &fresh_test_pool {
+            ensure!(
+                authorization.is_none() && !fixed,
+                "fresh pool has legacy authorization"
+            );
+            if !enabled || !direct_capable || task.service_id != binding.service_id {
+                continue;
+            }
+            direct = match direct_deployment::approved_dispatch(tx, &service, &task) {
+                Ok(approval) => approval,
+                Err(error) => {
+                    let detail = format!("Direct deployment approval check failed: {error}");
+                    if !operation.claimed
+                        && (operation.phase != Phase::WaitingForAgent || operation.detail != detail)
+                    {
+                        operation.phase = Phase::WaitingForAgent;
+                        operation.detail = detail;
+                        waiting.push(operation);
+                    }
+                    continue;
+                }
+            };
+            if direct.is_none() {
+                if !operation.claimed
+                    && (operation.phase != Phase::WaitingForAgent
+                        || operation.detail != "Waiting for direct deployment approval")
+                {
+                    operation.phase = Phase::WaitingForAgent;
+                    operation.detail = "Waiting for direct deployment approval".into();
+                    waiting.push(operation);
+                }
+                continue;
+            }
+        }
+        if starts_workload && direct_capable && fresh_test_pool.is_none() {
+            if !operation.claimed
+                && (operation.phase != Phase::WaitingForAgent
+                    || operation.detail != "Waiting for fresh test pool registration")
+            {
+                operation.phase = Phase::WaitingForAgent;
+                operation.detail = "Waiting for fresh test pool registration".into();
+                waiting.push(operation);
+            }
+            continue;
+        }
         if !enabled {
             if (fixed && starts_workload)
                 || (!fixed && service.actr_id.is_none() && task.action != Action::Delete)
@@ -2210,6 +2325,7 @@ fn claim_next_task(
             }
         }
         if starts_workload
+            && fresh_test_pool.is_none()
             && (fixed || authorization.is_some())
             && !authorization.as_deref().is_some_and(|encoded| {
                 serde_json::from_str::<asp_protocol::authorization::PoolAuthorization>(encoded)
@@ -2264,7 +2380,14 @@ fn claim_next_task(
         if let Some(config) = workload_config {
             task.deployment.workload_config = config.values;
             task.deployment.http_terminals = config.terminals;
-            if let Err(error) = grant(tx, &service, &mut task.deployment) {
+            let granted = match direct.as_ref() {
+                Some(approval) if approval.matches_task(&task) => Ok(()),
+                Some(_) => Err(anyhow::anyhow!(
+                    "prepared task differs from the approved direct placement"
+                )),
+                None => grant(tx, &service, &mut task.deployment),
+            };
+            if let Err(error) = granted {
                 failed.push((service, operation, error.to_string()));
                 continue;
             }
@@ -2278,6 +2401,7 @@ fn claim_next_task(
         delivery = Some(DeliveredTask {
             task,
             service_admission,
+            direct_deployment: direct,
         });
         break;
     }
@@ -2770,6 +2894,21 @@ fn realm_has_other_services(tx: &Transaction<'_>, service: &Service) -> Result<b
     )?)
 }
 
+fn authenticated_pool_key(db: &Connection, pool: Uuid) -> Result<[u8; 32]> {
+    let key: Vec<u8> = db
+        .query_row(
+            "SELECT spki_sha256 FROM pool_agent_keys JOIN pools ON pools.id=pool_agent_keys.pool_id
+             WHERE pools.id=?1 AND pools.enabled=1 AND pools.certificate_hash=pool_agent_keys.certificate_hash",
+            [pool.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .context("resource pool has no current authenticated Agent key")?;
+    let digest: [u8; 32] = key.try_into().ok().context("invalid Agent key digest")?;
+    ensure!(digest != [0; 32], "missing authenticated Agent key");
+    Ok(digest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2887,6 +3026,7 @@ mod tests {
         let start = pending_job(&store, service)?;
         let mut deployment = deployment_fixture(&store.service(service)?);
         let profile = "signed Realm Profile fixture";
+        deployment.package_ref = Some("fixture".into());
         deployment.realm_profile = Some(profile.into());
         store.provisioned(start.clone(), deployment.clone(), None)?;
 
@@ -2946,6 +3086,47 @@ mod tests {
             .poll(pool, "certificate", &capacity, &[], &[], false)?
             .context("matching delivery should release the queued start")?;
         assert_eq!(task.service_id, service);
+        Ok(())
+    }
+
+    #[test]
+    fn authenticated_agent_key_follows_the_registered_certificate() -> Result<()> {
+        let (dir, store, pool, [first, second]) = application_fixture()?;
+        let capacity = dependent_application(&store, pool, first, second)?;
+        let poll = Poll {
+            capacity,
+            reports: vec![],
+            observations: vec![],
+            busy: true,
+            managed_service_invite_v1: false,
+            fresh_asp_deployment_v1: false,
+        };
+        assert!(store.authenticated_pool_key(pool).is_err());
+        assert!(
+            store
+                .record_poll(pool, "wrong", Some([4; 32]), &poll)
+                .is_err()
+        );
+        store.record_poll(pool, "certificate", Some([2; 32]), &poll)?;
+        assert_eq!(store.authenticated_pool_key(pool)?, [2; 32]);
+        store.renew_pool_certificate(pool, "certificate", "same key", |_| {
+            Ok(("replacement PEM".into(), "replacement".into()))
+        })?;
+        store.record_poll(pool, "replacement", Some([2; 32]), &poll)?;
+        let reader = Store::open_read_only(&dir.path().join("asp.db"))?;
+        assert_eq!(reader.authenticated_pool_key(pool)?, [2; 32]);
+        store.renew_pool_certificate(pool, "replacement", "another key", |_| {
+            Ok(("rotated PEM".into(), "rotated".into()))
+        })?;
+        store.record_poll(pool, "rotated", Some([3; 32]), &poll)?;
+        assert_eq!(reader.authenticated_pool_key(pool)?, [3; 32]);
+        assert!(
+            store
+                .record_poll(pool, "replacement", Some([2; 32]), &poll)
+                .is_err()
+        );
+        store.enable_pool(pool, false)?;
+        assert!(reader.authenticated_pool_key(pool).is_err());
         Ok(())
     }
 
@@ -3667,6 +3848,39 @@ mod tests {
                 Ok(())
             },
         )?;
+        let original = store.tx(|tx| {
+            let raw: String = tx.query_row(
+                "SELECT task FROM operations WHERE id=?1",
+                [operation_id.to_string()],
+                |row| row.get(0),
+            )?;
+            let mut stale: Task = serde_json::from_str(&raw)?;
+            stale.revision = stale.revision.saturating_add(1);
+            tx.execute(
+                "UPDATE operations SET task=?1 WHERE id=?2",
+                params![serde_json::to_string(&stale)?, operation_id.to_string()],
+            )?;
+            Ok(raw)
+        })?;
+        assert!(
+            store
+                .with_invite_task(
+                    pool,
+                    "certificate",
+                    service_id,
+                    operation_id,
+                    "asp.example",
+                    |_, _| -> Result<()> { unreachable!("stale task dispatched an invitation") },
+                )
+                .is_err()
+        );
+        store.tx(|tx| {
+            tx.execute(
+                "UPDATE operations SET task=?1 WHERE id=?2",
+                params![original, operation_id.to_string()],
+            )?;
+            Ok(())
+        })?;
         store.cancel_service_deployment(service_id, Uuid::new_v4())?;
         assert!(
             store
@@ -4483,6 +4697,7 @@ mod tests {
                 .poll_with_grants(
                     pool,
                     "certificate",
+                    false,
                     false,
                     None,
                     |_| unreachable!(),

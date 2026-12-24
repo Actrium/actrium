@@ -18,7 +18,7 @@ use tokio::sync::oneshot;
 
 use crate::lifecycle::{IncomingCaller, IncomingDispatchRequest, IncomingGuard};
 
-use super::{VerifiedPeerContext, wire_handle::WireIdentity};
+use super::{VerifiedPeerContext, secure_channel::RpcPin, wire_handle::WireIdentity};
 
 type PendingMap<M> = Arc<Mutex<HashMap<String, Entry<M>>>>;
 
@@ -44,15 +44,32 @@ struct Entry<M> {
     meta: M,
     tx: oneshot::Sender<ActrResult<Bytes>>,
     delivery: PendingDeliveryState,
-    expected_channel: Option<Arc<VerifiedPeerContext>>,
+    expected_pin: Option<RpcPin>,
+    registration: Arc<()>,
 }
 
 impl<M> Entry<M> {
     fn accepts_response(&self, ingress: Option<&VerifiedPeerContext>) -> bool {
-        self.expected_channel
-            .as_deref()
-            .is_none_or(|expected| Some(expected) == ingress)
+        self.expected_pin
+            .as_ref()
+            .is_none_or(|pin| Some(pin.channel.as_ref()) == ingress && pin_is_live(pin))
     }
+}
+
+fn pin_is_live(pin: &RpcPin) -> bool {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+        .is_some_and(|wall| {
+            let now = wall.max(actr_protocol::verifier::now_ms());
+            now < pin.not_after_ms
+                && now
+                    < pin
+                        .channel
+                        .peer_credential_expires_at_epoch_secs
+                        .saturating_mul(1_000)
+        })
 }
 
 /// Delivery phase recorded for a pending outbound operation.
@@ -119,17 +136,34 @@ impl<M> RpcCorrelation<M> {
     /// observes "Response channel closed") - request ids are uuid v4, so a
     /// collision indicates a caller bug worth surfacing in the logs.
     pub(crate) fn register(&self, request_id: impl Into<String>, meta: M) -> PendingRpc<M> {
-        self.register_on_channel(request_id, meta, None)
+        self.register_on_pin(request_id, meta, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn register_on_channel(
         &self,
         request_id: impl Into<String>,
         meta: M,
         expected_channel: Option<Arc<VerifiedPeerContext>>,
     ) -> PendingRpc<M> {
+        let pin = expected_channel.map(|channel| RpcPin {
+            not_after_ms: channel
+                .peer_credential_expires_at_epoch_secs
+                .saturating_mul(1_000),
+            channel,
+        });
+        self.register_on_pin(request_id, meta, pin)
+    }
+
+    pub(crate) fn register_on_pin(
+        &self,
+        request_id: impl Into<String>,
+        meta: M,
+        expected_pin: Option<RpcPin>,
+    ) -> PendingRpc<M> {
         let request_id = request_id.into();
         let (tx, rx) = oneshot::channel();
+        let registration = Arc::new(());
         let previous = lock_ignore_poison(&self.inner)
             .insert(
                 request_id.clone(),
@@ -137,7 +171,8 @@ impl<M> RpcCorrelation<M> {
                     meta,
                     tx,
                     delivery: PendingDeliveryState::default(),
-                    expected_channel,
+                    expected_pin,
+                    registration: registration.clone(),
                 },
             )
             .is_some();
@@ -151,6 +186,7 @@ impl<M> RpcCorrelation<M> {
             map: self.inner.clone(),
             request_id,
             rx: Some(rx),
+            registration,
         }
     }
 
@@ -215,8 +251,9 @@ impl<M> RpcCorrelation<M> {
     /// exists; the caller decides how to log that (or uses
     /// [`complete_from_envelope`](Self::complete_from_envelope) for the
     /// standard inbound-response policy).
+    #[cfg(any(test, feature = "test-utils"))]
     pub(crate) fn complete(&self, request_id: &str, result: ActrResult<Bytes>) -> CompleteOutcome {
-        self.complete_if(request_id, result, None, |_| true)
+        self.complete_if(request_id, result, None, None, |_| true)
     }
 
     /// Complete only when the pending entry still accepts both the response's
@@ -226,13 +263,15 @@ impl<M> RpcCorrelation<M> {
         request_id: &str,
         result: ActrResult<Bytes>,
         ingress: Option<&VerifiedPeerContext>,
+        registration: Option<&Arc<()>>,
         matches: impl FnOnce(&M) -> bool,
     ) -> CompleteOutcome {
         let mut pending = lock_ignore_poison(&self.inner);
-        if !pending
-            .get(request_id)
-            .is_some_and(|entry| entry.accepts_response(ingress) && matches(&entry.meta))
-        {
+        if !pending.get(request_id).is_some_and(|entry| {
+            registration.is_none_or(|id| Arc::ptr_eq(id, &entry.registration))
+                && entry.accepts_response(ingress)
+                && matches(&entry.meta)
+        }) {
             return CompleteOutcome::Orphan;
         }
         let entry = pending.remove(request_id).expect("matched pending request");
@@ -265,9 +304,23 @@ impl<M> RpcCorrelation<M> {
         peer: impl FnOnce() -> String,
     ) -> CompleteOutcome {
         let ingress = peer_context.as_deref();
-        let channel_mismatch = lock_ignore_poison(&self.inner)
-            .get(&envelope.request_id)
-            .is_some_and(|entry| !entry.accepts_response(ingress));
+        let (registration, channel_mismatch, peer_mismatch) = {
+            let pending = lock_ignore_poison(&self.inner);
+            let Some(entry) = pending.get(&envelope.request_id) else {
+                tracing::warn!(
+                    request_id = %envelope.request_id,
+                    peer = %peer(),
+                    route_key = %envelope.route_key,
+                    "rpc.orphan_response_dropped: envelope marked Response has no pending request; dropping (late reply or peer-mislabeled request)"
+                );
+                return CompleteOutcome::Orphan;
+            };
+            (
+                entry.registration.clone(),
+                !entry.accepts_response(ingress),
+                !matches(&entry.meta),
+            )
+        };
         if channel_mismatch {
             tracing::debug!(
                 request_id = %envelope.request_id,
@@ -275,9 +328,6 @@ impl<M> RpcCorrelation<M> {
             );
             return CompleteOutcome::Orphan;
         }
-        let peer_mismatch = lock_ignore_poison(&self.inner)
-            .get(&envelope.request_id)
-            .is_some_and(|entry| !matches(&entry.meta));
         if peer_mismatch {
             tracing::warn!(
                 request_id = %envelope.request_id,
@@ -306,6 +356,7 @@ impl<M> RpcCorrelation<M> {
                 &envelope.request_id,
                 Err(error.into_actr_error()),
                 ingress,
+                Some(&registration),
                 matches,
             );
         }
@@ -318,7 +369,7 @@ impl<M> RpcCorrelation<M> {
         } = envelope;
         let result = envelope_response_to_result(payload, error);
         // Authorization and channel checks can yield while the pending entry is replaced.
-        let outcome = self.complete_if(&request_id, result, ingress, matches);
+        let outcome = self.complete_if(&request_id, result, ingress, Some(&registration), matches);
         if outcome == CompleteOutcome::Orphan {
             tracing::warn!(
                 request_id = %request_id,
@@ -368,9 +419,52 @@ pub(crate) struct PendingRpc<M> {
     map: PendingMap<M>,
     request_id: String,
     rx: Option<oneshot::Receiver<ActrResult<Bytes>>>,
+    registration: Arc<()>,
+}
+
+/// A renewal can update only the exact pending registration which requested it.
+pub(crate) struct PendingPinHandle<M> {
+    map: PendingMap<M>,
+    request_id: String,
+    registration: Arc<()>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PinRefresh {
+    Updated,
+    Completed,
+    Rejected,
+}
+
+impl<M> PendingPinHandle<M> {
+    pub(crate) fn refresh(&self, new_pin: RpcPin) -> PinRefresh {
+        let mut map = lock_ignore_poison(&self.map);
+        let Some(entry) = map.get_mut(&self.request_id) else {
+            return PinRefresh::Completed;
+        };
+        if !Arc::ptr_eq(&entry.registration, &self.registration)
+            || !entry
+                .expected_pin
+                .as_ref()
+                .is_some_and(|old_pin| old_pin.channel == new_pin.channel && pin_is_live(old_pin))
+            || !pin_is_live(&new_pin)
+        {
+            return PinRefresh::Rejected;
+        }
+        entry.expected_pin = Some(new_pin);
+        PinRefresh::Updated
+    }
 }
 
 impl<M> PendingRpc<M> {
+    pub(crate) fn pin_handle(&self) -> PendingPinHandle<M> {
+        PendingPinHandle {
+            map: self.map.clone(),
+            request_id: self.request_id.clone(),
+            registration: self.registration.clone(),
+        }
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn request_id(&self) -> &str {
         &self.request_id
@@ -407,7 +501,13 @@ impl<M> PendingRpc<M> {
 
 impl<M> Drop for PendingRpc<M> {
     fn drop(&mut self) {
-        lock_ignore_poison(&self.map).remove(&self.request_id);
+        let mut map = lock_ignore_poison(&self.map);
+        if map
+            .get(&self.request_id)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.registration, &self.registration))
+        {
+            map.remove(&self.request_id);
+        }
     }
 }
 
@@ -444,6 +544,152 @@ fn lock_ignore_poison<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn future_pin(generation: u64) -> RpcPin {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        RpcPin {
+            channel: Arc::new(crate::transport::secure_channel::test_context(generation)),
+            not_after_ms: now + 60_000,
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_pin_cannot_accept_a_response_or_be_revived() {
+        let correlation = RpcCorrelation::new();
+        let mut expired = future_pin(1);
+        expired.not_after_ms = 1;
+        let pending = correlation.register_on_pin("expired", (), Some(expired));
+        let renewal = pending.pin_handle();
+        let fresh = future_pin(1);
+        assert_eq!(renewal.refresh(fresh.clone()), PinRefresh::Rejected);
+        let response = RpcEnvelope {
+            request_id: "expired".into(),
+            payload: Some(Bytes::from_static(b"must-not-arrive")),
+            ..Default::default()
+        };
+        assert_eq!(
+            correlation
+                .complete_from_envelope_matching(
+                    response,
+                    None,
+                    Some(fresh.channel),
+                    |_| true,
+                    String::new
+                )
+                .await,
+            CompleteOutcome::Orphan
+        );
+        assert_eq!(correlation.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn renewal_is_bound_to_its_channel_and_registration() {
+        let correlation = RpcCorrelation::new();
+        let pin = future_pin(1);
+        let first = correlation.register_on_pin("same-id", (), Some(pin.clone()));
+        let old_renewal = first.pin_handle();
+        assert_eq!(old_renewal.refresh(future_pin(2)), PinRefresh::Rejected);
+        assert_eq!(old_renewal.refresh(pin.clone()), PinRefresh::Updated);
+
+        let replacement = correlation.register_on_pin("same-id", (), Some(pin.clone()));
+        assert_eq!(old_renewal.refresh(pin.clone()), PinRefresh::Rejected);
+        drop(first);
+        assert_eq!(correlation.len(), 1);
+        let response = RpcEnvelope {
+            request_id: "same-id".into(),
+            payload: Some(Bytes::from_static(b"response")),
+            ..Default::default()
+        };
+        assert_eq!(
+            correlation
+                .complete_from_envelope_matching(
+                    response,
+                    None,
+                    Some(pin.channel),
+                    |_| true,
+                    String::new
+                )
+                .await,
+            CompleteOutcome::Completed
+        );
+        assert_eq!(
+            replacement.recv().await.unwrap(),
+            Bytes::from_static(b"response")
+        );
+    }
+
+    struct BlockingResponseGuard {
+        entered: tokio::sync::Notify,
+        resume: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::lifecycle::IncomingGuard for BlockingResponseGuard {
+        async fn check(
+            &self,
+            _request: crate::lifecycle::IncomingDispatchRequest<'_>,
+        ) -> Result<(), crate::lifecycle::IncomingGuardError> {
+            self.entered.notify_one();
+            self.resume.notified().await;
+            Ok(())
+        }
+
+        async fn authenticate_response(
+            &self,
+            _response: &mut RpcEnvelope,
+        ) -> Result<(), crate::lifecycle::IncomingGuardError> {
+            Ok(())
+        }
+
+        async fn check_stream(
+            &self,
+            _request: crate::lifecycle::IncomingStreamChunk<'_>,
+        ) -> Result<(), crate::lifecycle::IncomingGuardError> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn response_checked_for_old_registration_cannot_complete_replacement() {
+        let correlation = Arc::new(RpcCorrelation::new());
+        let guard = Arc::new(BlockingResponseGuard {
+            entered: tokio::sync::Notify::new(),
+            resume: tokio::sync::Notify::new(),
+        });
+        correlation.set_incoming_guard(Some(guard.clone()));
+        let pin = future_pin(1);
+        let old = correlation.register_on_pin("same", (), Some(pin.clone()));
+        let completing = {
+            let correlation = correlation.clone();
+            let channel = pin.channel.clone();
+            tokio::spawn(async move {
+                correlation
+                    .complete_from_envelope_matching(
+                        RpcEnvelope {
+                            request_id: "same".into(),
+                            payload: Some(Bytes::from_static(b"old-response")),
+                            ..Default::default()
+                        },
+                        None,
+                        Some(channel),
+                        |_| true,
+                        String::new,
+                    )
+                    .await
+            })
+        };
+        guard.entered.notified().await;
+        let new = correlation.register_on_pin("same", (), Some(pin));
+        guard.resume.notify_one();
+        assert_eq!(completing.await.unwrap(), CompleteOutcome::Orphan);
+        drop(old);
+        assert_eq!(correlation.len(), 1);
+        drop(new);
+        assert_eq!(correlation.len(), 0);
+    }
 
     #[tokio::test]
     async fn retired_generation_cannot_complete_a_pending_session_call() {
@@ -561,11 +807,14 @@ mod tests {
         // The first caller's sender was dropped by the overwrite.
         let err = first.recv().await.unwrap_err();
         assert!(matches!(err, ActrError::Unavailable(_)), "got {err:?}");
-        // The first guard's Drop already ran (recv consumed it) and removed
-        // the entry by id; the overwrite-then-stale-drop race is accepted
-        // for uuid v4 ids and observable via the overwrite warn.
+        // The old guard must never remove the replacement registration.
+        assert_eq!(correlation.len(), 1);
+        assert_eq!(
+            correlation.complete("req-1", Ok(Bytes::from_static(b"new"))),
+            CompleteOutcome::Completed
+        );
+        assert_eq!(second.recv().await.unwrap(), Bytes::from_static(b"new"));
         assert_eq!(correlation.len(), 0);
-        drop(second);
     }
 
     #[tokio::test]

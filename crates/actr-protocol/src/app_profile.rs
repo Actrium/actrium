@@ -142,6 +142,14 @@ impl LocalRealmFront {
     }
 }
 
+pub(crate) fn is_measured_rpc(package: &AppProfilePackage) -> bool {
+    package
+        .extensions
+        .get("measured_rpc")
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
 impl AppProfilePackage {
     /// Check `href`, `sha256` and `type`.
     pub fn check(&self) -> Result<(), String> {
@@ -180,6 +188,14 @@ impl AppProfilePackage {
                 .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         {
             return Err("package.sha256 is not lowercase hex SHA-256".into());
+        }
+        if let Some(required) = self.extensions.get("measured_rpc")
+            && (!required.is_boolean()
+                || (required.as_bool() == Some(true) && self.local_path.is_some()))
+        {
+            return Err(
+                "measured_rpc needs an explicit boolean and a fixed Service package".into(),
+            );
         }
         let actr = self.actr_type()?;
         semver::Version::parse(&actr.version)
@@ -618,6 +634,13 @@ impl AppProfile {
         &self.document
     }
 
+    pub fn has_measured_rpc(&self) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|selection| selection.packages.values().any(is_measured_rpc))
+            || self.stored_primary.as_ref().is_some_and(is_measured_rpc)
+    }
+
     /// The Realm issuer key that verifies credentials with header `key_id`
     /// (section 6.1), `active` or `retired`.
     pub fn issuer_key(&self, key_id: u32) -> Option<&IssuerKey> {
@@ -654,6 +677,22 @@ impl AppProfile {
         if self.app.status == AppStatus::Retired {
             return Err(AppProfileError::Retired(self.app.name.clone()));
         }
+        if self.verifier.is_some() && candidate.verifier.is_none() {
+            return Err(AppProfileError::Invalid(
+                "cannot remove Verifier from an accepted Realm Profile".into(),
+            ));
+        }
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|previous| previous.packages.values().any(is_measured_rpc))
+            && candidate.selection.is_none()
+            && candidate.app.status != AppStatus::Retired
+        {
+            return Err(AppProfileError::Invalid(
+                "cannot downgrade an accepted measured Service".into(),
+            ));
+        }
         if let (Some(previous), Some(next)) = (&self.selection, &candidate.selection) {
             previous
                 .check_successor(next)
@@ -664,6 +703,11 @@ impl AppProfile {
             previous
                 .check_primary_successor(primary)
                 .map_err(AppProfileError::Invalid)?;
+            if is_measured_rpc(previous) && !is_measured_rpc(primary) {
+                return Err(AppProfileError::Invalid(
+                    "cannot downgrade an accepted measured Service".into(),
+                ));
+            }
             if next
                 .packages
                 .values()
@@ -699,6 +743,20 @@ impl AppProfile {
             && self.app.status == AppStatus::Active
         {
             return Err("active Realm needs primary_package, front_package and packages".into());
+        }
+        if let Some(selection) = &self.selection {
+            for (name, package) in &selection.packages {
+                if is_measured_rpc(package)
+                    && (self.verifier.is_none()
+                        || *name == selection.front_package
+                        || package.fixed_digest().is_none())
+                {
+                    return Err(
+                        "measured RPC requires a fixed Service and a signed Verifier binding"
+                            .into(),
+                    );
+                }
+            }
         }
         if let Some(verifier) = &self.verifier {
             verifier.validate()?;
@@ -1390,6 +1448,129 @@ mod tests {
         let mut wrong = unsigned(11);
         wrong["packages"]["service"]["type"] = "acme.com/other@1.0.0".into();
         assert!(baseline.check_successor(&verify(wrong)).is_err());
+    }
+
+    fn test_verifier() -> Value {
+        let verifier_key = SigningKey::from_bytes(&[42u8; 32]);
+        json!({
+            "url": "https://verifier.example/v1",
+            "public_key": hex::encode(verifier_key.verifying_key().to_bytes()),
+            "policy_digest": "ab".repeat(32),
+        })
+    }
+
+    #[test]
+    fn successor_cannot_remove_verifier_or_downgrade_measured_rpc() {
+        let key = signing_key();
+        let keys = keys(&[("rs-1", &key, KeyStatus::Active)]);
+        let verify =
+            |profile: Value| AppProfile::verify(&sign(profile, "rs-1", &key), NAME, &keys).unwrap();
+
+        // Dropping verifier from an accepted Realm Profile is rejected.
+        let mut with_verifier = unsigned(1);
+        with_verifier["verifier"] = test_verifier();
+        let accepted = verify(with_verifier);
+        let error = accepted.check_successor(&verify(unsigned(2))).unwrap_err();
+        assert_eq!(error.code(), "APP_PROFILE_INVALID");
+        assert!(error.to_string().contains("cannot remove Verifier"));
+
+        // Non-primary measured_rpc dependency replaced with differently named plain dependency.
+        let mut measured_dep = unsigned(1);
+        measured_dep["verifier"] = test_verifier();
+        measured_dep["packages"]["service"]["dependencies"] = json!({"worker": "measured-worker"});
+        measured_dep["packages"]["measured-worker"] = json!({
+            "href": "https://cdn.notes.example/measured-worker-1.0.0.actr",
+            "sha256": "11".repeat(32),
+            "type": "notes.example/measured-worker@1.0.0",
+            "measured_rpc": true
+        });
+        let accepted_dep = verify(measured_dep);
+
+        let mut plain_dep = unsigned(2);
+        plain_dep["packages"]["service"]["dependencies"] = json!({"worker": "plain-worker"});
+        plain_dep["packages"]["plain-worker"] = json!({
+            "href": "https://cdn.notes.example/plain-worker-1.0.0.actr",
+            "sha256": "22".repeat(32),
+            "type": "other.example/plain-worker@1.0.0"
+        });
+        // Rejected with verifier removed.
+        assert_eq!(
+            accepted_dep
+                .check_successor(&verify(plain_dep.clone()))
+                .unwrap_err()
+                .code(),
+            "APP_PROFILE_INVALID"
+        );
+        // Still rejected even with verifier retained.
+        plain_dep["verifier"] = test_verifier();
+        let error = accepted_dep
+            .check_successor(&verify(plain_dep))
+            .unwrap_err();
+        assert_eq!(error.code(), "APP_PROFILE_INVALID");
+        assert!(
+            error
+                .to_string()
+                .contains("cannot downgrade an accepted measured Service")
+        );
+
+        // Primary measured_rpc Service replaced via coordinated Front+Service update
+        // with differently named plain Service.
+        let mut measured_primary = unsigned(1);
+        measured_primary["verifier"] = test_verifier();
+        measured_primary["packages"]["service"]["measured_rpc"] = json!(true);
+        let accepted_primary = verify(measured_primary);
+
+        let mut plain_primary = unsigned(2);
+        plain_primary["primary_package"] = json!("plain-service");
+        plain_primary["packages"]
+            .as_object_mut()
+            .unwrap()
+            .remove("service");
+        plain_primary["packages"]["plain-service"] = json!({
+            "href": "https://cdn.notes.example/plain-service-1.0.0.actr",
+            "sha256": "33".repeat(32),
+            "type": "other.example/plain-service@1.0.0"
+        });
+        plain_primary["packages"]["ui"]["type"] = json!("acme.com/ui@2.0.0");
+        // Rejected with verifier removed.
+        assert_eq!(
+            accepted_primary
+                .check_successor(&verify(plain_primary.clone()))
+                .unwrap_err()
+                .code(),
+            "APP_PROFILE_INVALID"
+        );
+        // Still rejected even with verifier retained.
+        plain_primary["verifier"] = test_verifier();
+        let error = accepted_primary
+            .check_successor(&verify(plain_primary))
+            .unwrap_err();
+        assert_eq!(error.code(), "APP_PROFILE_INVALID");
+        assert!(
+            error
+                .to_string()
+                .contains("cannot downgrade an accepted measured Service")
+        );
+
+        // Stored baseline with measured_rpc primary cannot downgrade to plain primary.
+        let mut old = unsigned(10);
+        old["verifier"] = test_verifier();
+        old["package"] = old["packages"]["service"].clone();
+        old["package"]["measured_rpc"] = json!(true);
+        for f in ["packages", "primary_package", "front_package"] {
+            old.as_object_mut().unwrap().remove(f);
+        }
+        let baseline =
+            AppProfile::verify_stored_baseline(&sign(old, "rs-1", &key), NAME, &keys).unwrap();
+        let mut plain_next = unsigned(11);
+        plain_next["verifier"] = test_verifier();
+        let error = baseline.check_successor(&verify(plain_next)).unwrap_err();
+        assert_eq!(error.code(), "APP_PROFILE_INVALID");
+        assert!(
+            error
+                .to_string()
+                .contains("cannot downgrade an accepted measured Service")
+        );
     }
 
     #[test]

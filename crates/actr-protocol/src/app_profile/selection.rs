@@ -1,4 +1,4 @@
-use super::AppProfilePackage;
+use super::{AppProfilePackage, is_measured_rpc};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -168,12 +168,76 @@ impl AppPackageSelection {
                 service.r#type, next_service.r#type
             ));
         }
+        if is_measured_rpc(service) && !is_measured_rpc(next_service) {
+            return Err("cannot downgrade an accepted measured Service".into());
+        }
+        for (name, old) in &self.packages {
+            if is_measured_rpc(old)
+                && let Some(new_pkg) = next.packages.get(name)
+                && !is_measured_rpc(new_pkg)
+            {
+                return Err("cannot downgrade an accepted measured Service".into());
+            }
+        }
+        for (parent_ref, old_parent) in &self.packages {
+            for (alias, old_target_ref) in &old_parent.dependencies {
+                let Some(old_target) = self
+                    .packages
+                    .get(old_target_ref)
+                    .filter(|p| is_measured_rpc(p))
+                else {
+                    continue;
+                };
+                for (next_parent_ref, new_parent) in &next.packages {
+                    if next_parent_ref != parent_ref
+                        && !old_parent.same_program(new_parent).unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    match new_parent.dependencies.get(alias) {
+                        Some(new_target_ref) => {
+                            if !next
+                                .packages
+                                .get(new_target_ref)
+                                .is_some_and(is_measured_rpc)
+                            {
+                                return Err("cannot downgrade an accepted measured Service".into());
+                            }
+                        }
+                        None => {
+                            let preserved = new_parent.dependencies.values().any(|target_ref| {
+                                next.packages.get(target_ref).is_some_and(|p| {
+                                    is_measured_rpc(p)
+                                        && old_target.same_program(p).unwrap_or(false)
+                                })
+                            });
+                            if !preserved {
+                                return Err("cannot downgrade an accepted measured Service".into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if self.packages.values().any(is_measured_rpc)
+            && !next.packages.values().any(is_measured_rpc)
+        {
+            return Err("cannot downgrade an accepted measured Service".into());
+        }
         let digests: BTreeMap<_, _> = self
             .packages
             .values()
             .filter_map(|p| p.fixed_digest().map(|digest| (&p.r#type, digest)))
             .collect();
         for p in next.packages.values() {
+            if self
+                .packages
+                .values()
+                .any(|old| old.same_program(p).unwrap_or(false) && is_measured_rpc(old))
+                && !is_measured_rpc(p)
+            {
+                return Err("cannot downgrade an accepted measured Service".into());
+            }
             if let Some(digest) = p.fixed_digest()
                 && digests.get(&p.r#type).is_some_and(|old| *old != digest)
             {
@@ -259,6 +323,176 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn measured_service_cannot_be_downgraded_or_ambiguously_marked() {
+        let mut signed = selection();
+        signed
+            .packages
+            .get_mut("service")
+            .unwrap()
+            .extensions
+            .insert("measured_rpc".into(), json!(true));
+        signed.check().unwrap();
+        assert!(signed.check_successor(&selection()).is_err());
+        let mut wrong = signed.clone();
+        wrong
+            .packages
+            .get_mut("service")
+            .unwrap()
+            .extensions
+            .insert("measured_rpc".into(), json!("true"));
+        assert!(wrong.check().is_err());
+    }
+
+    #[test]
+    fn measured_rpc_monotonicity_blocks_renames_and_alias_swaps() {
+        let pkg = |r#type: &str, byte: &str, measured: bool| {
+            let mut value = json!({
+                "href": "https://publisher.example/pkg.actr",
+                "sha256": byte.repeat(64),
+                "type": r#type,
+            });
+            if measured {
+                value["measured_rpc"] = json!(true);
+            }
+            serde_json::from_value::<AppProfilePackage>(value).unwrap()
+        };
+
+        // 1. Primary measured Service cannot be replaced via coordinated Front+Service
+        //    update with a differently named plain Service, even if another measured
+        //    package remains in the selection.
+        let mut accepted = selection();
+        accepted
+            .packages
+            .get_mut("service")
+            .unwrap()
+            .extensions
+            .insert("measured_rpc".into(), json!(true));
+        accepted.packages.insert(
+            "sidecar".into(),
+            pkg("publisher.example/sidecar@1.0.0", "b", true),
+        );
+        accepted.check().unwrap();
+
+        let mut renamed_primary = selection();
+        renamed_primary.primary_package = "plain-service".into();
+        renamed_primary.packages.remove("service");
+        renamed_primary.packages.insert(
+            "plain-service".into(),
+            pkg("other.example/plain@1.0.0", "c", false),
+        );
+        let front = renamed_primary.packages.get_mut("front").unwrap();
+        front.r#type = "publisher.example/front@2.0.0".into();
+        front
+            .dependencies
+            .insert("service".into(), "plain-service".into());
+        renamed_primary.packages.insert(
+            "sidecar".into(),
+            pkg("publisher.example/sidecar@1.0.0", "b", true),
+        );
+        renamed_primary.check().unwrap();
+        assert!(accepted.check_successor(&renamed_primary).is_err());
+
+        // 2. Non-primary measured dependency alias cannot be retargeted to a plain
+        //    package even when the primary remains measured.
+        let mut with_dep = selection();
+        with_dep
+            .packages
+            .get_mut("service")
+            .unwrap()
+            .extensions
+            .insert("measured_rpc".into(), json!(true));
+        with_dep
+            .packages
+            .get_mut("service")
+            .unwrap()
+            .dependencies
+            .insert("search".into(), "measured-search".into());
+        with_dep.packages.insert(
+            "measured-search".into(),
+            pkg("publisher.example/search@1.0.0", "d", true),
+        );
+        with_dep.check().unwrap();
+
+        let mut swapped_alias = with_dep.clone();
+        swapped_alias.packages.remove("measured-search");
+        swapped_alias.packages.insert(
+            "plain-search".into(),
+            pkg("other.example/plain-search@1.0.0", "e", false),
+        );
+        swapped_alias
+            .packages
+            .get_mut("service")
+            .unwrap()
+            .dependencies
+            .insert("search".into(), "plain-search".into());
+        swapped_alias.check().unwrap();
+        assert!(with_dep.check_successor(&swapped_alias).is_err());
+
+        // 2b. Renaming the parent alias to point at a plain package is rejected.
+        let mut renamed_alias_plain = with_dep.clone();
+        renamed_alias_plain.packages.remove("measured-search");
+        renamed_alias_plain.packages.insert(
+            "plain-search".into(),
+            pkg("other.example/plain-search@1.0.0", "e", false),
+        );
+        let service_pkg = renamed_alias_plain.packages.get_mut("service").unwrap();
+        service_pkg.dependencies.remove("search");
+        service_pkg
+            .dependencies
+            .insert("search-v2".into(), "plain-search".into());
+        renamed_alias_plain.check().unwrap();
+        assert!(with_dep.check_successor(&renamed_alias_plain).is_err());
+
+        // 2c. Dropping the measured dependency outright is rejected.
+        let mut dropped_dep = with_dep.clone();
+        dropped_dep.packages.remove("measured-search");
+        dropped_dep
+            .packages
+            .get_mut("service")
+            .unwrap()
+            .dependencies
+            .remove("search");
+        dropped_dep.check().unwrap();
+        assert!(with_dep.check_successor(&dropped_dep).is_err());
+
+        // 2d. Renaming the alias while keeping the same measured program is allowed.
+        let mut renamed_alias_measured = with_dep.clone();
+        let service_pkg = renamed_alias_measured.packages.get_mut("service").unwrap();
+        service_pkg.dependencies.remove("search");
+        service_pkg
+            .dependencies
+            .insert("search-v2".into(), "measured-search".into());
+        renamed_alias_measured.check().unwrap();
+        assert!(with_dep.check_successor(&renamed_alias_measured).is_ok());
+
+        // 3. Reusing a measured package slot with a plain different program is rejected
+        //    even when another measured package remains.
+        let mut slot_reuse = accepted.clone();
+        slot_reuse.packages.insert(
+            "sidecar".into(),
+            pkg("other.example/plain-sidecar@1.0.0", "f", false),
+        );
+        slot_reuse.check().unwrap();
+        assert!(accepted.check_successor(&slot_reuse).is_err());
+
+        // 4. Realm-wide monotonicity: removing the only measured non-primary package
+        //    without any alias or slot reuse is still rejected.
+        let mut only_sidecar = selection();
+        only_sidecar.packages.insert(
+            "sidecar".into(),
+            pkg("publisher.example/sidecar@1.0.0", "b", true),
+        );
+        only_sidecar.check().unwrap();
+        let mut dropped_all = selection();
+        dropped_all.packages.insert(
+            "plain-helper".into(),
+            pkg("other.example/helper@1.0.0", "9", false),
+        );
+        dropped_all.check().unwrap();
+        assert!(only_sidecar.check_successor(&dropped_all).is_err());
     }
 
     #[test]

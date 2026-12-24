@@ -278,6 +278,47 @@ impl WireHandle for RtcWireHandle {
         Ok(Arc::new(SecureDataLane::new(lane, secure)))
     }
 
+    async fn get_pinned_lane(
+        &self,
+        payload_type: PayloadType,
+        channel: &crate::transport::VerifiedPeerContext,
+    ) -> NetworkResult<Arc<dyn DataLane>> {
+        let lane = LaneKind::from_payload_type(payload_type).ok_or_else(|| {
+            NetworkError::InvalidOperation(format!("no RTC lane for payload type {payload_type:?}"))
+        })?;
+        let handle = self.controller.lock().unwrap().clone().ok_or_else(|| {
+            NetworkError::PermissionError("pinned RTC controller is unavailable".into())
+        })?;
+        let snapshot = handle.snapshot();
+        let generation = snapshot.pc_generation;
+        let secure = handle.secure_cell_for(generation);
+        let epoch = secure.epoch();
+        if !snapshot.sendable
+            || channel.transport_kind != "webrtc"
+            || channel.channel_generation != generation
+            || !secure
+                .verified_peer()
+                .is_some_and(|current| current.as_ref() == channel)
+            || secure.epoch() != epoch
+        {
+            return Err(NetworkError::PermissionError(
+                "pinned RTC channel is no longer current".into(),
+            ));
+        }
+        let current = handle.snapshot();
+        if !current.sendable
+            || current.pc_generation != generation
+            || current.ice_generation != snapshot.ice_generation
+            || current.transport_epoch != snapshot.transport_epoch
+        {
+            return Err(NetworkError::PermissionError(
+                "pinned RTC generation was replaced".into(),
+            ));
+        }
+        let lane: Arc<dyn DataLane> = Arc::new(RtcDataLane::new(handle, lane, generation));
+        Ok(Arc::new(SecureDataLane::new(lane, secure)))
+    }
+
     fn identity(&self) -> Option<WireIdentity> {
         let generation = self
             .controller
@@ -304,12 +345,21 @@ impl WireHandle for RtcWireHandle {
     }
 
     fn verified_peer_context(&self) -> Option<Arc<crate::transport::VerifiedPeerContext>> {
-        self.controller
-            .lock()
-            .unwrap()
-            .as_ref()?
-            .secure_cell()
-            .verified_peer()
+        let handle = self.controller.lock().unwrap().clone()?;
+        let snapshot = handle.snapshot();
+        if !snapshot.sendable {
+            return None;
+        }
+        let context = handle
+            .secure_cell_for(snapshot.pc_generation)
+            .verified_peer()?;
+        let current = handle.snapshot();
+        (current.sendable
+            && current.pc_generation == snapshot.pc_generation
+            && current.ice_generation == snapshot.ice_generation
+            && current.transport_epoch == snapshot.transport_epoch
+            && context.channel_generation == snapshot.pc_generation)
+            .then_some(context)
     }
 
     fn secure_channel_state(&self) -> SecureChannelState {

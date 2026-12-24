@@ -101,6 +101,12 @@ pub trait Context: Clone + MaybeSendSync + 'static {
     /// A new request_id is generated for each RPC call, used to match requests and responses.
     fn request_id(&self) -> &str;
 
+    /// Authenticated channel scope and grant expiry in Unix milliseconds.
+    /// Background work must stop at expiry unless renewed on this same scope.
+    fn measured_rpc_scope(&self) -> Option<([u8; 32], u64)> {
+        None
+    }
+
     /// Request a route on an explicitly scoped dependency.
     async fn call_dependency(
         &self,

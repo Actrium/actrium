@@ -1119,6 +1119,7 @@ dictionary RealmVerifierInfo {
     string url;
     string public_key;
     string policy_digest;
+    boolean allow_unbound_streams;
 };
 
 dictionary AppProfileInfo {

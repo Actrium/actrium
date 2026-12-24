@@ -458,8 +458,10 @@ async fn send_on_ingress_channel(
     caller: &ActrId,
     envelope: RpcEnvelope,
     ingress: &VerifiedPeerContext,
+    pin: Option<&crate::transport::secure_channel::RpcPin>,
 ) -> ActrResult<()> {
-    if let Some(manager) = rtc_route
+    if pin.is_none_or(|_| ingress.transport_kind == "webrtc")
+        && let Some(manager) = rtc_route
         && let Some(handle) = manager.get_controller(caller).await
         && let generation = handle.snapshot().pc_generation
         && handle
@@ -489,23 +491,46 @@ async fn send_on_ingress_channel(
                 "the request's verified WebRTC channel is no longer sendable".into(),
             ));
         }
-        return handle
-            .send_with_progress(
-                crate::wire::webrtc::rtc::status::LaneKind::RpcReliable,
-                generation,
-                Bytes::from(envelope.encode_to_vec()),
-                false,
-            )
-            .await
+        let payload = Bytes::from(envelope.encode_to_vec());
+        let attempt = if let Some(pin) = pin {
+            handle
+                .send_pinned_with_progress(
+                    crate::wire::webrtc::rtc::status::LaneKind::RpcReliable,
+                    generation,
+                    payload,
+                    false,
+                    pin,
+                )
+                .await
+        } else {
+            handle
+                .send_with_progress(
+                    crate::wire::webrtc::rtc::status::LaneKind::RpcReliable,
+                    generation,
+                    payload,
+                    false,
+                )
+                .await
+        };
+        return attempt
             .result
             .map_err(|error| ActrError::Unavailable(error.to_string()));
     }
-    if let Some(gate) = ws_gate
-        && gate
-            .send_response_on_channel(caller, envelope, Some(ingress))
-            .await?
-    {
-        return Ok(());
+    if let Some(gate) = ws_gate {
+        let sent = match pin {
+            Some(pin) if ingress.transport_kind == "relay" => {
+                gate.send_response_on_pinned_channel(caller, envelope, pin)
+                    .await?
+            }
+            Some(_) => false,
+            None => {
+                gate.send_response_on_channel(caller, envelope, Some(ingress))
+                    .await?
+            }
+        };
+        if sent {
+            return Ok(());
+        }
     }
     Err(ActrError::Unavailable(
         "the request's verified Actr channel has retired".into(),
@@ -514,6 +539,7 @@ async fn send_on_ingress_channel(
 
 /// Reply on the authenticated ingress generation for session RPCs.
 /// Ordinary RPCs use ready direct RTC, then the accepted relay, then other ready RTC.
+#[allow(clippy::too_many_arguments)]
 async fn send_envelope_to_caller(
     ws_gate: &Option<Arc<crate::wire::websocket::WebSocketGate>>,
     rtc_route: &RtcResponseRoute,
@@ -522,10 +548,16 @@ async fn send_envelope_to_caller(
     request_id: &str,
     route_key: &str,
     ingress: Option<&VerifiedPeerContext>,
+    pin: Option<&crate::transport::secure_channel::RpcPin>,
 ) {
+    if pin.is_some() && ingress.is_none() {
+        tracing::warn!(%request_id, %route_key, "pinned response has no ingress channel");
+        return;
+    }
     if let Some(ingress) = ingress {
         if let Err(error) =
-            send_on_ingress_channel(ws_gate, rtc_route, caller, response_envelope, ingress).await
+            send_on_ingress_channel(ws_gate, rtc_route, caller, response_envelope, ingress, pin)
+                .await
         {
             tracing::warn!(%request_id, %route_key, %error, "session response could not be sent on its ingress channel");
         }
@@ -817,6 +849,123 @@ fn session_reply_channel(
     })
 }
 
+type ChannelLiveness = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Resolve persisted ingress evidence back to its current physical channel.
+/// A mailbox record alone is not proof that the recorded channel still exists.
+async fn measured_channel_liveness(
+    ws_gate: &Option<Arc<crate::wire::websocket::WebSocketGate>>,
+    rtc_route: &RtcResponseRoute,
+    caller: &ActrId,
+    channel: Arc<VerifiedPeerContext>,
+) -> ActrResult<ChannelLiveness> {
+    if &channel.peer_actr_id != caller {
+        return Err(ActrError::PermissionDenied(
+            "caller identity does not match the verified channel".into(),
+        ));
+    }
+
+    let live: ChannelLiveness = match channel.transport_kind.as_str() {
+        "webrtc" => {
+            let manager = rtc_route.as_ref().ok_or_else(|| {
+                ActrError::Unavailable("verified WebRTC channel is unavailable".into())
+            })?;
+            let handle = manager.get_controller(caller).await.ok_or_else(|| {
+                ActrError::Unavailable("verified WebRTC controller is unavailable".into())
+            })?;
+            let generation = handle.snapshot().pc_generation;
+            Arc::new(move || {
+                handle.snapshot().pc_generation == generation
+                    && channel.channel_generation == generation
+                    && handle.secure_cell_for(generation).is_io_sendable()
+                    && handle
+                        .secure_cell_for(generation)
+                        .verified_peer()
+                        .as_deref()
+                        == Some(channel.as_ref())
+            })
+        }
+        "relay" => {
+            let gate = ws_gate.as_ref().cloned().ok_or_else(|| {
+                ActrError::Unavailable("verified relay channel is unavailable".into())
+            })?;
+            let caller = caller.clone();
+            Arc::new(move || gate.verified_channel_is_current(&caller, &channel))
+        }
+        _ => {
+            return Err(ActrError::PermissionDenied(
+                "unsupported verified channel transport".into(),
+            ));
+        }
+    };
+    if !live() {
+        return Err(ActrError::Unavailable(
+            "the request's verified channel has retired".into(),
+        ));
+    }
+    Ok(live)
+}
+
+/// Per-arrival response state. The shared permit is published only after
+/// admission and keeps its authorization identity across renewal.
+pub(crate) struct MeasuredReplyAuthorization {
+    authorizer: Arc<dyn crate::outbound::OutboundRpcAuthorizer>,
+    caller: Option<ActrId>,
+    request: RpcEnvelope,
+    channel: Option<Arc<VerifiedPeerContext>>,
+    admitted_permit: OnceLock<crate::verifier::InboundPermit>,
+}
+
+impl MeasuredReplyAuthorization {
+    async fn pin_for_reply(
+        &self,
+        ws_gate: &Option<Arc<crate::wire::websocket::WebSocketGate>>,
+        rtc_route: &RtcResponseRoute,
+    ) -> ActrResult<crate::transport::secure_channel::RpcPin> {
+        let admitted_permit = self.admitted_permit.get().ok_or_else(|| {
+            ActrError::PermissionDenied("request was not authorized for reply".into())
+        })?;
+        let admitted = admitted_permit.current_pin().ok_or_else(|| {
+            ActrError::PermissionDenied("request authorization has expired or retired".into())
+        })?;
+        let caller = self.caller.as_ref().ok_or_else(|| {
+            ActrError::PermissionDenied("reply has no authenticated caller".into())
+        })?;
+        let channel = self
+            .channel
+            .as_ref()
+            .ok_or_else(|| ActrError::PermissionDenied("reply has no verified channel".into()))?;
+        admitted
+            .check(Some(channel.clone()))
+            .map_err(ActrError::from)?;
+        let live = measured_channel_liveness(ws_gate, rtc_route, caller, channel.clone()).await?;
+        let permit = self
+            .authorizer
+            .authorize_inbound(caller, &self.request, channel.clone())
+            .await?;
+        if !live()
+            || permit.authority_id != admitted_permit.authority_id
+            || permit.pin.channel.as_ref() != channel.as_ref()
+        {
+            return Err(ActrError::PermissionDenied(
+                "reply authorization does not match the current channel".into(),
+            ));
+        }
+        let permit = permit.with_liveness(live);
+        let mut pin = permit.current_pin().ok_or_else(|| {
+            ActrError::PermissionDenied("reply authorization has expired or retired".into())
+        })?;
+        if admitted.channel.as_ref() != pin.channel.as_ref() {
+            return Err(ActrError::PermissionDenied(
+                "reply authorization changed the admitted channel".into(),
+            ));
+        }
+        pin.not_after_ms = pin.not_after_ms.min(admitted.not_after_ms);
+        pin.check(Some(channel.clone())).map_err(ActrError::from)?;
+        Ok(pin)
+    }
+}
+
 /// Send the RESPONSE envelope for an inbound mailbox call (Ok or Err path).
 /// Does NOT ACK the durable mailbox message — the caller (RETURN receive
 /// loop or EXPLICIT `ReplyDeliver`) is responsible for acking separately so
@@ -834,12 +983,35 @@ pub(crate) async fn mailbox_send_reply(
     incoming_guard: Option<Arc<dyn IncomingGuard>>,
     metadata: Vec<actr_protocol::MetadataEntry>,
     reply_channel: Option<Arc<VerifiedPeerContext>>,
+    authorization: Option<Arc<MeasuredReplyAuthorization>>,
     expects_response: bool,
     result: ActrResult<Bytes>,
     span: tracing::Span,
 ) {
     let finish_metadata = metadata.clone();
     let _ = &span; // consumed only under the opentelemetry feature
+    let reply_pin = match (expects_response, authorization) {
+        (true, Some(authorization)) => {
+            match authorization.pin_for_reply(&ws_gate, &rtc_route).await {
+                Ok(pin) => Some(pin),
+                Err(error) => {
+                    tracing::warn!(%request_id, %route_key, %error, "reply authorization failed; dropping response");
+                    guard_finish(
+                        incoming_guard,
+                        &request_id,
+                        IncomingMetadata::new(&finish_metadata),
+                    )
+                    .await;
+                    return;
+                }
+            }
+        }
+        _ => None,
+    };
+    let ingress = reply_pin
+        .as_ref()
+        .map(|pin| pin.channel.as_ref())
+        .or(reply_channel.as_deref());
     match result {
         Ok(response_bytes) => match caller {
             Ok(caller) if expects_response => {
@@ -880,7 +1052,8 @@ pub(crate) async fn mailbox_send_reply(
                     response_envelope,
                     &request_id,
                     &route_key,
-                    reply_channel.as_deref(),
+                    ingress,
+                    reply_pin.as_ref(),
                 )
                 .instrument(span);
                 #[cfg(not(feature = "opentelemetry"))]
@@ -891,7 +1064,8 @@ pub(crate) async fn mailbox_send_reply(
                     response_envelope,
                     &request_id,
                     &route_key,
-                    reply_channel.as_deref(),
+                    ingress,
+                    reply_pin.as_ref(),
                 );
                 send_fut.await;
             }
@@ -958,7 +1132,8 @@ pub(crate) async fn mailbox_send_reply(
                     error_envelope,
                     &request_id,
                     &route_key,
-                    reply_channel.as_deref(),
+                    ingress,
+                    reply_pin.as_ref(),
                 )
                 .await;
             }
@@ -1004,6 +1179,7 @@ pub(crate) async fn mailbox_reply_and_ack(
     incoming_guard: Option<Arc<dyn IncomingGuard>>,
     metadata: Vec<actr_protocol::MetadataEntry>,
     reply_channel: Option<Arc<VerifiedPeerContext>>,
+    authorization: Option<Arc<MeasuredReplyAuthorization>>,
     expects_response: bool,
     msg_id: uuid::Uuid,
     result: ActrResult<Bytes>,
@@ -1020,6 +1196,7 @@ pub(crate) async fn mailbox_reply_and_ack(
         incoming_guard,
         metadata,
         reply_channel,
+        authorization,
         expects_response,
         result,
         span,
@@ -2200,6 +2377,37 @@ fn validate_rtc_config(config: &actr_config::WebRtcConfig) -> ActrResult<()> {
 }
 
 impl Inner {
+    fn rpc_authorizer(&self) -> Option<Arc<dyn crate::outbound::OutboundRpcAuthorizer>> {
+        match self.outproc_gate.as_ref() {
+            Some(Gate::Peer(gate)) => gate.rpc_authorizer(),
+            _ => None,
+        }
+    }
+
+    fn measured_reply_authorization(
+        &self,
+        envelope: &RpcEnvelope,
+        caller: Option<&ActrId>,
+        channel: Option<Arc<VerifiedPeerContext>>,
+    ) -> Option<Arc<MeasuredReplyAuthorization>> {
+        let authorizer = self.rpc_authorizer()?;
+        let mut request = envelope.clone();
+        crate::workload::normalize_legacy_route_key(&mut request.route_key);
+        if actrium_session_v1_method(&request.route_key).is_some() {
+            return None;
+        }
+        if caller.is_some_and(|caller| !authorizer.requires_authorization(caller, &request)) {
+            return None;
+        }
+        Some(Arc::new(MeasuredReplyAuthorization {
+            authorizer,
+            caller: caller.cloned(),
+            request,
+            channel,
+            admitted_permit: OnceLock::new(),
+        }))
+    }
+
     pub(crate) fn set_incoming_guard(&mut self, guard: Option<Arc<dyn IncomingGuard>>) {
         self.data_chunk_registry.set_incoming_guard(guard.clone());
         if let Some(transport) = &self.shell_to_workload {
@@ -2536,9 +2744,94 @@ impl Inner {
             return ready_continuation(result);
         }
 
+        // A protected inbound request must be authorized on the actual live
+        // ingress channel before even consulting the dedup cache. Local
+        // in-process work has no remote caller and remains on its own path.
+        let measured_rpc = if let Some(authorizer) = self.rpc_authorizer() {
+            match caller_id {
+                Some(caller) if authorizer.requires_authorization(caller, &envelope) => {
+                    let Some(channel) = peer_context.clone() else {
+                        return ready_continuation(Err(ActrError::PermissionDenied(
+                            "protected request has no verified channel".into(),
+                        )));
+                    };
+                    if &channel.local_actr_id != actr_id {
+                        return ready_continuation(Err(ActrError::PermissionDenied(
+                            "verified channel targets a different local actor".into(),
+                        )));
+                    }
+                    let live = match measured_channel_liveness(
+                        &self.websocket_gate,
+                        &self.rtc_manager,
+                        caller,
+                        channel.clone(),
+                    )
+                    .await
+                    {
+                        Ok(live) => live,
+                        Err(error) => return ready_continuation(Err(error)),
+                    };
+                    let permit = match authorizer
+                        .authorize_inbound(caller, &envelope, channel.clone())
+                        .await
+                    {
+                        Ok(permit) => permit,
+                        Err(error) => return ready_continuation(Err(error)),
+                    };
+                    if !live() || permit.pin.channel.as_ref() != channel.as_ref() {
+                        return ready_continuation(Err(ActrError::PermissionDenied(
+                            "request authorization does not match the current channel".into(),
+                        )));
+                    }
+                    if let Err(error) = permit.pin.check(Some(channel.clone())) {
+                        return ready_continuation(Err(ActrError::from(error)));
+                    }
+                    let permit = permit.with_liveness(live);
+                    if let Some(crate::lifecycle::reply_deliver::ReplySink::Mailbox {
+                        authorization,
+                        ..
+                    }) = &reply_sink
+                    {
+                        let Some(authorization) = authorization else {
+                            return ready_continuation(Err(ActrError::PermissionDenied(
+                                "protected request has no reply authorization state".into(),
+                            )));
+                        };
+                        if authorization.admitted_permit.set(permit.clone()).is_err() {
+                            return ready_continuation(Err(ActrError::PermissionDenied(
+                                "reply authorization was already used".into(),
+                            )));
+                        }
+                    }
+                    Some(permit)
+                }
+                None if matches!(
+                    &reply_sink,
+                    Some(crate::lifecycle::reply_deliver::ReplySink::Mailbox { .. })
+                ) =>
+                {
+                    return ready_continuation(Err(ActrError::PermissionDenied(
+                        "remote request has no authenticated caller".into(),
+                    )));
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         // Check authenticated hop identities before dedup or workload dispatch.
+        // The protected permit commits to the complete incoming envelope.
+        // Extract the topology for host dispatch without rewriting that envelope.
+        let mut protected_metadata;
+        let topology_metadata = if measured_rpc.is_some() {
+            protected_metadata = envelope.metadata.clone();
+            &mut protected_metadata
+        } else {
+            &mut envelope.metadata
+        };
         let topology = if let Some(peer) = caller_id.filter(|id| *id != actr_id) {
-            match crate::topology::take(&mut envelope.metadata, false).and_then(|(graph, _)| {
+            match crate::topology::take(topology_metadata, false).and_then(|(graph, _)| {
                 self.data_chunk_registry
                     .topology
                     .receive(peer, caller_type, graph, false)
@@ -2547,7 +2840,7 @@ impl Inner {
                 Err(error) => return ready_continuation(Err(error)),
             }
         } else {
-            match crate::topology::take(&mut envelope.metadata, false) {
+            match crate::topology::take(topology_metadata, false) {
                 Ok((graph, _)) => graph.map(Arc::new),
                 Err(error) => return ready_continuation(Err(error)),
             }
@@ -2711,7 +3004,14 @@ impl Inner {
             request_id: envelope.request_id.clone(),
             is_tell,
         };
-        let outcome = self.dedup_state.lock().await.check_or_mark(&dedup_key);
+        let scope_digest = measured_rpc
+            .as_ref()
+            .map(crate::verifier::InboundPermit::dedup_binding);
+        let outcome = self
+            .dedup_state
+            .lock()
+            .await
+            .check_bound(&dedup_key, scope_digest);
         match outcome {
             DedupOutcome::Fresh => {} // proceed normally
             DedupOutcome::InFlight(waiter) => {
@@ -2730,14 +3030,22 @@ impl Inner {
                 );
                 let timeout = Self::duplicate_wait_timeout(envelope.timeout_ms);
                 return Box::pin(async move {
-                    let result = Self::wait_for_inflight_duplicate(waiter, timeout).await;
+                    let result = match crate::verifier::dispatch(
+                        measured_rpc,
+                        Self::wait_for_inflight_duplicate(waiter, timeout),
+                    )
+                    .await
+                    {
+                        Ok(result) => result,
+                        Err(error) => return IncomingOutcome::Replied(Err(error)),
+                    };
                     if scope.as_ref().is_some_and(|scope| !scope.is_active()) {
                         return IncomingOutcome::Replied(Err(ActrError::TimedOut));
                     }
                     if let Err(error) = authorize_inbound() {
                         return IncomingOutcome::Replied(Err(error));
                     }
-                    IncomingOutcome::Replied(result)
+                    IncomingOutcome::Replied(Ok(result))
                 });
             }
             DedupOutcome::Duplicate(cached) => {
@@ -2795,6 +3103,7 @@ impl Inner {
             Some(s) => ctx.with_scope(s),
             None => ctx,
         };
+        ctx.measured_rpc = measured_rpc;
 
         let expects_response = Inner::dispatch_expects_response(envelope.direction).unwrap_or(true);
         ctx.topology = topology;
@@ -2807,6 +3116,9 @@ impl Inner {
             None => arrival_reply_deadline,
         };
 
+        if ctx.measured_rpc.is_some() {
+            ctx.reply_deadline = reply_deadline;
+        }
         // RFC-0323: query the route's ReplyMode. Linked Rust dispatchers carry
         // the generated route match. Foreign linked workloads and Component
         // Model packages use an explicit host delivery boundary: generated
@@ -2945,6 +3257,7 @@ impl Inner {
         let expects_response_err = expects_response;
         let outstanding_replies_for_fallback = self.outstanding_replies.clone();
         let allow_component_return_fallback = self.package_uses_explicit_reply_boundary;
+        let deferred_permit = ctx.measured_rpc.clone();
         let finish = move |result: ActrResult<Bytes>| async move {
             let mut dedup = dedup_state.lock().await;
             let result = crate::request_scope::RequestScope::check_reply(scope.as_deref(), result);
@@ -3005,6 +3318,8 @@ impl Inner {
                         result: Err(e.clone()),
                         emit_response: expects_response_err,
                     });
+                } else if let Some(permit) = deferred_permit {
+                    deliver.watch_deferred_permit(permit);
                 }
                 // RFC-0323 §4: ACK the durable mailbox message at
                 // dispatch-completion (handler return), before the reply
@@ -3563,6 +3878,17 @@ impl Inner {
     }
 
     async fn start_inner(mut self) -> ActrResult<ActrRef> {
+        let verifier_client = self
+            .config
+            .verifier
+            .clone()
+            .map(crate::verifier::Client::new)
+            .transpose()
+            .map_err(|e| ActrError::Unavailable(format!("invalid Verifier config: {e}")))?
+            .map(Arc::new);
+        let rpc_authority = verifier_client
+            .as_ref()
+            .map(|_| Arc::new(crate::verifier::RpcAuthority::default()));
         tracing::info!("🚀 Starting ActrNode");
         tracing::info!("Actr Rust version: {}", env!("CARGO_PKG_VERSION"));
 
@@ -4243,6 +4569,21 @@ impl Inner {
                 pending_requests.clone(),
                 self.send_projection_rx.take(),
             ));
+            if let (Some(authority), Some(client)) = (&rpc_authority, &verifier_client) {
+                authority.bind(crate::verifier::RpcAuthContext {
+                    client: client.clone(),
+                    actr_id: actr_id.clone(),
+                    credential_state: credential_state.clone(),
+                    session_state: Some(session_state.clone()),
+                    actr_signer: actr_signer.clone(),
+                    shutdown_token: self.shutdown_token.clone(),
+                })?;
+                outproc_gate.install_rpc_authorizer(authority.clone())?;
+                self.data_chunk_registry
+                    .install_rpc_authorizer(authority.clone())?;
+                self.media_frame_registry
+                    .install_rpc_authorizer(authority.clone())?;
+            }
             let outproc_gate_enum = Gate::Peer(outproc_gate.clone());
             tracing::info!("PeerTransport + PeerGate initialized");
 
@@ -4388,6 +4729,14 @@ impl Inner {
                 ));
                 tracing::info!("✅ Membership controller spawned (credential owner online)");
             }
+
+            task_handles.push(tokio::spawn(
+                crate::lifecycle::credential_manager::proactive_renewal_task(
+                    credential_manager.clone(),
+                    membership_handle.clone(),
+                    self.shutdown_token.clone(),
+                ),
+            ));
 
             // If the initial handshake was answered with a typed auth verdict,
             // hand it to the freshly-spawned controller now. This routes the
@@ -5428,6 +5777,11 @@ impl Inner {
                                                 let tracestate = envelope.tracestate.clone();
                                                 let metadata = envelope.metadata.clone();
                                                 let reply_channel = session_reply_channel(&envelope, peer_context.clone());
+                                                let authorization = node.measured_reply_authorization(
+                                                    &envelope,
+                                                    caller_id_result.as_ref().ok(),
+                                                    peer_context.clone(),
+                                                );
                                                 let msg_id = msg_record.id;
                                                 let ws_gate = ws_gate.clone();
                                                 let rtc_route = rtc_route.clone();
@@ -5448,6 +5802,7 @@ impl Inner {
                                                         caller: caller_owned.clone(),
                                                         msg_id,
                                                         span: span.clone(),
+                                                        authorization: authorization.clone(),
                                                     };
                                                     let cont = node
                                                         .admit_incoming_with_context(envelope.clone(), caller_ref, peer_context.clone(), Some(reply_sink), None)
@@ -5458,7 +5813,7 @@ impl Inner {
                                                                 mailbox_reply_and_ack(
                                                                     ws_gate, rtc_route, mailbox_c,
                                                                     caller_owned, request_id, route_key,
-                                                                    traceparent, tracestate, incoming_guard, metadata, reply_channel, expects_response,
+                                                                    traceparent, tracestate, incoming_guard, metadata, reply_channel, authorization, expects_response,
                                                                     msg_id, result, span,
                                                                 )
                                                                 .await;
@@ -5475,6 +5830,7 @@ impl Inner {
                                                         caller: caller_owned.clone(),
                                                         msg_id,
                                                         span: span.clone(),
+                                                        authorization: authorization.clone(),
                                                     };
                                                     let handle_incoming_fut =
                                                         node.handle_incoming_with_context(envelope.clone(), caller_ref, peer_context.clone(), Some(reply_sink), None);
@@ -5486,7 +5842,7 @@ impl Inner {
                                                             mailbox_reply_and_ack(
                                                                 ws_gate, rtc_route, mailbox_c,
                                                                 caller_owned, request_id, route_key,
-                                                                traceparent, tracestate, incoming_guard, metadata, reply_channel, expects_response,
+                                                                traceparent, tracestate, incoming_guard, metadata, reply_channel, authorization, expects_response,
                                                                 msg_id, result, span,
                                                             )
                                                             .await;
@@ -5729,7 +6085,13 @@ impl Inner {
             task_handles: Mutex::new(task_handles),
             rtc_manager: rtc_manager.clone(),
             actr_signer,
-            verifier: std::sync::OnceLock::new(),
+            verifier: {
+                let lock = std::sync::OnceLock::new();
+                if let Some(client) = verifier_client {
+                    let _ = lock.set(client);
+                }
+                lock
+            },
             peer_runtime,
         });
 

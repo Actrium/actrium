@@ -245,6 +245,27 @@ timer_inventory! {
         success: "all workers join", interrupt: "worker completion", expiry: "abort remaining workers",
         reset: "never", external: false
     },
+    CREDENTIAL_PROACTIVE_RENEWAL => {
+        id: "lifecycle.credential.proactive_renewal", owner: "credential_manager", category: ProtocolSchedule,
+        duration: "lead time before the earlier credential or renewal token expiry",
+        arm: "authenticated session installed", success: "fresh credential installed",
+        interrupt: "session replacement or shutdown", expiry: "request renewal",
+        reset: "recompute from the new credential pair", external: false
+    },
+    CREDENTIAL_PROACTIVE_ATTEMPT => {
+        id: "lifecycle.credential.proactive_attempt", owner: "credential_manager", category: FailureDeadline,
+        duration: "half the remaining credential/token lifetime, capped at 30s",
+        arm: "proactive renewal request starts", success: "renewal completes",
+        interrupt: "session replacement or shutdown", expiry: "cancel the late attempt",
+        reset: "a new authorized attempt", external: false
+    },
+    CREDENTIAL_PROACTIVE_RETRY => {
+        id: "lifecycle.credential.proactive_retry", owner: "credential_manager", category: FailureBackoff,
+        duration: "retry backoff bounded by the earlier credential or token expiry",
+        arm: "transient renewal failure", success: "fresh credential installed",
+        interrupt: "session replacement or shutdown", expiry: "retry while authority remains valid",
+        reset: "successful renewal", external: false
+    },
     CREDENTIAL_RATE_LIMIT => {
         id: "lifecycle.credential.rate_limit", owner: "credential_manager", category: FailureBackoff,
         duration: "server Retry-After", arm: "credential renewal is rate limited",
@@ -434,6 +455,30 @@ timer_inventory! {
         duration: "payload retry policy", arm: "transient peer send fails",
         success: "backoff deadline", interrupt: "send future cancellation",
         expiry: "retry send", reset: "successful send or new request", external: false
+    },
+    PEER_RPC_AUTHORIZATION_RECHECK => {
+        id: "peer.rpc.authorization_recheck", owner: "peer_gate", category: FailureDeadline,
+        duration: "bounded by the current RPC grant", arm: "authenticated RPC pending",
+        success: "operation completed", interrupt: "caller or channel cancelled",
+        expiry: "recheck authorization or reject the operation", reset: "fresh authorization only", external: false
+    },
+    RTC_PINNED_SEND_DEADLINE => {
+        id: "rtc.pinned_send_deadline", owner: "rtc", category: FailureDeadline,
+        duration: "bounded by the current RPC grant", arm: "authenticated RPC pending",
+        success: "operation completed", interrupt: "caller or channel cancelled",
+        expiry: "recheck authorization or reject the operation", reset: "fresh authorization only", external: false
+    },
+    PEER_RPC_AUTHORIZATION_EXPIRY => {
+        id: "peer.rpc.authorization_expiry", owner: "peer_gate", category: FailureDeadline,
+        duration: "until the existing authorization expires", arm: "renewal requested",
+        success: "fresh verified authorization", interrupt: "call terminated",
+        expiry: "fail the pending request", reset: "verified reauthorization only", external: false
+    },
+    RELAY_PIN_EXPIRY => {
+        id: "relay.rpc.pin_expiry", owner: "relay", category: FailureDeadline,
+        duration: "remaining authenticated authorization lifetime", arm: "relay send pending",
+        success: "relay write complete", interrupt: "channel retired",
+        expiry: "cancel pinned send", reset: "new authorized operation", external: false
     },
     PEER_REQUEST_DEADLINE => {
         id: "outbound.peer.request", owner: "peer_gate", category: FailureDeadline,

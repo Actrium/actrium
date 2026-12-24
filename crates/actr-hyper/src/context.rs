@@ -42,6 +42,7 @@ use std::sync::{Arc, OnceLock};
 pub struct RuntimeContext {
     pub(crate) topology: Option<Arc<crate::topology::Graph>>,
     pub(crate) topology_request: bool,
+    pub(crate) measured_rpc: Option<crate::verifier::InboundPermit>,
     self_id: ActrId,
     caller_id: Option<ActrId>,
     request_id: String,
@@ -85,7 +86,7 @@ pub struct RuntimeContext {
     /// `envelope.timeout_ms`. `None` for a TELL or a route with no timeout.
     /// Set per-request by `admit_incoming` alongside `reply_deliver`; read
     /// by the generated EXPLICIT dispatch arm via [`Context::reply_deadline`].
-    reply_deadline: Option<actr_framework::ReplyDeadline>,
+    pub(crate) reply_deadline: Option<actr_framework::ReplyDeadline>,
 
     /// Set only by a generated EXPLICIT dispatch arm before it hands a reply
     /// handle to user code. The host uses this to distinguish a deferred reply
@@ -196,6 +197,7 @@ impl RuntimeContext {
             dependency_fingerprints,
             session_state,
             context_generation,
+            measured_rpc: None,
             reply_deliver: None,
             expects_response: true,
             reply_deadline: None,

@@ -14,6 +14,7 @@ use super::error::{NetworkError, NetworkResult};
 use super::handover::HandoverBook;
 use super::lane::{DeliveryProgress, DeliveryProgressCell};
 use super::route_table::PayloadTypeExt;
+use super::secure_channel::RpcPin;
 use super::wire_handle::{WireHandle, WireIdentity};
 use super::wire_pool::ReadySet;
 use actr_protocol::{ActrId, PayloadType};
@@ -735,7 +736,7 @@ impl PeerTransport {
         data: &[u8],
         record: Option<&SentTransportSlot>,
     ) -> NetworkResult<DestTransportRef> {
-        self.send_with_progress(dest, payload_type, data, record, None)
+        self.send_with_progress(dest, payload_type, data, record, None, None)
             .await
             .result
     }
@@ -749,6 +750,7 @@ impl PeerTransport {
         data: &[u8],
         record: Option<&SentTransportSlot>,
         progress_sink: Option<&DeliveryProgressCell>,
+        pin: Option<&RpcPin>,
     ) -> PeerSendAttempt<DestTransportRef> {
         // Get or create DestTransport for this Dest
         let transport = match self.get_or_create_transport(dest).await {
@@ -771,7 +773,7 @@ impl PeerTransport {
 
         // Send through DestTransport
         let attempt = transport
-            .send_with_progress(payload_type, data, progress_sink)
+            .send_pinned_with_progress(payload_type, data, progress_sink, pin)
             .await;
         let progress = attempt.progress;
         let proven_pre_send = attempt.proven_pre_send;
@@ -811,7 +813,7 @@ impl PeerTransport {
         data: &[u8],
         record: Option<&SentTransportSlot>,
     ) -> NetworkResult<Option<DestTransportRef>> {
-        self.send_existing_with_progress(dest, payload_type, data, record, None)
+        self.send_existing_with_progress(dest, payload_type, data, record, None, None)
             .await
             .result
     }
@@ -824,6 +826,7 @@ impl PeerTransport {
         data: &[u8],
         record: Option<&SentTransportSlot>,
         progress_sink: Option<&DeliveryProgressCell>,
+        pin: Option<&RpcPin>,
     ) -> PeerSendAttempt<Option<DestTransportRef>> {
         let transport = match self.get_or_materialize_existing_transport(dest).await {
             Ok(Some(transport)) => transport,
@@ -850,7 +853,7 @@ impl PeerTransport {
         }
 
         let attempt = transport
-            .send_with_progress(payload_type, data, progress_sink)
+            .send_pinned_with_progress(payload_type, data, progress_sink, pin)
             .await;
         let progress = attempt.progress;
         let proven_pre_send = attempt.proven_pre_send;
@@ -1068,10 +1071,9 @@ impl PeerTransport {
         close_result
     }
 
-    /// Session-guarded close: only tear down the transport if the active
-    /// WebRTC wire still matches the given `(peer_id, session_id)` pair.
+    /// Session-guarded close. Keep an independent WebSocket when possible.
     ///
-    /// Returns `Ok(true)` when the transport was actually closed.
+    /// Returns `Ok(true)` when the matching session was retired.
     /// Returns `Ok(false)` when the event is stale (identity mismatch)
     /// or the transport state has already changed — in that case **no**
     /// pending requests should be cleaned, and the peer should be removed
@@ -1100,6 +1102,12 @@ impl PeerTransport {
             return Ok(false);
         };
 
+        if transport
+            .keep_websocket_on_session_close(peer_id, session_id)
+            .await
+        {
+            return Ok(true);
+        }
         if !transport.matches_webrtc_session(peer_id, session_id).await {
             tracing::debug!(
                 "Stale close event for {:?} (session {} mismatch or transport absent)",
@@ -1133,6 +1141,12 @@ impl PeerTransport {
         let Some(transport) = transport else {
             return Ok(false);
         };
+        if transport
+            .keep_websocket_on_webrtc_retirement(expected)
+            .await
+        {
+            return Ok(true);
+        }
         if !transport.matches_webrtc_transport_lifecycle(expected).await {
             return Ok(false);
         }

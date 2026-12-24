@@ -276,6 +276,7 @@ realm_signing_keys = {:?}
                 observations: vec![],
                 busy: true,
                 managed_service_invite_v1: true,
+                fresh_asp_deployment_v1: false,
             })
             .send()
             .await
@@ -1168,6 +1169,7 @@ async fn verifier_checks_published_packages_and_rechecks_trust_without_restart()
         wasm,
         WASM_DATA_STREAM_CAPABILITY,
         Some(CapabilityClass::NoEgress),
+        true,
     )
     .await;
 }
@@ -1192,6 +1194,17 @@ async fn verifier_checks_published_oci_permissions_and_rechecks_trust() {
     fs::create_dir(dir.path().join("contracts")).unwrap();
     fs::write(dir.path().join(&proto.path), PING_PROTO).unwrap();
     manifest.files.push(proto);
+    let mut no_log_manifest = manifest.clone();
+    no_log_manifest.host.required_capabilities = vec![ACTR_RECEIVE.into()];
+    let no_log_archive = pack_oci_package(
+        no_log_manifest,
+        dir.path(),
+        &publisher,
+        std::io::Cursor::new(Vec::new()),
+        Default::default(),
+    )
+    .unwrap()
+    .into_inner();
     let archive = pack_oci_package(
         manifest,
         dir.path(),
@@ -1216,9 +1229,19 @@ async fn verifier_checks_published_oci_permissions_and_rechecks_trust() {
             oci.clone(),
             OCI_GUEST_LOG_CAPABILITY,
             class,
+            true,
         )
         .await;
     }
+    check_published_service(
+        &publisher,
+        no_log_archive,
+        oci,
+        OCI_GUEST_LOG_CAPABILITY,
+        Some(CapabilityClass::NoEgress),
+        false,
+    )
+    .await;
 }
 
 async fn check_published_service(
@@ -1227,6 +1250,7 @@ async fn check_published_service(
     service_host: HostManifest,
     implicit: &str,
     class: Option<CapabilityClass>,
+    declared: bool,
 ) {
     let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], publisher);
     let keel = host(KEEL_PROFILE, &[("service.call", true)]);
@@ -1325,14 +1349,13 @@ async fn check_published_service(
     .unwrap();
     let config = profile.verifier.unwrap();
     let evidence = front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
-    let service_evidence = service.evidence(
-        1,
-        &service_archive,
-        &service_host,
-        &rules,
-        &["actr.receive", implicit],
-        &[],
-    );
+    let requested = if declared {
+        vec!["actr.receive", implicit]
+    } else {
+        vec!["actr.receive"]
+    };
+    let service_evidence =
+        service.evidence(1, &service_archive, &service_host, &rules, &requested, &[]);
     // An operator-supplied upload key by itself must never earn a passing verdict.
     assert_unverified_package(&front.submit(&evidence).await);
     let registry = loran_publisher_registry::PublisherRegistryManager::new(db.get_pool().clone());
@@ -1378,15 +1401,14 @@ async fn check_published_service(
         )
         .await;
     }
-    // Report every signed permission while omitting the checked capability.
-    let omitted = service.evidence(
-        2,
-        &service_archive,
-        &service_host,
-        &rules,
-        &["actr.receive"],
-        &[],
-    );
+    // Missing a requested capability and inventing an unrequested capability
+    // are both rejected against the signed manifest.
+    let mismatch = if declared {
+        vec!["actr.receive"]
+    } else {
+        vec!["actr.receive", implicit]
+    };
+    let omitted = service.evidence(2, &service_archive, &service_host, &rules, &mismatch, &[]);
     rejected(
         service
             .post(STATE_PATH, service.wrap(STATE_PATH, omitted))

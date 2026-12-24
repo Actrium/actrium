@@ -13,6 +13,7 @@
 //! until the phase returns to `Active`.
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use actr_protocol::{AIdCredential, ActrId, TurnCredential};
 use prost::bytes::Bytes;
@@ -76,6 +77,7 @@ pub struct SessionSnapshot {
 pub struct SessionState {
     inner: Arc<RwLock<SessionStateInner>>,
     readiness_tx: watch::Sender<SessionReadiness>,
+    credentials_tx: watch::Sender<()>,
 }
 
 struct SessionStateInner {
@@ -97,6 +99,7 @@ impl SessionState {
             phase: SessionPhase::Active,
             generation,
         });
+        let (credentials_tx, _) = watch::channel(());
         Self {
             inner: Arc::new(RwLock::new(SessionStateInner {
                 phase: SessionPhase::Active,
@@ -105,6 +108,7 @@ impl SessionState {
                 fact_sink: None,
             })),
             readiness_tx,
+            credentials_tx,
         }
     }
 
@@ -179,6 +183,35 @@ impl SessionState {
             .map(|guard| guard.current_generation)
     }
 
+    /// Read the active identity and signed credential expiry in one snapshot.
+    #[cfg(any(
+        test,
+        all(feature = "external-oci", target_os = "linux", target_arch = "x86_64")
+    ))]
+    pub(crate) fn verifier_identity_sync(
+        &self,
+        expected_public_key: &[u8; 32],
+    ) -> Option<(ActrId, u64, u64)> {
+        let guard = self.inner.try_read().ok()?;
+        if guard.phase != SessionPhase::Active {
+            return None;
+        }
+        let claims = <actr_protocol::IdentityClaims as actr_protocol::prost::Message>::decode(
+            guard.snapshot.credential.claims.as_ref(),
+        )
+        .ok()?;
+        if claims.actr_id != guard.snapshot.actr_id.to_string_repr()
+            || claims.actr_public_key.as_deref() != Some(expected_public_key.as_slice())
+        {
+            return None;
+        }
+        Some((
+            guard.snapshot.actr_id.clone(),
+            guard.current_generation,
+            claims.expires_at.saturating_mul(1000),
+        ))
+    }
+
     /// Check whether the given generation is still current.
     pub async fn is_current_generation(&self, generation: u64) -> bool {
         self.inner.read().await.current_generation == generation
@@ -187,6 +220,11 @@ impl SessionState {
     /// Subscribe to phase/generation changes for bounded outbound waits.
     pub(crate) fn subscribe_readiness(&self) -> watch::Receiver<SessionReadiness> {
         self.readiness_tx.subscribe()
+    }
+
+    /// Subscribe to committed credential and token replacements.
+    pub(crate) fn subscribe_credentials(&self) -> watch::Receiver<()> {
+        self.credentials_tx.subscribe()
     }
 
     /// Transition the phase and publish readiness as one indivisible step.
@@ -228,6 +266,29 @@ impl SessionState {
         guard.snapshot.turn_credential = turn_credential;
         guard.snapshot.renewal_token = renewal_token;
         guard.snapshot.renewal_token_expires_at = renewal_token_expires_at;
+        self.credentials_tx.send_replace(());
+    }
+
+    /// Commit a proactive renewal only if its authority is still current.
+    pub(crate) async fn update_credentials_if_current(
+        &self,
+        expected: &SessionSnapshot,
+        deadline: SystemTime,
+        replacement: SessionSnapshot,
+    ) -> bool {
+        let mut guard = self.inner.write().await;
+        if guard.phase != SessionPhase::Active
+            || SystemTime::now() >= deadline
+            || guard.snapshot.generation != expected.generation
+            || guard.snapshot.actr_id != expected.actr_id
+            || guard.snapshot.credential != expected.credential
+            || guard.snapshot.renewal_token != expected.renewal_token
+        {
+            return false;
+        }
+        guard.snapshot = replacement;
+        self.credentials_tx.send_replace(());
+        true
     }
 
     /// Transition to `Rebinding` — new outbound is gated.
@@ -284,6 +345,7 @@ impl SessionState {
             if guard.current_generation != generation {
                 return;
             }
+            self.credentials_tx.send_replace(());
             guard.fact_sink.clone()
         };
         if let Some(sink) = fact_sink {

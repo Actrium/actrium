@@ -24,6 +24,7 @@ pub(super) struct GuestContext {
     pub(super) self_id: ActrId,
     pub(super) caller: Option<ActrId>,
     pub(super) request_id: String,
+    pub(super) measured: Option<([u8; 32], u64)>,
     pub(super) expects_response: bool,
 }
 
@@ -165,6 +166,10 @@ impl Context for GuestContext {
 
     fn caller_id(&self) -> Option<&ActrId> {
         self.caller.as_ref()
+    }
+
+    fn measured_rpc_scope(&self) -> Option<([u8; 32], u64)> {
+        self.measured
     }
 
     fn request_id(&self) -> &str {

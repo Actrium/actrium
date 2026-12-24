@@ -129,7 +129,7 @@ android {
         (project.findProperty('actriumVersionCode') ?: '12801').toString().replace('_', '').toInteger()
 
     defaultConfig {
-        applicationId = "io.actrium.actro"
+        applicationId = "io.actrium.android"
         minSdk = rootProject.ext.minSdkVersion
         targetSdk = rootProject.ext.targetSdkVersion
         versionCode = actriumVersionCode

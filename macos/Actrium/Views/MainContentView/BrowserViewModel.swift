@@ -3347,12 +3347,17 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
         // The persisted session is the source of truth on launch: drop the
         // placeholder Start Page created in init() so restoring does not leave
-        // an extra blank tab next to the restored ones.
+        // an extra blank tab next to the restored ones, but restore it if no
+        // saved tab could be rebuilt so launch never lands on an empty overview.
+        let placeholderStartTab: Tab?
         if tabs.count == 1, let only = tabs.first,
            only.systemTabType == .startPage, only.url == nil {
+            placeholderStartTab = only
             tabs.removeAll()
             tabSlotPositions.removeAll()
             currentTabId = nil
+        } else {
+            placeholderStartTab = nil
         }
 
         let restored = session.tabs.map(restoreSavedTab)
@@ -3360,6 +3365,16 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         if let activeTabId = activeTab ?? restored.compactMap({ $0 }).last {
             currentTabId = activeTabId
             actriumMode = .focus(tabId: activeTabId)
+        } else if tabs.isEmpty {
+            let startTab = placeholderStartTab ?? Tab(
+                title: "Start Page",
+                systemTabType: .startPage,
+                backgroundColor: AppColors.nativeTabBackgroundHex
+            )
+            tabs.append(startTab)
+            tabSlotPositions[startTab.id] = 0
+            currentTabId = startTab.id
+            actriumMode = .focus(tabId: startTab.id)
         }
         restoringSession = false
         if restored.contains(where: { $0 != nil }) {

@@ -7040,7 +7040,8 @@ public object FfiConverterTypeRealmSigningKeyInfo: FfiConverterRustBuffer<RealmS
 data class RealmVerifierInfo (
     var `url`: kotlin.String,
     var `publicKey`: kotlin.String,
-    var `policyDigest`: kotlin.String
+    var `policyDigest`: kotlin.String,
+    var `allowUnboundStreams`: kotlin.Boolean
 ) {
 
     companion object
@@ -7055,19 +7056,22 @@ public object FfiConverterTypeRealmVerifierInfo: FfiConverterRustBuffer<RealmVer
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: RealmVerifierInfo) = (
             FfiConverterString.allocationSize(value.`url`) +
             FfiConverterString.allocationSize(value.`publicKey`) +
-            FfiConverterString.allocationSize(value.`policyDigest`)
+            FfiConverterString.allocationSize(value.`policyDigest`) +
+            FfiConverterBoolean.allocationSize(value.`allowUnboundStreams`)
     )
 
     override fun write(value: RealmVerifierInfo, buf: ByteBuffer) {
             FfiConverterString.write(value.`url`, buf)
             FfiConverterString.write(value.`publicKey`, buf)
             FfiConverterString.write(value.`policyDigest`, buf)
+            FfiConverterBoolean.write(value.`allowUnboundStreams`, buf)
     }
 }
 

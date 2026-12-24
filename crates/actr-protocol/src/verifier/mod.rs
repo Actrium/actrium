@@ -12,6 +12,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub use crate::generated::privacy_v1::*;
 pub mod compute;
 mod policy;
+pub mod rpc;
 pub use policy::*;
 
 pub const VERIFIER_PATH: &str = "/verifier/v1";
@@ -102,6 +103,23 @@ pub struct VerifierBinding {
     #[serde(flatten)]
     pub config: RealmVerifier,
     pub profile_sequence: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_unbound_streams: bool,
+}
+
+impl VerifierBinding {
+    /// Project an accepted App Profile's Verifier configuration into a Host binding.
+    ///
+    /// Profiles with no `measured_rpc: true` package allow unbound streams;
+    /// Profiles with any `measured_rpc: true` package fail closed.
+    pub fn from_profile(profile: &crate::app_profile::AppProfile) -> Option<Self> {
+        let config = profile.verifier.clone()?;
+        Some(Self {
+            config,
+            profile_sequence: profile.sequence,
+            allow_unbound_streams: !profile.has_measured_rpc(),
+        })
+    }
 }
 
 pub fn decode_digest(value: &str) -> Option<[u8; 32]> {

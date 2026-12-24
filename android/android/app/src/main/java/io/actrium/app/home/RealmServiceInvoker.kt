@@ -869,6 +869,7 @@ internal data class VerifierConfig(
     val publicKey: String,
     val policyDigest: String,
     val profileSequence: ULong,
+    val allowUnboundStreams: Boolean,
 )
 
 /**
@@ -886,6 +887,7 @@ internal fun verifierConfig(profile: JSONObject): VerifierConfig? {
         publicKey = verifier.getString("publicKey"),
         policyDigest = verifier.getString("policyDigest"),
         profileSequence = sequence,
+        allowUnboundStreams = verifier.getBoolean("allowUnboundStreams"),
     )
 }
 
@@ -936,5 +938,6 @@ internal fun runtimeConfig(
         public_key = ${tomlLiteral(verifier.publicKey)}
         policy_digest = ${tomlLiteral(verifier.policyDigest)}
         profile_sequence = ${verifier.profileSequence}
+        allow_unbound_streams = ${verifier.allowUnboundStreams}
     """.trimIndent()
 }

@@ -15,7 +15,46 @@ fn selection_for_front<'a>(
     Ok(selection)
 }
 
-async fn authorize_target(
+pub(super) fn selection_for_caller<'a>(
+    context: &'a Context,
+    caller: &Caller,
+) -> Result<&'a AppPackageSelection> {
+    let selection = context.profile.selection.as_ref().ok_or(Error::Forbidden)?;
+    selection.check().map_err(|_| Error::Trust)?;
+    let kind = caller.claims.actr_type.to_program_identity();
+    if selection
+        .packages
+        .values()
+        .filter(|package| package.r#type == kind)
+        .count()
+        != 1
+    {
+        return Err(Error::Forbidden);
+    }
+    Ok(selection)
+}
+
+// A signed selection is not itself a discovery grant. It narrows the ACL to
+// a single directed edge, and ambiguous package identities fail closed.
+fn direct_dependency(selection: &AppPackageSelection, caller: &str, target: &str) -> bool {
+    let mut sources = selection.packages.values().filter(|p| p.r#type == caller);
+    let Some(source) = sources.next() else {
+        return false;
+    };
+    if sources.next().is_some() {
+        return false;
+    }
+    let mut targets = selection
+        .packages
+        .iter()
+        .filter(|(_, p)| p.r#type == target);
+    let Some((reference, _)) = targets.next() else {
+        return false;
+    };
+    targets.next().is_none() && source.dependencies.values().any(|value| value == reference)
+}
+
+pub(super) async fn authorize_target(
     conn: &mut SqliteConnection,
     selection: &AppPackageSelection,
     caller: &Caller,
@@ -24,24 +63,22 @@ async fn authorize_target(
     is_service: bool,
 ) -> Result<()> {
     let kind = registration.kind.to_program_identity();
+    let caller_kind = caller.claims.actr_type.to_program_identity();
     let listed = if is_service {
         selection.packages[&selection.primary_package].r#type == kind
-    } else {
+    } else if selection.packages[&selection.front_package].r#type == caller_kind {
         selection
             .packages
             .values()
             .any(|package| package.r#type == kind)
+    } else {
+        direct_dependency(selection, &caller_kind, &kind)
     };
-    if !listed
-        || !ActrAcl::can_discover_actr_on(
-            conn,
-            &caller.id.realm,
-            &caller.claims.actr_type.to_program_identity(),
-            target,
-            &kind,
-        )
-        .await
-        .map_err(unavailable)?
+    if target.realm != caller.id.realm
+        || !listed
+        || !ActrAcl::can_discover_actr_on(conn, &caller.id.realm, &caller_kind, target, &kind)
+            .await
+            .map_err(unavailable)?
     {
         return Err(Error::Forbidden);
     }
@@ -262,6 +299,87 @@ async fn checked_assurance(
     Ok(assurance.clone())
 }
 
+pub(super) enum TargetAuthorization<'a> {
+    SelfCaller,
+    Direct {
+        is_service: bool,
+    },
+    IndirectBinding {
+        scope: &'a ProfileServiceScope,
+        actr_id: &'a str,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn recheck_indirect_binding(
+    server: &Verifier,
+    caller: &Caller,
+    policy_digest: &[u8],
+    expected_profile_sha256: [u8; 32],
+    scope: &ProfileServiceScope,
+    actor: &ActrId,
+    expected_identity: &Identity,
+    actr_id: &str,
+) -> Result<Context> {
+    let mut read = Read::begin(server, caller, policy_digest)
+        .await?
+        .with_bindings(server, caller, policy_digest, scope)
+        .await?;
+    if read.context.profile_sha256 != expected_profile_sha256 {
+        return Err(Error::Changed);
+    }
+    let registered = identity(&mut read.tx, actor).await?.ok_or(Error::Missing)?;
+    if registered.kind != expected_identity.kind
+        || registered.client != expected_identity.client
+        || registered.member != expected_identity.member
+        || registered.public_key != expected_identity.public_key
+    {
+        return Err(Error::Changed);
+    }
+    let kind = registered.kind.to_program_identity();
+    require_binding(&read.bindings, &kind, actr_id)?;
+    read.tx.commit().await?;
+    Ok(read.context)
+}
+
+/// Prefer a current hardware-backed projection when the same reported state
+/// also has an active runtime admission. Preserve an explicit egress finding
+/// from the ordinary policy even if that admission is not yet complete.
+async fn reported_assurance(
+    server: &Verifier,
+    caller: &Caller,
+    context: &Context,
+    id: &ActrId,
+    registration: &Identity,
+    current: &state::Current,
+    auth: TargetAuthorization<'_>,
+) -> Result<ActrAssurance> {
+    let reported = checked_assurance(server, context, &registration.kind, current).await;
+    if reported.as_ref().is_ok_and(|assurance| {
+        assurance
+            .claims
+            .as_ref()
+            .is_some_and(|claims| claims.result == AssuranceResult::Uncontrolled as i32)
+    }) {
+        return reported;
+    }
+    match runtime_assurance::project(server, caller, context, id, registration, auth).await {
+        Ok(assurance) => {
+            if assurance
+                .claims
+                .as_ref()
+                .and_then(|claims| claims.subject.as_ref())
+                != Some(current.state()?)
+            {
+                return Err(Error::Changed);
+            }
+            Ok(assurance)
+        }
+        Err(Error::Missing | Error::NotConfigured) => reported,
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) async fn actr(
     server: &Verifier,
     caller: Caller,
@@ -277,23 +395,36 @@ pub(super) async fn actr(
         return Err(Error::Invalid);
     }
     let mut read = Read::begin(server, &caller, &request.policy_digest).await?;
-    let selection = (target != caller.id)
-        .then(|| selection_for_front(&read.context, &caller))
-        .transpose()?;
+    let selection = if target != caller.id {
+        Some(if request.include_state_data {
+            selection_for_front(&read.context, &caller)?
+        } else {
+            selection_for_caller(&read.context, &caller)?
+        })
+    } else {
+        None
+    };
     let mut registration = identity(&mut read.tx, &target)
         .await?
         .ok_or(Error::Missing)?;
-    if let Some(selection) = selection {
+    let target_auth = if let Some(selection) = selection {
+        let caller_is_front = selection.packages[&selection.front_package].r#type
+            == caller.claims.actr_type.to_program_identity();
         let kind = registration.kind.to_program_identity();
-        if server.bindings.is_some() && indirect(selection, &kind) {
+        if caller_is_front && server.bindings.is_some() && indirect(selection, &kind) {
             let scope = request.scope.as_ref().ok_or(Error::Forbidden)?;
             read = read
                 .with_bindings(server, &caller, &request.policy_digest, scope)
                 .await?;
-            require_binding(&read.bindings, &kind, &request.actr_id)?;
             registration = identity(&mut read.tx, &target)
                 .await?
                 .ok_or(Error::Missing)?;
+            let kind = registration.kind.to_program_identity();
+            require_binding(&read.bindings, &kind, &request.actr_id)?;
+            TargetAuthorization::IndirectBinding {
+                scope,
+                actr_id: &request.actr_id,
+            }
         } else {
             authorize_target(
                 &mut read.tx,
@@ -304,19 +435,60 @@ pub(super) async fn actr(
                 false,
             )
             .await?;
+            TargetAuthorization::Direct { is_service: false }
         }
-    }
+    } else {
+        TargetAuthorization::SelfCaller
+    };
     let Read {
         mut tx, context, ..
     } = read;
-    let current = current(&mut tx, &target, &registration).await?;
+    let current = match current(&mut tx, &target, &registration).await {
+        Err(Error::Missing) if !request.include_state_data => {
+            tx.commit().await?;
+            let assurance = runtime_assurance::project(
+                server,
+                &caller,
+                &context,
+                &target,
+                &registration,
+                target_auth,
+            )
+            .await?;
+            if let Some(expected) = request.expected_state_digest
+                && assurance
+                    .claims
+                    .as_ref()
+                    .and_then(|claims| claims.subject.as_ref())
+                    .is_none_or(|subject| subject.actr_state_digest != expected)
+            {
+                return Err(Error::Changed);
+            }
+            return Ok(GetActrAssuranceResponse {
+                assurance: Some(assurance),
+                ..Default::default()
+            });
+        }
+        result => result?,
+    };
     if let Some(expected) = request.expected_state_digest
         && expected != current.state()?.actr_state_digest
     {
         return Err(Error::Changed);
     }
     tx.commit().await?;
-    let assurance = Some(checked_assurance(server, &context, &registration.kind, &current).await?);
+    let assurance = Some(
+        reported_assurance(
+            server,
+            &caller,
+            &context,
+            &target,
+            &registration,
+            &current,
+            target_auth,
+        )
+        .await?,
+    );
     Ok(if request.include_state_data {
         GetActrAssuranceResponse {
             assurance,
@@ -340,7 +512,7 @@ pub(super) async fn application(
 ) -> Result<GetApplicationAssuranceResponse> {
     use get_application_assurance_response::ApplicationOutcome;
     let realm = &caller.id.realm;
-    let front_id = caller.id.to_string_repr();
+    let caller_id = caller.id.to_string_repr();
     if request.dependency_actr_ids.len() > MAX_TARGETS {
         return Err(Error::Invalid);
     }
@@ -351,18 +523,22 @@ pub(super) async fn application(
     if let Some(id) = &request.service_actr_id {
         ids.insert(id.clone(), target_id(realm, id)?);
     }
-    ids.insert(front_id.clone(), caller.id.clone());
+    ids.insert(caller_id.clone(), caller.id.clone());
 
     let mut read = Read::begin(server, &caller, &request.policy_digest).await?;
     if read.context.profile.sequence != request.profile_sequence {
         return Err(Error::Changed);
     }
-    // Reject non-Front callers before reporting a malformed primary.
-    selection_for_front(&read.context, &caller)?;
-    if request.service_actr_id.as_deref() == Some(front_id.as_str()) {
+    // Reject callers outside the Profile before reporting a malformed primary.
+    let selection = selection_for_caller(&read.context, &caller)?;
+    let caller_is_front = selection.packages[&selection.front_package].r#type
+        == caller.claims.actr_type.to_program_identity();
+    if request.service_actr_id.as_deref() == Some(caller_id.as_str()) {
         return Err(Error::Invalid);
     }
-    if !request.dependency_actr_ids.is_empty()
+    let mut binding_scope = None;
+    if caller_is_front
+        && !request.dependency_actr_ids.is_empty()
         && let Some(service) = &request.service_actr_id
         && server.bindings.is_some()
     {
@@ -373,37 +549,91 @@ pub(super) async fn application(
         read = read
             .with_bindings(server, &caller, &request.policy_digest, &scope)
             .await?;
+        binding_scope = Some(scope);
     }
     let Read {
         mut tx,
         context,
         bindings,
     } = read;
-    let selection = selection_for_front(&context, &caller)?;
+    let selection = selection_for_caller(&context, &caller)?;
+    let caller_is_front = selection.packages[&selection.front_package].r#type
+        == caller.claims.actr_type.to_program_identity();
     let mut targets = Vec::new();
     for (name, id) in ids {
-        let is_front = id == caller.id;
-        let is_service = !is_front && request.service_actr_id.as_deref() == Some(&name);
+        let is_self = id == caller.id;
+        let is_service =
+            caller_is_front && !is_self && request.service_actr_id.as_deref() == Some(&name);
         let item = async {
             let registration = identity(&mut tx, &id).await?.ok_or(Error::Missing)?;
             let kind = registration.kind.to_program_identity();
-            if !is_front && !is_service && server.bindings.is_some() && indirect(selection, &kind) {
+            let is_indirect = if is_self {
+                false
+            } else if caller_is_front
+                && !is_service
+                && server.bindings.is_some()
+                && indirect(selection, &kind)
+            {
                 require_binding(&bindings, &kind, &name)?;
-            } else if !is_front {
+                if binding_scope.is_none() {
+                    return Err(Error::Forbidden);
+                }
+                true
+            } else {
                 authorize_target(&mut tx, selection, &caller, &id, &registration, is_service)
                     .await?;
-            }
-            let current = current(&mut tx, &id, &registration).await?;
-            Ok((registration.kind, current))
+                false
+            };
+            let current = match current(&mut tx, &id, &registration).await {
+                Err(Error::Missing) => None,
+                result => Some(result?),
+            };
+            Ok((registration, current, is_self, is_service, is_indirect))
         }
         .await;
-        targets.push((name, item));
+        targets.push((name, id, item));
     }
     tx.commit().await?;
     let mut rows = Vec::new();
-    for (name, target) in targets {
+    for (name, id, target) in targets {
         let item = match target {
-            Ok((kind, current)) => checked_assurance(server, &context, &kind, &current).await,
+            Ok((registration, current, is_self, is_service, is_indirect)) => {
+                let auth = if is_self {
+                    TargetAuthorization::SelfCaller
+                } else if is_indirect {
+                    TargetAuthorization::IndirectBinding {
+                        scope: binding_scope.as_ref().ok_or(Error::Forbidden)?,
+                        actr_id: &name,
+                    }
+                } else {
+                    TargetAuthorization::Direct { is_service }
+                };
+                match current {
+                    Some(current) => {
+                        reported_assurance(
+                            server,
+                            &caller,
+                            &context,
+                            &id,
+                            &registration,
+                            &current,
+                            auth,
+                        )
+                        .await
+                    }
+                    None => {
+                        runtime_assurance::project(
+                            server,
+                            &caller,
+                            &context,
+                            &id,
+                            &registration,
+                            auth,
+                        )
+                        .await
+                    }
+                }
+            }
             Err(error) => Err(error),
         };
         rows.push(ActrAssuranceItem {
@@ -566,6 +796,39 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn direct_dependency_is_directional_and_rejects_ambiguous_types() {
+        let selection: AppPackageSelection = serde_json::from_value(serde_json::json!({
+            "primary_package":"gateway","front_package":"front",
+            "packages":{
+                "front":{"type":"example.org/front@1.0.0","href":"https://example.org/front.actr","sha256":"a".repeat(64),"dependencies":{"service":"gateway"}},
+                "gateway":{"type":"example.org/gateway@1.0.0","href":"https://example.org/gateway.actr","sha256":"b".repeat(64),"dependencies":{"model":"model"}},
+                "model":{"type":"example.org/model@1.0.0","href":"https://example.org/model.actr","sha256":"c".repeat(64),"dependencies":{"worker":"worker"}},
+                "worker":{"type":"example.org/worker@1.0.0","href":"https://example.org/worker.actr","sha256":"d".repeat(64)}
+            }
+        })).unwrap();
+        let front = "example.org/front@1.0.0";
+        let gateway = "example.org/gateway@1.0.0";
+        let model = "example.org/model@1.0.0";
+        let worker = "example.org/worker@1.0.0";
+        assert!(direct_dependency(&selection, front, gateway));
+        assert!(direct_dependency(&selection, gateway, model));
+        assert!(direct_dependency(&selection, model, worker));
+        assert!(!direct_dependency(&selection, front, model));
+        assert!(!direct_dependency(&selection, worker, model));
+        assert!(!direct_dependency(
+            &selection,
+            "example.org/other@1.0.0",
+            model
+        ));
+        let mut ambiguous = selection.clone();
+        ambiguous
+            .packages
+            .insert("duplicate".into(), selection.packages["model"].clone());
+        assert!(!direct_dependency(&ambiguous, gateway, model));
+        assert!(!direct_dependency(&ambiguous, model, worker));
     }
 }
 

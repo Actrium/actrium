@@ -487,7 +487,13 @@ fn stream_peer_context(generation: u64) -> Arc<crate::transport::VerifiedPeerCon
         peer_member: "member".into(),
         peer_client_key: "client-key".into(),
         peer_role: "owner".into(),
-        peer_actr_public_key: vec![1],
+        local_actr_public_key: vec![1; 32],
+        peer_actr_public_key: vec![2; 32],
+        local_noise_public_key: vec![3; 32],
+        peer_noise_public_key: vec![4; 32],
+        handshake_hash: vec![generation as u8; 32],
+        transport_binding: vec![5; 32],
+        transport_kind: "relay".into(),
         channel_id: format!("channel-{generation}"),
         channel_generation: generation,
         transcript_digest: vec![generation as u8],
@@ -1122,4 +1128,69 @@ async fn dispatch_after_unregister_is_warn_only() {
     // No callback registered -> warn + return, no panic, no worker spawned.
     reg.dispatch(chunk("s1"), ActrId::default(), RELIABLE).await;
     assert_eq!(reg.worker_len(), 0);
+}
+
+struct StaticUnboundStreamAuth(bool);
+
+#[async_trait::async_trait]
+impl crate::outbound::OutboundRpcAuthorizer for StaticUnboundStreamAuth {
+    fn requires_authorization(
+        &self,
+        _target: &ActrId,
+        _envelope: &actr_protocol::RpcEnvelope,
+    ) -> bool {
+        false
+    }
+
+    async fn authorize(
+        &self,
+        _target: &ActrId,
+        _envelope: &actr_protocol::RpcEnvelope,
+        _channel: Arc<VerifiedPeerContext>,
+    ) -> ActrResult<crate::verifier::OutboundPermit> {
+        unreachable!()
+    }
+
+    async fn authorize_inbound(
+        &self,
+        _peer: &ActrId,
+        _envelope: &actr_protocol::RpcEnvelope,
+        _channel: Arc<VerifiedPeerContext>,
+    ) -> ActrResult<crate::verifier::InboundPermit> {
+        unreachable!()
+    }
+
+    fn allows_unbound_stream(&self, _peer: &ActrId) -> bool {
+        self.0
+    }
+}
+
+#[tokio::test]
+async fn inbound_data_chunk_enforces_allows_unbound_stream() {
+    for allowed in [false, true] {
+        let reg = DataChunkRegistry::new();
+        reg.install_rpc_authorizer(Arc::new(StaticUnboundStreamAuth(allowed)))
+            .unwrap();
+        let (cb, count) = counting_callback();
+        reg.register("s1".into(), cb);
+        reg.dispatch(chunk("s1"), ActrId::default(), RELIABLE).await;
+        if allowed {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while *count.lock().unwrap() < 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("authorized inbound DataChunk must be delivered");
+        } else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(
+                *count.lock().unwrap(),
+                0,
+                "unauthorized inbound DataChunk must be dropped"
+            );
+            assert_eq!(reg.worker_len(), 0);
+        }
+        reg.shutdown().await;
+    }
 }
