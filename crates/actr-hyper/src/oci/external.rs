@@ -5,6 +5,9 @@
 //! irrevocably close the socket. A single business-deadline timeout keeps the
 //! persistent frame reader intact, advances the invocation sequence, and
 //! tracks the expired invocation so late frames cannot poison later calls.
+//! Pending timed-out invocations are drained before another Invoke is sent so
+//! the Guest's single-slot incoming queue cannot overflow. Active exchanges
+//! take ownership of the connection so dropping an outer future closes it.
 use super::session::{SessionGate, denied};
 use actr_protocol::{
     ActrError, ActrId, ActrResult, Direction, RpcEnvelope,
@@ -91,6 +94,7 @@ impl Drop for GuestConnection {
 
 #[derive(Default)]
 struct DispatchState {
+    invoke_write_started: bool,
     invoke_sent: bool,
     reply_received: bool,
     write_in_progress: bool,
@@ -249,6 +253,10 @@ impl ExternalGuest {
         let business_deadline = ctx
             .reply_deadline()
             .map_or(fallback, |deadline| std::cmp::min(deadline, fallback));
+        let mut conn = self
+            .connection
+            .take()
+            .ok_or_else(|| ActrError::Unavailable("external OCI Guest is closed".into()))?;
         let request = envelope.clone();
         let request_id = request.request_id.clone();
         let inv_seq = self.sequence;
@@ -256,6 +264,7 @@ impl ExternalGuest {
         let mut state = DispatchState::default();
         let reason = {
             let exchange = self.invoke_dispatch(
+                &mut conn,
                 envelope,
                 caller.clone(),
                 (binding, claims.not_after_ms),
@@ -317,19 +326,18 @@ impl ExternalGuest {
             }
         };
         match reason {
-            ExitReason::Completed(DispatchOutcome::Reply(reply)) => reply,
-            ExitReason::Completed(DispatchOutcome::Fatal(err)) => {
-                self.connection = None;
-                Err(err)
+            ExitReason::Completed(DispatchOutcome::Reply(reply)) => {
+                self.connection = Some(conn);
+                reply
             }
+            ExitReason::Completed(DispatchOutcome::Fatal(err)) => Err(err),
             ExitReason::Completed(DispatchOutcome::TimedOut) | ExitReason::TimedOut => {
-                self.handle_dispatch_timeout(request_id, inv_seq, inv_token, state)
+                self.handle_dispatch_timeout(conn, request_id, inv_seq, inv_token, state)
                     .await
             }
             ExitReason::AuthWithdrawn => {
-                // Authorization was revoked during delivery. Close the
-                // transport immediately and never let a late reply be reused.
-                self.connection = None;
+                // Authorization was revoked during delivery. Dropping `conn`
+                // closes the transport immediately so a late reply cannot be reused.
                 Err(ActrError::DeliveryUncertain {
                     operation_id: request_id,
                     cause: "external OCI authorization was withdrawn during delivery".into(),
@@ -340,46 +348,52 @@ impl ExternalGuest {
 
     async fn handle_dispatch_timeout(
         &mut self,
+        mut conn: GuestConnection,
         request_id: String,
         inv_seq: u64,
         inv_token: Vec<u8>,
         state: DispatchState,
     ) -> ActrResult<Vec<u8>> {
-        if state.write_in_progress {
-            // A dropped write may have left a partial frame on the socket.
-            self.connection = None;
-        } else if state.invoke_sent && !state.reply_received {
+        // A dropped write may have left a partial frame on the socket.
+        let mut keep_connection = !state.write_in_progress;
+        if keep_connection && state.invoke_sent && !state.reply_received {
             if self.expired_invocations.len() >= MAX_EXPIRED_INVOCATIONS {
-                self.connection = None;
+                keep_connection = false;
             } else {
                 self.expired_invocations.insert(inv_seq, inv_token);
-                if let Some(host_seq) = state.pending_host_seq
-                    && let Some(conn) = self.connection.as_mut()
-                {
-                    let timeout_reply = Frame {
-                        session: self.token.clone(),
-                        sequence: host_seq,
-                        body: Some(Body::HostResult(Err(ActrError::TimedOut).into())),
-                    };
-                    if conn
-                        .write_frame(&timeout_reply, HOST_RESULT_TIMEOUT_WRITE_LIMIT)
-                        .await
-                        .is_err()
-                    {
-                        self.connection = None;
-                    }
-                }
             }
         }
-        Err(ActrError::DeliveryUncertain {
-            operation_id: request_id,
-            cause: "external OCI Guest did not respond before deadline".into(),
-        })
+        if keep_connection && let Some(host_seq) = state.pending_host_seq {
+            let timeout_reply = Frame {
+                session: self.token.clone(),
+                sequence: host_seq,
+                body: Some(Body::HostResult(Err(ActrError::TimedOut).into())),
+            };
+            if conn
+                .write_frame(&timeout_reply, HOST_RESULT_TIMEOUT_WRITE_LIMIT)
+                .await
+                .is_err()
+            {
+                keep_connection = false;
+            }
+        }
+        if keep_connection {
+            self.connection = Some(conn);
+        }
+        if state.invoke_sent || state.invoke_write_started {
+            Err(ActrError::DeliveryUncertain {
+                operation_id: request_id,
+                cause: "external OCI Guest did not respond before deadline".into(),
+            })
+        } else {
+            Err(ActrError::TimedOut)
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
     async fn invoke_dispatch(
         &mut self,
+        conn: &mut GuestConnection,
         envelope: RpcEnvelope,
         caller: ActrId,
         measured: ([u8; 32], u64),
@@ -391,11 +405,6 @@ impl ExternalGuest {
     ) -> DispatchOutcome {
         let request_id = envelope.request_id.clone();
         let expects_response = envelope.direction != Some(Direction::Tell as i32);
-        let Some(conn) = self.connection.as_mut() else {
-            return DispatchOutcome::Fatal(ActrError::Unavailable(
-                "external OCI Guest is closed".into(),
-            ));
-        };
         let session = self.token.clone();
         let request = Frame {
             session: session.clone(),
@@ -416,36 +425,37 @@ impl ExternalGuest {
             operation_id: request_id.clone(),
             cause: cause.into(),
         };
-        let write_limit = business_deadline
-            .saturating_duration_since(actr_framework::ReplyDeadline::now())
-            .min(Duration::from_secs(30));
-        if write_limit.is_zero() {
-            return DispatchOutcome::TimedOut;
-        }
-        state.write_in_progress = true;
-        if conn.write_frame(&request, write_limit).await.is_err() {
-            return DispatchOutcome::Fatal(uncertain(
-                "external OCI Guest did not confirm delivery",
-            ));
-        }
-        state.write_in_progress = false;
-        state.invoke_sent = true;
-        let Some(next_sequence) = self.sequence.checked_add(1) else {
-            return DispatchOutcome::Fatal(invalid());
-        };
-        self.sequence = next_sequence;
         loop {
+            // Do not send another Invoke until earlier timed-out invocations have
+            // settled; the Guest SDK has a single-slot incoming queue and drops
+            // the session on try_send overflow.
+            if !state.invoke_sent && self.expired_invocations.is_empty() {
+                let write_limit = business_deadline
+                    .saturating_duration_since(actr_framework::ReplyDeadline::now())
+                    .min(Duration::from_secs(30));
+                if write_limit.is_zero() {
+                    return DispatchOutcome::TimedOut;
+                }
+                state.invoke_write_started = true;
+                state.write_in_progress = true;
+                if conn.write_frame(&request, write_limit).await.is_err() {
+                    return DispatchOutcome::Fatal(uncertain(
+                        "external OCI Guest did not confirm delivery",
+                    ));
+                }
+                state.write_in_progress = false;
+                state.invoke_sent = true;
+                let Some(next_sequence) = self.sequence.checked_add(1) else {
+                    return DispatchOutcome::Fatal(invalid());
+                };
+                self.sequence = next_sequence;
+            }
             let remaining = business_deadline
                 .saturating_duration_since(actr_framework::ReplyDeadline::now())
                 .min(Duration::from_secs(30));
             if remaining.is_zero() {
                 return DispatchOutcome::TimedOut;
             }
-            let Some(conn) = self.connection.as_mut() else {
-                return DispatchOutcome::Fatal(uncertain(
-                    "external OCI Guest did not confirm delivery",
-                ));
-            };
             let reply = match timeout(remaining, conn.read_frame()).await {
                 Ok(Ok(frame)) => frame,
                 Ok(Err(_)) => {
@@ -467,7 +477,7 @@ impl ExternalGuest {
             };
             match body {
                 Body::InvokeResult(result) if result.outcome.is_some() => {
-                    if reply.sequence == inv_seq {
+                    if state.invoke_sent && reply.sequence == inv_seq {
                         state.reply_received = true;
                         return DispatchOutcome::Reply(result.into_actr_result());
                     }
@@ -494,7 +504,7 @@ impl ExternalGuest {
                             "external OCI Guest did not confirm delivery",
                         ));
                     }
-                    let call_result = if host_req.token == inv_token {
+                    let call_result = if state.invoke_sent && host_req.token == inv_token {
                         state.pending_host_seq = Some(reply.sequence);
                         self.handle_host_call(host_req, ctx, business_deadline)
                             .await
@@ -522,11 +532,6 @@ impl ExternalGuest {
                     if write_limit.is_zero() {
                         return DispatchOutcome::TimedOut;
                     }
-                    let Some(conn) = self.connection.as_mut() else {
-                        return DispatchOutcome::Fatal(uncertain(
-                            "external OCI Guest did not confirm delivery",
-                        ));
-                    };
                     state.write_in_progress = true;
                     if conn.write_frame(&host_reply, write_limit).await.is_err() {
                         return DispatchOutcome::Fatal(uncertain(
@@ -632,43 +637,28 @@ impl ExternalGuest {
         }
     }
     async fn exchange(&mut self, body: Body) -> ActrResult<Body> {
-        let Some(conn) = self.connection.as_mut() else {
-            return Err(ActrError::Unavailable(
-                "external OCI Guest is closed".into(),
-            ));
-        };
+        let mut conn = self
+            .connection
+            .take()
+            .ok_or_else(|| ActrError::Unavailable("external OCI Guest is closed".into()))?;
         let request = Frame {
             session: self.token.clone(),
             sequence: self.sequence,
             body: Some(body),
         };
-        let reply = match async {
+        let reply = async {
             conn.write_frame(&request, Duration::from_secs(30)).await?;
             timeout(Duration::from_secs(30), conn.read_frame())
                 .await
                 .map_err(|_| ActrError::TimedOut)?
         }
-        .await
-        {
-            Ok(reply) => reply,
-            Err(err) => {
-                self.connection = None;
-                return Err(err);
-            }
-        };
+        .await?;
         if reply.session != request.session || reply.sequence != request.sequence {
-            self.connection = None;
             return Err(invalid());
         }
-        let Some(result) = reply.body else {
-            self.connection = None;
-            return Err(invalid());
-        };
-        let Some(next_sequence) = self.sequence.checked_add(1) else {
-            self.connection = None;
-            return Err(invalid());
-        };
-        self.sequence = next_sequence;
+        let result = reply.body.ok_or_else(invalid)?;
+        self.sequence = self.sequence.checked_add(1).ok_or_else(invalid)?;
+        self.connection = Some(conn);
         Ok(result)
     }
 }

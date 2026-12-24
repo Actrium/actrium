@@ -1262,13 +1262,8 @@ async fn single_rpc_timeout_keeps_connection_alive_and_isolates_late_frames() {
         assert_eq!(frame1.sequence, 3);
         rpc1_timed_out_rx.await.unwrap();
 
-        // RPC 2 (seq 4): receives a late HostRequest for inv1, late InvokeResult
-        // for seq 3, then finally replies to seq 4.
-        let frame2 = oci::read_frame(&mut server).await.unwrap();
-        assert_eq!(frame2.sequence, 4);
-        assert!(matches!(frame2.body, Some(Body::Invoke(_))));
-
-        // Late HostRequest with expired inv1 token must return TimedOut without executing.
+        // RPC 2 (seq 4): Host must drain inv1's late HostRequest and InvokeResult
+        // before sending Invoke 2 so the Guest's single-slot queue cannot overflow.
         oci::write_frame(
             &mut server,
             &Frame {
@@ -1305,6 +1300,10 @@ async fn single_rpc_timeout_keeps_connection_alive_and_isolates_late_frames() {
         )
         .await
         .unwrap();
+
+        let frame2 = oci::read_frame(&mut server).await.unwrap();
+        assert_eq!(frame2.sequence, 4);
+        assert!(matches!(frame2.body, Some(Body::Invoke(_))));
 
         // Real InvokeResult for seq 4 completes RPC 2 cleanly.
         oci::write_frame(
@@ -1459,12 +1458,15 @@ async fn timeout_unblocks_pending_host_request_and_closes_on_partial_write_or_ov
         last_guest_sequence: Some(1),
         expired_invocations: BTreeMap::new(),
     };
+    let conn = guest.connection.take().unwrap();
     let err = guest
         .handle_dispatch_timeout(
+            conn,
             "req-1".into(),
             3,
             vec![8; oci::SESSION_BYTES],
             DispatchState {
+                invoke_write_started: true,
                 invoke_sent: true,
                 reply_received: false,
                 write_in_progress: false,
@@ -1482,13 +1484,45 @@ async fn timeout_unblocks_pending_host_request_and_closes_on_partial_write_or_ov
     };
     assert!(matches!(op.into_actr_result(), Err(ActrError::TimedOut)));
 
+    // Timing out while draining an expired invocation must still unblock a pending
+    // stale HostRequest without recording the unsent caller as expired.
+    let conn = guest.connection.take().unwrap();
+    let drain_err = guest
+        .handle_dispatch_timeout(
+            conn,
+            "req-drain".into(),
+            4,
+            vec![10; oci::SESSION_BYTES],
+            DispatchState {
+                invoke_write_started: false,
+                invoke_sent: false,
+                reply_received: false,
+                write_in_progress: false,
+                pending_host_seq: Some(2),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(drain_err, ActrError::TimedOut));
+    assert!(guest.connection.is_some());
+    assert!(!guest.expired_invocations.contains_key(&4));
+    let drain_host_res = oci::read_frame(&mut server).await.unwrap();
+    assert_eq!(drain_host_res.sequence, 2);
+    let Some(Body::HostResult(op)) = drain_host_res.body else {
+        panic!("expected HostResult");
+    };
+    assert!(matches!(op.into_actr_result(), Err(ActrError::TimedOut)));
+
     // A timeout while writing must fail-closed because framing may be corrupted.
+    let conn = guest.connection.take().unwrap();
     let _ = guest
         .handle_dispatch_timeout(
+            conn,
             "req-2".into(),
             4,
             vec![9; oci::SESSION_BYTES],
             DispatchState {
+                invoke_write_started: true,
                 invoke_sent: true,
                 reply_received: false,
                 write_in_progress: true,
@@ -1514,12 +1548,15 @@ async fn timeout_unblocks_pending_host_request_and_closes_on_partial_write_or_ov
             .map(|seq| (seq, vec![1; oci::SESSION_BYTES]))
             .collect(),
     };
+    let conn2 = guest2.connection.take().unwrap();
     let _ = guest2
         .handle_dispatch_timeout(
+            conn2,
             "req-overflow".into(),
             MAX_EXPIRED_INVOCATIONS as u64,
             vec![2; oci::SESSION_BYTES],
             DispatchState {
+                invoke_write_started: true,
                 invoke_sent: true,
                 reply_received: false,
                 write_in_progress: false,
@@ -1529,4 +1566,295 @@ async fn timeout_unblocks_pending_host_request_and_closes_on_partial_write_or_ov
         .await;
     assert!(guest2.connection.is_none());
     assert_eq!(server2.read(&mut byte).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn consecutive_timeouts_do_not_overflow_one_slot_guest_queue() {
+    use tokio::sync::mpsc;
+
+    let (service, peer, claims, mut env, gate) = fixture();
+    env.timeout_ms = 120;
+    let (_, deps) = search_deps();
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let (release_a_tx, release_a_rx) = oneshot::channel();
+    let (guest_started_a_tx, guest_started_a_rx) = oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        acknowledge_start(&mut server, &expected_service).await;
+        let (mut read, mut write) = server.into_split();
+        let (incoming_tx, mut incoming_rx) = mpsc::channel::<Frame>(1);
+        let reader = tokio::spawn(async move {
+            loop {
+                let Ok(frame) = oci::read_frame(&mut read).await else {
+                    break;
+                };
+                if matches!(frame.body, Some(Body::Invoke(_))) {
+                    // Mirror actr-framework's Guest SDK: one-slot incoming queue with try_send.
+                    incoming_tx
+                        .try_send(frame)
+                        .expect("Guest incoming queue overflowed");
+                }
+            }
+        });
+
+        // Invocation A (seq 3): hold across two subsequent deadlines.
+        let frame_a = incoming_rx.recv().await.unwrap();
+        assert_eq!(frame_a.sequence, 3);
+        guest_started_a_tx.send(()).unwrap();
+        release_a_rx.await.unwrap();
+        oci::write_frame(
+            &mut write,
+            &Frame {
+                session: frame_a.session.clone(),
+                sequence: frame_a.sequence,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"late-a".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Once A settles, the session remains healthy and serves invocation D.
+        let frame_d = incoming_rx.recv().await.unwrap();
+        assert_eq!(frame_d.sequence, 4);
+        assert_eq!(
+            match &frame_d.body {
+                Some(Body::Invoke(inv)) => inv.request_id.as_str(),
+                _ => panic!("expected Invoke D"),
+            },
+            "four"
+        );
+        oci::write_frame(
+            &mut write,
+            &Frame {
+                session: frame_d.session,
+                sequence: frame_d.sequence,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"ok-d".to_vec()
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+        drop(write);
+        reader.await.unwrap();
+    });
+
+    let mut guest = ExternalGuest::start_with_dependencies(
+        client,
+        service.clone(),
+        vec!["actr.call".into(), "actr.receive".into()],
+        gate,
+        deps,
+    )
+    .await
+    .unwrap();
+    let base_ctx = DummyContext::new(service).with_caller_id(peer);
+
+    // Call A times out after the Guest begins executing it.
+    let err_a = guest
+        .dispatch_with_verifier(
+            env.clone(),
+            &base_ctx.clone().with_request_id("one"),
+            |_, _, _| Ok((claims.clone(), [11; 32])),
+        )
+        .await
+        .unwrap_err();
+    tokio::time::timeout(Duration::from_secs(2), guest_started_a_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(err_a, ActrError::DeliveryUncertain { .. }));
+    assert!(guest.connection.is_some());
+    assert_eq!(guest.sequence, 4);
+    assert_eq!(guest.expired_invocations.len(), 1);
+
+    // Calls B and C both time out while A is still executing; neither may send an Invoke.
+    for req_id in ["two", "three"] {
+        let next_env = RpcEnvelope {
+            request_id: req_id.into(),
+            ..env.clone()
+        };
+        let err = guest
+            .dispatch_with_verifier(
+                next_env,
+                &base_ctx.clone().with_request_id(req_id),
+                |_, _, _| Ok((claims.clone(), [11; 32])),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ActrError::TimedOut), "unexpected: {err:?}");
+        assert!(guest.connection.is_some());
+        assert_eq!(guest.sequence, 4);
+        assert_eq!(guest.expired_invocations.len(), 1);
+    }
+
+    // Release A and verify D drains A's late InvokeResult and succeeds.
+    release_a_tx.send(()).unwrap();
+    let env_d = RpcEnvelope {
+        request_id: "four".into(),
+        timeout_ms: 2_000,
+        ..env
+    };
+    let reply_d = guest
+        .dispatch_with_verifier(env_d, &base_ctx.with_request_id("four"), |_, _, _| {
+            Ok((claims.clone(), [11; 32]))
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply_d, b"ok-d");
+    assert!(guest.connection.is_some());
+    assert!(guest.expired_invocations.is_empty());
+    drop(guest);
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn dropping_outer_dispatch_future_during_blocked_write_closes_connection() {
+    use std::{
+        future::Future,
+        task::{Context, Poll},
+    };
+
+    let (service, peer, claims, mut env, gate) = fixture();
+    env.timeout_ms = 5_000;
+    // Larger than default Unix socket buffers so write_frame blocks mid-frame.
+    env.payload = Some(vec![0x5a; 2 * 1024 * 1024].into());
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let start_server = tokio::spawn(async move {
+        acknowledge_start(&mut server, &expected_service).await;
+        server
+    });
+    let mut guest = ExternalGuest::start(client, service.clone(), vec![], gate)
+        .await
+        .unwrap();
+    let mut server = start_server.await.unwrap();
+    let ctx = DummyContext::new(service)
+        .with_request_id("one")
+        .with_caller_id(peer);
+    {
+        let dispatch = guest
+            .dispatch_with_verifier(env.clone(), &ctx, |_, _, _| Ok((claims.clone(), [11; 32])));
+        tokio::pin!(dispatch);
+        let waker = futures_util::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        assert!(matches!(dispatch.as_mut().poll(&mut cx), Poll::Pending));
+        // Dropping `dispatch` here must close the socket without restoring it.
+    }
+    assert!(guest.connection.is_none());
+
+    // Subsequent dispatch must fail closed instead of appending to a partial frame.
+    let env2 = RpcEnvelope {
+        request_id: "two".into(),
+        payload: Some(vec![1, 2, 3].into()),
+        ..env
+    };
+    let err = guest
+        .dispatch_with_verifier(env2, &ctx.with_request_id("two"), |_, _, _| {
+            Ok((claims.clone(), [11; 32]))
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ActrError::Unavailable(_)));
+
+    // Drain whatever partial bytes reached the socket and confirm immediate EOF.
+    let mut received = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), server.read_to_end(&mut received))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !received.is_empty() && received.len() < 2 * 1024 * 1024,
+        "expected a partial frame followed by EOF, got {} bytes",
+        received.len()
+    );
+}
+
+#[tokio::test]
+async fn dropping_outer_dispatch_future_after_send_closes_connection() {
+    let (service, peer, claims, mut env, gate) = fixture();
+    env.timeout_ms = 5_000;
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let (received_tx, received_rx) = oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        acknowledge_start(&mut server, &expected_service).await;
+        let frame = oci::read_frame(&mut server).await.unwrap();
+        assert!(matches!(frame.body, Some(Body::Invoke(_))));
+        received_tx.send(()).unwrap();
+        let mut byte = [0; 1];
+        assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+    });
+    let mut guest = ExternalGuest::start(client, service.clone(), vec![], gate)
+        .await
+        .unwrap();
+    let ctx = DummyContext::new(service)
+        .with_request_id("one")
+        .with_caller_id(peer);
+    {
+        let dispatch = guest
+            .dispatch_with_verifier(env.clone(), &ctx, |_, _, _| Ok((claims.clone(), [11; 32])));
+        tokio::pin!(dispatch);
+        tokio::select! {
+            _ = &mut dispatch => panic!("dispatch unexpectedly completed"),
+            res = received_rx => res.unwrap(),
+        }
+        // Dropping `dispatch` after Invoke was sent must close the socket.
+    }
+    assert!(guest.connection.is_none());
+    let err = guest
+        .dispatch_with_verifier(env, &ctx, |_, _, _| Ok((claims.clone(), [11; 32])))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ActrError::Unavailable(_)));
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn dropping_outer_exchange_future_during_blocked_write_closes_connection() {
+    use std::{
+        future::Future,
+        task::{Context, Poll},
+    };
+
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let mut guest = ExternalGuest {
+        service: ActrId::from_string_repr("2.service@example.test").unwrap(),
+        gate: Arc::default(),
+        connection: Some(GuestConnection::new(client)),
+        token: vec![4; oci::SESSION_BYTES],
+        sequence: 6,
+        dependencies: BTreeMap::new(),
+        last_guest_sequence: None,
+        expired_invocations: BTreeMap::new(),
+    };
+    let large_body = Body::Invoke(Invocation {
+        kind: InvocationKind::Dispatch as i32,
+        envelope: Some(RpcEnvelope {
+            payload: Some(vec![0x3c; 2 * 1024 * 1024].into()),
+            ..Default::default()
+        }),
+        token: vec![5; oci::SESSION_BYTES],
+        ..Default::default()
+    });
+    {
+        let exchange = guest.exchange(large_body);
+        tokio::pin!(exchange);
+        let waker = futures_util::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        assert!(matches!(exchange.as_mut().poll(&mut cx), Poll::Pending));
+    }
+    assert!(guest.connection.is_none());
+    assert!(matches!(
+        guest.exchange(Body::Shutdown(oci::Empty {})).await,
+        Err(ActrError::Unavailable(_))
+    ));
+    let mut received = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), server.read_to_end(&mut received))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!received.is_empty() && received.len() < 2 * 1024 * 1024);
 }
