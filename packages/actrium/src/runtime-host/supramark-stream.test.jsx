@@ -117,17 +117,21 @@ test('the default video renderer loads the poster and opens the source only on p
   expect(Linking.openURL).toHaveBeenCalledWith(src);
 });
 
-test('guest diagram layout reserves space while receiving a streamed fence', async () => {
+test.each([
+  ['left', 'flex-start'],
+  ['center', 'center'],
+  ['right', 'flex-end'],
+])('guest diagrams reserve height and align %s while streaming in LTR', async (diagramAlign, alignSelf) => {
   const code = 'flowchart LR\nA --> C';
   parse.mockResolvedValueOnce({
     type: 'root', children: [{ type: 'diagram', engine: 'mermaid', code, fence_closed: false }],
   });
   await act(async () => {
-    tree = create(<GuestMarkdown markdown={'```mermaid\n' + code} diagramHeight={240} diagramAlign="left" />);
+    tree = create(<GuestMarkdown markdown={'```mermaid\n' + code} diagramHeight={240} diagramAlign={diagramAlign} />);
   });
   const { style } = tree.root.findByProps({ testID: 'supramark-diagram-receiving' }).props;
   expect(Object.assign({}, ...[style].flat()))
-    .toMatchObject({ height: 240, alignSelf: 'flex-start' });
+    .toMatchObject({ height: 240, alignSelf });
 });
 
 test('an open diagram waits for its own completed revision before rendering', async () => {
