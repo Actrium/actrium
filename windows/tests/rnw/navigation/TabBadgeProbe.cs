@@ -23,9 +23,10 @@ internal static partial class Program
         var strip = toolbar.TabStrip;
         var sync = form.GetType().GetMethod("SyncTabStrip", PrivateInstance)!;
         var editor = (Control)typeof(BrowserToolbar).GetField("addressPanel", PrivateInstance)!.GetValue(toolbar)!;
+        var size = BrowserTheme.Metrics.Scale(16, strip.DeviceDpi);
+        strip.UpdateSecurityState(tab.Id, State.Trusted);
         var original = strip.ActiveIconBounds;
         var originalLeft = editor.Left;
-        var size = BrowserTheme.Metrics.Scale(16, strip.DeviceDpi);
         try
         {
             tab.IsShowingStartPage = true;
@@ -49,9 +50,11 @@ internal static partial class Program
         {
             tab.IsShowingStartPage = false;
             sync.Invoke(form, null);
+            strip.UpdateSecurityState(tab.Id, State.Trusted);
         }
         if (strip.ActiveIconBounds != original || original.Width <= size || editor.Left != originalLeft)
             throw new InvalidOperationException("Leaving Home must restore the page badge.");
+        strip.UpdateSecurityState(tab.Id, tab.SecurityState);
     }
 
     private static void VerifyInactiveBadgeRepaint()
@@ -138,22 +141,23 @@ internal static partial class Program
         var iconWidth = BrowserTheme.Metrics.Scale(16, strip.DeviceDpi);
         var gap = BrowserTheme.Metrics.Scale(4, strip.DeviceDpi);
         var hPad = BrowserTheme.Metrics.Scale(4, strip.DeviceDpi);
-        (State State, string Label)[] labels =
+        (State State, string? Label)[] labels =
         [
             (State.Trusted, "✓ Sealed"), (State.Fair, "* Accepted"), (State.Warning, "! Broken"),
-            (State.Danger, "! Danger"), (State.Unavailable, "Unavailable"), (State.Unknown, "Unknown")
+            (State.Danger, "! Danger"), (State.Unavailable, "Unavailable"), (State.Unknown, null)
         ];
         foreach (var (state, label) in labels)
         {
             strip.UpdateSecurityState(id, state);
             var expanded = strip.ActiveIconBounds;
-            var width = TextRenderer.MeasureText(graphics, label, font, Size.Empty,
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
-            var expectedWidth = iconWidth + gap + width + 2 * hPad;
+            var expectedWidth = label is null
+                ? iconWidth
+                : iconWidth + gap + TextRenderer.MeasureText(graphics, label, font, Size.Empty,
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + 2 * hPad;
             if (expanded.Width != expectedWidth)
-                throw new InvalidOperationException($"{label} has width {expanded.Width}px, expected {expectedWidth}px.");
+                throw new InvalidOperationException($"{label ?? "Unknown"} has width {expanded.Width}px, expected {expectedWidth}px.");
             if (editor.Left < expanded.Right)
-                throw new InvalidOperationException($"The address editor covers {label}.");
+                throw new InvalidOperationException($"The address editor covers {label ?? "Unknown"}.");
         }
     }
 
