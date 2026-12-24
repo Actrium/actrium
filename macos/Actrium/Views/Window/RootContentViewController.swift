@@ -1085,7 +1085,7 @@ struct MainWindowTabsView: View {
             ).width
         )
         let state = tab.securityBadgeState(assurance: bindings.badges[tab.id])
-        let hasBadge = tab.showsAddressSecurity && state.securitySymbol != nil
+        let hasBadge = tab.showsGuest && state.securitySymbol != nil
         return CompactToolbarLayout.inactiveTabWidths(titleWidth: titleWidth, hasBadge: hasBadge)
     }
 
@@ -2702,7 +2702,7 @@ struct TabIdentityIcon: View {
     }
 
     var body: some View {
-        let showsBadge = tab.showsAddressSecurity
+        let showsBadge = tab.showsGuest
         let exposesSecurity = isCurrent && showsBadge
         HStack(spacing: CompactToolbarLayout.badgeSpacing) {
             ZStack {

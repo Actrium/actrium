@@ -21,7 +21,6 @@ import android.view.ViewGroup
 import android.view.SurfaceView
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -228,7 +227,6 @@ class HomeActivity : AppCompatActivity() {
     /** The web tab currently shown in the WebView, null while a guest or a
      *  blank tab owns the content area. */
     private var currentWebTabId: String? = null
-    private var showingWebErrorPage = false
 
     /** The tab owning whatever the content area currently shows, web or guest. */
     private val displayedContentTabId: String?
@@ -1010,18 +1008,6 @@ class HomeActivity : AppCompatActivity() {
             allowContentAccess = false
         }
         webView.webViewClient = object : WebViewClient() {
-            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                if (view !== webView || !showingWebErrorPage) return
-                showingWebErrorPage = false
-                updateSecurityBadge()
-            }
-
-            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (view !== webView || !request.isForMainFrame) return
-                showingWebErrorPage = true
-                updateSecurityBadge()
-            }
-
             /** Only web pages may replace the document. A page that hands a
              *  custom scheme to the WebView (Baidu's baiduboxapp:// app-launch
              *  on load, weixin://, intent://) would otherwise navigate to a
@@ -1104,7 +1090,6 @@ class HomeActivity : AppCompatActivity() {
         }
         guestSurfaceController.showBlank()
         currentWebTabId = tabId
-        showingWebErrorPage = false
         // The tab exists with its site name, so the bar can name the page
         // while the document loads; onReceivedTitle refines it later.
         renderAddressBarText()
@@ -1957,8 +1942,7 @@ class HomeActivity : AppCompatActivity() {
     /** The badge verdict for the tab on screen, with its cached Verifier answer. */
     private fun displayedSecurityState(): TabSecurityState? {
         val tab = displayedTab() ?: return null
-        val webError = currentWebTabId != null && showingWebErrorPage
-        if (isStartPageVisible() || !TabSecurityPolicy.showsAddressSecurity(tab.address, webError)) return null
+        if (isStartPageVisible() || !TabSecurityPolicy.showsAddressSecurity(tab.address, tab.isLoaded)) return null
         val assurance = assuranceVerdicts[tab.tabId]
             ?.takeIf { it.frontRevision == tab.frontRevision }
             ?.assurance

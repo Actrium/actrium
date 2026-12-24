@@ -59,15 +59,15 @@ internal static partial class Program
             tab.IsShowingStartPage = false;
             sync.Invoke(form, null);
         }
-        if (strip.ActiveIconBounds != original || original.Width <= size || editor.Left != originalLeft)
-            throw new InvalidOperationException("Leaving a system page must restore the page badge.");
+        if (strip.ActiveIconBounds != original || original.Width != size || editor.Left != originalLeft)
+            throw new InvalidOperationException("Returning to a web page must keep the badge hidden.");
     }
 
     private static void VerifyInactiveBadgeRepaint()
     {
         using var strip = new BrowserTabStrip { Size = new Size(1200, 100) };
         strip.CreateControl();
-        var background = new BrowserTabHeader(Guid.NewGuid(), "Background", false, null, SecurityState: State.Trusted);
+        var background = new BrowserTabHeader(Guid.NewGuid(), "Background", false, null, SecurityState: State.Trusted, ShowsAddressSecurity: true);
         var active = new BrowserTabHeader(Guid.NewGuid(), "Active", false, null);
         strip.UpdateTabs([background, active], active.Id);
         var invalidated = Rectangle.Empty;
@@ -87,22 +87,43 @@ internal static partial class Program
         var strip = toolbar.TabStrip;
         var editor = (Control)typeof(BrowserToolbar).GetField("addressPanel", PrivateInstance)!.GetValue(toolbar)!;
         var box = strip.ActiveIconBounds;
-        if (box.IsEmpty || tab.SecurityState != State.Unknown)
-            throw new InvalidOperationException("The local test document must have an unknown badge.");
-        typeof(BrowserTabStrip).GetMethod("OnMouseMove", PrivateInstance)!.Invoke(strip,
-            [new MouseEventArgs(MouseButtons.None, 1, box.Left + 5, box.Top + 5, 0)]);
-        VerifyBadgeSpacing(strip, editor, tab.Id);
-        strip.UpdateSecurityState(tab.Id, tab.SecurityState);
-        var expanded = strip.ActiveIconBounds;
-        if (expanded.Left != box.Left || editor.Left < expanded.Right)
-            throw new InvalidOperationException("The address editor overlaps the security badge.");
-        if (!ClickBadge(strip, expanded) || tab.ActrContent is not null)
-            throw new InvalidOperationException("The expanded text must be an icon click without opening Discovery for a web tab.");
+        var sync = form.GetType().GetMethod("SyncTabStrip", PrivateInstance)!;
+        var size = BrowserTheme.Metrics.Scale(16, strip.DeviceDpi);
+        foreach (var state in new[] { State.Warning, State.Trusted })
+        {
+            strip.UpdateSecurityState(tab.Id, state);
+            if (strip.ActiveIconBounds.Width != size)
+                throw new InvalidOperationException("Web verdicts must not display an address badge.");
+        }
+        using var session = CreateSession(new TestPresentation());
+        tab.ActrContent = session;
+        try
+        {
+            sync.Invoke(form, null);
+            VerifyBadgeSpacing(strip, editor, tab.Id);
+            var expanded = strip.ActiveIconBounds;
+            if (expanded.Left != box.Left || editor.Left < expanded.Right)
+                throw new InvalidOperationException("The address editor overlaps the security badge.");
+        }
+        finally
+        {
+            tab.ActrContent = null;
+            sync.Invoke(form, null);
+        }
+        if (!ClickBadge(strip, strip.ActiveIconBounds) || tab.ActrContent is not null)
+            throw new InvalidOperationException("The web icon must remain clickable without opening Discovery.");
+        VerifyFailedBadgeLayout(form, tab, strip, editor, session);
+    }
+
+    private static void VerifyFailedBadgeLayout(Form form, BrowserTab tab, BrowserTabStrip strip,
+        Control editor, ActrTabSession session)
+    {
         tab.IsShowingErrorPage = true;
         try
         {
             foreach (var error in new[] { null, ActrOpenFailure.DownloadFailed })
             {
+                tab.ActrContent = error is null ? null : session;
                 tab.ActrOpenError = error;
                 form.GetType().GetMethod("SyncTabStrip", PrivateInstance)!.Invoke(form, null);
                 var failed = strip.ActiveIconBounds;
@@ -114,6 +135,7 @@ internal static partial class Program
         }
         finally
         {
+            tab.ActrContent = null;
             tab.ActrOpenError = null;
             tab.IsShowingErrorPage = false;
             form.GetType().GetMethod("SyncTabStrip", PrivateInstance)!.Invoke(form, null);

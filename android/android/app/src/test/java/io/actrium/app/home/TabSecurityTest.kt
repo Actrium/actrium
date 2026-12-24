@@ -12,11 +12,12 @@ class TabSecurityTest {
 
     @Test
     fun securityVisibilityFollowsTheDisplayedPage() {
-        assertFalse(TabSecurityPolicy.showsAddressSecurity(null, false))
-        assertFalse(TabSecurityPolicy.showsAddressSecurity("about:actr-discovery/tab-a", false))
-        assertFalse(TabSecurityPolicy.showsAddressSecurity("https://example.com", true))
-        assertTrue(TabSecurityPolicy.showsAddressSecurity("https://example.com", false))
-        assertTrue(TabSecurityPolicy.showsAddressSecurity("actr://realm.example/app", false))
+        for (address in listOf(null, "about:actr-discovery/tab-a", "http://example.com", "https://example.com")) {
+            assertFalse(TabSecurityPolicy.showsAddressSecurity(address, isLoaded = true))
+        }
+        assertFalse(TabSecurityPolicy.showsAddressSecurity("actr://realm.example/app", isLoaded = false))
+        assertTrue(TabSecurityPolicy.showsAddressSecurity("actr://realm.example/app", isLoaded = true))
+        assertTrue(TabSecurityPolicy.showsAddressSecurity("file:///sample.actr", isLoaded = true))
     }
 
     @Test

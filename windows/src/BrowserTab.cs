@@ -84,7 +84,8 @@ internal sealed class BrowserTab : IDisposable
 
     public bool IsUnavailable => IsShowingErrorPage || InitializationError is not null;
 
-    public bool IsSystemPage => IsShowingStartPage || LibraryContent is not null || ActrContent is { Package: null };
+    public bool ShowsAddressSecurity => !IsUnavailable && !IsShowingStartPage && LibraryContent is null
+        && ActrContent is { Package: not null };
 
     public BrowserTabSecurityState SecurityState
     {
@@ -98,7 +99,7 @@ internal sealed class BrowserTab : IDisposable
             }
             if (PendingRealmAddress is not null)
                 return BrowserTabSecurityState.Unknown;
-            if (IsSystemPage)
+            if (IsShowingStartPage || LibraryContent is not null || ActrContent is { Package: null })
                 return BrowserTabSecurityState.Trusted;
             if (ActrContent is not null)
                 return BadgeMonitor?.State ?? BrowserTabSecurityState.Unknown;

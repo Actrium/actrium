@@ -2,7 +2,8 @@ import Foundation
 
 extension Tab {
     var showsAddressSecurity: Bool {
-        url != nil && systemTabType == nil
+        guard let url, systemTabType == nil, hasGuestRuntime else { return false }
+        return url.scheme?.lowercased() == "actr" || url.isFileURL
     }
 
     /// True when this tab renders an ordinary web page (http/https) in a

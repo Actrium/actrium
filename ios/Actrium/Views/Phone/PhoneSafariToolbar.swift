@@ -240,10 +240,6 @@ struct PhoneSafariToolbar: View {
 
     private var currentSecurityState: TabSecurityState? {
         guard let tab, tab.showsAddressSecurity else { return nil }
-        if tab.isWebPage {
-            let hasOnlySecureContent = viewModel.webNavigationState[tab.id]?.hasOnlySecureContent
-            return TabSecurityState.resolve(url: tab.url, hasOnlySecureContent: hasOnlySecureContent)
-        }
         if tab.url?.scheme?.lowercased() == "actr" {
             return realmBindings.badge(for: tab.id, windowId: viewModel.windowId) ?? .unknown
         }
