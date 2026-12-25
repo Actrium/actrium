@@ -32,7 +32,7 @@ class BookmarkSheet(
     private val initialTitle: String,
     private val initialAddress: String,
     private val onSave: (String, String) -> Unit,
-) : BottomSheetDialog(context) {
+) : BottomSheetDialog(context, R.style.BookmarkSheetDialogTheme) {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,6 +113,16 @@ class BookmarkSheet(
         root.addView(etAddress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
 
         setContentView(root)
+
+        // The app runs on an AppCompat theme, which leaves Material's fallback
+        // dialog theme in charge: the sheet then wraps its content instead of
+        // filling the window. Pin it to the window so the form reads full width.
+        findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
+            sheet.layoutParams = sheet.layoutParams.apply {
+                width = ViewGroup.LayoutParams.MATCH_PARENT
+                height = ViewGroup.LayoutParams.WRAP_CONTENT
+            }
+        }
 
         behavior.apply {
             state = BottomSheetBehavior.STATE_EXPANDED
