@@ -101,6 +101,77 @@ async fn multi_fragment_message_across_rotate_path_keeps_first_fragment_binding(
     );
 }
 
+#[test]
+fn select_reassembled_context_distinguishes_requests_responses_and_path_changes() {
+    use actr_protocol::prost::Message as _;
+
+    let mut first = crate::transport::secure_channel::test_context(1);
+    first.channel_id = "rtc:gen-1".into();
+    first.peer_credential_expires_at_epoch_secs = 4_000_000_000;
+    let cell = SecureCell::new_verified(first.clone());
+    let first_arc = cell.verified_peer().unwrap();
+
+    let mut second = first.clone();
+    second.channel_generation = 2;
+    second.channel_id = "rtc:gen-2".into();
+    second.peer_credential_expires_at_epoch_secs = 4_000_000_300;
+    assert!(cell.publish_in_channel_rotation(second));
+    let second_arc = cell.verified_peer().unwrap();
+
+    let req_bytes = bytes::Bytes::from(
+        actr_protocol::RpcEnvelope {
+            request_id: "req-1".into(),
+            route_key: "echo".into(),
+            direction: Some(actr_protocol::Direction::Request as i32),
+            ..Default::default()
+        }
+        .encode_to_vec(),
+    );
+    let resp_bytes = bytes::Bytes::from(
+        actr_protocol::RpcEnvelope {
+            request_id: "req-1".into(),
+            route_key: "echo".into(),
+            direction: Some(actr_protocol::Direction::Response as i32),
+            ..Default::default()
+        }
+        .encode_to_vec(),
+    );
+
+    // Signed requests keep their first-fragment binding (`rtc:gen-1`).
+    assert_eq!(
+        select_reassembled_context(
+            LaneKind::RpcReliable,
+            &req_bytes,
+            first_arc.clone(),
+            second_arc.clone(),
+        )
+        .channel_id,
+        "rtc:gen-1"
+    );
+    // Responses across an uninterrupted in-channel rotation carry forward the
+    // verified successor (`rtc:gen-2`) so correlation matches refreshed pins.
+    assert_eq!(
+        select_reassembled_context(
+            LaneKind::RpcReliable,
+            &resp_bytes,
+            first_arc.clone(),
+            second_arc,
+        )
+        .channel_id,
+        "rtc:gen-2"
+    );
+
+    // Path rotation clears lineage and changes `transport_binding`: responses
+    // must NOT carry forward the path-rotated context.
+    cell.rotate_path(1, 2);
+    let path_rotated = cell.verified_peer().unwrap();
+    assert_eq!(
+        select_reassembled_context(LaneKind::RpcReliable, &resp_bytes, first_arc, path_rotated)
+            .channel_id,
+        "rtc:gen-1"
+    );
+}
+
 mod rotation_interop_and_retry_tests {
     use super::*;
     use crate::transport::NetworkResult;

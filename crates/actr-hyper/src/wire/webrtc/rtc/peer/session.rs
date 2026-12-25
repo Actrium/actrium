@@ -685,6 +685,33 @@ fn earliest_peer_reauth_instant(
     now_inst + lead.max(min_floor)
 }
 
+fn select_reassembled_context(
+    lane: LaneKind,
+    complete: &bytes::Bytes,
+    first: Arc<crate::transport::VerifiedPeerContext>,
+    latest: Arc<crate::transport::VerifiedPeerContext>,
+) -> Arc<crate::transport::VerifiedPeerContext> {
+    if Arc::ptr_eq(&first, &latest) || first == latest {
+        return first;
+    }
+    // Signed requests, tells, and stream chunks commit to the channel active
+    // when submission began (`first`). Responses carry no channel-id claim of
+    // their own, while the waiting caller refreshes its pending pin to the
+    // rotated live channel, so carry forward the verified successor `latest`
+    // only for RPC responses sharing an uninterrupted in-channel rotation
+    // lineage (path changes and unrelated channels are never promoted).
+    use actr_protocol::prost::Message as _;
+    if matches!(lane, LaneKind::RpcReliable | LaneKind::RpcSignal)
+        && latest.is_same_or_in_channel_rotation_of(&first)
+        && actr_protocol::RpcEnvelope::decode(&complete[..])
+            .is_ok_and(|env| env.direction == Some(actr_protocol::Direction::Response as i32))
+    {
+        latest
+    } else {
+        first
+    }
+}
+
 fn discard_early_auth_on_cancel(
     early_authentication: &mut Option<webrtc::data_channel::RTCDataChannelMessage>,
     replay_authentication: &mut Option<webrtc::data_channel::RTCDataChannelMessage>,
@@ -1406,12 +1433,17 @@ pub(super) async fn lane_pump(
                             match reassembly.try_insert(msg_id, frag_index, total_frags, payload) {
                                 Ok(Some(complete)) => {
                                     message_admissions.remove(msg_id);
-                                    // Preserve the verified channel context captured on the
-                                    // first fragment so a session-signed request whose
-                                    // remaining fragments cross an in-channel rotation keeps
-                                    // the exact channel binding it was signed under.
-                                    let msg_context =
-                                        fragment_contexts.remove(&msg_id).unwrap_or(peer_context);
+                                    let msg_context = fragment_contexts
+                                        .remove(&msg_id)
+                                        .map(|first| {
+                                            select_reassembled_context(
+                                                lane,
+                                                &complete,
+                                                first,
+                                                peer_context.clone(),
+                                            )
+                                        })
+                                        .unwrap_or(peer_context);
                                     tracing::debug!(
                                         peer = %peer_id.to_string_repr(),
                                         generation,
