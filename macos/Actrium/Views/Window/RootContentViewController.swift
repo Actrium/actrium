@@ -2340,12 +2340,12 @@ struct MainWindowTabsView: View {
 
     private func editingText(for tab: Tab?) -> String {
         guard let tab = tab else { return "" }
+        if let draft = addressDrafts[tab.id], !draft.isEmpty {
+            return draft
+        }
         if let systemType = tab.systemTabType {
             if systemType == .startPage { return "" }
             return (tab.url ?? systemType.aboutURL).absoluteString
-        }
-        if let draft = addressDrafts[tab.id], !draft.isEmpty {
-            return draft
         }
         if let url = tab.url {
             return url.absoluteString
@@ -2415,8 +2415,9 @@ struct MainWindowTabsView: View {
     }
 
     private func exitEditingMode(commit: Bool = false) {
+        let wasEditing = interaction.isAddressEditing
         let editingTabID = interaction.interactionTabID ?? viewModel.currentTabId
-        if let editingTabID {
+        if wasEditing, let editingTabID {
             if commit {
                 addressDrafts.removeValue(forKey: editingTabID)
             } else {

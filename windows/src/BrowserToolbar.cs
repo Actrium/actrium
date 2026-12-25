@@ -106,9 +106,9 @@ internal sealed class BrowserToolbar : Panel
         addressBox.LostFocus += (_, _) =>
         {
             TabStrip.SetAddressFocused(false);
-            // A deactivated window retains its active control, draft and selection.
-            if (FindForm()?.ContainsFocus == true)
-                CommitAddressEdit();
+            // Keep unsubmitted per-tab drafts alive across in-window blur;
+            // only explicit submit (Enter) or cancel (Escape) clears the draft.
+            RenderAddress();
         };
         overviewButton.LostFocus += (_, _) => overviewAddressFocus = null;
 
