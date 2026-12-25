@@ -4326,6 +4326,31 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(today.ToLocalTime().ToString("t"), snapshot.Items[0].VisitTimeLabel);
         return Task.CompletedTask;
     }),
+    ("centers the first window at 75% by 80% of the monitor work area", () =>
+    {
+        var filePath = CreateTempPath();
+        var store = new BrowserWindowStateStore(filePath);
+        var snapshot = store.LoadOrCreate(new Rectangle(-1920, 40, 1920, 1040));
+
+        AssertEqual(-1680, snapshot.X);
+        AssertEqual(144, snapshot.Y);
+        AssertEqual(1440, snapshot.Width);
+        AssertEqual(832, snapshot.Height);
+        AssertFalse(snapshot.IsMaximized);
+        AssertFalse(File.Exists(filePath));
+        return Task.CompletedTask;
+    }),
+    ("centers the first window after applying the minimum size", () =>
+    {
+        var store = new BrowserWindowStateStore(CreateTempPath());
+        var snapshot = store.LoadOrCreate(new Rectangle(0, 0, 1024, 728));
+
+        AssertEqual(32, snapshot.X);
+        AssertEqual(44, snapshot.Y);
+        AssertEqual(960, snapshot.Width);
+        AssertEqual(640, snapshot.Height);
+        return Task.CompletedTask;
+    }),
     ("round trips browser window state snapshots", () =>
     {
         var filePath = CreateTempPath();
@@ -4341,6 +4366,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(1440, restored?.Width);
         AssertEqual(900, restored?.Height);
         AssertEqual(true, restored?.IsMaximized);
+        AssertEqual(snapshot, store.LoadOrCreate(new Rectangle(0, 0, 2560, 1400)));
         File.Delete(filePath);
         return Task.CompletedTask;
     }),
