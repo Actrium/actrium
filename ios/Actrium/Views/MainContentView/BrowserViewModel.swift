@@ -3178,12 +3178,15 @@ extension BrowserViewModel {
     func openDiscovery(for sourceTabId: UUID) {
         guard let tab = currentTab, tab.id == sourceTabId, canOpenDiscovery(for: tab) else { return }
         let discoveryURL = URL(string: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(sourceTabId.uuidString)")!
+        let targetGroupId = resolvedGroupId(tab.groupId)
         let targetTabId: UUID
-        if let existing = tabs.first(where: { $0.systemTabType == .actrDiscovery }) {
+        if let existing = tabs.first(where: {
+            $0.systemTabType == .actrDiscovery && resolvedGroupId($0.groupId) == targetGroupId
+        }) {
             targetTabId = existing.id
             switchToTab(id: existing.id)
         } else {
-            targetTabId = addNewTab().id
+            targetTabId = addNewTab(groupId: tab.groupId).id
         }
         recordVisitedURL(discoveryURL, for: targetTabId)
         navigateCurrentTabToSystemPage(.actrDiscovery, url: discoveryURL, tabId: targetTabId)
