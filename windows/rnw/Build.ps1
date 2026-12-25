@@ -119,15 +119,16 @@ function Build-RendererLibrary([string] $project, [string] $library) {
 
 # When a generated workspace contains an older patch, rebuild its inputs from
 # the locked package. Never stack a new diff on top of a previous implementation.
-function Update-CachedRnwPatch([string] $workspace, [string] $patch, [string[]] $patches) {
-    $package = "react-native-windows"
+function Update-CachedRnwPatch([string] $workspace, [string] $patch, [string[]] $patches,
+        [string] $package = 'react-native-windows', [string] $version = $rnwVersion) {
     $entry = & node -p "JSON.stringify(require(process.argv[1]).packages['node_modules/$package'])" "$workspace/package-lock.json" |
         ConvertFrom-Json
-    if ($entry.version -ne $rnwVersion -or !$entry.integrity) { throw "Missing locked $package@$rnwVersion." }
+    if ($entry.version -ne $version -or !$entry.integrity) { throw "Missing locked $package@$version." }
 
     $stage = (New-Item -ItemType Directory -Force "$workspace/patch-source").FullName.Replace('\','/')
-    Invoke-Checked npm @('pack', "$package@$rnwVersion", '--prefer-offline', '--ignore-scripts', '--silent', '--pack-destination', $stage)
-    $archive = "$stage/$package-$rnwVersion.tgz"
+    Invoke-Checked npm @('pack', "$package@$version", '--prefer-offline', '--ignore-scripts', '--silent', '--pack-destination', $stage)
+    $archiveName = $package.TrimStart('@').Replace('/', '-')
+    $archive = "$stage/$archiveName-$version.tgz"
     $hash = [Security.Cryptography.SHA512]::Create()
     try { $integrity = 'sha512-' + [Convert]::ToBase64String($hash.ComputeHash([IO.File]::ReadAllBytes($archive))) }
     finally { $hash.Dispose() }
@@ -160,13 +161,16 @@ function Update-RendererPatches([string] $workspace) {
     $patches = @('react-native-windows-selection.patch', 'react-native-windows-pointer-events.patch',
         'react-native-windows-selection-drag.patch', 'react-native-windows-paragraph-insets.patch',
         'react-native-windows-text-input-layout.patch', 'react-native-windows-focus.patch',
-        'react-native-windows-touch-button.patch') |
+        'react-native-windows-touch-button.patch', 'react-native-windows-history.patch') |
         ForEach-Object { Join-Path $PSScriptRoot "patches/$_" }
     foreach ($patch in $patches) {
         & git @arguments --reverse --check --quiet $patch
         if ($LASTEXITCODE -eq 0) { continue }
         & git @arguments --check --quiet $patch
-        if ($LASTEXITCODE -ne 0 -and $patch.EndsWith('react-native-windows-focus.patch')) {
+        if ($LASTEXITCODE -ne 0 -and $patch.EndsWith('react-native-windows-history.patch')) {
+            Update-CachedRnwPatch $workspace $patch $patches '@react-native/virtualized-lists' $reactNativeVersion
+            Invoke-Checked git ($arguments + @('--reverse', '--check', $patch))
+        } elseif ($LASTEXITCODE -ne 0 -and $patch.EndsWith('react-native-windows-focus.patch')) {
             Update-CachedRnwPatch $workspace $patch $patches
             Invoke-Checked git ($arguments + @('--reverse', '--check', $patch))
         } else {
