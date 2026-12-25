@@ -119,7 +119,7 @@ impl NotificationHub {
         mut rx: watch::Receiver<RtcPeerSnapshot>,
     ) -> JoinHandle<()> {
         let hub = Arc::clone(self);
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             // Publish the current snapshot immediately (initial replay), then
             // every subsequent change. The cloned snapshot is bound to a local
             // first so the non-Send `watch::Ref` guard drops before the await.

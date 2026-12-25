@@ -476,6 +476,11 @@ pub struct ObservabilityConfig {
     /// Path to a PEM CA certificate for OTLP TLS (optional; applies to both
     /// the traces and logs exporters)
     pub ca_cert_path: Option<PathBuf>,
+
+    /// Enforce HTTPS/TLS, public DNS/IP resolution, and no HTTP redirects at
+    /// connection time (set for Profile-provided exporters; `false` by default
+    /// for operator-configured telemetry).
+    pub enforce_public_destination: bool,
 }
 
 /// Web server configuration (resolved from raw config)
@@ -726,6 +731,7 @@ mod tests {
                 tracing_service_name: "test-service".to_string(),
                 logs_enabled: false,
                 ca_cert_path: None,
+                enforce_public_destination: false,
             },
             config_dir: PathBuf::from("."),
             trust: vec![],

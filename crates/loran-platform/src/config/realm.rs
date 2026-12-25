@@ -42,6 +42,37 @@ pub struct RealmConfig {
     /// 100.
     #[serde(default)]
     pub max_open_invites_per_realm: Option<u32>,
+    /// Default OpenTelemetry settings offered when creating a new App.
+    #[serde(default)]
+    pub observability: RealmObservabilityConfig,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RealmObservabilityConfig {
+    /// Whether newly created Realms enable OpenTelemetry export by default.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Default OTLP Collector endpoint (`https://`, `otlp+https://`, or `otlp+grpcs://`).
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// Whether newly created Realms export logs over OTLP by default when enabled.
+    #[serde(default)]
+    pub logs_enabled: bool,
+}
+
+impl RealmObservabilityConfig {
+    pub fn to_defaults(&self) -> actr_protocol::app_profile::ObservabilityDefaults {
+        actr_protocol::app_profile::ObservabilityDefaults {
+            enabled: self.enabled,
+            endpoint: self.endpoint.clone(),
+            logs_enabled: self.logs_enabled,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.to_defaults().validate()
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -141,5 +172,38 @@ mod tests {
         }
         assert!(toml::from_str::<RealmConfig>("[dev_join]\nmode = \"oops\"").is_err());
         assert!(toml::from_str::<RealmConfig>("[dev_join]\ndefault_role = \"owner\"").is_err());
+    }
+
+    #[test]
+    fn observability_defaults_and_validation() {
+        let config: RealmConfig = toml::from_str("").unwrap();
+        assert!(!config.observability.enabled);
+        assert_eq!(config.observability.endpoint, None);
+        assert!(!config.observability.logs_enabled);
+        config.observability.validate().unwrap();
+
+        let configured: RealmConfig = toml::from_str(
+            "[observability]\nenabled = true\nendpoint = \"otlp+https://otel.example.com\"\nlogs_enabled = true\n",
+        )
+        .unwrap();
+        configured.observability.validate().unwrap();
+        assert_eq!(
+            configured.observability.to_defaults(),
+            actr_protocol::app_profile::ObservabilityDefaults {
+                enabled: true,
+                endpoint: Some("otlp+https://otel.example.com".into()),
+                logs_enabled: true,
+            }
+        );
+
+        let missing_endpoint: RealmConfig =
+            toml::from_str("[observability]\nenabled = true\n").unwrap();
+        assert!(missing_endpoint.observability.validate().is_err());
+
+        let insecure_endpoint: RealmConfig = toml::from_str(
+            "[observability]\nenabled = true\nendpoint = \"http://otel.example.com:4317\"\n",
+        )
+        .unwrap();
+        assert!(insecure_endpoint.observability.validate().is_err());
     }
 }

@@ -177,7 +177,12 @@ impl PeerDispatchChains {
         let state = inner.peers.entry(peer.clone()).or_default();
         state.previous_done = Some(done_rx);
         state.epoch = epoch;
-        tasks.spawn(build(epoch, previous_done, gate, done_tx));
+        tasks.spawn(crate::observability::inherit_current_otel_scope(build(
+            epoch,
+            previous_done,
+            gate,
+            done_tx,
+        )));
     }
 
     /// Forget the closed peer's chain tail. Called from manager teardown
@@ -508,24 +513,32 @@ impl SignalingRouter {
                                         let manager = self.manager.clone();
                                         let peer = from.clone();
                                         let escalating = self.escalating.clone();
-                                        escalation_tasks.spawn(async move {
-                                            let _ = crate::timer::timeout(
-                                                crate::timer::ids::RTC_SIGNALING_DISPATCH,
-                                                INBOUND_DISPATCH_TIMEOUT,
-                                                async {
-                                                    if let Some(handle) =
-                                                        manager.get_controller(&peer).await
-                                                    {
-                                                        let _ = handle.force_reconnect_with_span(span.clone()).await;
-                                                    }
+                                        escalation_tasks.spawn(
+                                            crate::observability::inherit_current_otel_scope(
+                                                async move {
+                                                    let _ = crate::timer::timeout(
+                                                        crate::timer::ids::RTC_SIGNALING_DISPATCH,
+                                                        INBOUND_DISPATCH_TIMEOUT,
+                                                        async {
+                                                            if let Some(handle) =
+                                                                manager.get_controller(&peer).await
+                                                            {
+                                                                let _ = handle
+                                                                    .force_reconnect_with_span(
+                                                                        span.clone(),
+                                                                    )
+                                                                    .await;
+                                                            }
+                                                        },
+                                                    )
+                                                    .await;
+                                                    escalating
+                                                        .lock()
+                                                        .expect("signaling escalation set poisoned")
+                                                        .remove(&peer);
                                                 },
-                                            )
-                                            .await;
-                                            escalating
-                                                .lock()
-                                                .expect("signaling escalation set poisoned")
-                                                .remove(&peer);
-                                        });
+                                            ),
+                                        );
                                     }
                                 }
                                 continue;

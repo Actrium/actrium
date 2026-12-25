@@ -30,6 +30,7 @@ use actrium_runtime::{
 use bytes::Bytes;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use super::metadata;
@@ -210,6 +211,7 @@ pub struct ActriumPeerSession {
     submission_gate: Arc<tokio::sync::RwLock<()>>,
     heartbeat: Mutex<Option<JoinHandle<()>>>,
     lease_migration: Mutex<Option<JoinHandle<()>>>,
+    otel_session: Option<crate::observability::OtelSessionGuard>,
     #[cfg(test)]
     wall_clock: Option<Arc<dyn Fn() -> Duration + Send + Sync>>,
 }
@@ -406,6 +408,7 @@ impl ActriumPeerSession {
             submission_gate: Arc::new(tokio::sync::RwLock::new(())),
             heartbeat: Mutex::new(None),
             lease_migration: Mutex::new(None),
+            otel_session: None,
             wall_clock: Some(wall_clock),
         })
     }
@@ -435,6 +438,7 @@ impl ActriumPeerSession {
             payload,
             deadline,
             None,
+            &tracing::Span::current(),
         )
         .await
     }
@@ -479,6 +483,11 @@ impl ActriumPeerSession {
             key: metadata::CHANNEL_ID.into(),
             value: channel.channel_id.clone(),
         });
+        #[cfg(feature = "opentelemetry")]
+        crate::wire::webrtc::trace::inject_span_context_to_rpc(
+            &tracing::Span::current(),
+            &mut envelope,
+        );
         let deadline = RpcDeadline::from_timeout_ms(envelope.timeout_ms)?;
         self.runtime
             .gate
@@ -564,7 +573,7 @@ impl ActriumPeerSession {
     async fn start_heartbeat(self: &Arc<Self>, interval_ms: u32) {
         let interval = Duration::from_millis(u64::from(interval_ms.max(1)));
         let weak = Arc::downgrade(self);
-        let handle = tokio::spawn(async move {
+        let handle = crate::observability::spawn_otel_scoped(async move {
             let mut interval =
                 crate::timer::interval(crate::timer::ids::ACTRIUM_SESSION_HEARTBEAT, interval);
             // The first tick fires immediately; skip it so the lease is
@@ -687,6 +696,7 @@ impl ActriumPeerSession {
         .map_err(|_| ActrError::TimedOut)?
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn business_envelope_with_graph(
         &self,
         route: &str,
@@ -695,6 +705,7 @@ impl ActriumPeerSession {
         payload: Vec<u8>,
         deadline: RpcDeadline,
         graph: Option<Arc<crate::topology::Graph>>,
+        span: &tracing::Span,
     ) -> ActrResult<(
         RpcEnvelope,
         PendingCall,
@@ -755,24 +766,25 @@ impl ActriumPeerSession {
             MessageKind::Request => remaining.as_millis().max(1).min(i64::MAX as u128) as i64,
             _ => 0,
         };
-        Ok((
-            RpcEnvelope {
-                request_id: request.request_id,
-                route_key: route.to_string(),
-                direction: Some(match kind {
-                    MessageKind::Request => Direction::Request as i32,
-                    MessageKind::Tell => Direction::Tell as i32,
-                    _ => unreachable!("only Request and Tell use business_envelope"),
-                }),
-                payload: Some(Bytes::from(payload)),
-                timeout_ms: wire_timeout_ms,
-                metadata,
-                ..Default::default()
-            },
-            pending,
-            state.channel,
-            submission_guard,
-        ))
+        #[cfg_attr(not(feature = "opentelemetry"), allow(unused_mut))]
+        let mut envelope = RpcEnvelope {
+            request_id: request.request_id,
+            route_key: route.to_string(),
+            direction: Some(match kind {
+                MessageKind::Request => Direction::Request as i32,
+                MessageKind::Tell => Direction::Tell as i32,
+                _ => unreachable!("only Request and Tell use business_envelope"),
+            }),
+            payload: Some(Bytes::from(payload)),
+            timeout_ms: wire_timeout_ms,
+            metadata,
+            ..Default::default()
+        };
+        #[cfg(feature = "opentelemetry")]
+        crate::wire::webrtc::trace::inject_span_context_to_rpc(span, &mut envelope);
+        #[cfg(not(feature = "opentelemetry"))]
+        let _ = span;
+        Ok((envelope, pending, state.channel, submission_guard))
     }
 
     async fn call_with_graph(
@@ -783,32 +795,49 @@ impl ActriumPeerSession {
         timeout: Duration,
         graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<Vec<u8>> {
-        let timeout_ms =
-            i64::try_from(timeout.as_millis().min(i64::MAX as u128)).unwrap_or(i64::MAX);
-        let deadline = RpcDeadline::from_timeout_ms(timeout_ms)?;
-        let (envelope, pending, channel, submission_guard) = self
-            .business_envelope_with_graph(
-                route,
-                capability,
-                MessageKind::Request,
-                payload,
-                deadline,
-                graph,
-            )
-            .await?;
-        let request_id = envelope.request_id.clone();
-        let _pending = PendingCallGuard::new(self.runtime.shared.clone(), request_id, pending);
-        self.runtime
-            .gate
-            .send_request_on_verified_channel_with_on_submitted(
-                &self.service,
-                envelope,
-                deadline,
-                channel,
-                Some(Box::new(move || drop(submission_guard))),
-            )
+        crate::observability::scope_otel_session(self.otel_session.as_ref(), async move {
+            let span = tracing::info_span!(
+                "ActriumPeerSession.call",
+                front_actr_id = %self.front_actr_id,
+                service_actr_id = %self.service_actr_id,
+                route = %route,
+                capability = %capability,
+            );
+            let span_for_envelope = span.clone();
+            async move {
+                let timeout_ms =
+                    i64::try_from(timeout.as_millis().min(i64::MAX as u128)).unwrap_or(i64::MAX);
+                let deadline = RpcDeadline::from_timeout_ms(timeout_ms)?;
+                let (envelope, pending, channel, submission_guard) = self
+                    .business_envelope_with_graph(
+                        route,
+                        capability,
+                        MessageKind::Request,
+                        payload,
+                        deadline,
+                        graph,
+                        &span_for_envelope,
+                    )
+                    .await?;
+                let request_id = envelope.request_id.clone();
+                let _pending =
+                    PendingCallGuard::new(self.runtime.shared.clone(), request_id, pending);
+                self.runtime
+                    .gate
+                    .send_request_on_verified_channel_with_on_submitted(
+                        &self.service,
+                        envelope,
+                        deadline,
+                        channel,
+                        Some(Box::new(move || drop(submission_guard))),
+                    )
+                    .await
+                    .map(|bytes| bytes.to_vec())
+            }
+            .instrument(span)
             .await
-            .map(|bytes| bytes.to_vec())
+        })
+        .await
     }
 
     async fn tell_with_graph(
@@ -818,21 +847,42 @@ impl ActriumPeerSession {
         payload: Vec<u8>,
         graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<()> {
-        let deadline = RpcDeadline::from_duration(Duration::from_secs(30));
-        let (envelope, _pending, _channel, _submission_guard) = self
-            .business_envelope_with_graph(
-                route,
-                capability,
-                MessageKind::Tell,
-                payload,
-                deadline,
-                graph,
-            )
-            .await?;
-        self.runtime
-            .gate
-            .send_tell_with_type_until(&self.service, PayloadType::RpcReliable, envelope, deadline)
+        crate::observability::scope_otel_session(self.otel_session.as_ref(), async move {
+            let span = tracing::info_span!(
+                "ActriumPeerSession.tell",
+                front_actr_id = %self.front_actr_id,
+                service_actr_id = %self.service_actr_id,
+                route = %route,
+                capability = %capability,
+            );
+            let span_for_envelope = span.clone();
+            async move {
+                let deadline = RpcDeadline::from_duration(Duration::from_secs(30));
+                let (envelope, _pending, _channel, _submission_guard) = self
+                    .business_envelope_with_graph(
+                        route,
+                        capability,
+                        MessageKind::Tell,
+                        payload,
+                        deadline,
+                        graph,
+                        &span_for_envelope,
+                    )
+                    .await?;
+                self.runtime
+                    .gate
+                    .send_tell_with_type_until(
+                        &self.service,
+                        PayloadType::RpcReliable,
+                        envelope,
+                        deadline,
+                    )
+                    .await
+            }
+            .instrument(span)
             .await
+        })
+        .await
     }
 
     pub(crate) async fn prepare_data_chunk_with_graph(
@@ -1006,7 +1056,7 @@ impl ActriumPeerSession {
         let session_transport = self.session_transport;
         let state_cell = self.state.clone();
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             let _transition = transition;
             let _submission_barrier = submission_barrier;
             let result: ActrResult<()> = async {
@@ -1173,7 +1223,7 @@ impl ActriumPeerSession {
         let runtime = self.runtime.clone();
         let service = self.service.clone();
         let transport = self.session_transport;
-        let handle = tokio::spawn(async move {
+        let handle = crate::observability::spawn_otel_scoped(async move {
             loop {
                 // Hold the session only for this state read. Neither the
                 // timer wait nor the channel recovery wait below may keep it
@@ -1277,66 +1327,75 @@ impl ActrRef {
         params: ActriumAttachParams,
         required_transport: Option<ConnType>,
     ) -> ActrResult<Arc<ActriumPeerSession>> {
-        let runtime = self.shared.peer_runtime.clone().ok_or_else(|| {
-            ActrError::InvalidArgument(
-                "the node is not configured for Actrium sessions; call with_actrium_service before registration"
-                    .to_string(),
-            )
-        })?;
-        let (session_transport, channel) = runtime
-            .wait_for_verified_context(service, required_transport)
-            .await?;
-        let actr_signing_key =
-            ed25519_dalek::SigningKey::from_bytes(&self.shared.actr_signer.signing_key_bytes());
-        let session = Arc::new(ActriumPeerSession {
-            topology: self
-                .shared
-                .bootstrap_ctx_builder
-                .data_chunk_registry
-                .topology
-                .clone(),
-            runtime,
-            service: service.clone(),
-            front_actr_id: self.actr_id().to_string_repr(),
-            service_actr_id: service.to_string_repr(),
-            params,
-            actr_signing_key,
-            state: Arc::new(Mutex::new(SessionState {
-                session_id: String::new(),
-                lease_epoch: 0,
-                lease_mode: LeaseMode::Unspecified,
-                secret: SessionSecret::from_bytes([0; 32]),
-                channel: channel.clone(),
-                expires_at_epoch_secs: u64::MAX,
-                recovery_required: false,
-            })),
-            session_transport,
-            lease_transition: Arc::new(Mutex::new(())),
-            submission_gate: Arc::new(tokio::sync::RwLock::new(())),
-            heartbeat: Mutex::new(None),
-            lease_migration: Mutex::new(None),
-            #[cfg(test)]
-            wall_clock: None,
-        });
-        let mut attach = session.attach_request(&channel);
-        sign_attach_request(&mut attach, &session.actr_signing_key);
-        let response: AttachResponse = session.session_rpc("Attach", &attach, &channel).await?;
-        let secret =
-            session.verify_response(&response, &attach_request_digest(&attach), &channel)?;
-        *session.state.lock().await = SessionState {
-            session_id: response.session_id.clone(),
-            lease_epoch: response.lease_epoch,
-            lease_mode: response.lease.mode,
-            secret,
-            channel: channel.clone(),
-            expires_at_epoch_secs: ActriumPeerSession::response_expiry(&response, &channel),
-            recovery_required: false,
-        };
-        session
-            .start_heartbeat(response.lease.heartbeat_interval_ms)
-            .await;
-        session.start_lease_migration().await;
-        Ok(session)
+        crate::observability::scope_otel_session(
+            self.shared.otel_session.as_ref(),
+            Box::pin(async move {
+                let runtime = self.shared.peer_runtime.clone().ok_or_else(|| {
+                    ActrError::InvalidArgument(
+                        "the node is not configured for Actrium sessions; call with_actrium_service before registration"
+                            .to_string(),
+                    )
+                })?;
+                let (session_transport, channel) = runtime
+                    .wait_for_verified_context(service, required_transport)
+                    .await?;
+                let actr_signing_key = ed25519_dalek::SigningKey::from_bytes(
+                    &self.shared.actr_signer.signing_key_bytes(),
+                );
+                let session = Arc::new(ActriumPeerSession {
+                    topology: self
+                        .shared
+                        .bootstrap_ctx_builder
+                        .data_chunk_registry
+                        .topology
+                        .clone(),
+                    runtime,
+                    service: service.clone(),
+                    front_actr_id: self.actr_id().to_string_repr(),
+                    service_actr_id: service.to_string_repr(),
+                    params,
+                    actr_signing_key,
+                    state: Arc::new(Mutex::new(SessionState {
+                        session_id: String::new(),
+                        lease_epoch: 0,
+                        lease_mode: LeaseMode::Unspecified,
+                        secret: SessionSecret::from_bytes([0; 32]),
+                        channel: channel.clone(),
+                        expires_at_epoch_secs: u64::MAX,
+                        recovery_required: false,
+                    })),
+                    session_transport,
+                    lease_transition: Arc::new(Mutex::new(())),
+                    submission_gate: Arc::new(tokio::sync::RwLock::new(())),
+                    heartbeat: Mutex::new(None),
+                    lease_migration: Mutex::new(None),
+                    otel_session: self.shared.otel_session.clone(),
+                    #[cfg(test)]
+                    wall_clock: None,
+                });
+                let mut attach = session.attach_request(&channel);
+                sign_attach_request(&mut attach, &session.actr_signing_key);
+                let response: AttachResponse =
+                    session.session_rpc("Attach", &attach, &channel).await?;
+                let secret =
+                    session.verify_response(&response, &attach_request_digest(&attach), &channel)?;
+                *session.state.lock().await = SessionState {
+                    session_id: response.session_id.clone(),
+                    lease_epoch: response.lease_epoch,
+                    lease_mode: response.lease.mode,
+                    secret,
+                    channel: channel.clone(),
+                    expires_at_epoch_secs: ActriumPeerSession::response_expiry(&response, &channel),
+                    recovery_required: false,
+                };
+                session
+                    .start_heartbeat(response.lease.heartbeat_interval_ms)
+                    .await;
+                session.start_lease_migration().await;
+                Ok(session)
+            }),
+        )
+        .await
     }
 }
 

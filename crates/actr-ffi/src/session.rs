@@ -8,6 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use actr_hyper::observability::{OtelSessionGuard, scope_otel_session};
+use parking_lot::Mutex;
+
 use crate::error::{ActrError, ActrResult};
 use crate::lifecycle::ProgramRelease;
 use crate::types::{ActrId, ActrType};
@@ -248,6 +251,13 @@ pub fn actrium_session_metadata_for_front(
 #[derive(uniffi::Object)]
 pub struct ActrPeerSessionWrapper {
     inner: Arc<actr_hyper::actrium::ActriumPeerSession>,
+    otel_session: Mutex<Option<OtelSessionGuard>>,
+}
+
+impl ActrPeerSessionWrapper {
+    fn current_otel_session(&self) -> Option<OtelSessionGuard> {
+        self.otel_session.lock().clone()
+    }
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -260,15 +270,19 @@ impl ActrPeerSessionWrapper {
         payload: Vec<u8>,
         timeout_ms: u64,
     ) -> ActrResult<Vec<u8>> {
-        self.inner
-            .call(
-                &route,
-                &capability,
-                payload,
-                Duration::from_millis(timeout_ms),
-            )
-            .await
-            .map_err(Into::into)
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            self.inner
+                .call(
+                    &route,
+                    &capability,
+                    payload,
+                    Duration::from_millis(timeout_ms),
+                )
+                .await
+                .map_err(Into::into)
+        })
+        .await
     }
 
     /// Fire-and-forget session-signed tell.
@@ -278,16 +292,24 @@ impl ActrPeerSessionWrapper {
         capability: String,
         payload: Vec<u8>,
     ) -> ActrResult<()> {
-        self.inner
-            .tell(&route, &capability, payload)
-            .await
-            .map_err(Into::into)
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            self.inner
+                .tell(&route, &capability, payload)
+                .await
+                .map_err(Into::into)
+        })
+        .await
     }
 
     /// Resume this lease after the verified transport channel is rebuilt.
     /// Returns a SessionExpired error when a fresh Attach is required.
     pub async fn resume(&self) -> ActrResult<()> {
-        self.inner.resume().await.map_err(Into::into)
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            self.inner.resume().await.map_err(Into::into)
+        })
+        .await
     }
 
     /// Send a DataChunk with proof metadata bound to this Attach session.
@@ -299,21 +321,32 @@ impl ActrPeerSessionWrapper {
         payload_type: crate::types::PayloadType,
         timeout_ms: u64,
     ) -> ActrResult<()> {
-        self.inner
-            .send_data_chunk(
-                &route,
-                &capability,
-                chunk.into(),
-                payload_type.into(),
-                Duration::from_millis(timeout_ms),
-            )
-            .await
-            .map_err(Into::into)
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            self.inner
+                .send_data_chunk(
+                    &route,
+                    &capability,
+                    chunk.into(),
+                    payload_type.into(),
+                    Duration::from_millis(timeout_ms),
+                )
+                .await
+                .map_err(Into::into)
+        })
+        .await
     }
 
     /// Detach the session. Subsequent calls fail.
     pub async fn detach(&self) -> ActrResult<()> {
-        self.inner.detach().await.map_err(Into::into)
+        let session = self.current_otel_session();
+        let result = scope_otel_session(session.as_ref(), async {
+            self.inner.detach().await.map_err(Into::into)
+        })
+        .await;
+        drop(session);
+        let _ = self.otel_session.lock().take();
+        result
     }
 }
 
@@ -351,11 +384,15 @@ pub(crate) async fn actr_ref_attach_actrium(
     actr_ref: &actr_hyper::ActrRef,
     service: ActrId,
     params: ActriumAttachParams,
+    otel_session: Option<OtelSessionGuard>,
 ) -> ActrResult<Arc<ActrPeerSessionWrapper>> {
     let service: actr_protocol::ActrId = service.into();
     let params = params.into_runtime();
     let session = actr_ref.attach_actrium(&service, params).await?;
-    Ok(Arc::new(ActrPeerSessionWrapper { inner: session }))
+    Ok(Arc::new(ActrPeerSessionWrapper {
+        inner: session,
+        otel_session: Mutex::new(otel_session),
+    }))
 }
 
 #[cfg(test)]

@@ -314,10 +314,12 @@ fn trampoline_execute(token: u64, pending: HostOperation) -> HostOperationResult
     };
 
     let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
-    runtime.spawn(async move {
-        let result = executor(pending).await;
-        let _ = result_tx.send(result);
-    });
+    runtime.spawn(crate::observability::inherit_current_otel_scope(
+        async move {
+            let result = executor(pending).await;
+            let _ = result_tx.send(result);
+        },
+    ));
     result_rx.recv().unwrap_or_else(|_| {
         tracing::error!(token, "dynclib trampoline: host executor stopped");
         HostOperationResult::AbiError(guest_abi::code::GENERIC_ERROR)

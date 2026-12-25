@@ -11,6 +11,7 @@ use crate::types::{
 };
 use crate::workload::{DynamicWorkload, RuntimeObservers, WebRtcPeerStateBridge};
 use actr_framework::{Bytes, Context as _, Dest};
+use actr_hyper::observability::{OtelSessionGuard, scope_otel_session};
 use actr_hyper::{ActrRef, NetworkEventHandle, Node, Registered, WorkloadPackage};
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -139,6 +140,7 @@ pub struct ActrNode {
     inner: Mutex<Option<Node<Registered>>>,
     network_event_handle: Mutex<Option<NetworkEventHandle>>,
     front_event_router: Option<actr_hyper::FrontEventRouter>,
+    otel_session: Mutex<Option<OtelSessionGuard>>,
 }
 
 #[uniffi::export]
@@ -180,15 +182,25 @@ impl ActrNode {
         actr_key_namespace: Option<String>,
     ) -> ActrResult<Arc<Self>> {
         let actr_type: actr_protocol::ActrType = actr_type.into();
-        let init = load_linked_init(&config_path, &actr_type).await?;
-        let attached = init
-            .with_actr_type(actr_type.clone())
-            .link(workload.as_ref().clone())
-            .await
-            .map_err(|e| ActrError::Internal {
-                msg: format!("Failed to link foreign workload: {e}"),
-            })?;
-        register_linked_node(attached, actr_key_namespace).await
+        let (init, otel_session) = load_linked_init(&config_path, &actr_type).await?;
+        let attached = scope_otel_session(
+            otel_session.as_ref(),
+            Box::pin(async move {
+                init.with_actr_type(actr_type.clone())
+                    .link(workload.as_ref().clone())
+                    .await
+                    .map_err(|e| ActrError::Internal {
+                        msg: format!("Failed to link foreign workload: {e}"),
+                    })
+            }),
+        )
+        .await?;
+        Box::pin(register_linked_node(
+            attached,
+            actr_key_namespace,
+            otel_session,
+        ))
+        .await
     }
 
     /// Create a package-backed runtime using an OS-managed Realm identity.
@@ -277,15 +289,25 @@ impl ActrNode {
         // on a Tokio worker, with the existing cancellation-on-drop boundary.
         run_on_tokio_runtime("linked membership bootstrap", async move {
             let actr_type: actr_protocol::ActrType = actr_type.into();
-            let init = load_linked_init(&config_path, &actr_type).await?;
-            let attached = init
-                .with_actr_type(actr_type)
-                .link(workload.as_ref().clone())
-                .await
-                .map_err(|_| ActrError::Internal {
-                    msg: "failed to link foreign workload".into(),
-                })?;
-            register_linked_node(membership.bind(attached)?, actr_key_namespace).await
+            let (init, otel_session) = load_linked_init(&config_path, &actr_type).await?;
+            let attached = scope_otel_session(
+                otel_session.as_ref(),
+                Box::pin(async move {
+                    init.with_actr_type(actr_type)
+                        .link(workload.as_ref().clone())
+                        .await
+                        .map_err(|_| ActrError::Internal {
+                            msg: "failed to link foreign workload".into(),
+                        })
+                }),
+            )
+            .await?;
+            Box::pin(register_linked_node(
+                membership.bind(attached)?,
+                actr_key_namespace,
+                otel_session,
+            ))
+            .await
         })
         .await
     }
@@ -384,46 +406,56 @@ async fn new_from_package_file_inner(
             msg: format!("Failed to load runtime config `{}`: {}", config_path, e),
         }
     })?;
-    crate::logger::init_observability(init.runtime_config().observability.clone());
+    let otel_session =
+        crate::logger::register_node_observability(&init.runtime_config().observability)?;
+    let init = init.with_otel_session(otel_session.clone());
 
-    info!(
-        config_path = %config_path,
-        package_path = %package_path,
-        "Creating package-backed runtime wrapper",
-    );
+    let registered = scope_otel_session(
+        otel_session.as_ref(),
+        Box::pin(async move {
+            info!(
+                config_path = %config_path,
+                package_path = %package_path,
+                "Creating package-backed runtime wrapper",
+            );
 
-    let mut attached = init.attach(&package).await.map_err(|e| {
-        error!("Failed to attach package-backed node: {}", e);
-        ActrError::Internal {
-            msg: format!("Failed to attach package-backed node: {e}"),
-        }
-    })?;
-    if let Some(namespace) = actr_key_namespace {
-        attached =
-            attached
-                .with_actr_key_namespace(namespace)
-                .map_err(|e| ActrError::Internal {
-                    msg: format!("Failed to set Actr key namespace: {e}"),
+            let mut attached = Box::pin(init.attach(&package)).await.map_err(|e| {
+                error!("Failed to attach package-backed node: {}", e);
+                ActrError::Internal {
+                    msg: format!("Failed to attach package-backed node: {e}"),
+                }
+            })?;
+            if let Some(namespace) = actr_key_namespace {
+                attached = attached.with_actr_key_namespace(namespace).map_err(|e| {
+                    ActrError::Internal {
+                        msg: format!("Failed to set Actr key namespace: {e}"),
+                    }
                 })?;
-    }
-    if let Some(observers) = observers {
-        attached = attached.with_hook_observer(observers.as_ref().clone());
-    }
-    if let Some(membership) = membership {
-        attached = membership.bind(attached)?;
-    }
-    let issuer_endpoint = attached.issuer_endpoint().to_string();
-    let registered = attached.register(&issuer_endpoint).await.map_err(|e| {
-        error!("Issuer registration failed: {}", e);
-        ActrError::Internal {
-            msg: format!("Issuer registration failed: {e}"),
-        }
-    })?;
+            }
+            if let Some(observers) = observers {
+                attached = attached.with_hook_observer(observers.as_ref().clone());
+            }
+            if let Some(membership) = membership {
+                attached = membership.bind(attached)?;
+            }
+            let issuer_endpoint = attached.issuer_endpoint().to_string();
+            Box::pin(attached.register(&issuer_endpoint))
+                .await
+                .map_err(|e| {
+                    error!("Issuer registration failed: {}", e);
+                    ActrError::Internal {
+                        msg: format!("Issuer registration failed: {e}"),
+                    }
+                })
+        }),
+    )
+    .await?;
 
     Ok(Arc::new(ActrNode {
         inner: Mutex::new(Some(registered)),
         network_event_handle: Mutex::new(None),
         front_event_router: None,
+        otel_session: Mutex::new(otel_session),
     }))
 }
 
@@ -432,23 +464,28 @@ impl ActrNode {
     /// Start the package-backed node and return a running actr reference.
     pub async fn start(self: Arc<Self>) -> ActrResult<Arc<ActrRefWrapper>> {
         let front_event_router = self.front_event_router.clone();
-        let hyper = self
-            .inner
-            .lock()
-            .take()
-            .ok_or_else(|| ActrError::Internal {
+        let (hyper, otel_session) = {
+            let mut inner_guard = self.inner.lock();
+            let hyper = inner_guard.take().ok_or_else(|| ActrError::Internal {
                 msg: "ActrNode already started".to_string(),
             })?;
+            let otel_session = self.otel_session.lock().take();
+            (hyper, otel_session)
+        };
+        let startup_session = otel_session.clone();
 
         // UniFFI polls exported futures on the foreign executor. Run node startup
         // on Tokio's runtime thread so deep network handshakes do not use the
         // smaller Swift cooperative-executor stack.
-        let actr_ref =
-            run_on_tokio_runtime("runtime startup", async move { hyper.start().await }).await?;
+        let actr_ref = run_on_tokio_runtime("runtime startup", async move {
+            scope_otel_session(startup_session.as_ref(), Box::pin(hyper.start())).await
+        })
+        .await?;
 
         Ok(Arc::new(ActrRefWrapper {
             inner: actr_ref,
             front_event_router,
+            otel_session: Mutex::new(otel_session),
         }))
     }
 }
@@ -680,6 +717,13 @@ impl ActrTabTopology {
 pub struct ActrRefWrapper {
     inner: ActrRef,
     front_event_router: Option<actr_hyper::FrontEventRouter>,
+    otel_session: Mutex<Option<OtelSessionGuard>>,
+}
+
+impl ActrRefWrapper {
+    fn current_otel_session(&self) -> Option<OtelSessionGuard> {
+        self.otel_session.lock().clone()
+    }
 }
 
 /// Verified data or a stable status code from a trusted Verifier request.
@@ -762,11 +806,15 @@ impl ActrRefWrapper {
         service_id: Option<String>,
         dependency_ids: Vec<String>,
     ) -> VerifierResponse {
-        VerifierResponse::from_result(
-            self.inner
-                .application_assurance(&front_id, service_id, dependency_ids)
-                .await,
-        )
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            VerifierResponse::from_result(
+                self.inner
+                    .application_assurance(&front_id, service_id, dependency_ids)
+                    .await,
+            )
+        })
+        .await
     }
 
     /// Query the signed current state that matches a previously verified digest.
@@ -776,11 +824,15 @@ impl ActrRefWrapper {
         actr_id: String,
         expected_state_digest: String,
     ) -> VerifierResponse {
-        VerifierResponse::from_result(
-            self.inner
-                .actr_assurance_detail(&front_id, &actr_id, &expected_state_digest)
-                .await,
-        )
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            VerifierResponse::from_result(
+                self.inner
+                    .actr_assurance_detail(&front_id, &actr_id, &expected_state_digest)
+                    .await,
+            )
+        })
+        .await
     }
 
     /// Read the managed binding, never falling back to type-wide route enumeration.
@@ -789,11 +841,15 @@ impl ActrRefWrapper {
         service: ActrId,
         target_type: ActrType,
     ) -> ActrResult<Vec<ActrId>> {
-        self.inner
-            .profile_binding(&service.into(), &target_type.into())
-            .await
-            .map(|id| id.into_iter().map(Into::into).collect())
-            .map_err(|error| profile_binding_error(error.code()))
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            self.inner
+                .profile_binding(&service.into(), &target_type.into())
+                .await
+                .map(|id| id.into_iter().map(Into::into).collect())
+                .map_err(|error| profile_binding_error(error.code()))
+        })
+        .await
     }
 
     pub async fn get_profile_assurance_detail(
@@ -803,16 +859,20 @@ impl ActrRefWrapper {
         actr_id: String,
         expected_state_digest: String,
     ) -> VerifierResponse {
-        VerifierResponse::from_result(
-            self.inner
-                .scoped_actr_assurance_detail(
-                    &front_id,
-                    Some(service_id),
-                    &actr_id,
-                    &expected_state_digest,
-                )
-                .await,
-        )
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            VerifierResponse::from_result(
+                self.inner
+                    .scoped_actr_assurance_detail(
+                        &front_id,
+                        Some(service_id),
+                        &actr_id,
+                        &expected_state_digest,
+                    )
+                    .await,
+            )
+        })
+        .await
     }
 
     /// Resolve a dependency alias to its declared `ActrType`.
@@ -831,29 +891,33 @@ impl ActrRefWrapper {
 
     /// Discover actrs of the specified type.
     pub async fn discover(&self, target_type: ActrType, count: u32) -> ActrResult<Vec<ActrId>> {
-        let proto_type: actr_protocol::ActrType = target_type.into();
-        info!(
-            "discover: looking for {} (count={count})",
-            proto_type.to_string_repr(),
-        );
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            let proto_type: actr_protocol::ActrType = target_type.into();
+            info!(
+                "discover: looking for {} (count={count})",
+                proto_type.to_string_repr(),
+            );
 
-        match self
-            .inner
-            .discover_route_candidates(&proto_type, count as usize)
-            .await
-        {
-            Ok(ids) => {
-                info!("discover: found {} candidates", ids.len());
-                for id in &ids {
-                    debug!("candidate: {}", id.to_string_repr());
+            match self
+                .inner
+                .discover_route_candidates(&proto_type, count as usize)
+                .await
+            {
+                Ok(ids) => {
+                    info!("discover: found {} candidates", ids.len());
+                    for id in &ids {
+                        debug!("candidate: {}", id.to_string_repr());
+                    }
+                    Ok(ids.into_iter().map(Into::into).collect())
                 }
-                Ok(ids.into_iter().map(Into::into).collect())
+                Err(e) => {
+                    error!("discover failed: {}", e);
+                    Err(ActrError::from(e))
+                }
             }
-            Err(e) => {
-                error!("discover failed: {}", e);
-                Err(ActrError::from(e))
-            }
-        }
+        })
+        .await
     }
 
     /// Read ACL-filtered candidates for an App Profile type from the host view.
@@ -862,11 +926,15 @@ impl ActrRefWrapper {
         target_type: ActrType,
         count: u32,
     ) -> ActrResult<Vec<ActrId>> {
-        self.inner
-            .discover_profile_candidates(&target_type.into(), count)
-            .await
-            .map(|ids| ids.into_iter().map(Into::into).collect())
-            .map_err(ActrError::from)
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            self.inner
+                .discover_profile_candidates(&target_type.into(), count)
+                .await
+                .map(|ids| ids.into_iter().map(Into::into).collect())
+                .map_err(ActrError::from)
+        })
+        .await
     }
 
     /// Attach to a peer Service over the verified Actr channel.
@@ -875,18 +943,27 @@ impl ActrRefWrapper {
         service: ActrId,
         params: ActriumAttachParams,
     ) -> ActrResult<Arc<ActrPeerSessionWrapper>> {
-        actr_ref_attach_actrium(&self.inner, service, params).await
+        let session = self.current_otel_session();
+        scope_otel_session(
+            session.as_ref(),
+            actr_ref_attach_actrium(&self.inner, service, params, session.clone()),
+        )
+        .await
     }
 
     /// Discover the unique Service of the specified type in this Realm.
     /// Unlike `discover`, this rejects both zero and ambiguous candidates.
     pub async fn discover_service(&self, service_type: ActrType) -> ActrResult<ActrId> {
-        let proto_type: actr_protocol::ActrType = service_type.into();
-        self.inner
-            .discover_service(&proto_type)
-            .await
-            .map(Into::into)
-            .map_err(ActrError::from)
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            let proto_type: actr_protocol::ActrType = service_type.into();
+            self.inner
+                .discover_service(&proto_type)
+                .await
+                .map(Into::into)
+                .map_err(ActrError::from)
+        })
+        .await
     }
 
     /// Discover Service instances with one signaling request, including an empty result.
@@ -895,24 +972,32 @@ impl ActrRefWrapper {
         service_type: ActrType,
         count: u32,
     ) -> ActrResult<Vec<ActrId>> {
-        let proto_type: actr_protocol::ActrType = service_type.into();
-        self.inner
-            .app_context()
-            .await
-            .discover_service_candidates(&proto_type, count)
-            .await
-            .map(|ids| ids.into_iter().map(Into::into).collect())
-            .map_err(ActrError::from)
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            let proto_type: actr_protocol::ActrType = service_type.into();
+            self.inner
+                .app_context()
+                .await
+                .discover_service_candidates(&proto_type, count)
+                .await
+                .map(|ids| ids.into_iter().map(Into::into).collect())
+                .map_err(ActrError::from)
+        })
+        .await
     }
 
     /// Prepare a reliable RPC channel without invoking a business operation.
     pub async fn prepare_peer_rpc(&self, target: ActrId, timeout_ms: i64) -> ActrResult<()> {
-        let peer = target.into();
-        self.inner
-            .prepare_peer_rpc(&peer, timeout_ms)
-            .await
-            .map_err(ActrError::from)?;
-        Ok(())
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            let peer = target.into();
+            self.inner
+                .prepare_peer_rpc(&peer, timeout_ms)
+                .await
+                .map_err(ActrError::from)?;
+            Ok(())
+        })
+        .await
     }
 
     /// Trigger shutdown.
@@ -922,7 +1007,12 @@ impl ActrRefWrapper {
 
     /// Wait for shutdown to complete.
     pub async fn wait_for_shutdown(&self) {
-        self.inner.wait_for_shutdown().await;
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), self.inner.wait_for_shutdown()).await;
+        let taken = self.otel_session.lock().take();
+        if let Some(session) = taken.or(session) {
+            let _ = tokio::task::spawn_blocking(move || session.shutdown()).await;
+        }
     }
 
     /// Check if shutdown is already in progress.
@@ -997,21 +1087,25 @@ impl ActrRefWrapper {
         request_payload: Vec<u8>,
         timeout_ms: i64,
     ) -> ActrResult<Vec<u8>> {
-        let proto_payload_type: actr_protocol::PayloadType = payload_type.into();
-        let ctx = self.inner.app_context().await;
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            let proto_payload_type: actr_protocol::PayloadType = payload_type.into();
+            let ctx = self.inner.app_context().await;
 
-        let response_bytes = ctx
-            .call_raw(
-                &Dest::Workload,
-                route_key,
-                proto_payload_type,
-                Bytes::from(request_payload),
-                timeout_ms,
-            )
-            .await?;
+            let response_bytes = ctx
+                .call_raw(
+                    &Dest::Workload,
+                    route_key,
+                    proto_payload_type,
+                    Bytes::from(request_payload),
+                    timeout_ms,
+                )
+                .await?;
 
-        tracing::info!(response_bytes = response_bytes.len(), "ffi.call.completed");
-        Ok(response_bytes.to_vec())
+            tracing::info!(response_bytes = response_bytes.len(), "ffi.call.completed");
+            Ok(response_bytes.to_vec())
+        })
+        .await
     }
 
     /// Call a discovered remote actr using this node's authenticated identity.
@@ -1022,20 +1116,24 @@ impl ActrRefWrapper {
         request_payload: Vec<u8>,
         timeout_ms: i64,
     ) -> ActrResult<Vec<u8>> {
-        let peer = target.into();
-        let response = self
-            .inner
-            .app_context()
-            .await
-            .call_raw(
-                &Dest::Peer(peer),
-                route_key,
-                actr_protocol::PayloadType::RpcReliable,
-                Bytes::from(request_payload),
-                timeout_ms,
-            )
-            .await?;
-        Ok(response.to_vec())
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            let peer = target.into();
+            let response = self
+                .inner
+                .app_context()
+                .await
+                .call_raw(
+                    &Dest::Peer(peer),
+                    route_key,
+                    actr_protocol::PayloadType::RpcReliable,
+                    Bytes::from(request_payload),
+                    timeout_ms,
+                )
+                .await?;
+            Ok(response.to_vec())
+        })
+        .await
     }
 
     /// Send a DataChunk to a discovered remote actr.
@@ -1045,16 +1143,20 @@ impl ActrRefWrapper {
         chunk: crate::types::DataChunk,
         payload_type: PayloadType,
     ) -> ActrResult<()> {
-        self.inner
-            .app_context()
-            .await
-            .send_data_chunk(
-                &Dest::Peer(target.into()),
-                chunk.into(),
-                payload_type.into(),
-            )
-            .await?;
-        Ok(())
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            self.inner
+                .app_context()
+                .await
+                .send_data_chunk(
+                    &Dest::Peer(target.into()),
+                    chunk.into(),
+                    payload_type.into(),
+                )
+                .await?;
+            Ok(())
+        })
+        .await
     }
 
     /// Register a DataChunk callback for a stream ID.
@@ -1125,18 +1227,22 @@ impl ActrRefWrapper {
         payload_type: PayloadType,
         message_payload: Vec<u8>,
     ) -> ActrResult<()> {
-        let proto_payload_type: actr_protocol::PayloadType = payload_type.into();
-        let ctx = self.inner.app_context().await;
+        let session = self.current_otel_session();
+        scope_otel_session(session.as_ref(), async {
+            let proto_payload_type: actr_protocol::PayloadType = payload_type.into();
+            let ctx = self.inner.app_context().await;
 
-        ctx.tell_raw(
-            &Dest::Workload,
-            route_key,
-            proto_payload_type,
-            Bytes::from(message_payload),
-        )
-        .await?;
+            ctx.tell_raw(
+                &Dest::Workload,
+                route_key,
+                proto_payload_type,
+                Bytes::from(message_payload),
+            )
+            .await?;
 
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -1150,7 +1256,7 @@ impl ActrRefWrapper {
 async fn load_linked_init(
     config_path: &str,
     actr_type: &actr_protocol::ActrType,
-) -> ActrResult<Node<actr_hyper::Init>> {
+) -> ActrResult<(Node<actr_hyper::Init>, Option<OtelSessionGuard>)> {
     // The Swift/Kotlin public APIs document `manifest.toml` as a valid
     // `config_path` for linked runtimes (dependency aliases are resolved from
     // it), so a manifest must not be parsed as node config. Load it as a
@@ -1183,9 +1289,13 @@ async fn load_linked_init(
             msg: format!("Failed to load runtime config `{}`: {}", config_path, e),
         }
     })?;
-    crate::logger::init_observability(init.runtime_config().observability.clone());
-    info!(config_path = %config_path, "Creating linked runtime wrapper");
-    Ok(init)
+    let otel_session =
+        crate::logger::register_node_observability(&init.runtime_config().observability)?;
+    let init = init.with_otel_session(otel_session.clone());
+    actr_hyper::observability::scope_otel_session_sync(otel_session.as_ref(), || {
+        info!(config_path = %config_path, "Creating linked runtime wrapper");
+    });
+    Ok((init, otel_session))
 }
 
 async fn new_from_front_inner(
@@ -1201,19 +1311,25 @@ async fn new_from_front_inner(
         let init = Box::pin(Node::from_config_file(&config_path))
             .await
             .map_err(|e| ActrError::Config { msg: e.to_string() })?;
-        crate::logger::init_observability(init.runtime_config().observability.clone());
+        let otel_session =
+            crate::logger::register_node_observability(&init.runtime_config().observability)?;
+        let init = init.with_otel_session(otel_session.clone());
         let service_type: actr_protocol::ActrType = service_type.into();
-        let attached = Box::pin(init.attach_front_with_events(
-            &WorkloadPackage::new(front_archive),
-            &service_type,
-            event_router.clone(),
-        ))
-        .await
-        .map_err(|e| ActrError::Config { msg: e.to_string() })?;
+        let attached = scope_otel_session(otel_session.as_ref(), async {
+            Box::pin(init.attach_front_with_events(
+                &WorkloadPackage::new(front_archive),
+                &service_type,
+                event_router.clone(),
+            ))
+            .await
+            .map_err(|e| ActrError::Config { msg: e.to_string() })
+        })
+        .await?;
         Box::pin(register_linked_node_with_router(
             membership.bind(attached)?,
             actr_key_namespace,
             event_router,
+            otel_session,
         ))
         .await
     })
@@ -1223,35 +1339,45 @@ async fn new_from_front_inner(
 async fn register_linked_node(
     attached: Node<actr_hyper::Attached>,
     actr_key_namespace: Option<String>,
+    otel_session: Option<OtelSessionGuard>,
 ) -> ActrResult<Arc<ActrNode>> {
-    register_linked_node_with_router(attached, actr_key_namespace, None).await
+    register_linked_node_with_router(attached, actr_key_namespace, None, otel_session).await
 }
 
 async fn register_linked_node_with_router(
     mut attached: Node<actr_hyper::Attached>,
     actr_key_namespace: Option<String>,
     front_event_router: Option<actr_hyper::FrontEventRouter>,
+    otel_session: Option<OtelSessionGuard>,
 ) -> ActrResult<Arc<ActrNode>> {
-    if let Some(namespace) = actr_key_namespace {
-        attached =
-            attached
-                .with_actr_key_namespace(namespace)
-                .map_err(|e| ActrError::Internal {
-                    msg: format!("Failed to set Actr key namespace: {e}"),
+    let registered = scope_otel_session(
+        otel_session.as_ref(),
+        Box::pin(async move {
+            if let Some(namespace) = actr_key_namespace {
+                attached = attached.with_actr_key_namespace(namespace).map_err(|e| {
+                    ActrError::Internal {
+                        msg: format!("Failed to set Actr key namespace: {e}"),
+                    }
                 })?;
-    }
-    let issuer_endpoint = attached.issuer_endpoint().to_string();
-    let registered = attached.register(&issuer_endpoint).await.map_err(|e| {
-        error!("Issuer registration failed: {}", e);
-        ActrError::Internal {
-            msg: format!("Issuer registration failed: {e}"),
-        }
-    })?;
+            }
+            let issuer_endpoint = attached.issuer_endpoint().to_string();
+            Box::pin(attached.register(&issuer_endpoint))
+                .await
+                .map_err(|e| {
+                    error!("Issuer registration failed: {}", e);
+                    ActrError::Internal {
+                        msg: format!("Issuer registration failed: {e}"),
+                    }
+                })
+        }),
+    )
+    .await?;
 
     Ok(Arc::new(ActrNode {
         inner: Mutex::new(Some(registered)),
         network_event_handle: Mutex::new(None),
         front_event_router,
+        otel_session: Mutex::new(otel_session),
     }))
 }
 
@@ -1368,6 +1494,7 @@ mod tests {
             inner: Mutex::new(None),
             network_event_handle: Mutex::new(None),
             front_event_router: None,
+            otel_session: Mutex::new(None),
         })
     }
 
@@ -1427,9 +1554,10 @@ echo = { actr_type = "acme/EchoService@1.0.0" }
         let manifest_type = actr_protocol::ActrType::from_string_repr("acme/LinkedProbe@0.1.0")
             .expect("manifest actr type");
 
-        let init = load_linked_init(manifest_path.to_str().unwrap(), &manifest_type)
-            .await
-            .expect("load manifest-backed linked node");
+        let (init, otel_session) =
+            load_linked_init(manifest_path.to_str().unwrap(), &manifest_type)
+                .await
+                .expect("load manifest-backed linked node");
         assert_eq!(init.runtime_config().actr_type(), &manifest_type);
 
         let workload = DynamicWorkload::new(
@@ -1445,7 +1573,7 @@ echo = { actr_type = "acme/EchoService@1.0.0" }
             .link(workload.as_ref().clone())
             .await
             .expect("link manifest-backed workload");
-        let node = register_linked_node(attached, None)
+        let node = register_linked_node(attached, None, otel_session)
             .await
             .expect("register manifest-backed linked node");
         let actr_ref = node
@@ -1777,6 +1905,376 @@ echo = { actr_type = "acme/EchoService@1.0.0" }
             result.is_err(),
             "send_data_chunk should propagate runtime transport errors"
         );
+        server.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn second_node_enables_otel_session_after_first_node_started_with_otel_disabled() {
+        let mut server = MockLoranServer::start()
+            .await
+            .expect("mock loran server should start");
+        let dir1 = tempdir().expect("temp dir 1");
+        let cfg1 = write_test_config(dir1.path(), &server);
+        let node1 = linked_node_for_test(&cfg1)
+            .await
+            .expect("first node without OTel should be created");
+        assert!(node1.otel_session.lock().is_none());
+        let ref1 = node1.start().await.expect("first node starts");
+
+        let dir2 = tempdir().expect("temp dir 2");
+        let cfg2 = write_test_config(dir2.path(), &server);
+        let mut contents = std::fs::read_to_string(&cfg2).unwrap();
+        contents.push_str(
+            "\n[observability]\n\
+             tracing_enabled = true\n\
+             tracing_endpoint = \"otlp+https://otel.example.com\"\n\
+             tracing_service_name = \"actrium-client\"\n\
+             logs_enabled = true\n",
+        );
+        std::fs::write(&cfg2, contents).unwrap();
+
+        let node2 = linked_node_for_test(&cfg2)
+            .await
+            .expect("second node with OTel should register scoped OTel session");
+        assert!(
+            node2
+                .otel_session
+                .lock()
+                .as_ref()
+                .is_some_and(|s| s.id() > 0 && s.is_active()),
+            "second node must not be locked out by the first node's OnceLock"
+        );
+        let ref2 = node2.start().await.expect("second node starts");
+        assert!(ref2.current_otel_session().is_some());
+
+        ref2.shutdown();
+        ref2.wait_for_shutdown().await;
+        assert!(
+            ref2.current_otel_session().is_none(),
+            "wait_for_shutdown must release and flush the per-tab OTel session deterministically"
+        );
+
+        ref1.shutdown();
+        ref1.wait_for_shutdown().await;
+        server.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_ffi_nodes_export_dispatched_work_and_finalize_on_shutdown_with_retained_handles() {
+        use actr_hyper::observability::register_otel_session_with_providers;
+        use opentelemetry_sdk::error::OTelSdkResult;
+        use opentelemetry_sdk::trace::{SdkTracerProvider, SpanData, SpanExporter};
+        use std::sync::atomic::AtomicBool;
+
+        #[derive(Clone, Default, Debug)]
+        struct TrackingSpanExporter {
+            spans: Arc<std::sync::Mutex<Vec<SpanData>>>,
+            shutdown_called: Arc<AtomicBool>,
+        }
+
+        impl SpanExporter for TrackingSpanExporter {
+            async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+                self.spans.lock().unwrap().extend(batch);
+                Ok(())
+            }
+
+            fn shutdown_with_timeout(&self, _timeout: std::time::Duration) -> OTelSdkResult {
+                self.shutdown_called.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        struct TaggedDispatchBridge {
+            label: &'static str,
+        }
+
+        #[async_trait::async_trait]
+        impl WorkloadLifecycleBridge for TaggedDispatchBridge {
+            async fn on_start(&self, _ctx: Arc<ContextBridge>) -> ActrResult<()> {
+                Ok(())
+            }
+
+            async fn on_ready(&self, _ctx: Arc<ContextBridge>) -> ActrResult<()> {
+                Ok(())
+            }
+
+            async fn on_stop(&self, _ctx: Arc<ContextBridge>) -> ActrResult<()> {
+                Ok(())
+            }
+
+            async fn on_error(
+                &self,
+                _ctx: Arc<ContextBridge>,
+                _event: ErrorEventBridge,
+            ) -> ActrResult<()> {
+                Ok(())
+            }
+
+            async fn dispatch(
+                &self,
+                _ctx: Arc<ContextBridge>,
+                envelope: RpcEnvelopeBridge,
+            ) -> ActrResult<Vec<u8>> {
+                let span = tracing::info_span!(
+                    "ffi_workload.dispatch",
+                    ffi_node = self.label,
+                    route = %envelope.route_key
+                );
+                let _enter = span.enter();
+                Ok(format!("{}:{}", self.label, envelope.route_key).into_bytes())
+            }
+        }
+
+        // Ensure the global scoped-OTel subscriber is initialized in this process.
+        let _ = crate::logger::register_node_observability(&actr_config::ObservabilityConfig {
+            filter_level: "info".into(),
+            tracing_enabled: false,
+            tracing_endpoint: String::new(),
+            tracing_service_name: "bootstrap".into(),
+            logs_enabled: false,
+            ca_cert_path: None,
+            enforce_public_destination: false,
+        })
+        .expect("initialize global scoped subscriber");
+
+        let mut server = MockLoranServer::start()
+            .await
+            .expect("mock loran server should start");
+        let dir_service = tempdir().expect("service temp dir");
+        let dir_client = tempdir().expect("client temp dir");
+        let cfg_service_path = write_test_config(dir_service.path(), &server);
+        let cfg_client_path = write_test_config(dir_client.path(), &server);
+
+        let build_node_with_exporter =
+            |config_path: std::path::PathBuf, actr_type_str: &'static str, label: &'static str| async move {
+                let exporter = TrackingSpanExporter::default();
+                let provider = SdkTracerProvider::builder()
+                    .with_simple_exporter(exporter.clone())
+                    .build();
+                let otel_cfg = actr_config::ObservabilityConfig {
+                    filter_level: "info".into(),
+                    tracing_enabled: true,
+                    tracing_endpoint: "otlp+https://otel.example.com".into(),
+                    tracing_service_name: label.into(),
+                    logs_enabled: false,
+                    ca_cert_path: None,
+                    enforce_public_destination: true,
+                };
+                let guard =
+                    register_otel_session_with_providers(&otel_cfg, Some(provider), None, None);
+                let actr_type =
+                    actr_protocol::ActrType::from_string_repr(actr_type_str).expect("actr type");
+                let init = Node::from_config_file(&config_path)
+                    .await
+                    .expect("load config")
+                    .with_otel_session(Some(guard.clone()));
+                let workload = DynamicWorkload::new(
+                    Box::new(TaggedDispatchBridge { label }),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+                let attached = scope_otel_session(Some(&guard), async {
+                    init.with_actr_type(actr_type)
+                        .link(workload.as_ref().clone())
+                        .await
+                        .expect("link workload")
+                })
+                .await;
+                let node = register_linked_node(attached, None, Some(guard.clone()))
+                    .await
+                    .expect("register linked node");
+                (node, guard, exporter)
+            };
+
+        let (service_node, service_guard, service_exporter) = build_node_with_exporter(
+            cfg_service_path,
+            "example.com/documents@1.0.0",
+            "service_node",
+        )
+        .await;
+        let mut service_cfg = crate::session::tests::service_config_for_test();
+        service_cfg.service_actr_id.clear();
+        service_node
+            .clone()
+            .with_actrium_service(service_cfg.clone(), ActriumServicePolicies::allow_all())
+            .expect("install Actrium service");
+
+        let (client_node, client_guard, client_exporter) =
+            build_node_with_exporter(cfg_client_path, "example.com/Front@1.0.0", "client_node")
+                .await;
+        let mut client_peer_cfg = crate::session::tests::service_config_for_test();
+        client_peer_cfg.service_actr_id.clear();
+        client_peer_cfg.allowed_front_actr_types = vec!["example.com/documents@1.0.0".into()];
+        client_peer_cfg.program.name = "front-peer".into();
+        client_peer_cfg.routes = vec![crate::session::ActriumRoute {
+            route: "client_echo".into(),
+            capabilities: vec!["read".into()],
+        }];
+        client_node
+            .clone()
+            .with_actrium_service(client_peer_cfg.clone(), ActriumServicePolicies::allow_all())
+            .expect("install Actrium service on client peer");
+
+        // Retain `ActrNode` handles across startup and shutdown!
+        let retained_service_node = service_node.clone();
+        let retained_client_node = client_node.clone();
+
+        let service_ref = service_node.start().await.expect("start service node");
+        let client_ref = client_node.start().await.expect("start client node");
+
+        // Attach Actrium peer sessions in both directions and execute session-signed
+        // cross-node RPCs (dispatched via each target node's spawned Mailbox + Executor loops!).
+        let to_service_params = ActriumAttachParams {
+            program: service_cfg.program.clone(),
+            package_digest: service_cfg.package_digest.clone(),
+            guest_digest: service_cfg.guest_digest.clone(),
+            protocol_fingerprint: service_cfg.protocol_fingerprint.clone(),
+            runtime: service_cfg.supported_runtimes[0].clone(),
+            requested_capabilities: vec!["read".into()],
+        };
+        let peer_session = client_ref
+            .attach_actrium(service_ref.actr_id(), to_service_params)
+            .await
+            .expect("client attaches to service");
+        let remote_reply = peer_session
+            .call("echo".into(), "read".into(), b"doc-1".to_vec(), 10_000)
+            .await
+            .expect("Actrium session call client -> service succeeds");
+        assert_eq!(remote_reply, b"service_node:echo");
+
+        let to_client_params = ActriumAttachParams {
+            program: client_peer_cfg.program.clone(),
+            package_digest: client_peer_cfg.package_digest.clone(),
+            guest_digest: client_peer_cfg.guest_digest.clone(),
+            protocol_fingerprint: client_peer_cfg.protocol_fingerprint.clone(),
+            runtime: client_peer_cfg.supported_runtimes[0].clone(),
+            requested_capabilities: vec!["read".into()],
+        };
+        let reverse_session = service_ref
+            .attach_actrium(client_ref.actr_id(), to_client_params)
+            .await
+            .expect("service attaches to client");
+        let client_reply = reverse_session
+            .call(
+                "client_echo".into(),
+                "read".into(),
+                b"ping-client".to_vec(),
+                10_000,
+            )
+            .await
+            .expect("Actrium session call service -> client succeeds");
+        assert_eq!(client_reply, b"client_node:client_echo");
+
+        // Verify background spans landed in each node's isolated exporter.
+        {
+            let client_spans = client_exporter.spans.lock().unwrap();
+            let service_spans = service_exporter.spans.lock().unwrap();
+            assert!(
+                client_spans.iter().any(|s| {
+                    s.name == "ffi_workload.dispatch"
+                        && s.attributes.iter().any(|kv| {
+                            kv.key.as_str() == "ffi_node" && kv.value.as_str() == "client_node"
+                        })
+                        && s.attributes.iter().any(|kv| {
+                            kv.key.as_str() == "route" && kv.value.as_str() == "client_echo"
+                        })
+                }),
+                "client mailbox-dispatched Actrium RPC span missing"
+            );
+            assert!(
+                !client_spans.iter().any(|s| {
+                    s.attributes.iter().any(|kv| {
+                        kv.key.as_str() == "ffi_node" && kv.value.as_str() == "service_node"
+                    })
+                }),
+                "client exporter must not receive service spans"
+            );
+            assert!(
+                service_spans.iter().any(|s| {
+                    s.name == "ffi_workload.dispatch"
+                        && s.attributes.iter().any(|kv| {
+                            kv.key.as_str() == "ffi_node" && kv.value.as_str() == "service_node"
+                        })
+                        && s.attributes
+                            .iter()
+                            .any(|kv| kv.key.as_str() == "route" && kv.value.as_str() == "echo")
+                }),
+                "service mailbox-dispatched Actrium RPC span missing"
+            );
+            assert!(
+                !service_spans.iter().any(|s| {
+                    s.attributes.iter().any(|kv| {
+                        kv.key.as_str() == "ffi_node" && kv.value.as_str() == "client_node"
+                    })
+                }),
+                "service exporter must not receive client spans"
+            );
+        }
+
+        // Retain `ActrNode`, `ActrRefWrapper`, `ActrPeerSessionWrapper`, AND `OtelSessionGuard`
+        // while shutting down `client_ref`!
+        let retained_client_ref = client_ref.clone();
+        let retained_peer_session = peer_session.clone();
+        client_ref.shutdown();
+        client_ref.wait_for_shutdown().await;
+
+        assert!(
+            client_exporter.shutdown_called.load(Ordering::SeqCst),
+            "wait_for_shutdown must finalize the node's OTel provider even while ActrNode, ActrRefWrapper, and ActrPeerSessionWrapper remain retained"
+        );
+        assert!(
+            !client_guard.is_active(),
+            "client OTel session must be unregistered immediately on wait_for_shutdown"
+        );
+        let client_span_count_after_shutdown = client_exporter.spans.lock().unwrap().len();
+        client_guard.scope_sync(|| {
+            let span = tracing::info_span!("post_shutdown_retained_handle_span");
+            let _enter = span.enter();
+        });
+        assert_eq!(
+            client_exporter.spans.lock().unwrap().len(),
+            client_span_count_after_shutdown,
+            "retained handles must not export telemetry after node shutdown"
+        );
+
+        // Meanwhile `service_ref` is still running and continues exporting its own spans!
+        assert!(!service_exporter.shutdown_called.load(Ordering::SeqCst));
+        assert!(service_guard.is_active());
+        let service_before = service_exporter.spans.lock().unwrap().len();
+        service_guard.scope_sync(|| {
+            let span = tracing::info_span!("service_alive_after_client_shutdown");
+            let _enter = span.enter();
+        });
+        assert!(
+            service_exporter.spans.lock().unwrap().len() > service_before,
+            "sibling running node must keep exporting after another node shuts down"
+        );
+
+        let retained_service_ref = service_ref.clone();
+        let retained_reverse_session = reverse_session.clone();
+        service_ref.shutdown();
+        service_ref.wait_for_shutdown().await;
+        assert!(service_exporter.shutdown_called.load(Ordering::SeqCst));
+        assert!(!service_guard.is_active());
+
+        // Keep all retained handles alive past every assertion above.
+        assert!(Arc::strong_count(&retained_client_node) >= 1);
+        assert!(Arc::strong_count(&retained_client_ref) >= 1);
+        assert!(Arc::strong_count(&retained_peer_session) >= 1);
+        assert!(Arc::strong_count(&retained_service_node) >= 1);
+        assert!(Arc::strong_count(&retained_service_ref) >= 1);
+        assert!(Arc::strong_count(&retained_reverse_session) >= 1);
+        drop((
+            retained_peer_session,
+            retained_reverse_session,
+            retained_client_ref,
+            retained_client_node,
+            retained_service_ref,
+            retained_service_node,
+        ));
         server.shutdown().await;
     }
 }

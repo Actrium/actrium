@@ -182,6 +182,10 @@ impl ParserV1 {
                 .observability
                 .ca_cert_path
                 .map(|path| self.resolve_manifest_path(&path)),
+            enforce_public_destination: raw
+                .observability
+                .enforce_public_destination
+                .unwrap_or(false),
         };
 
         // Parse ACL

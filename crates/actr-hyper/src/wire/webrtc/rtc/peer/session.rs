@@ -228,12 +228,14 @@ impl SessionResourceRegistry {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
-        tasks.spawn(async move {
-            tokio::select! {
-                _ = cancellation.cancelled() => {}
-                _ = future => {}
-            }
-        });
+        tasks.spawn(crate::observability::inherit_current_otel_scope(
+            async move {
+                tokio::select! {
+                    _ = cancellation.cancelled() => {}
+                    _ = future => {}
+                }
+            },
+        ));
     }
 
     pub(crate) async fn close_all(&self) {
@@ -1646,14 +1648,15 @@ impl PeerConnectionSession {
                 )
                 .with_generation_gate(plumbing.inbound_generation.clone())
             });
-        self.tasks.spawn(lane_pump(
-            self.generation,
-            lane,
-            channel.clone(),
-            plumbing,
-            self.cancellation(),
-            authentication,
-        ));
+        self.tasks
+            .spawn(crate::observability::inherit_current_otel_scope(lane_pump(
+                self.generation,
+                lane,
+                channel.clone(),
+                plumbing,
+                self.cancellation(),
+                authentication,
+            )));
         self.channels.insert(lane, channel);
         handle
     }
@@ -1695,7 +1698,8 @@ impl PeerConnectionSession {
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
-        self.tasks.spawn(future);
+        self.tasks
+            .spawn(crate::observability::inherit_current_otel_scope(future));
     }
 
     /// Register a remote track with pre-resolved metadata: store it in the
@@ -1713,13 +1717,15 @@ impl PeerConnectionSession {
     ) -> String {
         let track_id = meta.track_id.clone();
         self.tasks
-            .spawn(crate::wire::webrtc::rtc::media::track_pump(
-                peer_id.clone(),
-                self.generation,
-                track.clone(),
-                meta,
-                media_registry,
-                secure,
+            .spawn(crate::observability::inherit_current_otel_scope(
+                crate::wire::webrtc::rtc::media::track_pump(
+                    peer_id.clone(),
+                    self.generation,
+                    track.clone(),
+                    meta,
+                    media_registry,
+                    secure,
+                ),
             ));
         self.tracks.insert(track_id.clone(), track);
         track_id
@@ -1775,11 +1781,13 @@ impl PeerConnectionSession {
         peer_id: &ActrId,
     ) {
         self.tasks
-            .spawn(crate::wire::webrtc::rtc::media::local_track_pump(
-                peer_id.clone(),
-                self.generation,
-                track_id.clone(),
-                track.clone(),
+            .spawn(crate::observability::inherit_current_otel_scope(
+                crate::wire::webrtc::rtc::media::local_track_pump(
+                    peer_id.clone(),
+                    self.generation,
+                    track_id.clone(),
+                    track.clone(),
+                ),
             ));
         self.local_tracks.insert(track_id, track);
     }

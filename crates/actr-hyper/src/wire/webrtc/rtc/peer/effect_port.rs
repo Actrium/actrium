@@ -239,7 +239,10 @@ impl EffectTaskGroup {
                 tracing::warn!(%error, "RTC effect task failed");
             }
         }
-        self.tasks.spawn(make_future());
+        self.tasks
+            .spawn(crate::observability::inherit_current_otel_scope(
+                make_future(),
+            ));
         Ok(())
     }
 

@@ -1074,8 +1074,84 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let ice: [Ice]
     }
 
+    struct Observability: Decodable, Equatable, Sendable {
+        let endpoint: String
+        let logsEnabled: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case endpoint
+            case logsEnabled = "logs_enabled"
+        }
+
+        init(endpoint: String, logsEnabled: Bool = false) {
+            self.endpoint = endpoint
+            self.logsEnabled = logsEnabled
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            endpoint = try container.decode(String.self, forKey: .endpoint)
+            logsEnabled = try container.decodeIfPresent(Bool.self, forKey: .logsEnabled) ?? false
+        }
+    }
+
     private struct ProfileDocument: Decodable {
         let provider: Provider
+        let observability: Observability?
+    }
+
+    static func validateOtlpEndpoint(_ endpoint: String) throws {
+        guard !endpoint.isEmpty,
+              endpoint.utf8.count <= 512,
+              endpoint.trimmingCharacters(in: .whitespacesAndNewlines) == endpoint,
+              !endpoint.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }),
+              let components = URLComponents(string: endpoint),
+              let scheme = components.scheme?.lowercased(),
+              ["https", "otlp+https", "otlp+grpcs"].contains(scheme),
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil,
+              let rawHost = components.host?.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased(),
+              !rawHost.isEmpty else {
+            throw RealmServiceError(message: "The verified Realm profile has an invalid OpenTelemetry endpoint.")
+        }
+        if let port = components.port, !(1...65_535).contains(port) {
+            throw RealmServiceError(message: "The verified Realm profile has an invalid OpenTelemetry port.")
+        }
+        let host = rawHost.hasSuffix(".") ? String(rawHost.dropLast()) : rawHost
+        if host.isEmpty
+            || host == "localhost" || host.hasSuffix(".localhost")
+            || host == "local" || host.hasSuffix(".local")
+            || host == "alt" || host.hasSuffix(".alt") {
+            throw RealmServiceError(message: "The verified Realm profile OpenTelemetry endpoint must target a public host.")
+        }
+        var ipv4 = in_addr()
+        if host.withCString({ inet_pton(AF_INET, $0, &ipv4) }) == 1 {
+            let addr = UInt32(bigEndian: ipv4.s_addr)
+            let b0 = (addr >> 24) & 0xFF
+            let b1 = (addr >> 16) & 0xFF
+            if b0 == 0 || b0 == 10 || b0 == 127
+                || (b0 == 169 && b1 == 254)
+                || (b0 == 172 && (16...31).contains(b1))
+                || (b0 == 192 && b1 == 168)
+                || (b0 == 100 && (64...127).contains(b1))
+                || b0 >= 224 {
+                throw RealmServiceError(message: "The verified Realm profile OpenTelemetry endpoint must target a public IPv4 address.")
+            }
+        }
+        var ipv6 = in6_addr()
+        if host.withCString({ inet_pton(AF_INET6, $0, &ipv6) }) == 1 {
+            let bytes = withUnsafeBytes(of: &ipv6) { Array($0) }
+            let isUnspecified = bytes.allSatisfy { $0 == 0 }
+            let isLoopback = bytes.dropLast().allSatisfy { $0 == 0 } && bytes.last == 1
+            let isUniqueLocal = (bytes[0] & 0xFE) == 0xFC
+            let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80
+            let isMulticast = bytes[0] == 0xFF
+            if isUnspecified || isLoopback || isUniqueLocal || isLinkLocal || isMulticast {
+                throw RealmServiceError(message: "The verified Realm profile OpenTelemetry endpoint must target a public IPv6 address.")
+            }
+        }
     }
 
     struct Connection: Equatable, Sendable {
@@ -1086,9 +1162,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let stunURLs: [String]
         let turnURLs: [String]
         let verifierProfileSequence: UInt64?
+        let observability: Observability?
 
         init(profile: AppProfileInfo, verifiedProfileBody: Data) throws {
-            let provider = try JSONDecoder().decode(ProfileDocument.self, from: verifiedProfileBody).provider
+            let document = try JSONDecoder().decode(ProfileDocument.self, from: verifiedProfileBody)
+            let provider = document.provider
+            if let observability = document.observability {
+                try RealmServiceBinding.validateOtlpEndpoint(observability.endpoint)
+            }
             guard let signaling = provider.signaling.sorted(by: { $0.priority < $1.priority }).first,
                   URL(string: signaling.url)?.scheme?.lowercased() == "wss" else {
                 throw RealmServiceError(message: "The verified Realm profile has invalid signaling information.")
@@ -1101,6 +1182,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             stunURLs = iceURLs.filter { $0.hasPrefix("stun:") || $0.hasPrefix("stuns:") }
             turnURLs = iceURLs.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") }
             verifierProfileSequence = profile.verifier.map { _ in profile.sequence }
+            observability = document.observability
         }
     }
 
@@ -1161,7 +1243,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private let metadata: ActriumSessionMetadata
     private let frontType: String
     private let trustedFrontKey: Data
-    private let configuration: String
+    nonisolated let configuration: String
     private let serviceType: ActrBindings.ActrType
     /// Business routes declared by the verified Front manifest.
     let routes: Set<String>
@@ -1311,6 +1393,17 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             policy_digest = \(literal(verifier.policyDigest))
             profile_sequence = \(profile.sequence)
             allow_unbound_streams = \(verifier.allowUnboundStreams ? "true" : "false")
+            """
+        }
+        if let observability = connection.observability {
+            configuration += try """
+
+            [observability]
+            tracing_enabled = true
+            tracing_endpoint = \(literal(observability.endpoint))
+            tracing_service_name = "actrium-client"
+            logs_enabled = \(observability.logsEnabled)
+            enforce_public_destination = true
             """
         }
         self.configuration = configuration

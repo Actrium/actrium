@@ -2536,7 +2536,7 @@ fn arm_timer(
         let definition = recovery_timer_definition(key);
         let itx = internal_tx.clone();
         let target = start + at;
-        let handle = tokio::spawn(async move {
+        let handle = crate::observability::spawn_otel_scoped(async move {
             crate::timer::sleep_until(definition, target).await;
             let _ = itx.send(fire);
         });
@@ -2840,8 +2840,8 @@ fn spawn_effect(
 
     // Outer join monitor: every termination path — normal return, cancellation,
     // or panic/abort — reports exactly one terminal completion.
-    tokio::spawn(async move {
-        let inner = tokio::spawn(async move {
+    crate::observability::spawn_otel_scoped(async move {
+        let inner = crate::observability::spawn_otel_scoped(async move {
             match teardown_budget {
                 // Teardown kinds run under the bounded-completion contract and
                 // report a structured residual outcome, not a plain success.

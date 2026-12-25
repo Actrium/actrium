@@ -138,6 +138,7 @@ pub async fn build_realm_profiles(
                 signaling,
                 ice,
                 apps_base: format!("{origin}/actr/apps/"),
+                observability_defaults: config.realm.observability.to_defaults(),
             },
             signer,
             config

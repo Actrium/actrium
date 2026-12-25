@@ -180,6 +180,7 @@ fn runtime_config(
             tracing_service_name: "actrium-session-e2e".to_string(),
             logs_enabled: false,
             ca_cert_path: None,
+            enforce_public_destination: false,
         },
         config_dir: dir.path().to_path_buf(),
         trust: vec![],

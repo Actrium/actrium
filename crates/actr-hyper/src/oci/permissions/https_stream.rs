@@ -350,7 +350,7 @@ impl HttpsStreams {
         let fixture = self.fixture.clone();
         let entries = Arc::downgrade(&self.entries);
         let worker_handle = handle.clone();
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             // The first valid read proves that the caller received the handle.
             let activated = tokio::select! {
                 biased;

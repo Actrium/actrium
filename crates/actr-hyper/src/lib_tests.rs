@@ -672,6 +672,7 @@ fn linked_runtime_config(dir: &TempDir) -> actr_config::RuntimeConfig {
             tracing_service_name: "linked-test".to_string(),
             logs_enabled: false,
             ca_cert_path: None,
+            enforce_public_destination: false,
         },
         config_dir: dir.path().to_path_buf(),
         trust: vec![],

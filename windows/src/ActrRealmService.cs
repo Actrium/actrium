@@ -41,6 +41,44 @@ internal sealed record ActrRealmServicePlan(
     private static bool IsValidStreamId(string streamId) => streamId.Length is >= 1 and <= 128
         && streamId.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-');
 
+    private static void ValidateOtlpEndpoint(string? endpoint)
+    {
+        if (string.IsNullOrEmpty(endpoint) || endpoint.Length > 512
+            || endpoint.Trim() != endpoint || endpoint.Any(ch => char.IsWhiteSpace(ch) || char.IsControl(ch)))
+            throw new InvalidDataException("The Realm Profile specifies an invalid OTLP endpoint.");
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
+            throw new InvalidDataException("The Realm Profile specifies an invalid OTLP endpoint URI.");
+        var scheme = uri.Scheme.ToLowerInvariant();
+        if (scheme is not ("https" or "otlp+https" or "otlp+grpcs"))
+            throw new InvalidDataException("The Realm Profile OTLP endpoint must use https://, otlp+https://, or otlp+grpcs://.");
+        if (!string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+            throw new InvalidDataException("The Realm Profile OTLP endpoint must not contain credentials, query parameters, or fragments.");
+        var host = uri.IdnHost.TrimEnd('.').ToLowerInvariant().Trim('[', ']');
+        if (string.IsNullOrEmpty(host)
+            || host == "localhost" || host.EndsWith(".localhost", StringComparison.Ordinal)
+            || host == "local" || host.EndsWith(".local", StringComparison.Ordinal)
+            || host == "alt" || host.EndsWith(".alt", StringComparison.Ordinal))
+            throw new InvalidDataException("The Realm Profile OTLP endpoint must target a public host.");
+        if (System.Net.IPAddress.TryParse(host, out var ip))
+        {
+            var bytes = ip.GetAddressBytes();
+            var forbidden = System.Net.IPAddress.IsLoopback(ip)
+                || ip.Equals(System.Net.IPAddress.Any)
+                || ip.Equals(System.Net.IPAddress.IPv6Any)
+                || ip.IsIPv6LinkLocal || ip.IsIPv6Multicast || ip.IsIPv6SiteLocal
+                || (bytes.Length == 16 && (bytes[0] & 0xFE) == 0xFC)
+                || (bytes.Length == 4 && (
+                    bytes[0] == 0 || bytes[0] == 10 || bytes[0] == 127
+                    || (bytes[0] == 169 && bytes[1] == 254)
+                    || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
+                    || (bytes[0] == 192 && bytes[1] == 168)
+                    || (bytes[0] == 100 && bytes[1] is >= 64 and <= 127)
+                    || bytes[0] >= 224));
+            if (forbidden)
+                throw new InvalidDataException("The Realm Profile OTLP endpoint must target a public IP address.");
+        }
+    }
+
     public string BuildConfiguration(string directory)
     {
         using var document = JsonDocument.Parse(Realm.ProfileBody);
@@ -54,6 +92,26 @@ internal sealed record ActrRealmServicePlan(
             .SelectMany(server => server.GetProperty("urls").EnumerateArray().Select(url => url.GetString()!)).ToArray();
         var stun = ice.Where(url => url.StartsWith("stun:", StringComparison.Ordinal) || url.StartsWith("stuns:", StringComparison.Ordinal));
         var turn = ice.Where(url => url.StartsWith("turn:", StringComparison.Ordinal) || url.StartsWith("turns:", StringComparison.Ordinal));
+        (string Endpoint, bool LogsEnabled)? observability = null;
+        if (document.RootElement.TryGetProperty("observability", out var observabilityElement)
+            && observabilityElement.ValueKind != JsonValueKind.Null)
+        {
+            if (observabilityElement.ValueKind != JsonValueKind.Object
+                || !observabilityElement.TryGetProperty("endpoint", out var endpointElement)
+                || endpointElement.ValueKind != JsonValueKind.String)
+                throw new InvalidDataException("The Realm Profile specifies malformed observability settings.");
+            var endpoint = endpointElement.GetString();
+            ValidateOtlpEndpoint(endpoint);
+            var logsEnabled = false;
+            if (observabilityElement.TryGetProperty("logs_enabled", out var logsElement)
+                && logsElement.ValueKind != JsonValueKind.Null)
+            {
+                if (logsElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new InvalidDataException("The Realm Profile specifies a non-boolean observability.logs_enabled value.");
+                logsEnabled = logsElement.GetBoolean();
+            }
+            observability = (endpoint!, logsEnabled);
+        }
         string Literal<T>(T value) => JsonSerializer.Serialize(value, LiteralOptions);
         var configuration = $"""
             edition = 1
@@ -78,16 +136,29 @@ internal sealed record ActrRealmServicePlan(
             kind = "static"
             pubkey_b64 = {Literal(Front.SigningKey.publicKeyBase64)}
             """;
-        if (Realm.Profile.verifier is not { } verifier)
-            return configuration;
-        return configuration + "\n" + $"""
-            [verifier]
-            url = {Literal(verifier.url)}
-            public_key = {Literal(verifier.publicKey)}
-            policy_digest = {Literal(verifier.policyDigest)}
-            profile_sequence = {Realm.Profile.sequence.ToString(System.Globalization.CultureInfo.InvariantCulture)}
-            allow_unbound_streams = {(verifier.allowUnboundStreams ? "true" : "false")}
-            """;
+        if (Realm.Profile.verifier is { } verifier)
+        {
+            configuration += "\n" + $"""
+                [verifier]
+                url = {Literal(verifier.url)}
+                public_key = {Literal(verifier.publicKey)}
+                policy_digest = {Literal(verifier.policyDigest)}
+                profile_sequence = {Realm.Profile.sequence.ToString(System.Globalization.CultureInfo.InvariantCulture)}
+                allow_unbound_streams = {(verifier.allowUnboundStreams ? "true" : "false")}
+                """;
+        }
+        if (observability is { } otel)
+        {
+            configuration += "\n" + $"""
+                [observability]
+                tracing_enabled = true
+                tracing_endpoint = {Literal(otel.Endpoint)}
+                tracing_service_name = "actrium-client"
+                logs_enabled = {(otel.LogsEnabled ? "true" : "false")}
+                enforce_public_destination = true
+                """;
+        }
+        return configuration;
     }
 }
 

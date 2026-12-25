@@ -413,7 +413,7 @@ pub(crate) fn build_hook_callback(
     ctx_builder: HookContextBuilder,
 ) -> HookCallback {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(run_hook_dispatcher(receiver, observer, ctx_builder));
+    crate::observability::spawn_otel_scoped(run_hook_dispatcher(receiver, observer, ctx_builder));
 
     Arc::new(move |event: HookEvent| {
         let label = hook_event_label(&event);

@@ -365,6 +365,13 @@ pub struct RawObservabilityConfig {
     /// TLS with this CA to verify the server.
     #[serde(default)]
     pub ca_cert_path: Option<PathBuf>,
+
+    /// Enforce HTTPS/TLS, public DNS/IP resolution, and no HTTP redirects at
+    /// connection time. Enabled automatically when `[observability]` is
+    /// projected from a signed App Profile; defaults to `false` for standalone
+    /// operator-authored configurations.
+    #[serde(default)]
+    pub enforce_public_destination: Option<bool>,
 }
 
 fn default_edition() -> u32 {
