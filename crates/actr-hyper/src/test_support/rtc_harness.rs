@@ -1082,6 +1082,7 @@ impl DataChunkRecorder {
 pub struct TestPeerOptions {
     serial: u64,
     identity: Option<ActrId>,
+    channel_identity: Option<ActrId>,
     rtc_configuration: Option<webrtc::peer_connection::RTCConfiguration>,
     credential: Option<AIdCredential>,
     media_registry: Option<Arc<crate::inbound::MediaFrameRegistry>>,
@@ -1555,6 +1556,7 @@ impl TestHarness {
             rtc_configuration,
             credential,
             options.media_registry,
+            options.channel_identity,
         )
         .await;
     }
@@ -1566,6 +1568,7 @@ impl TestHarness {
         rtc_configuration: webrtc::peer_connection::RTCConfiguration,
         credential: AIdCredential,
         media_registry: Option<Arc<crate::inbound::MediaFrameRegistry>>,
+        channel_identity: Option<ActrId>,
     ) {
         assert!(!self.peers.contains_key(&serial), "duplicate peer {serial}");
         assert_eq!(
@@ -1634,7 +1637,7 @@ impl TestHarness {
         let manager = RtcConnectionManager::with_inbound(factory, signaling_tx, router)
             .with_actr_channel_identity(
                 crate::wire::webrtc::rtc::peer::authentication::ActrChannelCredentials::fixture(
-                    &id,
+                    channel_identity.as_ref().unwrap_or(&id),
                 ),
             );
         let manager = if self.rtc_matrix_instrumentation {
@@ -1985,4 +1988,48 @@ impl TestHarness {
         self.rtc_faults.clear();
         self.server.shutdown().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn rejected_actr_identity_fails_rpc_without_disrupting_another_peer() {
+    use actr_framework::Dest;
+
+    let mut h = TestHarness::new().await;
+    h.add_peer(1).await;
+    h.add_peer_with_options(TestPeerOptions {
+        channel_identity: Some(make_actr_id(4)),
+        ..TestPeerOptions::new(2)
+    })
+    .await;
+    h.add_peer(3).await;
+    h.wait_for_signaling_registration(2, Duration::from_secs(5))
+        .await;
+    h.connect(1, 3).await;
+    let ctx = h.peer(1).runtime_context_for_peer_calls("test");
+    let call = |peer: u64| {
+        let target = Dest::Peer(h.peer(peer).id.clone());
+        let ctx = &ctx;
+        async move {
+            ctx.call_raw(
+                &target,
+                "test.method".into(),
+                PayloadType::RpcReliable,
+                bytes::Bytes::new(),
+                20_000,
+            )
+            .await
+        }
+    };
+    let (rejected, healthy) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(call(2), call(3))
+    })
+    .await
+    .expect("a rejected proof must not wait for the connection deadline");
+    assert!(
+        matches!(rejected, Err(ActrError::PermissionDenied(_))),
+        "{rejected:?}"
+    );
+    assert_eq!(healthy.unwrap().as_ref(), b"pong");
+    assert_eq!(call(3).await.unwrap().as_ref(), b"pong");
+    h.shutdown().await;
 }

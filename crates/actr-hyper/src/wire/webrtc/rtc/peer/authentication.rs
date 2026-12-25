@@ -168,7 +168,7 @@ impl RtcAuthentication {
         };
         let received = exchange
             .receive(record, issuer.as_ref(), now_secs())
-            .map_err(secure_error)?;
+            .map_err(|err| NetworkError::AuthenticationError(err.to_string()))?;
         for reply in received.outbound {
             Self::send(channel, &reply).await?;
         }

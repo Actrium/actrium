@@ -692,6 +692,7 @@ pub(super) async fn lane_pump(
     // Set when the lane opens: the proof cannot start before then, so budgeting
     // it from the pump spawn would charge the ICE/DTLS/SCTP stages against it.
     let mut security_deadline = None;
+    let mut auth_rejected = false;
     // A locally created data channel can deliver the peer's first record
     // before its OnOpen event. The Noise exchange cannot start until OnOpen,
     // so retain one bounded record and replay it once the exchange starts.
@@ -865,6 +866,10 @@ pub(super) async fn lane_pump(
                             ) => result,
                         };
                         if !matches!(receive, Ok(Ok(()))) {
+                            auth_rejected = matches!(
+                                receive,
+                                Ok(Err(crate::transport::NetworkError::AuthenticationError(_)))
+                            );
                             tracing::warn!(?receive, "WebRTC Actr authentication failed");
                             break;
                         }
@@ -1081,7 +1086,12 @@ pub(super) async fn lane_pump(
         secure.drive_terminal(SecureChannelState::Closed);
         let _ = channel.close().await;
     }
-    let _ = lane_tx.send(LaneEvent::Closed { generation, lane }).await;
+    let event = if auth_rejected {
+        LaneEvent::AuthenticationRejected { generation, lane }
+    } else {
+        LaneEvent::Closed { generation, lane }
+    };
+    let _ = lane_tx.send(event).await;
 }
 
 /// Owns the physical resources of one PC generation.

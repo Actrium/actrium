@@ -177,6 +177,12 @@ impl WireHandle for RtcWireHandle {
                             reason = ?snapshot.unavailable_reason,
                             "RTC connection attempt became terminal while waiting for sendable"
                         );
+                        if snapshot.auth_rejected {
+                            return Err(NetworkError::AuthenticationError(format!(
+                                "RTC peer {} failed Actr authentication",
+                                self.peer_id.to_string_repr()
+                            )));
+                        }
                         return Err(NetworkError::PeerConnectionClosed(format!(
                             "RTC peer {} connection attempt became terminal ({:?})",
                             self.peer_id.to_string_repr(),

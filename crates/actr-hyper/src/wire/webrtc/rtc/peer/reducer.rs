@@ -306,6 +306,7 @@ pub(crate) use crate::wire::webrtc::rtc::recovery::RtcNetworkEvent;
 pub(crate) enum LaneEvent {
     Opened { generation: u64, lane: LaneKind },
     Closed { generation: u64, lane: LaneKind },
+    AuthenticationRejected { generation: u64, lane: LaneKind },
 }
 
 /// Unified reducer input: every fact the controller reacts to.
@@ -3715,7 +3716,8 @@ fn reduce_lane_event(state: &mut RtcPeerState, event: LaneEvent, effects: &mut V
                 state.bump_revision();
             }
         }
-        LaneEvent::Closed { generation, lane } => {
+        LaneEvent::Closed { generation, lane }
+        | LaneEvent::AuthenticationRejected { generation, lane } => {
             // S5-4: ignore pending and old-active lane-closed during
             // make-before-break (neither affects the recovery).
             if Some(generation) == state.pending_generation {
@@ -3744,7 +3746,17 @@ fn reduce_lane_event(state: &mut RtcPeerState, event: LaneEvent, effects: &mut V
             }
             if lane == LaneKind::READINESS_ANCHOR {
                 state.rpc_reliable_open = false;
-                if state.phase == RtcPeerPhase::Sendable {
+                if matches!(event, LaneEvent::AuthenticationRejected { .. })
+                    && state.initial_connection_inflight
+                    && !state.close_requested
+                {
+                    state.auth_rejected = true;
+                    terminate_transport_attempt(
+                        state,
+                        RtcUnavailableReason::NegotiationFailed,
+                        effects,
+                    );
+                } else if state.phase == RtcPeerPhase::Sendable {
                     // The readiness anchor is a physical Session resource.  A
                     // closed DataChannel cannot be reopened by ICE restart, so
                     // this is not a healthy-Session Soft Recovery case.  Revoke

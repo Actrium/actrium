@@ -1464,15 +1464,29 @@ async fn assert_early_authentication_closes(events: Vec<webrtc::data_channel::Da
             1,
         )),
     ));
+    let opened = matches!(
+        events.last(),
+        Some(webrtc::data_channel::DataChannelEvent::OnOpen)
+    );
     for event in events {
         events_tx.send(event).expect("deliver channel event");
     }
+    let event = timeout(WAIT, lane_rx.recv()).await.expect("lane closes");
     assert!(matches!(
-        timeout(WAIT, lane_rx.recv()).await.expect("lane closes"),
-        Some(LaneEvent::Closed {
-            generation: 1,
-            lane: LaneKind::RpcReliable,
-        })
+        (opened, event),
+        (
+            true,
+            Some(LaneEvent::AuthenticationRejected {
+                generation: 1,
+                lane: LaneKind::RpcReliable
+            })
+        ) | (
+            false,
+            Some(LaneEvent::Closed {
+                generation: 1,
+                lane: LaneKind::RpcReliable
+            })
+        )
     ));
     assert!(gate.security(1).verified_peer().is_none());
     assert!(gate.security(0).verified_peer().is_some());
@@ -1565,7 +1579,7 @@ async fn lane_pump_rejects_invalid_early_record_after_open() {
     events_tx.send(DataChannelEvent::OnOpen).expect("open lane");
     assert!(matches!(
         timeout(WAIT, lane_rx.recv()).await.expect("lane closes"),
-        Some(LaneEvent::Closed {
+        Some(LaneEvent::AuthenticationRejected {
             generation: 1,
             lane: LaneKind::RpcReliable,
         })
