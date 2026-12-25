@@ -9,6 +9,7 @@ type EngineInstance = {
   updateCalls: Record<string, unknown>[];
   destroyed: boolean;
   config: Record<string, unknown>;
+  registered: Record<string, React.ComponentType<Record<string, unknown>>>;
 };
 
 const flattenStyle = (style: unknown): Style => {
@@ -41,12 +42,15 @@ class FakeEngine {
   updateCalls: Record<string, unknown>[] = [];
   destroyed = false;
   config: Record<string, unknown> = {};
+  registered: Record<string, React.ComponentType<Record<string, unknown>>> = {};
 
   constructor() {
     engines.push(this as unknown as EngineInstance);
   }
 
-  register() {}
+  register(components: Record<string, React.ComponentType<Record<string, unknown>>>) {
+    this.registered = { ...this.registered, ...components };
+  }
 
   createReceiver() {}
 
@@ -128,6 +132,7 @@ mock.module('keel/host/preset', () => ({
 
 fakeEngineActive = true;
 const { StandaloneGuestApp, GuestOverlayLayer } = await import('./StandaloneGuestApp');
+const { createGuestMenuComponents } = await import('./guest-menu');
 const { AttachmentPreview } = await import('./AttachmentPreview');
 
 const { create } = require('react-test-renderer') as {
@@ -459,4 +464,26 @@ test('colorScheme updates push into the live Engine without destroying Guest sta
   expect(engine.updateCalls).toContainEqual({ colorScheme: 'dark' });
   expect(engine.config.colorScheme).toBe('dark');
   expect(guest.root.findByProps({ testID: 'guest-input' }).props.value).toBe('keep draft across theme toggle');
+});
+
+test('Select inside StandaloneGuestApp matches the Guest root background when Guest overrides Host colorScheme', async () => {
+  currentColorScheme = 'dark';
+  const menus = createGuestMenuComponents('tab-safe-area', 1, () => {}, {
+    show: async () => null,
+  })!;
+  const guestRoot = React.createElement(
+    'view',
+    { testID: 'guest-root', style: { flex: 1, backgroundColor: '#ffffff' } },
+    React.createElement(menus.Select, {
+      testID: 'guest-select',
+      options: [{ value: 'zh', label: 'Chinese' }],
+      value: 'zh',
+      onValueChange: () => {},
+    }),
+  );
+
+  const guest = await renderGuest({ top: 0, bottom: 0 }, guestRoot);
+  const pressables = guest.root.findAllByProps({ testID: 'guest-select', accessibilityRole: 'combobox' });
+  expect(pressables).toHaveLength(1);
+  expect(flattenStyle(pressables[0]!.props.style).backgroundColor).toBe('#f1f3f5');
 });

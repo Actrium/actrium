@@ -184,6 +184,7 @@ internal object RendererGuestMenus {
         }
         height += list.dividerHeight * (adapter.count - 1).coerceAtLeast(0)
         val maxHeight = (360 * density).roundToInt()
+        val isLight = content.theme == "light"
         val popup = PopupWindow(
             list,
             width.coerceAtMost(maxWidth),
@@ -191,7 +192,9 @@ internal object RendererGuestMenus {
             true,
         ).apply {
             isOutsideTouchable = true
-            setBackgroundDrawable(ColorDrawable(Color.rgb(45, 45, 48)))
+            setBackgroundDrawable(
+                ColorDrawable(if (isLight) Color.WHITE else Color.rgb(45, 45, 48))
+            )
             elevation = 8 * density
         }
         list.setOnItemClickListener { _, _, position, _ ->
@@ -221,11 +224,14 @@ internal object RendererGuestMenus {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val item = getItem(position)
             val selected = item.value == content.selectedValue
+            val isLight = content.theme == "light"
+            val enabledTextColor = if (isLight) Color.rgb(15, 17, 21) else Color.WHITE
+            val disabledTextColor = if (isLight) Color.rgb(153, 153, 153) else Color.GRAY
             val view = convertView as? TextView ?: TextView(parent.context)
             return view.apply {
                 text = if (selected) "✓  ${item.label}" else item.label
                 gravity = Gravity.CENTER_VERTICAL
-                setTextColor(if (item.disabled) Color.GRAY else Color.WHITE)
+                setTextColor(if (item.disabled) disabledTextColor else enabledTextColor)
                 textSize = 16f
                 minHeight = (44 * parent.context.resources.displayMetrics.density).roundToInt()
                 setPadding(
@@ -245,6 +251,7 @@ internal object RendererGuestMenus {
         val anchorWidth: Double,
         val anchorHeight: Double,
         val selectedValue: String?,
+        val theme: String?,
         val items: List<MenuItem>,
     )
 
@@ -286,7 +293,11 @@ internal object RendererGuestMenus {
             content.getString("selectedValue")
         } else null
         require(selected == null || items.any { it.value == selected }) { "The selected menu value is invalid" }
-        return MenuContent(component, x, y, width, height, selected, items)
+        val theme = if (content.has("theme") && !content.isNull("theme")) {
+            content.getString("theme")
+        } else null
+        require(theme == null || theme == "light" || theme == "dark") { "The Guest menu theme is invalid" }
+        return MenuContent(component, x, y, width, height, selected, theme, items)
     }
 
     fun show(tabId: String, reloadKey: Int, contentJSON: String, promise: Promise) {

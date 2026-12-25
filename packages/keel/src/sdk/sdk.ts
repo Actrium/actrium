@@ -786,6 +786,7 @@ export interface SelectProps extends BaseProps {
   value?: string;
   placeholder?: string;
   disabled?: boolean;
+  theme?: 'light' | 'dark';
   accessibilityLabel?: string;
   onValueChange: (value: string) => void;
 }
@@ -794,6 +795,7 @@ export interface MenuProps extends BaseProps {
   items: readonly MenuOption[];
   title: string;
   disabled?: boolean;
+  theme?: 'light' | 'dark';
   accessibilityLabel?: string;
   onSelect: (value: string) => void;
   children?: ReactNode;
