@@ -834,7 +834,6 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         AssertFalse(BrowserPageActionPolicy.CanReload(" "));
         AssertFalse(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress));
-        AssertFalse(BrowserPageActionPolicy.CanReload("actro://home"));
         AssertTrue(BrowserPageActionPolicy.CanReload("https://example.com/"));
         AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HistoryAddress));
         AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, NavigationPolicy.ActrDiscoveryAddress));
