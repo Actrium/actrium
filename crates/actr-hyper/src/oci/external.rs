@@ -1,31 +1,47 @@
 //! Narrow OCI transport for an independently supervised Guest.
 //!
 //! The trusted host authenticates the socket peer, grants and caller.
-//! Authorization withdrawal, protocol violations, and transport I/O errors
-//! irrevocably close the socket. A single business-deadline timeout keeps the
-//! persistent frame reader intact, advances the invocation sequence, and
-//! tracks the expired invocation so late frames cannot poison later calls.
-//! Pending timed-out invocations are drained before another Invoke is sent so
-//! the Guest's single-slot incoming queue cannot overflow. Active exchanges
-//! take ownership of the connection so dropping an outer future closes it.
-use super::session::{SessionGate, denied};
+//! A background Driver Task exclusively owns the Guest `UnixStream`, frame
+//! serialization, and sequence allocation, exposing a cloneable `&self`
+//! [`ExternalGuest`] handle to concurrent callers.
+//!
+//! Security invariants:
+//! - Global revocation (`SessionGate::close()`, RuntimeAdmission expiry,
+//!   verifier report expiry), transport EOF/I/O errors, protocol violations,
+//!   and abandoned-invocation drain timeouts immediately close the Guest
+//!   socket and fail all in-flight and subsequent calls.
+//! - Single-caller timeouts, outer Future cancellations, and single-caller
+//!   authorization failures mark only that invocation abandoned without
+//!   closing the shared Guest socket.
+//! - Late `InvokeResult` frames for abandoned invocations are discarded;
+//!   late `HostRequest` frames for abandoned invocations are immediately
+//!   answered with `HostResult(Err(PermissionDenied))` without touching any
+//!   caller's `Context`.
+use super::session::{GlobalGateStatus, SessionGate, denied};
 use actr_protocol::{
     ActrError, ActrId, ActrResult, Direction, RpcEnvelope,
     oci::{self, Body, Frame, HostOperation, HostRequest, Invocation, InvocationKind},
     verifier::{now_ms, rpc::Claims},
 };
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    future::Future,
     io,
-    sync::Arc,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
-    net::{UnixStream, unix::OwnedWriteHalf},
-    sync::mpsc,
+    net::UnixStream,
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
-    time::timeout,
+    time::Instant,
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const HOST_CALL_BODY_LIMIT: usize = 64 * 1024;
@@ -33,9 +49,11 @@ const HOST_CALL_RESPONSE_LIMIT: usize = 256 * 1024;
 const HOST_CALL_MAX_TIMEOUT: Duration = Duration::from_secs(30);
 const HOST_CALL_DEADLINE_MARGIN_MIN: Duration = Duration::from_millis(50);
 const HOST_CALL_DEADLINE_MARGIN_MAX: Duration = Duration::from_millis(500);
-const HOST_RESULT_TIMEOUT_WRITE_LIMIT: Duration = Duration::from_millis(200);
-const MAX_EXPIRED_INVOCATIONS: usize = 64;
-const READER_QUEUE_CAPACITY: usize = oci::MAX_HOST_REQUESTS + 1;
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(35);
+const GATE_EXPIRY_MAX_TICK: Duration = Duration::from_secs(1);
+const COMMAND_QUEUE_CAPACITY: usize = 256;
+const MAX_PENDING_QUEUE: usize = 1024;
 
 /// Explicitly authorized outbound dependency binding for a detached OCI Guest.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,88 +62,90 @@ pub struct ExternalDependencyGrant {
     pub routes: BTreeSet<String>,
 }
 
-struct GuestConnection {
-    writer: OwnedWriteHalf,
-    reader_rx: mpsc::Receiver<io::Result<Frame>>,
-    reader_task: JoinHandle<()>,
-}
-
-impl GuestConnection {
-    fn new(stream: UnixStream) -> Self {
-        let (mut read, write) = stream.into_split();
-        let (tx, rx) = mpsc::channel(READER_QUEUE_CAPACITY);
-        let reader_task = tokio::spawn(async move {
-            loop {
-                let frame = oci::read_frame(&mut read).await;
-                let stop = frame.is_err();
-                if tx.send(frame).await.is_err() || stop {
-                    break;
-                }
-            }
-        });
-        Self {
-            writer: write,
-            reader_rx: rx,
-            reader_task,
-        }
-    }
-
-    async fn read_frame(&mut self) -> ActrResult<Frame> {
-        self.reader_rx
-            .recv()
-            .await
-            .ok_or_else(invalid)?
-            .map_err(|_| invalid())
-    }
-
-    async fn write_frame(&mut self, frame: &Frame, limit: Duration) -> ActrResult<()> {
-        timeout(limit, oci::write_frame(&mut self.writer, frame))
-            .await
-            .map_err(|_| ActrError::TimedOut)?
-            .map_err(|_| invalid())
-    }
-}
-
-impl Drop for GuestConnection {
-    fn drop(&mut self) {
-        self.reader_task.abort();
-    }
-}
-
-#[derive(Default)]
-struct DispatchState {
-    invoke_write_started: bool,
-    invoke_sent: bool,
-    reply_received: bool,
-    write_in_progress: bool,
-    pending_host_seq: Option<u64>,
-}
-
-enum DispatchOutcome {
-    Reply(ActrResult<Vec<u8>>),
-    TimedOut,
-    Fatal(ActrError),
-}
-
-enum ExitReason {
-    Completed(DispatchOutcome),
-    TimedOut,
-    AuthWithdrawn,
-}
-
+/// Cloneable handle to an independently supervised external OCI Guest.
+#[derive(Clone)]
 pub struct ExternalGuest {
+    inner: Arc<ExternalGuestInner>,
+}
+
+struct ExternalGuestInner {
     service: ActrId,
     gate: Arc<SessionGate>,
-    connection: Option<GuestConnection>,
-    token: Vec<u8>,
-    sequence: u64,
     dependencies: BTreeMap<String, ExternalDependencyGrant>,
-    last_guest_sequence: Option<u64>,
-    expired_invocations: BTreeMap<u64, Vec<u8>>,
+    max_inflight: usize,
+    cmd_tx: mpsc::Sender<SubmitInvoke>,
+    closed: Arc<AtomicBool>,
+    shutdown: CancellationToken,
+}
+
+impl Drop for ExternalGuestInner {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
+struct HostCallMessage {
+    request: HostRequest,
+    reply: oneshot::Sender<ActrResult<Vec<u8>>>,
+}
+
+struct SubmitInvoke {
+    caller: ActrId,
+    envelope: RpcEnvelope,
+    request_id: String,
+    expects_response: bool,
+    measured: ([u8; 32], u64),
+    sent_flag: Arc<AtomicBool>,
+    reply_tx: oneshot::Sender<ActrResult<Vec<u8>>>,
+    host_req_tx: mpsc::Sender<HostCallMessage>,
+    caller_drop_rx: oneshot::Receiver<()>,
+}
+
+enum InflightState {
+    Active {
+        reply_tx: oneshot::Sender<ActrResult<Vec<u8>>>,
+        host_req_tx: mpsc::Sender<HostCallMessage>,
+    },
+    Abandoned {
+        drain_deadline: Instant,
+    },
+}
+
+struct InflightEntry {
+    token: Vec<u8>,
+    state: InflightState,
+}
+
+impl InflightEntry {
+    fn mark_abandoned(&mut self, drain_timeout: Duration) {
+        if matches!(self.state, InflightState::Active { .. }) {
+            self.state = InflightState::Abandoned {
+                drain_deadline: Instant::now() + drain_timeout,
+            };
+        }
+    }
+}
+
+struct DriverCleanup {
+    closed: Arc<AtomicBool>,
+    reader_task: JoinHandle<()>,
+    writer_task: JoinHandle<()>,
+}
+
+impl Drop for DriverCleanup {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        self.reader_task.abort();
+        self.writer_task.abort();
+    }
 }
 
 fn invalid() -> ActrError {
     ActrError::DecodeFailure("invalid external OCI exchange".into())
+}
+
+fn abandoned_host_error() -> ActrError {
+    ActrError::PermissionDenied("OCI invocation is no longer active".into())
 }
 
 fn host_call_timeout(
@@ -149,6 +169,102 @@ fn host_call_timeout(
     (!effective.is_zero()).then_some(effective)
 }
 
+async fn startup_exchange(
+    stream: &mut UnixStream,
+    session: &[u8],
+    sequence: u64,
+    body: Body,
+) -> ActrResult<Body> {
+    let request = Frame {
+        session: session.to_vec(),
+        sequence,
+        body: Some(body),
+    };
+    let reply = crate::timer::timeout(crate::timer::ids::OCI_EXTERNAL_IPC_IO, IO_TIMEOUT, async {
+        oci::write_frame(stream, &request).await?;
+        oci::read_frame(stream).await
+    })
+    .await
+    .map_err(|_| ActrError::TimedOut)?
+    .map_err(|_| invalid())?;
+    if reply.session != request.session || reply.sequence != request.sequence {
+        return Err(invalid());
+    }
+    reply.body.ok_or_else(invalid)
+}
+
+async fn startup_invoke(
+    stream: &mut UnixStream,
+    session: &[u8],
+    sequence: u64,
+    kind: InvocationKind,
+    caller: ActrId,
+) -> ActrResult<Vec<u8>> {
+    let frame = Body::Invoke(Invocation {
+        kind: kind as i32,
+        caller: Some(caller),
+        envelope: None,
+        token: Uuid::new_v4().as_bytes().to_vec(),
+        request_id: sequence.to_string(),
+        expects_response: true,
+        observation: None,
+        measured_channel: Vec::new(),
+        measured_until_ms: 0,
+    });
+    match startup_exchange(stream, session, sequence, frame).await {
+        Ok(Body::InvokeResult(reply)) if reply.outcome.is_some() => reply.into_actr_result(),
+        _ => Err(invalid()),
+    }
+}
+
+async fn execute_host_call(
+    service: &ActrId,
+    dependencies: &BTreeMap<String, ExternalDependencyGrant>,
+    request: HostRequest,
+    ctx: &impl actr_framework::Context,
+    business_deadline: actr_framework::ReplyDeadline,
+) -> ActrResult<Vec<u8>> {
+    if request.payload.len() > HOST_CALL_BODY_LIMIT {
+        return Err(ActrError::PermissionDenied(
+            "OCI request exceeds the egress payload limit".into(),
+        ));
+    }
+    let grant = dependencies
+        .get(&request.alias)
+        .ok_or_else(|| ActrError::PermissionDenied("unauthorized OCI dependency".into()))?;
+    if grant.target == *service
+        || grant.target.realm != service.realm
+        || !grant.routes.contains(&request.route)
+    {
+        return Err(ActrError::PermissionDenied(
+            "unauthorized OCI dependency route".into(),
+        ));
+    }
+    let effective =
+        host_call_timeout(business_deadline, request.timeout_ms).ok_or(ActrError::TimedOut)?;
+    let timeout_ms = i64::try_from(effective.as_millis())
+        .unwrap_or(i64::MAX)
+        .max(1);
+    let response = crate::timer::timeout(
+        crate::timer::ids::OCI_EXTERNAL_HOST_CALL,
+        effective,
+        ctx.call_raw(
+            &grant.target,
+            &request.route,
+            bytes::Bytes::from(request.payload),
+            timeout_ms,
+        ),
+    )
+    .await
+    .map_err(|_| ActrError::TimedOut)??;
+    if response.len() > HOST_CALL_RESPONSE_LIMIT {
+        return Err(ActrError::PermissionDenied(
+            "OCI Actr response exceeds its limit".into(),
+        ));
+    }
+    Ok(response.to_vec())
+}
+
 impl ExternalGuest {
     /// Use the registered identity and the capabilities of the verified manifest.
     pub async fn start(
@@ -168,6 +284,27 @@ impl ExternalGuest {
         gate: Arc<SessionGate>,
         dependencies: BTreeMap<String, ExternalDependencyGrant>,
     ) -> ActrResult<Self> {
+        Self::start_with_options(
+            stream,
+            id,
+            capabilities,
+            gate,
+            dependencies,
+            oci::DEFAULT_MAX_INFLIGHT,
+            DRAIN_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn start_with_options(
+        mut stream: UnixStream,
+        id: ActrId,
+        capabilities: Vec<String>,
+        gate: Arc<SessionGate>,
+        dependencies: BTreeMap<String, ExternalDependencyGrant>,
+        offered_max_inflight: u32,
+        drain_timeout: Duration,
+    ) -> ActrResult<Self> {
         if !dependencies.is_empty() && !capabilities.iter().any(|cap| cap == "actr.call") {
             return Err(denied());
         }
@@ -176,38 +313,97 @@ impl ExternalGuest {
                 return Err(denied());
             }
         }
-        let mut guest = Self {
-            gate,
-            service: id.clone(),
-            connection: Some(GuestConnection::new(stream)),
-            token: Uuid::new_v4().as_bytes().to_vec(),
-            sequence: 0,
-            dependencies,
-            last_guest_sequence: None,
-            expired_invocations: BTreeMap::new(),
-        };
+        if matches!(gate.global_status(now_ms()), GlobalGateStatus::Revoked) {
+            return Err(denied());
+        }
+
+        let token = Uuid::new_v4().as_bytes().to_vec();
         let hello = oci::Hello {
             major: oci::MAJOR,
             minor: oci::MINOR,
             actr: Some(id.clone()),
             capabilities: capabilities.clone(),
+            max_inflight: offered_max_inflight,
         };
-        let response = guest.exchange(Body::Hello(hello)).await?;
-        if !matches!(response,Body::HelloAck(ack) if ack.major==oci::MAJOR && ack.minor==oci::MINOR && ack.capabilities==capabilities)
+        let response = startup_exchange(&mut stream, &token, 0, Body::Hello(hello)).await?;
+        let Body::HelloAck(ack) = response else {
+            return Err(invalid());
+        };
+        if ack.major != oci::MAJOR
+            || ack.minor != oci::MINOR
+            || ack.capabilities != capabilities
+            || ack.max_inflight > offered_max_inflight
         {
             return Err(invalid());
         }
+        let max_inflight = if ack.max_inflight == 0 {
+            1
+        } else {
+            ack.max_inflight as usize
+        };
+
+        let mut sequence: u64 = 1;
         for kind in [InvocationKind::Start, InvocationKind::Ready] {
-            if !guest.invoke(kind, None, id.clone(), None).await?.is_empty() {
+            if !startup_invoke(&mut stream, &token, sequence, kind, id.clone())
+                .await?
+                .is_empty()
+            {
                 return Err(invalid());
             }
+            sequence = sequence.checked_add(1).ok_or_else(invalid)?;
         }
-        Ok(guest)
+
+        // Subscribe before checking global status so a concurrent revocation
+        // between check and driver startup cannot be missed.
+        let gate_changed = gate.subscribe();
+        if matches!(gate.global_status(now_ms()), GlobalGateStatus::Revoked) {
+            return Err(denied());
+        }
+
+        let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE_CAPACITY);
+        let closed = Arc::new(AtomicBool::new(false));
+        let shutdown = CancellationToken::new();
+
+        tokio::spawn(run_driver(DriverConfig {
+            stream,
+            token,
+            next_sequence: sequence,
+            max_inflight,
+            drain_timeout,
+            gate: Arc::clone(&gate),
+            gate_changed,
+            cmd_rx,
+            closed: Arc::clone(&closed),
+            shutdown: shutdown.clone(),
+        }));
+
+        Ok(Self {
+            inner: Arc::new(ExternalGuestInner {
+                service: id,
+                gate,
+                dependencies,
+                max_inflight,
+                cmd_tx,
+                closed,
+                shutdown,
+            }),
+        })
     }
+
+    /// Negotiated maximum concurrent in-flight `Dispatch` invocations.
+    pub fn max_inflight(&self) -> usize {
+        self.inner.max_inflight
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::Acquire) || self.inner.cmd_tx.is_closed()
+    }
+
     /// Forward a peer call only after Hyper has authenticated the caller
     /// and applied the Service ACL. Derive the caller from the request context.
     pub async fn dispatch_authenticated(
-        &mut self,
+        &self,
         envelope: RpcEnvelope,
         ctx: &impl actr_framework::Context,
     ) -> ActrResult<Vec<u8>> {
@@ -218,7 +414,7 @@ impl ExternalGuest {
     // The verifier is private to this module. The public path always uses the
     // authenticated dispatch context; unit tests can inject controlled facts.
     async fn dispatch_with_verifier<F>(
-        &mut self,
+        &self,
         envelope: RpcEnvelope,
         ctx: &impl actr_framework::Context,
         verify: F,
@@ -227,10 +423,10 @@ impl ExternalGuest {
         F: Fn(&ActrId, &ActrId, &RpcEnvelope) -> ActrResult<(Claims, [u8; 32])>,
     {
         let caller = ctx.caller_id().ok_or_else(denied)?;
-        if ctx.self_id() != &self.service
+        if ctx.self_id() != &self.inner.service
             || ctx.request_id() != envelope.request_id
-            || caller.realm != self.service.realm
-            || caller == &self.service
+            || caller.realm != self.inner.service.realm
+            || caller == &self.inner.service
             || ActrId::from_string_repr(&caller.to_string_repr())
                 .as_ref()
                 .ok()
@@ -238,10 +434,16 @@ impl ExternalGuest {
         {
             return Err(denied());
         }
-        let service = self.service.clone();
+        let service = self.inner.service.clone();
         let (claims, binding) = verify(caller, &service, &envelope)?;
-        let gate = Arc::clone(&self.gate);
+        let gate = Arc::clone(&self.inner.gate);
         let mut permit = gate.begin(&envelope, &claims)?;
+        if self.inner.closed.load(Ordering::Acquire) || self.inner.cmd_tx.is_closed() {
+            return Err(ActrError::Unavailable(
+                "external OCI Guest is closed".into(),
+            ));
+        }
+
         let time_limit = if envelope.direction == Some(Direction::Tell as i32) {
             Duration::from_secs(30)
         } else {
@@ -253,413 +455,591 @@ impl ExternalGuest {
         let business_deadline = ctx
             .reply_deadline()
             .map_or(fallback, |deadline| std::cmp::min(deadline, fallback));
-        let mut conn = self
-            .connection
-            .take()
-            .ok_or_else(|| ActrError::Unavailable("external OCI Guest is closed".into()))?;
         let request = envelope.clone();
         let request_id = request.request_id.clone();
-        let inv_seq = self.sequence;
-        let inv_token = Uuid::new_v4().as_bytes().to_vec();
-        let mut state = DispatchState::default();
-        let reason = {
-            let exchange = self.invoke_dispatch(
-                &mut conn,
-                envelope,
-                caller.clone(),
-                (binding, claims.not_after_ms),
-                inv_seq,
-                inv_token.clone(),
-                ctx,
-                business_deadline,
-                &mut state,
-            );
-            tokio::pin!(exchange);
+        let expects_response = envelope.direction != Some(Direction::Tell as i32);
+
+        let check_auth = |permit: &mut super::session::Permit| -> ActrResult<u64> {
+            verify(caller, &service, &request).and_then(|(fresh, scope)| {
+                if scope == binding {
+                    gate.check(permit, &fresh)
+                } else {
+                    Err(denied())
+                }
+            })
+        };
+
+        // Reserve command-channel capacity without blocking past auth expiry or business deadline.
+        let cmd_permit = {
+            let reserve = self.inner.cmd_tx.reserve();
+            tokio::pin!(reserve);
             loop {
-                // Check the authenticated channel again, not just its identity
-                // at dispatch entry. Polling also covers a transport closing
-                // while the Guest is still computing a response.
-                let deadline =
-                    match verify(caller, &service, &request).and_then(|(fresh, scope)| {
-                        if scope == binding {
-                            gate.check(&mut permit, &fresh)
-                        } else {
-                            Err(denied())
-                        }
-                    }) {
-                        Ok(deadline) => deadline,
-                        Err(_) => break ExitReason::AuthWithdrawn,
-                    };
+                let deadline = match check_auth(&mut permit) {
+                    Ok(deadline) => deadline,
+                    Err(_) => return Err(denied()),
+                };
                 let auth_wait = Duration::from_millis(deadline.saturating_sub(now_ms()).min(100));
                 if auth_wait.is_zero() {
-                    break ExitReason::AuthWithdrawn;
+                    return Err(denied());
                 }
                 let business_wait = business_deadline
                     .saturating_duration_since(actr_framework::ReplyDeadline::now());
                 if business_wait.is_zero() {
-                    break ExitReason::TimedOut;
+                    return Err(ActrError::TimedOut);
                 }
                 let wait = auth_wait.min(business_wait);
                 tokio::select! {
                     biased;
                     changed = permit.changed.changed() => {
                         if changed.is_err() {
-                            break ExitReason::AuthWithdrawn;
+                            return Err(denied());
                         }
                     }
                     _ = crate::timer::sleep(crate::timer::ids::PEER_RPC_AUTHORIZATION_RECHECK, wait) => {}
-                    outcome = &mut exchange => {
-                        if verify(caller, &service, &request)
-                            .and_then(|(fresh, scope)| if scope == binding { gate.check(&mut permit, &fresh) } else { Err(denied()) })
-                            .is_err()
-                        {
-                            break ExitReason::AuthWithdrawn;
+                    res = &mut reserve => {
+                        match res {
+                            Ok(cmd_permit) => break cmd_permit,
+                            Err(_) => {
+                                if check_auth(&mut permit).is_err() {
+                                    return Err(denied());
+                                }
+                                return Err(ActrError::Unavailable(
+                                    "external OCI Guest is closed".into(),
+                                ));
+                            }
                         }
-                        if matches!(outcome, DispatchOutcome::Reply(_))
-                            && business_deadline <= actr_framework::ReplyDeadline::now()
-                        {
-                            break ExitReason::TimedOut;
-                        }
-                        break ExitReason::Completed(outcome);
                     }
                 }
             }
         };
-        match reason {
-            ExitReason::Completed(DispatchOutcome::Reply(reply)) => {
-                self.connection = Some(conn);
-                reply
-            }
-            ExitReason::Completed(DispatchOutcome::Fatal(err)) => Err(err),
-            ExitReason::Completed(DispatchOutcome::TimedOut) | ExitReason::TimedOut => {
-                self.handle_dispatch_timeout(conn, request_id, inv_seq, inv_token, state)
-                    .await
-            }
-            ExitReason::AuthWithdrawn => {
-                // Authorization was revoked during delivery. Dropping `conn`
-                // closes the transport immediately so a late reply cannot be reused.
-                Err(ActrError::DeliveryUncertain {
-                    operation_id: request_id,
-                    cause: "external OCI authorization was withdrawn during delivery".into(),
-                })
-            }
-        }
-    }
 
-    async fn handle_dispatch_timeout(
-        &mut self,
-        mut conn: GuestConnection,
-        request_id: String,
-        inv_seq: u64,
-        inv_token: Vec<u8>,
-        state: DispatchState,
-    ) -> ActrResult<Vec<u8>> {
-        // A dropped write may have left a partial frame on the socket.
-        let mut keep_connection = !state.write_in_progress;
-        if keep_connection && state.invoke_sent && !state.reply_received {
-            if self.expired_invocations.len() >= MAX_EXPIRED_INVOCATIONS {
-                keep_connection = false;
-            } else {
-                self.expired_invocations.insert(inv_seq, inv_token);
-            }
+        // Recheck auth and deadline one last time before handing the invocation to Driver.
+        if check_auth(&mut permit).is_err() {
+            return Err(denied());
         }
-        if keep_connection && let Some(host_seq) = state.pending_host_seq {
-            let timeout_reply = Frame {
-                session: self.token.clone(),
-                sequence: host_seq,
-                body: Some(Body::HostResult(Err(ActrError::TimedOut).into())),
-            };
-            if conn
-                .write_frame(&timeout_reply, HOST_RESULT_TIMEOUT_WRITE_LIMIT)
-                .await
-                .is_err()
-            {
-                keep_connection = false;
-            }
+        if business_deadline <= actr_framework::ReplyDeadline::now() {
+            return Err(ActrError::TimedOut);
         }
-        if keep_connection {
-            self.connection = Some(conn);
-        }
-        if state.invoke_sent || state.invoke_write_started {
-            Err(ActrError::DeliveryUncertain {
-                operation_id: request_id,
-                cause: "external OCI Guest did not respond before deadline".into(),
-            })
-        } else {
-            Err(ActrError::TimedOut)
-        }
-    }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn invoke_dispatch(
-        &mut self,
-        conn: &mut GuestConnection,
-        envelope: RpcEnvelope,
-        caller: ActrId,
-        measured: ([u8; 32], u64),
-        inv_seq: u64,
-        inv_token: Vec<u8>,
-        ctx: &impl actr_framework::Context,
-        business_deadline: actr_framework::ReplyDeadline,
-        state: &mut DispatchState,
-    ) -> DispatchOutcome {
-        let request_id = envelope.request_id.clone();
-        let expects_response = envelope.direction != Some(Direction::Tell as i32);
-        let session = self.token.clone();
-        let request = Frame {
-            session: session.clone(),
-            sequence: inv_seq,
-            body: Some(Body::Invoke(Invocation {
-                kind: InvocationKind::Dispatch as i32,
-                caller: Some(caller),
-                envelope: Some(envelope),
-                token: inv_token.clone(),
-                request_id: request_id.clone(),
-                expects_response,
-                observation: None,
-                measured_channel: measured.0.to_vec(),
-                measured_until_ms: measured.1,
-            })),
-        };
-        let uncertain = |cause: &str| ActrError::DeliveryUncertain {
-            operation_id: request_id.clone(),
-            cause: cause.into(),
-        };
-        loop {
-            // Do not send another Invoke until earlier timed-out invocations have
-            // settled; the Guest SDK has a single-slot incoming queue and drops
-            // the session on try_send overflow.
-            if !state.invoke_sent && self.expired_invocations.is_empty() {
-                let write_limit = business_deadline
-                    .saturating_duration_since(actr_framework::ReplyDeadline::now())
-                    .min(Duration::from_secs(30));
-                if write_limit.is_zero() {
-                    return DispatchOutcome::TimedOut;
-                }
-                state.invoke_write_started = true;
-                state.write_in_progress = true;
-                if conn.write_frame(&request, write_limit).await.is_err() {
-                    return DispatchOutcome::Fatal(uncertain(
-                        "external OCI Guest did not confirm delivery",
-                    ));
-                }
-                state.write_in_progress = false;
-                state.invoke_sent = true;
-                let Some(next_sequence) = self.sequence.checked_add(1) else {
-                    return DispatchOutcome::Fatal(invalid());
-                };
-                self.sequence = next_sequence;
-            }
-            let remaining = business_deadline
-                .saturating_duration_since(actr_framework::ReplyDeadline::now())
-                .min(Duration::from_secs(30));
-            if remaining.is_zero() {
-                return DispatchOutcome::TimedOut;
-            }
-            let reply = match timeout(remaining, conn.read_frame()).await {
-                Ok(Ok(frame)) => frame,
-                Ok(Err(_)) => {
-                    return DispatchOutcome::Fatal(uncertain(
-                        "external OCI Guest did not confirm delivery",
-                    ));
-                }
-                Err(_) => return DispatchOutcome::TimedOut,
-            };
-            if reply.session != session {
-                return DispatchOutcome::Fatal(uncertain(
-                    "external OCI Guest did not confirm delivery",
-                ));
-            }
-            let Some(body) = reply.body else {
-                return DispatchOutcome::Fatal(uncertain(
-                    "external OCI Guest did not confirm delivery",
-                ));
-            };
-            match body {
-                Body::InvokeResult(result) if result.outcome.is_some() => {
-                    if state.invoke_sent && reply.sequence == inv_seq {
-                        state.reply_received = true;
-                        return DispatchOutcome::Reply(result.into_actr_result());
-                    }
-                    if self.expired_invocations.remove(&reply.sequence).is_some() {
-                        // Discard a late result from a previously timed-out invocation.
-                        continue;
-                    }
-                    return DispatchOutcome::Fatal(uncertain(
-                        "external OCI Guest did not confirm delivery",
-                    ));
-                }
-                Body::HostRequest(host_req) => {
-                    if self
-                        .last_guest_sequence
-                        .is_some_and(|prev| reply.sequence <= prev)
-                    {
-                        return DispatchOutcome::Fatal(uncertain(
-                            "external OCI Guest did not confirm delivery",
-                        ));
-                    }
-                    self.last_guest_sequence = Some(reply.sequence);
-                    if host_req.operation() != HostOperation::Call {
-                        return DispatchOutcome::Fatal(uncertain(
-                            "external OCI Guest did not confirm delivery",
-                        ));
-                    }
-                    let call_result = if state.invoke_sent && host_req.token == inv_token {
-                        state.pending_host_seq = Some(reply.sequence);
-                        self.handle_host_call(host_req, ctx, business_deadline)
-                            .await
-                    } else if self
-                        .expired_invocations
-                        .values()
-                        .any(|expired_token| expired_token == &host_req.token)
-                    {
-                        // Do not execute a stale call under the current caller's context.
-                        state.pending_host_seq = Some(reply.sequence);
-                        Err(ActrError::TimedOut)
-                    } else {
-                        return DispatchOutcome::Fatal(uncertain(
-                            "external OCI Guest did not confirm delivery",
-                        ));
-                    };
-                    let host_reply = Frame {
-                        session: session.clone(),
-                        sequence: reply.sequence,
-                        body: Some(Body::HostResult(call_result.into())),
-                    };
-                    let write_limit = business_deadline
-                        .saturating_duration_since(actr_framework::ReplyDeadline::now())
-                        .min(Duration::from_secs(30));
-                    if write_limit.is_zero() {
-                        return DispatchOutcome::TimedOut;
-                    }
-                    state.write_in_progress = true;
-                    if conn.write_frame(&host_reply, write_limit).await.is_err() {
-                        return DispatchOutcome::Fatal(uncertain(
-                            "external OCI Guest did not confirm delivery",
-                        ));
-                    }
-                    state.write_in_progress = false;
-                    state.pending_host_seq = None;
-                }
-                _ => {
-                    return DispatchOutcome::Fatal(uncertain(
-                        "external OCI Guest did not confirm delivery",
-                    ));
-                }
-            }
-        }
-    }
+        let sent_flag = Arc::new(AtomicBool::new(false));
+        let (reply_tx, mut reply_rx) = oneshot::channel();
+        let (host_req_tx, mut host_req_rx) = mpsc::channel(oci::MAX_HOST_REQUESTS);
+        let (_caller_drop_tx, caller_drop_rx) = oneshot::channel();
 
-    async fn handle_host_call(
-        &self,
-        request: HostRequest,
-        ctx: &impl actr_framework::Context,
-        business_deadline: actr_framework::ReplyDeadline,
-    ) -> ActrResult<Vec<u8>> {
-        if request.payload.len() > HOST_CALL_BODY_LIMIT {
-            return Err(ActrError::PermissionDenied(
-                "OCI request exceeds the egress payload limit".into(),
-            ));
-        }
-        let grant = self
-            .dependencies
-            .get(&request.alias)
-            .ok_or_else(|| ActrError::PermissionDenied("unauthorized OCI dependency".into()))?;
-        if grant.target == self.service
-            || grant.target.realm != self.service.realm
-            || !grant.routes.contains(&request.route)
-        {
-            return Err(ActrError::PermissionDenied(
-                "unauthorized OCI dependency route".into(),
-            ));
-        }
-        let effective =
-            host_call_timeout(business_deadline, request.timeout_ms).ok_or(ActrError::TimedOut)?;
-        let timeout_ms = i64::try_from(effective.as_millis())
-            .unwrap_or(i64::MAX)
-            .max(1);
-        let response = timeout(
-            effective,
-            ctx.call_raw(
-                &grant.target,
-                &request.route,
-                bytes::Bytes::from(request.payload),
-                timeout_ms,
-            ),
-        )
-        .await
-        .map_err(|_| ActrError::TimedOut)??;
-        if response.len() > HOST_CALL_RESPONSE_LIMIT {
-            return Err(ActrError::PermissionDenied(
-                "OCI Actr response exceeds its limit".into(),
-            ));
-        }
-        Ok(response.to_vec())
-    }
-
-    async fn invoke(
-        &mut self,
-        kind: InvocationKind,
-        envelope: Option<RpcEnvelope>,
-        caller: ActrId,
-        measured: Option<([u8; 32], u64)>,
-    ) -> ActrResult<Vec<u8>> {
-        let request_id = envelope
-            .as_ref()
-            .map_or_else(|| self.sequence.to_string(), |e| e.request_id.clone());
-        let expects_response = envelope
-            .as_ref()
-            .is_none_or(|e| e.direction != Some(Direction::Tell as i32));
-        let frame = Body::Invoke(Invocation {
-            kind: kind as i32,
-            caller: Some(caller),
+        cmd_permit.send(SubmitInvoke {
+            caller: caller.clone(),
             envelope,
-            token: Uuid::new_v4().as_bytes().to_vec(),
             request_id: request_id.clone(),
             expects_response,
-            observation: None,
-            measured_channel: measured.map(|(id, _)| id.to_vec()).unwrap_or_default(),
-            measured_until_ms: measured.map_or(0, |(_, until)| until),
+            measured: (binding, claims.not_after_ms),
+            sent_flag: Arc::clone(&sent_flag),
+            reply_tx,
+            host_req_tx,
+            caller_drop_rx,
         });
-        match self.exchange(frame).await {
-            Ok(Body::InvokeResult(reply)) if reply.outcome.is_some() => reply.into_actr_result(),
-            _ => {
-                self.connection = None;
-                if kind == InvocationKind::Dispatch {
+
+        enum CallerExit {
+            Reply(ActrResult<Vec<u8>>),
+            TransportClosed,
+            TimedOut,
+            AuthWithdrawn,
+        }
+
+        let exit = {
+            let mut host_calls = FuturesUnordered::new();
+            let mut host_req_open = true;
+            loop {
+                // Re-verify the caller's authenticated channel and SessionGate
+                // on every wake so peer disconnect or revocation stops delivery
+                // and blocks any further HostRequests immediately.
+                let deadline = match check_auth(&mut permit) {
+                    Ok(deadline) => deadline,
+                    Err(_) => break CallerExit::AuthWithdrawn,
+                };
+                let auth_wait = Duration::from_millis(deadline.saturating_sub(now_ms()).min(100));
+                if auth_wait.is_zero() {
+                    break CallerExit::AuthWithdrawn;
+                }
+                let business_wait = business_deadline
+                    .saturating_duration_since(actr_framework::ReplyDeadline::now());
+                if business_wait.is_zero() {
+                    break CallerExit::TimedOut;
+                }
+                let wait = auth_wait.min(business_wait);
+                tokio::select! {
+                    biased;
+                    changed = permit.changed.changed() => {
+                        if changed.is_err() {
+                            break CallerExit::AuthWithdrawn;
+                        }
+                    }
+                    _ = crate::timer::sleep(crate::timer::ids::PEER_RPC_AUTHORIZATION_RECHECK, wait) => {}
+                    Some((host_reply, call_result)) = host_calls.next(), if !host_calls.is_empty() => {
+                        let host_reply: oneshot::Sender<ActrResult<Vec<u8>>> = host_reply;
+                        if check_auth(&mut permit).is_err() {
+                            break CallerExit::AuthWithdrawn;
+                        }
+                        if business_deadline <= actr_framework::ReplyDeadline::now() {
+                            break CallerExit::TimedOut;
+                        }
+                        let _ = host_reply.send(call_result);
+                    }
+                    msg = host_req_rx.recv(), if host_req_open => {
+                        match msg {
+                            Some(HostCallMessage { request: host_req, reply: host_reply }) => {
+                                if check_auth(&mut permit).is_err() {
+                                    break CallerExit::AuthWithdrawn;
+                                }
+                                if business_deadline <= actr_framework::ReplyDeadline::now() {
+                                    break CallerExit::TimedOut;
+                                }
+                                let service_ref = &self.inner.service;
+                                let deps_ref = &self.inner.dependencies;
+                                host_calls.push(async move {
+                                    let res = execute_host_call(
+                                        service_ref,
+                                        deps_ref,
+                                        host_req,
+                                        ctx,
+                                        business_deadline,
+                                    )
+                                    .await;
+                                    (host_reply, res)
+                                });
+                            }
+                            None => host_req_open = false,
+                        }
+                    }
+                    reply = &mut reply_rx => {
+                        match reply {
+                            Ok(guest_result) => {
+                                if check_auth(&mut permit).is_err() {
+                                    break CallerExit::AuthWithdrawn;
+                                }
+                                if business_deadline <= actr_framework::ReplyDeadline::now() {
+                                    break CallerExit::TimedOut;
+                                }
+                                break CallerExit::Reply(guest_result);
+                            }
+                            Err(_) => {
+                                if check_auth(&mut permit).is_err() {
+                                    break CallerExit::AuthWithdrawn;
+                                }
+                                break CallerExit::TransportClosed;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        let was_sent = sent_flag.load(Ordering::Acquire);
+        match exit {
+            CallerExit::Reply(reply) => reply,
+            CallerExit::TimedOut => {
+                if was_sent {
+                    Err(ActrError::DeliveryUncertain {
+                        operation_id: request_id,
+                        cause: "external OCI Guest did not respond before deadline".into(),
+                    })
+                } else {
+                    Err(ActrError::TimedOut)
+                }
+            }
+            CallerExit::AuthWithdrawn => {
+                if was_sent {
+                    Err(ActrError::DeliveryUncertain {
+                        operation_id: request_id,
+                        cause: "external OCI authorization was withdrawn during delivery".into(),
+                    })
+                } else {
+                    Err(denied())
+                }
+            }
+            CallerExit::TransportClosed => {
+                if was_sent {
                     Err(ActrError::DeliveryUncertain {
                         operation_id: request_id,
                         cause: "external OCI Guest did not confirm delivery".into(),
                     })
                 } else {
-                    Err(invalid())
+                    Err(ActrError::Unavailable(
+                        "external OCI Guest is closed".into(),
+                    ))
                 }
             }
         }
     }
-    async fn exchange(&mut self, body: Body) -> ActrResult<Body> {
-        let mut conn = self
-            .connection
-            .take()
-            .ok_or_else(|| ActrError::Unavailable("external OCI Guest is closed".into()))?;
-        let request = Frame {
-            session: self.token.clone(),
-            sequence: self.sequence,
-            body: Some(body),
+}
+
+struct DriverConfig {
+    stream: UnixStream,
+    token: Vec<u8>,
+    next_sequence: u64,
+    max_inflight: usize,
+    drain_timeout: Duration,
+    gate: Arc<SessionGate>,
+    gate_changed: watch::Receiver<()>,
+    cmd_rx: mpsc::Receiver<SubmitInvoke>,
+    closed: Arc<AtomicBool>,
+    shutdown: CancellationToken,
+}
+
+type CallerClosedFut = Pin<Box<dyn Future<Output = u64> + Send>>;
+type HostReplyFut = Pin<
+    Box<
+        dyn Future<
+                Output = (
+                    u64,
+                    u64,
+                    Result<ActrResult<Vec<u8>>, oneshot::error::RecvError>,
+                ),
+            > + Send,
+    >,
+>;
+
+struct DriverState {
+    token: Vec<u8>,
+    next_sequence: u64,
+    max_inflight: usize,
+    drain_timeout: Duration,
+    gate: Arc<SessionGate>,
+    write_tx: mpsc::Sender<Frame>,
+    inflight: HashMap<u64, InflightEntry>,
+    token_to_seq: HashMap<Vec<u8>, u64>,
+    pending_queue: VecDeque<SubmitInvoke>,
+    last_guest_sequence: Option<u64>,
+    caller_closed: FuturesUnordered<CallerClosedFut>,
+    pending_host_replies: FuturesUnordered<HostReplyFut>,
+}
+
+impl DriverState {
+    fn enqueue_frame(&self, frame: Frame) -> bool {
+        self.write_tx.try_send(frame).is_ok()
+    }
+
+    fn dispatch_pending(&mut self) -> bool {
+        while self.inflight.len() < self.max_inflight {
+            let Some(item) = self.pending_queue.pop_front() else {
+                break;
+            };
+            if item.reply_tx.is_closed() {
+                continue;
+            }
+            if matches!(self.gate.global_status(now_ms()), GlobalGateStatus::Revoked) {
+                return false;
+            }
+            let inv_seq = self.next_sequence;
+            let Some(next) = self.next_sequence.checked_add(1) else {
+                return false;
+            };
+            self.next_sequence = next;
+            let inv_token = Uuid::new_v4().as_bytes().to_vec();
+            let frame = Frame {
+                session: self.token.clone(),
+                sequence: inv_seq,
+                body: Some(Body::Invoke(Invocation {
+                    kind: InvocationKind::Dispatch as i32,
+                    caller: Some(item.caller),
+                    envelope: Some(item.envelope),
+                    token: inv_token.clone(),
+                    request_id: item.request_id,
+                    expects_response: item.expects_response,
+                    observation: None,
+                    measured_channel: item.measured.0.to_vec(),
+                    measured_until_ms: item.measured.1,
+                })),
+            };
+            item.sent_flag.store(true, Ordering::Release);
+            if !self.enqueue_frame(frame) {
+                return false;
+            }
+            self.token_to_seq.insert(inv_token.clone(), inv_seq);
+            self.inflight.insert(
+                inv_seq,
+                InflightEntry {
+                    token: inv_token,
+                    state: InflightState::Active {
+                        reply_tx: item.reply_tx,
+                        host_req_tx: item.host_req_tx,
+                    },
+                },
+            );
+            let drop_rx = item.caller_drop_rx;
+            self.caller_closed.push(Box::pin(async move {
+                let _ = drop_rx.await;
+                inv_seq
+            }));
+        }
+        true
+    }
+
+    fn handle_guest_frame(&mut self, frame: Frame) -> bool {
+        if frame.session != self.token {
+            return false;
+        }
+        let Some(body) = frame.body else {
+            return false;
         };
-        let reply = async {
-            conn.write_frame(&request, Duration::from_secs(30)).await?;
-            timeout(Duration::from_secs(30), conn.read_frame())
-                .await
-                .map_err(|_| ActrError::TimedOut)?
+        match body {
+            Body::InvokeResult(result) if result.outcome.is_some() => {
+                let Some(entry) = self.inflight.remove(&frame.sequence) else {
+                    return false;
+                };
+                self.token_to_seq.remove(&entry.token);
+                if let InflightState::Active { reply_tx, .. } = entry.state {
+                    let _ = reply_tx.send(result.into_actr_result());
+                }
+                self.dispatch_pending()
+            }
+            Body::HostRequest(host_req) => {
+                if self
+                    .last_guest_sequence
+                    .is_some_and(|prev| frame.sequence <= prev)
+                {
+                    return false;
+                }
+                self.last_guest_sequence = Some(frame.sequence);
+                if host_req.operation() != HostOperation::Call {
+                    return false;
+                }
+                let Some(&inv_seq) = self.token_to_seq.get(&host_req.token) else {
+                    return false;
+                };
+                let Some(entry) = self.inflight.get_mut(&inv_seq) else {
+                    return false;
+                };
+                match &entry.state {
+                    InflightState::Abandoned { .. } => {
+                        self.send_abandoned_host_result(frame.sequence)
+                    }
+                    InflightState::Active {
+                        reply_tx,
+                        host_req_tx,
+                    } => {
+                        if reply_tx.is_closed() {
+                            entry.mark_abandoned(self.drain_timeout);
+                            return self.send_abandoned_host_result(frame.sequence);
+                        }
+                        let (reply_tx, reply_rx) = oneshot::channel();
+                        match host_req_tx.try_send(HostCallMessage {
+                            request: host_req,
+                            reply: reply_tx,
+                        }) {
+                            Ok(()) => {
+                                let host_seq = frame.sequence;
+                                self.pending_host_replies.push(Box::pin(async move {
+                                    (host_seq, inv_seq, reply_rx.await)
+                                }));
+                                true
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => {
+                                entry.mark_abandoned(self.drain_timeout);
+                                self.send_abandoned_host_result(frame.sequence)
+                            }
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                // Guest exceeded MAX_HOST_REQUESTS for this invocation.
+                                false
+                            }
+                        }
+                    }
+                }
+            }
+            _ => false,
         }
-        .await?;
-        if reply.session != request.session || reply.sequence != request.sequence {
-            return Err(invalid());
+    }
+
+    fn send_abandoned_host_result(&self, host_seq: u64) -> bool {
+        self.enqueue_frame(Frame {
+            session: self.token.clone(),
+            sequence: host_seq,
+            body: Some(Body::HostResult(Err(abandoned_host_error()).into())),
+        })
+    }
+
+    fn nearest_drain_deadline(&self) -> Option<Instant> {
+        self.inflight
+            .values()
+            .filter_map(|entry| match entry.state {
+                InflightState::Abandoned { drain_deadline } => Some(drain_deadline),
+                InflightState::Active { .. } => None,
+            })
+            .min()
+    }
+}
+
+async fn run_driver(config: DriverConfig) {
+    let DriverConfig {
+        stream,
+        token,
+        next_sequence,
+        max_inflight,
+        drain_timeout,
+        gate,
+        mut gate_changed,
+        mut cmd_rx,
+        closed,
+        shutdown,
+    } = config;
+
+    let (mut read_half, mut write_half) = stream.into_split();
+    let reader_cap = max_inflight
+        .saturating_add(oci::MAX_HOST_REQUESTS)
+        .saturating_add(8);
+    let writer_cap = max_inflight
+        .saturating_add(oci::MAX_HOST_REQUESTS.saturating_mul(4))
+        .saturating_add(32);
+
+    let (reader_tx, mut reader_rx) = mpsc::channel::<io::Result<Frame>>(reader_cap);
+    let reader_task = tokio::spawn(async move {
+        loop {
+            let frame = oci::read_frame(&mut read_half).await;
+            let stop = frame.is_err();
+            if reader_tx.send(frame).await.is_err() || stop {
+                break;
+            }
         }
-        let result = reply.body.ok_or_else(invalid)?;
-        self.sequence = self.sequence.checked_add(1).ok_or_else(invalid)?;
-        self.connection = Some(conn);
-        Ok(result)
+    });
+
+    let (write_tx, mut write_rx) = mpsc::channel::<Frame>(writer_cap);
+    let (write_err_tx, mut write_err_rx) = oneshot::channel::<()>();
+    let writer_task = tokio::spawn(async move {
+        while let Some(frame) = write_rx.recv().await {
+            let res = crate::timer::timeout(
+                crate::timer::ids::OCI_EXTERNAL_IPC_IO,
+                IO_TIMEOUT,
+                oci::write_frame(&mut write_half, &frame),
+            )
+            .await;
+            if !matches!(res, Ok(Ok(()))) {
+                let _ = write_err_tx.send(());
+                break;
+            }
+        }
+    });
+
+    let _cleanup = DriverCleanup {
+        closed,
+        reader_task,
+        writer_task,
+    };
+
+    let mut state = DriverState {
+        token,
+        next_sequence,
+        max_inflight,
+        drain_timeout,
+        gate,
+        write_tx,
+        inflight: HashMap::new(),
+        token_to_seq: HashMap::new(),
+        pending_queue: VecDeque::new(),
+        last_guest_sequence: None,
+        caller_closed: FuturesUnordered::new(),
+        pending_host_replies: FuturesUnordered::new(),
+    };
+
+    loop {
+        let gate_wait = match state.gate.global_status(now_ms()) {
+            GlobalGateStatus::Revoked => break,
+            GlobalGateStatus::Open(None) => None,
+            GlobalGateStatus::Open(Some(deadline_ms)) => {
+                let remaining = deadline_ms.saturating_sub(now_ms()).max(1);
+                Some(Duration::from_millis(remaining).min(GATE_EXPIRY_MAX_TICK))
+            }
+        };
+
+        if state.pending_queue.len() >= MAX_PENDING_QUEUE {
+            state
+                .pending_queue
+                .retain(|queued| !queued.reply_tx.is_closed());
+        }
+
+        let drain_deadline = state.nearest_drain_deadline();
+        if drain_deadline.is_some_and(|deadline| deadline <= Instant::now()) {
+            break;
+        }
+
+        let gate_sleep = async {
+            match gate_wait {
+                Some(wait) => {
+                    crate::timer::sleep(crate::timer::ids::OCI_EXTERNAL_GATE_EXPIRY, wait).await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let drain_sleep = async {
+            match drain_deadline {
+                Some(deadline) => {
+                    crate::timer::sleep_until(
+                        crate::timer::ids::OCI_EXTERNAL_DRAIN_TIMEOUT,
+                        deadline,
+                    )
+                    .await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => break,
+            changed = gate_changed.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+            }
+            _ = gate_sleep => {}
+            _ = &mut write_err_rx => break,
+            _ = drain_sleep => break,
+            Some(inv_seq) = state.caller_closed.next(), if !state.caller_closed.is_empty() => {
+                if let Some(entry) = state.inflight.get_mut(&inv_seq) {
+                    entry.mark_abandoned(state.drain_timeout);
+                }
+            }
+            Some((host_seq, inv_seq, outcome)) = state.pending_host_replies.next(), if !state.pending_host_replies.is_empty() => {
+                if let Some(entry) = state.inflight.get_mut(&inv_seq) {
+                    let result = match outcome {
+                        Ok(call_result) => call_result,
+                        Err(_) => {
+                            entry.mark_abandoned(state.drain_timeout);
+                            Err(abandoned_host_error())
+                        }
+                    };
+                    let frame = Frame {
+                        session: state.token.clone(),
+                        sequence: host_seq,
+                        body: Some(Body::HostResult(result.into())),
+                    };
+                    if !state.enqueue_frame(frame) {
+                        break;
+                    }
+                }
+            }
+            incoming = reader_rx.recv() => {
+                let Some(Ok(frame)) = incoming else {
+                    break;
+                };
+                if !state.handle_guest_frame(frame) {
+                    break;
+                }
+            }
+            cmd = cmd_rx.recv(), if state.pending_queue.len() < MAX_PENDING_QUEUE => {
+                let Some(submit) = cmd else {
+                    break;
+                };
+                if submit.reply_tx.is_closed() {
+                    continue;
+                }
+                if state.pending_queue.len() >= 64 {
+                    state.pending_queue.retain(|queued| !queued.reply_tx.is_closed());
+                }
+                state.pending_queue.push_back(submit);
+                if !state.dispatch_pending() {
+                    break;
+                }
+            }
+        }
     }
 }
 

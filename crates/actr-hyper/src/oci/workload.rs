@@ -747,6 +747,7 @@ impl Session {
                 minor: wire::MINOR,
                 actr: Some(actr),
                 capabilities: capabilities.clone(),
+                max_inflight: 0,
             };
             let frame = wire::Frame {
                 session: token.clone(),

@@ -209,6 +209,32 @@ timer_inventory! {
         success: "matching shutdown acknowledgement", interrupt: "Guest exit or teardown cancellation",
         expiry: "return a shutdown timeout", reset: "next operation only", external: false
     },
+    OCI_EXTERNAL_IPC_IO => {
+        id: "oci.external.ipc_io", owner: "oci_external", category: FailureDeadline,
+        duration: "30s", arm: "perform a startup handshake exchange or write an OCI IPC frame",
+        success: "frame read or write completes", interrupt: "gate revocation or driver shutdown",
+        expiry: "close the external OCI Guest transport fail-closed", reset: "next frame only", external: false
+    },
+    OCI_EXTERNAL_DRAIN_TIMEOUT => {
+        id: "oci.external.drain_timeout", owner: "oci_external", category: FailureDeadline,
+        duration: "DRAIN_TIMEOUT (35s)", arm: "an in-flight external OCI invocation is abandoned by its caller",
+        success: "Guest returns the abandoned InvokeResult", interrupt: "gate revocation or driver shutdown",
+        expiry: "close the stalled external OCI Guest socket", reset: "next abandoned invocation", external: false
+    },
+    OCI_EXTERNAL_GATE_EXPIRY => {
+        id: "oci.external.gate_expiry", owner: "oci_external", category: FailureDeadline,
+        duration: "remaining global SessionGate admission or report lifetime (capped to 1s ticks)",
+        arm: "an external OCI SessionGate has an active admission or report deadline",
+        success: "admission or report deadline is renewed", interrupt: "gate change notification or driver shutdown",
+        expiry: "recheck global gate status and close the Guest socket on expiry", reset: "each tick or renewal", external: false
+    },
+    OCI_EXTERNAL_HOST_CALL => {
+        id: "oci.external.host_call", owner: "oci_external", category: FailureDeadline,
+        duration: "clamped remaining business deadline (up to 30s)",
+        arm: "forward an authorized HostRequest dependency call on the caller task",
+        success: "dependency call completes within budget", interrupt: "caller auth withdrawal or business deadline",
+        expiry: "return TimedOut to the Guest before the caller deadline expires", reset: "next HostRequest only", external: false
+    },
     WASM_RECOVERY_REPLY_DRAIN => {
         id: "wasm.node.recovery_reply_drain", owner: "node", category: FailureDeadline,
         duration: "5s", arm: "replacement Guest initialization fails and request intake closes",

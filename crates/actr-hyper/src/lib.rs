@@ -272,6 +272,8 @@ pub use observability::{ObservabilityGuard, init_observability};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use actr_ref::ActrRef;
+#[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+pub use actr_ref::VerifierState;
 // Runtime core structures
 #[cfg(not(target_arch = "wasm32"))]
 pub use lifecycle::{

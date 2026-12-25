@@ -413,10 +413,35 @@ impl Client {
     }
 
     #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn report_state(
+        &self,
+        actor: &str,
+        generation: u64,
+    ) -> crate::actr_ref::VerifierState {
+        let Ok(report) = self.last_report.lock() else {
+            return crate::actr_ref::VerifierState::Invalid;
+        };
+        let Some((id, expires, issued_generation)) = report.as_ref() else {
+            return crate::actr_ref::VerifierState::Transient;
+        };
+        let now = now_ms();
+        if id != actor || now >= *expires || generation < *issued_generation {
+            return crate::actr_ref::VerifierState::Invalid;
+        }
+        if generation > *issued_generation {
+            return crate::actr_ref::VerifierState::Transient;
+        }
+        crate::actr_ref::VerifierState::Active(*expires)
+    }
+
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn report_deadline(&self, actor: &str, generation: u64) -> Option<u64> {
-        let report = self.last_report.lock().ok()?;
-        let (id, expires, issued_generation) = report.as_ref()?;
-        (id == actor && generation == *issued_generation && now_ms() < *expires).then_some(*expires)
+        match self.report_state(actor, generation) {
+            crate::actr_ref::VerifierState::Active(expires) => Some(expires),
+            crate::actr_ref::VerifierState::Transient | crate::actr_ref::VerifierState::Invalid => {
+                None
+            }
+        }
     }
 
     fn check_current(&self, state: &ActrStateRef, issued: u64) -> Result<(), VerifierError> {

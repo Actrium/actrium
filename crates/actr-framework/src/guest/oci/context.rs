@@ -45,13 +45,9 @@ impl GuestContext {
         if !settling && !self.active.load(Ordering::Acquire) {
             return Err(invocation_ended());
         }
-        // Reserve space for cleanup before assigning a sequence, so it stays
-        // ordered with other requests even when the write queue is full.
-        let reserved = if settling {
-            Some(self.port.send.reserve().await.map_err(|_| disconnected())?)
-        } else {
-            None
-        };
+        // Always reserve write-queue capacity before taking the sequence lock so
+        // concurrent InvokeResult bursts can never cause a try_send overflow.
+        let reserved = self.port.send.reserve().await.map_err(|_| disconnected())?;
         request.token.clone_from(&self.token);
         request.operation = operation as i32;
         let receive = {

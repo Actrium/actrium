@@ -37,9 +37,19 @@ struct Admission {
 #[derive(Default)]
 struct State {
     admission: Option<Admission>,
+    previous_admission: Option<Admission>,
     issued: BTreeSet<Id>,
     report_deadline: Option<u64>,
     closed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GlobalGateStatus {
+    /// Gate is open. When `Some(deadline_ms)`, that is the earliest installed
+    /// admission or report deadline to monitor for global expiration.
+    Open(Option<u64>),
+    /// Gate is closed or an installed admission/report deadline has expired.
+    Revoked,
 }
 
 /// A service-local gate updated only by the trusted Runtime controller.
@@ -69,11 +79,21 @@ pub(super) fn denied() -> ActrError {
 
 impl State {
     fn deadline(&self, claims: &Claims, now: u64) -> ActrResult<u64> {
-        let admission = self.admission.as_ref().ok_or_else(denied)?;
+        let current = self.admission.as_ref().ok_or_else(denied)?;
         let report = self.report_deadline.ok_or_else(denied)?;
-        if self.closed
-            || admission.until <= now
-            || report <= now
+        if self.closed || current.until <= now || report <= now {
+            return Err(denied());
+        }
+        let admission = if claims.admission.as_slice() == current.id.as_slice() {
+            current
+        } else if let Some(previous) = self.previous_admission.as_ref()
+            && claims.admission.as_slice() == previous.id.as_slice()
+        {
+            previous
+        } else {
+            return Err(denied());
+        };
+        if admission.until <= now
             || claims.not_after_ms <= now
             || claims.not_after_ms > admission.until
             || claims.issued_at_ms == 0
@@ -81,7 +101,6 @@ impl State {
             || claims.not_after_ms - claims.issued_at_ms > actr_protocol::verifier::rpc::MAX_TTL_MS
             || !claims.measured
             || claims.instance != admission.instance.to_string()
-            || claims.admission.as_slice() != admission.id.as_slice()
             || claims.launch_digest.as_slice() != admission.launch_digest.as_slice()
             || claims.lease_generation != admission.lease_generation
         {
@@ -129,13 +148,14 @@ impl SessionGate {
                     && old.lease_generation == lease_generation => {}
             _ => return Err(denied()),
         }
-        state.admission = Some(Admission {
+        let previous_admission = state.admission.replace(Admission {
             instance,
             launch_digest,
             id,
             lease_generation,
             until: expires_ms,
         });
+        state.previous_admission = previous_admission;
         state.issued.insert(id);
         self.changed.send_replace(());
         Ok(())
@@ -168,9 +188,37 @@ impl SessionGate {
         if !state.closed {
             state.closed = true;
             state.admission = None;
+            state.previous_admission = None;
             self.changed.send_replace(());
         }
         Ok(())
+    }
+
+    pub(super) fn subscribe(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
+    pub(super) fn global_status(&self, now: u64) -> GlobalGateStatus {
+        let Ok(state) = self.state.lock() else {
+            return GlobalGateStatus::Revoked;
+        };
+        if state.closed {
+            return GlobalGateStatus::Revoked;
+        }
+        let mut earliest: Option<u64> = None;
+        if let Some(admission) = &state.admission {
+            if admission.until <= now {
+                return GlobalGateStatus::Revoked;
+            }
+            earliest = Some(admission.until);
+        }
+        if let Some(report) = state.report_deadline {
+            if report <= now {
+                return GlobalGateStatus::Revoked;
+            }
+            earliest = Some(earliest.map_or(report, |e| e.min(report)));
+        }
+        GlobalGateStatus::Open(earliest)
     }
 
     /// The caller must first authenticate `claims` against the actual channel.
@@ -403,7 +451,8 @@ mod tests {
         );
         gate.admit(instance, [3; 32], [5; 16], Some([2; 16]), now + 40_000, 4)
             .unwrap();
-        assert!(gate.check(&mut permit, &claims).is_err());
+        // Chained renewal keeps the previous admission valid for in-flight RPCs until its own expiry.
+        assert_eq!(gate.check(&mut permit, &claims).unwrap(), now + 4_000);
         assert!(
             gate.admit(instance, [3; 32], [2; 16], Some([5; 16]), now + 50_000, 4)
                 .is_err()
@@ -412,12 +461,102 @@ mod tests {
         gate.set_report_deadline(now + 35_000).unwrap();
         gate.close().unwrap();
         gate.close().unwrap();
+        assert!(gate.check(&mut permit, &claims).is_err());
         assert!(
             gate.admit(instance, [3; 32], [6; 16], Some([5; 16]), now + 50_000, 4)
                 .is_err()
         );
         assert!(gate.set_report_deadline(now + 45_000).is_err());
         assert!(gate.begin(&env, &claims).is_err());
+    }
+
+    #[test]
+    fn chained_renewal_overlap_expires_at_old_until_and_evicts_older_generations() {
+        let gate = SessionGate::default();
+        let now = now_ms();
+        let (instance, claims_v1, env) = fixture(now);
+        gate.admit(instance, [3; 32], [2; 16], None, now + 30_000, 4)
+            .unwrap();
+        gate.set_report_deadline(now + 50_000).unwrap();
+        let mut permit_v1 = gate.begin(&env, &claims_v1).unwrap();
+
+        // Advance chain A1 -> A2.
+        gate.admit(instance, [3; 32], [5; 16], Some([2; 16]), now + 40_000, 4)
+            .unwrap();
+        let claims_v2 = Claims {
+            admission: vec![5; 16],
+            ..claims_v1.clone()
+        };
+        let mut permit_v2 = gate.begin(&env, &claims_v2).unwrap();
+        assert_eq!(gate.check(&mut permit_v1, &claims_v1).unwrap(), now + 4_000);
+        assert_eq!(gate.check(&mut permit_v2, &claims_v2).unwrap(), now + 4_000);
+
+        // Old admission expires cleanly at old.until while the new admission remains valid.
+        {
+            let state = gate.state.lock().unwrap();
+            let late_v1 = Claims {
+                issued_at_ms: now + 28_000,
+                not_after_ms: now + 30_000,
+                ..claims_v1.clone()
+            };
+            assert_eq!(
+                state.deadline(&late_v1, now + 29_999).unwrap(),
+                now + 30_000
+            );
+            assert!(state.deadline(&late_v1, now + 30_000).is_err());
+            let late_v2 = Claims {
+                issued_at_ms: now + 28_000,
+                not_after_ms: now + 32_000,
+                ..claims_v2.clone()
+            };
+            assert_eq!(
+                state.deadline(&late_v2, now + 30_000).unwrap(),
+                now + 32_000
+            );
+        }
+
+        // Advancing chain A2 -> A3 evicts A1 from previous_admission while retaining A2.
+        gate.admit(instance, [3; 32], [6; 16], Some([5; 16]), now + 50_000, 4)
+            .unwrap();
+        assert!(gate.check(&mut permit_v1, &claims_v1).is_err());
+        assert_eq!(gate.check(&mut permit_v2, &claims_v2).unwrap(), now + 4_000);
+
+        // Closing immediately revokes both current and previous admissions.
+        gate.close().unwrap();
+        assert!(gate.check(&mut permit_v2, &claims_v2).is_err());
+        assert_eq!(gate.global_status(now), GlobalGateStatus::Revoked);
+    }
+
+    #[test]
+    fn global_status_tracks_open_expiry_and_close() {
+        let gate = SessionGate::default();
+        let now = now_ms();
+        let (instance, _, _) = fixture(now);
+        assert_eq!(gate.global_status(now), GlobalGateStatus::Open(None));
+
+        gate.admit(instance, [3; 32], [2; 16], None, now + 30_000, 4)
+            .unwrap();
+        assert_eq!(
+            gate.global_status(now),
+            GlobalGateStatus::Open(Some(now + 30_000))
+        );
+
+        gate.set_report_deadline(now + 20_000).unwrap();
+        assert_eq!(
+            gate.global_status(now),
+            GlobalGateStatus::Open(Some(now + 20_000))
+        );
+        assert_eq!(gate.global_status(now + 20_000), GlobalGateStatus::Revoked);
+
+        gate.set_report_deadline(now + 35_000).unwrap();
+        assert_eq!(
+            gate.global_status(now),
+            GlobalGateStatus::Open(Some(now + 30_000))
+        );
+        assert_eq!(gate.global_status(now + 30_000), GlobalGateStatus::Revoked);
+
+        gate.close().unwrap();
+        assert_eq!(gate.global_status(now), GlobalGateStatus::Revoked);
     }
 
     #[test]
