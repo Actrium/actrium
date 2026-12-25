@@ -96,7 +96,7 @@ final class ExpoSpeechRecognitionLifecycleTests: XCTestCase {
     func testInvalidationSerializesInFlightRecognitionResultsAndDropsLateCallbacks() {
         let iterations = 40
         for iteration in 0..<iterations {
-            let module = ExpoSpeechRecognitionTesting.makeModule()
+            let module = ExpoSpeechRecognitionTestHandle()
             let trackingLock = NSLock()
             var invalidated = false
             var eventsBeforeInvalidate = 0

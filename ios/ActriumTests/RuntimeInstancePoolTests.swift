@@ -10,7 +10,11 @@ final class RuntimeInstancePoolTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        pool = RuntimeInstancePool(observeMemoryWarnings: false, scheduleWatchdogs: false)
+        pool = RuntimeInstancePool(
+            observeMemoryWarnings: false,
+            observeApplicationLifecycle: false,
+            scheduleWatchdogs: false
+        )
     }
 
     override func tearDown() {
@@ -220,6 +224,7 @@ final class RuntimeInstancePoolTests: XCTestCase {
         RuntimeInstancePool(
             maxContentInstances: cap,
             observeMemoryWarnings: false,
+            observeApplicationLifecycle: false,
             scheduleWatchdogs: false
         )
     }
@@ -343,6 +348,7 @@ final class RuntimeInstancePoolTests: XCTestCase {
     private func makeWatchdogPool(now: @escaping () -> TimeInterval) -> RuntimeInstancePool {
         RuntimeInstancePool(
             observeMemoryWarnings: false,
+            observeApplicationLifecycle: false,
             scheduleWatchdogs: false,
             now: now
         )
@@ -436,5 +442,83 @@ final class RuntimeInstancePoolTests: XCTestCase {
         XCTAssertFalse(pool.hasInstance(forCanonical: "script.idle-timeout"))
         XCTAssertEqual(pool.rebuildGeneration(for: "script.idle-timeout"), 0)
         XCTAssertNil(pool.fingerprint(for: tab))
+    }
+
+    func testSuspendedWatchdogsDoNotExpireInstancesInBackground() {
+        var uptime: TimeInterval = 0
+        let pool = makeWatchdogPool(now: { uptime })
+        let systemTab = UUID()
+        let guestTab = UUID()
+        let systemInstance = pool.instance(for: systemTab, fingerprint: "system.history")
+        let guestInstance = pool.instance(for: guestTab, fingerprint: "script.guest")
+        pool.recordHeartbeat(for: "system.*", instance: systemInstance, at: 1)
+        pool.recordHeartbeat(for: "script.guest", instance: guestInstance, at: 1)
+
+        pool.suspendWatchdogs()
+        XCTAssertTrue(pool.isWatchdogSuspended)
+
+        // Simulate >8.5 minutes in background (Role: Non UI) while RCTTiming pauses JS timers.
+        uptime = 520
+        pool.checkWatchdogs(now: uptime)
+
+        XCTAssertFalse(systemInstance.isDestroyed)
+        XCTAssertFalse(guestInstance.isDestroyed)
+        XCTAssertTrue(pool.hasInstance(forCanonical: "system.*"))
+        XCTAssertTrue(pool.hasInstance(forCanonical: "script.guest"))
+        XCTAssertEqual(pool.rebuildGeneration(for: "system.history"), 0)
+        XCTAssertEqual(pool.rebuildGeneration(for: "script.guest"), 0)
+    }
+
+    func testResumingWatchdogsRefreshesDeadlinesForStartedAndStartingInstances() {
+        var uptime: TimeInterval = 0
+        let pool = makeWatchdogPool(now: { uptime })
+        let startedTab = UUID()
+        let startingTab = UUID()
+        let started = pool.instance(for: startedTab, fingerprint: "script.started")
+        let starting = pool.instance(for: startingTab, fingerprint: "script.starting")
+        pool.recordHeartbeat(for: "script.started", instance: started, at: 2)
+
+        pool.suspendWatchdogs()
+        uptime = 500
+        pool.resumeWatchdogs(at: uptime)
+        XCTAssertFalse(pool.isWatchdogSuspended)
+        XCTAssertEqual(started.watchdogDeadlineUptime, 505)
+        XCTAssertEqual(starting.watchdogDeadlineUptime, 510)
+
+        pool.checkWatchdogs(now: 504.999)
+        XCTAssertTrue(pool.hasInstance(forCanonical: "script.started"))
+        XCTAssertTrue(pool.hasInstance(forCanonical: "script.starting"))
+
+        pool.checkWatchdogs(now: 505)
+        XCTAssertFalse(pool.hasInstance(forCanonical: "script.started"))
+        XCTAssertTrue(pool.hasInstance(forCanonical: "script.starting"))
+
+        pool.checkWatchdogs(now: 510)
+        XCTAssertFalse(pool.hasInstance(forCanonical: "script.starting"))
+    }
+
+    func testApplicationLifecycleNotificationsSuspendAndResumeWatchdogs() {
+        var uptime: TimeInterval = 10
+        let pool = RuntimeInstancePool(
+            observeMemoryWarnings: false,
+            observeApplicationLifecycle: true,
+            initiallySuspended: false,
+            scheduleWatchdogs: false,
+            now: { uptime }
+        )
+        let tab = UUID()
+        let instance = pool.instance(for: tab, fingerprint: "script.lifecycle")
+        pool.recordHeartbeat(for: "script.lifecycle", instance: instance, at: 11)
+
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        XCTAssertTrue(pool.isWatchdogSuspended)
+
+        uptime = 100
+        pool.checkWatchdogs(now: uptime)
+        XCTAssertFalse(instance.isDestroyed)
+
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertFalse(pool.isWatchdogSuspended)
+        XCTAssertEqual(instance.watchdogDeadlineUptime, 105)
     }
 }
