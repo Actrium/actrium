@@ -35,7 +35,12 @@ import {
   contract, type FileExportSaveInput, type FileExportSaveOutput, type FileImportPickInput, type FileImportPickOutput,
 } from './contract';
 import { createHostModules, type ActrCall } from './host-modules';
-import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
+import {
+  createGuestMenuComponents,
+  GuestColorSchemeContext,
+  guestMenuNames,
+  inferGuestSurfaceColorScheme,
+} from './guest-menu';
 import { runWithRendererActivity } from './renderer-activity';
 import { GuestTTS, type GuestTTSBridge } from './guest-tts';
 import { guestImage } from './GuestFileImage';
@@ -887,6 +892,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
 
   const guestHandlesVertical = React.isValidElement<{ handlesVerticalSafeArea?: boolean }>(content)
     && content.props.handlesVerticalSafeArea === true;
+  const guestSurfaceColorScheme = inferGuestSurfaceColorScheme(content) ?? colorScheme;
   const hostInsets = guestHandlesVertical ? { ...safeArea, top: 0, bottom: 0 } : safeArea;
   const body = (
     <ScrollRecoveryProvider
@@ -897,40 +903,42 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       scrollViewComponent={NativeScrollView}
       reportViewState={reportTabViewState}
     >
-      <>
-        <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(hostInsets) }}>
-          {content ?? (
-            <NativeView
-              style={{
-                flex: 1,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: guestLoadingColors(Platform.OS).guest,
-              }}
-            >
-              <NativeActivityIndicator color='#60a5fa' />
-            </NativeView>
-          )}
-        </NativeView>
-        <GuestOverlayLayer insets={safeArea}>
-          {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
-            previewRequests.invalidate(preview.fileId);
-            setPreview(current => current === preview ? null : current);
-          }} /> : null}
-          {voiceNotice && (
-            <NativeView pointerEvents="none" style={{
-              position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
-            }}>
-              <NativeText accessibilityLiveRegion="polite" style={{
-                color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
-                paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+      <GuestColorSchemeContext.Provider value={guestSurfaceColorScheme}>
+        <>
+          <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(hostInsets) }}>
+            {content ?? (
+              <NativeView
+                style={{
+                  flex: 1,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: guestLoadingColors(Platform.OS).guest,
+                }}
+              >
+                <NativeActivityIndicator color='#60a5fa' />
+              </NativeView>
+            )}
+          </NativeView>
+          <GuestOverlayLayer insets={safeArea}>
+            {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
+              previewRequests.invalidate(preview.fileId);
+              setPreview(current => current === preview ? null : current);
+            }} /> : null}
+            {voiceNotice && (
+              <NativeView pointerEvents="none" style={{
+                position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
               }}>
-                {voiceNotice.message}
-              </NativeText>
-            </NativeView>
-          )}
-        </GuestOverlayLayer>
-      </>
+                <NativeText accessibilityLiveRegion="polite" style={{
+                  color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
+                  paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+                }}>
+                  {voiceNotice.message}
+                </NativeText>
+              </NativeView>
+            )}
+          </GuestOverlayLayer>
+        </>
+      </GuestColorSchemeContext.Provider>
     </ScrollRecoveryProvider>
   );
   return Supramark && !nativeModules?.Clipboard ? (

@@ -173,15 +173,16 @@ internal object RendererGuestMenus {
         val horizontalPadding = (16 * density).roundToInt()
         val verticalPadding = (10 * density).roundToInt()
         val checkWidth = (24 * density).roundToInt()
+        val isDark = content.theme == "dark"
         val adapter = GuestMenuAdapter(content, horizontalPadding, verticalPadding, checkWidth)
         val list = ListView(context).apply {
             this.adapter = adapter
-            divider = ColorDrawable(Color.argb(26, 0, 0, 0))
+            divider = ColorDrawable(if (isDark) Color.argb(38, 255, 255, 255) else Color.argb(26, 0, 0, 0))
             dividerHeight = max(1, density.roundToInt())
             overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled = true
             background = GradientDrawable().apply {
-                setColor(Color.WHITE)
+                setColor(if (isDark) Color.rgb(45, 45, 48) else Color.WHITE)
                 cornerRadius = 12 * density
             }
             clipToOutline = true
@@ -269,11 +270,14 @@ internal object RendererGuestMenus {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val item = getItem(position)
             val selected = item.value == content.selectedValue
+            val isDark = content.theme == "dark"
+            val enabledTextColor = if (isDark) Color.WHITE else Color.rgb(15, 17, 21)
+            val disabledTextColor = if (isDark) Color.GRAY else Color.rgb(158, 163, 171)
             val view = convertView as? TextView ?: TextView(parent.context)
             return view.apply {
                 text = if (selected) "✓  ${item.label}" else item.label
                 gravity = Gravity.CENTER_VERTICAL
-                setTextColor(if (item.disabled) Color.rgb(158, 163, 171) else Color.rgb(15, 17, 21))
+                setTextColor(if (item.disabled) disabledTextColor else enabledTextColor)
                 textSize = 16f
                 minHeight = (44 * parent.context.resources.displayMetrics.density).roundToInt()
                 setPadding(
@@ -293,6 +297,7 @@ internal object RendererGuestMenus {
         val anchorWidth: Double,
         val anchorHeight: Double,
         val selectedValue: String?,
+        val theme: String?,
         val items: List<MenuItem>,
     )
 
@@ -334,7 +339,11 @@ internal object RendererGuestMenus {
             content.getString("selectedValue")
         } else null
         require(selected == null || items.any { it.value == selected }) { "The selected menu value is invalid" }
-        return MenuContent(component, x, y, width, height, selected, items)
+        val theme = if (content.has("theme") && !content.isNull("theme")) {
+            content.getString("theme")
+        } else null
+        require(theme == null || theme == "light" || theme == "dark") { "The Guest menu theme is invalid" }
+        return MenuContent(component, x, y, width, height, selected, theme, items)
     }
 
     fun show(tabId: String, reloadKey: Int, contentJSON: String, promise: Promise) {
