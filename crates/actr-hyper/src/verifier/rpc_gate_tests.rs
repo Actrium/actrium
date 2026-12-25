@@ -203,12 +203,12 @@ async fn runtime_admission_rotation_preserves_authority_id_and_keeps_watch_alive
     let channel = Arc::new(crate::transport::secure_channel::test_context(1));
     let permit = InboundPermit {
         pin: RpcPin {
-            channel,
+            channel: channel.clone(),
             not_after_ms: claims_a.not_after_ms,
         },
         authority_id: authority_id(&claims_a),
         state: Arc::new(RwLock::new(Some(claims_a.clone()))),
-        live: Arc::new(|| true),
+        live_channel: Arc::new(move || Some(channel.clone())),
         query: None,
         envelope_digest: [0; 32],
         test_issuer: None,
