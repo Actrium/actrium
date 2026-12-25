@@ -93,7 +93,8 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
               {graph.groups.map(({ item, x, y, width }) => {
                 const many = item.instances.length > 1;
                 const nodes = item.instances.length ? item.instances : [undefined];
-                const name = item.actrType.split('/').pop()?.split('@')[0] || item.reference;
+                const displayName = item.displayName?.trim();
+                const name = displayName || item.actrType.split('/').pop()?.split('@')[0] || item.reference;
                 return (
                   <View key={item.reference} style={[styles.group, many && styles.cluster, {
                     left: x * zoom, top: y * zoom, width: width * zoom, height: cardHeight * zoom,
@@ -102,7 +103,7 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
                       const id = instance?.id;
                       const health = id ? summary.instanceHealth.get(id) : undefined;
                       const tone = appearance[health?.status ?? 'UNKNOWN'] ?? appearance.UNKNOWN;
-                      const title = !id && item.shared ? item.reference : many ? name + ' · ' + (index + 1) : name;
+                      const title = !id && item.shared ? (displayName || item.reference) : many ? name + ' · ' + (index + 1) : name;
                       const key = id ?? 'missing-' + item.reference;
                       return (
                         <Pressable key={key} testID={'node-' + key} accessibilityRole="button"

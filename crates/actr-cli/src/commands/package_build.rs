@@ -416,6 +416,7 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
             publisher: actr.publisher.clone(),
             name: actr.name.clone(),
             version: actr.version.clone(),
+            display_name: config.display_name.clone(),
         },
         workload: WorkloadDescriptor {
             config: workload_config,

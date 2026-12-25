@@ -409,6 +409,7 @@ pub(crate) mod tests {
                 publisher: "example.com".into(),
                 name: "documents-front".into(),
                 version: "1.0.0".into(),
+                display_name: None,
             },
             workload: actr_pack::WorkloadDescriptor {
                 config: Default::default(),

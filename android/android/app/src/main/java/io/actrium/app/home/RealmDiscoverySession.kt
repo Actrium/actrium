@@ -102,6 +102,7 @@ class RealmDiscoverySession(
         val reference: String,
         val actrType: String,
         val dependencies: List<Dependency>,
+        val displayName: String? = null,
     )
 
     class Dependency(val alias: String, val targetPackage: String)
@@ -503,7 +504,7 @@ class RealmDiscoverySession(
     ): JSONObject {
         val profile = JSONObject(source.profileJson)
         val app = JSONObject()
-        for (field in listOf("displayName", "providerId", "profileSequence", "verifierUrl")) {
+        for (field in listOf("displayName", "applicationTemplateId", "providerId", "profileSequence", "verifierUrl")) {
             if (profile.has(field)) app.put(field, profile.getString(field))
         }
         val snapshot = JSONObject()
@@ -529,6 +530,9 @@ class RealmDiscoverySession(
     private fun packageJson(packageInfo: Package): JSONObject = JSONObject()
         .put("reference", packageInfo.reference)
         .put("actrType", packageInfo.actrType)
+        .apply {
+            packageInfo.displayName?.takeIf { it.isNotEmpty() }?.let { put("displayName", it) }
+        }
         .put(
             "dependencies",
             JSONArray().apply {
