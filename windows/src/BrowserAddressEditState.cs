@@ -85,7 +85,9 @@ internal sealed class BrowserAddressEditState
 
     public bool TryRestore(BrowserAddressFocus saved)
     {
-        if (saved.TabId != tabId || saved.Revision != revision || IsEditing || IsComposing)
+        if (saved.TabId != tabId || saved.Revision != revision || IsComposing)
+            return false;
+        if (IsEditing && draft != saved.Draft)
             return false;
         draft = saved.Draft;
         return true;

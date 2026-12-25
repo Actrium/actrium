@@ -734,9 +734,13 @@ struct MainWindowTabsView: View {
         .onAppear { updateDisplayText() }
         .onChange(of: viewModel.currentTab?.url) { _, _ in updateDisplayText() }
         .onChange(of: viewModel.currentTab?.title) { _, _ in updateDisplayText() }
-        .onChange(of: viewModel.currentTabId) { _, _ in
+        .onChange(of: viewModel.currentTabId) { oldTabID, newTabID in
+            if interaction.isAddressEditing,
+               let outgoingTabID = interaction.interactionTabID ?? oldTabID {
+                saveAddressDraftIfNeeded(for: outgoingTabID)
+            }
             hoveredBadgeTabID = nil
-            interaction.activeTabChanged(to: viewModel.currentTabId)
+            interaction.activeTabChanged(to: newTabID)
             updateDisplayText()
         }
         .onChange(of: viewModel.shouldAutoFocusAddressBar) { _, shouldFocus in
@@ -2414,6 +2418,16 @@ struct MainWindowTabsView: View {
         }
     }
 
+    private func saveAddressDraftIfNeeded(for tabID: UUID) {
+        let committedURL = viewModel.tabs.first(where: { $0.id == tabID })?.url?.absoluteString ?? ""
+        let trimmed = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && addressText != committedURL {
+            addressDrafts[tabID] = addressText
+        } else {
+            addressDrafts.removeValue(forKey: tabID)
+        }
+    }
+
     private func exitEditingMode(commit: Bool = false) {
         let wasEditing = interaction.isAddressEditing
         let editingTabID = interaction.interactionTabID ?? viewModel.currentTabId
@@ -2421,13 +2435,7 @@ struct MainWindowTabsView: View {
             if commit {
                 addressDrafts.removeValue(forKey: editingTabID)
             } else {
-                let committedURL = viewModel.tabs.first(where: { $0.id == editingTabID })?.url?.absoluteString ?? ""
-                let trimmed = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty && addressText != committedURL {
-                    addressDrafts[editingTabID] = addressText
-                } else {
-                    addressDrafts.removeValue(forKey: editingTabID)
-                }
+                saveAddressDraftIfNeeded(for: editingTabID)
             }
         }
         addressPresentationTask?.cancel()
