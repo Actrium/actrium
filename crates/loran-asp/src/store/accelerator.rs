@@ -7,7 +7,7 @@ use super::{
 };
 use crate::protocol::{
     Backend,
-    accelerator::{AgentSlotRequest, AgentSlotResponse, Lease, MAX_LEASE_MS, Observation, Owner},
+    accelerator::{AgentSlotRequest, AgentSlotResponse, Lease, Observation, Owner},
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -25,7 +25,6 @@ struct Record {
     lease: Lease,
     state: State,
     observed_ms: u64,
-    initial_ttl_ms: u64,
 }
 
 enum Lookup {
@@ -35,15 +34,12 @@ enum Lookup {
     Generation(Lease),
 }
 
-fn deadline(at_ms: u64, ttl_ms: u64) -> Result<u64> {
+fn check_timestamp(at_ms: u64) -> Result<()> {
     ensure!(
-        at_ms > 0 && (1..=MAX_LEASE_MS).contains(&ttl_ms),
-        "invalid accelerator lease period"
+        at_ms > 0 && i64::try_from(at_ms).is_ok(),
+        "invalid accelerator timestamp"
     );
-    at_ms
-        .checked_add(ttl_ms)
-        .filter(|end| i64::try_from(*end).is_ok())
-        .context("accelerator lease deadline overflow")
+    Ok(())
 }
 
 /// A claimed Start can acquire during cold start. A successful Start keeps its
@@ -107,9 +103,7 @@ pub(super) fn ensure_schema(db: &rusqlite::Connection) -> Result<()> {
             operation_id TEXT NOT NULL UNIQUE REFERENCES operations(id),
             instance_id TEXT NOT NULL UNIQUE,
             owner TEXT NOT NULL,
-            initial_ttl_ms INTEGER NOT NULL,
             issued_ms INTEGER NOT NULL,
-            expires_ms INTEGER NOT NULL,
             observed_ms INTEGER NOT NULL,
             state TEXT NOT NULL CHECK(state IN ('active','fenced','quarantined','released'))
         );
@@ -144,7 +138,7 @@ fn latest(
     ensure_schema(tx)?;
     let row = tx
         .query_row(
-            "SELECT owner,generation,issued_ms,expires_ms,state,observed_ms,initial_ttl_ms
+            "SELECT owner,generation,issued_ms,state,observed_ms
              FROM accelerator_leases WHERE pool_id=?1 AND slot=?2 ORDER BY generation DESC LIMIT 1",
             params![pool.to_string(), slot],
             |row| {
@@ -152,24 +146,19 @@ fn latest(
                     row.get::<_, String>(0)?,
                     row.get(1)?,
                     row.get(2)?,
-                    row.get(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
+                    row.get::<_, String>(3)?,
+                    row.get(4)?,
                 ))
             },
         )
         .optional()?;
-    let Some((raw, generation, issued_at_ms, expires_at_ms, state, observed_ms, initial_ttl_ms)) =
-        row
-    else {
+    let Some((raw, generation, issued_at_ms, state, observed_ms)) = row else {
         return Ok(None);
     };
     let lease = Lease {
         owner: serde_json::from_str(&raw)?,
         generation,
         issued_at_ms,
-        expires_at_ms,
     };
     lease.validate()?;
     ensure!(
@@ -190,11 +179,11 @@ fn latest(
         "released" => State::Released,
         _ => anyhow::bail!("unknown accelerator state"),
     };
-    // A denial caused by expiry or clock regression must survive the caller's
-    // failed renewal. Commit the fence before converting a denial into an error.
+    // A denial caused by assignment loss or clock regression must survive the
+    // caller's failed lookup. Commit the fence before converting a denial into an error.
     let competing = matches!(lookup, Lookup::Acquire(owner) if owner != lease.owner);
     if state == State::Active && !(competing && at_ms < observed_ms) {
-        if at_ms < observed_ms || at_ms >= expires_at_ms || !assigned(tx, &lease.owner, at_ms)? {
+        if at_ms < observed_ms || !assigned(tx, &lease.owner, at_ms)? {
             state = State::Fenced;
             transition(tx, generation, State::Fenced, at_ms)?;
         } else if at_ms > observed_ms {
@@ -208,7 +197,6 @@ fn latest(
         lease,
         state,
         observed_ms,
-        initial_ttl_ms,
     }))
 }
 
@@ -242,27 +230,20 @@ fn transition(tx: &Transaction<'_>, generation: u64, state: State, at_ms: u64) -
 
 /// Retry only the exact original request. Reacquisition after cleanup needs a
 /// new ASP operation and a fresh runtime instance, even for the same release.
-pub fn acquire(store: &Store, owner: Owner, at_ms: u64, ttl_ms: u64) -> Result<Lease> {
+pub fn acquire(store: &Store, owner: Owner, at_ms: u64) -> Result<Lease> {
     store
-        .placement_tx(|tx| acquire_tx(tx, owner, at_ms, ttl_ms))?
+        .placement_tx(|tx| acquire_tx(tx, owner, at_ms))?
         .ok_or_else(|| {
             PlacementUnavailable("accelerator slot unavailable or stale assignment".into()).into()
         })
 }
 
-fn acquire_tx(
-    tx: &Transaction<'_>,
-    owner: Owner,
-    at_ms: u64,
-    ttl_ms: u64,
-) -> Result<Option<Lease>> {
+fn acquire_tx(tx: &Transaction<'_>, owner: Owner, at_ms: u64) -> Result<Option<Lease>> {
     owner.validate()?;
-    let expires_at_ms = deadline(at_ms, ttl_ms)?;
+    check_timestamp(at_ms)?;
     if let Some(prior) = latest(tx, owner.pool_id, owner.slot, at_ms, Lookup::Acquire(owner))? {
         if prior.state != State::Released {
-            let retry = prior.state == State::Active
-                && prior.lease.owner == owner
-                && ttl_ms == prior.initial_ttl_ms;
+            let retry = prior.state == State::Active && prior.lease.owner == owner;
             return Ok(retry.then_some(prior.lease));
         }
         if at_ms < prior.observed_ms {
@@ -275,18 +256,15 @@ fn acquire_tx(
     );
     let inserted = tx.execute(
         "INSERT INTO accelerator_leases
-         (pool_id,slot,operation_id,instance_id,owner,initial_ttl_ms,
-          issued_ms,expires_ms,observed_ms,state)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?7,'active') ON CONFLICT DO NOTHING",
+         (pool_id,slot,operation_id,instance_id,owner,issued_ms,observed_ms,state)
+         VALUES (?1,?2,?3,?4,?5,?6,?6,'active') ON CONFLICT DO NOTHING",
         params![
             owner.pool_id.to_string(),
             owner.slot,
             owner.operation_id.to_string(),
             owner.instance_id.to_string(),
             serde_json::to_string(&owner)?,
-            ttl_ms,
             at_ms,
-            expires_at_ms,
         ],
     )?;
     if inserted == 0 {
@@ -296,37 +274,7 @@ fn acquire_tx(
         owner,
         generation: tx.last_insert_rowid().try_into()?,
         issued_at_ms: at_ms,
-        expires_at_ms,
     }))
-}
-
-/// The supplied lease is a compare-and-swap token including the old deadline.
-#[cfg(test)]
-pub fn renew(store: &Store, lease: Lease, at_ms: u64, ttl_ms: u64) -> Result<Lease> {
-    lease.validate()?;
-    let expires_at_ms = deadline(at_ms, ttl_ms)?;
-    store
-        .placement_tx(|tx| {
-            let Some(prior) = matching(tx, lease, at_ms)? else {
-                return Ok(None);
-            };
-            if prior.state != State::Active
-                || at_ms <= lease.issued_at_ms
-                || expires_at_ms <= lease.expires_at_ms
-            {
-                return Ok(None);
-            }
-            tx.execute(
-                "UPDATE accelerator_leases SET issued_ms=?2,expires_ms=?3 WHERE generation=?1",
-                params![lease.generation, at_ms, expires_at_ms],
-            )?;
-            Ok(Some(Lease {
-                issued_at_ms: at_ms,
-                expires_at_ms,
-                ..lease
-            }))
-        })?
-        .context("accelerator lease no longer renewable")
 }
 
 /// Only an exact match to an active token is eligible for authorization.
@@ -338,9 +286,7 @@ pub fn current(store: &Store, lease: Lease, at_ms: u64) -> Result<bool> {
     })
 }
 
-/// Observe the current token after an admission may have advanced its
-/// deadline. This cannot change the slot lifetime or move a caller to a
-/// different generation.
+/// Confirm the current active token for this exact owner and generation.
 pub fn current_generation(store: &Store, prior: Lease, at_ms: u64) -> Result<Lease> {
     store
         .placement_tx(|tx| current_generation_tx(tx, prior, at_ms))?
@@ -356,10 +302,7 @@ fn current_generation_tx(tx: &Transaction<'_>, prior: Lease, at_ms: u64) -> Resu
         at_ms,
         Lookup::Generation(prior),
     )?
-    .filter(|row| {
-        row.state == State::Active
-            && (row.lease == prior || row.lease.issued_at_ms > prior.issued_at_ms)
-    })
+    .filter(|row| row.state == State::Active && row.lease == prior)
     .map(|row| row.lease))
 }
 
@@ -564,7 +507,7 @@ impl Store {
             );
             let now = actr_protocol::verifier::now_ms();
             let lease = match (op, request.lease) {
-                ("acquire", None) => acquire_tx(tx, request.owner, now, MAX_LEASE_MS)?,
+                ("acquire", None) => acquire_tx(tx, request.owner, now)?,
                 ("status", Some(lease)) => current_generation_tx(tx, lease, now)?,
                 ("revoke", Some(lease)) => {
                     fence_tx(tx, lease, now, proof, Lookup::Token(lease))?.map(|_| lease)
@@ -626,7 +569,6 @@ mod tests {
     use std::sync::{Arc, Barrier};
 
     const AT: u64 = 1_000;
-    const TTL: u64 = 500;
 
     fn proof(challenge: u8) -> CleanupProof {
         CleanupProof {
@@ -724,7 +666,7 @@ mod tests {
             release_digest: [0xab; 32],
         };
         store.provisioned(operation, deployment, None)?;
-        assert!(acquire(&store, owner, AT, TTL).is_err(), "unclaimed task");
+        assert!(acquire(&store, owner, AT).is_err(), "unclaimed task");
         let task = store
             .poll(pool_id, "certificate", &capacity, &[], &[], false)?
             .unwrap();
@@ -794,26 +736,19 @@ mod tests {
                 ..a
             },
         ] {
-            assert!(acquire(&store, wrong, AT, TTL).is_err());
+            assert!(acquire(&store, wrong, AT).is_err());
         }
-        for (at, ttl) in [
-            (0, TTL),
-            (AT, 0),
-            (AT, MAX_LEASE_MS + 1),
-            (i64::MAX as u64, TTL),
-            (u64::MAX, TTL),
-        ] {
-            assert!(acquire(&store, a, at, ttl).is_err());
+        for at in [0, u64::MAX] {
+            assert!(acquire(&store, a, at).is_err());
         }
         assert!(status(&store, a.pool_id, 0, AT)?.is_none());
-        let lease = acquire(&store, a, AT, TTL)?;
-        assert_eq!(acquire(&store, a, AT + 1, TTL)?, lease);
-        assert!(acquire(&store, a, AT + 2, TTL + 1).is_err());
+        let lease = acquire(&store, a, AT)?;
+        assert_eq!(acquire(&store, a, AT + 1)?, lease);
         let other = Owner {
             instance_id: Uuid::new_v4(),
             ..a
         };
-        assert!(acquire(&store, other, AT + 3, TTL).is_err());
+        assert!(acquire(&store, other, AT + 3).is_err());
         for bad in [
             Lease {
                 owner: other,
@@ -825,49 +760,41 @@ mod tests {
             },
         ] {
             assert!(!current(&store, bad, AT + 4)?);
-            assert!(renew(&store, bad, AT + 4, TTL).is_err());
             assert!(revoke(&store, bad, AT + 4, proof(1)).is_err());
             assert!(cleanup(&store, bad, AT + 4, Cleanup::Quarantine).is_err());
         }
-        let renewed = renew(&store, lease, AT + 5, TTL)?;
-        assert_eq!(renewed.generation, lease.generation);
-        assert_eq!(renewed.expires_at_ms, AT + 5 + TTL);
-        assert!(!current(&store, lease, AT + 6)?);
-        assert!(renew(&store, lease, AT + 6, TTL).is_err());
-        assert_eq!(acquire(&store, a, AT + 7, TTL)?, renewed);
+        assert_eq!(current_generation(&store, lease, AT + 5)?, lease);
         finish(&store, a, Phase::Succeeded)?;
-        let live = renew(&store, renewed, AT + 8, TTL)?;
-        assert!(current(&store, live, AT + 9)?);
+        assert!(current(&store, lease, AT + 9)?);
         store.action(a.service_id, Action::Stop, "stop")?;
-        assert!(renew(&store, live, AT + 10, TTL).is_err());
+        assert!(!current(&store, lease, AT + 10)?);
         assert_eq!(
             status(&store, a.pool_id, 0, AT + 11)?,
-            Some((live, State::Fenced))
+            Some((lease, State::Fenced))
         );
         Ok(())
     }
 
     #[test]
-    fn expiry_survives_a_denied_renewal_restart_and_clock_rollback() -> Result<()> {
+    fn clock_rollback_fences_permanently_until_explicit_release_and_restart() -> Result<()> {
         let (dir, store, a) = fixture()?;
-        let lease = acquire(&store, a, AT, TTL)?;
+        let lease = acquire(&store, a, AT)?;
         finish(&store, a, Phase::Succeeded)?;
-        let end = lease.expires_at_ms;
-        assert!(current(&store, lease, end - 1)?);
-        assert!(renew(&store, lease, end, TTL).is_err());
+        assert!(current(&store, lease, AT + 500)?);
+        assert!(!current(&store, lease, AT + 499)?);
         drop(store);
         let store = Store::open(&dir.path().join("asp.db"))?;
         assert_eq!(
             status(&store, a.pool_id, 0, AT + 1)?,
             Some((lease, State::Fenced))
         );
-        assert!(!current(&store, lease, end - 1)?);
-        assert!(cleanup(&store, lease, end - 1, Cleanup::Release(proof(2))).is_err());
+        assert!(!current(&store, lease, AT + 600)?);
+        assert!(cleanup(&store, lease, AT + 600, Cleanup::Release(proof(2))).is_err());
         let b = restart(&store, a)?;
-        assert!(acquire(&store, b, end + 1, TTL).is_err());
-        assert!(cleanup(&store, lease, end + 2, Cleanup::Release(proof(2))).is_err());
-        revoke(&store, lease, end + 2, proof(1))?;
-        cleanup(&store, lease, end + 2, Cleanup::Release(proof(2)))?;
+        assert!(acquire(&store, b, AT + 601).is_err());
+        assert!(cleanup(&store, lease, AT + 602, Cleanup::Release(proof(2))).is_err());
+        revoke(&store, lease, AT + 602, proof(1))?;
+        cleanup(&store, lease, AT + 602, Cleanup::Release(proof(2)))?;
         assert!(
             acquire(
                 &store,
@@ -875,40 +802,38 @@ mod tests {
                     instance_id: a.instance_id,
                     ..b
                 },
-                end + 3,
-                TTL
+                AT + 603,
             )
             .is_err()
         );
-        let fresh = acquire(&store, b, end + 4, TTL)?;
+        let fresh = acquire(&store, b, AT + 604)?;
         assert!(fresh.generation > lease.generation);
-        assert!(acquire(&store, a, AT, TTL).is_err());
+        assert!(acquire(&store, a, AT).is_err());
         assert!(!current(&store, lease, AT)?);
         assert!(revoke(&store, lease, AT, proof(1)).is_err());
         assert!(cleanup(&store, lease, AT, Cleanup::Quarantine).is_err());
-        assert!(revoke(&store, lease, end + 5, proof(1)).is_err());
-        assert!(cleanup(&store, lease, end + 5, Cleanup::Release(proof(2))).is_err());
-        assert!(current(&store, fresh, end + 5)?);
+        assert!(revoke(&store, lease, AT + 605, proof(1)).is_err());
+        assert!(cleanup(&store, lease, AT + 605, Cleanup::Release(proof(2))).is_err());
+        assert!(current(&store, fresh, AT + 605)?);
         Ok(())
     }
 
     #[test]
     fn uncertain_cleanup_holds_the_slot_until_reconciliation() -> Result<()> {
         let (dir, store, a) = fixture()?;
-        let lease = acquire(&store, a, AT, TTL)?;
+        let lease = acquire(&store, a, AT)?;
         assert!(cleanup(&store, lease, AT + 1, Cleanup::Release(proof(2))).is_err());
         revoke(&store, lease, AT + 2, proof(1))?;
         revoke(&store, lease, AT + 2, proof(1))?;
         cleanup(&store, lease, AT + 3, Cleanup::Quarantine)?;
         assert!(cleanup(&store, lease, AT + 3, Cleanup::Release(proof(2))).is_err());
-        assert!(renew(&store, lease, AT + 4, TTL).is_err());
         drop(store);
         let store = Store::open(&dir.path().join("asp.db"))?;
         assert_eq!(
             status(&store, a.pool_id, 0, AT + 5)?,
             Some((lease, State::Quarantined))
         );
-        assert!(acquire(&store, a, AT + 6, TTL).is_err());
+        assert!(acquire(&store, a, AT + 6).is_err());
         assert!(cleanup(&store, lease, AT + 7, Cleanup::Release(proof(1))).is_err());
         cleanup(&store, lease, AT + 7, Cleanup::Release(proof(2)))?;
         drop(store);
@@ -918,7 +843,7 @@ mod tests {
             status(&store, a.pool_id, 0, AT + 8)?,
             Some((lease, State::Released))
         );
-        assert!(acquire(&store, a, AT + 9, TTL).is_err());
+        assert!(acquire(&store, a, AT + 9).is_err());
         assert!(
             acquire(
                 &store,
@@ -927,7 +852,6 @@ mod tests {
                     ..a
                 },
                 AT + 10,
-                TTL
             )
             .is_err()
         );
@@ -938,7 +862,7 @@ mod tests {
     fn invalidated_assignment_never_becomes_current_again() -> Result<()> {
         for cause in ["failed", "release", "disabled", "clock"] {
             let (_dir, store, a) = fixture()?;
-            let lease = acquire(&store, a, AT, TTL)?;
+            let lease = acquire(&store, a, AT)?;
             assert!(current(&store, lease, AT + 20)?);
             match cause {
                 "failed" => finish(&store, a, Phase::Failed)?,
@@ -952,7 +876,7 @@ mod tests {
             }
             assert!(!current(&store, lease, AT + 21)?, "{cause}");
             store.enable_pool(a.pool_id, true)?;
-            assert!(renew(&store, lease, AT + 22, TTL).is_err());
+            assert!(!current(&store, lease, AT + 22)?);
         }
         Ok(())
     }
@@ -971,7 +895,7 @@ mod tests {
                 let start = start.clone();
                 std::thread::spawn(move || {
                     start.wait();
-                    acquire(&store, owner, AT, TTL)
+                    acquire(&store, owner, AT)
                 })
             })
             .map(|t| t.join().unwrap());
@@ -987,53 +911,27 @@ mod tests {
     }
 
     #[test]
-    fn one_renewal_wins_and_a_delayed_retry_cannot_fence_it() -> Result<()> {
-        let (dir, first, a) = fixture()?;
-        let lease = acquire(&first, a, AT, TTL)?;
-        let second = Store::open(&dir.path().join("asp.db"))?;
-        let start = Arc::new(Barrier::new(2));
-        let results = [(first, AT + 10), (second, AT + 20)]
-            .map(|(store, at)| {
-                let start = start.clone();
-                std::thread::spawn(move || {
-                    start.wait();
-                    renew(&store, lease, at, TTL)
-                })
-            })
-            .map(|t| t.join().unwrap());
-        let winners: Vec<_> = results.into_iter().filter_map(Result::ok).collect();
-        assert_eq!(winners.len(), 1);
-        let store = Store::open(&dir.path().join("asp.db"))?;
-        assert!(renew(&store, lease, AT + 1, TTL).is_err());
-        assert!(current(&store, winners[0], AT + 21)?);
-        Ok(())
-    }
-
-    #[test]
-    fn lost_renewal_can_only_recover_the_same_fenced_generation() -> Result<()> {
+    fn fence_generation_matches_only_current_owner_and_generation() -> Result<()> {
         let (_dir, store, owner) = fixture()?;
-        let old = acquire(&store, owner, AT, TTL)?;
-        let renewed = renew(&store, old, AT + 10, TTL)?;
+        let lease = acquire(&store, owner, AT)?;
         let wrong = Lease {
-            generation: old.generation + 1,
-            ..old
+            generation: lease.generation + 1,
+            ..lease
         };
         assert!(fence_generation(&store, wrong, AT + 11, proof(1)).is_err());
-        assert!(revoke(&store, old, AT + 12, proof(1)).is_err());
-        assert!(current(&store, renewed, AT + 13)?);
-        assert_eq!(fence_generation(&store, old, AT + 14, proof(1))?, renewed);
-        assert!(!current(&store, renewed, AT + 15)?);
-        assert!(cleanup(&store, old, AT + 16, Cleanup::Release(proof(2))).is_err());
-        cleanup(&store, renewed, AT + 17, Cleanup::Quarantine)?;
+        assert!(current(&store, lease, AT + 13)?);
+        assert_eq!(fence_generation(&store, lease, AT + 14, proof(1))?, lease);
+        assert!(!current(&store, lease, AT + 15)?);
+        cleanup(&store, lease, AT + 17, Cleanup::Quarantine)?;
         assert_eq!(
             status(&store, owner.pool_id, owner.slot, AT + 18)?,
-            Some((renewed, State::Quarantined))
+            Some((lease, State::Quarantined))
         );
-        cleanup(&store, renewed, AT + 19, Cleanup::Release(proof(2)))?;
-        assert_eq!(fence_generation(&store, old, AT + 20, proof(1))?, renewed);
+        cleanup(&store, lease, AT + 19, Cleanup::Release(proof(2)))?;
+        assert_eq!(fence_generation(&store, lease, AT + 20, proof(1))?, lease);
         assert_eq!(
             status(&store, owner.pool_id, owner.slot, AT + 21)?,
-            Some((renewed, State::Released))
+            Some((lease, State::Released))
         );
         Ok(())
     }
@@ -1362,7 +1260,7 @@ mod tests {
                 .is_err()
         );
         let now = actr_protocol::verifier::now_ms();
-        let lease = acquire(&store, owner, now, MAX_LEASE_MS)?;
+        let lease = acquire(&store, owner, now)?;
         assert!(
             store
                 .accelerator_for_agent(
@@ -1515,6 +1413,30 @@ mod tests {
                 actr_protocol::verifier::now_ms(),
             )?
             .is_some_and(|(_, s)| s == State::Released)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn startup_once_lease_stays_active_until_explicit_fence_and_release() -> Result<()> {
+        let (_dir, store, a) = fixture()?;
+        let lease = acquire(&store, a, AT)?;
+        assert_eq!(acquire(&store, a, AT + 1)?, lease);
+        finish(&store, a, Phase::Succeeded)?;
+        // Remains active indefinitely until explicitly fenced.
+        let far_future = AT + 86_400_000 * 30;
+        assert!(current(&store, lease, far_future)?);
+        assert_eq!(
+            status(&store, a.pool_id, 0, far_future + 1)?,
+            Some((lease, State::Active))
+        );
+        // Explicit fence & release still required before next generation can acquire.
+        revoke(&store, lease, far_future + 2, proof(1))?;
+        assert!(!current(&store, lease, far_future + 3)?);
+        cleanup(&store, lease, far_future + 4, Cleanup::Release(proof(2)))?;
+        assert_eq!(
+            status(&store, a.pool_id, 0, far_future + 5)?,
+            Some((lease, State::Released))
         );
         Ok(())
     }

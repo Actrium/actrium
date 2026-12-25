@@ -42,7 +42,6 @@ use std::sync::{Arc, OnceLock};
 pub struct RuntimeContext {
     pub(crate) topology: Option<Arc<crate::topology::Graph>>,
     pub(crate) topology_request: bool,
-    pub(crate) measured_rpc: Option<crate::verifier::InboundPermit>,
     self_id: ActrId,
     caller_id: Option<ActrId>,
     request_id: String,
@@ -197,7 +196,6 @@ impl RuntimeContext {
             dependency_fingerprints,
             session_state,
             context_generation,
-            measured_rpc: None,
             reply_deliver: None,
             expects_response: true,
             reply_deadline: None,

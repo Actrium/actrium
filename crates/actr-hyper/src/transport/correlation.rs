@@ -628,6 +628,57 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn renewal_accepts_in_channel_rotation_and_rejects_unrelated_channel() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let mut initial = crate::transport::secure_channel::test_context(1);
+        initial.channel_id = "rtc:gen-1".into();
+        let cell = crate::transport::SecureCell::new_verified(initial.clone());
+
+        let mut rotated = initial.clone();
+        rotated.channel_generation = 2;
+        rotated.channel_id = "rtc:gen-2".into();
+        rotated.handshake_hash = vec![41; 32];
+        rotated.transcript_digest = vec![42; 32];
+        rotated.peer_credential_expires_at_epoch_secs += 300;
+        assert!(cell.publish_in_channel_rotation(rotated.clone()));
+
+        let correlation = RpcCorrelation::new();
+        let initial_pin = RpcPin {
+            channel: Arc::new(initial),
+            not_after_ms: now + 60_000,
+        };
+        let pending = correlation.register_on_pin("rotated-req", (), Some(initial_pin));
+        let renewal = pending.pin_handle();
+
+        assert_eq!(renewal.refresh(future_pin(3)), PinRefresh::Rejected);
+        let rotated_pin = RpcPin {
+            channel: Arc::new(rotated.clone()),
+            not_after_ms: now + 60_000,
+        };
+        assert_eq!(renewal.refresh(rotated_pin), PinRefresh::Updated);
+        assert_eq!(
+            correlation
+                .complete_from_envelope_matching(
+                    RpcEnvelope {
+                        request_id: "rotated-req".into(),
+                        payload: Some(Bytes::from_static(b"ok")),
+                        ..Default::default()
+                    },
+                    None,
+                    Some(Arc::new(rotated)),
+                    |_| true,
+                    String::new
+                )
+                .await,
+            CompleteOutcome::Completed
+        );
+        assert_eq!(pending.recv().await.unwrap(), Bytes::from_static(b"ok"));
+    }
+
     struct BlockingResponseGuard {
         entered: tokio::sync::Notify,
         resume: tokio::sync::Notify,
