@@ -11,11 +11,15 @@
 ;     %LOCALAPPDATA%\Programs\Actrium, never requests for administrator rights,
 ;     never touches HKLM or Program Files.
 ;   - Start Menu shortcut goes to the per-user Programs folder.
+;   - Interactive installs offer a desktop shortcut by default on Finish.
+;     Copy the Start menu link to preserve its AppUserModelID, leaving
+;     existing desktop files untouched. Uninstall attempts to unpin and
+;     remove the desktop link only if it targets this installation.
 ;   - WebView2 Evergreen runtime is detected through the EdgeUpdate Clients
 ;     registry keys (WOW6432Node first: that is where the machine-wide
 ;     runtime registers on 64-bit Windows); the embedded official
 ;     bootstrapper runs only when no runtime is found.
-;   - Uninstall removes the installed binaries, the shortcut and the
+;   - Uninstall removes the installed binaries, the Start menu link and the
 ;     uninstaller itself, but deliberately leaves user profile data in
 ;     place (%LOCALAPPDATA%\Actrium\Actro\Windows: browser SQLite store,
 ;     settings, plus the WebView2 browsing profile), so reinstalling
@@ -113,12 +117,16 @@ begin
   try
     Shell := CreateOleObject('WScript.Shell');
     Link := Shell.CreateShortcut(Path);
-    if CompareText(Link.TargetPath, ExpandConstant('{app}\Actrium.exe')) = 0 then
-      if not DeleteFile(Path) then
-        Log('Could not delete desktop shortcut: ' + Path);
+    if CompareText(Link.TargetPath, ExpandConstant('{app}\Actrium.exe')) <> 0 then
+      Exit;
   except
     Log('Could not inspect desktop shortcut: ' + GetExceptionMessage);
+    Exit;
   end;
+  if not UnpinShellLink(Path) then
+    Log('Could not unpin desktop shortcut: ' + Path);
+  if not DeleteFile(Path) then
+    Log('Could not delete desktop shortcut: ' + Path);
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -131,12 +139,8 @@ begin
   Path := ExpandConstant('{userdesktop}\Actrium.lnk');
   if not DesktopShortcut.Checked or FileExists(Path) then
     Exit;
-  try
-    CreateShellLink(Path, 'Actrium', ExpandConstant('{app}\Actrium.exe'), '',
-      ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
-  except
-    MsgBox('Could not create the desktop shortcut: ' + GetExceptionMessage, mbError, MB_OK);
-  end;
+  if not CopyFile(ExpandConstant('{autoprograms}\Actrium.lnk'), Path, True) then
+    MsgBox('Could not create the desktop shortcut: ' + Path, mbError, MB_OK);
 end;
 
 const
