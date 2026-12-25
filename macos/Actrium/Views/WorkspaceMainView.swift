@@ -2281,7 +2281,7 @@ private struct AddressBarContainer<BookmarkContent: View>: View {
                             .foregroundColor(isBookmarked ? .yellow : .secondary)
                     }
                     .buttonStyle(.borderless)
-                    .help(isBookmarked ? "Edit Bookmark" : "Add Bookmark")
+                    .help(isBookmarked ? "Edit Favorite" : "Add to Favorites")
                     .popover(isPresented: $showingBookmarkPopover, arrowEdge: .bottom) {
                         bookmarkPopoverContent()
                     }
@@ -2316,7 +2316,7 @@ private struct AddressBarContainer<BookmarkContent: View>: View {
                             .foregroundColor(isBookmarked ? .yellow : .secondary)
                     }
                     .buttonStyle(.borderless)
-                    .help(isBookmarked ? "Edit Bookmark" : "Add Bookmark")
+                    .help(isBookmarked ? "Edit Favorite" : "Add to Favorites")
                     .popover(isPresented: $showingBookmarkPopover, arrowEdge: .bottom) {
                         bookmarkPopoverContent()
                     }

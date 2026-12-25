@@ -327,11 +327,11 @@ struct ActriumApp: App {
                 .disabled(historyVM.recentItems.isEmpty)
             }
 
-            // Bookmarks menu
-            CommandMenu("Bookmarks") {
+            // Favorites menu
+            CommandMenu("Favorites") {
                 AddBookmarkCommand(appDelegate: appDelegate)
 
-                Button("Show All Bookmarks") {
+                Button("Show All Favorites") {
                     focusedViewModel?.openSystemTab(.bookmarks)
                 }
                 .keyboardShortcut("b", modifiers: [.command, .option])
@@ -586,7 +586,7 @@ private struct BookmarkMenuItems: View {
 
     var body: some View {
         if bookmarkVM.bookmarks.isEmpty {
-            Text("No Bookmarks")
+            Text("No Favorites")
                 .foregroundColor(.secondary)
         } else {
             ForEach(bookmarkVM.bookmarks.prefix(10)) { bookmark in
