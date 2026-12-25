@@ -256,4 +256,43 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
         XCTAssertEqual(clamped.height, 900)
         XCTAssertTrue(visible.contains(clamped))
     }
+
+    func testOpenURLInNewWindowOpensSeparateWindowAndPreservesOriginatingStartPage() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appDelegate = makeIsolatedAppDelegate(store: store)
+        XCTAssertNotNil(AppDelegate.shared)
+
+        let startVM = BrowserViewModel(saveBrowserSession: { _, _ in })
+        let originWindow = MainWindowController(
+            viewModel: startVM,
+            historyVM: HistoryViewModel(),
+            bookmarkVM: BookmarkViewModel(),
+            initialFrame: NSRect(x: 120, y: 140, width: 960, height: 720)
+        )
+        appDelegate.registerWindowController(originWindow)
+        XCTAssertEqual(originWindow.viewModel.tabs.count, 1)
+        XCTAssertEqual(originWindow.viewModel.tabs[0].systemTabType, .startPage)
+
+        let targetURL = try XCTUnwrap(URL(string: "https://new-window-bookmark.example/path"))
+        let createdWindow = try XCTUnwrap(appDelegate.openURLInNewWindow(targetURL, show: false))
+        defer {
+            appDelegate.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+
+        XCTAssertEqual(appDelegate.activeWindowControllers.count, 2)
+        XCTAssertFalse(createdWindow === originWindow)
+
+        // Originating Start Page window must remain untouched on its single Start Page tab.
+        XCTAssertEqual(originWindow.viewModel.tabs.count, 1)
+        XCTAssertEqual(originWindow.viewModel.tabs[0].systemTabType, .startPage)
+        XCTAssertNil(originWindow.viewModel.tabs[0].url)
+
+        // Newly created window navigates its initial tab directly to the requested URL.
+        XCTAssertEqual(createdWindow.viewModel.tabs.count, 1)
+        XCTAssertEqual(createdWindow.viewModel.currentTab?.url, targetURL)
+        XCTAssertFalse(createdWindow.viewModel.ownsSessionPersistence)
+        XCTAssertNotEqual(createdWindow.window?.frame.origin, originWindow.window?.frame.origin)
+    }
 }

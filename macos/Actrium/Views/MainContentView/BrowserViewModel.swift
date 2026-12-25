@@ -3061,7 +3061,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     // MARK: - .actr Apply Load
 
     private func schedulePackageCacheEviction() {
-        guard let appDelegate = NSApplication.shared.delegate as? AppDelegate else { return }
+        guard let appDelegate = AppDelegate.shared else { return }
         let protectedDigests = appDelegate.protectedPackageDigests()
         let cacheRootOverride = ActrPackageCache.rootOverrideForTesting
         Task.detached(priority: .utility) {
