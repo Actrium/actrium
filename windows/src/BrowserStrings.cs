@@ -33,15 +33,12 @@ internal static class BrowserStrings
 
             ["tab.loadingTitleFormat"] = "{0} ...",
 
-            // Toolbar (glyph buttons carry tooltips, not captions; the
-            // reload button's tooltip flips with the loading state and the
-            // bookmark star with the bookmarked state)
+            // Toolbar glyph buttons carry tooltips instead of captions.
             ["toolbar.tooltip.newTab"] = "New tab (Ctrl+T)",
             ["toolbar.tooltip.closeTab"] = "Close tab (Ctrl+W)",
             ["toolbar.tooltip.back"] = "Go back (Alt+Left)",
             ["toolbar.tooltip.forward"] = "Go forward (Alt+Right)",
             ["toolbar.tooltip.reload"] = "Reload (Ctrl+R)",
-            ["toolbar.tooltip.stop"] = "Stop loading (Esc)",
             ["toolbar.tooltip.bookmark"] = "Bookmark this page (Ctrl+D)",
             ["toolbar.tooltip.removeBookmark"] = "Remove bookmark (Ctrl+D)",
             ["toolbar.tooltip.tabOverview"] = "Tab overview (Ctrl+Shift+A)",

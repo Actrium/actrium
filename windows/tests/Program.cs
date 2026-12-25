@@ -363,6 +363,26 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("https://previous.example/", NavigationPolicy.GetAddressBarText("https://previous.example/"));
         return Task.CompletedTask;
     }),
+    ("reload preserves an invite only until Realm admission", () =>
+    {
+        const string address = "actr://realm.example/echo?mode=test";
+        const string link = address + "&%61rgs=%7B%22invite%22%3A%22ri_test%22%7D#details";
+        var pending = new PendingRealmInput(link, recordVisit: false);
+        AssertEqual(address + "#details", pending.DisplayAddress);
+        AssertEqual(link, pending.ReloadInput);
+        AssertFalse(pending.RecordVisit);
+        var other = new PendingRealmInput("ri_other", recordVisit: true);
+        AssertEqual("", other.DisplayAddress);
+        AssertEqual("ri_other", other.ReloadInput);
+        other.DisplayAddress = "actr://realm.example/other";
+        AssertEqual("ri_other", other.ReloadInput);
+        pending.MarkAdmitted();
+        AssertEqual(address + "#details", pending.ReloadInput);
+        AssertEqual("ri_other", other.ReloadInput);
+        other.MarkAdmitted();
+        AssertEqual("actr://realm.example/other", other.ReloadInput);
+        return Task.CompletedTask;
+    }),
     ("recognizes and canonicalizes both library addresses and their legacy aliases", () =>
     {
         AssertEqual("about:history", NavigationPolicy.HistoryAddress);
@@ -828,6 +848,36 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         AssertEqual("100%", BrowserZoomPolicy.FormatZoom(1.0));
         AssertEqual("125%", BrowserZoomPolicy.FormatZoom(1.25));
+        return Task.CompletedTask;
+    }),
+    ("reload remains available for failed initialization with a blank display address", () =>
+    {
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, canRetryInitialization: true));
+        AssertTrue(BrowserPageActionPolicy.CanReload("", canRetryInitialization: true));
+        AssertFalse(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, canRetryInitialization: false));
+        return Task.CompletedTask;
+    }),
+    ("restarts only a pending web target that differs from the current document", () =>
+    {
+        const string current = "https://example.com/A";
+        const string target = "https://example.com/a";
+        AssertTrue(BrowserPageActionPolicy.ShouldRestartNavigation(true, target, current));
+        AssertTrue(BrowserPageActionPolicy.ShouldRestartNavigation(true, target, NavigationPolicy.HomeAddress));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(false, target, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, current, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, NavigationPolicy.HistoryAddress, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, "file:///C:/test.actr", current));
+        return Task.CompletedTask;
+    }),
+    ("reload follows the navigation target even while leaving the start page", () =>
+    {
+        AssertFalse(BrowserPageActionPolicy.CanReload(" "));
+        AssertFalse(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress));
+        AssertTrue(BrowserPageActionPolicy.CanReload("https://example.com/"));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HistoryAddress));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, NavigationPolicy.ActrDiscoveryAddress));
+        AssertFalse(BrowserPageActionPolicy.CanReload("https://example.com/", string.Empty));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, "actr://example.com"));
         return Task.CompletedTask;
     }),
     ("normalizes copyable page addresses", () =>

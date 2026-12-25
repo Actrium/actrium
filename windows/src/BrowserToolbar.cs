@@ -16,7 +16,7 @@ internal sealed class BrowserToolbar : Panel
     private readonly BrowserThemedButton overviewButton;
     private readonly BrowserThemedButton backButton;
     private readonly BrowserThemedButton forwardButton;
-    private readonly BrowserThemedButton reloadStopButton;
+    private readonly BrowserThemedButton reloadButton;
     private readonly BrowserThemedButton bookmarkButton;
     private readonly BrowserThemedButton closeTabButton;
     private readonly BrowserThemedButton menuButton;
@@ -36,9 +36,6 @@ internal sealed class BrowserToolbar : Panel
     public event EventHandler? CloseActiveTabRequested;
     public event EventHandler? BackRequested;
     public event EventHandler? ForwardRequested;
-    // One button serves reload and stop (Chrome behavior): the shell's
-    // routed handler resolves which command applies to the loading state,
-    // so the toolbar keeps a single contract event for both.
     public event EventHandler? ReloadRequested;
     public event EventHandler? BookmarkRequested;
     public event EventHandler<BrowserAddressRequestedEventArgs>? AddressRequested;
@@ -56,8 +53,8 @@ internal sealed class BrowserToolbar : Panel
         overviewButton.CircularHover = true;
         backButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Back), "toolbar.tooltip.back");
         forwardButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Forward), "toolbar.tooltip.forward");
-        reloadStopButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Reload), "toolbar.tooltip.reload");
-        reloadStopButton.CircularHover = true;
+        reloadButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Reload), "toolbar.tooltip.reload");
+        reloadButton.CircularHover = true;
         bookmarkButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.BookmarkPage), "toolbar.tooltip.bookmark");
         bookmarkButton.CircularHover = true;
         closeTabButton = CreateGlyphButton(BrowserGlyphs.Stop, "toolbar.tooltip.closeTab");
@@ -76,11 +73,11 @@ internal sealed class BrowserToolbar : Panel
         Controls.Add(TabStrip);
         Controls.Add(newTabButton);
         Controls.Add(overviewButton);
-        TabStrip.Controls.AddRange([backButton, forwardButton, addressPanel, reloadStopButton, bookmarkButton, closeTabButton]);
+        TabStrip.Controls.AddRange([backButton, forwardButton, addressPanel, reloadButton, bookmarkButton, closeTabButton]);
         TabStrip.ActiveBoundsChanged += (_, _) => LayoutActiveTab();
         TabStrip.MouseMove += (_, _) => LayoutActiveTab();
         foreach (var control in new Control[] { TabStrip, addressBox, addressPanel, backButton,
-            forwardButton, reloadStopButton, bookmarkButton, closeTabButton })
+            forwardButton, reloadButton, bookmarkButton, closeTabButton })
         {
             control.MouseEnter += (_, _) => LayoutActiveTab();
             control.MouseLeave += (_, _) => LayoutActiveTab();
@@ -93,7 +90,7 @@ internal sealed class BrowserToolbar : Panel
         closeTabButton.Click += (_, _) => CloseActiveTabRequested?.Invoke(this, EventArgs.Empty);
         backButton.Click += (_, _) => BackRequested?.Invoke(this, EventArgs.Empty);
         forwardButton.Click += (_, _) => ForwardRequested?.Invoke(this, EventArgs.Empty);
-        reloadStopButton.Click += (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty);
+        reloadButton.Click += (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty);
         bookmarkButton.Click += (_, _) => BookmarkRequested?.Invoke(this, EventArgs.Empty);
         addressBox.KeyDown += OnAddressKeyDown;
         addressBox.GotFocus += (_, _) =>
@@ -116,7 +113,7 @@ internal sealed class BrowserToolbar : Panel
         overviewButton.LostFocus += (_, _) => overviewAddressFocus = null;
 
         ApplyTheme(BrowserTheme.Light);
-        SetNavigationState(canGoBack: false, canGoForward: false, isLoading: false);
+        SetNavigationState(canGoBack: false, canGoForward: false, canReload: false);
         SetBookmarkState(canBookmark: false, isBookmarked: false);
         SetOverviewActive(false);
     }
@@ -135,14 +132,14 @@ internal sealed class BrowserToolbar : Panel
         foreach (var button in new[]
         {
             newTabButton, overviewButton, backButton, forwardButton,
-            reloadStopButton, bookmarkButton, closeTabButton, menuButton,
+            reloadButton, bookmarkButton, closeTabButton, menuButton,
         })
         {
             button.Font = glyphFont;
             button.ApplyTheme(theme);
         }
 
-        foreach (var button in new[] { backButton, forwardButton, reloadStopButton, bookmarkButton, closeTabButton })
+        foreach (var button in new[] { backButton, forwardButton, reloadButton, bookmarkButton, closeTabButton })
             button.RestingBackground = theme.TabActiveBackground;
         var capsuleBg = theme.IsDark ? theme.CardBackground : Color.White;
         newTabButton.RestingBackground = capsuleBg;
@@ -245,19 +242,11 @@ internal sealed class BrowserToolbar : Panel
         }
     }
 
-    /// <summary>
-    /// The reload button keeps its refresh glyph in every state; only the
-    /// tooltip reflects whether the click will reload or stop the load. The
-    /// tab strip reflects per-tab loading separately.
-    /// </summary>
-    public void SetNavigationState(bool canGoBack, bool canGoForward, bool isLoading)
+    public void SetNavigationState(bool canGoBack, bool canGoForward, bool canReload)
     {
         backButton.Enabled = canGoBack;
         forwardButton.Enabled = canGoForward;
-        reloadStopButton.Text = BrowserGlyphs.Get(BrowserMenuCommand.Reload).ToString();
-        toolTip.SetToolTip(
-            reloadStopButton,
-            BrowserStrings.Get(isLoading ? "toolbar.tooltip.stop" : "toolbar.tooltip.reload"));
+        reloadButton.Enabled = canReload;
     }
 
     /// <summary>Star state: outline to add, accent-filled to remove.</summary>
@@ -412,9 +401,9 @@ internal sealed class BrowserToolbar : Panel
         var bounds = TabStrip.ActiveBounds;
         var visible = bounds.IntersectsWith(TabStrip.ClientRectangle);
         var hovered = visible && bounds.Contains(TabStrip.PointToClient(MousePosition));
-        var showActions = hovered || reloadStopButton.Focused || bookmarkButton.Focused || closeTabButton.Focused;
+        var showActions = hovered || reloadButton.Focused || bookmarkButton.Focused || closeTabButton.Focused;
         backButton.Visible = forwardButton.Visible = addressPanel.Visible = visible;
-        reloadStopButton.Visible = bookmarkButton.Visible = closeTabButton.Visible = visible && showActions;
+        reloadButton.Visible = bookmarkButton.Visible = closeTabButton.Visible = visible && showActions;
         if (!visible)
             return;
 
@@ -430,8 +419,8 @@ internal sealed class BrowserToolbar : Panel
         {
             closeTabButton.SetBounds(right - buttonWidth, top, buttonWidth, height);
             bookmarkButton.SetBounds(closeTabButton.Left - buttonWidth, top, buttonWidth, height);
-            reloadStopButton.SetBounds(bookmarkButton.Left - buttonWidth, top, buttonWidth, height);
-            right = reloadStopButton.Left;
+            reloadButton.SetBounds(bookmarkButton.Left - buttonWidth, top, buttonWidth, height);
+            right = reloadButton.Left;
         }
         var left = TabStrip.ActiveIconBounds.Right + BrowserTheme.Metrics.Scale(2, dpi);
         addressPanel.SetBounds(left, top, Math.Max(0, right - left), height);
