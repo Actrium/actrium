@@ -160,7 +160,6 @@ fn verifies_both_signatures_and_binds_the_application_to_current_members() {
         config: config.clone(),
         profile_sequence: 3,
         allow_unbound_streams: false,
-        measured_rpc_types: Vec::new(),
     };
     let verify = |app: &ApplicationAssurance, front: &ActrAssurance, now| {
         verify_application_assurance(&binding, app, ids[0], ids[1], front, &service, now).is_ok()
@@ -549,15 +548,9 @@ fn keel_components_must_match_the_reported_host_catalog() {
 
 #[test]
 fn verifier_binding_defaults_fail_closed_and_projects_profile_stream_policy() {
-    use actr_protocol::ActrType;
     use actr_protocol::app_profile::AppProfile;
 
     let (config, _) = fixture();
-    let measured_type = ActrType::from_program_identity("notes.example/team-notes@1.4.2").unwrap();
-    let ordinary_type = ActrType::from_program_identity("notes.example/helper@1.0.0").unwrap();
-    let front_type =
-        ActrType::from_program_identity("notes.example/team-notes-front@1.4.2").unwrap();
-
     // Deserializing legacy VerifierBinding without the new fields fails closed.
     let legacy_json = serde_json::json!({
         "url": config.url,
@@ -567,15 +560,10 @@ fn verifier_binding_defaults_fail_closed_and_projects_profile_stream_policy() {
     });
     let legacy: VerifierBinding = serde_json::from_value(legacy_json).unwrap();
     assert!(!legacy.allow_unbound_streams);
-    assert!(legacy.measured_rpc_types.is_empty());
-    assert!(legacy.requires_rpc_authorization());
-    assert!(legacy.requires_rpc_authorization_for(&measured_type));
-    assert!(legacy.requires_rpc_authorization_for(&ordinary_type));
 
     // Round-tripping a fail-closed binding omits default fields.
     let encoded = serde_json::to_value(&legacy).unwrap();
     assert!(encoded.get("allow_unbound_streams").is_none());
-    assert!(encoded.get("measured_rpc_types").is_none());
 
     let vectors: Value = serde_json::from_str(include_str!(
         "../../../contracts/actr/test-vectors/app-profile.json"
@@ -588,20 +576,14 @@ fn verifier_binding_defaults_fail_closed_and_projects_profile_stream_policy() {
     let no_verifier: AppProfile = serde_json::from_value(doc.clone()).unwrap();
     assert!(VerifierBinding::from_profile(&no_verifier).is_none());
 
-    // Ordinary verifier-enabled profile (no measured_rpc: true) => allow_unbound_streams: true
-    // and no RPC authorization required.
+    // Ordinary verifier-enabled profile (no measured_rpc: true) => allow_unbound_streams: true.
     doc["verifier"] = serde_json::to_value(&config).unwrap();
     let ordinary: AppProfile = serde_json::from_value(doc.clone()).unwrap();
     let ordinary_binding = VerifierBinding::from_profile(&ordinary).unwrap();
     assert_eq!(ordinary_binding.profile_sequence, ordinary.sequence);
     assert!(ordinary_binding.allow_unbound_streams);
-    assert!(ordinary_binding.measured_rpc_types.is_empty());
-    assert!(!ordinary_binding.requires_rpc_authorization());
-    assert!(!ordinary_binding.requires_rpc_authorization_for(&measured_type));
-    assert!(!ordinary_binding.requires_rpc_authorization_for(&ordinary_type));
 
-    // Mixed profile: fail closed for unbound streams and require RPC authorization ONLY
-    // for packages explicitly declaring measured_rpc: true.
+    // Any measured_rpc: true package fails closed.
     let service_key = doc["primary_package"].as_str().unwrap().to_owned();
     let packages = doc["packages"].as_object_mut().unwrap();
     packages
@@ -610,32 +592,7 @@ fn verifier_binding_defaults_fail_closed_and_projects_profile_stream_policy() {
         .as_object_mut()
         .unwrap()
         .insert("measured_rpc".into(), serde_json::json!(true));
-    packages.insert(
-        "helper".into(),
-        serde_json::json!({
-            "href": "https://cdn.notes.example/helper-1.0.0.actr",
-            "sha256": "ef".repeat(32),
-            "type": "notes.example/helper@1.0.0",
-        }),
-    );
     let mixed: AppProfile = serde_json::from_value(doc).unwrap();
     let mixed_binding = VerifierBinding::from_profile(&mixed).unwrap();
     assert!(!mixed_binding.allow_unbound_streams);
-    assert_eq!(
-        mixed_binding.measured_rpc_types,
-        vec!["notes.example/team-notes@1.4.2".to_string()]
-    );
-    assert!(mixed_binding.requires_rpc_authorization());
-    assert!(mixed_binding.requires_rpc_authorization_for(&measured_type));
-    assert!(!mixed_binding.requires_rpc_authorization_for(&ordinary_type));
-    assert!(!mixed_binding.requires_rpc_authorization_for(&front_type));
-
-    let mixed_encoded = serde_json::to_value(&mixed_binding).unwrap();
-    assert!(mixed_encoded.get("allow_unbound_streams").is_none());
-    assert_eq!(
-        mixed_encoded["measured_rpc_types"],
-        serde_json::json!(["notes.example/team-notes@1.4.2"])
-    );
-    let mixed_roundtrip: VerifierBinding = serde_json::from_value(mixed_encoded).unwrap();
-    assert_eq!(mixed_roundtrip, mixed_binding);
 }

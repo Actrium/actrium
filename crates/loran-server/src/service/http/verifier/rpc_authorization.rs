@@ -8,72 +8,43 @@ use platform::realm::acl::ActrAcl;
 
 struct Prepared {
     context: Context,
-    caller_id: ActrId,
     service_id: ActrId,
-    caller: Identity,
     service: Identity,
     measured: bool,
 }
 
-#[derive(Clone)]
 struct RuntimeBinding {
     admission: [u8; 16],
     instance: uuid::Uuid,
     actor_key_digest: [u8; 32],
-    runtime_context: [u8; 32],
     lease_generation: u64,
     launch_digest: [u8; 32],
     deployment_digest: [u8; 32],
     guest_digest: [u8; 32],
     authority_digest: [u8; 32],
-    not_after_ms: u64,
-    controlled: bool,
 }
 
 impl RuntimeBinding {
-    fn from_current(current: runtime_assurance::Current) -> Result<Self> {
-        let runtime_context = hash_json(
-            "actrium/rpc-runtime-context/1",
-            serde_json::json!(current.execution.fields().map_err(|_| Error::Invalid)?),
-        );
-        Ok(Self {
+    fn from_admission(current: runtime_assurance::RpcAdmission) -> Self {
+        Self {
             admission: current.admission,
             instance: current.execution.instance_id,
             actor_key_digest: current.execution.actr_key_digest,
-            runtime_context,
             lease_generation: current.execution.lease_generation,
             launch_digest: current.execution.launch_digest,
             deployment_digest: current.execution.deployment_digest,
-            guest_digest: current.guest_key_digest.ok_or(Error::Invalid)?,
-            authority_digest: current.authority_digest.ok_or(Error::Invalid)?,
-            not_after_ms: current.not_after_ms,
-            controlled: current.controlled,
-        })
+            guest_digest: current.guest_key_digest,
+            authority_digest: current.authority_digest,
+        }
     }
 
-    fn authorize(&self, channel: &Channel, now: u64) -> Result<()> {
-        if !self.controlled
-            || now >= self.not_after_ms
-            || self.instance.to_string() != channel.service_runtime
+    fn authorize(&self, channel: &Channel) -> Result<()> {
+        if self.instance.to_string() != channel.service_runtime
             || hash_bytes(&channel.service_key) != self.actor_key_digest
         {
             return Err(Error::Forbidden);
         }
         Ok(())
-    }
-
-    fn remains_current(&self, latest: &Self, deadline: u64) -> bool {
-        self.admission == latest.admission
-            && self.instance == latest.instance
-            && self.actor_key_digest == latest.actor_key_digest
-            && self.runtime_context == latest.runtime_context
-            && self.lease_generation == latest.lease_generation
-            && self.launch_digest == latest.launch_digest
-            && self.deployment_digest == latest.deployment_digest
-            && self.guest_digest == latest.guest_digest
-            && self.authority_digest == latest.authority_digest
-            && latest.controlled
-            && latest.not_after_ms >= deadline
     }
 }
 
@@ -132,14 +103,6 @@ fn authorization_mode(
     } else {
         Ok(false)
     }
-}
-
-fn same_identity(first: &Identity, latest: &Identity) -> bool {
-    first.kind == latest.kind
-        && first.member == latest.member
-        && first.client == latest.client
-        && first.public_key == latest.public_key
-        && first.owner == latest.owner
 }
 
 async fn authorize_pair(
@@ -219,9 +182,7 @@ async fn prepare(server: &Verifier, requester: &Caller, request: &Request) -> Re
     let measured = authorization_mode(required, configured_realm, configured_target)?;
     Ok(Prepared {
         context,
-        caller_id,
         service_id,
-        caller,
         service,
         measured,
     })
@@ -240,16 +201,15 @@ async fn runtime(
         .as_ref()
         .ok_or(Error::NotConfigured)?;
     let current = source
-        .read(
-            server,
+        .read_for_rpc(
             &prepared.context,
             &prepared.service_id,
             &prepared.service,
             now_ms(),
         )
         .await?;
-    let binding = RuntimeBinding::from_current(current)?;
-    binding.authorize(channel, now_ms())?;
+    let binding = RuntimeBinding::from_admission(current);
+    binding.authorize(channel)?;
     Ok(Some(binding))
 }
 
@@ -274,13 +234,10 @@ pub(super) async fn query(server: &Verifier, caller: Caller, request: Request) -
             error => unavailable(error),
         })?;
 
-    let initial = prepare(server, &caller, &request).await?;
-    let binding = runtime(server, &initial, channel).await?;
+    let prepared = prepare(server, &caller, &request).await?;
+    let binding = runtime(server, &prepared, channel).await?;
     let now = now_ms();
-    let mut deadline = caller.claims.expires_at.saturating_mul(1000);
-    if let Some(binding) = &binding {
-        deadline = deadline.min(binding.not_after_ms);
-    }
+    let deadline = caller.claims.expires_at.saturating_mul(1000);
     if now >= deadline {
         return Err(Error::Expired);
     }
@@ -296,8 +253,8 @@ pub(super) async fn query(server: &Verifier, caller: Caller, request: Request) -
         launch_digest: Vec::new(),
         deployment_digest: Vec::new(),
         guest_digest: Vec::new(),
-        profile_digest: initial.context.profile_sha256.to_vec(),
-        authority_digest: initial.context.profile_sha256.to_vec(),
+        profile_digest: prepared.context.profile_sha256.to_vec(),
+        authority_digest: prepared.context.profile_sha256.to_vec(),
     };
     if let Some(binding) = &binding {
         claims.debug = false;
@@ -312,31 +269,11 @@ pub(super) async fn query(server: &Verifier, caller: Caller, request: Request) -
     let signature = server
         .sign(
             &caller.id.realm,
-            &initial.context.config,
+            &prepared.context.config,
             &signing_input(&claims).map_err(|_| Error::Invalid)?,
         )
         .await?;
 
-    let latest = prepare(server, &caller, &request).await?;
-    if latest.context.profile_sha256 != initial.context.profile_sha256
-        || latest.context.config_digest != initial.context.config_digest
-        || latest.caller_id != initial.caller_id
-        || latest.service_id != initial.service_id
-        || latest.measured != initial.measured
-        || !same_identity(&initial.caller, &latest.caller)
-        || !same_identity(&initial.service, &latest.service)
-    {
-        return Err(Error::Changed);
-    }
-    let current = runtime(server, &latest, channel).await?;
-    match (&binding, &current) {
-        (Some(before), Some(after)) if before.remains_current(after, claims.not_after_ms) => {}
-        (None, None) => {}
-        _ => return Err(Error::Changed),
-    }
-    if now_ms() >= claims.not_after_ms {
-        return Err(Error::Expired);
-    }
     Ok(Grant {
         claims: Some(claims),
         signature,
@@ -410,14 +347,11 @@ mod tests {
             admission: [8; 16],
             instance: uuid::Uuid::from_u128(1),
             actor_key_digest: hash_bytes(&[2; 32]),
-            runtime_context: [12; 32],
             lease_generation: 3,
             launch_digest: [9; 32],
             deployment_digest: [10; 32],
             guest_digest: [11; 32],
             authority_digest: [13; 32],
-            not_after_ms: 200,
-            controlled: true,
         }
     }
 
@@ -539,48 +473,17 @@ mod tests {
             .await
             .is_err()
         );
-        assert!(!same_identity(&caller, &identity_for(FRONT, 3)));
     }
 
     #[test]
-    fn measured_grant_requires_the_current_instance_key_and_production_mode() {
+    fn measured_grant_requires_the_current_instance_and_service_key() {
         let current = binding();
         let mut actual = channel();
-        assert!(current.authorize(&actual, 100).is_ok());
+        assert!(current.authorize(&actual).is_ok());
         actual.service_runtime = uuid::Uuid::from_u128(2).to_string();
-        assert!(current.authorize(&actual, 100).is_err());
+        assert!(current.authorize(&actual).is_err());
         actual = channel();
         actual.service_key[0] ^= 1;
-        assert!(current.authorize(&actual, 100).is_err());
-        assert!(current.authorize(&channel(), 200).is_err());
-        let mut changed = current.clone();
-        changed.controlled = false;
-        assert!(changed.authorize(&channel(), 100).is_err());
-    }
-
-    #[test]
-    fn replacement_revocation_and_shortened_deadline_invalidate_a_signed_result() {
-        let current = binding();
-        assert!(current.remains_current(&current, 150));
-        for change in [
-            |value: &mut RuntimeBinding| value.admission[0] ^= 1,
-            |value: &mut RuntimeBinding| value.instance = uuid::Uuid::from_u128(2),
-            |value: &mut RuntimeBinding| value.actor_key_digest[0] ^= 1,
-            |value: &mut RuntimeBinding| value.runtime_context[0] ^= 1,
-            |value: &mut RuntimeBinding| value.lease_generation += 1,
-            |value: &mut RuntimeBinding| value.launch_digest[0] ^= 1,
-            |value: &mut RuntimeBinding| value.deployment_digest[0] ^= 1,
-            |value: &mut RuntimeBinding| value.guest_digest[0] ^= 1,
-            |value: &mut RuntimeBinding| value.authority_digest[0] ^= 1,
-            |value: &mut RuntimeBinding| value.controlled = false,
-            |value: &mut RuntimeBinding| value.not_after_ms = 149,
-        ] {
-            let mut latest = current.clone();
-            change(&mut latest);
-            assert!(!current.remains_current(&latest, 150));
-        }
-        let mut renewed = current.clone();
-        renewed.not_after_ms = 250;
-        assert!(current.remains_current(&renewed, 150));
+        assert!(current.authorize(&actual).is_err());
     }
 }

@@ -15,7 +15,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use fluent_uri::{Uri, UriRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 mod connections;
@@ -648,25 +648,11 @@ impl AppProfile {
         &self.document
     }
 
-    pub fn measured_rpc_types(&self) -> Vec<String> {
-        let mut types = BTreeSet::new();
-        if let Some(selection) = &self.selection {
-            for package in selection.packages.values() {
-                if is_measured_rpc(package) {
-                    types.insert(package.r#type.clone());
-                }
-            }
-        }
-        if let Some(primary) = &self.stored_primary
-            && is_measured_rpc(primary)
-        {
-            types.insert(primary.r#type.clone());
-        }
-        types.into_iter().collect()
-    }
-
     pub fn has_measured_rpc(&self) -> bool {
-        !self.measured_rpc_types().is_empty()
+        self.selection
+            .as_ref()
+            .is_some_and(|selection| selection.packages.values().any(is_measured_rpc))
+            || self.stored_primary.as_ref().is_some_and(is_measured_rpc)
     }
 
     /// The Realm issuer key that verifies credentials with header `key_id`
@@ -1599,77 +1585,6 @@ mod tests {
                 .to_string()
                 .contains("cannot downgrade an accepted measured Service")
         );
-    }
-
-    #[test]
-    fn collects_sorted_deduplicated_measured_rpc_types() {
-        let key = signing_key();
-        let keys = keys(&[("rs-1", &key, KeyStatus::Active)]);
-        let verify =
-            |profile: Value| AppProfile::verify(&sign(profile, "rs-1", &key), NAME, &keys).unwrap();
-
-        let ordinary = verify(unsigned(1));
-        assert!(ordinary.measured_rpc_types().is_empty());
-        assert!(!ordinary.has_measured_rpc());
-
-        let mut mixed = unsigned(2);
-        mixed["verifier"] = test_verifier();
-        mixed["packages"]["service"]["measured_rpc"] = json!(true);
-        mixed["packages"]["service"]["dependencies"] = json!({
-            "alpha": "alpha",
-            "plain": "plain",
-        });
-        mixed["packages"]["alpha"] = json!({
-            "href": "https://cdn.notes.example/alpha-1.0.0.actr",
-            "sha256": "11".repeat(32),
-            "type": "alpha.example/worker@1.0.0",
-            "measured_rpc": true,
-        });
-        mixed["packages"]["plain"] = json!({
-            "href": "https://cdn.notes.example/plain-1.0.0.actr",
-            "sha256": "22".repeat(32),
-            "type": "plain.example/helper@1.0.0",
-            "measured_rpc": false,
-        });
-        let mixed = verify(mixed);
-        assert_eq!(
-            mixed.measured_rpc_types(),
-            vec![
-                "alpha.example/worker@1.0.0".to_string(),
-                "notes.example/team-notes@1.4.2".to_string(),
-            ]
-        );
-        assert!(mixed.has_measured_rpc());
-
-        let mut dup = mixed.clone();
-        let duplicate_alpha = dup.selection.as_ref().unwrap().packages["alpha"].clone();
-        dup.selection
-            .as_mut()
-            .unwrap()
-            .packages
-            .insert("alpha-copy".into(), duplicate_alpha);
-        assert_eq!(
-            dup.measured_rpc_types(),
-            vec![
-                "alpha.example/worker@1.0.0".to_string(),
-                "notes.example/team-notes@1.4.2".to_string(),
-            ]
-        );
-
-        let mut old = unsigned(3);
-        old["verifier"] = test_verifier();
-        old["package"] = old["packages"]["service"].clone();
-        old["package"]["measured_rpc"] = json!(true);
-        for f in ["packages", "primary_package", "front_package"] {
-            old.as_object_mut().unwrap().remove(f);
-        }
-        let baseline =
-            AppProfile::verify_stored_baseline(&sign(old, "rs-1", &key), NAME, &keys).unwrap();
-        assert_eq!(
-            baseline.measured_rpc_types(),
-            vec!["notes.example/team-notes@1.4.2".to_string()]
-        );
-        assert!(baseline.has_measured_rpc());
     }
 
     #[test]

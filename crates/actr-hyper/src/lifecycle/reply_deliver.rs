@@ -42,7 +42,6 @@ pub(crate) enum ReplySink {
         caller: Result<ActrId, String>,
         msg_id: uuid::Uuid,
         span: tracing::Span,
-        authorization: Option<Arc<crate::lifecycle::node::MeasuredReplyAuthorization>>,
     },
     /// In-proc (Shell → Guest): reply via `HostTransport`, no ACK.
     Inproc {
@@ -66,7 +65,6 @@ struct ReplyShared {
     incoming_guard: Option<Arc<dyn IncomingGuard>>,
     metadata: Vec<actr_protocol::MetadataEntry>,
     reply_channel: Option<Arc<VerifiedPeerContext>>,
-    authorization: Option<Arc<crate::lifecycle::node::MeasuredReplyAuthorization>>,
     emit_response: bool,
     scope: Option<Arc<RequestScope>>,
     /// Runtime captured at admission so a movable Reply can be completed
@@ -124,30 +122,23 @@ impl ReplyDeliver {
         let state = Arc::new(AtomicU8::new(DELIVER_PENDING));
         let delivered = Arc::new(AtomicBool::new(false));
         let runtime_handle = tokio::runtime::Handle::try_current().ok();
-        let (sink_clone, authorization) = match sink {
+        let sink_clone = match sink {
             ReplySink::Mailbox {
                 caller,
                 msg_id,
                 span,
-                authorization,
-            } => (
-                ReplySinkClone {
-                    caller: Some(caller),
-                    msg_id: Some(msg_id),
-                    response_tx: None,
-                    span,
-                },
-                authorization,
-            ),
-            ReplySink::Inproc { response_tx, span } => (
-                ReplySinkClone {
-                    caller: None,
-                    msg_id: None,
-                    response_tx: Some(response_tx),
-                    span,
-                },
-                None,
-            ),
+            } => ReplySinkClone {
+                caller: Some(caller),
+                msg_id: Some(msg_id),
+                response_tx: None,
+                span,
+            },
+            ReplySink::Inproc { response_tx, span } => ReplySinkClone {
+                caller: None,
+                msg_id: None,
+                response_tx: Some(response_tx),
+                span,
+            },
         };
         (
             Self {
@@ -163,7 +154,6 @@ impl ReplyDeliver {
                     incoming_guard,
                     metadata,
                     reply_channel,
-                    authorization,
                     emit_response,
                     scope,
                     runtime_handle,
@@ -322,7 +312,6 @@ impl ReplyDeliver {
                 self.shared.incoming_guard.clone(),
                 self.shared.metadata.clone(),
                 self.shared.reply_channel.clone(),
-                self.shared.authorization.clone(),
                 emit_response,
                 result,
                 self.sink.span.clone(),
