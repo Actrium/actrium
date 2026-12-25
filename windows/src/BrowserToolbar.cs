@@ -670,6 +670,63 @@ internal sealed class BrowserThemedButton : Button
         Invalidate();
     }
 
+    private void DrawCircularBackground(Graphics graphics, RectangleF circle)
+    {
+        if (!Enabled || !(isPressed || isHovered || isActive))
+            return;
+
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var brush = new SolidBrush(isPressed || isActive ? theme.ControlPressed : theme.ControlHover);
+        graphics.FillEllipse(brush, circle);
+    }
+
+    private void DrawTabAction(Graphics graphics, Color foreground)
+    {
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        graphics.TranslateTransform(ClientSize.Width / 2f, ClientSize.Height / 2f);
+        var diameter = Math.Min(ClientSize.Width, ClientSize.Height);
+        var radius = (diameter - 2) / 2f;
+        DrawCircularBackground(graphics, new RectangleF(-radius, -radius, radius * 2, radius * 2));
+
+        // Match the 11 pt Fluent glyphs measured in a 42 px button at 150% scaling.
+        var scale = diameter / 42f;
+        graphics.ScaleTransform(scale, scale);
+        using var ink = new SolidBrush(foreground);
+        using var path = new GraphicsPath();
+        if (Text[0] == BrowserGlyphs.NewTab)
+        {
+            path.FillMode = FillMode.Winding;
+            path.AddRectangle(new RectangleF(-9, -0.6f, 18, 1.2f));
+            path.AddRectangle(new RectangleF(-0.6f, -9, 1.2f, 18));
+        }
+        else
+        {
+            // Fill between concentric outlines to preserve fractional stroke widths.
+            ReadOnlySpan<float> centers = [-5.5f, 5.5f];
+            foreach (var y in centers)
+            {
+                foreach (var x in centers)
+                {
+                    AddTile(path, x, y, 2.6f);
+                    AddTile(path, x, y, 1.2f);
+                }
+            }
+        }
+        graphics.FillPath(ink, path);
+    }
+
+    private static void AddTile(GraphicsPath path, float x, float y, float radius)
+    {
+        const float offset = 1.6f;
+        var d = radius * 2;
+        path.AddArc(x - offset - radius, y - offset - radius, d, d, 180, 90);
+        path.AddArc(x + offset - radius, y - offset - radius, d, d, 270, 90);
+        path.AddArc(x + offset - radius, y + offset - radius, d, d, 0, 90);
+        path.AddArc(x - offset - radius, y + offset - radius, d, d, 90, 90);
+        path.CloseFigure();
+    }
+
     protected override void OnPaint(PaintEventArgs args)
     {
         var restingColor = restingBackground ?? theme.BarBackground;
@@ -680,18 +737,19 @@ internal sealed class BrowserThemedButton : Button
         if (circularHover)
         {
             args.Graphics.Clear(restingColor);
+            if (Text is [BrowserGlyphs.NewTab or BrowserGlyphs.TabOverview])
+            {
+                DrawTabAction(args.Graphics, textColor);
+                return;
+            }
+
             var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
             var circle = new Rectangle(
                 (ClientSize.Width - diameter) / 2,
                 (ClientSize.Height - diameter) / 2,
                 diameter,
                 diameter);
-            if (Enabled && (isPressed || isHovered || isActive))
-            {
-                args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using var brush = new SolidBrush((isPressed || isActive) ? theme.ControlPressed : theme.ControlHover);
-                args.Graphics.FillEllipse(brush, circle);
-            }
+            DrawCircularBackground(args.Graphics, circle);
 
             TextRenderer.DrawText(
                 args.Graphics,

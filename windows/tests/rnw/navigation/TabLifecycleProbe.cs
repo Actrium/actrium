@@ -9,6 +9,7 @@ internal static partial class Program
         await WaitForAsync(() => active.GetValue(form) is BrowserTab { HostMessageBridge: not null,
             WebNavigationId: not null, IsLoading: false }, "The initial page did not finish loading.");
         var tab = (BrowserTab)active.GetValue(form)!;
+        VerifyTabIcons();
         await VerifyTabBadgeAsync(form, tab);
         VerifyWebFailure(form, tab);
         await VerifyNewNavigationAsync(form, tab, "actr://test/new");
