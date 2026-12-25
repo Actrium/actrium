@@ -83,6 +83,32 @@ async function render(props, surface, Component = Supramark) {
   });
 }
 
+test('only macOS PlantUML errors use the localized fallback', async () => {
+  const { Platform } = await import('react-native');
+  const original = Platform.OS;
+  try {
+    const diagram = () => renderer.root.findByType(Renderer).props.config.diagram;
+    for (const os of ['windows', 'ios', 'android']) {
+      Platform.OS = os;
+      await render({ markdown: 'test' }, undefined, GuestMarkdown);
+      expect(diagram().renderError).toBeUndefined();
+      await act(async () => renderer.unmount());
+      renderer = undefined;
+    }
+    Platform.OS = 'macos';
+    await render({ markdown: 'test', theme: 'dark', diagramHeight: 300 });
+    const fallback = diagram().renderError;
+    for (const engine of ['mermaid', 'd2', 'graphviz']) {
+      expect(fallback(engine, 'source', 'error')).toBeNull();
+    }
+    expect(fallback('plantuml', 'source', 'error').props).toMatchObject({
+      code: 'source', error: 'error', dark: true,
+    });
+  } finally {
+    Platform.OS = original;
+  }
+});
+
 test('GuestMarkdown schedules parsing without a host override', async () => {
   await render({ markdown: 'Hello' }, undefined, GuestMarkdown);
   const { scheduleDocumentParse } = renderer.root.findByType(Renderer).props;

@@ -1,6 +1,7 @@
 import './supramark-runtime';
 import React, { useContext, useLayoutEffect, useMemo } from 'react';
-import { Text } from 'react-native';
+import { Platform, Text } from 'react-native';
+import { PlantumlError } from './guest-plantuml-error';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import { createIndependentMessageScheduler } from './markdown-parse-scheduler.mjs';
 import { InitialScrollContent } from 'keel/host/preset';
@@ -15,6 +16,23 @@ const defaultConfig = {
   features: [{ id: '@supramark/feature-math', enabled: true }],
 };
 const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
+
+// TODO(GoAskAway/supramark#335): Switch to the released fallback API and
+// remove only the DiagramNode.tsx hunk from the Supramark RN patch.
+function macDiagramConfig(dark) {
+  return {
+    ...defaultConfig.diagram,
+    renderError(engine, code, error) {
+      if (engine !== 'plantuml') return null;
+      return <PlantumlError key={code} code={code} error={error} dark={dark} />;
+    },
+  };
+}
+
+const macConfigs = {
+  light: { ...defaultConfig, diagram: macDiagramConfig(false) },
+  dark: { ...defaultConfig, diagram: macDiagramConfig(true) },
+};
 
 function useMarkdownSelection() {
   const surface = useContext(DocumentSelectionContext);
@@ -52,12 +70,13 @@ function MarkdownDocument({
   const openPage = useHtmlPageHandler(onOpenHtmlPage);
   const scheduleDocumentParse = useMemo(createMessageScheduler, [createMessageScheduler]);
   const config = useMemo(() => {
-    if (diagramHeight === undefined && diagramAlign === undefined) return defaultConfig;
+    const base = Platform.OS === 'macos' ? macConfigs[theme] : defaultConfig;
+    if (diagramHeight === undefined && diagramAlign === undefined) return base;
     return {
-      ...defaultConfig,
-      diagram: { ...defaultConfig.diagram, height: diagramHeight, align: diagramAlign },
+      ...base,
+      diagram: { ...base.diagram, height: diagramHeight, align: diagramAlign },
     };
-  }, [diagramHeight, diagramAlign]);
+  }, [diagramHeight, diagramAlign, theme]);
   const styles = useMemo(() => (
     paddingHorizontal === undefined ? undefined : { root: { paddingHorizontal } }
   ), [paddingHorizontal]);

@@ -166,3 +166,19 @@ diff --git a/src/Supramark.tsx b/src/Supramark.tsx
 +    scheduleDocumentParse,
      documentCache,
      documentCacheKey,
+diff --git a/src/DiagramNode.tsx b/src/DiagramNode.tsx
+--- a/src/DiagramNode.tsx
++++ b/src/DiagramNode.tsx
+@@ -34,3 +34,5 @@
+    */
+-  diagramConfig?: SupramarkDiagramConfig;
++  diagramConfig?: SupramarkDiagramConfig & {
++    renderError?: (engine: string, code: string, error: string) => React.ReactElement | null;
++  };
+   /** Global cache option used only when diagram-specific policies do not override it. */
+@@ -252,3 +254,5 @@
+   if (error) {
++    const fallback = diagramConfig?.renderError?.(normalizedEngine, node.code, error);
++    if (fallback) return fallback;
+     return (
+       <View style={placeholderStyle} testID="supramark-diagram-error">
