@@ -4,7 +4,7 @@ import { act, create } from 'react-test-renderer';
 
 mock.module('react-native', () => ({
   ActivityIndicator: 'spinner', View: 'view', Pressable: 'pressable', Text: 'text', ScrollView: 'scroll', Image: 'image',
-  useColorScheme: () => 'light',
+  Platform: { OS: 'macos' }, useColorScheme: () => 'light',
 }));
 const { AttachmentPreview } = await import('./AttachmentPreview');
 let renderer;
@@ -28,6 +28,7 @@ async function render(fields, Markdown) {
 
 test('plain text is selectable, copied intact, and closable', async () => {
   const { press, copy, close } = await render({ text: 'first\nsecond' });
+  expect(renderer.root.findByType('scroll').props.nativeID).toBeUndefined();
   expect(renderer.root.findByProps({ selectable: true }).props.children).toBe('first\nsecond');
   await press('preview-copy');
   expect(copy).toHaveBeenCalledWith('first\nsecond');
@@ -51,6 +52,7 @@ test('invalid JSON shows the original text', async () => {
 test('a Markdown failure reveals the source', async () => {
   await render({ text: '# title', kind: 'markdown' }, props => <markdown {...props} />);
   const markdown = renderer.root.findByType('markdown');
+  expect(renderer.root.findByType('scroll').props.nativeID).toBe('actrium-markdown-preview');
   expect(markdown.props.sourceState).toBe('complete');
   await act(async () => markdown.props.onPreviewError());
   expect(renderer.root.findByProps({ selectable: true }).props.children).toBe('# title');

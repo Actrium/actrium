@@ -1,5 +1,5 @@
 import React from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, View, useColorScheme } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, Text, View, useColorScheme } from 'react-native';
 import type { NativePreview } from './native-preview';
 import { Action, type PreviewControls } from './PreviewControls';
 import { PDFPreview } from './PDFPreview';
@@ -164,7 +164,9 @@ function PreviewBody({ preview, Markdown, controls, failed, dark }: Pick<Props, 
     </Text>
   </View>;
   if ('place' in preview) return <NativeBody preview={preview} fail={controls.fail} />;
-  if ('text' in preview) return <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 18 }}>
+  if ('text' in preview) return <ScrollView
+    nativeID={Platform.OS === 'macos' && preview.kind === 'markdown' ? 'actrium-markdown-preview' : undefined}
+    style={{ flex: 1 }} contentContainerStyle={{ padding: 18 }}>
     <DocumentBody preview={preview} Markdown={Markdown} dark={dark} />
   </ScrollView>;
   return <View style={{ flex: 1, backgroundColor: dark ? '#101218' : '#eef1f5' }}>
