@@ -3919,10 +3919,10 @@ impl Inner {
 
     /// Start the system behind a type-erased future boundary.
     pub fn start(self) -> NodeStartFuture {
-        let id = self.otel_session.as_ref().map_or(0, |s| s.id());
+        let scope_idx = self.otel_session.as_ref().map_or(0, |s| s.id());
         let fut: NodeStartFuture = Box::pin(self.start_inner());
-        if id != 0 {
-            Box::pin(crate::observability::scope_otel_session_id(id, fut))
+        if scope_idx != 0 {
+            Box::pin(crate::observability::with_otel_scope_index(scope_idx, fut))
         } else {
             fut
         }

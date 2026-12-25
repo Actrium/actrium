@@ -143,11 +143,11 @@ where
 // ============================================================================
 
 tokio::task_local! {
-    static TASK_OTEL_SESSION_ID: u64;
+    static TASK_OTEL_SCOPE_INDEX: u64;
 }
 
 thread_local! {
-    static SYNC_OTEL_SESSION_ID: Cell<Option<u64>> = const { Cell::new(None) };
+    static SYNC_OTEL_SCOPE_INDEX: Cell<Option<u64>> = const { Cell::new(None) };
     #[cfg(feature = "opentelemetry")]
     static ENTERED_SPAN_SESSIONS: RefCell<Vec<Option<u64>>> = const { RefCell::new(Vec::new()) };
     #[cfg(feature = "opentelemetry")]
@@ -173,7 +173,7 @@ fn with_otel_reentrancy_guard<R>(f: impl FnOnce() -> R) -> Option<R> {
 
 #[cfg(feature = "opentelemetry")]
 #[derive(Clone, Copy, Debug)]
-struct ScopedSessionId(u64);
+struct ScopedOtelIndex(u64);
 
 #[cfg(feature = "opentelemetry")]
 struct ScopedOtelEntry {
@@ -184,7 +184,7 @@ struct ScopedOtelEntry {
 }
 
 #[cfg(feature = "opentelemetry")]
-static NEXT_OTEL_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_OTEL_SCOPE_INDEX: AtomicU64 = AtomicU64::new(1);
 #[cfg(feature = "opentelemetry")]
 static ACTIVE_OTEL_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "opentelemetry")]
@@ -200,24 +200,24 @@ fn ensure_text_map_propagator() {
     });
 }
 
-fn explicit_otel_session_id() -> Option<u64> {
-    TASK_OTEL_SESSION_ID
-        .try_with(|id| *id)
+fn explicit_otel_scope_index() -> Option<u64> {
+    TASK_OTEL_SCOPE_INDEX
+        .try_with(|idx| *idx)
         .ok()
-        .or_else(|| SYNC_OTEL_SESSION_ID.with(Cell::get))
+        .or_else(|| SYNC_OTEL_SCOPE_INDEX.with(Cell::get))
 }
 
-fn current_otel_session_id() -> Option<u64> {
+fn current_otel_scope_index() -> Option<u64> {
     #[cfg(feature = "opentelemetry")]
     {
-        explicit_otel_session_id().or_else(|| {
+        explicit_otel_scope_index().or_else(|| {
             ENTERED_SPAN_SESSIONS
                 .with(|stack| stack.borrow().iter().rev().flatten().copied().next())
         })
     }
     #[cfg(not(feature = "opentelemetry"))]
     {
-        explicit_otel_session_id()
+        explicit_otel_scope_index()
     }
 }
 
@@ -230,12 +230,12 @@ pub type OtelScopedFuture<F> =
     futures_util::future::Either<tokio::task::futures::TaskLocalFuture<u64, F>, F>;
 
 #[inline(always)]
-pub(crate) fn scope_otel_session_id<F>(id: u64, future: F) -> OtelScopedFuture<F>
+pub(crate) fn with_otel_scope_index<F>(scope_idx: u64, future: F) -> OtelScopedFuture<F>
 where
     F: Future,
 {
-    if id != 0 {
-        futures_util::future::Either::Left(TASK_OTEL_SESSION_ID.scope(id, future))
+    if scope_idx != 0 {
+        futures_util::future::Either::Left(TASK_OTEL_SCOPE_INDEX.scope(scope_idx, future))
     } else {
         futures_util::future::Either::Right(future)
     }
@@ -248,13 +248,13 @@ pub(crate) fn inherit_current_otel_scope<F>(future: F) -> OtelScopedFuture<F>
 where
     F: Future,
 {
-    scope_otel_session_id(current_otel_session_id().unwrap_or(0), future)
+    with_otel_scope_index(current_otel_scope_index().unwrap_or(0), future)
 }
 
 /// Spawn a Tokio background task carrying the caller's active per-node
 /// OpenTelemetry session scope.
 ///
-/// Heap-pins `future` before wrapping in `TASK_OTEL_SESSION_ID.scope` when an
+/// Heap-pins `future` before wrapping in `TASK_OTEL_SCOPE_INDEX.scope` when an
 /// OTel session is active so callers with many spawned loops (such as
 /// `Inner::start_inner`) do not duplicate large task state machines in their
 /// unoptimized stack frames.
@@ -263,8 +263,8 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    match current_otel_session_id() {
-        Some(id) if id != 0 => tokio::spawn(TASK_OTEL_SESSION_ID.scope(id, Box::pin(future))),
+    match current_otel_scope_index() {
+        Some(idx) if idx != 0 => tokio::spawn(TASK_OTEL_SCOPE_INDEX.scope(idx, Box::pin(future))),
         _ => tokio::spawn(future),
     }
 }
@@ -274,11 +274,11 @@ fn current_scoped_entry() -> Option<Arc<ScopedOtelEntry>> {
     if ACTIVE_OTEL_SESSIONS.load(Ordering::Relaxed) == 0 {
         return None;
     }
-    let id = current_otel_session_id()?;
+    let idx = current_otel_scope_index()?;
     let guard = SCOPED_OTEL_SESSIONS
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.get(&id).cloned()
+    guard.get(&idx).cloned()
 }
 
 /// Per-node OpenTelemetry session handle.
@@ -412,22 +412,22 @@ impl OtelSessionGuard {
     /// Run an async future inside this node's OpenTelemetry session scope.
     #[inline(always)]
     pub fn scope<F: Future>(&self, future: F) -> OtelScopedFuture<F> {
-        scope_otel_session_id(self.id(), future)
+        with_otel_scope_index(self.id(), future)
     }
 
     /// Run a synchronous closure inside this node's OpenTelemetry session scope.
     pub fn scope_sync<R>(&self, f: impl FnOnce() -> R) -> R {
-        let id = self.id();
-        if id == 0 {
+        let idx = self.id();
+        if idx == 0 {
             return f();
         }
         struct Reset(Option<u64>);
         impl Drop for Reset {
             fn drop(&mut self) {
-                SYNC_OTEL_SESSION_ID.with(|cell| cell.set(self.0));
+                SYNC_OTEL_SCOPE_INDEX.with(|cell| cell.set(self.0));
             }
         }
-        let prev = SYNC_OTEL_SESSION_ID.with(|cell| cell.replace(Some(id)));
+        let prev = SYNC_OTEL_SCOPE_INDEX.with(|cell| cell.replace(Some(idx)));
         let _reset = Reset(prev);
         f()
     }
@@ -439,7 +439,7 @@ pub fn scope_otel_session<F: Future>(
     session: Option<&OtelSessionGuard>,
     future: F,
 ) -> OtelScopedFuture<F> {
-    scope_otel_session_id(session.map_or(0, OtelSessionGuard::id), future)
+    with_otel_scope_index(session.map_or(0, OtelSessionGuard::id), future)
 }
 
 /// Run a synchronous closure inside an optional OpenTelemetry session scope.
@@ -539,7 +539,7 @@ pub fn register_otel_session(cfg: &ObservabilityConfig) -> ActrResult<Option<Ote
             logs_bridge,
             meter_provider: meter_provider.clone(),
         });
-        let id = NEXT_OTEL_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        let id = NEXT_OTEL_SCOPE_INDEX.fetch_add(1, Ordering::Relaxed);
         {
             let mut guard = SCOPED_OTEL_SESSIONS
                 .write()
@@ -582,7 +582,7 @@ pub fn register_otel_session_with_providers(
         logs_bridge,
         meter_provider: meter_provider.clone(),
     });
-    let id = NEXT_OTEL_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+    let id = NEXT_OTEL_SCOPE_INDEX.fetch_add(1, Ordering::Relaxed);
     {
         let mut guard = SCOPED_OTEL_SESSIONS
             .write()
@@ -619,7 +619,7 @@ where
         if ACTIVE_OTEL_SESSIONS.load(Ordering::Relaxed) == 0 {
             return;
         }
-        let inherited = explicit_otel_session_id().or_else(|| {
+        let inherited = explicit_otel_scope_index().or_else(|| {
             let parent = if attrs.is_root() {
                 None
             } else if let Some(parent_id) = attrs.parent() {
@@ -627,21 +627,21 @@ where
             } else {
                 ctx.lookup_current()
             };
-            parent.and_then(|span| span.extensions().get::<ScopedSessionId>().map(|s| s.0))
+            parent.and_then(|span| span.extensions().get::<ScopedOtelIndex>().map(|s| s.0))
         });
-        if let (Some(session_id), Some(span)) = (inherited, ctx.span(id)) {
-            span.extensions_mut().insert(ScopedSessionId(session_id));
+        if let (Some(scope_idx), Some(span)) = (inherited, ctx.span(id)) {
+            span.extensions_mut().insert(ScopedOtelIndex(scope_idx));
         }
     }
 
     fn on_enter(&self, id: &tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
-        let session_id = if ACTIVE_OTEL_SESSIONS.load(Ordering::Relaxed) == 0 {
+        let scope_idx = if ACTIVE_OTEL_SESSIONS.load(Ordering::Relaxed) == 0 {
             None
         } else {
             ctx.span(id)
-                .and_then(|span| span.extensions().get::<ScopedSessionId>().map(|s| s.0))
+                .and_then(|span| span.extensions().get::<ScopedOtelIndex>().map(|s| s.0))
         };
-        ENTERED_SPAN_SESSIONS.with(|stack| stack.borrow_mut().push(session_id));
+        ENTERED_SPAN_SESSIONS.with(|stack| stack.borrow_mut().push(scope_idx));
     }
 
     fn on_exit(&self, _id: &tracing::span::Id, _ctx: tracing_subscriber::layer::Context<'_, S>) {
