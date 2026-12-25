@@ -1,14 +1,44 @@
 diff --git a/ios/ExpoSpeechRecognitionModule.swift b/ios/ExpoSpeechRecognitionModule.swift
-index ec21bdeda..825c4a457 100644
+index ec21bde..23a2842 100644
 --- a/ios/ExpoSpeechRecognitionModule.swift
 +++ b/ios/ExpoSpeechRecognitionModule.swift
-@@ -38,17 +38,28 @@ private enum IOSPermissionStatus: String {
+@@ -38,17 +38,58 @@ private enum IOSPermissionStatus: String {
    case granted
  }
  
-+enum ExpoSpeechRecognitionTesting {
-+  static func makeModule() -> ExpoSpeechRecognition {
-+    ExpoSpeechRecognition()
++final class ExpoSpeechRecognitionTestHandle {
++  private let module = ExpoSpeechRecognition()
++
++  func setEventObserverForTesting(_ observer: ((String, Any?) -> Void)?) {
++    module.setEventObserverForTesting(observer)
++  }
++
++  var hasRetainedRecognitionStateForTesting: Bool {
++    module.hasRetainedRecognitionStateForTesting
++  }
++
++  func addListener(_ eventName: String) {
++    module.addListener(eventName)
++  }
++
++  func removeListeners(_ count: Double) {
++    module.removeListeners(count)
++  }
++
++  func invalidate() {
++    module.invalidate()
++  }
++
++  func handleRecognitionResult(_ result: SFSpeechRecognitionResult, maxAlternatives: Int) {
++    module.handleRecognitionResult(result, maxAlternatives: maxAlternatives)
++  }
++
++  func handleRecognitionError(_ error: Error) {
++    module.handleRecognitionError(error)
++  }
++
++  func handleEnd() {
++    module.handleEnd()
 +  }
 +}
 +
@@ -39,7 +69,7 @@ index ec21bdeda..825c4a457 100644
  
    @objc
    override static func requiresMainQueueSetup() -> Bool {
-@@ -74,36 +85,138 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -74,36 +115,138 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
    }
  
    override func startObserving() {
@@ -188,7 +218,7 @@ index ec21bdeda..825c4a457 100644
                error: "language-not-supported",
                message:
                  "Locale \(parsedOptions.lang) is not supported by the speech recognizer. Available locales: \(availableLocales)"
-@@ -111,13 +224,28 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -111,13 +254,28 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
              return
            }
  
@@ -220,7 +250,7 @@ index ec21bdeda..825c4a457 100644
                error: "not-allowed",
                message: RecognizerError.notAuthorizedToRecognize.message
              )
-@@ -125,16 +253,25 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -125,16 +283,25 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
            }
          }
  
@@ -249,7 +279,7 @@ index ec21bdeda..825c4a457 100644
            options: parsedOptions,
            resultHandler: { [weak self] result in
              self?.handleRecognitionResult(result, maxAlternatives: parsedOptions.maxAlternatives)
-@@ -162,7 +299,10 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -162,7 +329,10 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
            }
          )
        } catch {
@@ -261,7 +291,7 @@ index ec21bdeda..825c4a457 100644
            name: "error",
            body: [
              "error": "not-allowed",
-@@ -175,27 +315,33 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -175,27 +345,33 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
  
    @objc
    func stop() {
@@ -302,7 +332,7 @@ index ec21bdeda..825c4a457 100644
        }
      }
    }
-@@ -205,10 +351,17 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -205,10 +381,17 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
      _ resolve: @escaping RCTPromiseResolveBlock,
      rejecter reject: @escaping RCTPromiseRejectBlock
    ) {
@@ -324,7 +354,7 @@ index ec21bdeda..825c4a457 100644
      }
    }
  
-@@ -217,20 +370,37 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -217,20 +400,37 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
      _ resolve: @escaping RCTPromiseResolveBlock,
      rejecter reject: @escaping RCTPromiseRejectBlock
    ) {
@@ -366,7 +396,7 @@ index ec21bdeda..825c4a457 100644
      super.removeListeners(count)
    }
  
-@@ -243,11 +413,15 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -243,11 +443,15 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
    }
  
    private func emitEvent(name: String, body: Any? = nil) {
@@ -385,7 +415,7 @@ index ec21bdeda..825c4a457 100644
    }
  
    private func resolveLocale(localeIdentifier: String) -> Locale? {
-@@ -264,21 +438,38 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -264,21 +468,38 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
      return nil
    }
  
@@ -432,7 +462,7 @@ index ec21bdeda..825c4a457 100644
      let transcriptionSubsequence = result.transcriptions.prefix(maxAlternatives)
      var isFinal = result.isFinal
  
-@@ -286,10 +477,20 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -286,10 +507,20 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
        isFinal = result.speechRecognitionMetadata?.speechDuration ?? 0 > 0
      }
  
@@ -454,7 +484,7 @@ index ec21bdeda..825c4a457 100644
          transcript = " " + transcription.formattedString
        }
  
-@@ -318,19 +519,20 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -318,19 +549,20 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
      }
  
      if #available(iOS 18.0, macOS 15, *), !result.isFinal, isFinal {
@@ -477,7 +507,7 @@ index ec21bdeda..825c4a457 100644
          return
        }
      }
-@@ -343,10 +545,18 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -343,10 +575,18 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
        ]
      )
  
@@ -498,7 +528,7 @@ index ec21bdeda..825c4a457 100644
      let expoSpeechError = error as? ExpoSpeechRecognitionException
      let code = expoSpeechError?.code ?? "unknown"
      let message = expoSpeechError?.reason ?? error.localizedDescription
-@@ -358,6 +568,7 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+@@ -358,6 +598,7 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
          "message": message,
        ]
      )
@@ -507,7 +537,7 @@ index ec21bdeda..825c4a457 100644
  
    private func requestMicrophonePermission() async -> [String: Any] {
 diff --git a/ios/ExpoSpeechRecognizer.swift b/ios/ExpoSpeechRecognizer.swift
-index 1fe380775..76203c37e 100644
+index 1fe3807..76203c3 100644
 --- a/ios/ExpoSpeechRecognizer.swift
 +++ b/ios/ExpoSpeechRecognizer.swift
 @@ -70,6 +70,8 @@ actor ExpoSpeechRecognizer: ObservableObject {
