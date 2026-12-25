@@ -5,7 +5,6 @@ use crate::{
     issuer_client::{ActrKeySigner, FileActrKeySigner},
     lifecycle::{CredentialState, session_state::SessionState},
     outbound::OutboundRpcAuthorizer,
-    timer,
     transport::{RpcPin, VerifiedPeerContext},
 };
 use actr_protocol::{
@@ -19,7 +18,6 @@ use actr_protocol::{
 use std::{
     future::Future,
     sync::{Arc, OnceLock, RwLock},
-    time::Duration,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -51,6 +49,7 @@ impl RpcAuthority {
 #[derive(Clone, Debug)]
 pub(crate) struct OutboundPermit {
     pub(crate) pin: RpcPin,
+    #[allow(dead_code)]
     pub(crate) authority_id: [u8; 32],
 }
 
@@ -121,90 +120,20 @@ fn authority_id(c: &Claims) -> [u8; 32] {
 }
 
 #[derive(Clone)]
-struct Query {
-    context: RpcAuthContext,
-    channel: Arc<VerifiedPeerContext>,
-    template: Request,
+struct SessionLiveness {
+    session_state: Option<SessionState>,
     identity_generation: u64,
-    inbound: bool,
+    shutdown_token: CancellationToken,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum QueryFailure {
-    /// A narrowly classified network interruption, without an HTTP response.
-    Interrupted,
-    /// Every trust, authorization, identity, or unclassified failure.
-    Denied,
-}
-
-impl Query {
-    fn check_live(&self) -> ActrResult<&RpcAuthContext> {
-        if self.context.shutdown_token.is_cancelled()
-            || self
-                .context
+impl SessionLiveness {
+    fn is_live(&self) -> bool {
+        !self.shutdown_token.is_cancelled()
+            && self
                 .session_state
                 .as_ref()
                 .and_then(|v| v.generation_sync())
-                != Some(self.identity_generation)
-        {
-            return Err(denied());
-        }
-        Ok(&self.context)
-    }
-    async fn issue(&self) -> Result<Claims, QueryFailure> {
-        let ctx = self.check_live().map_err(|_| QueryFailure::Denied)?;
-        let id = identity_with(ctx.session_state.as_ref(), ctx.actr_signer.as_ref())
-            .await
-            .map_err(|_| QueryFailure::Denied)?;
-        let mut request = self.template.clone();
-        request.nonce = fresh();
-        request.validate().map_err(|_| QueryFailure::Denied)?;
-        if id.id != request.requester
-            || id.generation != self.identity_generation
-            || self.channel.local_actr_public_key != ctx.actr_signer.public_key()
-            || self.channel.local_runtime_instance_id != crate::process_runtime_instance_id()
-        {
-            return Err(QueryFailure::Denied);
-        }
-        let grant: Grant = ctx
-            .client
-            .send_with(
-                ctx.session_state.as_ref(),
-                ctx.actr_signer.as_ref(),
-                &id,
-                PATH,
-                request.clone(),
-            )
-            .await
-            .map_err(|error| {
-                if error.is_transport_interrupted() {
-                    QueryFailure::Interrupted
-                } else {
-                    QueryFailure::Denied
-                }
-            })?;
-        let now = now_ms();
-        let mut claims = grant
-            .verify(&ctx.client.binding.config, &request, now)
-            .map_err(|_| QueryFailure::Denied)?
-            .clone();
-        claims.not_after_ms = claims
-            .not_after_ms
-            .min(id.claims.expires_at.saturating_mul(1000))
-            .min(
-                self.channel
-                    .peer_credential_expires_at_epoch_secs
-                    .saturating_mul(1000),
-            );
-        if claims.not_after_ms <= now
-            || (claims.measured
-                && self.inbound
-                && claims.instance != self.channel.local_runtime_instance_id)
-        {
-            return Err(QueryFailure::Denied);
-        }
-        self.check_live().map_err(|_| QueryFailure::Denied)?;
-        Ok(claims)
+                == Some(self.identity_generation)
     }
 }
 
@@ -214,10 +143,8 @@ pub(crate) struct InboundPermit {
     pub(crate) authority_id: [u8; 32],
     state: Arc<RwLock<Option<Claims>>>,
     live: Arc<dyn Fn() -> bool + Send + Sync>,
-    query: Option<Query>,
+    session: Option<SessionLiveness>,
     envelope_digest: [u8; 32],
-    #[cfg(test)]
-    test_issuer: Option<Arc<dyn Fn() -> Result<Claims, ()> + Send + Sync>>,
 }
 impl std::fmt::Debug for InboundPermit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -245,8 +172,10 @@ impl InboundPermit {
         if !(self.live)() {
             return None;
         }
-        if let Some(q) = &self.query {
-            q.check_live().ok()?;
+        if let Some(session) = &self.session
+            && !session.is_live()
+        {
+            return None;
         }
         let state = self.state.read().ok()?;
         let c = state.as_ref()?;
@@ -267,192 +196,15 @@ impl InboundPermit {
             pin,
             state: Arc::new(RwLock::new(Some(c))),
             authority_id: [0; 32],
-            query: None,
+            session: None,
             live: Arc::new(|| true),
             envelope_digest: [0; 32],
-            test_issuer: None,
         }
     }
-    #[cfg(test)]
-    pub(crate) fn for_test_renewable(
-        pin: RpcPin,
-        renew_step_ms: u64,
-    ) -> (Self, Arc<std::sync::atomic::AtomicUsize>) {
-        let now = now_ms();
-        let c = Claims {
-            issued_at_ms: now,
-            not_after_ms: pin.not_after_ms,
-            ..Default::default()
-        };
-        let state = Arc::new(RwLock::new(Some(c.clone())));
-        let renewals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let state_for_issuer = state.clone();
-        let renewals_for_issuer = renewals.clone();
-        let issuer: Arc<dyn Fn() -> Result<Claims, ()> + Send + Sync> = Arc::new(move || {
-            let old = state_for_issuer.read().unwrap().clone().ok_or(())?;
-            renewals_for_issuer.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(Claims {
-                issued_at_ms: old.issued_at_ms + 1,
-                not_after_ms: old.not_after_ms + renew_step_ms,
-                ..old
-            })
-        });
-        let permit = Self {
-            pin,
-            authority_id: authority_id(&c),
-            state,
-            live: Arc::new(|| true),
-            query: None,
-            envelope_digest: [0; 32],
-            test_issuer: Some(issuer),
-        };
-        (permit, renewals)
-    }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn retire(&self) {
         if let Ok(mut v) = self.state.write() {
             *v = None
-        }
-    }
-    // Recheck the exact pinned channel while waiting or performing I/O. The
-    // operation never inherits a replacement channel or a later deadline.
-    async fn wait_live(&self, duration: Duration, expiry: tokio::time::Instant) -> bool {
-        let deadline = tokio::time::Instant::now() + duration;
-        loop {
-            let Some(pin) = self.current_pin() else {
-                return false;
-            };
-            let monotonic_remaining = expiry.saturating_duration_since(tokio::time::Instant::now());
-            if monotonic_remaining.is_zero() {
-                return false;
-            }
-            let remaining = Duration::from_millis(pin.not_after_ms.saturating_sub(now_ms()));
-            let wait = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if wait.is_zero() {
-                return true;
-            }
-            if remaining.is_zero() {
-                return false;
-            }
-            timer::sleep(
-                timer::ids::PEER_RPC_AUTHORIZATION_RECHECK,
-                wait.min(remaining)
-                    .min(monotonic_remaining)
-                    .min(Duration::from_millis(100)),
-            )
-            .await;
-        }
-    }
-
-    async fn issue_live<F: Future>(
-        &self,
-        future: F,
-        expiry: tokio::time::Instant,
-    ) -> Option<Result<F::Output, tokio::time::error::Elapsed>> {
-        let pin = self.current_pin()?;
-        let budget = Duration::from_millis(pin.not_after_ms.saturating_sub(now_ms()))
-            .min(expiry.saturating_duration_since(tokio::time::Instant::now()));
-        if budget.is_zero() {
-            return None;
-        }
-        let request = timer::timeout(timer::ids::PEER_RPC_AUTHORIZATION_EXPIRY, budget, future);
-        tokio::pin!(request);
-        loop {
-            let pin = self.current_pin()?;
-            let remaining = Duration::from_millis(pin.not_after_ms.saturating_sub(now_ms()))
-                .min(expiry.saturating_duration_since(tokio::time::Instant::now()));
-            if remaining.is_zero() {
-                return None;
-            }
-            tokio::select! {
-                biased;
-                _ = timer::sleep(timer::ids::PEER_RPC_AUTHORIZATION_RECHECK, remaining.min(Duration::from_millis(100))) => {}
-                result = &mut request => {
-                    self.current_pin()?;
-                    if tokio::time::Instant::now() >= expiry {
-                        return None;
-                    }
-                    return Some(result);
-                }
-            }
-        }
-    }
-
-    pub(crate) async fn watch(&self) {
-        #[cfg(test)]
-        if let Some(issuer) = &self.test_issuer {
-            self.watch_with(|| {
-                let result = issuer().map_err(|()| QueryFailure::Denied);
-                async move { result }
-            })
-            .await;
-            return;
-        }
-        let Some(q) = &self.query else { return };
-        self.watch_with(|| q.issue()).await;
-    }
-
-    async fn watch_with<I, F>(&self, mut issue: I)
-    where
-        I: FnMut() -> F,
-        F: Future<Output = Result<Claims, QueryFailure>>,
-    {
-        let mut retry_delay = None;
-        let Some(pin) = self.current_pin() else {
-            return;
-        };
-        let Some(mut expiry) = tokio::time::Instant::now().checked_add(Duration::from_millis(
-            pin.not_after_ms.saturating_sub(now_ms()),
-        )) else {
-            return;
-        };
-        loop {
-            let Some(pin) = self.current_pin() else {
-                return;
-            };
-            let remaining = pin.not_after_ms.saturating_sub(now_ms());
-            if remaining == 0 {
-                return;
-            }
-            let delay = retry_delay
-                .unwrap_or_else(|| Duration::from_millis((remaining / 2).clamp(1, 1000)));
-            if !self.wait_live(delay, expiry).await {
-                return;
-            }
-            let c = match self.issue_live(issue(), expiry).await {
-                Some(Ok(Ok(claims))) => claims,
-                Some(Ok(Err(QueryFailure::Interrupted))) => {
-                    retry_delay = Some(retry_delay.map_or(
-                        Duration::from_secs(1),
-                        |previous: Duration| {
-                            previous.saturating_mul(2).min(Duration::from_secs(10))
-                        },
-                    ));
-                    continue;
-                }
-                _ => return,
-            };
-            if authority_id(&c) != self.authority_id || self.current_pin().is_none() {
-                return;
-            }
-            let Ok(mut state) = self.state.write() else {
-                return;
-            };
-            let Some(old) = state.as_ref() else { return };
-            if now_ms() >= old.not_after_ms
-                || tokio::time::Instant::now() >= expiry
-                || c.issued_at_ms < old.issued_at_ms
-                || c.not_after_ms <= old.not_after_ms
-            {
-                return;
-            }
-            let Some(next_expiry) = tokio::time::Instant::now().checked_add(Duration::from_millis(
-                c.not_after_ms.saturating_sub(now_ms()),
-            )) else {
-                return;
-            };
-            *state = Some(c);
-            expiry = next_expiry;
-            retry_delay = None;
         }
     }
 }
@@ -506,11 +258,9 @@ where
 {
     let Some(v) = permit else { return f.await };
     v.current_pin().ok_or_else(denied)?;
-    tokio::select! {
-        biased;
-        _=v.watch()=>{v.retire();Err(denied())}
-        result=INBOUND.scope(v.clone(),f)=>{v.current_pin().ok_or_else(denied)?;result}
-    }
+    let result = INBOUND.scope(v.clone(), f).await;
+    v.current_pin().ok_or_else(denied)?;
+    result
 }
 
 impl RpcAuthority {
@@ -520,14 +270,20 @@ impl RpcAuthority {
         env: &RpcEnvelope,
         ch: Arc<VerifiedPeerContext>,
         inbound: bool,
-    ) -> ActrResult<(Query, Claims)> {
+    ) -> ActrResult<(Claims, SessionLiveness)> {
         let context = self.0.get().ok_or_else(denied)?.clone();
         let identity_generation = context
             .session_state
             .as_ref()
             .and_then(|s| s.generation_sync())
             .ok_or_else(denied)?;
-        if *peer != ch.peer_actr_id
+        let session = SessionLiveness {
+            session_state: context.session_state.clone(),
+            identity_generation,
+            shutdown_token: context.shutdown_token.clone(),
+        };
+        if !session.is_live()
+            || *peer != ch.peer_actr_id
             || env.request_id.is_empty()
             || ch
                 .peer_credential_expires_at_epoch_secs
@@ -536,26 +292,58 @@ impl RpcAuthority {
         {
             return Err(denied());
         }
+        let id = identity_with(context.session_state.as_ref(), context.actr_signer.as_ref())
+            .await
+            .map_err(|_| denied())?;
         // The private random salt prevents offline guessing of small RPC bodies.
         let invocation_digest = hash_bytes(&[fresh(), env.encode_to_vec()].concat()).to_vec();
-        let template = Request {
+        let request = Request {
             policy_digest: context.client.policy().map_err(|_| denied())?.to_vec(),
             profile_sequence: context.client.binding.profile_sequence,
             channel: Some(channel(&ch, inbound)),
             route: env.route_key.clone(),
             requester: ch.local_actr_id.to_string_repr(),
             invocation_digest,
-            nonce: vec![],
+            nonce: fresh(),
         };
-        let query = Query {
-            context,
-            channel: ch,
-            template,
-            identity_generation,
-            inbound,
-        };
-        let claims = query.issue().await.map_err(|_| denied())?;
-        Ok((query, claims))
+        request.validate().map_err(|_| denied())?;
+        if id.id != request.requester
+            || id.generation != identity_generation
+            || ch.local_actr_public_key != context.actr_signer.public_key()
+            || ch.local_runtime_instance_id != crate::process_runtime_instance_id()
+        {
+            return Err(denied());
+        }
+        let grant: Grant = context
+            .client
+            .send_with(
+                context.session_state.as_ref(),
+                context.actr_signer.as_ref(),
+                &id,
+                PATH,
+                request.clone(),
+            )
+            .await
+            .map_err(|_| denied())?;
+        let now = now_ms();
+        let mut claims = grant
+            .verify(&context.client.binding.config, &request, now)
+            .map_err(|_| denied())?
+            .clone();
+        claims.not_after_ms = claims
+            .not_after_ms
+            .min(id.claims.expires_at.saturating_mul(1000))
+            .min(
+                ch.peer_credential_expires_at_epoch_secs
+                    .saturating_mul(1000),
+            );
+        if claims.not_after_ms <= now
+            || (claims.measured && inbound && claims.instance != ch.local_runtime_instance_id)
+            || !session.is_live()
+        {
+            return Err(denied());
+        }
+        Ok((claims, session))
     }
 }
 
@@ -565,7 +353,33 @@ mod tests;
 #[async_trait::async_trait]
 impl OutboundRpcAuthorizer for RpcAuthority {
     fn requires_authorization(&self, _: &ActrId, _: &RpcEnvelope) -> bool {
-        true
+        self.0
+            .get()
+            .is_none_or(|ctx| ctx.client.binding.requires_rpc_authorization())
+    }
+    fn requires_outbound_authorization(
+        &self,
+        _: &ActrId,
+        _: &RpcEnvelope,
+        channel: &VerifiedPeerContext,
+    ) -> bool {
+        self.0.get().is_none_or(|ctx| {
+            ctx.client
+                .binding
+                .requires_rpc_authorization_for(&channel.peer_actr_type)
+        })
+    }
+    fn requires_inbound_authorization(
+        &self,
+        _: &ActrId,
+        _: &RpcEnvelope,
+        local_actr_type: &actr_protocol::ActrType,
+    ) -> bool {
+        self.0.get().is_none_or(|ctx| {
+            ctx.client
+                .binding
+                .requires_rpc_authorization_for(local_actr_type)
+        })
     }
     fn allows_unbound_stream(&self, _peer: &ActrId) -> bool {
         // Ordinary Verifier-enabled profiles allow unbound streams globally;
@@ -581,7 +395,7 @@ impl OutboundRpcAuthorizer for RpcAuthority {
         env: &RpcEnvelope,
         ch: Arc<VerifiedPeerContext>,
     ) -> ActrResult<OutboundPermit> {
-        let (_, c) = self.issue(target, env, ch.clone(), false).await?;
+        let (c, _) = self.issue(target, env, ch.clone(), false).await?;
         Ok(OutboundPermit {
             pin: RpcPin {
                 channel: ch,
@@ -596,7 +410,7 @@ impl OutboundRpcAuthorizer for RpcAuthority {
         env: &RpcEnvelope,
         ch: Arc<VerifiedPeerContext>,
     ) -> ActrResult<InboundPermit> {
-        let (query, c) = self.issue(peer, env, ch.clone(), true).await?;
+        let (c, session) = self.issue(peer, env, ch.clone(), true).await?;
         Ok(InboundPermit {
             pin: RpcPin {
                 channel: ch,
@@ -605,10 +419,8 @@ impl OutboundRpcAuthorizer for RpcAuthority {
             authority_id: authority_id(&c),
             state: Arc::new(RwLock::new(Some(c))),
             live: Arc::new(|| false),
-            query: Some(query),
+            session: Some(session),
             envelope_digest: hash_bytes(&env.encode_to_vec()),
-            #[cfg(test)]
-            test_issuer: None,
         })
     }
 }

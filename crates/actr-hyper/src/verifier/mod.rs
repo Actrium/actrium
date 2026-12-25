@@ -243,6 +243,10 @@ impl Client {
         })
     }
 
+    pub(crate) fn requires_rpc_authorization(&self) -> bool {
+        self.binding.requires_rpc_authorization()
+    }
+
     fn policy(&self) -> Result<bytes::Bytes, VerifierError> {
         Ok(self
             .binding

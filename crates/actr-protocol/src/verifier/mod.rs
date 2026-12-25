@@ -105,20 +105,40 @@ pub struct VerifierBinding {
     pub profile_sequence: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_unbound_streams: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measured_rpc_types: Vec<String>,
 }
 
 impl VerifierBinding {
     /// Project an accepted App Profile's Verifier configuration into a Host binding.
     ///
-    /// Profiles with no `measured_rpc: true` package allow unbound streams;
-    /// Profiles with any `measured_rpc: true` package fail closed.
+    /// Profiles with no `measured_rpc: true` package allow unbound streams and do not
+    /// require online Verifier RPC authorization; Profiles with any `measured_rpc: true`
+    /// package fail closed for unbound streams and record the exact measured service types.
     pub fn from_profile(profile: &crate::app_profile::AppProfile) -> Option<Self> {
         let config = profile.verifier.clone()?;
+        let measured_rpc_types = profile.measured_rpc_types();
         Some(Self {
             config,
             profile_sequence: profile.sequence,
-            allow_unbound_streams: !profile.has_measured_rpc(),
+            allow_unbound_streams: measured_rpc_types.is_empty(),
+            measured_rpc_types,
         })
+    }
+
+    pub fn requires_rpc_authorization(&self) -> bool {
+        !self.allow_unbound_streams || !self.measured_rpc_types.is_empty()
+    }
+
+    pub fn requires_rpc_authorization_for(&self, service_type: &crate::ActrType) -> bool {
+        if !self.requires_rpc_authorization() {
+            return false;
+        }
+        if self.measured_rpc_types.is_empty() {
+            return true;
+        }
+        let target = service_type.to_program_identity();
+        self.measured_rpc_types.iter().any(|entry| entry == &target)
     }
 }
 

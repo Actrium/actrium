@@ -63,23 +63,30 @@ endpoint private keys. The authenticated channel context contains the
 endpoint public keys, Noise handshake hash, transcript, transport binding,
 channel ID, generation and runtime identities.
 
-Before dispatch, each endpoint independently queries the trusted Realm
-Verifier over HTTPS and checks its signed RPC authorization. The query binds
-the actual channel, caller, route and invocation; measured authorization also
-binds the current Service instance, deployment, Guest, GPU lease and runtime
-admission. Grants last at most five seconds and may expire earlier. The
-transport pins the granted channel through sending and reply delivery; a
-reconnect, changed instance, expired or revoked authorization requires a
-fresh grant. A failed check or unavailable authority closes the affected
-work instead of falling back to an ordinary or plaintext route. Discovery
-status alone is not authorization.
+Ordinary Actr communication does not require online Verifier RPC authorization;
+only targets declared with `measured_rpc: true` in the signed App Profile
+require it. Before dispatch to a measured target, each endpoint independently
+queries the trusted Realm Verifier over HTTPS once at RPC admission and checks
+its signed RPC authorization. The query binds the actual channel, caller, route
+and invocation; measured authorization also binds the current Service instance,
+deployment, Guest, GPU lease and runtime admission. Grants are not capped at
+five seconds; their validity is bounded by the caller credential and current
+runtime/report assurance deadlines. During execution, the transport pins the
+granted channel and checks channel liveness and grant expiry locally through
+sending and reply delivery, without periodic 1-second online Verifier
+re-queries; a reconnect, changed instance, or expired authorization requires a
+fresh grant at admission. A failed check or unavailable authority closes the
+affected work instead of falling back to an ordinary or plaintext route.
+Discovery status alone is not authorization.
 
-An ordinary Realm Verifier configuration can authorize ordinary RPC without
-claiming measured execution. A Realm configured for measured runtime
-assurance requires the signed target declaration and its configured measured
-Service; it cannot silently issue an ordinary grant for that target. The
-current controlled policy requires a non-Debug signed release. A Debug
-release cannot obtain that controlled measured authorization.
+An ordinary Realm Verifier configuration does not require online Verifier RPC
+authorization for ordinary peers, though the endpoint can still issue an
+ordinary grant without claiming measured execution when queried directly. A
+Realm configured for measured runtime assurance requires the signed target
+declaration (`measured_rpc: true`) and its configured measured Service; it
+cannot silently issue an ordinary grant for that target. The current controlled
+policy requires a non-Debug signed release. A Debug release cannot obtain that
+controlled measured authorization.
 
 The previous signed Guest and clients using the protected session protocol
 are not wire compatible. Rebuild and re-sign the Guest package, rebuild clients
@@ -87,9 +94,9 @@ against the matching standard API, re-sign any signed client packages, and
 reissue the signed Profile and deployment for the new protocol together.
 Updating one side alone does not complete migration.
 
-When the Verifier-backed gate is configured, DataChunk sends and adding or
-sending media tracks are currently denied, including to ordinary peers. An
-RPC grant does not itself authorize general streaming.
+When a Profile requires measured RPC (`measured_rpc: true`), DataChunk sends
+and adding or sending media tracks are currently denied, including to ordinary
+peers. An RPC grant does not itself authorize general streaming.
 
 ## Build and sign
 

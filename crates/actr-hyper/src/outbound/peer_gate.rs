@@ -12,7 +12,7 @@ use crate::request_scope::RequestScope;
 use crate::transport::DATA_CHUNK_SEND_TIMEOUT;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::transport::correlation::{CompleteOutcome, RpcCorrelation};
-use crate::transport::correlation::{PendingRequestsMap, PendingRpc, PinRefresh};
+use crate::transport::correlation::{PendingRequestsMap, PendingRpc};
 use crate::transport::secure_channel::RpcPin;
 use crate::transport::{
     ConnType, DeliveryProgress, DeliveryProgressCell, Dest, DestTransport, DestTransportRef,
@@ -43,6 +43,26 @@ use tokio::sync::watch;
 pub(crate) trait OutboundRpcAuthorizer: Send + Sync {
     fn requires_authorization(&self, target: &ActrId, envelope: &RpcEnvelope) -> bool;
 
+    fn requires_outbound_authorization(
+        &self,
+        target: &ActrId,
+        envelope: &RpcEnvelope,
+        channel: &VerifiedPeerContext,
+    ) -> bool {
+        let _ = channel;
+        self.requires_authorization(target, envelope)
+    }
+
+    fn requires_inbound_authorization(
+        &self,
+        peer: &ActrId,
+        envelope: &RpcEnvelope,
+        local_actr_type: &actr_protocol::ActrType,
+    ) -> bool {
+        let _ = local_actr_type;
+        self.requires_authorization(peer, envelope)
+    }
+
     /// Return an authorization bound to this physical channel and authority.
     async fn authorize(
         &self,
@@ -51,7 +71,7 @@ pub(crate) trait OutboundRpcAuthorizer: Send + Sync {
         channel: Arc<VerifiedPeerContext>,
     ) -> ActrResult<crate::verifier::OutboundPermit>;
 
-    /// Revalidate an inbound request before dispatch and before its reply.
+    /// Authorize an inbound request before dispatch.
     async fn authorize_inbound(
         &self,
         peer: &ActrId,
@@ -131,8 +151,6 @@ struct RpcRoute {
     conn_type: ConnType,
     payload_type: PayloadType,
     pin: RpcPin,
-    authorizer: Option<Arc<dyn OutboundRpcAuthorizer>>,
-    authority_id: Option<[u8; 32]>,
 }
 
 /// Hard limits for readiness waiters.  These are deliberately conservative:
@@ -1051,13 +1069,13 @@ impl PeerGate {
                 .ok_or_else(|| ActrError::Unavailable("Peer transport is unavailable".into()))?,
         };
         transport.wait_for_rpc_payload_lane(payload_type).await?;
-        let selected = if let Some(expected) = expected {
+        let selected = if let Some(expected) = expected.as_ref() {
             let mut matched = None;
             for conn_type in [ConnType::WebRTC, ConnType::WebSocket] {
                 if let Some((kind, context)) = transport
                     .verified_rpc_context(payload_type, Some(conn_type))
                     .await
-                    && *context == *expected
+                    && *context == **expected
                 {
                     matched = Some((kind, context));
                     break;
@@ -1075,7 +1093,16 @@ impl PeerGate {
                 "verified RPC channel names a different peer".into(),
             ));
         }
-        let (pin, authority_id) = if let Some(authorizer) = &authorizer {
+        let needs_auth = authorizer
+            .as_ref()
+            .is_some_and(|a| a.requires_outbound_authorization(target, envelope, &channel));
+        if !needs_auth && expected.is_none() {
+            return Ok(None);
+        }
+        let pin = if needs_auth {
+            let authorizer = authorizer
+                .as_ref()
+                .expect("needs_auth requires an installed authorizer");
             let permit = authorizer
                 .authorize(target, envelope, channel.clone())
                 .await?;
@@ -1084,103 +1111,60 @@ impl PeerGate {
                     "RPC authorization names a different channel".into(),
                 ));
             }
-            (
-                Self::checked_rpc_pin(channel, permit.pin.not_after_ms)?,
-                Some(permit.authority_id),
-            )
+            Self::checked_rpc_pin(channel, permit.pin.not_after_ms)?
         } else {
             let expiry = channel
                 .peer_credential_expires_at_epoch_secs
                 .saturating_mul(1_000);
-            (Self::checked_rpc_pin(channel, expiry)?, None)
+            Self::checked_rpc_pin(channel, expiry)?
         };
         let route = RpcRoute {
             transport,
             conn_type,
             payload_type,
             pin,
-            authorizer,
-            authority_id,
         };
         self.rpc_route_is_current(target, &route).await?;
         Ok(Some(route))
     }
 
-    async fn revalidate_rpc_route(
+    async fn await_pinned_response(
         &self,
         target: &ActrId,
-        envelope: &RpcEnvelope,
-        route: &RpcRoute,
-    ) -> ActrResult<RpcPin> {
-        self.rpc_route_is_current(target, route).await?;
-        let expiry = if let Some(authorizer) = &route.authorizer {
+        pending: PendingRpc<ActrId>,
+        route: RpcRoute,
+    ) -> ActrResult<Bytes> {
+        let mut dest_state = self.transport_manager.watch_dest_state();
+        let mut transports_rev = self.transport_manager.watch_transports_revision();
+        let mut response = Box::pin(pending.recv());
+        loop {
+            self.rpc_route_is_current(target, &route).await?;
             let remaining = route
                 .pin
                 .not_after_ms
                 .checked_sub(Self::now_ms()?)
                 .filter(|remaining| *remaining > 0)
                 .ok_or_else(|| ActrError::PermissionDenied("RPC authorization expired".into()))?;
-            let permit = crate::timer::timeout(
-                crate::timer::ids::PEER_RPC_AUTHORIZATION_EXPIRY,
-                Duration::from_millis(remaining.min(86_400_000)),
-                authorizer.authorize(target, envelope, route.pin.channel.clone()),
-            )
-            .await
-            .map_err(|_| {
-                ActrError::PermissionDenied("RPC authorization refresh timed out".into())
-            })??;
-            if *permit.pin.channel != *route.pin.channel
-                || Some(permit.authority_id) != route.authority_id
-            {
-                return Err(ActrError::PermissionDenied(
-                    "RPC authorization authority or channel changed".into(),
-                ));
-            }
-            permit.pin.not_after_ms
-        } else {
-            route.pin.not_after_ms
-        };
-        // A renewal that finishes after the previous ticket expired must not
-        // revive an old call, even if a fresh ticket is now available.
-        self.rpc_route_is_current(target, route).await?;
-        Self::checked_rpc_pin(route.pin.channel.clone(), expiry)
-    }
-
-    async fn await_pinned_response(
-        &self,
-        target: &ActrId,
-        envelope: &RpcEnvelope,
-        pending: PendingRpc<ActrId>,
-        mut route: RpcRoute,
-    ) -> ActrResult<Bytes> {
-        let renewal = pending.pin_handle();
-        let mut response = Box::pin(pending.recv());
-        loop {
-            self.rpc_route_is_current(target, &route).await?;
-            let remaining = route.pin.not_after_ms.saturating_sub(Self::now_ms()?);
-            let delay = Duration::from_millis((remaining / 2).clamp(1, 1_000));
             tokio::select! {
                 biased;
                 result = &mut response => {
-                    self.revalidate_rpc_route(target, envelope, &route).await?;
+                    self.rpc_route_is_current(target, &route).await?;
                     return result;
                 }
-                _ = crate::timer::sleep(crate::timer::ids::PEER_RPC_AUTHORIZATION_RECHECK, delay) => {
-                    let pin = self.revalidate_rpc_route(target, envelope, &route).await?;
-                    match renewal.refresh(pin.clone()) {
-                        PinRefresh::Updated => route.pin = pin,
-                        PinRefresh::Completed => {
-                            let result = response.await;
-                            self.rpc_route_is_current(target, &route).await?;
-                            return result;
-                        }
-                        PinRefresh::Rejected => {
-                            return Err(ActrError::PermissionDenied(
-                                "RPC authorization changed or expired during renewal".into(),
-                            ));
-                        }
+                changed = dest_state.changed() => {
+                    if changed.is_err() {
+                        return Err(ActrError::PermissionDenied("RPC transport was retired".into()));
                     }
                 }
+                changed = transports_rev.changed() => {
+                    if changed.is_err() {
+                        return Err(ActrError::PermissionDenied("RPC transport was retired".into()));
+                    }
+                }
+                _ = crate::timer::sleep(
+                    crate::timer::ids::PEER_RPC_AUTHORIZATION_EXPIRY,
+                    Duration::from_millis(remaining.min(86_400_000)),
+                ) => {}
             }
         }
     }
@@ -1930,8 +1914,7 @@ impl PeerGate {
 
                 // The outer timeout owns the combined send + response budget.
                 if let Some(route) = route {
-                    self.await_pinned_response(target, &envelope, pending, route)
-                        .await
+                    self.await_pinned_response(target, pending, route).await
                 } else {
                     pending.recv().await
                 }
@@ -2879,12 +2862,22 @@ mod tests {
         state: AtomicUsize,
         checks: AtomicUsize,
         ttl_ms: AtomicUsize,
+        require_outbound: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait]
     impl OutboundRpcAuthorizer for TestRpcAuthorizer {
         fn requires_authorization(&self, _target: &ActrId, _envelope: &RpcEnvelope) -> bool {
             true
+        }
+
+        fn requires_outbound_authorization(
+            &self,
+            _target: &ActrId,
+            _envelope: &RpcEnvelope,
+            _channel: &VerifiedPeerContext,
+        ) -> bool {
+            self.require_outbound.load(Ordering::SeqCst)
         }
 
         async fn authorize(
@@ -2925,6 +2918,7 @@ mod tests {
             state: AtomicUsize::new(0),
             checks: AtomicUsize::new(0),
             ttl_ms: AtomicUsize::new(10_000),
+            require_outbound: std::sync::atomic::AtomicBool::new(true),
         })
     }
 

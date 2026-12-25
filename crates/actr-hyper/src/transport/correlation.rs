@@ -422,49 +422,7 @@ pub(crate) struct PendingRpc<M> {
     registration: Arc<()>,
 }
 
-/// A renewal can update only the exact pending registration which requested it.
-pub(crate) struct PendingPinHandle<M> {
-    map: PendingMap<M>,
-    request_id: String,
-    registration: Arc<()>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum PinRefresh {
-    Updated,
-    Completed,
-    Rejected,
-}
-
-impl<M> PendingPinHandle<M> {
-    pub(crate) fn refresh(&self, new_pin: RpcPin) -> PinRefresh {
-        let mut map = lock_ignore_poison(&self.map);
-        let Some(entry) = map.get_mut(&self.request_id) else {
-            return PinRefresh::Completed;
-        };
-        if !Arc::ptr_eq(&entry.registration, &self.registration)
-            || !entry
-                .expected_pin
-                .as_ref()
-                .is_some_and(|old_pin| old_pin.channel == new_pin.channel && pin_is_live(old_pin))
-            || !pin_is_live(&new_pin)
-        {
-            return PinRefresh::Rejected;
-        }
-        entry.expected_pin = Some(new_pin);
-        PinRefresh::Updated
-    }
-}
-
 impl<M> PendingRpc<M> {
-    pub(crate) fn pin_handle(&self) -> PendingPinHandle<M> {
-        PendingPinHandle {
-            map: self.map.clone(),
-            request_id: self.request_id.clone(),
-            registration: self.registration.clone(),
-        }
-    }
-
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn request_id(&self) -> &str {
         &self.request_id
@@ -557,14 +515,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expired_pin_cannot_accept_a_response_or_be_revived() {
+    async fn expired_pin_cannot_accept_a_response() {
         let correlation = RpcCorrelation::new();
         let mut expired = future_pin(1);
         expired.not_after_ms = 1;
-        let pending = correlation.register_on_pin("expired", (), Some(expired));
-        let renewal = pending.pin_handle();
+        let _pending = correlation.register_on_pin("expired", (), Some(expired));
         let fresh = future_pin(1);
-        assert_eq!(renewal.refresh(fresh.clone()), PinRefresh::Rejected);
         let response = RpcEnvelope {
             request_id: "expired".into(),
             payload: Some(Bytes::from_static(b"must-not-arrive")),
@@ -583,42 +539,6 @@ mod tests {
             CompleteOutcome::Orphan
         );
         assert_eq!(correlation.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn renewal_is_bound_to_its_channel_and_registration() {
-        let correlation = RpcCorrelation::new();
-        let pin = future_pin(1);
-        let first = correlation.register_on_pin("same-id", (), Some(pin.clone()));
-        let old_renewal = first.pin_handle();
-        assert_eq!(old_renewal.refresh(future_pin(2)), PinRefresh::Rejected);
-        assert_eq!(old_renewal.refresh(pin.clone()), PinRefresh::Updated);
-
-        let replacement = correlation.register_on_pin("same-id", (), Some(pin.clone()));
-        assert_eq!(old_renewal.refresh(pin.clone()), PinRefresh::Rejected);
-        drop(first);
-        assert_eq!(correlation.len(), 1);
-        let response = RpcEnvelope {
-            request_id: "same-id".into(),
-            payload: Some(Bytes::from_static(b"response")),
-            ..Default::default()
-        };
-        assert_eq!(
-            correlation
-                .complete_from_envelope_matching(
-                    response,
-                    None,
-                    Some(pin.channel),
-                    |_| true,
-                    String::new
-                )
-                .await,
-            CompleteOutcome::Completed
-        );
-        assert_eq!(
-            replacement.recv().await.unwrap(),
-            Bytes::from_static(b"response")
-        );
     }
 
     struct BlockingResponseGuard {

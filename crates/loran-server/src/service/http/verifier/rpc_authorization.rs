@@ -1,8 +1,8 @@
-//! Short-lived authorization for an already authenticated physical RPC channel.
+//! Authorization for an already authenticated physical RPC channel.
 use super::*;
 use actr_protocol::{
     app_profile::{AppPackageSelection, AppProfilePackage},
-    verifier::rpc::{Channel, Claims, Grant, MAX_TTL_MS, Request, signing_input},
+    verifier::rpc::{Channel, Claims, Grant, Request, signing_input},
 };
 use platform::realm::acl::ActrAcl;
 
@@ -277,9 +277,7 @@ pub(super) async fn query(server: &Verifier, caller: Caller, request: Request) -
     let initial = prepare(server, &caller, &request).await?;
     let binding = runtime(server, &initial, channel).await?;
     let now = now_ms();
-    let mut deadline = now
-        .saturating_add(MAX_TTL_MS)
-        .min(caller.claims.expires_at.saturating_mul(1000));
+    let mut deadline = caller.claims.expires_at.saturating_mul(1000);
     if let Some(binding) = &binding {
         deadline = deadline.min(binding.not_after_ms);
     }

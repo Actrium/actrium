@@ -3710,17 +3710,120 @@ async fn measured_admission_rejects_missing_or_retired_channel_before_dedup() {
 }
 
 #[cfg(feature = "test-utils")]
+struct MixedRealmOrdinaryInboundAuthorizer {
+    inbound_checks: AtomicUsize,
+    calls: AtomicUsize,
+    expected_local_type: ActrType,
+}
+
+#[cfg(feature = "test-utils")]
+#[async_trait::async_trait]
+impl crate::outbound::OutboundRpcAuthorizer for MixedRealmOrdinaryInboundAuthorizer {
+    fn requires_authorization(&self, _peer: &ActrId, _envelope: &RpcEnvelope) -> bool {
+        true
+    }
+
+    fn requires_inbound_authorization(
+        &self,
+        _peer: &ActrId,
+        _envelope: &RpcEnvelope,
+        local_actr_type: &ActrType,
+    ) -> bool {
+        assert_eq!(local_actr_type, &self.expected_local_type);
+        self.inbound_checks.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+
+    async fn authorize(
+        &self,
+        _peer: &ActrId,
+        _envelope: &RpcEnvelope,
+        _channel: Arc<VerifiedPeerContext>,
+    ) -> ActrResult<crate::verifier::OutboundPermit> {
+        unreachable!("this test does not send outbound requests")
+    }
+
+    async fn authorize_inbound(
+        &self,
+        _peer: &ActrId,
+        _envelope: &RpcEnvelope,
+        _channel: Arc<VerifiedPeerContext>,
+    ) -> ActrResult<crate::verifier::InboundPermit> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(ActrError::PermissionDenied("should not be called".into()))
+    }
+}
+
+#[cfg(feature = "test-utils")]
+#[tokio::test]
+async fn ordinary_service_in_mixed_realm_skips_inbound_verifier_authorization() {
+    let mut h = tell_dedup_harness(|| Ok(FrameworkBytes::from_static(b"ordinary-ok"))).await;
+    h.release_tx.send(true).unwrap();
+    let inner = Arc::get_mut(&mut h.inner).unwrap();
+    let authorizer = Arc::new(MixedRealmOrdinaryInboundAuthorizer {
+        inbound_checks: AtomicUsize::new(0),
+        calls: AtomicUsize::new(0),
+        expected_local_type: inner.config.actr_type().clone(),
+    });
+    let transport = Arc::new(crate::transport::PeerTransport::new(
+        inner.actr_id.clone().unwrap(),
+        Arc::new(NoConnectionBuilder),
+    ));
+    let gate = Arc::new(crate::outbound::PeerGate::for_test(transport));
+    gate.install_rpc_authorizer(authorizer.clone()).unwrap();
+    inner.outproc_gate = Some(Gate::Peer(gate));
+
+    let caller = acl_peer(42);
+    let envelope = tell_envelope("ordinary-in-mixed-realm");
+    assert!(
+        inner
+            .measured_reply_authorization(&envelope, Some(&caller), None)
+            .is_none(),
+        "ordinary Service in a mixed Realm must not attach MeasuredReplyAuthorization"
+    );
+    assert!(
+        inner
+            .measured_reply_authorization(&envelope, None, None)
+            .is_none(),
+        "ordinary Service with no caller must also skip MeasuredReplyAuthorization"
+    );
+
+    let outcome = inner
+        .handle_incoming_with_context(envelope, Some((&caller, None)), None, None, None)
+        .await;
+    match outcome {
+        IncomingOutcome::Replied(Ok(bytes)) => {
+            assert_eq!(bytes, FrameworkBytes::from_static(b"ordinary-ok"));
+        }
+        other => panic!("expected ordinary Service dispatch to succeed, got {other:?}"),
+    }
+
+    let no_caller_envelope = tell_envelope("ordinary-in-mixed-realm-no-caller");
+    let no_caller_sink = crate::lifecycle::reply_deliver::ReplySink::Mailbox {
+        caller: Err("missing".to_string()),
+        msg_id: uuid::Uuid::new_v4(),
+        span: tracing::Span::none(),
+        authorization: None,
+    };
+    let no_caller_outcome = inner
+        .handle_incoming_with_context(no_caller_envelope, None, None, Some(no_caller_sink), None)
+        .await;
+    assert!(
+        matches!(no_caller_outcome, IncomingOutcome::Replied(Ok(_))),
+        "ordinary Service in mixed Realm with no caller must not fail closed on Verifier auth: {no_caller_outcome:?}"
+    );
+    assert_eq!(authorizer.calls.load(Ordering::SeqCst), 0);
+    assert!(authorizer.inbound_checks.load(Ordering::SeqCst) >= 4);
+    assert_eq!(h.runs.load(Ordering::SeqCst), 2);
+}
+
+#[cfg(feature = "test-utils")]
 #[tokio::test]
 async fn measured_reply_rejects_unadmitted_expired_and_replaced_pins() {
-    let authorizer = Arc::new(ProtectedInboundAuthorizer {
-        calls: AtomicUsize::new(0),
-    });
     let caller = acl_peer(42);
     let channel = verified_peer(&caller, 2);
     let make_reply = || MeasuredReplyAuthorization {
-        authorizer: authorizer.clone(),
         caller: Some(caller.clone()),
-        request: tell_envelope("protected-reply"),
         channel: Some(channel.clone()),
         admitted_permit: OnceLock::new(),
     };
@@ -3737,6 +3840,16 @@ async fn measured_reply_rejects_unadmitted_expired_and_replaced_pins() {
     expired.admitted_permit.set(permit).unwrap();
     assert!(expired.pin_for_reply(&None, &None).await.is_err());
 
+    let retired = make_reply();
+    let permit = crate::verifier::InboundPermit::for_test(crate::transport::RpcPin {
+        channel: channel.clone(),
+        not_after_ms: u64::MAX,
+    })
+    .with_liveness(Arc::new(|| true));
+    permit.retire();
+    retired.admitted_permit.set(permit).unwrap();
+    assert!(retired.pin_for_reply(&None, &None).await.is_err());
+
     let replaced = make_reply();
     let permit = crate::verifier::InboundPermit::for_test(crate::transport::RpcPin {
         channel: verified_peer(&caller, 1),
@@ -3745,7 +3858,6 @@ async fn measured_reply_rejects_unadmitted_expired_and_replaced_pins() {
     .with_liveness(Arc::new(|| true));
     replaced.admitted_permit.set(permit).unwrap();
     assert!(replaced.pin_for_reply(&None, &None).await.is_err());
-    assert_eq!(authorizer.calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -4771,25 +4883,22 @@ async fn topology_wasm_stream_callback_carries_pinned_graph_across_runner_queue(
 }
 
 #[tokio::test(start_paused = true)]
-async fn explicit_reply_permit_renews_past_initial_ttl_until_delivered() {
+async fn explicit_reply_keeps_long_lived_permit_valid_without_renewal() {
     use actr_framework::Deliver as _;
 
     let channel = Arc::new(crate::transport::secure_channel::test_context(1));
-    let initial_not_after = actr_protocol::verifier::now_ms() + 5_000;
-    let (permit, renewals) = crate::verifier::InboundPermit::for_test_renewable(
-        crate::transport::RpcPin {
-            channel,
-            not_after_ms: initial_not_after,
-        },
-        5_000,
-    );
+    let not_after_ms = actr_protocol::verifier::now_ms() + 60_000;
+    let permit = crate::verifier::InboundPermit::for_test(crate::transport::RpcPin {
+        channel: channel.clone(),
+        not_after_ms,
+    });
     let dedup_state = Arc::new(tokio::sync::Mutex::new(DedupState::new()));
     let outstanding = Arc::new(crate::lifecycle::outstanding_replies::OutstandingReplies::new());
     let attempt_id = outstanding.allocate_attempt_id();
     let dedup_key = DedupKey {
         caller: None,
         route_key: "svc.Deferred".into(),
-        request_id: "explicit-renew-1".into(),
+        request_id: "explicit-long-ttl-1".into(),
         is_tell: false,
     };
     let responses = Arc::new(HostTransport::new());
@@ -4813,29 +4922,20 @@ async fn explicit_reply_permit_renews_past_initial_ttl_until_delivered() {
         None,
     );
 
-    deliver.watch_deferred_permit(permit.clone());
+    // Wait well past the old 5s TTL cap with no background renewal task.
+    tokio::time::sleep(Duration::from_secs(7)).await;
     tokio::task::yield_now().await;
-    for _ in 0..6 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        tokio::task::yield_now().await;
-    }
 
-    let renewed_pin = permit
+    let current_pin = permit
         .current_pin()
-        .expect("deferred explicit permit must remain live past its initial 5s TTL");
-    assert!(
-        renewals.load(Ordering::SeqCst) >= 5,
-        "expected ongoing renewals while reply is pending"
-    );
-    assert!(
-        renewed_pin.not_after_ms > initial_not_after,
-        "expected renewed not_after_ms ({}) to exceed initial ({})",
-        renewed_pin.not_after_ms,
-        initial_not_after
+        .expect("long-lived explicit permit must stay valid without periodic renewal");
+    assert_eq!(
+        current_pin.not_after_ms, not_after_ms,
+        "permit deadline must stay unchanged with zero renewals"
     );
 
     deliver.deliver(actr_framework::ReplyOutcome {
-        request_id: "explicit-renew-1".into(),
+        request_id: "explicit-long-ttl-1".into(),
         result: Ok(FrameworkBytes::from_static(b"delayed-ok")),
         emit_response: true,
     });
@@ -4845,35 +4945,39 @@ async fn explicit_reply_permit_renews_past_initial_ttl_until_delivered() {
         .expect("response lane should remain open");
     assert_eq!(envelope.payload.as_deref(), Some(&b"delayed-ok"[..]));
 
-    // After delivery finishes, the deferred watch task is cancelled.
-    tokio::task::yield_now().await;
-    let count_after_delivery = renewals.load(Ordering::SeqCst);
-    for _ in 0..3 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(
-        renewals.load(Ordering::SeqCst),
-        count_after_delivery,
-        "permit renewal must stop once reply delivery completes"
+    // An expired permit is still rejected locally.
+    let expired_permit = crate::verifier::InboundPermit::for_test(crate::transport::RpcPin {
+        channel: channel.clone(),
+        not_after_ms: actr_protocol::verifier::now_ms().saturating_sub(1),
+    });
+    assert!(
+        expired_permit.current_pin().is_none(),
+        "expired permit must be rejected"
+    );
+    let reply_auth = MeasuredReplyAuthorization {
+        caller: Some(channel.peer_actr_id.clone()),
+        channel: Some(channel),
+        admitted_permit: OnceLock::new(),
+    };
+    reply_auth.admitted_permit.set(expired_permit).unwrap();
+    assert!(
+        reply_auth.pin_for_reply(&None, &None).await.is_err(),
+        "expired permit must be rejected by pin_for_reply"
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn inflight_duplicate_waiter_renews_permit_past_initial_ttl() {
+async fn inflight_duplicate_waiter_keeps_long_lived_permit_valid_without_renewal() {
     let channel = Arc::new(crate::transport::secure_channel::test_context(1));
-    let initial_not_after = actr_protocol::verifier::now_ms() + 5_000;
-    let (permit, renewals) = crate::verifier::InboundPermit::for_test_renewable(
-        crate::transport::RpcPin {
-            channel,
-            not_after_ms: initial_not_after,
-        },
-        5_000,
-    );
+    let not_after_ms = actr_protocol::verifier::now_ms() + 60_000;
+    let permit = crate::verifier::InboundPermit::for_test(crate::transport::RpcPin {
+        channel: channel.clone(),
+        not_after_ms,
+    });
     let key = DedupKey {
         caller: Some(acl_peer(42)),
         route_key: "svc.Slow".into(),
-        request_id: "inflight-renew-1".into(),
+        request_id: "inflight-long-ttl-1".into(),
         is_tell: false,
     };
     let dedup = Arc::new(tokio::sync::Mutex::new(DedupState::new()));
@@ -4896,18 +5000,17 @@ async fn inflight_duplicate_waiter_renews_permit_past_initial_ttl() {
     });
 
     tokio::task::yield_now().await;
-    for _ in 0..6 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        tokio::task::yield_now().await;
-    }
+    // Advance well past the old 5s TTL cap with no periodic Verifier re-querying.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    tokio::task::yield_now().await;
 
-    assert!(
-        renewals.load(Ordering::SeqCst) >= 5,
-        "expected ongoing renewals while waiting for in-flight duplicate"
-    );
-    assert!(
-        permit.current_pin().unwrap().not_after_ms > initial_not_after,
-        "expected permit deadline to extend past initial 5s TTL"
+    assert_eq!(
+        permit
+            .current_pin()
+            .expect("long-lived permit must remain valid during in-flight wait")
+            .not_after_ms,
+        not_after_ms,
+        "permit deadline must stay unchanged with zero renewals"
     );
 
     dedup
@@ -4916,4 +5019,36 @@ async fn inflight_duplicate_waiter_renews_permit_past_initial_ttl() {
         .complete(&key, Ok(FrameworkBytes::from_static(b"late-ok")));
     let result = task.await.expect("waiter task should finish");
     assert_eq!(result.unwrap(), FrameworkBytes::from_static(b"late-ok"));
+
+    // An expired permit is still rejected before dispatch.
+    let expired_key = DedupKey {
+        caller: Some(acl_peer(42)),
+        route_key: "svc.Slow".into(),
+        request_id: "inflight-expired-1".into(),
+        is_tell: false,
+    };
+    let expired_waiter = {
+        let mut guard = dedup.lock().await;
+        assert!(matches!(
+            guard.check_or_mark(&expired_key),
+            DedupOutcome::Fresh
+        ));
+        match guard.check_or_mark(&expired_key) {
+            DedupOutcome::InFlight(waiter) => waiter,
+            other => panic!("expected InFlight duplicate, got {other:?}"),
+        }
+    };
+    let expired_permit = crate::verifier::InboundPermit::for_test(crate::transport::RpcPin {
+        channel,
+        not_after_ms: actr_protocol::verifier::now_ms().saturating_sub(1),
+    });
+    let expired_result = crate::verifier::dispatch(
+        Some(expired_permit),
+        Inner::wait_for_inflight_duplicate(expired_waiter, Duration::from_secs(10)),
+    )
+    .await;
+    assert!(
+        matches!(expired_result, Err(ActrError::PermissionDenied(_))),
+        "expired permit must be rejected by dispatch: {expired_result:?}"
+    );
 }

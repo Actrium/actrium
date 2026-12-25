@@ -1,10 +1,24 @@
 use super::*;
+use crate::lifecycle::session_state::SessionSnapshot;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::sync::{mpsc, oneshot};
+use std::time::Duration;
 
-type Response = Result<Claims, QueryFailure>;
+fn test_session(generation: u64) -> SessionState {
+    SessionState::new(SessionSnapshot {
+        actr_id: ActrId {
+            realm: "realm.test".into(),
+            serial_number: 1,
+        },
+        credential: actr_protocol::AIdCredential::default(),
+        credential_expires_at: prost_types::Timestamp::default(),
+        turn_credential: actr_protocol::TurnCredential::default(),
+        renewal_token: prost::bytes::Bytes::new(),
+        renewal_token_expires_at: prost_types::Timestamp::default(),
+        generation,
+    })
+}
 
-fn fixture() -> (InboundPermit, Claims, Arc<AtomicBool>) {
+fn fixture(session: Option<SessionLiveness>) -> (InboundPermit, Claims, Arc<AtomicBool>) {
     let now = now_ms();
     let claims = Claims {
         instance: "instance".into(),
@@ -23,151 +37,114 @@ fn fixture() -> (InboundPermit, Claims, Arc<AtomicBool>) {
         authority_id: authority_id(&claims),
         state: Arc::new(RwLock::new(Some(claims.clone()))),
         live: Arc::new(move || observed.load(Ordering::SeqCst)),
-        query: None,
+        session,
         envelope_digest: [0; 32],
-        test_issuer: None,
     };
     (permit, claims, live)
 }
 
-fn start_watch(
-    permit: InboundPermit,
-) -> (
-    mpsc::UnboundedReceiver<oneshot::Sender<Response>>,
-    tokio::task::JoinHandle<()>,
-) {
-    let (sender, receiver) = mpsc::unbounded_channel();
-    let task = tokio::spawn(async move {
-        permit
-            .watch_with(move || {
-                let (respond, response) = oneshot::channel();
-                sender.send(respond).unwrap();
-                async move { response.await.unwrap() }
-            })
-            .await;
-    });
-    (receiver, task)
-}
-
-#[tokio::test(start_paused = true)]
-async fn transient_rechecks_back_off_without_extending_the_existing_claim() {
-    let (permit, old, _) = fixture();
-    let state = permit.state.clone();
-    let (mut requests, task) = start_watch(permit);
-    let mut request = requests.recv().await.unwrap();
-    for seconds in [1, 2, 4, 8, 10, 10] {
-        let previous = tokio::time::Instant::now();
-        request.send(Err(QueryFailure::Interrupted)).unwrap();
-        request = requests.recv().await.unwrap();
-        assert_eq!(
-            tokio::time::Instant::now() - previous,
-            Duration::from_secs(seconds)
-        );
-        assert_eq!(state.read().unwrap().as_ref(), Some(&old));
-    }
-
-    let mut fresh = old.clone();
-    fresh.issued_at_ms += 1;
-    fresh.not_after_ms += 1_000;
-    request.send(Ok(fresh.clone())).unwrap();
-    tokio::task::yield_now().await;
-    assert_eq!(state.read().unwrap().as_ref(), Some(&fresh));
-    task.abort();
-}
-
-#[tokio::test(start_paused = true)]
-async fn authenticated_rejection_is_not_retried() {
-    let (permit, old, _) = fixture();
-    let state = permit.state.clone();
-    let (mut requests, task) = start_watch(permit);
-    requests
-        .recv()
-        .await
-        .unwrap()
-        .send(Err(QueryFailure::Denied))
-        .unwrap();
-    task.await.unwrap();
-    assert!(requests.recv().await.is_none());
-    assert_eq!(state.read().unwrap().as_ref(), Some(&old));
-}
-
-#[tokio::test(start_paused = true)]
-async fn changed_scope_never_replaces_the_original_claim() {
-    let (permit, old, _) = fixture();
-    let state = permit.state.clone();
-    let (mut requests, task) = start_watch(permit);
-    let mut wrong = old.clone();
-    wrong.instance = "replacement".into();
-    wrong.issued_at_ms += 1;
-    wrong.not_after_ms += 1_000;
-    requests.recv().await.unwrap().send(Ok(wrong)).unwrap();
-    task.await.unwrap();
-    assert_eq!(state.read().unwrap().as_ref(), Some(&old));
-    assert!(requests.recv().await.is_none());
-}
-
-#[tokio::test(start_paused = true)]
-async fn channel_replacement_interrupts_an_in_flight_recheck() {
-    let (permit, old, live) = fixture();
-    let state = permit.state.clone();
-    let (mut requests, task) = start_watch(permit);
-    let reply = requests.recv().await.unwrap();
-    live.store(false, Ordering::SeqCst);
-    task.await.unwrap();
-    assert!(reply.send(Ok(old.clone())).is_err());
-    assert_eq!(state.read().unwrap().as_ref(), Some(&old));
-}
-
-#[tokio::test(start_paused = true)]
-async fn expired_or_retired_permits_never_start_another_attempt() {
-    for expire in [false, true] {
-        let (permit, _, live) = fixture();
-        let state = permit.state.clone();
-        let (mut requests, task) = start_watch(permit);
-        requests
-            .recv()
-            .await
-            .unwrap()
-            .send(Err(QueryFailure::Interrupted))
-            .unwrap();
-        if expire {
-            state.write().unwrap().as_mut().unwrap().not_after_ms = now_ms();
-        } else {
-            live.store(false, Ordering::SeqCst);
-        }
-        task.await.unwrap();
-        assert!(requests.recv().await.is_none());
-    }
-}
-
 #[tokio::test]
-async fn a_hung_recheck_cannot_outlive_the_existing_claim() {
-    let (permit, _, _) = fixture();
-    permit.state.write().unwrap().as_mut().unwrap().not_after_ms = now_ms() + 1_000;
-    let (mut requests, task) = start_watch(permit);
-    let reply = requests.recv().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), task)
-        .await
-        .expect("permit expiry must cancel a hung recheck")
-        .unwrap();
-    assert!(reply.send(Err(QueryFailure::Interrupted)).is_err());
+async fn inbound_permit_enforces_local_liveness_and_session_state() {
+    let session_state = test_session(1);
+    let shutdown_token = CancellationToken::new();
+    let (permit, _, live) = fixture(Some(SessionLiveness {
+        session_state: Some(session_state.clone()),
+        identity_generation: 1,
+        shutdown_token: shutdown_token.clone(),
+    }));
+    assert!(permit.current_pin().is_some());
+
+    // Channel liveness drop invalidates the permit locally.
+    live.store(false, Ordering::SeqCst);
+    assert!(permit.current_pin().is_none());
+    live.store(true, Ordering::SeqCst);
+    assert!(permit.current_pin().is_some());
+
+    // Expired claim invalidates the permit locally.
+    let saved = permit.state.read().unwrap().as_ref().unwrap().not_after_ms;
+    permit.state.write().unwrap().as_mut().unwrap().not_after_ms = now_ms();
+    assert!(permit.current_pin().is_none());
+    permit.state.write().unwrap().as_mut().unwrap().not_after_ms = saved;
+    assert!(permit.current_pin().is_some());
+
+    // Explicit retirement clears the admitted claims permanently.
+    let (retire_permit, _, _) = fixture(None);
+    assert!(retire_permit.current_pin().is_some());
+    retire_permit.retire();
+    assert!(retire_permit.current_pin().is_none());
+
+    // Session generation hard-rebind invalidates the permit locally.
+    let mut next_snapshot = session_state.snapshot().await;
+    next_snapshot.generation = 2;
+    session_state.commit_hard_rebind(next_snapshot).await;
+    assert!(permit.current_pin().is_none());
+
+    // Shutdown cancellation invalidates the permit locally.
+    let active_session = test_session(3);
+    let active_shutdown = CancellationToken::new();
+    let (shutdown_permit, _, _) = fixture(Some(SessionLiveness {
+        session_state: Some(active_session),
+        identity_generation: 3,
+        shutdown_token: active_shutdown.clone(),
+    }));
+    assert!(shutdown_permit.current_pin().is_some());
+    active_shutdown.cancel();
+    assert!(shutdown_permit.current_pin().is_none());
 }
 
 #[tokio::test(start_paused = true)]
-async fn monotonic_deadline_limits_retries_even_when_wall_time_does_not_advance() {
-    let (permit, _, _) = fixture();
-    permit.state.write().unwrap().as_mut().unwrap().not_after_ms = now_ms() + 2_250;
-    let (mut requests, task) = start_watch(permit);
-    requests
-        .recv()
+async fn dispatch_runs_long_execution_without_requerying_and_enforces_local_liveness() {
+    // No permit: runs directly without checks.
+    let value = dispatch(None, async { Ok::<_, ActrError>("ordinary") })
         .await
-        .unwrap()
-        .send(Err(QueryFailure::Interrupted))
         .unwrap();
-    let reply = requests.recv().await.unwrap();
-    task.await.unwrap();
-    assert!(reply.send(Err(QueryFailure::Interrupted)).is_err());
-    assert!(requests.recv().await.is_none());
+    assert_eq!(value, "ordinary");
+
+    // Long execution well past the former 1s recheck and 5s TTL intervals
+    // completes cleanly with zero Verifier re-querying.
+    let (permit, _, _) = fixture(None);
+    let result = dispatch(Some(permit), async {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        Ok::<_, ActrError>("completed")
+    })
+    .await
+    .unwrap();
+    assert_eq!(result, "completed");
+
+    // Pre-dispatch liveness failure rejects before entering the handler.
+    let (dead_permit, _, dead_live) = fixture(None);
+    dead_live.store(false, Ordering::SeqCst);
+    let entered = Arc::new(AtomicBool::new(false));
+    let entered_flag = entered.clone();
+    let err = dispatch(Some(dead_permit), async move {
+        entered_flag.store(true, Ordering::SeqCst);
+        Ok::<_, ActrError>(())
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(err, ActrError::PermissionDenied(_)));
+    assert!(!entered.load(Ordering::SeqCst));
+
+    // Mid-execution channel death rejects before returning the reply.
+    let (mid_permit, _, mid_live) = fixture(None);
+    let err = dispatch(Some(mid_permit), async move {
+        mid_live.store(false, Ordering::SeqCst);
+        Ok::<_, ActrError>("must-not-return")
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(err, ActrError::PermissionDenied(_)));
+
+    // Mid-execution expiry rejects before returning the reply.
+    let (expiring_permit, _, _) = fixture(None);
+    let state = expiring_permit.state.clone();
+    let err = dispatch(Some(expiring_permit), async move {
+        state.write().unwrap().as_mut().unwrap().not_after_ms = now_ms();
+        Ok::<_, ActrError>("must-not-return")
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(err, ActrError::PermissionDenied(_)));
 }
 
 fn bound_authority(binding: actr_protocol::verifier::VerifierBinding) -> RpcAuthority {
@@ -202,18 +179,102 @@ fn bound_authority(binding: actr_protocol::verifier::VerifierBinding) -> RpcAuth
     authority
 }
 
+fn test_verifier_config() -> actr_protocol::verifier::RealmVerifier {
+    let signer = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+    actr_protocol::verifier::RealmVerifier {
+        url: "https://verifier.example.test/verifier/v1".into(),
+        public_key: hex::encode(signer.verifying_key().to_bytes()),
+        policy_digest: "ab".repeat(32),
+    }
+}
+
+#[test]
+fn rpc_authorization_policy_gates_only_measured_types() {
+    let peer = ActrId {
+        realm: "realm.test".into(),
+        serial_number: 1,
+    };
+    let env = RpcEnvelope::default();
+    let config = test_verifier_config();
+    let measured_type = actr_protocol::ActrType {
+        publisher: "acme.test".into(),
+        name: "measured".into(),
+        version: "1.0.0".into(),
+    };
+    let ordinary_type = actr_protocol::ActrType {
+        publisher: "acme.test".into(),
+        name: "ordinary".into(),
+        version: "1.0.0".into(),
+    };
+    let mut measured_channel = crate::transport::secure_channel::test_context(1);
+    measured_channel.peer_actr_type = measured_type.clone();
+    let mut ordinary_channel = crate::transport::secure_channel::test_context(2);
+    ordinary_channel.peer_actr_type = ordinary_type.clone();
+
+    // Unbound authority fails closed for every check.
+    let unbound = RpcAuthority::default();
+    assert!(unbound.requires_authorization(&peer, &env));
+    assert!(unbound.requires_outbound_authorization(&peer, &env, &measured_channel));
+    assert!(unbound.requires_outbound_authorization(&peer, &env, &ordinary_channel));
+    assert!(unbound.requires_inbound_authorization(&peer, &env, &measured_type));
+    assert!(unbound.requires_inbound_authorization(&peer, &env, &ordinary_type));
+
+    // Legacy binding deserialized without new fields fails closed.
+    let legacy: actr_protocol::verifier::VerifierBinding =
+        serde_json::from_value(serde_json::json!({
+            "url": config.url,
+            "public_key": config.public_key,
+            "policy_digest": config.policy_digest,
+            "profile_sequence": 1,
+        }))
+        .unwrap();
+    let legacy_auth = bound_authority(legacy);
+    assert!(legacy_auth.requires_authorization(&peer, &env));
+    assert!(legacy_auth.requires_outbound_authorization(&peer, &env, &measured_channel));
+    assert!(legacy_auth.requires_outbound_authorization(&peer, &env, &ordinary_channel));
+    assert!(legacy_auth.requires_inbound_authorization(&peer, &env, &measured_type));
+    assert!(legacy_auth.requires_inbound_authorization(&peer, &env, &ordinary_type));
+
+    // Ordinary profile requires no RPC authorization anywhere.
+    let ordinary = actr_protocol::verifier::VerifierBinding {
+        config: config.clone(),
+        profile_sequence: 1,
+        allow_unbound_streams: true,
+        measured_rpc_types: vec![],
+    };
+    let ordinary_client = Client::new(ordinary.clone()).unwrap();
+    assert!(!ordinary_client.requires_rpc_authorization());
+    let ordinary_auth = bound_authority(ordinary);
+    assert!(!ordinary_auth.requires_authorization(&peer, &env));
+    assert!(!ordinary_auth.requires_outbound_authorization(&peer, &env, &measured_channel));
+    assert!(!ordinary_auth.requires_outbound_authorization(&peer, &env, &ordinary_channel));
+    assert!(!ordinary_auth.requires_inbound_authorization(&peer, &env, &measured_type));
+    assert!(!ordinary_auth.requires_inbound_authorization(&peer, &env, &ordinary_type));
+
+    // Mixed profile requires RPC authorization ONLY for measured_rpc_types.
+    let mixed = actr_protocol::verifier::VerifierBinding {
+        config,
+        profile_sequence: 1,
+        allow_unbound_streams: false,
+        measured_rpc_types: vec![measured_type.to_string_repr()],
+    };
+    let mixed_client = Client::new(mixed.clone()).unwrap();
+    assert!(mixed_client.requires_rpc_authorization());
+    let mixed_auth = bound_authority(mixed);
+    assert!(mixed_auth.requires_authorization(&peer, &env));
+    assert!(mixed_auth.requires_outbound_authorization(&peer, &env, &measured_channel));
+    assert!(!mixed_auth.requires_outbound_authorization(&peer, &env, &ordinary_channel));
+    assert!(mixed_auth.requires_inbound_authorization(&peer, &env, &measured_type));
+    assert!(!mixed_auth.requires_inbound_authorization(&peer, &env, &ordinary_type));
+}
+
 #[test]
 fn unbound_stream_policy_fails_closed_for_unbound_legacy_and_mixed_profiles() {
     let peer = ActrId {
         realm: "realm.test".into(),
         serial_number: 1,
     };
-    let signer = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
-    let config = actr_protocol::verifier::RealmVerifier {
-        url: "https://verifier.example.test/verifier/v1".into(),
-        public_key: hex::encode(signer.verifying_key().to_bytes()),
-        policy_digest: "ab".repeat(32),
-    };
+    let config = test_verifier_config();
 
     // Unbound authority fails closed.
     assert!(!RpcAuthority::default().allows_unbound_stream(&peer));
@@ -234,6 +295,7 @@ fn unbound_stream_policy_fails_closed_for_unbound_legacy_and_mixed_profiles() {
         config: config.clone(),
         profile_sequence: 1,
         allow_unbound_streams: true,
+        measured_rpc_types: vec![],
     };
     assert!(bound_authority(ordinary).allows_unbound_stream(&peer));
 
@@ -242,6 +304,7 @@ fn unbound_stream_policy_fails_closed_for_unbound_legacy_and_mixed_profiles() {
         config,
         profile_sequence: 1,
         allow_unbound_streams: false,
+        measured_rpc_types: vec!["acme.test/measured@1.0.0".into()],
     };
     assert!(!bound_authority(mixed).allows_unbound_stream(&peer));
 }

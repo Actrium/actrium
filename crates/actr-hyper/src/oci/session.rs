@@ -71,7 +71,6 @@ impl State {
             || claims.not_after_ms <= now
             || claims.issued_at_ms == 0
             || claims.issued_at_ms >= claims.not_after_ms
-            || claims.not_after_ms - claims.issued_at_ms > actr_protocol::verifier::rpc::MAX_TTL_MS
             || !claims.measured
             || claims.instance != admission.instance.to_string()
             || claims.admission.as_slice() != admission.id.as_slice()
@@ -291,12 +290,27 @@ mod tests {
         changed.not_after_ms = now;
         variants.push(changed);
         let mut changed = claims.clone();
-        changed.not_after_ms = now + actr_protocol::verifier::rpc::MAX_TTL_MS + 1;
+        changed.issued_at_ms = changed.not_after_ms;
+        variants.push(changed);
+        let mut changed = claims.clone();
+        changed.issued_at_ms = changed.not_after_ms + 1;
+        variants.push(changed);
+        let mut changed = claims.clone();
+        changed.issued_at_ms = 0;
         variants.push(changed);
         for changed in variants {
             assert!(gate.begin(&env, &changed).is_err());
             assert!(gate.check(&mut permit, &changed).is_err());
         }
+
+        // Long-lived claims are accepted and bounded by the current report deadline.
+        let mut long_lived = claims.clone();
+        long_lived.not_after_ms = now + 3_600_000;
+        let mut long_permit = gate.begin(&env, &long_lived).unwrap();
+        assert_eq!(
+            gate.check(&mut long_permit, &long_lived).unwrap(),
+            now + 25_000
+        );
 
         for (direction, timeout_ms) in [
             (Some(Direction::Request as i32), 0),

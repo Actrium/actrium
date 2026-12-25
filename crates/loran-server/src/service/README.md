@@ -172,15 +172,17 @@ expired or replaced grant is unavailable on the next query. The result keeps
 the package's egress verdict unknown.
 
 `POST /verifier/v1/rpc-authorization/query` signs an authorization for one
-already authenticated physical channel and route. Either endpoint can request
-its own result using its Issuer credential. The Verifier checks both registered
-Actr keys, the signed Profile's direct dependency and the current target ACL.
-It signs the entire request, including the requester, both channel keys, the
-handshake, transport binding, channel generation, route, invocation digest and
-request nonce. Each recipient
-must compare the signed request against its own current physical connection;
-an authorization alone does not authenticate that connection. A nonce can be
-used only once within the replay window.
+already authenticated physical channel and route. Ordinary Actr communication
+does not require online Verifier RPC authorization; only targets declared with
+`"measured_rpc": true` in the signed App Profile require it. When queried,
+either endpoint can request its own result using its Issuer credential. The
+Verifier checks both registered Actr keys, the signed Profile's direct
+dependency and the current target ACL. It signs the entire request, including
+the requester, both channel keys, the handshake, transport binding, channel
+generation, route, invocation digest and request nonce. Each recipient must
+compare the signed request against its own current physical connection; an
+authorization alone does not authenticate that connection. A nonce can be used
+only once within the replay window.
 
 A Service package can require a measured runtime with the signed Profile
 extension `"measured_rpc": true`. In a Realm with a configured
@@ -192,10 +194,13 @@ Service key and instance, active GPU lease and approved release baseline. Its
 signature binds the admission, lease generation, launch, deployment and Guest
 signing-key digest. It also binds the independently read current authority
 state. Authority, identities and ACL are rechecked after signing.
-Grants last at most five seconds and no longer than their underlying runtime or
-requester credential. Debug releases cannot receive measured grants under the
-current production policy. An ordinary grant carries no runtime assurance;
-its `debug` field does not establish a release mode.
+Grants are not capped at five seconds; their validity is bounded by the caller
+credential and, for measured grants, the current runtime/report assurance
+deadlines. Endpoints fetch authorization once at RPC admission and check it
+locally against channel liveness and grant expiry during execution, without
+periodic 1-second online Verifier re-queries. Debug releases cannot receive
+measured grants under the current production policy. An ordinary grant carries
+no runtime assurance; its `debug` field does not establish a release mode.
 
 After successful publication, Loran records the verified manifest, Keel components
 and exact signing public key in SQLite under the archive SHA-256. Reports and

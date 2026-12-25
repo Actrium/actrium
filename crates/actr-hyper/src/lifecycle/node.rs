@@ -906,12 +906,11 @@ async fn measured_channel_liveness(
     Ok(live)
 }
 
-/// Per-arrival response state. The shared permit is published only after
-/// admission and keeps its authorization identity across renewal.
+/// Per-arrival response state. The admitted permit is published only after
+/// admission and re-checked locally (pin validity, expiry, and current channel
+/// liveness) before sending the reply.
 pub(crate) struct MeasuredReplyAuthorization {
-    authorizer: Arc<dyn crate::outbound::OutboundRpcAuthorizer>,
     caller: Option<ActrId>,
-    request: RpcEnvelope,
     channel: Option<Arc<VerifiedPeerContext>>,
     admitted_permit: OnceLock<crate::verifier::InboundPermit>,
 }
@@ -939,30 +938,12 @@ impl MeasuredReplyAuthorization {
             .check(Some(channel.clone()))
             .map_err(ActrError::from)?;
         let live = measured_channel_liveness(ws_gate, rtc_route, caller, channel.clone()).await?;
-        let permit = self
-            .authorizer
-            .authorize_inbound(caller, &self.request, channel.clone())
-            .await?;
-        if !live()
-            || permit.authority_id != admitted_permit.authority_id
-            || permit.pin.channel.as_ref() != channel.as_ref()
-        {
+        if !live() {
             return Err(ActrError::PermissionDenied(
                 "reply authorization does not match the current channel".into(),
             ));
         }
-        let permit = permit.with_liveness(live);
-        let mut pin = permit.current_pin().ok_or_else(|| {
-            ActrError::PermissionDenied("reply authorization has expired or retired".into())
-        })?;
-        if admitted.channel.as_ref() != pin.channel.as_ref() {
-            return Err(ActrError::PermissionDenied(
-                "reply authorization changed the admitted channel".into(),
-            ));
-        }
-        pin.not_after_ms = pin.not_after_ms.min(admitted.not_after_ms);
-        pin.check(Some(channel.clone())).map_err(ActrError::from)?;
-        Ok(pin)
+        Ok(admitted)
     }
 }
 
@@ -2400,13 +2381,22 @@ impl Inner {
         if actrium_session_v1_method(&request.route_key).is_some() {
             return None;
         }
-        if caller.is_some_and(|caller| !authorizer.requires_authorization(caller, &request)) {
+        if let Some(caller) = caller {
+            if !authorizer.requires_inbound_authorization(caller, &request, self.config.actr_type())
+            {
+                return None;
+            }
+        } else if let Some(actr_id) = self.actr_id.as_ref()
+            && !authorizer.requires_inbound_authorization(
+                actr_id,
+                &request,
+                self.config.actr_type(),
+            )
+        {
             return None;
         }
         Some(Arc::new(MeasuredReplyAuthorization {
-            authorizer,
             caller: caller.cloned(),
-            request,
             channel,
             admitted_permit: OnceLock::new(),
         }))
@@ -2753,7 +2743,13 @@ impl Inner {
         // in-process work has no remote caller and remains on its own path.
         let measured_rpc = if let Some(authorizer) = self.rpc_authorizer() {
             match caller_id {
-                Some(caller) if authorizer.requires_authorization(caller, &envelope) => {
+                Some(caller)
+                    if authorizer.requires_inbound_authorization(
+                        caller,
+                        &envelope,
+                        self.config.actr_type(),
+                    ) =>
+                {
                     let Some(channel) = peer_context.clone() else {
                         return ready_continuation(Err(ActrError::PermissionDenied(
                             "protected request has no verified channel".into(),
@@ -2812,6 +2808,10 @@ impl Inner {
                 None if matches!(
                     &reply_sink,
                     Some(crate::lifecycle::reply_deliver::ReplySink::Mailbox { .. })
+                ) && authorizer.requires_inbound_authorization(
+                    actr_id,
+                    &envelope,
+                    self.config.actr_type(),
                 ) =>
                 {
                     return ready_continuation(Err(ActrError::PermissionDenied(
@@ -3261,7 +3261,6 @@ impl Inner {
         let expects_response_err = expects_response;
         let outstanding_replies_for_fallback = self.outstanding_replies.clone();
         let allow_component_return_fallback = self.package_uses_explicit_reply_boundary;
-        let deferred_permit = ctx.measured_rpc.clone();
         let finish = move |result: ActrResult<Bytes>| async move {
             let mut dedup = dedup_state.lock().await;
             let result = crate::request_scope::RequestScope::check_reply(scope.as_deref(), result);
@@ -3322,8 +3321,6 @@ impl Inner {
                         result: Err(e.clone()),
                         emit_response: expects_response_err,
                     });
-                } else if let Some(permit) = deferred_permit {
-                    deliver.watch_deferred_permit(permit);
                 }
                 // RFC-0323 §4: ACK the durable mailbox message at
                 // dispatch-completion (handler return), before the reply
@@ -3893,6 +3890,7 @@ impl Inner {
             .map(Arc::new);
         let rpc_authority = verifier_client
             .as_ref()
+            .filter(|client| client.requires_rpc_authorization())
             .map(|_| Arc::new(crate::verifier::RpcAuthority::default()));
         tracing::info!("🚀 Starting ActrNode");
         tracing::info!("Actr Rust version: {}", env!("CARGO_PKG_VERSION"));
