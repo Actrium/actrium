@@ -315,7 +315,7 @@ struct PhoneSafariToolbar: View {
             }
 
             menuRow(
-                title: isBookmarked ? "Remove Bookmark" : "Add Bookmark",
+                title: isBookmarked ? "Remove from Favorites" : "Add to Favorites",
                 systemImage: isBookmarked ? "star.slash" : "star",
                 enabled: tab?.supportsBookmark == true
             ) {
@@ -591,7 +591,7 @@ private struct PhoneAddBookmarkSheet: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 16)
-            .navigationTitle("Add Bookmark")
+            .navigationTitle("Add to Favorites")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -637,7 +637,7 @@ private struct PhoneAddBookmarkSheet: View {
             return
         }
         guard onSave(trimmedTitle, trimmedAddress) else {
-            errorMessage = "Couldn't save this bookmark. Try again."
+            errorMessage = "Couldn't add to Favorites. Try again."
             return
         }
         errorMessage = nil

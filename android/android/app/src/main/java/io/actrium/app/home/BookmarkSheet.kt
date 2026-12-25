@@ -59,7 +59,7 @@ class BookmarkSheet(
         }
         topBar.addView(close, LinearLayout.LayoutParams(dp(28), dp(28)))
         val title = TextView(context).apply {
-            text = "Add Bookmark"
+            text = "Add to Favorites"
             gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             setTypeface(Typeface.DEFAULT, Typeface.BOLD)

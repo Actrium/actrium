@@ -17,14 +17,14 @@ If you do not agree, you will not be able to use the features of this applicatio
 /* 起始页 */
 "activity" = "アクティビティ";
 "preferences" = "環境設定";
-"bookmarks" = "ブックマーク";
+"bookmarks" = "お気に入り";
 "search" = "検索";
 "goback" = "戻る";
 "blackTab" = "New Tab";
 
 /* 長押しメニュー */
-"bookmark" = "ブックマーク";
-"unbookmark" = "ブックマークを解除";
+"bookmark" = "お気に入りに追加";
+"unbookmark" = "お気に入りから削除";
 "closeTab" = "タブを閉じる";
 "closeOtherTabs" = "その他のタブを閉じる";
 

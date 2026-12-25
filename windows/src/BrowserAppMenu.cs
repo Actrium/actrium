@@ -214,8 +214,11 @@ internal sealed class BrowserAppMenu : ContextMenuStrip
         SetEnabled(BrowserMenuCommand.Forward, canGoForward);
         SetEnabled(BrowserMenuCommand.Home, hasActiveTab);
         SetEnabled(BrowserMenuCommand.ShowHistory, hasActiveTab);
+        var bookmarked = canBookmarkPage && isActivePageBookmarked;
         SetEnabled(BrowserMenuCommand.BookmarkPage, canBookmarkPage);
-        SetChecked(BrowserMenuCommand.BookmarkPage, canBookmarkPage && isActivePageBookmarked);
+        SetChecked(BrowserMenuCommand.BookmarkPage, bookmarked);
+        commandItems[BrowserMenuCommand.BookmarkPage].Text = BrowserStrings.Get(
+            bookmarked ? "menu.removeFavorite" : "menu.bookmarkPage");
         SetEnabled(BrowserMenuCommand.ShowBookmarks, hasActiveTab);
         SetEnabled(BrowserMenuCommand.Reload, hasActiveTab);
         SetEnabled(BrowserMenuCommand.Stop, hasActiveTab && isLoading);
