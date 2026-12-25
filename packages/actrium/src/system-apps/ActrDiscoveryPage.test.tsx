@@ -1514,3 +1514,46 @@ test('an unsupported host permission as the sole finding explains the policy fai
   expect(texts()).toContain('service.tell');
   expect(texts().some(text => /external networks|retained/i.test(text))).toBe(false);
 });
+
+test('application overview hides package lookup rows and discovery error fields while keeping them in Raw JSON', async () => {
+  downstream = ['worker-one'];
+  let progress: ((event: DiscoveryProgressEvent) => void) | undefined;
+  const discoveryFailure = 'not found: SERVICE_NOT_FOUND: no Actr of type example.com/Echo@1.0.0 in this Realm';
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      listDiscoveryTabs: bridge.listDiscoveryTabs,
+      subscribeToProgress: listener => {
+        progress = listener;
+        return { remove() { progress = undefined; } };
+      },
+      discover: async (...args) => {
+        const snapshot = await bridge.discover(...args);
+        progress?.({
+          requestId: args[3],
+          update: {
+            kind: 'profile',
+            snapshot: { ...snapshot, discoveryId: undefined, connection: undefined, instances: [] },
+          },
+        });
+        throw new Error(discoveryFailure);
+      },
+    }} />);
+  });
+  await press('First app');
+  await tap('inspect-app');
+  expect(texts()).toContain('Application details');
+  expect(texts()).toContain('Unknown');
+  expect(texts()).toContain('Privacy guarantees could not be fully verified yet.');
+  for (const hidden of [
+    'a · Instances unchecked',
+    'b · Instances unchecked',
+    'c · Instances unchecked',
+    'Discovery',
+    discoveryFailure,
+  ]) {
+    expect(texts()).not.toContain(hidden);
+  }
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes(`"discoveryError": "${discoveryFailure}"`))).toBe(true);
+  expect(texts().some(text => text.includes('"a": "Instances unchecked"') && text.includes('"b": "Instances unchecked"'))).toBe(true);
+});
