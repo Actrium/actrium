@@ -144,13 +144,18 @@ impl Receipt<'_> {
         {
             return Err("unauthorized compute assessment");
         }
-        let ttl = match (ctx.purpose, a.admission) {
-            (Purpose::RuntimeAdmission, None) => 600_000,
+        match (ctx.purpose, a.admission) {
+            (Purpose::RuntimeAdmission, None) => {}
             _ => return Err("unbound admission"),
-        };
-        if self.claims.not_after_ms - self.claims.issued_at_ms > ttl
-            || ctx.expires_at_ms - self.claims.issued_at_ms > super::MAX_CHALLENGE_TTL_MS
-        {
+        }
+        if self.claims.not_after_ms == super::NO_EXPIRY_MS {
+            if current.deadline_ms != super::NO_EXPIRY_MS || a.previous.is_some() {
+                return Err("unauthorized compute assessment");
+            }
+        } else if self.claims.not_after_ms - self.claims.issued_at_ms > 600_000 {
+            return Err("excessive validity interval");
+        }
+        if ctx.expires_at_ms - self.claims.issued_at_ms > super::MAX_CHALLENGE_TTL_MS {
             return Err("excessive validity interval");
         }
         Ok(())
@@ -323,5 +328,83 @@ mod tests {
                 assert!(expected_warnings(changed.tcb, changed.coverage).is_err());
             }
         }
+    }
+
+    #[test]
+    fn startup_once_receipt_accepts_no_expiry_and_rejects_renewals() {
+        let ctx = fixture();
+        let key = SigningKey::from_bytes(&[5; 32]);
+        let issued = ctx.expires_at_ms - 100;
+        let a = Assessment {
+            permission: Permission::Allow,
+            policy_version: super::super::POLICY_VERSION.into(),
+            tcb: Tcb::UpToDate,
+            advisories: vec![],
+            warnings: vec![],
+            coverage: EvidenceCoverage {
+                cpu: Coverage::Verified,
+                boot: Coverage::Verified,
+                accelerator: Coverage::Verified,
+                attachment: Coverage::Unknown,
+            },
+            profile_digest: [5; 32],
+            findings_digest: [6; 32],
+            previous: None,
+            admission: None,
+        };
+        let current = CurrentResult {
+            id: [8; 16],
+            revocation_generation: 3,
+            deadline_ms: super::super::NO_EXPIRY_MS,
+        };
+        let claims = ResultClaims {
+            id: current.id,
+            revocation_generation: 3,
+            issued_at_ms: issued,
+            not_after_ms: super::super::NO_EXPIRY_MS,
+            evidence_digest: [4; 32],
+            assessment_digest: a.digest().unwrap(),
+        };
+        let sig = key.sign(&claims.signing_input(&ctx).unwrap()).to_bytes();
+        Receipt {
+            claims: &claims,
+            assessment: &a,
+            signature: &sig,
+        }
+        .verify_default(
+            &ctx,
+            &current,
+            a.profile_digest,
+            &key.verifying_key(),
+            issued + 3_600_000,
+        )
+        .unwrap();
+
+        let renewed = Assessment {
+            previous: Some([7; 16]),
+            ..a.clone()
+        };
+        let renewed_claims = ResultClaims {
+            assessment_digest: renewed.digest().unwrap(),
+            ..claims
+        };
+        let renewed_sig = key
+            .sign(&renewed_claims.signing_input(&ctx).unwrap())
+            .to_bytes();
+        assert!(
+            Receipt {
+                claims: &renewed_claims,
+                assessment: &renewed,
+                signature: &renewed_sig,
+            }
+            .verify_default(
+                &ctx,
+                &current,
+                a.profile_digest,
+                &key.verifying_key(),
+                issued,
+            )
+            .is_err()
+        );
     }
 }

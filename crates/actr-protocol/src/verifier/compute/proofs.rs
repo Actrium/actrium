@@ -5,10 +5,10 @@
 //! verifier owns atomic challenge consumption, live policy and revocation.
 //! No lab subject, fixture key or hardware-specific interpretation lives here.
 
-use super::{Binding, MAX_CHALLENGE_TTL_MS, context::Context};
+use super::{Binding, MAX_CHALLENGE_TTL_MS, NO_EXPIRY_MS, context::Context, is_expired};
 use crate::{
     app_profile::{MAX_EXACT_INTEGER, jcs},
-    verifier::{MAX_ISSUED_AT_SKEW_MS, assurance_is_live, check_proof, hash_bytes, tagged_json},
+    verifier::{MAX_ISSUED_AT_SKEW_MS, check_proof, hash_bytes, tagged_json},
 };
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use serde_json::json;
@@ -203,8 +203,9 @@ impl ResultClaims {
         if self.id == [0; 16]
             || self.revocation_generation > MAX_EXACT_INTEGER
             || self.issued_at_ms == 0
-            || self.issued_at_ms >= self.not_after_ms
-            || self.not_after_ms > MAX_EXACT_INTEGER
+            || (self.not_after_ms != NO_EXPIRY_MS
+                && (self.issued_at_ms >= self.not_after_ms
+                    || self.not_after_ms > MAX_EXACT_INTEGER))
             || self.evidence_digest == [0; 32]
             || self.assessment_digest == [0; 32]
         {
@@ -236,12 +237,17 @@ impl ResultClaims {
         signature: &[u8],
         now_ms: u64,
     ) -> Result<(), &'static str> {
+        let within_current = current.deadline_ms == NO_EXPIRY_MS
+            || (self.not_after_ms != NO_EXPIRY_MS && self.not_after_ms <= current.deadline_ms);
+        let live = self.issued_at_ms <= now_ms.saturating_add(MAX_ISSUED_AT_SKEW_MS)
+            && !is_expired(self.not_after_ms, now_ms)
+            && !is_expired(current.deadline_ms, now_ms);
         if self.id != current.id
             || self.revocation_generation != current.revocation_generation
             || current.revocation_generation > MAX_EXACT_INTEGER
             || current.deadline_ms > MAX_EXACT_INTEGER
-            || self.not_after_ms > current.deadline_ms
-            || !assurance_is_live(self.issued_at_ms, self.not_after_ms, now_ms)
+            || !within_current
+            || !live
         {
             return Err("stale or superseded compute result");
         }
@@ -593,6 +599,68 @@ mod tests {
             }
             .signing_input(&ctx)
             .is_err()
+        );
+    }
+
+    #[test]
+    fn startup_once_result_has_no_expiry_and_rejects_finite_current_mismatch() {
+        let ctx = fixture();
+        let issuer = key(40);
+        let issued = ctx.expires_at_ms - 500;
+        let claims = ResultClaims {
+            id: [0xab; 16],
+            revocation_generation: 14,
+            issued_at_ms: issued,
+            not_after_ms: NO_EXPIRY_MS,
+            evidence_digest: [0xbc; 32],
+            assessment_digest: [0xcd; 32],
+        };
+        let current = CurrentResult {
+            id: claims.id,
+            revocation_generation: 14,
+            deadline_ms: NO_EXPIRY_MS,
+        };
+        let sig = issuer.sign(&claims.signing_input(&ctx).unwrap()).to_bytes();
+        assert!(
+            claims
+                .verify(&ctx, &current, &issuer.verifying_key(), &sig, issued)
+                .is_ok()
+        );
+        assert!(
+            claims
+                .verify(
+                    &ctx,
+                    &current,
+                    &issuer.verifying_key(),
+                    &sig,
+                    issued + 86_400_000 * 365
+                )
+                .is_ok()
+        );
+        assert!(
+            claims
+                .verify(
+                    &ctx,
+                    &current,
+                    &issuer.verifying_key(),
+                    &sig,
+                    issued - MAX_ISSUED_AT_SKEW_MS - 1
+                )
+                .is_err()
+        );
+        assert!(
+            claims
+                .verify(
+                    &ctx,
+                    &CurrentResult {
+                        deadline_ms: issued + 500,
+                        ..current
+                    },
+                    &issuer.verifying_key(),
+                    &sig,
+                    issued,
+                )
+                .is_err()
         );
     }
 }

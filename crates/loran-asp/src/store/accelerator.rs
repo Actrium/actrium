@@ -7,7 +7,10 @@ use super::{
 };
 use crate::protocol::{
     Backend,
-    accelerator::{AgentSlotRequest, AgentSlotResponse, Lease, MAX_LEASE_MS, Observation, Owner},
+    accelerator::{
+        AgentSlotRequest, AgentSlotResponse, Lease, MAX_LEASE_MS, NO_EXPIRY_MS, Observation, Owner,
+        is_expired,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -36,8 +39,16 @@ enum Lookup {
 }
 
 fn deadline(at_ms: u64, ttl_ms: u64) -> Result<u64> {
+    ensure!(at_ms > 0, "invalid accelerator lease period");
+    if ttl_ms == NO_EXPIRY_MS {
+        ensure!(
+            i64::try_from(at_ms).is_ok(),
+            "accelerator lease deadline overflow"
+        );
+        return Ok(NO_EXPIRY_MS);
+    }
     ensure!(
-        at_ms > 0 && (1..=MAX_LEASE_MS).contains(&ttl_ms),
+        (1..=MAX_LEASE_MS).contains(&ttl_ms),
         "invalid accelerator lease period"
     );
     at_ms
@@ -194,7 +205,10 @@ fn latest(
     // failed renewal. Commit the fence before converting a denial into an error.
     let competing = matches!(lookup, Lookup::Acquire(owner) if owner != lease.owner);
     if state == State::Active && !(competing && at_ms < observed_ms) {
-        if at_ms < observed_ms || at_ms >= expires_at_ms || !assigned(tx, &lease.owner, at_ms)? {
+        if at_ms < observed_ms
+            || is_expired(expires_at_ms, at_ms)
+            || !assigned(tx, &lease.owner, at_ms)?
+        {
             state = State::Fenced;
             transition(tx, generation, State::Fenced, at_ms)?;
         } else if at_ms > observed_ms {
@@ -564,7 +578,7 @@ impl Store {
             );
             let now = actr_protocol::verifier::now_ms();
             let lease = match (op, request.lease) {
-                ("acquire", None) => acquire_tx(tx, request.owner, now, MAX_LEASE_MS)?,
+                ("acquire", None) => acquire_tx(tx, request.owner, now, NO_EXPIRY_MS)?,
                 ("status", Some(lease)) => current_generation_tx(tx, lease, now)?,
                 ("revoke", Some(lease)) => {
                     fence_tx(tx, lease, now, proof, Lookup::Token(lease))?.map(|_| lease)
@@ -798,10 +812,10 @@ mod tests {
         }
         for (at, ttl) in [
             (0, TTL),
-            (AT, 0),
             (AT, MAX_LEASE_MS + 1),
             (i64::MAX as u64, TTL),
             (u64::MAX, TTL),
+            (u64::MAX, NO_EXPIRY_MS),
         ] {
             assert!(acquire(&store, a, at, ttl).is_err());
         }
@@ -1515,6 +1529,32 @@ mod tests {
                 actr_protocol::verifier::now_ms(),
             )?
             .is_some_and(|(_, s)| s == State::Released)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn startup_once_lease_stays_active_without_expiry_until_explicit_fence_and_release()
+    -> Result<()> {
+        let (_dir, store, a) = fixture()?;
+        let lease = acquire(&store, a, AT, NO_EXPIRY_MS)?;
+        assert_eq!(lease.expires_at_ms, NO_EXPIRY_MS);
+        assert_eq!(acquire(&store, a, AT + 1, NO_EXPIRY_MS)?, lease);
+        finish(&store, a, Phase::Succeeded)?;
+        // Remains active well past MAX_LEASE_MS.
+        let far_future = AT + MAX_LEASE_MS * 100;
+        assert!(current(&store, lease, far_future)?);
+        assert_eq!(
+            status(&store, a.pool_id, 0, far_future + 1)?,
+            Some((lease, State::Active))
+        );
+        // Explicit fence & release still required before next generation can acquire.
+        revoke(&store, lease, far_future + 2, proof(1))?;
+        assert!(!current(&store, lease, far_future + 3)?);
+        cleanup(&store, lease, far_future + 4, Cleanup::Release(proof(2)))?;
+        assert_eq!(
+            status(&store, a.pool_id, 0, far_future + 5)?,
+            Some((lease, State::Released))
         );
         Ok(())
     }

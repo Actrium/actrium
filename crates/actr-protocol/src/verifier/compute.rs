@@ -17,6 +17,14 @@ pub const CONTEXT_DOMAIN: &str = "actrium/compute-context/1";
 pub const TICKET_DOMAIN: &str = "actrium/compute-ticket/2";
 pub const POLICY_VERSION: &str = "default-v1";
 pub const MAX_CHALLENGE_TTL_MS: u64 = 120_000;
+/// Sentinel timestamp indicating startup-once authorization with no fixed expiry.
+pub const NO_EXPIRY_MS: u64 = 0;
+
+/// Returns `true` when `expires_at_ms` represents a finite deadline that has been reached.
+#[inline]
+pub const fn is_expired(expires_at_ms: u64, now_ms: u64) -> bool {
+    expires_at_ms != NO_EXPIRY_MS && now_ms >= expires_at_ms
+}
 
 #[derive(Clone, Debug)]
 pub struct Binding {

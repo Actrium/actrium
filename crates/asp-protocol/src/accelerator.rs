@@ -9,6 +9,12 @@ use uuid::Uuid;
 
 pub const MAX_LEASE_MS: u64 = 1_800_000;
 pub const MAX_OBSERVATION_MS: u64 = 30_000;
+pub const NO_EXPIRY_MS: u64 = 0;
+
+#[inline]
+pub const fn is_expired(expires_at_ms: u64, now_ms: u64) -> bool {
+    expires_at_ms != NO_EXPIRY_MS && now_ms >= expires_at_ms
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -72,11 +78,11 @@ pub struct Lease {
 impl Lease {
     pub fn validate(&self) -> Result<()> {
         self.owner.validate()?;
+        let valid_expiry = self.expires_at_ms == NO_EXPIRY_MS
+            || (self.expires_at_ms > self.issued_at_ms
+                && self.expires_at_ms - self.issued_at_ms <= MAX_LEASE_MS);
         ensure!(
-            self.generation > 0
-                && self.issued_at_ms > 0
-                && self.expires_at_ms > self.issued_at_ms
-                && self.expires_at_ms - self.issued_at_ms <= MAX_LEASE_MS,
+            self.generation > 0 && self.issued_at_ms > 0 && valid_expiry,
             "invalid accelerator generation or validity"
         );
         Ok(())
@@ -166,7 +172,7 @@ impl Observation {
                 && now_ms
                     .checked_sub(self.observed_at_ms)
                     .is_some_and(|age| age < MAX_OBSERVATION_MS)
-                && (self.revoked || now_ms < self.lease.expires_at_ms),
+                && (self.revoked || !is_expired(self.lease.expires_at_ms, now_ms)),
             "stale or unrelated accelerator observation"
         );
         Ok(())
@@ -189,7 +195,7 @@ impl Observation {
                 && now_ms
                     .checked_sub(self.observed_at_ms)
                     .is_some_and(|age| age < MAX_OBSERVATION_MS)
-                && (self.revoked || now_ms < self.lease.expires_at_ms),
+                && (self.revoked || !is_expired(self.lease.expires_at_ms, now_ms)),
             "stale or unrelated accelerator observation"
         );
         signer.verify_strict(&self.signing_input()?, &Signature::from_slice(signature)?)?;
@@ -370,5 +376,61 @@ mod tests {
         ] {
             assert!(changed.validate().is_err());
         }
+    }
+
+    #[test]
+    fn startup_once_lease_allows_no_expiry_while_keeping_observation_freshness() {
+        let owner = Owner {
+            pool_id: Uuid::from_u128(1),
+            slot: 0,
+            service_id: Uuid::from_u128(2),
+            operation_id: Uuid::from_u128(3),
+            instance_id: Uuid::from_u128(4),
+            revision: 1,
+            release_digest: [2; 32],
+        };
+        let lease = Lease {
+            owner,
+            generation: 1,
+            issued_at_ms: 5,
+            expires_at_ms: NO_EXPIRY_MS,
+        };
+        lease.validate().unwrap();
+        let o = Observation {
+            lease,
+            observed_at_ms: 10_000_000,
+            device_digest: [3; 32],
+            deployment_digest: [4; 32],
+            challenge: [5; 32],
+            revoked: false,
+        };
+        let key = SigningKey::from_bytes(&[6; 32]);
+        let sig = key.sign(&o.signing_input().unwrap()).to_bytes();
+        o.verify(
+            &key.verifying_key(),
+            &sig,
+            &owner,
+            o.challenge,
+            10_000_000 + MAX_OBSERVATION_MS - 1,
+        )
+        .unwrap();
+        o.verify_authenticated(
+            &owner,
+            o.device_digest,
+            o.deployment_digest,
+            o.challenge,
+            10_000_000 + MAX_OBSERVATION_MS - 1,
+        )
+        .unwrap();
+        assert!(
+            o.verify(
+                &key.verifying_key(),
+                &sig,
+                &owner,
+                o.challenge,
+                10_000_000 + MAX_OBSERVATION_MS,
+            )
+            .is_err()
+        );
     }
 }

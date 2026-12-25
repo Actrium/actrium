@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{Operation, Service, Store, accelerator};
 use crate::protocol::{
     Capacity,
-    accelerator::{Lease, MAX_LEASE_MS, Owner},
+    accelerator::{Lease, MAX_LEASE_MS, NO_EXPIRY_MS, Owner},
 };
 
 /// Open the authority database already owned by this ASP Store. Sharing the
@@ -65,7 +65,7 @@ pub async fn admission_slot(
          JOIN services s ON s.id=o.service_id
          WHERE l.pool_id=? AND l.slot=0 AND l.instance_id=? AND l.generation=?
            AND s.id=? AND l.state='active' AND l.issued_ms<=?
-           AND l.observed_ms<=? AND l.expires_ms>?
+           AND l.observed_ms<=? AND (l.expires_ms=0 OR l.expires_ms>?)
            AND NOT EXISTS(SELECT 1 FROM accelerator_leases newer
                WHERE newer.pool_id=l.pool_id AND newer.slot=l.slot
                  AND newer.generation>l.generation)",
@@ -117,6 +117,26 @@ pub async fn renew_with_admission(
     prior.validate()?;
     let issued = i64::try_from(issued_ms)?;
     let expires = i64::try_from(expires_ms)?;
+    if expires_ms == NO_EXPIRY_MS {
+        ensure!(
+            prior.expires_at_ms == NO_EXPIRY_MS && issued_ms >= prior.issued_at_ms && issued <= now,
+            "invalid admission authorization window"
+        );
+        let rows = sqlx::query(
+            "UPDATE accelerator_leases SET observed_ms=max(observed_ms,?)
+             WHERE generation=? AND owner=? AND issued_ms=? AND expires_ms=0
+               AND state='active'",
+        )
+        .bind(issued)
+        .bind(i64::try_from(prior.generation)?)
+        .bind(serde_json::to_string(&prior.owner)?)
+        .bind(i64::try_from(prior.issued_at_ms)?)
+        .execute(db)
+        .await?
+        .rows_affected();
+        ensure!(rows == 1, "admission lost the accelerator renewal race");
+        return Ok(0);
+    }
     ensure!(
         issued_ms > prior.issued_at_ms
             && issued <= now
@@ -127,7 +147,7 @@ pub async fn renew_with_admission(
     let rows = sqlx::query(
         "UPDATE accelerator_leases SET issued_ms=?, expires_ms=?, observed_ms=max(observed_ms,?)
          WHERE generation=? AND owner=? AND issued_ms=? AND expires_ms=?
-           AND state='active' AND expires_ms>?",
+           AND state='active' AND (expires_ms=0 OR expires_ms>?)",
     )
     .bind(issued)
     .bind(expires)
@@ -204,7 +224,7 @@ pub async fn placement(
         "SELECT l.owner,l.issued_ms,l.expires_ms,s.document
          FROM accelerator_leases l JOIN services s ON s.id=?
          WHERE l.generation=? AND l.instance_id=? AND l.state='active'
-           AND l.issued_ms<=? AND l.expires_ms>?
+           AND l.issued_ms<=? AND (l.expires_ms=0 OR l.expires_ms>?)
            AND NOT EXISTS(SELECT 1 FROM accelerator_leases newer
                WHERE newer.pool_id=l.pool_id AND newer.slot=l.slot
                  AND newer.generation>l.generation)",
@@ -360,6 +380,20 @@ mod tests {
         .await?;
         assert!(
             placement(&reader, service, 7, "instance", 100)
+                .await?
+                .is_none()
+        );
+        sqlx::query(
+            "INSERT INTO accelerator_leases VALUES (9,'pool',0,'startup-once','owner',100,0,'active')",
+        )
+        .execute(&writer)
+        .await?;
+        let endless = placement(&reader, service, 9, "startup-once", 9_999_999_999)
+            .await?
+            .unwrap();
+        assert_eq!(endless.expires_ms, 0);
+        assert!(
+            placement(&reader, service, 9, "startup-once", 99)
                 .await?
                 .is_none()
         );

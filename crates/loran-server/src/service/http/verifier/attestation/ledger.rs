@@ -82,7 +82,13 @@ pub(in super::super) async fn current_runtime(
     now: i64,
 ) -> std::result::Result<Vec<RuntimeProjection>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT l.instance, l.assignment, l.generation, min(l.deadline,g.expires_ms) AS deadline,
+        "SELECT l.instance, l.assignment, l.generation,
+                CASE
+                    WHEN l.deadline = 0 AND g.expires_ms = 0 THEN 0
+                    WHEN l.deadline = 0 THEN g.expires_ms
+                    WHEN g.expires_ms = 0 THEN l.deadline
+                    ELSE min(l.deadline, g.expires_ms)
+                END AS deadline,
                     c.id, c.expires, a.projection
              FROM compute_v1_launch l
              JOIN compute_v1_scope s ON s.instance=l.instance AND s.scope='runtime-admission'
@@ -93,8 +99,9 @@ pub(in super::super) async fn current_runtime(
              WHERE l.service=? AND l.retired=0 AND s.revoked=0 AND l.ready=c.id
                  AND c.consumed=1 AND length(a.projection)<=131072
                  AND json_extract(CAST(a.projection AS TEXT), '$.context[4]')=?
-                 AND l.deadline>? AND c.expires>? AND g.state='active'
-                 AND g.issued_ms<=? AND g.expires_ms>?
+                 AND (l.deadline=0 OR l.deadline>?) AND (c.expires=0 OR c.expires>?)
+                 AND g.state='active'
+                 AND g.issued_ms<=? AND (g.expires_ms=0 OR g.expires_ms>?)
                  AND NOT EXISTS(SELECT 1 FROM compute_v1_launch newer
                      WHERE newer.service=l.service AND newer.generation>l.generation)
              LIMIT 2",
@@ -183,6 +190,21 @@ struct Grant {
     generation: i64,
 }
 
+fn deadline_live(deadline: i64, now: i64) -> bool {
+    deadline == 0 || now < deadline
+}
+
+fn deadline_le(a: i64, b: i64) -> bool {
+    b == 0 || (a != 0 && a <= b)
+}
+
+fn deadline_min(a: i64, b: i64) -> i64 {
+    match (a, b) {
+        (0, other) | (other, 0) => other,
+        (x, y) => x.min(y),
+    }
+}
+
 impl Grant {
     fn id(&self) -> Result<Id> {
         Ok(self.id.as_slice().try_into()?)
@@ -190,7 +212,7 @@ impl Grant {
 
     fn live(&self, now: i64) -> Result<()> {
         ensure!(
-            self.issued <= now && now < self.expires,
+            self.issued <= now && deadline_live(self.expires, now),
             "inactive compute grant"
         );
         Ok(())
@@ -274,16 +296,19 @@ impl Ledger {
         let keys = Keys::new(ctx)?;
         let now = integer(now_ms)?;
         let until = integer(live_until_ms)?;
-        ensure!(now > 0 && until > now, "expired launch");
+        ensure!(now > 0 && deadline_live(until, now), "expired launch");
         let start = Instant::now();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let execution_time = at_execution(now, start)?;
-        ensure!(until > execution_time, "launch expired while queued");
+        ensure!(
+            deadline_live(until, execution_time),
+            "launch expired while queued"
+        );
         if let Some(pool) = self.1 {
             let slot =
                 runtime_projection::admission_slot(&mut tx, pool, ctx, execution_time).await?;
             ensure!(
-                until <= i64::try_from(slot.expires_at_ms)?,
+                deadline_le(until, i64::try_from(slot.expires_at_ms)?),
                 "launch exceeds the active accelerator deadline"
             );
         }
@@ -306,7 +331,7 @@ impl Ledger {
                 let matched = sqlx::query(
                     "UPDATE compute_v1_launch SET observed=?
                      WHERE instance=? AND service=? AND generation=? AND facts=?
-                     AND retired=0 AND deadline=? AND deadline>?",
+                     AND retired=0 AND deadline=? AND (deadline=0 OR deadline>?)",
                 )
                 .bind(now)
                 .bind(keys.instance)
@@ -372,7 +397,7 @@ impl Ledger {
             let now = at_execution(sampled, start)?;
             let mut launch = sqlx::query_as::<_, Launch>(
                 "UPDATE compute_v1_launch SET observed=?,
-                    retired=CASE WHEN deadline<=? THEN 1 ELSE 0 END
+                    retired=CASE WHEN deadline!=0 AND deadline<=? THEN 1 ELSE 0 END
                  WHERE instance=? AND facts=? AND retired=0 AND observed<=?
                  RETURNING deadline",
             )
@@ -384,14 +409,14 @@ impl Ledger {
             .fetch_optional(&mut *tx)
             .await?
             .context("inactive or changed launch")?;
-            ensure!(now < launch.deadline, "expired launch");
+            ensure!(deadline_live(launch.deadline, now), "expired launch");
             let mut changes = tx.begin().await?;
             let now = at_execution(sampled, start)?;
             if let Some(pool) = self.1 {
                 let slot = runtime_projection::admission_slot(&mut changes, pool, ctx, now).await?;
-                launch.deadline = launch.deadline.min(i64::try_from(slot.expires_at_ms)?);
+                launch.deadline = deadline_min(launch.deadline, i64::try_from(slot.expires_at_ms)?);
             }
-            ensure!(now < launch.deadline, "expired launch");
+            ensure!(deadline_live(launch.deadline, now), "expired launch");
             let output = op(&mut changes, &keys, &launch, now).await;
             if output.is_ok() {
                 changes.commit().await?;
@@ -414,7 +439,10 @@ impl Ledger {
     ) -> Result<()> {
         self.checked(ctx, now_ms, false, async |db, k, launch, _| {
             let until = integer(live_until_ms)?;
-            ensure!(until >= launch.deadline, "lease deadline regressed");
+            ensure!(
+                deadline_le(launch.deadline, until),
+                "lease deadline regressed"
+            );
             sqlx::query("UPDATE compute_v1_launch SET deadline=? WHERE instance=?")
                 .bind(until)
                 .bind(&k.instance)
@@ -496,7 +524,11 @@ impl Ledger {
             }
             let previous = old.as_ref().and_then(|h| h.result.as_deref());
             if let Some(previous) = previous {
-                Self::grant(db, previous, now).await?;
+                let prior = Self::grant(db, previous, now).await?;
+                ensure!(
+                    prior.expires != 0,
+                    "startup-once admission cannot be renewed"
+                );
             }
             sqlx::query(
                 "INSERT INTO compute_v1_challenge
@@ -689,14 +721,18 @@ impl Ledger {
                 claims.revocation_generation == ctx.lease_generation
                     && created <= issued
                     && issued <= now
-                    && now < expires
-                    && expires <= bound
-                    && expires - issued <= 600_000,
+                    && deadline_live(expires, now)
+                    && deadline_le(expires, bound)
+                    && (expires == 0 || expires - issued <= 600_000),
                 "result outside authorization window"
             );
             if let Some(g) = previous {
                 ensure!(
-                    issued > g.issued && expires > g.expires && generation == g.generation,
+                    expires != 0
+                        && g.expires != 0
+                        && issued > g.issued
+                        && expires > g.expires
+                        && generation == g.generation,
                     "renewal must extend the active authorization"
                 );
             }
@@ -811,7 +847,10 @@ impl Ledger {
         now: i64,
     ) -> Result<CurrentResult> {
         let g = Self::grant(db, head.result.as_deref().context("no active grant")?, now).await?;
-        ensure!(g.expires <= launch.deadline, "grant exceeds live authority");
+        ensure!(
+            deadline_le(g.expires, launch.deadline),
+            "grant exceeds live authority"
+        );
         Ok(CurrentResult {
             id: g.id()?,
             revocation_generation: g.generation.try_into()?,
@@ -1232,5 +1271,31 @@ mod tests {
             assert!(db.consume(&renewal, CALLER, 200).await.is_err());
             assert_eq!(db.current(&c, 200).await.unwrap().id, c.challenge_id);
         }
+    }
+
+    #[tokio::test]
+    async fn startup_once_admission_stays_live_without_renewal_until_invalidated() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let db = open(&file).await;
+        let c = launch();
+        db.register(&c, 0, 100).await.unwrap();
+        db.register(&c, 0, 101).await.unwrap();
+        grant(&db, &c, 110, 0).await;
+        db.mark_ready(&c, c.challenge_id, 115).await.unwrap();
+
+        let far_future = 100 + 86_400_000 * 30;
+        let current = db.current(&c, far_future).await.unwrap();
+        assert_eq!(current.id, c.challenge_id);
+        assert_eq!(current.deadline_ms, 0);
+        db.heartbeat(&c, 0, far_future + 1).await.unwrap();
+
+        // Renewal of an already committed startup-once admission is refused.
+        let mut renewal = next(&c, 3);
+        renewal.expires_at_ms = far_future + 60_000;
+        assert!(db.issue(&renewal, CALLER, far_future + 2).await.is_err());
+
+        // Explicit invalidation still retires the launch permanently.
+        db.invalidate(&c, far_future + 3).await.unwrap();
+        assert!(db.current(&c, far_future + 4).await.is_err());
     }
 }

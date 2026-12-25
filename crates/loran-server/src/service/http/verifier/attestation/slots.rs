@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use loran_asp::{
     protocol::{
         Package,
-        accelerator::{Lease, MAX_LEASE_MS, Observation, Owner},
+        accelerator::{Lease, NO_EXPIRY_MS, Observation, Owner, is_expired},
     },
     store::{
         Store,
@@ -182,7 +182,7 @@ impl Slots {
                 state == State::Active
                     && lease.owner == owner
                     && lease.generation == generation
-                    && now_ms() < lease.expires_at_ms,
+                    && !is_expired(lease.expires_at_ms, now_ms()),
                 "inactive accelerator generation"
             );
             Ok(lease)
@@ -258,7 +258,7 @@ impl Slots {
             challenge: request.challenge,
         };
         let lease = match (op, request.lease) {
-            ("acquire", None) => accelerator::acquire(store, request.owner, now, MAX_LEASE_MS)?,
+            ("acquire", None) => accelerator::acquire(store, request.owner, now, NO_EXPIRY_MS)?,
             ("status", Some(lease)) => accelerator::current_generation(store, lease, now)?,
             ("revoke", Some(lease)) => {
                 accelerator::revoke(store, lease, now, proof)?;
@@ -283,7 +283,7 @@ impl Slots {
             _ => anyhow::bail!("invalid accelerator operation or token"),
         };
         ensure!(
-            revoked || now_ms() < lease.expires_at_ms,
+            revoked || !is_expired(lease.expires_at_ms, now_ms()),
             "expired accelerator token"
         );
         let observation = Observation {
@@ -453,7 +453,7 @@ mod tests {
         assert!(!first.revoked);
         let lease = first.lease;
         assert_eq!(retry?.lease, lease);
-        assert_eq!(lease.expires_at_ms - lease.issued_at_ms, 1_800_000);
+        assert_eq!(lease.expires_at_ms, NO_EXPIRY_MS);
         let request = body(owner, Some(lease));
         assert!(!slots.handle("status", &request).await?.revoked);
         sqlx::query("UPDATE services SET document=json_set(document,'$.state','running')")
@@ -462,6 +462,25 @@ mod tests {
         sqlx::query("UPDATE operations SET document=json_set(document,'$.phase','succeeded')")
             .execute(&mut db)
             .await?;
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+        let issued = now_ms();
+        assert_eq!(
+            loran_asp::store::runtime_projection::renew_with_admission(
+                &mut tx,
+                lease,
+                issued,
+                NO_EXPIRY_MS,
+                i64::try_from(issued)?,
+            )
+            .await?,
+            0
+        );
+        tx.commit().await?;
+        let observed = slots.handle("status", &request).await?;
+        assert!(!observed.revoked);
+        assert_eq!(observed.lease, lease);
+        assert_eq!(slots.current(&owner, lease.generation).await?, lease);
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
         let issued = now_ms();
@@ -477,7 +496,6 @@ mod tests {
         let renewed = slots.handle("status", &request).await?;
         assert!(!renewed.revoked);
         assert_eq!(renewed.lease.expires_at_ms, issued + 60_000);
-        assert!(renewed.lease.expires_at_ms < lease.expires_at_ms);
         assert_eq!(
             slots.current(&owner, lease.generation).await?,
             renewed.lease

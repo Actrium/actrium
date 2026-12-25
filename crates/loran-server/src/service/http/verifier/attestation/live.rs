@@ -19,7 +19,7 @@ use actr_protocol::{
     verifier::{
         check_proof,
         compute::{
-            POLICY_VERSION, TICKET_DOMAIN,
+            NO_EXPIRY_MS, POLICY_VERSION, TICKET_DOMAIN,
             context::Context as Transcript,
             execution::{Challenge, Deployment, Grant, Launch, Registration},
             proofs::{CurrentResult, Possession, ResultClaims, challenge_input, verify_challenge},
@@ -42,7 +42,7 @@ use ed25519_dalek::VerifyingKey;
 use issuer::app_profile::AppProfiles;
 use loran_asp::{
     protocol::{
-        accelerator::Owner,
+        accelerator::{Lease, Owner},
         authorization::DirectDeploymentApproval,
         local::{Release, SignedRelease},
     },
@@ -248,11 +248,18 @@ fn key(raw: &[u8; 32]) -> Result<VerifyingKey> {
 fn checked<T>(r: std::result::Result<T, &'static str>) -> Result<T> {
     r.map_err(anyhow::Error::msg)
 }
+fn min_deadline(a: u64, b: u64) -> u64 {
+    match (a, b) {
+        (NO_EXPIRY_MS, other) | (other, NO_EXPIRY_MS) => other,
+        (x, y) => x.min(y),
+    }
+}
+
 fn challenge(expiry: u64) -> Challenge {
     Challenge {
         id: rand::random(),
         nonce: rand::random(),
-        expires_ms: expiry.min(now_ms() + 118_000),
+        expires_ms: min_deadline(expiry, now_ms() + 118_000),
     }
 }
 fn owner(d: &Deployment, l: &Launch) -> Owner {
@@ -423,7 +430,17 @@ impl std::fmt::Display for SignerUnavailable {
 impl std::error::Error for SignerUnavailable {}
 
 fn is_transient_error(err: &anyhow::Error) -> bool {
-    err.chain().any(|cause| cause.is::<SignerUnavailable>())
+    err.chain().any(|cause| {
+        cause.is::<SignerUnavailable>()
+            || matches!(
+                cause.downcast_ref::<super::provider::ProviderError>(),
+                Some(
+                    super::provider::ProviderError::Timeout
+                        | super::provider::ProviderError::Unavailable
+                        | super::provider::ProviderError::CollateralUnavailable
+                )
+            )
+    })
 }
 
 async fn handle(
@@ -777,7 +794,7 @@ impl Service {
             .current(&owner, l.generation)
             .await
             .context("live generation")?;
-        let expiry = live.expires_at_ms.min(lease.expires_at_ms);
+        let expiry = min_deadline(live.expires_at_ms, lease.expires_at_ms);
         let binds_reported_state = live.current_state.is_some();
         let (revision, state) = match &live.current_state {
             Some(s) => (s.revision, s.actr_state_digest.as_ref().try_into()?),
@@ -909,7 +926,7 @@ impl Service {
 
     /// Sample the authorized assignment on each read. The SQL ledger protects
     /// against stale completions, even across an appraisal or Signer call.
-    async fn check(&self, a: &Active, fresh: Option<&[u8]>) -> Result<(LiveIdentity, u64)> {
+    async fn check(&self, a: &Active, fresh: Option<&[u8]>) -> Result<(LiveIdentity, Lease)> {
         self.authority_deadline(Some(a)).await?;
         let mut saved = a.credential.lock().await;
         let live = self.identity(&a.launch, fresh.unwrap_or(&saved)).await?;
@@ -933,19 +950,18 @@ impl Service {
             .heartbeat(&a.seed, expires, now_ms())
             .await
             .context("stale assignment")?;
-        let until = expires.min(live.expires_at_ms);
         if let Some(raw) = fresh {
             *saved = raw.to_vec();
         }
-        Ok((live, until))
+        Ok((live, slot))
     }
     fn caller(&self) -> [u8; 32] {
         hash_bytes(&self.deployment().launcher)
     }
     async fn issue(&self, request: Begin) -> Result<Value> {
         let a = self.active(request.instance).await?;
-        let (_, expires) = self.check(&a, None).await?;
-        let challenge = challenge(expires);
+        let (live, slot) = self.check(&a, None).await?;
+        let challenge = challenge(min_deadline(slot.expires_at_ms, live.expires_at_ms));
         let ctx = checked(challenge.context(self.deployment(), &a.launch, &a.registration))?;
         self.ledger
             .issue(&ctx, self.caller(), now_ms())
@@ -963,7 +979,14 @@ impl Service {
             q.challenge
                 .context(self.deployment(), &a.launch, &a.registration),
         )?;
-        let (_, until) = self.check(&a, None).await?;
+        let (live, slot) = self.check(&a, None).await?;
+        let within_authority = |deadline_ms: u64| {
+            if deadline_ms == NO_EXPIRY_MS {
+                slot.expires_at_ms == NO_EXPIRY_MS
+            } else {
+                deadline_ms <= min_deadline(slot.expires_at_ms, live.expires_at_ms)
+            }
+        };
         if op == "receipt" {
             let (current, projection) = self
                 .ledger
@@ -975,7 +998,7 @@ impl Service {
                 audit["context"] == json!(checked(ctx.fields())?)
                     && grant.challenge == q.challenge
                     && current.id == q.id
-                    && current.deadline_ms <= until,
+                    && within_authority(current.deadline_ms),
                 "receipt binding changed"
             );
             checked(
@@ -998,7 +1021,7 @@ impl Service {
             .await
             .context("inactive result")?;
         ensure!(
-            q.id == current.id && current.deadline_ms <= until,
+            q.id == current.id && within_authority(current.deadline_ms),
             "grant superseded"
         );
         if op == "ready" {
@@ -1027,6 +1050,10 @@ impl Service {
             .consume(&ctx, self.caller(), now_ms())
             .await
             .context("stale or replayed challenge")?;
+        ensure!(
+            pending.previous.is_none(),
+            "runtime admission renewal is disabled"
+        );
         let credential = raw_hex(&q.credential)?;
         let (live, _) = self.check(&a, Some(&credential)).await?;
         live.verify_possession(
@@ -1098,10 +1125,15 @@ impl Service {
             .as_ref()
             .map(|baseline| baseline.audit(hardware_findings, assessment_digest, checked_until));
         let issued_at_ms = now_ms();
-        let until = live
-            .expires_at_ms
-            .min(evaluated.expires_ms)
-            .min(issued_at_ms.saturating_add(600_000));
+        let until = if evaluated.expires_ms == NO_EXPIRY_MS && prior.expires_at_ms == NO_EXPIRY_MS {
+            NO_EXPIRY_MS
+        } else {
+            min_deadline(
+                live.expires_at_ms,
+                min_deadline(evaluated.expires_ms, prior.expires_at_ms),
+            )
+            .min(issued_at_ms.saturating_add(600_000))
+        };
         let claims = ResultClaims {
             id: q.challenge.id,
             revocation_generation: a.launch.generation,
@@ -1131,7 +1163,7 @@ impl Service {
         let ticket = json!({"claims":projection,"signature":ticket_sig});
         let (current_identity, _) = self.check(&a, None).await?;
         ensure!(
-            current_identity.expires_at_ms >= until,
+            until == NO_EXPIRY_MS || current_identity.expires_at_ms >= until,
             "identity authorization shortened"
         );
         ensure!(
@@ -1854,10 +1886,32 @@ mod tests {
 
     #[test]
     fn transient_signer_error_classification() {
+        use super::super::provider::ProviderError;
+
         let direct = anyhow::Error::new(SignerUnavailable);
         let wrapped = anyhow::Error::new(SignerUnavailable).context("status signing");
         assert!(is_transient_error(&direct));
         assert!(is_transient_error(&wrapped));
+        for transient in [
+            ProviderError::Timeout,
+            ProviderError::Unavailable,
+            ProviderError::CollateralUnavailable,
+        ] {
+            let err = anyhow::Error::new(transient);
+            assert!(is_transient_error(&err), "{transient:?}");
+            assert!(is_transient_error(&err.context("hardware appraisal")));
+        }
+        for permanent in [
+            ProviderError::Denied,
+            ProviderError::Mismatch,
+            ProviderError::InvalidEvidence,
+            ProviderError::Unsupported,
+        ] {
+            assert!(
+                !is_transient_error(&anyhow::Error::new(permanent)),
+                "{permanent:?}"
+            );
+        }
         for msg in [
             "Realm key changed",
             "Signer reply invalid",

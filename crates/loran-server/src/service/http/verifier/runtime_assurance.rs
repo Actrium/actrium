@@ -6,9 +6,10 @@ use actr_pack::ActrPackageManifest;
 use actr_protocol::{
     app_profile::jcs,
     verifier::compute::{
-        Binding, TICKET_DOMAIN,
+        Binding, NO_EXPIRY_MS, TICKET_DOMAIN,
         context::{Context as Execution, Purpose},
         execution::Grant,
+        is_expired,
         proofs::CurrentResult,
     },
 };
@@ -173,7 +174,9 @@ impl Source {
         let placement = self.current_placement(&record, now).await?;
         let (execution, grant, egress_closed) =
             self.authenticate(context, actor, identity, &record, &placement, now)?;
-        let visibility_ceiling = u64::try_from(placement.expires_ms).map_err(|_| Error::Invalid)?;
+        let effective = |ms: u64| if ms == NO_EXPIRY_MS { u64::MAX } else { ms };
+        let visibility_ceiling =
+            effective(u64::try_from(placement.expires_ms).map_err(|_| Error::Invalid)?);
         let (baseline_deadline, authority_digest) = self
             .baseline_deadline(context, &execution.realm, &record, &grant)
             .await?;
@@ -186,9 +189,7 @@ impl Source {
             .and_then(decode_digest)
             .filter(|raw| VerifyingKey::from_bytes(raw).is_ok_and(|key| !key.is_weak()))
             .map(|raw| hash_bytes(&raw));
-        let mut not_after_ms = grant
-            .claims
-            .not_after_ms
+        let mut not_after_ms = effective(grant.claims.not_after_ms)
             .min(visibility_ceiling)
             .min(baseline_deadline);
         let eligible = signed_claims["reporter_bound"] == json!(true)
@@ -544,18 +545,17 @@ impl Source {
         .map_err(|_| Error::Invalid)?;
         let execution = execution(&audit)?;
         let grant = audit.grant;
+        let deadline_ms = match (row.expires, row.deadline) {
+            (0, other) | (other, 0) => other,
+            (a, b) => a.min(b),
+        };
         let current = CurrentResult {
             id: row.id.as_slice().try_into().map_err(|_| Error::Invalid)?,
             revocation_generation: row.generation.try_into().map_err(|_| Error::Invalid)?,
-            deadline_ms: row
-                .expires
-                .min(row.deadline)
-                .try_into()
-                .map_err(|_| Error::Invalid)?,
+            deadline_ms: deadline_ms.try_into().map_err(|_| Error::Invalid)?,
         };
-        if now >= current.deadline_ms
-            || i64::try_from(now).map_err(|_| Error::Invalid)? >= placement.expires_ms
-        {
+        let placement_expires = u64::try_from(placement.expires_ms).map_err(|_| Error::Invalid)?;
+        if is_expired(current.deadline_ms, now) || is_expired(placement_expires, now) {
             return Err(Error::Expired);
         }
         let key = context.config.key().map_err(|_| Error::Trust)?;
@@ -1227,6 +1227,33 @@ mod tests {
         assert!(source.current_placement(&record, 200).await.is_err());
         assert!(source.current_record(&actor, 200).await.is_err());
         assert!(source.current_record(&actor, 300).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_once_records_and_placements_do_not_expire_with_time() -> anyhow::Result<()> {
+        let (source, actor) = fixture().await?;
+        sqlx::query("UPDATE compute_v1_launch SET deadline=0 WHERE instance='first'")
+            .execute(&source.authority)
+            .await?;
+        sqlx::query("UPDATE compute_v1_challenge SET expires=0 WHERE instance='first'")
+            .execute(&source.authority)
+            .await?;
+        sqlx::query("UPDATE accelerator_leases SET expires_ms=0 WHERE generation=7")
+            .execute(&source.authority)
+            .await?;
+        let far_future = 9_999_999_999_u64;
+        let record = source.current_record(&actor, far_future).await.unwrap();
+        assert_eq!(record.deadline, 0);
+        assert_eq!(record.expires, 0);
+        let placement = source.current_placement(&record, far_future).await.unwrap();
+        assert_eq!(placement.expires_ms, 0);
+        // Explicit fencing still blocks projection immediately.
+        sqlx::query("UPDATE accelerator_leases SET state='fenced' WHERE generation=7")
+            .execute(&source.authority)
+            .await?;
+        assert!(source.current_record(&actor, far_future).await.is_err());
+        assert!(source.current_placement(&record, far_future).await.is_err());
         Ok(())
     }
 

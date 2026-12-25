@@ -2,7 +2,7 @@
 //! placement and baseline and decides which data may enter a live session.
 use actr_protocol::verifier::{
     compute::{
-        Binding, POLICY_VERSION,
+        Binding, NO_EXPIRY_MS, POLICY_VERSION,
         context::Context,
         evidence::{EvidenceCoverage, EvidenceEnvelope, EvidenceProfile},
         receipt::{Permission, check_advisories, expected_warnings},
@@ -288,21 +288,21 @@ impl Policy {
         let c = facts.coverage;
         let warnings = expected_warnings(facts.tcb, c).map_err(|_| ProviderError::Denied)?;
         check_advisories(&facts.advisories).map_err(|_| ProviderError::InvalidEvidence)?;
-        let ttl = 600_000;
-        let mut expires_ms = now.saturating_add(ttl).min(facts.cpu_collateral_expires_ms);
+        if facts.cpu_collateral_expires_ms <= now {
+            return Err(ProviderError::CollateralUnavailable);
+        }
         if !facts.accelerator_revocation_checked {
             return Err(ProviderError::CollateralUnavailable);
         }
         match facts.accelerator_collateral_expires_ms {
-            Some(expiry) => expires_ms = expires_ms.min(expiry),
+            Some(expiry) if expiry <= now => return Err(ProviderError::CollateralUnavailable),
+            Some(_) => {}
             // This independently configured, profile-specific exception never
             // bypasses certificate or revocation checks.
             None if self.allow_unknown_accelerator_expiry => {}
             None => return Err(ProviderError::CollateralUnavailable),
         }
-        if expires_ms <= now {
-            return Err(ProviderError::CollateralUnavailable);
-        }
+        let expires_ms = NO_EXPIRY_MS;
         let findings_digest = hash_json(
             "actrium/compute-hardware-findings/1",
             json!([
@@ -541,12 +541,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_v1_binds_the_exact_observations_and_shortens_validity() {
+    async fn default_v1_binds_the_exact_observations_and_issues_startup_once_admission() {
         let (mut p, mut ctx, r) = fixture();
         let e = check(&p, &ctx, &r, |_| {}).await.unwrap();
         assert_eq!(e.permission, Permission::Allow);
-        assert!(e.expires_ms > now_ms() + 590_000);
-        assert!(e.expires_ms <= now_ms() + 600_000);
+        assert_eq!(e.expires_ms, NO_EXPIRY_MS);
         assert_eq!(e.facts.advisories, OBSERVED);
         assert_eq!(e.facts.tcb, Tcb::OutOfDate);
         assert!(e.warnings.is_empty());
@@ -558,7 +557,7 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(e.findings_digest, second.findings_digest);
-        assert_eq!(second.expires_ms, second.facts.cpu_collateral_expires_ms);
+        assert_eq!(second.expires_ms, NO_EXPIRY_MS);
         p.allow_unknown_accelerator_expiry = false;
         assert_ne!(p.digest(), ctx.policy_digest);
         ctx.policy_digest = p.digest();
@@ -574,10 +573,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(current.permission, Permission::Allow);
-        assert_eq!(
-            Some(current.expires_ms),
-            current.facts.accelerator_collateral_expires_ms
-        );
+        assert_eq!(current.expires_ms, NO_EXPIRY_MS);
         assert!(current.warnings.is_empty());
     }
 

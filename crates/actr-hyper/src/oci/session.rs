@@ -2,7 +2,11 @@
 use actr_protocol::{
     Acl, ActrError, ActrResult, Direction, RpcEnvelope,
     acl_rule::{Permission, SourceRealm},
-    verifier::{now_ms, rpc::Claims},
+    verifier::{
+        compute::{NO_EXPIRY_MS, is_expired},
+        now_ms,
+        rpc::Claims,
+    },
 };
 use std::{collections::BTreeSet, sync::Mutex};
 use tokio::sync::watch;
@@ -72,10 +76,10 @@ impl State {
         let admission = self.admission.as_ref().ok_or_else(denied)?;
         let report = self.report_deadline.ok_or_else(denied)?;
         if self.closed
-            || admission.until <= now
+            || is_expired(admission.until, now)
             || report <= now
             || claims.not_after_ms <= now
-            || claims.not_after_ms > admission.until
+            || (admission.until != NO_EXPIRY_MS && claims.not_after_ms > admission.until)
             || claims.issued_at_ms == 0
             || claims.issued_at_ms >= claims.not_after_ms
             || claims.not_after_ms - claims.issued_at_ms > actr_protocol::verifier::rpc::MAX_TTL_MS
@@ -87,13 +91,19 @@ impl State {
         {
             return Err(denied());
         }
-        Ok(admission.until.min(report).min(claims.not_after_ms))
+        let effective_admission = if admission.until == NO_EXPIRY_MS {
+            u64::MAX
+        } else {
+            admission.until
+        };
+        Ok(effective_admission.min(report).min(claims.not_after_ms))
     }
 }
 
 impl SessionGate {
     /// Install a verified RuntimeAdmission or advance its authenticated chain.
-    /// An expired admission cannot be revived in the same service process.
+    /// Startup-once admissions (`expires_ms == NO_EXPIRY_MS`) are installed once
+    /// and cannot be replaced in the same service process.
     pub fn admit(
         &self,
         instance: Uuid,
@@ -105,13 +115,14 @@ impl SessionGate {
     ) -> ActrResult<()> {
         let mut state = self.state.lock().map_err(|_| denied())?;
         let now = now_ms();
+        let valid_expiry = expires_ms == NO_EXPIRY_MS
+            || (expires_ms > now && expires_ms.saturating_sub(now) <= MAX_ADMISSION_TTL_MS);
         if state.closed
             || instance.is_nil()
             || launch_digest == [0; 32]
             || id == [0; 16]
             || lease_generation == 0
-            || expires_ms <= now
-            || expires_ms.saturating_sub(now) > MAX_ADMISSION_TTL_MS
+            || !valid_expiry
             || state.report_deadline.is_some_and(|until| until <= now)
             || state.issued.contains(&id)
             || state.issued.len() >= MAX_HISTORY
@@ -121,7 +132,9 @@ impl SessionGate {
         match &state.admission {
             None if previous.is_none() => {}
             Some(old)
-                if previous == Some(old.id)
+                if old.until != NO_EXPIRY_MS
+                    && expires_ms != NO_EXPIRY_MS
+                    && previous == Some(old.id)
                     && old.until > now
                     && expires_ms > old.until
                     && old.instance == instance
@@ -143,15 +156,14 @@ impl SessionGate {
 
     /// Install the deadline of a verified, current verifier report.
     /// The trusted controller must verify its signature, scope and freshness.
-    /// Once the previous report has expired, this gate cannot be revived.
+    /// While an older report is expired, RPC authorization fails closed until a
+    /// strictly newer report refreshes the deadline; explicit `close()` remains permanent.
     pub fn set_report_deadline(&self, deadline_ms: u64) -> ActrResult<()> {
         let mut state = self.state.lock().map_err(|_| denied())?;
         let now = now_ms();
         if state.closed
             || deadline_ms <= now
-            || state
-                .report_deadline
-                .is_some_and(|old| old <= now || deadline_ms < old)
+            || state.report_deadline.is_some_and(|old| deadline_ms < old)
         {
             return Err(denied());
         }
@@ -421,10 +433,41 @@ mod tests {
     }
 
     #[test]
-    fn expired_report_cannot_be_revived() {
+    fn startup_once_admission_allows_no_expiry_forbids_overwrite_and_recovers_after_report_outage()
+    {
         let gate = SessionGate::default();
         let now = now_ms();
+        let (instance, claims, env) = fixture(now);
+        gate.admit(instance, [3; 32], [2; 16], None, NO_EXPIRY_MS, 4)
+            .unwrap();
+        // Cannot replace a startup-once admission.
+        assert!(
+            gate.admit(instance, [3; 32], [5; 16], None, NO_EXPIRY_MS, 4)
+                .is_err()
+        );
+        assert!(
+            gate.admit(instance, [3; 32], [5; 16], Some([2; 16]), NO_EXPIRY_MS, 4)
+                .is_err()
+        );
+        assert!(
+            gate.admit(instance, [3; 32], [5; 16], Some([2; 16]), now + 30_000, 4)
+                .is_err()
+        );
+
+        gate.set_report_deadline(now + 25_000).unwrap();
+        let mut permit = gate.begin(&env, &claims).unwrap();
+        assert_eq!(gate.check(&mut permit, &claims).unwrap(), now + 4_000);
+
+        // Simulated report outage: RPCs fail closed while expired, then recover on a fresh report.
         gate.state.lock().unwrap().report_deadline = Some(now);
-        assert!(gate.set_report_deadline(now + 30_000).is_err());
+        assert!(gate.begin(&env, &claims).is_err());
+        assert!(gate.set_report_deadline(now - 1).is_err());
+        gate.set_report_deadline(now + 30_000).unwrap();
+        assert!(gate.begin(&env, &claims).is_ok());
+
+        // Explicit close still permanently revokes the gate.
+        gate.close().unwrap();
+        assert!(gate.set_report_deadline(now + 60_000).is_err());
+        assert!(gate.begin(&env, &claims).is_err());
     }
 }
