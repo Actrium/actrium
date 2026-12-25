@@ -131,6 +131,7 @@ pub(crate) struct RtcPeerSnapshot {
     pub(crate) sendable: bool,
     pub(crate) network_path: NetworkPath,
     pub(crate) unavailable_reason: Option<RtcUnavailableReason>,
+    pub(crate) auth_rejected: bool,
     /// Signaling messages this peer dropped because the shared outbound queue
     /// was full (N2 backpressure metric).
     pub(crate) signaling_dropped: u64,
@@ -156,6 +157,7 @@ impl RtcPeerSnapshot {
             sendable: false,
             network_path: NetworkPath::Unknown,
             unavailable_reason: None,
+            auth_rejected: false,
             signaling_dropped: 0,
             mailbox_overflows: 0,
         }

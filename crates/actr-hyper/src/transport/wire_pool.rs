@@ -95,10 +95,10 @@ pub(crate) struct WirePool {
     /// Connection status (array optimization: WebSocket=0, WebRTC=1)
     connections: Arc<RwLock<[Option<WireStatus>; 2]>>,
 
-    /// Last terminal connection failure message per slot (WebSocket=0, WebRTC=1),
+    /// Last terminal connection failure per slot (WebSocket=0, WebRTC=1),
     /// retained so callers waiting for an RPC lane surface why transport setup
     /// failed when no candidate can become ready.
-    last_failures: Arc<RwLock<[Option<String>; 2]>>,
+    last_failures: Arc<RwLock<[Option<NetworkError>; 2]>>,
 
     /// Immutable CAS key captured when the WebRTC connection flight obtains a
     /// Controller attempt. It intentionally survives Ready -> Failed so a
@@ -178,7 +178,7 @@ impl WirePool {
         tokio::spawn(async move {
             // Create exponential backoff iterator
             let mut backoff = retry_config.create_backoff();
-            let mut last_error: Option<String> = None;
+            let mut last_error = None;
 
             // The first attempt starts immediately. Backoff values belong to
             // the gaps before retries, so the first retry consumes the
@@ -303,6 +303,7 @@ impl WirePool {
                             {
                                 false
                             } else {
+                                Self::clear_failure_on_ready(&last_failures, conn_type).await;
                                 conns[conn_type.as_index()] =
                                     Some(WireStatus::Ready(Arc::clone(&connection)));
                                 true
@@ -325,7 +326,6 @@ impl WirePool {
                         let initial_epoch = connection.secure_epoch();
 
                         // Broadcast new ready connection set (keep all connections, no replacement)
-                        last_failures.write().await[conn_type.as_index()] = None;
                         Self::broadcast_ready_connections(&connections, &ready_tx).await;
 
                         // Observe asynchronous secure-state transitions (e.g.
@@ -368,25 +368,23 @@ impl WirePool {
                             attempt + 1,
                             e
                         );
-                        last_error = Some(e.to_string());
+                        last_error = Some(e);
+                        if conn_type == ConnType::WebRTC
+                            && matches!(last_error, Some(NetworkError::AuthenticationError(_)))
+                        {
+                            break;
+                        }
                     }
                 }
             }
 
-            // All retries failed
-            tracing::error!(
-                "💀 [{:?}] All {} retries exhausted",
-                conn_type,
-                retry_config.max_attempts
-            );
+            tracing::error!(?conn_type, "Connection attempt failed permanently");
 
             if conn_type == ConnType::WebRTC {
                 *webrtc_lifecycle.write().await = connection.webrtc_transport_lifecycle();
             }
 
-            // Retry exhaustion is the single point that declares the secure
-            // session terminally dead. Individual failed attempts stay
-            // non-terminal so a later retry could still become sendable.
+            // Only a definitive rejection or exhausted retries retire this wire.
             connection.mark_secure_failed();
 
             // A connection can allocate resources before returning an error
@@ -412,6 +410,17 @@ impl WirePool {
                 {
                     false
                 } else {
+                    // The fallback can become ready before this attempt finishes.
+                    if conn_type == ConnType::WebRTC
+                        && matches!(last_error, Some(NetworkError::AuthenticationError(_)))
+                        && matches!(
+                            conns[ConnType::WebSocket.as_index()],
+                            Some(WireStatus::Ready(_))
+                        )
+                    {
+                        last_error = None;
+                    }
+                    last_failures.write().await[conn_type.as_index()] = last_error;
                     conns[conn_type.as_index()] = Some(WireStatus::Failed(Arc::clone(&connection)));
 
                     // Check if all connections failed
@@ -434,8 +443,6 @@ impl WirePool {
                 }
                 return;
             }
-            last_failures.write().await[conn_type.as_index()] = last_error;
-
             Self::broadcast_ready_connections(&connections, &ready_tx).await;
         });
     }
@@ -507,6 +514,26 @@ impl WirePool {
     /// Watch for connection status changes
     pub(crate) fn watch_ready(&self) -> watch::Receiver<ReadySet> {
         self.ready_rx.clone()
+    }
+
+    async fn clear_failure_on_ready(
+        failures: &RwLock<[Option<NetworkError>; 2]>,
+        conn_type: ConnType,
+    ) {
+        let mut failures = failures.write().await;
+        failures[conn_type.as_index()] = None;
+        // A later fallback disconnect must not inherit an old RTC rejection.
+        failures[ConnType::WebRTC.as_index()]
+            .take_if(|err| matches!(err, NetworkError::AuthenticationError(_)));
+    }
+
+    pub(crate) async fn rtc_auth_failure(&self) -> Option<NetworkError> {
+        match &self.last_failures.read().await[ConnType::WebRTC.as_index()] {
+            Some(NetworkError::AuthenticationError(message)) => {
+                Some(NetworkError::AuthenticationError(message.clone()))
+            }
+            _ => None,
+        }
     }
 
     /// Summary of recorded transport setup failures across failed slots.
@@ -584,10 +611,10 @@ impl WirePool {
                 }
                 _ => {}
             }
+            Self::clear_failure_on_ready(&self.last_failures, connection.connection_type()).await;
             slots[index] = Some(WireStatus::Ready(connection.clone()));
         }
         let mut epoch = connection.secure_epoch();
-        self.last_failures.write().await[index] = None;
         Self::broadcast_ready_connections(&self.connections, &self.ready_tx).await;
         let connections = self.connections.clone();
         let ready_tx = self.ready_tx.clone();

@@ -38,6 +38,7 @@ fn snapshot(peer: ActrId, revision: u64, sendable: bool) -> RtcPeerSnapshot {
         sendable,
         network_path: NetworkPath::Unknown,
         unavailable_reason: None,
+        auth_rejected: false,
         signaling_dropped: 0,
         mailbox_overflows: 0,
     }
