@@ -117,6 +117,7 @@ fn authority_id(c: &Claims) -> [u8; 32] {
     stable.request_digest.clear();
     stable.issued_at_ms = 0;
     stable.not_after_ms = 0;
+    stable.admission.clear();
     hash_bytes(&stable.encode_to_vec())
 }
 
@@ -272,6 +273,41 @@ impl InboundPermit {
             envelope_digest: [0; 32],
             test_issuer: None,
         }
+    }
+    #[cfg(all(
+        test,
+        feature = "external-oci",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn for_test_claims(
+        pin: RpcPin,
+        claims: Claims,
+        envelope: &RpcEnvelope,
+        issuer: Option<Arc<dyn Fn() -> Result<Claims, ()> + Send + Sync>>,
+    ) -> Self {
+        Self {
+            pin,
+            authority_id: authority_id(&claims),
+            state: Arc::new(RwLock::new(Some(claims))),
+            live: Arc::new(|| true),
+            query: None,
+            envelope_digest: hash_bytes(&envelope.encode_to_vec()),
+            test_issuer: issuer,
+        }
+    }
+    #[cfg(all(
+        test,
+        feature = "external-oci",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn current_admission(&self) -> Option<Vec<u8>> {
+        self.state
+            .read()
+            .ok()?
+            .as_ref()
+            .map(|claims| claims.admission.clone())
     }
     #[cfg(test)]
     pub(crate) fn for_test_renewable(
@@ -441,18 +477,30 @@ impl InboundPermit {
             if now_ms() >= old.not_after_ms
                 || tokio::time::Instant::now() >= expiry
                 || c.issued_at_ms < old.issued_at_ms
-                || c.not_after_ms <= old.not_after_ms
+                || c.not_after_ms < old.not_after_ms
             {
                 return;
             }
-            let Some(next_expiry) = tokio::time::Instant::now().checked_add(Duration::from_millis(
-                c.not_after_ms.saturating_sub(now_ms()),
-            )) else {
-                return;
+            let extended = c.not_after_ms > old.not_after_ms;
+            let next_expiry = if extended {
+                let Some(next) = tokio::time::Instant::now().checked_add(Duration::from_millis(
+                    c.not_after_ms.saturating_sub(now_ms()),
+                )) else {
+                    return;
+                };
+                next
+            } else {
+                expiry
+            };
+            let next_retry = if extended {
+                None
+            } else {
+                let remaining = c.not_after_ms.saturating_sub(now_ms());
+                Some(Duration::from_millis((remaining / 2).clamp(250, 1000)))
             };
             *state = Some(c);
             expiry = next_expiry;
-            retry_delay = None;
+            retry_delay = next_retry;
         }
     }
 }

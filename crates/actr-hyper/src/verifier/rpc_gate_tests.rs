@@ -170,6 +170,132 @@ async fn monotonic_deadline_limits_retries_even_when_wall_time_does_not_advance(
     assert!(requests.recv().await.is_none());
 }
 
+#[tokio::test(start_paused = true)]
+async fn runtime_admission_rotation_preserves_authority_id_and_keeps_watch_alive() {
+    let now = now_ms();
+    let claims_a = Claims {
+        instance: "instance".into(),
+        lease_generation: 4,
+        admission: vec![1; 16],
+        launch_digest: vec![3; 32],
+        deployment_digest: vec![6; 32],
+        guest_digest: vec![7; 32],
+        profile_digest: vec![8; 32],
+        authority_digest: vec![9; 32],
+        measured: true,
+        issued_at_ms: now.saturating_sub(1),
+        not_after_ms: now + 4_000,
+        ..Default::default()
+    };
+    let mut claims_b = claims_a.clone();
+    claims_b.admission = vec![2; 16];
+    claims_b.issued_at_ms = now + 1;
+    claims_b.not_after_ms = now + 6_000;
+    assert_eq!(authority_id(&claims_a), authority_id(&claims_b));
+
+    let mut claims_c = claims_b.clone();
+    claims_c.admission = vec![3; 16];
+    claims_c.issued_at_ms = now + 2;
+    claims_c.not_after_ms = now + 8_000;
+    assert_eq!(authority_id(&claims_a), authority_id(&claims_c));
+
+    let channel = Arc::new(crate::transport::secure_channel::test_context(1));
+    let permit = InboundPermit {
+        pin: RpcPin {
+            channel,
+            not_after_ms: claims_a.not_after_ms,
+        },
+        authority_id: authority_id(&claims_a),
+        state: Arc::new(RwLock::new(Some(claims_a.clone()))),
+        live: Arc::new(|| true),
+        query: None,
+        envelope_digest: [0; 32],
+        test_issuer: None,
+    };
+    let state = permit.state.clone();
+    let (mut requests, task) = start_watch(permit);
+
+    // Rotate A -> B -> C on the same instance, lease, and digests.
+    requests
+        .recv()
+        .await
+        .unwrap()
+        .send(Ok(claims_b.clone()))
+        .unwrap();
+    let next_req = requests.recv().await.unwrap();
+    assert_eq!(state.read().unwrap().as_ref(), Some(&claims_b));
+
+    next_req.send(Ok(claims_c.clone())).unwrap();
+    let rev_req = requests.recv().await.unwrap();
+    assert_eq!(state.read().unwrap().as_ref(), Some(&claims_c));
+
+    // A lease generation change is NOT a renewal; it must still fail closed.
+    let mut new_lease = claims_c.clone();
+    new_lease.lease_generation += 1;
+    new_lease.issued_at_ms += 1;
+    new_lease.not_after_ms += 2_000;
+    assert_ne!(authority_id(&claims_a), authority_id(&new_lease));
+    rev_req.send(Ok(new_lease)).unwrap();
+    task.await.unwrap();
+    assert_eq!(state.read().unwrap().as_ref(), Some(&claims_c));
+    assert!(requests.recv().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn clamped_equal_not_after_ms_keeps_watch_alive_without_extending_monotonic_expiry() {
+    let start = tokio::time::Instant::now();
+    let (permit, old, _) = fixture();
+    let clamped_not_after = now_ms() + 2_250;
+    permit.state.write().unwrap().as_mut().unwrap().not_after_ms = clamped_not_after;
+    let state = permit.state.clone();
+    let (mut requests, task) = start_watch(permit);
+
+    // A delayed renewal near the admission boundary can return a valid grant
+    // clamped to the same `not_after_ms`. Watch must stay alive without
+    // spinning tightly or extending its monotonic deadline.
+    let mut clamped = old.clone();
+    clamped.issued_at_ms = old.issued_at_ms + 1;
+    clamped.not_after_ms = clamped_not_after;
+    let first = requests.recv().await.unwrap();
+    let before_second = tokio::time::Instant::now();
+    first.send(Ok(clamped.clone())).unwrap();
+    let second = requests.recv().await.unwrap();
+    assert!(
+        tokio::time::Instant::now() - before_second >= Duration::from_millis(250),
+        "equal not_after_ms rechecks must not spin tightly"
+    );
+    assert_eq!(state.read().unwrap().as_ref(), Some(&clamped));
+
+    // Keeping the same clamped deadline never extends the original monotonic expiry.
+    let mut clamped_again = clamped.clone();
+    clamped_again.issued_at_ms += 1;
+    second.send(Ok(clamped_again.clone())).unwrap();
+    task.await.unwrap();
+    assert!(requests.recv().await.is_none());
+    assert_eq!(state.read().unwrap().as_ref(), Some(&clamped_again));
+    assert!(
+        tokio::time::Instant::now() - start <= Duration::from_millis(2_250),
+        "clamped equal not_after_ms must not extend monotonic expiry"
+    );
+
+    // Strict rollback (`c.not_after_ms < old.not_after_ms`) still terminates immediately.
+    let (permit2, old2, _) = fixture();
+    let state2 = permit2.state.clone();
+    let (mut requests2, task2) = start_watch(permit2);
+    let mut rolled_back = old2.clone();
+    rolled_back.issued_at_ms += 1;
+    rolled_back.not_after_ms -= 1;
+    requests2
+        .recv()
+        .await
+        .unwrap()
+        .send(Ok(rolled_back))
+        .unwrap();
+    task2.await.unwrap();
+    assert_eq!(state2.read().unwrap().as_ref(), Some(&old2));
+    assert!(requests2.recv().await.is_none());
+}
+
 fn bound_authority(binding: actr_protocol::verifier::VerifierBinding) -> RpcAuthority {
     let dir = tempfile::tempdir().unwrap();
     let actr_type = actr_protocol::ActrType {

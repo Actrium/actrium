@@ -6,10 +6,15 @@
 //! [`ExternalGuest`] handle to concurrent callers.
 //!
 //! Security invariants:
-//! - Global revocation (`SessionGate::close()`, RuntimeAdmission expiry,
-//!   verifier report expiry), transport EOF/I/O errors, protocol violations,
-//!   and abandoned-invocation drain timeouts immediately close the Guest
-//!   socket and fail all in-flight and subsequent calls.
+//! - Explicit global revocation (`SessionGate::close()`), transport EOF/I/O
+//!   errors, protocol violations, and abandoned-invocation drain timeouts
+//!   immediately close the Guest socket and fail all in-flight and subsequent
+//!   calls.
+//! - RuntimeAdmission renewal rotation (`A -> B`), renewal delays, or failed
+//!   renewal attempts never cancel already-started in-flight compute or tear
+//!   down the shared Guest socket; admitting new work and executing Host calls
+//!   still require live SessionGate authorization, and reply delivery still
+//!   requires a live authorized channel.
 //! - Single-caller timeouts, outer Future cancellations, oversized single
 //!   requests, and single-caller authorization failures never close the
 //!   shared Guest socket.
@@ -17,7 +22,7 @@
 //!   late `HostRequest` frames for abandoned invocations are immediately
 //!   answered with `HostResult(Err(PermissionDenied))` without touching any
 //!   caller's `Context`.
-use super::session::{GlobalGateStatus, SessionGate, denied};
+use super::session::{SessionGate, denied};
 use actr_protocol::{
     ActrError, ActrId, ActrResult, Direction, RpcEnvelope,
     oci::{self, Body, Frame, HostOperation, HostRequest, Invocation, InvocationKind},
@@ -38,7 +43,7 @@ use std::{
 };
 use tokio::{
     net::UnixStream,
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, oneshot},
     task::JoinHandle,
     time::Instant,
 };
@@ -52,7 +57,6 @@ const HOST_CALL_DEADLINE_MARGIN_MIN: Duration = Duration::from_millis(50);
 const HOST_CALL_DEADLINE_MARGIN_MAX: Duration = Duration::from_millis(500);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(35);
-const GATE_EXPIRY_MAX_TICK: Duration = Duration::from_secs(1);
 const COMMAND_QUEUE_CAPACITY: usize = 256;
 const MAX_PENDING_QUEUE: usize = 1024;
 
@@ -220,9 +224,9 @@ async fn startup_exchange(
     sequence: u64,
     body: Body,
     gate: &SessionGate,
-    gate_changed: &mut watch::Receiver<()>,
+    gate_revoked: &CancellationToken,
 ) -> ActrResult<Body> {
-    if matches!(gate.global_status(now_ms()), GlobalGateStatus::Revoked) {
+    if gate.is_closed() || gate_revoked.is_cancelled() {
         return Err(denied());
     }
     let request = Frame {
@@ -236,21 +240,13 @@ async fn startup_exchange(
             oci::read_frame(stream).await
         });
     tokio::pin!(exchange);
-    let reply = loop {
-        tokio::select! {
-            biased;
-            changed = gate_changed.changed() => {
-                if changed.is_err()
-                    || matches!(gate.global_status(now_ms()), GlobalGateStatus::Revoked)
-                {
-                    return Err(denied());
-                }
-            }
-            result = &mut exchange => {
-                break result
-                    .map_err(|_| ActrError::TimedOut)?
-                    .map_err(|_| invalid())?;
-            }
+    let reply = tokio::select! {
+        biased;
+        _ = gate_revoked.cancelled() => return Err(denied()),
+        result = &mut exchange => {
+            result
+                .map_err(|_| ActrError::TimedOut)?
+                .map_err(|_| invalid())?
         }
     };
     if reply.session != request.session || reply.sequence != request.sequence {
@@ -266,7 +262,7 @@ async fn startup_invoke(
     kind: InvocationKind,
     caller: ActrId,
     gate: &SessionGate,
-    gate_changed: &mut watch::Receiver<()>,
+    gate_revoked: &CancellationToken,
 ) -> ActrResult<Vec<u8>> {
     let frame = Body::Invoke(Invocation {
         kind: kind as i32,
@@ -279,7 +275,7 @@ async fn startup_invoke(
         measured_channel: Vec::new(),
         measured_until_ms: 0,
     });
-    match startup_exchange(stream, session, sequence, frame, gate, gate_changed).await {
+    match startup_exchange(stream, session, sequence, frame, gate, gate_revoked).await {
         Ok(Body::InvokeResult(reply)) if reply.outcome.is_some() => reply.into_actr_result(),
         Err(err @ ActrError::PermissionDenied(_)) => Err(err),
         _ => Err(invalid()),
@@ -382,10 +378,8 @@ impl ExternalGuest {
                 return Err(denied());
             }
         }
-        // Subscribe before checking global status so a concurrent revocation
-        // during handshake or driver startup can never be missed.
-        let mut gate_changed = gate.subscribe();
-        if matches!(gate.global_status(now_ms()), GlobalGateStatus::Revoked) {
+        let gate_revoked = gate.revoked();
+        if gate.is_closed() || gate_revoked.is_cancelled() {
             return Err(denied());
         }
 
@@ -403,7 +397,7 @@ impl ExternalGuest {
             0,
             Body::Hello(hello),
             &gate,
-            &mut gate_changed,
+            &gate_revoked,
         )
         .await?;
         let Body::HelloAck(ack) = response else {
@@ -431,7 +425,7 @@ impl ExternalGuest {
                 kind,
                 id.clone(),
                 &gate,
-                &mut gate_changed,
+                &gate_revoked,
             )
             .await?
             .is_empty()
@@ -441,7 +435,7 @@ impl ExternalGuest {
             sequence = sequence.checked_add(1).ok_or_else(invalid)?;
         }
 
-        if matches!(gate.global_status(now_ms()), GlobalGateStatus::Revoked) {
+        if gate.is_closed() || gate_revoked.is_cancelled() {
             return Err(denied());
         }
 
@@ -457,7 +451,7 @@ impl ExternalGuest {
             max_inflight,
             drain_timeout,
             gate: Arc::clone(&gate),
-            gate_changed,
+            gate_revoked,
             cmd_rx,
             closed: Arc::clone(&closed),
             closed_notify: closed_notify.clone(),
@@ -530,6 +524,7 @@ impl ExternalGuest {
         let service = self.inner.service.clone();
         let (claims, binding) = verify(caller, &service, &envelope)?;
         let gate = Arc::clone(&self.inner.gate);
+        let gate_revoked = gate.revoked();
         let mut permit = gate.begin(&envelope, &claims)?;
         if self.inner.closed.load(Ordering::Acquire) || self.inner.cmd_tx.is_closed() {
             return Err(ActrError::Unavailable(
@@ -553,24 +548,32 @@ impl ExternalGuest {
         let expects_response = envelope.direction != Some(Direction::Tell as i32);
         let measured_until = Arc::new(AtomicU64::new(claims.not_after_ms));
 
-        let check_auth = |permit: &mut super::session::Permit| -> ActrResult<u64> {
-            verify(caller, &service, &request).and_then(|(fresh, scope)| {
-                if scope == binding {
-                    let deadline = gate.check(permit, &fresh)?;
-                    measured_until.fetch_max(fresh.not_after_ms, Ordering::Relaxed);
-                    Ok(deadline)
-                } else {
-                    Err(denied())
-                }
-            })
+        let check_channel = |permit: &super::session::Permit| -> ActrResult<Claims> {
+            if gate.is_closed() {
+                return Err(denied());
+            }
+            let (fresh, scope) = verify(caller, &service, &request)?;
+            if scope != binding
+                || !permit.matches_stable_scope(&fresh)
+                || fresh.not_after_ms <= now_ms()
+            {
+                return Err(denied());
+            }
+            measured_until.fetch_max(fresh.not_after_ms, Ordering::Relaxed);
+            Ok(fresh)
         };
 
-        // Reserve command-channel capacity without blocking past auth expiry or business deadline.
+        // Reserve command-channel capacity without admitting new work past
+        // SessionGate expiry, explicit revocation, or the business deadline.
         let cmd_permit = {
             let reserve = self.inner.cmd_tx.reserve();
             tokio::pin!(reserve);
             loop {
-                let deadline = match check_auth(&mut permit) {
+                let fresh = match check_channel(&permit) {
+                    Ok(fresh) => fresh,
+                    Err(_) => return Err(denied()),
+                };
+                let deadline = match gate.check_host_call(&mut permit, &fresh) {
                     Ok(deadline) => deadline,
                     Err(_) => return Err(denied()),
                 };
@@ -586,17 +589,18 @@ impl ExternalGuest {
                 let wait = auth_wait.min(business_wait);
                 tokio::select! {
                     biased;
-                    changed = permit.changed.changed() => {
-                        if changed.is_err() {
-                            return Err(denied());
-                        }
+                    _ = gate_revoked.cancelled() => {
+                        return Err(denied());
                     }
                     _ = crate::timer::sleep(crate::timer::ids::PEER_RPC_AUTHORIZATION_RECHECK, wait) => {}
                     res = &mut reserve => {
                         match res {
                             Ok(cmd_permit) => break cmd_permit,
                             Err(_) => {
-                                if check_auth(&mut permit).is_err() {
+                                if check_channel(&permit)
+                                    .and_then(|fresh| gate.check_host_call(&mut permit, &fresh))
+                                    .is_err()
+                                {
                                     return Err(denied());
                                 }
                                 return Err(ActrError::Unavailable(
@@ -609,8 +613,12 @@ impl ExternalGuest {
             }
         };
 
-        // Recheck auth and deadline one last time before handing the invocation to Driver.
-        if check_auth(&mut permit).is_err() {
+        // Recheck admission authority and deadline one last time before handing
+        // the invocation to Driver.
+        if check_channel(&permit)
+            .and_then(|fresh| gate.check_host_call(&mut permit, &fresh))
+            .is_err()
+        {
             return Err(denied());
         }
         if business_deadline <= actr_framework::ReplyDeadline::now() {
@@ -648,15 +656,18 @@ impl ExternalGuest {
             let mut host_calls = FuturesUnordered::new();
             let mut host_req_open = true;
             loop {
-                // Re-verify the caller's authenticated channel and SessionGate
-                // on every wake so peer disconnect or revocation stops delivery
-                // and blocks any further HostRequests immediately.
-                let deadline = match check_auth(&mut permit) {
-                    Ok(deadline) => deadline,
+                // Once started, an inference is never cancelled by SessionGate
+                // renewal rotation or renewal delays. Only explicit revocation,
+                // business deadline, or caller channel/scope loss terminates
+                // this wait; Host calls separately enforce live SessionGate
+                // authorization.
+                let channel_deadline = match check_channel(&permit) {
+                    Ok(fresh) => fresh.not_after_ms,
                     Err(_) => break CallerExit::AuthWithdrawn,
                 };
-                let auth_wait = Duration::from_millis(deadline.saturating_sub(now_ms()).min(100));
-                if auth_wait.is_zero() {
+                let channel_wait =
+                    Duration::from_millis(channel_deadline.saturating_sub(now_ms()).min(100));
+                if channel_wait.is_zero() {
                     break CallerExit::AuthWithdrawn;
                 }
                 let business_wait = business_deadline
@@ -664,33 +675,45 @@ impl ExternalGuest {
                 if business_wait.is_zero() {
                     break CallerExit::TimedOut;
                 }
-                let wait = auth_wait.min(business_wait);
+                let wait = channel_wait.min(business_wait);
                 tokio::select! {
                     biased;
-                    changed = permit.changed.changed() => {
-                        if changed.is_err() {
-                            break CallerExit::AuthWithdrawn;
-                        }
+                    _ = gate_revoked.cancelled() => {
+                        break CallerExit::AuthWithdrawn;
                     }
                     _ = crate::timer::sleep(crate::timer::ids::PEER_RPC_AUTHORIZATION_RECHECK, wait) => {}
                     Some((host_reply, call_result)) = host_calls.next(), if !host_calls.is_empty() => {
                         let host_reply: oneshot::Sender<ActrResult<Vec<u8>>> = host_reply;
-                        if check_auth(&mut permit).is_err() {
+                        let Ok(fresh) = check_channel(&permit) else {
                             break CallerExit::AuthWithdrawn;
-                        }
+                        };
                         if business_deadline <= actr_framework::ReplyDeadline::now() {
                             break CallerExit::TimedOut;
                         }
-                        let _ = host_reply.send(call_result);
+                        if gate.check_host_call(&mut permit, &fresh).is_err() {
+                            if gate.is_closed() {
+                                break CallerExit::AuthWithdrawn;
+                            }
+                            let _ = host_reply.send(Err(denied()));
+                        } else {
+                            let _ = host_reply.send(call_result);
+                        }
                     }
                     msg = host_req_rx.recv(), if host_req_open => {
                         match msg {
                             Some(HostCallMessage { request: host_req, reply: host_reply }) => {
-                                if check_auth(&mut permit).is_err() {
+                                let Ok(fresh) = check_channel(&permit) else {
                                     break CallerExit::AuthWithdrawn;
-                                }
+                                };
                                 if business_deadline <= actr_framework::ReplyDeadline::now() {
                                     break CallerExit::TimedOut;
+                                }
+                                if gate.check_host_call(&mut permit, &fresh).is_err() {
+                                    if gate.is_closed() {
+                                        break CallerExit::AuthWithdrawn;
+                                    }
+                                    let _ = host_reply.send(Err(denied()));
+                                    continue;
                                 }
                                 let service_ref = &self.inner.service;
                                 let deps_ref = &self.inner.dependencies;
@@ -712,7 +735,7 @@ impl ExternalGuest {
                     reply = &mut reply_rx => {
                         match reply {
                             Ok(guest_result) => {
-                                if check_auth(&mut permit).is_err() {
+                                if check_channel(&permit).is_err() {
                                     break CallerExit::AuthWithdrawn;
                                 }
                                 if business_deadline <= actr_framework::ReplyDeadline::now() {
@@ -721,7 +744,7 @@ impl ExternalGuest {
                                 break CallerExit::Reply(guest_result);
                             }
                             Err(_) => {
-                                if check_auth(&mut permit).is_err() {
+                                if check_channel(&permit).is_err() {
                                     break CallerExit::AuthWithdrawn;
                                 }
                                 break CallerExit::TransportClosed;
@@ -779,7 +802,7 @@ struct DriverConfig {
     max_inflight: usize,
     drain_timeout: Duration,
     gate: Arc<SessionGate>,
-    gate_changed: watch::Receiver<()>,
+    gate_revoked: CancellationToken,
     cmd_rx: mpsc::Receiver<SubmitInvoke>,
     closed: Arc<AtomicBool>,
     closed_notify: CancellationToken,
@@ -849,8 +872,26 @@ impl DriverState {
             if item.claim.load(Ordering::Acquire) != CLAIM_QUEUED || item.reply_tx.is_closed() {
                 continue;
             }
-            if matches!(self.gate.global_status(now_ms()), GlobalGateStatus::Revoked) {
+            if self.gate.is_closed() {
                 return false;
+            }
+            if !self.gate.can_admit(now_ms()) {
+                // Reject queued-not-yet-sent work when admission or report is
+                // no longer open for new work, without closing the shared Guest
+                // or interrupting already-started invocations.
+                if item
+                    .claim
+                    .compare_exchange(
+                        CLAIM_QUEUED,
+                        CLAIM_CANCELLED,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    let _ = item.reply_tx.send(Err(denied()));
+                }
+                continue;
             }
             let inv_seq = self.next_sequence;
             let Some(next) = self.next_sequence.checked_add(1) else {
@@ -1024,7 +1065,7 @@ async fn run_driver(config: DriverConfig) {
         max_inflight,
         drain_timeout,
         gate,
-        mut gate_changed,
+        gate_revoked,
         mut cmd_rx,
         closed,
         closed_notify,
@@ -1073,12 +1114,7 @@ async fn run_driver(config: DriverConfig) {
                     None => break,
                 },
             };
-            if writer_stop.is_cancelled()
-                || matches!(
-                    writer_gate.global_status(now_ms()),
-                    GlobalGateStatus::Revoked
-                )
-            {
+            if writer_stop.is_cancelled() || writer_gate.is_closed() {
                 break;
             }
             let res = tokio::select! {
@@ -1125,15 +1161,9 @@ async fn run_driver(config: DriverConfig) {
     };
 
     loop {
-        let now = now_ms();
-        let gate_wait = match state.gate.global_status(now) {
-            GlobalGateStatus::Revoked => break,
-            GlobalGateStatus::Open(None) => None,
-            GlobalGateStatus::Open(Some(deadline_ms)) => {
-                let remaining = deadline_ms.saturating_sub(now).max(1);
-                Some(Duration::from_millis(remaining).min(GATE_EXPIRY_MAX_TICK))
-            }
-        };
+        if state.gate.is_closed() || gate_revoked.is_cancelled() {
+            break;
+        }
 
         if state.pending_queue.len() >= MAX_PENDING_QUEUE {
             state.pending_queue.retain(|queued| {
@@ -1146,14 +1176,6 @@ async fn run_driver(config: DriverConfig) {
             break;
         }
 
-        let gate_sleep = async {
-            match gate_wait {
-                Some(wait) => {
-                    crate::timer::sleep(crate::timer::ids::OCI_EXTERNAL_GATE_EXPIRY, wait).await;
-                }
-                None => std::future::pending::<()>().await,
-            }
-        };
         let drain_sleep = async {
             match drain_deadline {
                 Some(deadline) => {
@@ -1170,12 +1192,7 @@ async fn run_driver(config: DriverConfig) {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => break,
-            changed = gate_changed.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-            }
-            _ = gate_sleep => {}
+            _ = gate_revoked.cancelled() => break,
             _ = &mut write_err_rx => break,
             _ = drain_sleep => break,
             permit = write_tx.reserve(), if !state.pending_writes.is_empty() => {

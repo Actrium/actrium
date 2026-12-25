@@ -333,71 +333,206 @@ async fn dead_channel_cancels_only_that_call_and_keeps_socket_alive() {
 }
 
 #[tokio::test]
-async fn report_expiry_cancels_an_in_flight_exchange() {
+async fn report_expiry_blocks_new_work_and_host_calls_without_cancelling_inflight_or_closing_guest()
+{
     let (service, peer, claims, mut env, _) = fixture();
-    env.timeout_ms = 3_000;
+    env.timeout_ms = 5_000;
+    let (_, deps) = search_deps();
     let gate = Arc::new(SessionGate::default());
     let (client, mut server) = UnixStream::pair().unwrap();
     let expected = service.clone();
-    let (sent, received) = oneshot::channel();
+    let (started_tx, started_rx) = oneshot::channel();
+    let (after_expiry_tx, after_expiry_rx) = oneshot::channel();
     let server_task = tokio::spawn(async move {
         acknowledge_start(&mut server, &expected).await;
         let frame = oci::read_frame(&mut server).await.unwrap();
-        assert!(matches!(frame.body, Some(Body::Invoke(_))));
-        sent.send(()).unwrap();
-        let mut byte = [0; 1];
-        assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+        let session = frame.session.clone();
+        let inv_seq = frame.sequence;
+        let Some(Body::Invoke(inv)) = frame.body else {
+            panic!("expected Invoke");
+        };
+        started_tx.send(()).unwrap();
+        after_expiry_rx.await.unwrap();
+        // A HostRequest after report expiry must be denied without closing Guest.
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: 1,
+                body: Some(Body::HostRequest(HostRequest {
+                    token: inv.token.clone(),
+                    operation: HostOperation::Call as i32,
+                    alias: "search".into(),
+                    route: "actrium.websearch.v1.WebSearchService.Search".into(),
+                    payload: b"query-after-report-expiry".to_vec(),
+                    ..Default::default()
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        let host_res = oci::read_frame(&mut server).await.unwrap();
+        let Some(Body::HostResult(op)) = host_res.body else {
+            panic!("expected HostResult");
+        };
+        assert!(matches!(
+            op.into_actr_result(),
+            Err(ActrError::PermissionDenied(_))
+        ));
+        // The already-started invocation still finishes and delivers its reply.
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session,
+                sequence: inv_seq,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"inflight-finished".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+        let _ = oci::read_frame(&mut server).await;
     });
     let now = now_ms();
     gate.admit(Uuid::from_u128(1), [3; 32], [2; 16], None, now + 30_000, 4)
         .unwrap();
-    let guest = ExternalGuest::start(client, service.clone(), vec![], gate.clone())
-        .await
-        .unwrap();
-    gate.set_report_deadline(now_ms() + 500).unwrap();
-    let ctx = DummyContext::new(service)
-        .with_request_id("one")
-        .with_caller_id(peer);
+    let guest = ExternalGuest::start_with_dependencies(
+        client,
+        service.clone(),
+        vec!["actr.call".into(), "actr.receive".into()],
+        gate.clone(),
+        deps,
+    )
+    .await
+    .unwrap();
+    gate.set_report_deadline(now_ms() + 350).unwrap();
+    let calls = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let ctx = RecordingCallContext {
+        inner: DummyContext::new(service.clone())
+            .with_request_id("one")
+            .with_caller_id(peer.clone()),
+        calls: calls.clone(),
+    };
     let guest_clone = guest.clone();
+    let claims_clone = claims.clone();
+    let env_clone = env.clone();
     let call = tokio::spawn(async move {
         guest_clone
-            .dispatch_with_verifier(env, &ctx, |_, _, _| Ok((claims.clone(), [11; 32])))
+            .dispatch_with_verifier(env_clone, &ctx, |_, _, _| {
+                Ok((claims_clone.clone(), [11; 32]))
+            })
             .await
     });
-    tokio::time::timeout(Duration::from_secs(2), received)
+    tokio::time::timeout(Duration::from_secs(2), started_rx)
         .await
         .unwrap()
         .unwrap();
+    // Wait until report_deadline expires without explicit gate.close().
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while gate.can_admit(now_ms()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("report deadline must expire");
+    assert!(!guest.is_closed());
+    // New work must be rejected while report is expired.
+    let new_ctx = DummyContext::new(service)
+        .with_request_id("two")
+        .with_caller_id(peer);
+    let new_env = RpcEnvelope {
+        request_id: "two".into(),
+        ..env
+    };
+    let rejected = guest
+        .dispatch_with_verifier(new_env, &new_ctx, |_, _, _| Ok((claims.clone(), [12; 32])))
+        .await;
+    assert!(matches!(rejected, Err(ActrError::PermissionDenied(_))));
+    assert!(!guest.is_closed());
+
+    after_expiry_tx.send(()).unwrap();
     let result = tokio::time::timeout(Duration::from_secs(2), call)
         .await
         .unwrap()
+        .unwrap()
         .unwrap();
-    assert!(matches!(result, Err(ActrError::DeliveryUncertain { .. })));
+    assert_eq!(result, b"inflight-finished");
+    assert!(
+        calls.lock().await.is_empty(),
+        "HostRequest after report expiry must never execute ctx.call_raw"
+    );
+    assert!(!guest.is_closed());
+    drop(guest);
     tokio::time::timeout(Duration::from_secs(2), server_task)
         .await
         .unwrap()
         .unwrap();
-    wait_for_closed(&guest).await;
 }
 
 #[tokio::test]
-async fn admission_expiry_without_renewal_cancels_in_flight_exchange_and_closes_socket() {
+async fn admission_expiry_blocks_new_work_and_host_calls_without_cancelling_inflight_or_closing_guest()
+ {
     let (service, peer, mut claims, mut env, _) = fixture();
-    env.timeout_ms = 3_000;
+    env.timeout_ms = 5_000;
+    let (_, deps) = search_deps();
     let gate = Arc::new(SessionGate::default());
     let (client, mut server) = UnixStream::pair().unwrap();
     let expected = service.clone();
-    let (sent, received) = oneshot::channel();
+    let (started_tx, started_rx) = oneshot::channel();
+    let (after_expiry_tx, after_expiry_rx) = oneshot::channel();
     let server_task = tokio::spawn(async move {
         acknowledge_start(&mut server, &expected).await;
         let frame = oci::read_frame(&mut server).await.unwrap();
-        assert!(matches!(frame.body, Some(Body::Invoke(_))));
-        sent.send(()).unwrap();
-        let mut byte = [0; 1];
-        assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+        let session = frame.session.clone();
+        let inv_seq = frame.sequence;
+        let Some(Body::Invoke(inv)) = frame.body else {
+            panic!("expected Invoke");
+        };
+        started_tx.send(()).unwrap();
+        after_expiry_rx.await.unwrap();
+        // Host call after admission expiry must be rejected without closing Guest.
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: 1,
+                body: Some(Body::HostRequest(HostRequest {
+                    token: inv.token.clone(),
+                    operation: HostOperation::Call as i32,
+                    alias: "search".into(),
+                    route: "actrium.websearch.v1.WebSearchService.Search".into(),
+                    payload: b"query-after-admission-expiry".to_vec(),
+                    ..Default::default()
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        let host_res = oci::read_frame(&mut server).await.unwrap();
+        let Some(Body::HostResult(op)) = host_res.body else {
+            panic!("expected HostResult");
+        };
+        assert!(matches!(
+            op.into_actr_result(),
+            Err(ActrError::PermissionDenied(_))
+        ));
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session,
+                sequence: inv_seq,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"inflight-survived-delay".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+        let _ = oci::read_frame(&mut server).await;
     });
     let now = now_ms();
-    let admission_until = now + 500;
+    let admission_until = now + 450;
     claims.not_after_ms = admission_until;
     gate.admit(
         Uuid::from_u128(1),
@@ -409,32 +544,87 @@ async fn admission_expiry_without_renewal_cancels_in_flight_exchange_and_closes_
     )
     .unwrap();
     gate.set_report_deadline(now + 30_000).unwrap();
-    let guest = ExternalGuest::start(client, service.clone(), vec![], gate)
-        .await
-        .unwrap();
-    let ctx = DummyContext::new(service)
-        .with_request_id("one")
-        .with_caller_id(peer);
+    let guest = ExternalGuest::start_with_dependencies(
+        client,
+        service.clone(),
+        vec!["actr.call".into(), "actr.receive".into()],
+        gate.clone(),
+        deps,
+    )
+    .await
+    .unwrap();
+    let calls = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let ctx = RecordingCallContext {
+        inner: DummyContext::new(service.clone())
+            .with_request_id("one")
+            .with_caller_id(peer.clone()),
+        calls: calls.clone(),
+    };
+    let live_channel_claims = Arc::new(std::sync::RwLock::new(claims.clone()));
+    let verify_claims = live_channel_claims.clone();
     let guest_clone = guest.clone();
+    let env_clone = env.clone();
     let call = tokio::spawn(async move {
         guest_clone
-            .dispatch_with_verifier(env, &ctx, |_, _, _| Ok((claims.clone(), [11; 32])))
+            .dispatch_with_verifier(env_clone, &ctx, |_, _, _| {
+                Ok((verify_claims.read().unwrap().clone(), [11; 32]))
+            })
             .await
     });
-    tokio::time::timeout(Duration::from_secs(2), received)
+    tokio::time::timeout(Duration::from_secs(2), started_rx)
         .await
         .unwrap()
         .unwrap();
+    // Simulate a live channel proof while SessionGate admission expires due to
+    // a delayed or failed local renewal attempt (without explicit gate.close()).
+    {
+        let mut refreshed = live_channel_claims.write().unwrap();
+        refreshed.issued_at_ms = now_ms();
+        refreshed.not_after_ms = now_ms() + 4_000;
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while gate.can_admit(now_ms()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("admission deadline must expire");
+    assert!(!guest.is_closed());
+    // New work must be rejected once admission expires.
+    let new_ctx = DummyContext::new(service)
+        .with_request_id("two")
+        .with_caller_id(peer);
+    let new_env = RpcEnvelope {
+        request_id: "two".into(),
+        ..env
+    };
+    let rejected = guest
+        .dispatch_with_verifier(new_env, &new_ctx, |_, _, _| {
+            Ok((live_channel_claims.read().unwrap().clone(), [12; 32]))
+        })
+        .await;
+    assert!(matches!(rejected, Err(ActrError::PermissionDenied(_))));
+    assert!(!guest.is_closed());
+
+    after_expiry_tx.send(()).unwrap();
     let result = tokio::time::timeout(Duration::from_secs(2), call)
         .await
         .unwrap()
+        .unwrap()
         .unwrap();
-    assert!(matches!(result, Err(ActrError::DeliveryUncertain { .. })));
+    assert_eq!(result, b"inflight-survived-delay");
+    assert!(
+        calls.lock().await.is_empty(),
+        "HostRequest after admission expiry must never execute ctx.call_raw"
+    );
+    assert!(!guest.is_closed());
+    // Explicit revocation still closes the shared Guest immediately.
+    gate.close().unwrap();
+    wait_for_closed(&guest).await;
     tokio::time::timeout(Duration::from_secs(2), server_task)
         .await
         .unwrap()
         .unwrap();
-    wait_for_closed(&guest).await;
 }
 
 #[tokio::test]
@@ -2148,50 +2338,201 @@ async fn dropping_outer_dispatch_future_during_large_write_keeps_socket_intact()
 }
 
 #[tokio::test]
-async fn chained_session_gate_renewal_does_not_interrupt_in_flight_dispatch() {
-    let (service, peer, claims_v1, mut env, gate) = fixture();
-    env.timeout_ms = 5_000;
+async fn chained_session_gate_renewal_rotates_a_to_b_to_c_through_rpc_gate_without_interrupting_inflight()
+ {
+    use std::sync::{Mutex, atomic::AtomicUsize};
+
+    let (service, peer, mut claims_a, mut env, gate) = fixture();
+    env.timeout_ms = 10_000;
+    let (_, deps) = search_deps();
+
     let (client, mut server) = UnixStream::pair().unwrap();
     let expected_service = service.clone();
     let (received_tx, received_rx) = oneshot::channel();
+    let (host1_tx, host1_rx) = oneshot::channel();
+    let (host1_done_tx, host1_done_rx) = oneshot::channel();
+    let (host2_tx, host2_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
     let server_task = tokio::spawn(async move {
         acknowledge_start(&mut server, &expected_service).await;
-        let mut frame1 = oci::read_frame(&mut server).await.unwrap();
+        let frame1 = oci::read_frame(&mut server).await.unwrap();
         assert_eq!(frame1.sequence, 3);
+        let session = frame1.session.clone();
+        let Some(Body::Invoke(inv1)) = frame1.body else {
+            panic!("expected Invoke");
+        };
         received_tx.send(()).unwrap();
-        release_rx.await.unwrap();
-        frame1.body = Some(Body::InvokeResult(oci::OperationResult::from(Ok(
-            b"v1-completed".to_vec(),
-        ))));
-        oci::write_frame(&mut server, &frame1).await.unwrap();
 
+        // HostRequest #1 during the A->B skew window (Verifier already rotated
+        // the RPC grant to B while SessionGate still holds A).
+        host1_rx.await.unwrap();
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: 1,
+                body: Some(Body::HostRequest(HostRequest {
+                    token: inv1.token.clone(),
+                    operation: HostOperation::Call as i32,
+                    alias: "search".into(),
+                    route: "actrium.websearch.v1.WebSearchService.Search".into(),
+                    payload: b"host-during-ab-skew".to_vec(),
+                    ..Default::default()
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        let res1 = oci::read_frame(&mut server).await.unwrap();
+        let Some(Body::HostResult(op1)) = res1.body else {
+            panic!("expected HostResult 1");
+        };
+        assert_eq!(op1.into_actr_result().unwrap(), b"search-ok");
+        host1_done_tx.send(()).unwrap();
+
+        // HostRequest #2 after A -> B -> C (two chained renewals, zero history).
+        host2_rx.await.unwrap();
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: 2,
+                body: Some(Body::HostRequest(HostRequest {
+                    token: inv1.token.clone(),
+                    operation: HostOperation::Call as i32,
+                    alias: "search".into(),
+                    route: "actrium.websearch.v1.WebSearchService.Search".into(),
+                    payload: b"host-after-abc".to_vec(),
+                    ..Default::default()
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        let res2 = oci::read_frame(&mut server).await.unwrap();
+        let Some(Body::HostResult(op2)) = res2.body else {
+            panic!("expected HostResult 2");
+        };
+        assert_eq!(op2.into_actr_result().unwrap(), b"search-ok");
+
+        release_rx.await.unwrap();
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: 3,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"a-to-b-to-c-completed".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Follow-up request admitted under current admission C succeeds on the same Guest.
         let mut frame2 = oci::read_frame(&mut server).await.unwrap();
         assert_eq!(frame2.sequence, 4);
         frame2.body = Some(Body::InvokeResult(oci::OperationResult::from(Ok(
-            b"v2-completed".to_vec(),
+            b"v3-completed".to_vec(),
         ))));
         oci::write_frame(&mut server, &frame2).await.unwrap();
+        let _ = oci::read_frame(&mut server).await;
     });
-    let guest = ExternalGuest::start(client, service.clone(), vec![], gate.clone())
-        .await
-        .unwrap();
-    let base_ctx = DummyContext::new(service).with_caller_id(peer);
+
+    let guest = ExternalGuest::start_with_dependencies(
+        client,
+        service.clone(),
+        vec!["actr.call".into(), "actr.receive".into()],
+        gate.clone(),
+        deps,
+    )
+    .await
+    .unwrap();
+
+    let now = now_ms();
+    claims_a.issued_at_ms = now.saturating_sub(1);
+    claims_a.not_after_ms = now + 600;
+
+    let mut channel = crate::transport::secure_channel::test_context(1);
+    channel.local_actr_id = service.clone();
+    channel.peer_actr_id = peer.clone();
+    let channel = Arc::new(channel);
+
+    let next_admission = Arc::new(Mutex::new(vec![5u8; 16]));
+    let last_not_after = Arc::new(Mutex::new(claims_a.not_after_ms));
+    let issued_count = Arc::new(AtomicUsize::new(0));
+    let issuer_admission = next_admission.clone();
+    let issuer_not_after = last_not_after.clone();
+    let issuer_count = issued_count.clone();
+    let template = claims_a.clone();
+    let issuer: Arc<dyn Fn() -> Result<Claims, ()> + Send + Sync> = Arc::new(move || {
+        let admission = issuer_admission.lock().unwrap().clone();
+        let seq = issuer_count.fetch_add(1, Ordering::SeqCst) + 1;
+        let current_now = now_ms();
+        let ttl = if admission == vec![5u8; 16] {
+            600
+        } else {
+            4_000
+        };
+        let mut prev_not_after = issuer_not_after.lock().unwrap();
+        let next_deadline = (current_now + ttl).max(*prev_not_after + 1);
+        *prev_not_after = next_deadline;
+        let claims = Claims {
+            admission,
+            issued_at_ms: current_now.max(template.issued_at_ms + seq as u64),
+            not_after_ms: next_deadline,
+            ..template.clone()
+        };
+        Ok(claims)
+    });
+
+    let permit_a = crate::verifier::InboundPermit::for_test_claims(
+        crate::transport::RpcPin {
+            channel: channel.clone(),
+            not_after_ms: claims_a.not_after_ms,
+        },
+        claims_a.clone(),
+        &env,
+        Some(issuer),
+    );
+    let reply_permit_a = permit_a.clone();
+    let calls = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let ctx_a = RecordingCallContext {
+        inner: DummyContext::new(service.clone())
+            .with_request_id("one")
+            .with_caller_id(peer.clone()),
+        calls: calls.clone(),
+    };
     let guest_a = guest.clone();
-    let ctx_a = base_ctx.clone().with_request_id("one");
-    let claims_a = claims_v1.clone();
     let env_a = env.clone();
     let call_a = tokio::spawn(async move {
-        guest_a
-            .dispatch_with_verifier(env_a, &ctx_a, |_, _, _| Ok((claims_a.clone(), [11; 32])))
-            .await
+        crate::verifier::dispatch(
+            Some(permit_a),
+            guest_a.dispatch_authenticated(env_a, &ctx_a),
+        )
+        .await
     });
 
     tokio::time::timeout(Duration::from_secs(2), received_rx)
         .await
         .unwrap()
         .unwrap();
-    // Advance admission chain while call_a is in flight.
+
+    // Step 1: Verifier grant rotates A -> B while SessionGate still holds A.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while reply_permit_a.current_admission().as_deref() != Some(&[5u8; 16][..]) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("InboundPermit must rotate to admission B");
+    host1_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), host1_done_rx)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Step 2: SessionGate advances A -> B, then Verifier & SessionGate advance B -> C.
     let now = now_ms();
     gate.admit(
         Uuid::from_u128(1),
@@ -2202,8 +2543,24 @@ async fn chained_session_gate_renewal_does_not_interrupt_in_flight_dispatch() {
         4,
     )
     .unwrap();
-    // Allow permit.changed wakeups to process before Guest replies.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    *next_admission.lock().unwrap() = vec![6u8; 16];
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while reply_permit_a.current_admission().as_deref() != Some(&[6u8; 16][..]) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("InboundPermit must rotate to admission C");
+    gate.admit(
+        Uuid::from_u128(1),
+        [3; 32],
+        [6; 16],
+        Some([5; 16]),
+        now + 60_000,
+        4,
+    )
+    .unwrap();
+    host2_tx.send(()).unwrap();
     release_tx.send(()).unwrap();
 
     let reply_a = tokio::time::timeout(Duration::from_secs(2), call_a)
@@ -2211,25 +2568,191 @@ async fn chained_session_gate_renewal_does_not_interrupt_in_flight_dispatch() {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(reply_a, b"v1-completed");
+    assert_eq!(reply_a, b"a-to-b-to-c-completed");
+    assert_eq!(calls.lock().await.len(), 2);
 
-    let claims_v2 = Claims {
-        admission: vec![5; 16],
-        ..claims_v1
+    // Reply-time re-authorization under C preserves the exact admitted authority_id.
+    let now = now_ms();
+    let claims_c = Claims {
+        admission: vec![6; 16],
+        issued_at_ms: now.saturating_sub(1),
+        not_after_ms: now + 4_000,
+        ..claims_a.clone()
     };
-    let env_b = RpcEnvelope {
+    let permit_c = crate::verifier::InboundPermit::for_test_claims(
+        crate::transport::RpcPin {
+            channel,
+            not_after_ms: claims_c.not_after_ms,
+        },
+        claims_c.clone(),
+        &env,
+        None,
+    );
+    assert_eq!(reply_permit_a.authority_id, permit_c.authority_id);
+    assert!(reply_permit_a.current_pin().is_some());
+
+    // New work requires exact current admission C (no admission history for A or B).
+    let base_ctx = DummyContext::new(service).with_caller_id(peer);
+    for (req_id, stale_admission) in [("stale-a", vec![2; 16]), ("stale-b", vec![5; 16])] {
+        let stale_claims = Claims {
+            admission: stale_admission,
+            ..claims_c.clone()
+        };
+        let stale_env = RpcEnvelope {
+            request_id: req_id.into(),
+            ..env.clone()
+        };
+        let res = guest
+            .dispatch_with_verifier(
+                stale_env,
+                &base_ctx.clone().with_request_id(req_id),
+                |_, _, _| Ok((stale_claims.clone(), [12; 32])),
+            )
+            .await;
+        assert!(matches!(res, Err(ActrError::PermissionDenied(_))));
+    }
+
+    let env_c = RpcEnvelope {
         request_id: "two".into(),
         ..env
     };
-    let reply_b = guest
-        .dispatch_with_verifier(env_b, &base_ctx.with_request_id("two"), |_, _, _| {
-            Ok((claims_v2.clone(), [12; 32]))
+    let reply_c = guest
+        .dispatch_with_verifier(env_c, &base_ctx.with_request_id("two"), |_, _, _| {
+            Ok((claims_c.clone(), [12; 32]))
         })
         .await
         .unwrap();
-    assert_eq!(reply_b, b"v2-completed");
+    assert_eq!(reply_c, b"v3-completed");
+    assert!(!guest.is_closed());
     drop(guest);
-    server_task.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn queued_invocation_is_rejected_on_admission_expiry_without_closing_guest_or_inflight() {
+    let (service, peer, mut claims, mut env, _) = fixture();
+    env.timeout_ms = 5_000;
+    let gate = Arc::new(SessionGate::default());
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected = service.clone();
+    let (first_started_tx, first_started_rx) = oneshot::channel();
+    let (release_first_tx, release_first_rx) = oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        // Legacy max_inflight = 1 so the second invocation stays queued in pending_queue.
+        acknowledge_start_with_max_inflight(&mut server, &expected, 0).await;
+        let mut frame1 = oci::read_frame(&mut server).await.unwrap();
+        assert_eq!(frame1.sequence, 3);
+        first_started_tx.send(()).unwrap();
+        release_first_rx.await.unwrap();
+        frame1.body = Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+            b"first-completed".to_vec(),
+        ))));
+        oci::write_frame(&mut server, &frame1).await.unwrap();
+        // Queued second request must NEVER reach the Guest socket; wait for EOF.
+        let mut byte = [0; 1];
+        assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+    });
+    let now = now_ms();
+    let admission_until = now + 450;
+    claims.not_after_ms = admission_until;
+    gate.admit(
+        Uuid::from_u128(1),
+        [3; 32],
+        [2; 16],
+        None,
+        admission_until,
+        4,
+    )
+    .unwrap();
+    gate.set_report_deadline(now + 30_000).unwrap();
+    let guest = ExternalGuest::start(client, service.clone(), vec![], gate.clone())
+        .await
+        .unwrap();
+    let live_claims = Arc::new(std::sync::RwLock::new(claims.clone()));
+
+    let base_ctx = DummyContext::new(service).with_caller_id(peer);
+    let g1 = guest.clone();
+    let c1 = live_claims.clone();
+    let ctx1 = base_ctx.clone().with_request_id("one");
+    let env1 = env.clone();
+    let call1 = tokio::spawn(async move {
+        g1.dispatch_with_verifier(env1, &ctx1, |_, _, _| {
+            Ok((c1.read().unwrap().clone(), [11; 32]))
+        })
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), first_started_rx)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Queue a second invocation before admission_until expires while slot 1 is busy.
+    // Waiting for 4 verifier calls ensures call2 passed begin(), cmd_tx.reserve(),
+    // pre-send recheck, and entered the post-send in-flight loop (queued in Driver).
+    let g2 = guest.clone();
+    let c2 = live_claims.clone();
+    let call2_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let call2_checks_clone = call2_checks.clone();
+    let ctx2 = base_ctx.clone().with_request_id("two");
+    let env2 = RpcEnvelope {
+        request_id: "two".into(),
+        ..env
+    };
+    let call2 = tokio::spawn(async move {
+        g2.dispatch_with_verifier(env2, &ctx2, |_, _, _| {
+            call2_checks_clone.fetch_add(1, Ordering::SeqCst);
+            Ok((c2.read().unwrap().clone(), [12; 32]))
+        })
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while call2_checks.load(Ordering::SeqCst) < 4 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("call2 must enqueue into Driver before admission expires");
+
+    // Refresh channel claims so only SessionGate admission expires.
+    {
+        let mut refreshed = live_claims.write().unwrap();
+        refreshed.issued_at_ms = now_ms();
+        refreshed.not_after_ms = now_ms() + 4_000;
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while gate.can_admit(now_ms()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("admission deadline must expire");
+    assert!(!guest.is_closed());
+
+    // Release call 1; Driver completes call 1 and rejects queued call 2 cleanly.
+    release_first_tx.send(()).unwrap();
+    let res1 = tokio::time::timeout(Duration::from_secs(2), call1)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(res1, b"first-completed");
+    let res2 = tokio::time::timeout(Duration::from_secs(2), call2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(res2, Err(ActrError::PermissionDenied(_))),
+        "queued-not-yet-sent invocation must be rejected cleanly with PermissionDenied, got {res2:?}"
+    );
+    assert!(!guest.is_closed());
+    drop(guest);
+    tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]

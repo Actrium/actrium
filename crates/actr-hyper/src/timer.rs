@@ -221,13 +221,6 @@ timer_inventory! {
         success: "Guest returns the abandoned InvokeResult", interrupt: "gate revocation or driver shutdown",
         expiry: "close the stalled external OCI Guest socket", reset: "next abandoned invocation", external: false
     },
-    OCI_EXTERNAL_GATE_EXPIRY => {
-        id: "oci.external.gate_expiry", owner: "oci_external", category: FailureDeadline,
-        duration: "remaining global SessionGate admission or report lifetime (capped to 1s ticks)",
-        arm: "an external OCI SessionGate has an active admission or report deadline",
-        success: "admission or report deadline is renewed", interrupt: "gate change notification or driver shutdown",
-        expiry: "recheck global gate status and close the Guest socket on expiry", reset: "each tick or renewal", external: false
-    },
     OCI_EXTERNAL_HOST_CALL => {
         id: "oci.external.host_call", owner: "oci_external", category: FailureDeadline,
         duration: "clamped remaining business deadline (up to 30s)",
