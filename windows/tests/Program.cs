@@ -989,16 +989,11 @@ var tests = new (string Name, Func<Task> Run)[]
 
             System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("zh-CN");
             var zhPrompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/page");
-            AssertTrue(zhPrompt.Title != enPrompt.Title && !zhPrompt.Title.Contains("camera", StringComparison.OrdinalIgnoreCase),
-                "zh-CN permission prompt title must be localized without English camera label.");
-            AssertTrue(zhPrompt.Message != enPrompt.Message && !zhPrompt.Message.Contains("camera", StringComparison.OrdinalIgnoreCase),
-                "zh-CN permission prompt message must be localized without English camera label.");
-            AssertTrue(BrowserStrings.Get("permission.button.allow") != "Allow",
-                "zh-CN allow button must resolve from embedded localization table.");
-            AssertTrue(BrowserStrings.Get("permission.guest.clipboardWrite") != "write to the clipboard",
-                "zh-CN guest capability label must resolve from embedded localization table.");
-            AssertTrue(BrowserPermissionPolicy.DescribeOrigin("not a uri") != "This page",
-                "zh-CN fallback origin must resolve from embedded localization table.");
+            AssertTrue(zhPrompt.Title != enPrompt.Title && !zhPrompt.Title.Contains("camera", StringComparison.OrdinalIgnoreCase));
+            AssertTrue(zhPrompt.Message != enPrompt.Message && !zhPrompt.Message.Contains("camera", StringComparison.OrdinalIgnoreCase));
+            AssertTrue(BrowserStrings.Get("permission.button.allow") != "Allow");
+            AssertTrue(BrowserStrings.Get("permission.guest.clipboardWrite") != "write to the clipboard");
+            AssertTrue(BrowserPermissionPolicy.DescribeOrigin("not a uri") != "This page");
         }
         finally
         {
