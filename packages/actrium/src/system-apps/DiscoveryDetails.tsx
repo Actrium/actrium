@@ -161,10 +161,20 @@ function nodeDiscoveryState(props: Props, item: DiscoveredPackage) {
   return { instance, source, missing };
 }
 
+function packageLookupIssue(item: DiscoveredPackage) {
+  return item.lookup?.errorMessage || (item.lookup?.limitReached ? 'Instance lookup limit reached'
+    : item.shared ? 'Shared candidates · membership unconfirmed'
+    : !item.instances.length ? (item.lookup ? 'No instances discovered' : 'Instances unchecked') : undefined);
+}
+
 function buildRawPayload(props: Props, evidence?: AssuranceEvidence) {
-  const { snapshot, title, selection, summary, application, reason, packages, row } = props;
+  const { snapshot, title, selection, summary, application, reason, error, packages, row } = props;
   const { app } = snapshot;
   if (selection.kind === 'Overview') {
+    const packageIssues = Object.fromEntries(packages.flatMap(item => {
+      const issue = packageLookupIssue(item);
+      return issue ? [[item.reference, issue]] : [];
+    }));
     return {
       application: {
         name: title,
@@ -173,6 +183,8 @@ function buildRawPayload(props: Props, evidence?: AssuranceEvidence) {
         provider: app?.providerId ?? null,
         profileSequence: app?.profileSequence ?? null,
         verifier: app?.verifierUrl ?? null,
+        ...(error ? { discoveryError: error } : {}),
+        ...(Object.keys(packageIssues).length ? { packageIssues } : {}),
         summary: {
           status: summary.health.status,
           coveredPackages: summary.coveredPackages,
@@ -323,16 +335,6 @@ function PrimaryContents(props: Props) {
       {summary.currentConclusions > 0 && primaryReason && (
         <Field label="Verifier" value={assuranceReasons[primaryReason] ?? primaryReason} />
       )}
-      {packages.map(item => {
-        const issue = item.lookup?.errorMessage || (item.lookup?.limitReached ? 'Instance lookup limit reached'
-          : item.shared ? 'Shared candidates · membership unconfirmed'
-          : !item.instances.length ? (item.lookup ? 'No instances discovered' : 'Instances unchecked') : undefined);
-        return issue && <Pressable key={item.reference} accessibilityRole="button"
-          onPress={() => inspect({ kind: 'Node', reference: item.reference })}>
-          <Text style={styles.action}>{item.reference} · {issue}</Text>
-        </Pressable>;
-      })}
-      <Field label="Discovery" value={props.error} />
     </>;
   }
   if (selection.kind === 'Links') return <>
