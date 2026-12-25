@@ -1995,6 +1995,24 @@ else
   print_failure "Windows process, Start menu shortcut and installer must use io.actrium.windows"
 fi
 
+if rg -Fq "CopyFile(ExpandConstant('{autoprograms}\Actrium.lnk'), Path, True)" windows/packaging/actrium-installer.iss; then
+  print_ok "Desktop shortcut inherits the Start menu AppUserModelID without overwriting existing files"
+else
+  print_failure "Desktop shortcut must preserve the Start menu AppUserModelID and existing files"
+fi
+
+if awk '
+  /^procedure CurUninstallStepChanged/ { uninstall = 1 }
+  uninstall && /UnpinShellLink\(Path\)/ { unpin = NR }
+  uninstall && /DeleteFile\(Path\)/ { deleteLine = NR }
+  /^end;/ { uninstall = 0 }
+  END { exit !(unpin && unpin < deleteLine) }
+' windows/packaging/actrium-installer.iss; then
+  print_ok "Uninstall unpins the desktop shortcut before deleting it"
+else
+  print_failure "Uninstall must unpin the desktop shortcut before deleting it"
+fi
+
 missing_installer_policy_symbols=()
 for installer_symbol in \
   'PrivilegesRequired=lowest' \
