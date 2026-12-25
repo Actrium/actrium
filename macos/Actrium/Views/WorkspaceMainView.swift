@@ -260,6 +260,7 @@ struct WorkspaceMainView: View {
                                     viewModel.navigateCurrentTab(to: url.absoluteString)
                                 }
                             )
+                            .transition(.identity)
                         }
                     }
                 }
@@ -1874,6 +1875,18 @@ private struct TabGridView: View {
                     let isBeingDragged = draggingTabId == tab.id
                     let isHovering = hoveringOverTabId == tab.id
                     let isSwapping = swappingTabId == tab.id
+                    // Resolve snapshots here so a tab removed inside `withAnimation`
+                    // keeps its last rendered image during the fade-out transition
+                    // instead of observing `TabSnapshotCacheManager.invalidate` and
+                    // flashing the Start Page / WebView fallback placeholder.
+                    let nativeSnapshot: NSImage? = {
+                        guard case .native = tab.contentType else { return nil }
+                        return TabSnapshotCacheManager.shared.snapshot(for: tab.id)
+                    }()
+                    let webSnapshot: NSImage? = {
+                        guard case .web = tab.contentType else { return nil }
+                        return WebViewHolderManager.shared.snapshot(for: tab.id)
+                    }()
 
                     TabPanel(
                         tab: tab,
@@ -1892,6 +1905,8 @@ private struct TabGridView: View {
                         isHovering: isHovering,
                         isSwapping: isSwapping,
                         viewportSize: viewportSize,
+                        nativeSnapshot: nativeSnapshot,
+                        webSnapshot: webSnapshot,
                         bookmarkVM: bookmarkVM,
                         historyVM: historyVM,
                         onSelect: {
@@ -2498,6 +2513,8 @@ private struct TabPanel: View {
     let isHovering: Bool
     let isSwapping: Bool  // Exchangeing (for faded animation)
     let viewportSize: CGSize  // Visual dimensions for RN Render
+    let nativeSnapshot: NSImage?
+    let webSnapshot: NSImage?
     @ObservedObject var bookmarkVM: BookmarkViewModel
     @ObservedObject var historyVM: HistoryViewModel
     let onSelect: () -> Void
@@ -2679,7 +2696,8 @@ private struct TabPanel: View {
                     tab: tab,
                     url: url,
                     containerSize: renderSize,
-                    isFocused: isFocused
+                    isFocused: isFocused,
+                    snapshot: webSnapshot
                 )
 
             case .native(let nativeType):
@@ -2692,7 +2710,7 @@ private struct TabPanel: View {
                 if isFocused {
                     // Focus mode: placeholder only, actual content rendered by FocusedNativeOverlay
                     Color.clear
-                } else if let snapshot = TabSnapshotCacheManager.shared.snapshot(for: tab.id) {
+                } else if let snapshot = nativeSnapshot {
                     // Overview mode: show the cached snapshot (matches the
                     // transition image; the live Start Page must not cover it)
                     Image(nsImage: snapshot)

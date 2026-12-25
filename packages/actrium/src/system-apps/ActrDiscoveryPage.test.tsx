@@ -632,7 +632,16 @@ test('topology refresh keeps both inactive replicas inspectable and excludes the
   expect(appColor()).toBe(light);
   expect(node('worker-one')).toBe(red);
   expect(node('worker-two')).toBe(light);
-  expect(texts().filter(text => text.startsWith('Inactive · Worker'))).toHaveLength(2);
+  expect(texts()).toContain('Worker · 1');
+  expect(texts()).toContain('Worker · 2');
+  expect(texts().some(text => text.startsWith('Inactive ·'))).toBe(false);
+  for (const id of ['node-worker-one', 'node-worker-two']) {
+    const card = button(id);
+    const rawStyle = card?.props.style as unknown;
+    const styles = (Array.isArray(rawStyle) ? rawStyle : [rawStyle]) as ({ opacity?: number } | false | undefined)[];
+    expect(styles.some(entry => Boolean(entry && entry.opacity === 0.45))).toBe(true);
+    expect(card?.props.accessibilityLabel).toContain('Inactive');
+  }
   expect(button('edge-b-c-0-1')).toBeDefined();
   await tap('edge-b-c');
   expect(texts()).toContain('Inactive');
@@ -1438,7 +1447,8 @@ test('node details show friendly capability descriptions and move raw metadata a
   await press('First app');
   // Canvas cards also prefer displayName when provided and fall back to package name when omitted.
   expect(texts()).toContain('AI Assistant');
-  expect(texts()).toContain('Inactive · web-search-container');
+  expect(texts()).toContain('web-search-container');
+  expect(texts()).not.toContain('Inactive · web-search-container');
   await tap('inspect-app');
   expect(texts()).toContain('Application details');
   expect(texts()).toContain('Safe Chat');

@@ -1,0 +1,821 @@
+diff --git a/ios/ExpoSpeechRecognitionModule.swift b/ios/ExpoSpeechRecognitionModule.swift
+index ec21bdeda..825c4a457 100644
+--- a/ios/ExpoSpeechRecognitionModule.swift
++++ b/ios/ExpoSpeechRecognitionModule.swift
+@@ -38,17 +38,28 @@ private enum IOSPermissionStatus: String {
+   case granted
+ }
+ 
++enum ExpoSpeechRecognitionTesting {
++  static func makeModule() -> ExpoSpeechRecognition {
++    ExpoSpeechRecognition()
++  }
++}
++
+ @objc(ExpoSpeechRecognition)
+ final class ExpoSpeechRecognition: RCTEventEmitter {
+-  private var speechRecognizer: ExpoSpeechRecognizer?
+-  private var hasListeners = false
+-
+-  // Hack for iOS 18 to detect final results
+-  // See: https://forums.developer.apple.com/forums/thread/762952 for more info
+-  private var hasSeenFinalResult = false
++  private struct ModuleState {
++    var speechRecognizer: ExpoSpeechRecognizer?
++    var isInvalidated = false
++    var hasListeners = false
++    // Hack for iOS 18 to detect final results
++    // See: https://forums.developer.apple.com/forums/thread/762952 for more info
++    var hasSeenFinalResult = false
++    // Hack for iOS 18 to avoid sending a "nomatch" event after the final-final result
++    var previousResult: SFSpeechRecognitionResult?
++    var eventObserverForTesting: ((String, Any?) -> Void)?
++  }
+ 
+-  // Hack for iOS 18 to avoid sending a "nomatch" event after the final-final result
+-  private var previousResult: SFSpeechRecognitionResult?
++  private let stateLock = NSRecursiveLock()
++  private var state = ModuleState()
+ 
+   @objc
+   override static func requiresMainQueueSetup() -> Bool {
+@@ -74,36 +85,138 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+   }
+ 
+   override func startObserving() {
+-    hasListeners = true
++    stateLock.lock()
++    if !state.isInvalidated {
++      state.hasListeners = true
++    }
++    stateLock.unlock()
+   }
+ 
+   override func stopObserving() {
+-    hasListeners = false
++    stateLock.lock()
++    state.hasListeners = false
++    stateLock.unlock()
+   }
+ 
+-  deinit {
++  func setEventObserverForTesting(_ observer: ((String, Any?) -> Void)?) {
++    stateLock.lock()
++    state.eventObserverForTesting = observer
++    stateLock.unlock()
++  }
++
++  var hasRetainedRecognitionStateForTesting: Bool {
++    stateLock.lock()
++    defer { stateLock.unlock() }
++    return state.speechRecognizer != nil
++      || state.hasListeners
++      || state.hasSeenFinalResult
++      || state.previousResult != nil
++  }
++
++  private func currentSpeechRecognizer() -> (
++    recognizer: ExpoSpeechRecognizer?,
++    isInvalidated: Bool
++  ) {
++    stateLock.lock()
++    defer { stateLock.unlock() }
++    return (state.speechRecognizer, state.isInvalidated)
++  }
++
++  private func isActiveSpeechRecognizer(_ recognizer: ExpoSpeechRecognizer) -> Bool {
++    stateLock.lock()
++    defer { stateLock.unlock() }
++    return !state.isInvalidated && state.speechRecognizer === recognizer
++  }
++
++  private func prepareForStartSession() -> Bool {
++    let oldResult: SFSpeechRecognitionResult?
++    stateLock.lock()
++    guard !state.isInvalidated else {
++      stateLock.unlock()
++      return false
++    }
++    state.hasSeenFinalResult = false
++    oldResult = state.previousResult
++    state.previousResult = nil
++    stateLock.unlock()
++    _ = oldResult
++    return true
++  }
++
++  private func installSpeechRecognizer(
++    _ recognizer: ExpoSpeechRecognizer
++  ) -> (installed: Bool, replaced: ExpoSpeechRecognizer?) {
++    stateLock.lock()
++    defer { stateLock.unlock() }
++    guard !state.isInvalidated else {
++      return (false, nil)
++    }
++    let previous = state.speechRecognizer
++    state.speechRecognizer = recognizer
++    return (true, previous)
++  }
++
++  private func takeSpeechRecognizerForTeardown(callSuperInvalidate: Bool) -> ExpoSpeechRecognizer? {
++    let recognizer: ExpoSpeechRecognizer?
++    let oldResult: SFSpeechRecognitionResult?
++    stateLock.lock()
++    let alreadyInvalidated = state.isInvalidated
++    state.isInvalidated = true
++    state.hasListeners = false
++    state.hasSeenFinalResult = false
++    recognizer = state.speechRecognizer
++    state.speechRecognizer = nil
++    oldResult = state.previousResult
++    state.previousResult = nil
++    if callSuperInvalidate && !alreadyInvalidated {
++      super.invalidate()
++    }
++    stateLock.unlock()
++    _ = oldResult
++    return recognizer
++  }
++
++  private static func scheduleTeardown(for recognizer: ExpoSpeechRecognizer?) {
++    guard let recognizer else {
++      return
++    }
+     Task {
+-      await speechRecognizer?.abort()
++      await recognizer.teardown()
+     }
+   }
+ 
++  @objc
++  override func invalidate() {
++    Self.scheduleTeardown(for: takeSpeechRecognizerForTeardown(callSuperInvalidate: true))
++  }
++
++  deinit {
++    Self.scheduleTeardown(for: takeSpeechRecognizerForTeardown(callSuperInvalidate: false))
++  }
++
+   @objc(start:)
+   func start(options: NSDictionary) {
+     let parsedOptions = SpeechRecognitionOptions(
+       dictionary: options as? [String: Any] ?? [:]
+     )
+ 
+-    Task {
++    Task { [weak self] in
++      guard let initial = self?.currentSpeechRecognizer(), !initial.isInvalidated else {
++        return
++      }
+       do {
+-        let currentLocale = await speechRecognizer?.getLocale()
+-        previousResult = nil
++        var activeRecognizer = initial.recognizer
++        let currentLocale = await activeRecognizer?.getLocale()
++        guard self?.prepareForStartSession() == true else {
++          return
++        }
+ 
+-        if speechRecognizer == nil || currentLocale != parsedOptions.lang {
+-          guard let locale = resolveLocale(localeIdentifier: parsedOptions.lang) else {
++        if activeRecognizer == nil || currentLocale != parsedOptions.lang {
++          guard let locale = self?.resolveLocale(localeIdentifier: parsedOptions.lang) else {
+             let availableLocales = SFSpeechRecognizer.supportedLocales().map(\.identifier)
+               .joined(separator: ", ")
+ 
+-            sendErrorAndStop(
++            self?.sendErrorAndStop(
+               error: "language-not-supported",
+               message:
+                 "Locale \(parsedOptions.lang) is not supported by the speech recognizer. Available locales: \(availableLocales)"
+@@ -111,13 +224,28 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+             return
+           }
+ 
+-          speechRecognizer = try await ExpoSpeechRecognizer(locale: locale)
++          let createdRecognizer = try await ExpoSpeechRecognizer(locale: locale)
++          guard let installation = self?.installSpeechRecognizer(createdRecognizer),
++                installation.installed
++          else {
++            await createdRecognizer.teardown()
++            return
++          }
++          if let replaced = installation.replaced {
++            await replaced.teardown()
++          }
++          activeRecognizer = createdRecognizer
+         }
+ 
+         if !parsedOptions.requiresOnDeviceRecognition {
+-          let speechPermission = await getSpeechPermissionResponse()
++          guard let speechPermission = await self?.getSpeechPermissionResponse() else {
++            return
++          }
++          guard self?.currentSpeechRecognizer().isInvalidated == false else {
++            return
++          }
+           guard speechPermission["granted"] as? Bool == true else {
+-            sendErrorAndStop(
++            self?.sendErrorAndStop(
+               error: "not-allowed",
+               message: RecognizerError.notAuthorizedToRecognize.message
+             )
+@@ -125,16 +253,25 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+           }
+         }
+ 
+-        let microphonePermission = await getMicrophonePermissionResponse()
++        guard let microphonePermission = await self?.getMicrophonePermissionResponse() else {
++          return
++        }
++        guard self?.currentSpeechRecognizer().isInvalidated == false else {
++          return
++        }
+         guard microphonePermission["granted"] as? Bool == true else {
+-          sendErrorAndStop(
++          self?.sendErrorAndStop(
+             error: "not-allowed",
+             message: RecognizerError.notPermittedToRecord.message
+           )
+           return
+         }
+ 
+-        await speechRecognizer?.start(
++        guard let activeRecognizer, self?.isActiveSpeechRecognizer(activeRecognizer) == true else {
++          return
++        }
++
++        await activeRecognizer.start(
+           options: parsedOptions,
+           resultHandler: { [weak self] result in
+             self?.handleRecognitionResult(result, maxAlternatives: parsedOptions.maxAlternatives)
+@@ -162,7 +299,10 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+           }
+         )
+       } catch {
+-        emitEvent(
++        guard self?.currentSpeechRecognizer().isInvalidated == false else {
++          return
++        }
++        self?.emitEvent(
+           name: "error",
+           body: [
+             "error": "not-allowed",
+@@ -175,27 +315,33 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+ 
+   @objc
+   func stop() {
+-    Task {
+-      if let recognizer = speechRecognizer {
++    Task { [weak self] in
++      guard let state = self?.currentSpeechRecognizer(), !state.isInvalidated else {
++        return
++      }
++      if let recognizer = state.recognizer {
+         await recognizer.stop()
+       } else {
+-        emitEvent(name: "end")
++        self?.emitEvent(name: "end")
+       }
+     }
+   }
+ 
+   @objc
+   func abort() {
+-    Task {
+-      emitEvent(
++    Task { [weak self] in
++      guard let state = self?.currentSpeechRecognizer(), !state.isInvalidated else {
++        return
++      }
++      self?.emitEvent(
+         name: "error",
+         body: ["error": "aborted", "message": "Speech recognition aborted."]
+       )
+ 
+-      if let recognizer = speechRecognizer {
++      if let recognizer = state.recognizer {
+         await recognizer.abort()
+       } else {
+-        emitEvent(name: "end")
++        self?.emitEvent(name: "end")
+       }
+     }
+   }
+@@ -205,10 +351,17 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+     _ resolve: @escaping RCTPromiseResolveBlock,
+     rejecter reject: @escaping RCTPromiseRejectBlock
+   ) {
+-    Task {
+-      let microphoneStatus = await requestMicrophonePermission()
+-      let speechStatus = await requestSpeechPermission()
+-      resolve(combinePermissionResponses(microphone: microphoneStatus, speech: speechStatus))
++    Task { [weak self] in
++      guard let microphoneStatus = await self?.requestMicrophonePermission(),
++            let speechStatus = await self?.requestSpeechPermission(),
++            let response = self?.combinePermissionResponses(
++              microphone: microphoneStatus,
++              speech: speechStatus
++            )
++      else {
++        return
++      }
++      resolve(response)
+     }
+   }
+ 
+@@ -217,20 +370,37 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+     _ resolve: @escaping RCTPromiseResolveBlock,
+     rejecter reject: @escaping RCTPromiseRejectBlock
+   ) {
+-    Task {
+-      let microphoneStatus = await getMicrophonePermissionResponse()
+-      let speechStatus = await getSpeechPermissionResponse()
+-      resolve(combinePermissionResponses(microphone: microphoneStatus, speech: speechStatus))
++    Task { [weak self] in
++      guard let microphoneStatus = await self?.getMicrophonePermissionResponse(),
++            let speechStatus = await self?.getSpeechPermissionResponse(),
++            let response = self?.combinePermissionResponses(
++              microphone: microphoneStatus,
++              speech: speechStatus
++            )
++      else {
++        return
++      }
++      resolve(response)
+     }
+   }
+ 
+   @objc(addListener:)
+   override func addListener(_ eventName: String!) {
++    stateLock.lock()
++    defer { stateLock.unlock() }
++    guard !state.isInvalidated else {
++      return
++    }
+     super.addListener(eventName)
+   }
+ 
+   @objc(removeListeners:)
+   override func removeListeners(_ count: Double) {
++    stateLock.lock()
++    defer { stateLock.unlock() }
++    guard !state.isInvalidated else {
++      return
++    }
+     super.removeListeners(count)
+   }
+ 
+@@ -243,11 +413,15 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+   }
+ 
+   private func emitEvent(name: String, body: Any? = nil) {
+-    guard hasListeners else {
++    stateLock.lock()
++    defer { stateLock.unlock() }
++    guard !state.isInvalidated, state.hasListeners else {
+       return
+     }
+-
+-    sendEvent(withName: name, body: body)
++    state.eventObserverForTesting?(name, body)
++    if callableJSModules != nil {
++      sendEvent(withName: name, body: body)
++    }
+   }
+ 
+   private func resolveLocale(localeIdentifier: String) -> Locale? {
+@@ -264,21 +438,38 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+     return nil
+   }
+ 
+-  private func sendErrorAndStop(error: String, message: String) {
+-    hasSeenFinalResult = false
+-    previousResult = nil
++  func sendErrorAndStop(error: String, message: String) {
++    let oldResult: SFSpeechRecognitionResult?
++    stateLock.lock()
++    guard !state.isInvalidated else {
++      stateLock.unlock()
++      return
++    }
++    state.hasSeenFinalResult = false
++    oldResult = state.previousResult
++    state.previousResult = nil
+     emitEvent(name: "error", body: ["error": error, "message": message])
+     emitEvent(name: "end")
++    stateLock.unlock()
++    _ = oldResult
+   }
+ 
+-  private func handleEnd() {
+-    hasSeenFinalResult = false
+-    previousResult = nil
++  func handleEnd() {
++    let oldResult: SFSpeechRecognitionResult?
++    stateLock.lock()
++    guard !state.isInvalidated else {
++      stateLock.unlock()
++      return
++    }
++    state.hasSeenFinalResult = false
++    oldResult = state.previousResult
++    state.previousResult = nil
+     emitEvent(name: "end")
++    stateLock.unlock()
++    _ = oldResult
+   }
+ 
+-  private func handleRecognitionResult(_ result: SFSpeechRecognitionResult, maxAlternatives: Int) {
+-    var results: [TranscriptionResult] = []
++  func handleRecognitionResult(_ result: SFSpeechRecognitionResult, maxAlternatives: Int) {
+     let transcriptionSubsequence = result.transcriptions.prefix(maxAlternatives)
+     var isFinal = result.isFinal
+ 
+@@ -286,10 +477,20 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+       isFinal = result.speechRecognitionMetadata?.speechDuration ?? 0 > 0
+     }
+ 
++    let oldResult: SFSpeechRecognitionResult?
++    stateLock.lock()
++    guard !state.isInvalidated else {
++      stateLock.unlock()
++      return
++    }
++
++    let hadSeenFinalResult = state.hasSeenFinalResult
++    var results: [TranscriptionResult] = []
++
+     for transcription in transcriptionSubsequence {
+       var transcript = transcription.formattedString
+ 
+-      if hasSeenFinalResult {
++      if hadSeenFinalResult {
+         transcript = " " + transcription.formattedString
+       }
+ 
+@@ -318,19 +519,20 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+     }
+ 
+     if #available(iOS 18.0, macOS 15, *), !result.isFinal, isFinal {
+-      hasSeenFinalResult = true
++      state.hasSeenFinalResult = true
+     }
+ 
+     if isFinal && results.isEmpty {
+       var previousResultWasFinal = false
+       var previousResultHadTranscriptions = false
+-      if #available(iOS 18.0, macOS 15, *), let previousResult {
++      if #available(iOS 18.0, macOS 15, *), let previousResult = state.previousResult {
+         previousResultWasFinal = previousResult.speechRecognitionMetadata?.speechDuration ?? 0 > 0
+         previousResultHadTranscriptions = !previousResult.transcriptions.isEmpty
+       }
+ 
+       if !previousResultWasFinal || !previousResultHadTranscriptions {
+         emitEvent(name: "nomatch")
++        stateLock.unlock()
+         return
+       }
+     }
+@@ -343,10 +545,18 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+       ]
+     )
+ 
+-    previousResult = result
++    oldResult = state.previousResult
++    state.previousResult = result
++    stateLock.unlock()
++    _ = oldResult
+   }
+ 
+-  private func handleRecognitionError(_ error: Error) {
++  func handleRecognitionError(_ error: Error) {
++    stateLock.lock()
++    guard !state.isInvalidated else {
++      stateLock.unlock()
++      return
++    }
+     let expoSpeechError = error as? ExpoSpeechRecognitionException
+     let code = expoSpeechError?.code ?? "unknown"
+     let message = expoSpeechError?.reason ?? error.localizedDescription
+@@ -358,6 +568,7 @@ final class ExpoSpeechRecognition: RCTEventEmitter {
+         "message": message,
+       ]
+     )
++    stateLock.unlock()
+   }
+ 
+   private func requestMicrophonePermission() async -> [String: Any] {
+diff --git a/ios/ExpoSpeechRecognizer.swift b/ios/ExpoSpeechRecognizer.swift
+index 1fe380775..76203c37e 100644
+--- a/ios/ExpoSpeechRecognizer.swift
++++ b/ios/ExpoSpeechRecognizer.swift
+@@ -70,6 +70,8 @@ actor ExpoSpeechRecognizer: ObservableObject {
+   private var audioSessionRouteChangeObserver: NSObjectProtocol?
+   /// Whether the recognizer has been stopped by the user or the timer has timed out
+   private var stoppedListening = false
++  /// Terminal lifecycle flag set by `teardown()` so late queued starts cannot reopen audio or speech tasks.
++  private(set) var isTornDown = false
+ 
+   /// Detection timer, for non-continuous speech recognition
+   @MainActor var detectionTimer: Timer?
+@@ -79,6 +81,34 @@ actor ExpoSpeechRecognizer: ObservableObject {
+   @MainActor var volumeChangeHandler: ((Float) -> Void)?
+   @MainActor var errorHandler: ((Error) -> Void)?
+ 
++  var hasActiveResources: Bool {
++    audioEngine != nil
++      || request != nil
++      || task != nil
++      || audioFileRef != nil
++      || outputFileUrl != nil
++      || speechStartHandler != nil
++      || audioSessionInterruptionObserver != nil
++      || audioSessionRouteChangeObserver != nil
++  }
++
++  @MainActor var hasActiveMainActorState: Bool {
++    detectionTimer != nil
++      || endHandler != nil
++      || audioEndHandler != nil
++      || volumeChangeHandler != nil
++      || errorHandler != nil
++  }
++
++  @MainActor private func clearMainActorState() {
++    self.detectionTimer?.invalidate()
++    self.detectionTimer = nil
++    self.endHandler = nil
++    self.audioEndHandler = nil
++    self.volumeChangeHandler = nil
++    self.errorHandler = nil
++  }
++
+   /// Initializes a new speech recognizer. If this is the first time you've used the class, it
+   /// requests access to the speech recognizer and the microphone.
+   init(
+@@ -150,7 +180,7 @@ actor ExpoSpeechRecognizer: ObservableObject {
+   }
+ 
+   // Update the start method signature to include volumeChangeHandler
+-  @MainActor func start(
++  func start(
+     options: SpeechRecognitionOptions,
+     resultHandler: @escaping (SFSpeechRecognitionResult) -> Void,
+     errorHandler: @escaping (Error) -> Void,
+@@ -160,27 +190,38 @@ actor ExpoSpeechRecognizer: ObservableObject {
+     audioStartHandler: @escaping (String?) -> Void,
+     audioEndHandler: @escaping (String?) -> Void,
+     volumeChangeHandler: @escaping (Float) -> Void
+-  ) {
+-    self.endHandler = endHandler
+-    self.audioEndHandler = audioEndHandler
+-    self.volumeChangeHandler = volumeChangeHandler
+-    self.errorHandler = errorHandler
+-    Task {
+-      await startRecognizer(
+-        options: options,
+-        resultHandler: resultHandler,
+-        errorHandler: errorHandler,
+-        startHandler: startHandler,
+-        speechStartHandler: speechStartHandler,
+-        audioStartHandler: audioStartHandler
+-      )
++  ) async {
++    guard !isTornDown else {
++      await clearMainActorState()
++      return
++    }
++    await MainActor.run {
++      self.endHandler = endHandler
++      self.audioEndHandler = audioEndHandler
++      self.volumeChangeHandler = volumeChangeHandler
++      self.errorHandler = errorHandler
++    }
++    guard !isTornDown else {
++      await clearMainActorState()
++      return
+     }
++    startRecognizer(
++      options: options,
++      resultHandler: resultHandler,
++      errorHandler: errorHandler,
++      startHandler: startHandler,
++      speechStartHandler: speechStartHandler,
++      audioStartHandler: audioStartHandler
++    )
+   }
+ 
+   /// Stops the speech recognizer.
+   /// Attempts to emit a final result if the speech recognizer is still running.
+   @MainActor func stop() {
+     Task {
++      guard await !isTornDown else {
++        return
++      }
+       let taskState = await task?.state
+       // Check if the recognizer is running
+       // If it is, then just run the stopListening function
+@@ -198,10 +239,44 @@ actor ExpoSpeechRecognizer: ObservableObject {
+   /// final result is emitted.
+   @MainActor func abort() {
+     Task {
++      guard await !isTornDown else {
++        return
++      }
+       await reset(andEmitEnd: true)
+     }
+   }
+ 
++  /// Permanently tears down all recognition tasks, audio taps, observers, timers, and callbacks
++  /// without spawning unstructured sub-tasks or allowing late queued starts to reopen resources.
++  func teardown() async {
++    isTornDown = true
++    stoppedListening = false
++    task?.cancel()
++    audioEngine?.stop()
++    audioEngine?.attachedNodes.forEach { $0.removeTap(onBus: 0) }
++    audioEngine?.inputNode.removeTap(onBus: 0)
++    audioEngine?.inputNode.reset()
++    audioEngine?.reset()
++    audioEngine = nil
++    for observer in [audioSessionInterruptionObserver, audioSessionRouteChangeObserver].compactMap({
++      $0
++    }) {
++      NotificationCenter.default.removeObserver(observer)
++    }
++    audioSessionInterruptionObserver = nil
++    audioSessionRouteChangeObserver = nil
++    if let audioFileRef = audioFileRef {
++      ExtAudioFileDispose(audioFileRef)
++    }
++    audioFileRef = nil
++    outputFileUrl = nil
++    request = nil
++    task = nil
++    speechStartHandler = nil
++
++    await clearMainActorState()
++  }
++
+   ///
+   /// Returns the state of the speech recognizer task
+   /// type SpeechRecognitionState =
+@@ -233,6 +308,9 @@ actor ExpoSpeechRecognizer: ObservableObject {
+     speechStartHandler: @escaping () -> Void,
+     audioStartHandler: @escaping (String?) -> Void
+   ) {
++    guard !isTornDown else {
++      return
++    }
+     // Reset the speech recognizer before starting
+     reset(andEmitEnd: false)
+ 
+@@ -417,9 +495,9 @@ actor ExpoSpeechRecognizer: ObservableObject {
+       options: options,
+       request: request,
+       audioFileRef: self.audioFileRef,
+-      volumeChangeHandler: { volume in
+-        Task { @MainActor in
+-          self.volumeChangeHandler?(volume)
++      volumeChangeHandler: { [weak self] volume in
++        Task { @MainActor [weak self] in
++          self?.volumeChangeHandler?(volume)
+         }
+       }
+     )
+@@ -513,13 +591,16 @@ actor ExpoSpeechRecognizer: ObservableObject {
+   }
+ 
+   private func end() {
++    guard !isTornDown else {
++      return
++    }
+     let filePath = self.outputFileUrl?.absoluteString
+     outputFileUrl = nil
+-    Task {
++    Task { [weak self] in
+       await MainActor.run {
+-        self.audioEndHandler?(filePath)
+-        self.audioEndHandler = nil
+-        self.endHandler?()
++        self?.audioEndHandler?(filePath)
++        self?.audioEndHandler = nil
++        self?.endHandler?()
+       }
+     }
+   }
+@@ -549,7 +630,7 @@ actor ExpoSpeechRecognizer: ObservableObject {
+   /// Reset the speech recognizer.
+   private func reset(andEmitEnd: Bool = false) {
+     let taskWasRunning = task != nil
+-    let shouldEmitEndEvent = andEmitEnd || taskWasRunning || stoppedListening
++    let shouldEmitEndEvent = !isTornDown && (andEmitEnd || taskWasRunning || stoppedListening)
+ 
+     stoppedListening = false
+     task?.cancel()
+@@ -812,7 +893,7 @@ actor ExpoSpeechRecognizer: ObservableObject {
+   }
+ 
+   private func restartAudioEngineForRouteChange() -> Bool {
+-    guard let request = request, let options = options else {
++    guard !isTornDown, let request = request, let options = options else {
+       return false
+     }
+ 
+@@ -843,9 +924,9 @@ actor ExpoSpeechRecognizer: ObservableObject {
+         options: options,
+         request: request,
+         audioFileRef: self.audioFileRef,
+-        volumeChangeHandler: { volume in
+-          Task { @MainActor in
+-            self.volumeChangeHandler?(volume)
++        volumeChangeHandler: { [weak self] volume in
++          Task { @MainActor [weak self] in
++            self?.volumeChangeHandler?(volume)
+           }
+         }
+       )
+@@ -857,8 +938,11 @@ actor ExpoSpeechRecognizer: ObservableObject {
+   }
+ 
+   private func emitError(_ error: RecognizerError) {
+-    Task { @MainActor in
+-      self.errorHandler?(error)
++    guard !isTornDown else {
++      return
++    }
++    Task { @MainActor [weak self] in
++      self?.errorHandler?(error)
+     }
+   }
+ 
+@@ -970,10 +1054,11 @@ actor ExpoSpeechRecognizer: ObservableObject {
+     let shouldEmitResult = receivedFinalResult || canEmitInterimResults || receivedFinalLikeResult
+ 
+     if let result: SFSpeechRecognitionResult, shouldEmitResult {
+-      Task { @MainActor in
+-        let taskState = await task?.state
++      Task { @MainActor [weak self] in
++        guard let self else { return }
++        let (taskState, isTornDown) = await (self.task?.state, self.isTornDown)
+         // Make sure the task is running before emitting the result
+-        if taskState != .none {
++        if !isTornDown && taskState != .none {
+           resultHandler(result)
+         }
+       }
+@@ -981,8 +1066,10 @@ actor ExpoSpeechRecognizer: ObservableObject {
+ 
+     if let error: Error {
+       // TODO: don't emit no-speech if there were already interim results
+-      Task { @MainActor in
+-        if await task != nil {
++      Task { @MainActor [weak self] in
++        guard let self else { return }
++        let (hasTask, isTornDown) = await (self.task != nil, self.isTornDown)
++        if !isTornDown && hasTask {
+           // Don't emit any errors after the task has finished
+           errorHandler(error)
+         }
+@@ -992,8 +1079,9 @@ actor ExpoSpeechRecognizer: ObservableObject {
+     if receivedError || (receivedFinalLikeResult && !continuous && !isSourcedFromFile)
+       || receivedFinalResult
+     {
+-      Task { @MainActor in
+-        await reset()
++      Task { @MainActor [weak self] in
++        guard let self, await !self.isTornDown else { return }
++        await self.reset()
+       }
+       return
+     }
+@@ -1006,19 +1094,22 @@ actor ExpoSpeechRecognizer: ObservableObject {
+   }
+ 
+   nonisolated private func invalidateDetectionTimer() {
+-    Task { @MainActor in
+-      self.detectionTimer?.invalidate()
++    Task { @MainActor [weak self] in
++      self?.detectionTimer?.invalidate()
++      self?.detectionTimer = nil
+     }
+   }
+ 
+   nonisolated private func invalidateAndScheduleTimer() {
+-    Task { @MainActor in
+-      let taskState = await task?.state
++    Task { @MainActor [weak self] in
++      guard let self else { return }
++      let (taskState, isTornDown) = await (self.task?.state, self.isTornDown)
+ 
+       self.detectionTimer?.invalidate()
+ 
+-      // Don't schedule a timer if recognition isn't running
+-      if taskState == .none {
++      // Don't schedule a timer if recognition isn't running or recognizer was torn down
++      if isTornDown || taskState == .none {
++        self.detectionTimer = nil
+         return
+       }
+ 

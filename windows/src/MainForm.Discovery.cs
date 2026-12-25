@@ -7,7 +7,7 @@ internal sealed partial class MainForm
         tab.CancelRealmNavigation();
         using var navigation = new CancellationTokenSource();
         tab.RealmNavigation = navigation;
-        tab.PendingRealmAddress = address;
+        tab.PendingDiscoveryAddress = address;
         var ui = SynchronizationContext.Current
             ?? throw new InvalidOperationException("ACTR Discovery requires the browser UI thread.");
         var presentation = new ActrChildWindowPresentation();
@@ -54,7 +54,7 @@ internal sealed partial class MainForm
             if (tab.RealmNavigation == navigation)
             {
                 tab.RealmNavigation = null;
-                tab.PendingRealmAddress = null;
+                tab.PendingDiscoveryAddress = null;
                 SyncActiveTabUi();
                 SyncTabStrip();
             }
