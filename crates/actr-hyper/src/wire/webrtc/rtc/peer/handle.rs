@@ -98,6 +98,7 @@ fn check_rtc_pin(
 
 fn rtc_pin_remaining(
     pin: &crate::transport::RpcPin,
+    secure: &crate::transport::SecureCell,
     uncertain: bool,
 ) -> Result<std::time::Duration, RtcSendError> {
     // Keep the deadline on the same nondecreasing clock as RpcPin::check,
@@ -112,12 +113,14 @@ fn rtc_pin_remaining(
             }
         })?;
     let now = actr_protocol::verifier::now_ms();
+    let credential_expires_secs = secure
+        .verified_peer()
+        .filter(|live| live.is_same_or_in_channel_rotation_of(&pin.channel))
+        .map_or(pin.channel.peer_credential_expires_at_epoch_secs, |live| {
+            live.peer_credential_expires_at_epoch_secs
+        });
     pin.not_after_ms
-        .min(
-            pin.channel
-                .peer_credential_expires_at_epoch_secs
-                .saturating_mul(1000),
-        )
+        .min(credential_expires_secs.saturating_mul(1000))
         .checked_sub(now)
         .filter(|remaining| *remaining > 0)
         .map(std::time::Duration::from_millis)
@@ -420,7 +423,11 @@ impl RtcPeerControllerHandle {
         let epoch = secure.epoch();
         let transport = PinnedRtcTransport::capture(&self.snapshot());
         let result = async {
-            if channel.channel_generation != generation
+            // `channel_generation` advances across in-channel rotations and PC
+            // rebuilds; `check_rtc_pin` below checks the per-PC-generation
+            // `SecureCell` lineage so stale contexts from an older PC
+            // generation are always rejected.
+            if channel.channel_generation < generation
                 || channel.transport_kind != "webrtc"
                 || transport.pc_generation != generation
                 || !transport.matches(&self.snapshot())
@@ -428,7 +435,7 @@ impl RtcPeerControllerHandle {
                 return Err(RtcSendError::PinnedRejected);
             }
             check_rtc_pin(pin, &secure, epoch, false)?;
-            let remaining = rtc_pin_remaining(pin, false)?;
+            let remaining = rtc_pin_remaining(pin, &secure, false)?;
             let permit = tokio::select! {
                 biased;
                 _ = secure.wait_after(epoch) => return Err(RtcSendError::PinnedRejected),
@@ -519,7 +526,7 @@ impl RtcPeerControllerHandle {
                     }
                 };
                 if let Some((pin, _, transport)) = pin {
-                    let remaining = rtc_pin_remaining(pin, sent_any)?;
+                    let remaining = rtc_pin_remaining(pin, secure, sent_any)?;
                     tokio::select! {
                         biased;
                         _ = secure.wait_after(epoch) => Err(RtcSendError::PinnedRejectedUncertain),
@@ -581,7 +588,7 @@ impl RtcPeerControllerHandle {
             for (frag_index, chunk) in payload.chunks(DC_MAX_PAYLOAD_SIZE).enumerate() {
                 let ready_state = if let Some((pin, expected_epoch, transport)) = pin {
                     check_rtc_pin(pin, &secure, expected_epoch, sent_any)?;
-                    let remaining = rtc_pin_remaining(pin, sent_any)?;
+                    let remaining = rtc_pin_remaining(pin, &secure, sent_any)?;
                     tokio::select! {
                         biased;
                         _ = secure.wait_after(epoch) => {

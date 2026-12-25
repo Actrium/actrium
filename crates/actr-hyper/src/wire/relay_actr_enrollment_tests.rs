@@ -1305,3 +1305,161 @@ async fn concurrent_disconnected_heartbeat_and_relay_401_coalesce_with_backoff()
     controller_task.await.unwrap();
     server_task.await.unwrap();
 }
+
+/// Regression for #995: when WebRTC triggers channel rotation at
+/// `remaining == WEBRTC_CHANNEL_ROTATION_MARGIN_SECS` (60s), `certified_identity`
+/// must mint a fresh certificate rather than handing back the expiring 60s
+/// cached certificate (which previously caused a second disconnect 30s later).
+#[tokio::test]
+async fn certified_identity_refreshes_at_webrtc_rotation_boundary() {
+    let root = tempfile::tempdir().unwrap();
+    let actr_type = ActrType::from_string_repr("actrium/actrium-front@1.0.0").unwrap();
+    let realm = "test@example.com".to_string();
+    let signer = crate::issuer_client::actr_signer_for_scoped(
+        root.path(),
+        &realm,
+        &actr_type,
+        Some("tab-1"),
+    )
+    .unwrap();
+    let local = ActrId::from_string_repr("2.test@example.com").unwrap();
+    let endpoint = local.to_string_repr();
+    let now = now_secs();
+    let issuer_signing = SigningKey::from_bytes(&[7; 32]);
+    let issuer_public = IssuerKey {
+        key_id: 1,
+        public_key: issuer_signing.verifying_key().to_bytes(),
+        expires_at: now + 600,
+    };
+    let mut server = mockito::Server::new_async().await;
+    let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let response_calls = calls.clone();
+    let response_issuer = issuer_public.clone();
+    let response_type = actr_type.clone();
+    let response_signer = signer.clone();
+    let response_realm = realm.clone();
+    let response_issuer_signing = issuer_signing.clone();
+    let mock = server
+        .mock("POST", "/relay-identity")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(move |request| {
+            let seq = response_calls.fetch_add(1, Ordering::SeqCst);
+            // First mint simulates a certificate that has aged down to the 60s
+            // WebRTC rotation boundary; second mint issues a full 300s TTL.
+            let expires_at = if seq == 0 {
+                now_secs() + WEBRTC_CHANNEL_ROTATION_MARGIN_SECS
+            } else {
+                now_secs() + actr_relay_security::CERTIFICATE_TTL
+            };
+            let enrollment: IdentityRequest =
+                serde_json::from_slice(request.body().unwrap()).unwrap();
+            let actr_enrollment = enrollment.actr.clone().expect("Actr enrollment");
+            let relay_claims = serde_json::to_vec(&IdentityClaims {
+                domain: CERTIFICATE_DOMAIN.into(),
+                endpoint: enrollment.endpoint.clone(),
+                actr_type: response_type.to_string_repr(),
+                client_key: "fixture-client".into(),
+                public_key: enrollment.public_key,
+                admission_commitment: enrollment.admission_commitment,
+                expires_at,
+            })
+            .unwrap();
+            let signature = response_issuer_signing
+                .sign(&signing_bytes(&relay_claims))
+                .to_bytes()
+                .to_vec();
+            let actr_claims = ActrChannelClaims {
+                realm: response_realm.clone(),
+                actr_id: enrollment.endpoint.clone(),
+                actr_type: response_type.to_string_repr(),
+                member: "member-1".into(),
+                client_key: "fixture-client".into(),
+                role: "owner".into(),
+                actr_public_key: response_signer.public_key(),
+                noise_public_key: enrollment.public_key,
+                actr_credential_digest: actr_enrollment.actr_credential_digest,
+                policy_digest: actr_enrollment.policy_digest,
+                actr_state_digest: actr_enrollment.actr_state_digest,
+                issuer: response_realm.clone(),
+                provider: "provider.example".into(),
+                audience: ACTR_CHANNEL_AUDIENCE.into(),
+                expires_at,
+                runtime_instance_id: actr_enrollment.runtime_instance_id,
+            };
+            let actr_certificate =
+                ActrChannelCertificate::issue(&actr_claims, 1, &response_issuer_signing).unwrap();
+            serde_json::to_vec(&IssuedIdentity {
+                certificate: Certificate {
+                    key_id: 1,
+                    claims: relay_claims,
+                    signature,
+                },
+                issuer: response_issuer.clone(),
+                actr_certificate: Some(actr_certificate),
+            })
+            .unwrap()
+        })
+        .expect(2)
+        .create_async()
+        .await;
+
+    let claims = actr_protocol::IdentityClaims {
+        realm: realm.clone(),
+        actr_id: endpoint.clone(),
+        expires_at: now + 600,
+        protocol_version: 1,
+        issuer: realm.clone(),
+        provider: "provider.example".into(),
+        audience: "actr.signaling".into(),
+        actr_type: actr_type.clone(),
+        member: "member-1".into(),
+        client_key: "fixture-client".into(),
+        role: actr_protocol::MemberRole::Owner as i32,
+        development: Some(false),
+        actr_public_key: Some(signer.public_key().to_vec().into()),
+    };
+    let credential = actr_protocol::AIdCredential {
+        key_id: 1,
+        claims: claims.encode_to_vec().into(),
+        signature: bytes::Bytes::from_static(&[0; 64]),
+    };
+    let mut snapshot = SessionSnapshot::empty_with_id(local, 1);
+    snapshot.credential = credential;
+    snapshot.renewal_token = bytes::Bytes::from_static(&[3; 32]);
+    let session = SessionState::new(snapshot);
+    let gate = Arc::new(WebSocketGate::new_relay(
+        Arc::new(RpcCorrelation::new()),
+        Arc::new(DataChunkRegistry::new()),
+        PeerTypes::default(),
+    ));
+    let client = RelayClient::new(
+        "ws://unused".into(),
+        server.url(),
+        None,
+        session,
+        gate,
+        CancellationToken::new(),
+        Some(root.path().to_path_buf()),
+        Some("tab-1".into()),
+        None,
+    );
+
+    let (_, expiring_at_60s) = client
+        .certified_identity(&endpoint, &[3; 32])
+        .await
+        .unwrap();
+    let (_, rotated_fresh) = client
+        .certified_identity(&endpoint, &[3; 32])
+        .await
+        .unwrap();
+    assert!(!Arc::ptr_eq(&expiring_at_60s, &rotated_fresh));
+    assert!(rotated_fresh.expires_at() > expiring_at_60s.expires_at() + 180);
+    // The fresh 300s certificate is now well above the 90s refresh threshold and is cached.
+    let (_, cached_fresh) = client
+        .certified_identity(&endpoint, &[3; 32])
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&rotated_fresh, &cached_fresh));
+    mock.assert_async().await;
+}

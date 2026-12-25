@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use actr_framework::{Bytes, Context, Dest, MessageDispatcher, WebRtcNetworkPath, Workload};
 use actr_hyper::actrium::{ActriumAttachParams, FrontSessionMetadata};
-use actr_hyper::test_support::{TestRtcControl, TestSignalingServer};
+use actr_hyper::test_support::{
+    TestRtcControl, TestSignalingServer, WebRtcFragmentSendEvent,
+    install_webrtc_fragment_send_hook_for_test,
+};
 use actr_hyper::{ActrRef, Hyper, HyperConfig, Node, StaticTrust};
 use actr_protocol::prost::Message as _;
 use actr_protocol::{ActrId, ActrType, PayloadType, RpcEnvelope, RpcRequest};
@@ -26,6 +29,10 @@ mod topology;
 const REALM: &str = "test7@example.com";
 const READ: &str = "documents.read";
 const EXPLICIT_ECHO: &str = "echo.explicit";
+const SLOW_ECHO: &str = "echo.slow";
+
+/// Serializes E2E tests that install the process-wide WebRTC fragment send hook.
+static FRAGMENT_HOOK_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Minimal typed RPC request used for the business call.
 #[derive(Clone, PartialEq, actr_protocol::prost::Message)]
@@ -50,6 +57,10 @@ impl RpcRequest for EchoRequest {
 #[derive(Default)]
 struct EchoWorkload {
     reply_ready: Arc<tokio::sync::Notify>,
+    slow_entered: Option<Arc<tokio::sync::Notify>>,
+    slow_release: Option<Arc<tokio::sync::Notify>>,
+    echo_invocations: Arc<std::sync::atomic::AtomicUsize>,
+    fixed_echo_reply: Option<Bytes>,
 }
 
 #[async_trait]
@@ -64,7 +75,7 @@ impl MessageDispatcher for EchoDispatcher {
     type Workload = EchoWorkload;
 
     fn reply_mode_for_route(route: &str) -> actr_protocol::ReplyMode {
-        if route == EXPLICIT_ECHO {
+        if route == EXPLICIT_ECHO || route == SLOW_ECHO {
             actr_protocol::ReplyMode::Explicit
         } else {
             actr_protocol::ReplyMode::Return
@@ -77,7 +88,43 @@ impl MessageDispatcher for EchoDispatcher {
         ctx: &C,
     ) -> actr_protocol::ActrResult<Bytes> {
         match envelope.route_key.as_str() {
-            "echo" => Ok(envelope.payload.unwrap_or_default()),
+            "echo" => {
+                workload
+                    .echo_invocations
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                Ok(workload
+                    .fixed_echo_reply
+                    .clone()
+                    .unwrap_or_else(|| envelope.payload.unwrap_or_default()))
+            }
+            SLOW_ECHO => {
+                let request = EchoRequest::decode(envelope.payload.unwrap_or_default())
+                    .map_err(|error| actr_protocol::ActrError::DecodeFailure(error.to_string()))?;
+                let deliver = ctx
+                    .reply_deliver()
+                    .expect("explicit slow route has reply delivery");
+                let reply = actr_framework::Reply::new(
+                    ctx.request_id().to_string(),
+                    ctx.reply_deadline(),
+                    deliver,
+                    ctx.expects_response(),
+                );
+                let entered = workload.slow_entered.clone();
+                let release = workload.slow_release.clone();
+                tokio::spawn(async move {
+                    let release_wait = release.as_ref().map(|n| n.notified());
+                    if let Some(entered) = entered {
+                        entered.notify_waiters();
+                    }
+                    if let Some(wait) = release_wait {
+                        wait.await;
+                    }
+                    reply.send(Ok(EchoResponse {
+                        payload: request.payload,
+                    }));
+                });
+                Ok(Bytes::new())
+            }
             EXPLICIT_ECHO => {
                 let request = EchoRequest::decode(envelope.payload.unwrap_or_default())
                     .map_err(|error| actr_protocol::ActrError::DecodeFailure(error.to_string()))?;
@@ -308,6 +355,7 @@ fn make_service_config(
         program_capabilities: BTreeSet::from([READ.to_string()]),
         routes: BTreeMap::from([
             ("echo".to_string(), BTreeSet::from([READ.to_string()])),
+            (SLOW_ECHO.to_string(), BTreeSet::from([READ.to_string()])),
             (
                 EXPLICIT_ECHO.to_string(),
                 BTreeSet::from([READ.to_string()]),
@@ -380,7 +428,12 @@ async fn start_service_node(
         dir,
         service_type(),
         webrtc,
-        EchoWorkload { reply_ready },
+        EchoWorkload {
+            reply_ready,
+            slow_entered: None,
+            slow_release: None,
+            ..Default::default()
+        },
     )
     .await;
     start_registered_service(registered, heartbeat_interval).await
@@ -862,6 +915,533 @@ async fn certificate_rollover(heartbeat: Duration) {
         payload
     );
     session.detach().await.expect("detach after rollover");
+    service.shutdown();
+    front.shutdown();
+    service.wait_for_shutdown().await;
+    front.wait_for_shutdown().await;
+    server.shutdown().await;
+}
+
+/// Regression for #995: an in-flight long-running session RPC (such as LLM
+/// inference) must survive routine WebRTC Actr certificate rotations — and
+/// even outlive the original 300s certificate's `expires_at` — without tearing
+/// down `RpcReliable` / triggering Hard Recovery or failing with
+/// `PermissionDenied("RPC channel or runtime instance changed")`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inflight_session_rpc_survives_in_channel_certificate_rotation_and_original_expiry() {
+    let mut server = TestSignalingServer::start().await.unwrap();
+    server.set_actr_channel_certificate_ttl(8);
+    let service_dir = TempDir::new().unwrap();
+    let front_dir = TempDir::new().unwrap();
+    let slow_entered = Arc::new(tokio::sync::Notify::new());
+    let slow_release = Arc::new(tokio::sync::Notify::new());
+    let registered_service = register_node_with_webrtc(
+        &server,
+        &service_dir,
+        service_type(),
+        Default::default(),
+        EchoWorkload {
+            reply_ready: Arc::new(tokio::sync::Notify::new()),
+            slow_entered: Some(slow_entered.clone()),
+            slow_release: Some(slow_release.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (service, service_id, registry) =
+        start_registered_service(registered_service, Duration::from_secs(60)).await;
+    let front = start_front_node(&server, &front_dir, Default::default()).await;
+    let front_id = front.actr_id();
+    let session = front
+        .attach_actrium(&service_id, attach_params())
+        .await
+        .expect("Attach with short-lived certificate");
+    let session_id = session.session_id().await;
+
+    let front_rtc = TestRtcControl::from_actr(&front).unwrap();
+    let service_rtc = TestRtcControl::from_actr(&service).unwrap();
+    let initial_front_channel = front_rtc.verified_channel(&service_id).await.unwrap();
+    let initial_expiry = initial_front_channel.peer_credential_expires_at_epoch_secs;
+    let initial_front_pc = front_rtc
+        .wait_state(&service_id, Duration::from_secs(5), |s| s.sendable)
+        .await
+        .unwrap()
+        .pc_generation;
+    let initial_service_pc = service_rtc
+        .wait_state(&front_id, Duration::from_secs(5), |s| s.sendable)
+        .await
+        .unwrap()
+        .pc_generation;
+
+    let entered_wait = slow_entered.notified();
+    tokio::pin!(entered_wait);
+    entered_wait.as_mut().enable();
+
+    let slow_payload = b"long-running-vllm-response".to_vec();
+    let slow_request = EchoRequest {
+        payload: slow_payload.clone(),
+    }
+    .encode_to_vec();
+    let call_session = session.clone();
+    let inflight = tokio::spawn(async move {
+        call_session
+            .call(SLOW_ECHO, READ, slow_request, Duration::from_secs(30))
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), entered_wait)
+        .await
+        .expect("slow RPC reaches the Service before rotation");
+
+    // Wait until at least two in-channel certificate rotations have completed,
+    // the session lease has migrated, AND wall time has passed the initial
+    // certificate's hard `expires_at`.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            if let Some(current) = front_rtc.verified_channel(&service_id).await
+                && let Some(record) = registry.session(&session_id).await
+                && current.channel_generation >= initial_front_channel.channel_generation + 2
+                && record.channel_id == current.channel_id
+                && now > initial_expiry
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("two in-channel rotations complete and pass initial certificate expiry");
+
+    // Routine certificate rotation must NOT trigger Hard Recovery (no PC rebuild).
+    let after_front_state = front_rtc
+        .wait_state(&service_id, Duration::from_secs(2), |s| s.sendable)
+        .await
+        .unwrap();
+    let after_service_state = service_rtc
+        .wait_state(&front_id, Duration::from_secs(2), |s| s.sendable)
+        .await
+        .unwrap();
+    assert_eq!(after_front_state.pc_generation, initial_front_pc);
+    assert_eq!(after_service_state.pc_generation, initial_service_pc);
+
+    // A fresh call while the slow call is still in-flight also works immediately.
+    let concurrent_payload = b"concurrent-echo-during-inflight".to_vec();
+    assert_eq!(
+        session
+            .call(
+                "echo",
+                READ,
+                concurrent_payload.clone(),
+                Duration::from_secs(8),
+            )
+            .await
+            .expect("concurrent call after in-channel rotation"),
+        concurrent_payload
+    );
+
+    // Release the long-running handler and verify the original call succeeds.
+    slow_release.notify_waiters();
+    let inflight_bytes = tokio::time::timeout(Duration::from_secs(10), inflight)
+        .await
+        .expect("in-flight RPC resolves promptly")
+        .expect("in-flight task did not panic")
+        .expect("in-flight RPC must not fail with PermissionDenied across rotation");
+    assert_eq!(
+        EchoResponse::decode(inflight_bytes.as_slice())
+            .unwrap()
+            .payload,
+        slow_payload
+    );
+
+    session
+        .detach()
+        .await
+        .expect("detach after in-flight rollover");
+    service.shutdown();
+    front.shutdown();
+    service.wait_for_shutdown().await;
+    front.wait_for_shutdown().await;
+    server.shutdown().await;
+}
+
+/// Regression for PR #1000 review [P1]: when a multi-fragment signed session
+/// RPC sends its first fragment under channel A and pauses, an in-channel
+/// WebRTC certificate rotation to channel B completes before the remaining
+/// fragments are sent. Resuming submission must deliver the complete request
+/// under its original signed binding (with `Resume` held back until all wire
+/// fragments are submitted), invoke the Service handler exactly once, return a
+/// verified reply with zero `pc_generation` rebuild, and then migrate the
+/// session lease cleanly onto channel B.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fragmented_session_rpc_survives_in_channel_rotation_after_first_fragment() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let _hook_serial = FRAGMENT_HOOK_TEST_LOCK.lock().await;
+    let mut server = TestSignalingServer::start().await.unwrap();
+    // 12s TTL => `channel_rotation_delay(12, 0) = 6s`, leaving ~6s of valid
+    // lifetime on channel A after in-channel rotation to channel B completes.
+    server.set_actr_channel_certificate_ttl(12);
+    let service_dir = TempDir::new().unwrap();
+    let front_dir = TempDir::new().unwrap();
+    let echo_invocations = Arc::new(AtomicUsize::new(0));
+    let registered_service = register_node_with_webrtc(
+        &server,
+        &service_dir,
+        service_type(),
+        Default::default(),
+        EchoWorkload {
+            echo_invocations: echo_invocations.clone(),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (service, service_id, registry) =
+        start_registered_service(registered_service, Duration::from_secs(60)).await;
+    let front = start_front_node(&server, &front_dir, Default::default()).await;
+    let front_id = front.actr_id();
+    let session = front
+        .attach_actrium_over_webrtc(&service_id, attach_params())
+        .await
+        .expect("Attach over WebRTC with 12s certificate");
+    let session_id = session.session_id().await;
+    let initial_lease_epoch = session.lease_epoch().await;
+
+    let front_rtc = TestRtcControl::from_actr(&front).unwrap();
+    let service_rtc = TestRtcControl::from_actr(&service).unwrap();
+    let initial_front_channel = front_rtc.verified_channel(&service_id).await.unwrap();
+    let initial_service_channel = service_rtc.verified_channel(&front_id).await.unwrap();
+    let initial_front_pc = front_rtc
+        .wait_state(&service_id, Duration::from_secs(5), |s| s.sendable)
+        .await
+        .unwrap()
+        .pc_generation;
+    let initial_service_pc = service_rtc
+        .wait_state(&front_id, Duration::from_secs(5), |s| s.sendable)
+        .await
+        .unwrap()
+        .pc_generation;
+
+    // `DC_MAX_PAYLOAD_SIZE` is ~64 KiB, so 220 KiB splits across 4 fragments.
+    let target_payload_len: usize = 220 * 1024;
+    let large_payload: Vec<u8> = (0..target_payload_len)
+        .map(|idx| (idx % 251) as u8)
+        .collect();
+    let (frag1_tx, frag1_rx) = tokio::sync::oneshot::channel::<WebRtcFragmentSendEvent>();
+    let frag1_tx = Arc::new(std::sync::Mutex::new(Some(frag1_tx)));
+    let resume_send = Arc::new(tokio::sync::Notify::new());
+    let resume_send_hook = resume_send.clone();
+    let paused_once = Arc::new(AtomicBool::new(false));
+    let _hook_guard = install_webrtc_fragment_send_hook_for_test(Arc::new(move |event| {
+        let frag1_tx = frag1_tx.clone();
+        let resume_send_hook = resume_send_hook.clone();
+        let paused_once = paused_once.clone();
+        Box::pin(async move {
+            if event.frag_index == 0
+                && event.total_frags >= 3
+                && event.message_len >= target_payload_len
+                && !paused_once.swap(true, Ordering::AcqRel)
+            {
+                let wait = resume_send_hook.notified();
+                tokio::pin!(wait);
+                wait.as_mut().enable();
+                if let Some(tx) = frag1_tx.lock().unwrap().take() {
+                    let _ = tx.send(event);
+                }
+                wait.await;
+            }
+        })
+    }));
+
+    let call_session = session.clone();
+    let expected_payload = large_payload.clone();
+    let inflight = tokio::spawn(async move {
+        call_session
+            .call("echo", READ, expected_payload, Duration::from_secs(30))
+            .await
+    });
+
+    let first_frag = tokio::time::timeout(Duration::from_secs(5), frag1_rx)
+        .await
+        .expect("first fragment of large session RPC sent")
+        .expect("fragment hook channel open");
+    assert_eq!(first_frag.frag_index, 0);
+    assert!(first_frag.total_frags >= 4);
+    assert_eq!(echo_invocations.load(Ordering::Acquire), 0);
+
+    // Wait while submission is still paused after fragment 1 until in-channel
+    // certificate rotation completes on BOTH Front and Service.
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            if let (Some(front_ch), Some(service_ch)) = (
+                front_rtc.verified_channel(&service_id).await,
+                service_rtc.verified_channel(&front_id).await,
+            ) && front_ch.channel_generation > initial_front_channel.channel_generation
+                && service_ch.channel_generation > initial_service_channel.channel_generation
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("in-channel rotation completes while fragmented RPC is paused after fragment 1");
+
+    // Allow >1s (`LEASE_MIGRATION_POLL`) while still paused to prove the
+    // background lease migration waits for the in-flight signed submission
+    // rather than advancing Service's expected `channel_id` prematurely.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        registry.session(&session_id).await.unwrap().channel_id,
+        initial_front_channel.channel_id,
+        "lease migration must wait until in-flight signed fragments finish submitting"
+    );
+
+    // Regression for review [P2]: a second call with a short (700ms) timeout
+    // started while the first submission is still paused across rotation must
+    // time out waiting on migration / `submission_gate` and never reach the
+    // Service handler after the first submission releases the gate.
+    let short_call_start = tokio::time::Instant::now();
+    let short_err = session
+        .call(
+            "echo",
+            READ,
+            b"short-deadline-call".to_vec(),
+            Duration::from_millis(700),
+        )
+        .await
+        .expect_err("short-timeout call must time out while submission gate is held");
+    assert!(
+        matches!(short_err, actr_protocol::ActrError::TimedOut),
+        "expected TimedOut, got {short_err:?}"
+    );
+    assert!(
+        short_call_start.elapsed() < Duration::from_secs(3),
+        "short-timeout call must honor its caller deadline before signing"
+    );
+    assert_eq!(
+        registry.session(&session_id).await.unwrap().channel_id,
+        initial_front_channel.channel_id,
+        "lease migration must still be held while first submission remains paused"
+    );
+    assert_eq!(echo_invocations.load(Ordering::Acquire), 0);
+
+    // Resume sending fragments 2..N and verify one handler execution + reply.
+    resume_send.notify_waiters();
+    let reply = tokio::time::timeout(Duration::from_secs(10), inflight)
+        .await
+        .expect("fragmented session RPC completes after resuming")
+        .expect("fragmented RPC task did not panic")
+        .expect("fragmented session RPC must succeed across in-channel rotation");
+    assert_eq!(reply, large_payload);
+    assert_eq!(
+        echo_invocations.load(Ordering::Acquire),
+        1,
+        "Service handler must be invoked exactly once"
+    );
+
+    // No Hard Recovery / PeerConnection rebuild occurred on either endpoint.
+    let after_front_state = front_rtc
+        .wait_state(&service_id, Duration::from_secs(2), |s| s.sendable)
+        .await
+        .unwrap();
+    let after_service_state = service_rtc
+        .wait_state(&front_id, Duration::from_secs(2), |s| s.sendable)
+        .await
+        .unwrap();
+    assert_eq!(after_front_state.pc_generation, initial_front_pc);
+    assert_eq!(after_service_state.pc_generation, initial_service_pc);
+
+    // Once wire submission finished, lease migration proceeds onto the rotated channel,
+    // and the earlier timed-out call must still never reach the Service handler.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(record) = registry.session(&session_id).await
+                && record.lease_epoch > initial_lease_epoch
+                && record.channel_id != initial_front_channel.channel_id
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("session lease migrates to rotated channel after submission completes");
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(
+        echo_invocations.load(Ordering::Acquire),
+        1,
+        "timed-out concurrent call must never reach the handler after gate release"
+    );
+
+    session
+        .detach()
+        .await
+        .expect("detach after fragmented rollover");
+    service.shutdown();
+    front.shutdown();
+    service.wait_for_shutdown().await;
+    front.wait_for_shutdown().await;
+    server.shutdown().await;
+}
+
+/// Regression for PR #1000 review [P1] (reverse direction): a small 1-fragment
+/// session request invokes the Service handler, which returns a 220 KiB
+/// multi-fragment response paused after fragment 1. While the response is
+/// paused, both peers complete in-channel certificate rotation AND the caller's
+/// `await_pinned_response` recheck loop refreshes its pending pin to channel B.
+/// Resuming the remaining response fragments must carry forward the verified
+/// successor channel B so `RpcCorrelation` completes the caller rather than
+/// dropping the reply as an orphan, with zero PC rebuilds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fragmented_session_reply_survives_in_channel_rotation_and_pin_refresh() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let _hook_serial = FRAGMENT_HOOK_TEST_LOCK.lock().await;
+    let mut server = TestSignalingServer::start().await.unwrap();
+    server.set_actr_channel_certificate_ttl(12);
+    let service_dir = TempDir::new().unwrap();
+    let front_dir = TempDir::new().unwrap();
+    let echo_invocations = Arc::new(AtomicUsize::new(0));
+    let target_reply_len: usize = 220 * 1024;
+    let large_reply: Vec<u8> = (0..target_reply_len)
+        .map(|idx| ((idx * 7 + 3) % 251) as u8)
+        .collect();
+    let registered_service = register_node_with_webrtc(
+        &server,
+        &service_dir,
+        service_type(),
+        Default::default(),
+        EchoWorkload {
+            echo_invocations: echo_invocations.clone(),
+            fixed_echo_reply: Some(Bytes::from(large_reply.clone())),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (service, service_id, _registry) =
+        start_registered_service(registered_service, Duration::from_secs(60)).await;
+    let front = start_front_node(&server, &front_dir, Default::default()).await;
+    let front_id = front.actr_id();
+    let session = front
+        .attach_actrium_over_webrtc(&service_id, attach_params())
+        .await
+        .expect("Attach over WebRTC with 12s certificate");
+
+    let front_rtc = TestRtcControl::from_actr(&front).unwrap();
+    let service_rtc = TestRtcControl::from_actr(&service).unwrap();
+    let initial_front_channel = front_rtc.verified_channel(&service_id).await.unwrap();
+    let initial_service_channel = service_rtc.verified_channel(&front_id).await.unwrap();
+    let initial_front_pc = front_rtc
+        .wait_state(&service_id, Duration::from_secs(5), |s| s.sendable)
+        .await
+        .unwrap()
+        .pc_generation;
+    let initial_service_pc = service_rtc
+        .wait_state(&front_id, Duration::from_secs(5), |s| s.sendable)
+        .await
+        .unwrap()
+        .pc_generation;
+
+    // Only the 220 KiB response splits into >= 4 fragments; the 16-byte request
+    // fits in 1 fragment and reaches the Service handler immediately.
+    let (reply_frag1_tx, reply_frag1_rx) =
+        tokio::sync::oneshot::channel::<WebRtcFragmentSendEvent>();
+    let reply_frag1_tx = Arc::new(std::sync::Mutex::new(Some(reply_frag1_tx)));
+    let resume_reply = Arc::new(tokio::sync::Notify::new());
+    let resume_reply_hook = resume_reply.clone();
+    let paused_once = Arc::new(AtomicBool::new(false));
+    let _hook_guard = install_webrtc_fragment_send_hook_for_test(Arc::new(move |event| {
+        let reply_frag1_tx = reply_frag1_tx.clone();
+        let resume_reply_hook = resume_reply_hook.clone();
+        let paused_once = paused_once.clone();
+        Box::pin(async move {
+            if event.frag_index == 0
+                && event.total_frags >= 3
+                && event.message_len >= target_reply_len
+                && !paused_once.swap(true, Ordering::AcqRel)
+            {
+                let wait = resume_reply_hook.notified();
+                tokio::pin!(wait);
+                wait.as_mut().enable();
+                if let Some(tx) = reply_frag1_tx.lock().unwrap().take() {
+                    let _ = tx.send(event);
+                }
+                wait.await;
+            }
+        })
+    }));
+
+    let call_session = session.clone();
+    let inflight = tokio::spawn(async move {
+        call_session
+            .call(
+                "echo",
+                READ,
+                b"small-request".to_vec(),
+                Duration::from_secs(30),
+            )
+            .await
+    });
+
+    let first_reply_frag = tokio::time::timeout(Duration::from_secs(5), reply_frag1_rx)
+        .await
+        .expect("Service sent fragment 1 of large reply")
+        .expect("reply fragment hook channel open");
+    assert_eq!(first_reply_frag.frag_index, 0);
+    assert!(first_reply_frag.total_frags >= 4);
+    assert_eq!(echo_invocations.load(Ordering::Acquire), 1);
+
+    // Wait while reply fragments 2..N are paused until in-channel rotation
+    // completes on BOTH Front and Service.
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            if let (Some(front_ch), Some(service_ch)) = (
+                front_rtc.verified_channel(&service_id).await,
+                service_rtc.verified_channel(&front_id).await,
+            ) && front_ch.channel_generation > initial_front_channel.channel_generation
+                && service_ch.channel_generation > initial_service_channel.channel_generation
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("in-channel rotation completes while large reply is paused after fragment 1");
+
+    // Wait >1s (`PEER_RPC_AUTHORIZATION_RECHECK` <= 1_000ms) so the caller's
+    // `await_pinned_response` loop refreshes the pending pin to channel B
+    // before the final reply fragments arrive.
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+
+    resume_reply.notify_waiters();
+    let reply = tokio::time::timeout(Duration::from_secs(10), inflight)
+        .await
+        .expect("large fragmented reply resolves promptly after resuming")
+        .expect("call task did not panic")
+        .expect("fragmented reply must not be dropped after pin refresh to rotated channel");
+    assert_eq!(reply, large_reply);
+    assert_eq!(echo_invocations.load(Ordering::Acquire), 1);
+
+    let after_front_state = front_rtc
+        .wait_state(&service_id, Duration::from_secs(2), |s| s.sendable)
+        .await
+        .unwrap();
+    let after_service_state = service_rtc
+        .wait_state(&front_id, Duration::from_secs(2), |s| s.sendable)
+        .await
+        .unwrap();
+    assert_eq!(after_front_state.pc_generation, initial_front_pc);
+    assert_eq!(after_service_state.pc_generation, initial_service_pc);
+
+    session
+        .detach()
+        .await
+        .expect("detach after fragmented reply rollover");
     service.shutdown();
     front.shutdown();
     service.wait_for_shutdown().await;
