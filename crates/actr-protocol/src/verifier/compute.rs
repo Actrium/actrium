@@ -26,6 +26,32 @@ pub const fn is_expired(expires_at_ms: u64, now_ms: u64) -> bool {
     expires_at_ms != NO_EXPIRY_MS && now_ms >= expires_at_ms
 }
 
+/// Maps `NO_EXPIRY_MS` to `u64::MAX` so deadlines can be compared or intersected directly.
+#[inline]
+pub const fn effective_deadline(deadline_ms: u64) -> u64 {
+    if deadline_ms == NO_EXPIRY_MS {
+        u64::MAX
+    } else {
+        deadline_ms
+    }
+}
+
+/// Returns the tighter of two deadlines, treating `NO_EXPIRY_MS` as unbounded.
+#[inline]
+pub const fn min_deadline(a: u64, b: u64) -> u64 {
+    match (a, b) {
+        (NO_EXPIRY_MS, other) | (other, NO_EXPIRY_MS) => other,
+        (x, y) if x <= y => x,
+        (_, y) => y,
+    }
+}
+
+/// Returns `true` when `lhs` is at or before `rhs`, treating `NO_EXPIRY_MS` as unbounded.
+#[inline]
+pub const fn deadline_le(lhs: u64, rhs: u64) -> bool {
+    effective_deadline(lhs) <= effective_deadline(rhs)
+}
+
 #[derive(Clone, Debug)]
 pub struct Binding {
     pub context: [u8; 32],

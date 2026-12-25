@@ -10,7 +10,7 @@ use actr_protocol::{
     app_profile::jcs,
     signed_json,
     verifier::{
-        compute::{NO_EXPIRY_MS, context::Context as ComputeContext},
+        compute::{context::Context as ComputeContext, effective_deadline},
         decode_digest, hash_bytes, hash_json, now_ms,
     },
 };
@@ -298,17 +298,9 @@ impl Guard {
         .bind(self.commitment.as_slice())
         .fetch_one(records)
         .await?;
-        let effective = |raw: i64| -> Result<u64> {
-            let value = u64::try_from(raw)?;
-            Ok(if value == NO_EXPIRY_MS {
-                u64::MAX
-            } else {
-                value
-            })
-        };
-        let deadline = effective(launch_deadline)?
-            .min(effective(grant_expires)?)
-            .min(effective(lease_expires)?)
+        let deadline = effective_deadline(u64::try_from(launch_deadline)?)
+            .min(effective_deadline(u64::try_from(grant_expires)?))
+            .min(effective_deadline(u64::try_from(lease_expires)?))
             .min(approval_deadline);
         ensure!(now_ms() < deadline, "runtime admission expired");
         Ok(deadline)
@@ -773,14 +765,16 @@ mod tests {
             .bind(ctx.instance_id.to_string())
             .execute(&pool)
             .await?;
-        ledger.register(&ctx, NO_EXPIRY_MS, now).await?;
+        ledger
+            .register(&ctx, actr_protocol::verifier::compute::NO_EXPIRY_MS, now)
+            .await?;
         ledger.issue(&ctx, [99; 32], now + 1).await?;
         let pending = ledger.consume(&ctx, [99; 32], now + 2).await?;
         let claims = ResultClaims {
             id: ctx.challenge_id,
             revocation_generation: 1,
             issued_at_ms: now + 2,
-            not_after_ms: NO_EXPIRY_MS,
+            not_after_ms: actr_protocol::verifier::compute::NO_EXPIRY_MS,
             evidence_digest: [13; 32],
             assessment_digest: [14; 32],
         };

@@ -6,8 +6,9 @@ use actr_pack::ActrPackageManifest;
 use actr_protocol::{
     app_profile::jcs,
     verifier::compute::{
-        Binding, NO_EXPIRY_MS, TICKET_DOMAIN,
+        Binding, TICKET_DOMAIN,
         context::{Context as Execution, Purpose},
+        effective_deadline,
         execution::Grant,
         is_expired,
         proofs::CurrentResult,
@@ -174,9 +175,8 @@ impl Source {
         let placement = self.current_placement(&record, now).await?;
         let (execution, grant, egress_closed) =
             self.authenticate(context, actor, identity, &record, &placement, now)?;
-        let effective = |ms: u64| if ms == NO_EXPIRY_MS { u64::MAX } else { ms };
         let visibility_ceiling =
-            effective(u64::try_from(placement.expires_ms).map_err(|_| Error::Invalid)?);
+            effective_deadline(u64::try_from(placement.expires_ms).map_err(|_| Error::Invalid)?);
         let (baseline_deadline, authority_digest) = self
             .baseline_deadline(context, &execution.realm, &record, &grant)
             .await?;
@@ -189,7 +189,7 @@ impl Source {
             .and_then(decode_digest)
             .filter(|raw| VerifyingKey::from_bytes(raw).is_ok_and(|key| !key.is_weak()))
             .map(|raw| hash_bytes(&raw));
-        let mut not_after_ms = effective(grant.claims.not_after_ms)
+        let mut not_after_ms = effective_deadline(grant.claims.not_after_ms)
             .min(visibility_ceiling)
             .min(baseline_deadline);
         let eligible = signed_claims["reporter_bound"] == json!(true)

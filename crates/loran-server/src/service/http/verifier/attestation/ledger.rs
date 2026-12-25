@@ -8,7 +8,7 @@
 use super::release_baseline::Audit as ReleaseBaselineAudit;
 use actr_protocol::verifier::{
     compute::{
-        Binding,
+        self, Binding,
         context::Context,
         proofs::{CurrentResult, ResultClaims},
     },
@@ -191,17 +191,23 @@ struct Grant {
 }
 
 fn deadline_live(deadline: i64, now: i64) -> bool {
-    deadline == 0 || now < deadline
+    u64::try_from(deadline)
+        .ok()
+        .zip(u64::try_from(now).ok())
+        .is_some_and(|(deadline, now)| !compute::is_expired(deadline, now))
 }
 
 fn deadline_le(a: i64, b: i64) -> bool {
-    b == 0 || (a != 0 && a <= b)
+    u64::try_from(a)
+        .ok()
+        .zip(u64::try_from(b).ok())
+        .is_some_and(|(a, b)| compute::deadline_le(a, b))
 }
 
 fn deadline_min(a: i64, b: i64) -> i64 {
-    match (a, b) {
-        (0, other) | (other, 0) => other,
-        (x, y) => x.min(y),
+    match (u64::try_from(a), u64::try_from(b)) {
+        (Ok(a), Ok(b)) => compute::min_deadline(a, b) as i64,
+        _ => a.min(b),
     }
 }
 

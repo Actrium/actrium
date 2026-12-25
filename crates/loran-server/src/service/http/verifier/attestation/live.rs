@@ -22,6 +22,7 @@ use actr_protocol::{
             NO_EXPIRY_MS, POLICY_VERSION, TICKET_DOMAIN,
             context::Context as Transcript,
             execution::{Challenge, Deployment, Grant, Launch, Registration},
+            min_deadline,
             proofs::{CurrentResult, Possession, ResultClaims, challenge_input, verify_challenge},
             receipt::{Assessment, Permission},
             transport::{MAX_WIRE_BYTES, Request, Response, Scope},
@@ -247,12 +248,6 @@ fn key(raw: &[u8; 32]) -> Result<VerifyingKey> {
 }
 fn checked<T>(r: std::result::Result<T, &'static str>) -> Result<T> {
     r.map_err(anyhow::Error::msg)
-}
-fn min_deadline(a: u64, b: u64) -> u64 {
-    match (a, b) {
-        (NO_EXPIRY_MS, other) | (other, NO_EXPIRY_MS) => other,
-        (x, y) => x.min(y),
-    }
 }
 
 fn challenge(expiry: u64) -> Challenge {
