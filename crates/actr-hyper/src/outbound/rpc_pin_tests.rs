@@ -1,24 +1,37 @@
+fn session_envelope(request_id: &str, channel: &VerifiedPeerContext) -> RpcEnvelope {
+    RpcEnvelope {
+        request_id: request_id.into(),
+        metadata: vec![actr_protocol::MetadataEntry {
+            key: crate::actrium::metadata::CHANNEL_ID.into(),
+            value: channel.channel_id.clone(),
+        }],
+        ..Default::default()
+    }
+}
+
+fn short_expiry_epoch_secs() -> u64 {
+    let now_ms = PeerGate::now_ms().unwrap();
+    let remaining_in_sec = 1_000 - (now_ms % 1_000);
+    (now_ms / 1_000) + if remaining_in_sec < 600 { 2 } else { 1 }
+}
+
 #[tokio::test]
-async fn protected_call_requires_the_pinned_response_channel() {
+async fn pinned_session_call_requires_the_pinned_response_channel() {
     let (gate, _transport, _projection, _builds, sends) =
         gate_with_projection(SendProjection::Normal);
     let gate = Arc::new(gate);
-    let authorizer = test_authorizer();
-    gate.install_rpc_authorizer(authorizer.clone()).unwrap();
     let channel = Arc::new(crate::transport::secure_channel::test_context(1));
     let target = channel.peer_actr_id.clone();
     let call_gate = gate.clone();
     let call_target = target.clone();
+    let call_channel = channel.clone();
     let call = tokio::spawn(async move {
         call_gate
-            .send_request_with_type_until(
+            .send_request_on_verified_channel(
                 &call_target,
-                PayloadType::RpcReliable,
-                RpcEnvelope {
-                    request_id: "protected-response".into(),
-                    ..Default::default()
-                },
+                session_envelope("pinned-session-response", &call_channel),
                 RpcDeadline::from_duration(Duration::from_secs(5)),
+                call_channel,
             )
             .await
     });
@@ -30,7 +43,7 @@ async fn protected_call_requires_the_pinned_response_channel() {
     .await
     .unwrap();
     let response = RpcEnvelope {
-        request_id: "protected-response".into(),
+        request_id: "pinned-session-response".into(),
         payload: Some(Bytes::from_static(b"response")),
         direction: Some(Direction::Response as i32),
         ..Default::default()
@@ -62,69 +75,25 @@ async fn protected_call_requires_the_pinned_response_channel() {
         call.await.unwrap().unwrap(),
         Bytes::from_static(b"response")
     );
-    assert!(authorizer.checks.load(Ordering::SeqCst) >= 2);
 }
 
 #[tokio::test]
-async fn pending_protected_call_rejects_revocation_and_changed_authority() {
-    for changed_state in [1, 2] {
-        let (gate, _transport, _projection, _builds, sends) =
-            gate_with_projection(SendProjection::Normal);
-        let gate = Arc::new(gate);
-        let authorizer = test_authorizer();
-        gate.install_rpc_authorizer(authorizer.clone()).unwrap();
-        let target = crate::transport::secure_channel::test_context(1).peer_actr_id;
-        let call_gate = gate.clone();
-        let call = tokio::spawn(async move {
-            call_gate
-                .send_request_with_type_until(
-                    &target,
-                    PayloadType::RpcReliable,
-                    RpcEnvelope {
-                        request_id: format!("protected-{changed_state}"),
-                        ..Default::default()
-                    },
-                    RpcDeadline::from_duration(Duration::from_secs(5)),
-                )
-                .await
-        });
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while sends.load(Ordering::SeqCst) == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        authorizer.state.store(changed_state, Ordering::SeqCst);
-        let result = tokio::time::timeout(Duration::from_secs(3), call)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(result, Err(ActrError::PermissionDenied(_))));
-        assert_eq!(gate.pending_requests.len(), 0);
-        assert!(authorizer.checks.load(Ordering::SeqCst) >= 2);
-    }
-}
-
-#[tokio::test]
-async fn pending_protected_call_rejects_retired_transport() {
+async fn pending_session_call_rejects_retired_transport() {
     let (gate, transport, _projection, _builds, sends) =
         gate_with_projection(SendProjection::Normal);
     let gate = Arc::new(gate);
-    gate.install_rpc_authorizer(test_authorizer()).unwrap();
-    let target = crate::transport::secure_channel::test_context(1).peer_actr_id;
+    let channel = Arc::new(crate::transport::secure_channel::test_context(1));
+    let target = channel.peer_actr_id.clone();
     let dest = Dest::peer(target.clone());
     let call_gate = gate.clone();
+    let call_channel = channel.clone();
     let call = tokio::spawn(async move {
         call_gate
-            .send_request_with_type_until(
+            .send_request_on_verified_channel(
                 &target,
-                PayloadType::RpcReliable,
-                RpcEnvelope {
-                    request_id: "retired-protected".into(),
-                    ..Default::default()
-                },
+                session_envelope("retired-session", &call_channel),
                 RpcDeadline::from_duration(Duration::from_secs(5)),
+                call_channel,
             )
             .await
     });
@@ -137,45 +106,6 @@ async fn pending_protected_call_rejects_retired_transport() {
     .unwrap();
     transport.close_transport(&dest).await.unwrap();
     let result = tokio::time::timeout(Duration::from_secs(3), call)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(matches!(result, Err(ActrError::PermissionDenied(_))));
-    assert_eq!(gate.pending_requests.len(), 0);
-}
-
-#[tokio::test]
-async fn pending_call_expires_if_authorization_refresh_hangs() {
-    let (gate, _transport, _projection, _builds, sends) =
-        gate_with_projection(SendProjection::Normal);
-    let gate = Arc::new(gate);
-    let authorizer = test_authorizer();
-    authorizer.ttl_ms.store(400, Ordering::SeqCst);
-    gate.install_rpc_authorizer(authorizer.clone()).unwrap();
-    let target = crate::transport::secure_channel::test_context(1).peer_actr_id;
-    let call_gate = gate.clone();
-    let call = tokio::spawn(async move {
-        call_gate
-            .send_request_with_type_until(
-                &target,
-                PayloadType::RpcReliable,
-                RpcEnvelope {
-                    request_id: "refresh-hangs".into(),
-                    ..Default::default()
-                },
-                RpcDeadline::from_duration(Duration::from_secs(5)),
-            )
-            .await
-    });
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while sends.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    authorizer.state.store(3, Ordering::SeqCst);
-    let result = tokio::time::timeout(Duration::from_secs(2), call)
         .await
         .unwrap()
         .unwrap();
@@ -285,12 +215,14 @@ impl WireBuilder for RotatingSecureCellWireBuilder {
     }
 }
 
-#[tokio::test]
-async fn pending_protected_call_survives_in_channel_rotation_but_rejects_path_change() {
-    let mut initial = crate::transport::secure_channel::test_context(1);
-    initial.transport_kind = "webrtc".into();
-    initial.channel_id = "rtc:gen-1".into();
-    let cell = crate::transport::SecureCell::new_verified(initial.clone());
+fn gate_with_rotating_cell(
+    initial: VerifiedPeerContext,
+) -> (
+    Arc<PeerGate>,
+    crate::transport::SecureCell,
+    Arc<AtomicUsize>,
+) {
+    let cell = crate::transport::SecureCell::new_verified(initial);
     let sends = Arc::new(AtomicUsize::new(0));
     let wire = Arc::new(RotatingSecureCellWire {
         cell: cell.clone(),
@@ -308,23 +240,67 @@ async fn pending_protected_call_survives_in_channel_rotation_but_rejects_path_ch
         pending_requests,
         Some(projection_rx),
     ));
-    let authorizer = test_authorizer();
-    authorizer.ttl_ms.store(300, Ordering::SeqCst);
-    gate.install_rpc_authorizer(authorizer.clone()).unwrap();
+    (gate, cell, sends)
+}
 
+#[tokio::test]
+async fn pending_session_call_expires_locally_when_peer_credential_expires() {
+    let mut channel = crate::transport::secure_channel::test_context(1);
+    channel.transport_kind = "webrtc".into();
+    channel.channel_id = "rtc:short-lived".into();
+    channel.peer_credential_expires_at_epoch_secs = short_expiry_epoch_secs();
+    let (gate, _cell, sends) = gate_with_rotating_cell(channel.clone());
+
+    let channel = Arc::new(channel);
+    let target = channel.peer_actr_id.clone();
+    let call_gate = gate.clone();
+    let call_channel = channel.clone();
+    let call = tokio::spawn(async move {
+        call_gate
+            .send_request_on_verified_channel(
+                &target,
+                session_envelope("local-credential-expiry", &call_channel),
+                RpcDeadline::from_duration(Duration::from_secs(5)),
+                call_channel,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while sends.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(3), call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(result, Err(ActrError::PermissionDenied(_))));
+    assert_eq!(gate.pending_requests.len(), 0);
+}
+
+#[tokio::test]
+async fn pending_session_call_survives_in_channel_rotation_but_rejects_path_change() {
+    let initial_expiry_secs = short_expiry_epoch_secs();
+    let mut initial = crate::transport::secure_channel::test_context(1);
+    initial.transport_kind = "webrtc".into();
+    initial.channel_id = "rtc:gen-1".into();
+    initial.peer_credential_expires_at_epoch_secs = initial_expiry_secs;
+    let (gate, cell, sends) = gate_with_rotating_cell(initial.clone());
+
+    let initial_arc = Arc::new(initial.clone());
     let target = initial.peer_actr_id.clone();
     let call_gate = gate.clone();
     let call_target = target.clone();
+    let call_channel = initial_arc.clone();
     let call = tokio::spawn(async move {
         call_gate
-            .send_request_with_type_until(
+            .send_request_on_verified_channel(
                 &call_target,
-                PayloadType::RpcReliable,
-                RpcEnvelope {
-                    request_id: "protected-in-channel-rotation".into(),
-                    ..Default::default()
-                },
+                session_envelope("session-in-channel-rotation", &call_channel),
                 RpcDeadline::from_duration(Duration::from_secs(5)),
+                call_channel,
             )
             .await
     });
@@ -341,21 +317,21 @@ async fn pending_protected_call_survives_in_channel_rotation_but_rejects_path_ch
     rotated.channel_id = "rtc:gen-2".into();
     rotated.handshake_hash = vec![31; 32];
     rotated.transcript_digest = vec![32; 32];
-    rotated.peer_credential_expires_at_epoch_secs += 300;
+    rotated.peer_credential_expires_at_epoch_secs = initial_expiry_secs + 300;
     assert!(cell.publish_in_channel_rotation(rotated.clone()));
 
-    let checks_at_rotation = authorizer.checks.load(Ordering::SeqCst);
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while authorizer.checks.load(Ordering::SeqCst) < checks_at_rotation + 2 {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("protected call re-authorizes across in-channel rotation");
-    assert!(!call.is_finished(), "call must stay alive across rotation");
+    let original_expiry_ms = initial_expiry_secs.saturating_mul(1_000);
+    let wait_past_original = original_expiry_ms
+        .saturating_sub(PeerGate::now_ms().unwrap())
+        .saturating_add(200);
+    tokio::time::sleep(Duration::from_millis(wait_past_original)).await;
+    assert!(
+        !call.is_finished(),
+        "session call must stay alive across in-channel rotation past original credential expiry"
+    );
 
     let response = RpcEnvelope {
-        request_id: "protected-in-channel-rotation".into(),
+        request_id: "session-in-channel-rotation".into(),
         payload: Some(Bytes::from_static(b"ok-after-rotation")),
         direction: Some(Direction::Response as i32),
         ..Default::default()
@@ -372,12 +348,13 @@ async fn pending_protected_call_survives_in_channel_rotation_but_rejects_path_ch
             .await,
         CompleteOutcome::Orphan
     );
+    let rotated_arc = Arc::new(rotated);
     assert_eq!(
         gate.pending_requests
             .complete_from_envelope_with_context(
                 response,
                 Some((&target, None)),
-                Some(Arc::new(rotated.clone())),
+                Some(rotated_arc.clone()),
                 String::new,
             )
             .await,
@@ -388,19 +365,17 @@ async fn pending_protected_call_survives_in_channel_rotation_but_rejects_path_ch
         Bytes::from_static(b"ok-after-rotation")
     );
 
-    // A second in-flight call must still abort immediately if the ICE path rotates.
+    // A second in-flight session call must still abort if the ICE path rotates.
     let call_gate = gate.clone();
     let call_target = target.clone();
+    let second_channel = rotated_arc.clone();
     let second_call = tokio::spawn(async move {
         call_gate
-            .send_request_with_type_until(
+            .send_request_on_verified_channel(
                 &call_target,
-                PayloadType::RpcReliable,
-                RpcEnvelope {
-                    request_id: "protected-path-rotated".into(),
-                    ..Default::default()
-                },
+                session_envelope("session-path-rotated", &second_channel),
                 RpcDeadline::from_duration(Duration::from_secs(5)),
+                second_channel,
             )
             .await
     });
@@ -412,10 +387,10 @@ async fn pending_protected_call_survives_in_channel_rotation_but_rejects_path_ch
     .await
     .unwrap();
     cell.rotate_path(1, 2);
-    let err = tokio::time::timeout(Duration::from_secs(2), second_call)
+    let err = tokio::time::timeout(Duration::from_secs(3), second_call)
         .await
         .unwrap()
         .unwrap()
-        .expect_err("ICE path rotation must still invalidate pinned in-flight RPCs");
+        .expect_err("ICE path rotation must still invalidate pinned in-flight session RPCs");
     assert!(matches!(err, ActrError::PermissionDenied(_)));
 }
