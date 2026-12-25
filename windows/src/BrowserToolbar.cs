@@ -659,6 +659,104 @@ internal sealed class BrowserThemedButton : Button
         Invalidate();
     }
 
+    private void DrawCircularBackground(Graphics graphics, RectangleF circle)
+    {
+        if (!Enabled || !(isPressed || isHovered || isActive))
+            return;
+
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var brush = new SolidBrush(isPressed || isActive ? theme.ControlPressed : theme.ControlHover);
+        graphics.FillEllipse(brush, circle);
+    }
+
+    private void DrawTabAction(Graphics graphics, Color foreground, int circleDiameter)
+    {
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        graphics.TranslateTransform(ClientSize.Width / 2f, ClientSize.Height / 2f);
+        var diameter = Math.Min(ClientSize.Width, ClientSize.Height);
+        var radius = circleDiameter / 2f;
+        DrawCircularBackground(graphics, new RectangleF(-radius, -radius, radius * 2, radius * 2));
+
+        // Match the 11 pt Fluent glyphs measured in a 42 px button at 150% scaling.
+        var scale = diameter / 42f;
+        graphics.ScaleTransform(scale, scale);
+        var minimumStroke = 1f / scale;
+        using var ink = new SolidBrush(foreground);
+        using var path = new GraphicsPath();
+        if (Text[0] == BrowserGlyphs.NewTab)
+        {
+            var stroke = Math.Max(1.2f, minimumStroke);
+            path.FillMode = FillMode.Winding;
+            path.AddRectangle(new RectangleF(-9, -stroke / 2, 18, stroke));
+            path.AddRectangle(new RectangleF(-stroke / 2, -9, stroke, 18));
+        }
+        else
+        {
+            // Fill between concentric outlines to preserve fractional stroke widths.
+            var stroke = Math.Max(1.4f, minimumStroke);
+            ReadOnlySpan<float> centers = [-5.5f, 5.5f];
+            foreach (var y in centers)
+            {
+                foreach (var x in centers)
+                {
+                    AddTile(path, x, y, 2.6f);
+                    if (stroke < 2.6f)
+                        AddTile(path, x, y, 2.6f - stroke);
+                }
+            }
+        }
+        graphics.FillPath(ink, path);
+    }
+
+    private static void AddTile(GraphicsPath path, float x, float y, float radius)
+    {
+        const float offset = 1.6f;
+        var d = radius * 2;
+        path.AddArc(x - offset - radius, y - offset - radius, d, d, 180, 90);
+        path.AddArc(x + offset - radius, y - offset - radius, d, d, 270, 90);
+        path.AddArc(x + offset - radius, y + offset - radius, d, d, 0, 90);
+        path.AddArc(x - offset - radius, y + offset - radius, d, d, 90, 90);
+        path.CloseFigure();
+    }
+
+    private void DrawCircularButton(Graphics graphics, Color restingColor, Color textColor)
+    {
+        graphics.Clear(restingColor);
+        var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
+        if (Text is [BrowserGlyphs.NewTab or BrowserGlyphs.TabOverview])
+        {
+            var state = graphics.Save();
+            try
+            {
+                DrawTabAction(graphics, textColor, diameter);
+            }
+            finally
+            {
+                graphics.Restore(state);
+            }
+            return;
+        }
+
+        var circle = new Rectangle(
+            (ClientSize.Width - diameter) / 2,
+            (ClientSize.Height - diameter) / 2,
+            diameter,
+            diameter);
+        DrawCircularBackground(graphics, circle);
+
+        TextRenderer.DrawText(
+            graphics,
+            Text,
+            Font,
+            circle,
+            textColor,
+            TextFormatFlags.HorizontalCenter
+            | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.NoPadding
+            | TextFormatFlags.NoPrefix);
+    }
+
     protected override void OnPaint(PaintEventArgs args)
     {
         var restingColor = restingBackground ?? theme.BarBackground;
@@ -668,30 +766,7 @@ internal sealed class BrowserThemedButton : Button
 
         if (circularHover)
         {
-            args.Graphics.Clear(restingColor);
-            var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
-            var circle = new Rectangle(
-                (ClientSize.Width - diameter) / 2,
-                (ClientSize.Height - diameter) / 2,
-                diameter,
-                diameter);
-            if (Enabled && (isPressed || isHovered || isActive))
-            {
-                args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using var brush = new SolidBrush((isPressed || isActive) ? theme.ControlPressed : theme.ControlHover);
-                args.Graphics.FillEllipse(brush, circle);
-            }
-
-            TextRenderer.DrawText(
-                args.Graphics,
-                Text,
-                Font,
-                circle,
-                textColor,
-                TextFormatFlags.HorizontalCenter
-                | TextFormatFlags.VerticalCenter
-                | TextFormatFlags.NoPadding
-                | TextFormatFlags.NoPrefix);
+            DrawCircularButton(args.Graphics, restingColor, textColor);
             return;
         }
 
