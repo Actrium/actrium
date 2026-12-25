@@ -850,6 +850,25 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("125%", BrowserZoomPolicy.FormatZoom(1.25));
         return Task.CompletedTask;
     }),
+    ("reload remains available for failed initialization with a blank display address", () =>
+    {
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, canRetryInitialization: true));
+        AssertTrue(BrowserPageActionPolicy.CanReload("", canRetryInitialization: true));
+        AssertFalse(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, canRetryInitialization: false));
+        return Task.CompletedTask;
+    }),
+    ("restarts only a pending web target that differs from the current document", () =>
+    {
+        const string current = "https://example.com/A";
+        const string target = "https://example.com/a";
+        AssertTrue(BrowserPageActionPolicy.ShouldRestartNavigation(true, target, current));
+        AssertTrue(BrowserPageActionPolicy.ShouldRestartNavigation(true, target, NavigationPolicy.HomeAddress));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(false, target, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, current, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, NavigationPolicy.HistoryAddress, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, "file:///C:/test.actr", current));
+        return Task.CompletedTask;
+    }),
     ("reload follows the navigation target even while leaving the start page", () =>
     {
         AssertFalse(BrowserPageActionPolicy.CanReload(" "));

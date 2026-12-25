@@ -2393,7 +2393,7 @@ internal sealed partial class MainForm : Form
 
     private void ReloadActiveTab()
     {
-        if (activeTab is { InitializationError: not null, IsShowingStartPage: false, RendererPresentation: null } failed)
+        if (activeTab is { CanRetryInitialization: true } failed)
         {
             RetryTabInitialization(failed, recordActrVisit: false);
             return;
@@ -2412,10 +2412,8 @@ internal sealed partial class MainForm : Form
             NavigateHomeDocument(home);
             return;
         }
-        if (activeTab?.WebView.CoreWebView2 is null)
-        {
+        if (activeTab?.WebView.CoreWebView2 is not { } core)
             return;
-        }
 
         if (NavigationPolicy.TryGetLibraryAddress(activeTab.Address, out var libraryAddress))
         {
@@ -2441,7 +2439,19 @@ internal sealed partial class MainForm : Form
         }
 
         if (activeTab.ActrOpenError is null)
-            activeTab.WebView.CoreWebView2.Reload();
+            ReloadWebPage(core, activeTab.IsLoading, activeTab.Address);
+    }
+
+    private static void ReloadWebPage(CoreWebView2 core, bool isLoading, string targetAddress)
+    {
+        // Before commit, Reload targets the outgoing page and Navigate alone can coalesce with the pending request.
+        if (BrowserPageActionPolicy.ShouldRestartNavigation(isLoading, targetAddress, core.Source))
+        {
+            core.Stop();
+            core.Navigate(targetAddress);
+            return;
+        }
+        core.Reload();
     }
 
     private void StopLoadingActiveTab()
@@ -3679,7 +3689,8 @@ internal sealed partial class MainForm : Form
             canGoBack,
             canGoForward,
             activeTab.PendingRealmInput is not null
-                || BrowserPageActionPolicy.CanReload(activeTab.Address, activeTab.PendingDiscoveryAddress));
+                || BrowserPageActionPolicy.CanReload(
+                    activeTab.Address, activeTab.PendingDiscoveryAddress, activeTab.CanRetryInitialization));
         toolbar.SetBookmarkState(canBookmarkPage, isActivePageBookmarked);
         appMenu.SetNavigationState(
             canGoBack,

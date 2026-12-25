@@ -56,7 +56,7 @@ internal static partial class Program
             .Invoke(form, [tab, session, stopped.Task])!;
         using var navigation = new CancellationTokenSource();
         tab.RealmNavigation = navigation;
-        tab.PendingRealmAddress = target;
+        tab.PendingRealmInput = target is null ? null : new PendingRealmInput(target, recordVisit: true);
         stopped.SetResult(new ActrRendererFailure(ActrOpenFailure.GuestCrashed, "stopped", true));
         await Task.Yield();
         if (tab.RealmNavigation != navigation || tab.PendingRealmAddress != target ||
@@ -75,7 +75,7 @@ internal static partial class Program
                 tab.ActrContent = null;
                 tab.Address = target;
             }
-            tab.PendingRealmAddress = null;
+            tab.PendingRealmInput = null;
             tab.RealmNavigation = null;
         }
         await watch.WaitAsync(TimeSpan.FromSeconds(3));
