@@ -35,6 +35,7 @@ internal static partial class Program
         if (!webTabsOnly)
             Environment.SetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER", args[2]);
         ApplicationConfiguration.Initialize();
+        VerifyAddressIcons();
 
         var firstPage = WritePage(profile, "initial.html");
         if (lifecycle)

@@ -679,30 +679,7 @@ internal sealed class BrowserThemedButton : Button
 
         if (circularHover)
         {
-            args.Graphics.Clear(restingColor);
-            var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
-            var circle = new Rectangle(
-                (ClientSize.Width - diameter) / 2,
-                (ClientSize.Height - diameter) / 2,
-                diameter,
-                diameter);
-            if (Enabled && (isPressed || isHovered || isActive))
-            {
-                args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using var brush = new SolidBrush((isPressed || isActive) ? theme.ControlPressed : theme.ControlHover);
-                args.Graphics.FillEllipse(brush, circle);
-            }
-
-            TextRenderer.DrawText(
-                args.Graphics,
-                Text,
-                Font,
-                circle,
-                textColor,
-                TextFormatFlags.HorizontalCenter
-                | TextFormatFlags.VerticalCenter
-                | TextFormatFlags.NoPadding
-                | TextFormatFlags.NoPrefix);
+            DrawCircularButton(args.Graphics, restingColor, textColor);
             return;
         }
 
@@ -732,6 +709,63 @@ internal sealed class BrowserThemedButton : Button
             focusBounds.Inflate(-2, -2);
             ControlPaint.DrawFocusRectangle(args.Graphics, focusBounds, textColor, background);
         }
+    }
+
+    private void DrawCircularButton(Graphics graphics, Color restingColor, Color textColor)
+    {
+        graphics.Clear(restingColor);
+        var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
+        var circle = new Rectangle(
+            (ClientSize.Width - diameter) / 2,
+            (ClientSize.Height - diameter) / 2,
+            diameter,
+            diameter);
+        var isAddressIcon = Text.Length == 1 && Text[0] is BrowserGlyphs.Reload or BrowserGlyphs.BookmarkStar
+            or BrowserGlyphs.BookmarkStarFilled or BrowserGlyphs.Stop;
+        if (isAddressIcon)
+            graphics.PixelOffsetMode = PixelOffsetMode.Half;
+
+        if (Enabled && (isPressed || isHovered || isActive))
+        {
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var brush = new SolidBrush((isPressed || isActive) ? theme.ControlPressed : theme.ControlHover);
+            graphics.FillEllipse(brush, circle);
+        }
+
+        if (isAddressIcon)
+        {
+            DrawAddressIcon(graphics, circle, textColor);
+            return;
+        }
+
+        TextRenderer.DrawText(
+            graphics,
+            Text,
+            Font,
+            circle,
+            textColor,
+            TextFormatFlags.HorizontalCenter
+            | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.NoPadding
+            | TextFormatFlags.NoPrefix);
+    }
+
+    private void DrawAddressIcon(Graphics graphics, Rectangle circle, Color color)
+    {
+        // Center the visible outline, independent of the font's side bearings and baseline.
+        using var path = new GraphicsPath();
+        using var format = StringFormat.GenericTypographic;
+        path.AddString(Text, Font.FontFamily, (int)Font.Style, Font.SizeInPoints * graphics.DpiY / 72f,
+            PointF.Empty, format);
+        var ink = path.GetBounds();
+        using var translation = new Matrix();
+        translation.Translate(
+            circle.X + (circle.Width - ink.Width) / 2f - ink.X,
+            circle.Y + (circle.Height - ink.Height) / 2f - ink.Y);
+        path.Transform(translation);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var brush = new SolidBrush(color);
+        graphics.FillPath(brush, path);
     }
 }
 
