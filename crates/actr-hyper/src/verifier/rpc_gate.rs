@@ -226,8 +226,7 @@ pub(crate) struct InboundPermit {
     pub(crate) pin: RpcPin,
     pub(crate) authority_id: [u8; 32],
     state: Arc<RwLock<Option<Claims>>>,
-    live: Arc<dyn Fn() -> bool + Send + Sync>,
-    live_channel: Option<LiveChannelResolver>,
+    live_channel: LiveChannelResolver,
     query: Option<Query>,
     envelope_digest: [u8; 32],
     #[cfg(test)]
@@ -241,25 +240,12 @@ impl std::fmt::Debug for InboundPermit {
     }
 }
 impl InboundPermit {
-    #[allow(dead_code)]
-    pub(crate) fn with_liveness(mut self, live: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
-        self.live = live;
-        self
-    }
     pub(crate) fn with_live_channel(mut self, resolver: LiveChannelResolver) -> Self {
-        let live_resolver = resolver.clone();
-        self.live = Arc::new(move || live_resolver().is_some());
-        self.live_channel = Some(resolver);
+        self.live_channel = resolver;
         self
     }
     fn live_context(&self) -> Option<Arc<VerifiedPeerContext>> {
-        if !(self.live)() {
-            return None;
-        }
-        match &self.live_channel {
-            Some(resolver) => resolver(),
-            None => Some(self.pin.channel.clone()),
-        }
+        (self.live_channel)()
     }
     pub(crate) fn dedup_binding(&self) -> [u8; 32] {
         hash_bytes(
@@ -291,13 +277,13 @@ impl InboundPermit {
             not_after_ms: pin.not_after_ms,
             ..Default::default()
         };
+        let live_channel = pin.channel.clone();
         Self {
             pin,
             state: Arc::new(RwLock::new(Some(c))),
             authority_id: [0; 32],
             query: None,
-            live: Arc::new(|| true),
-            live_channel: None,
+            live_channel: Arc::new(move || Some(live_channel.clone())),
             envelope_digest: [0; 32],
             test_issuer: None,
         }
@@ -326,12 +312,12 @@ impl InboundPermit {
                 ..old
             })
         });
+        let live_channel = pin.channel.clone();
         let permit = Self {
             pin,
             authority_id: authority_id(&c),
             state,
-            live: Arc::new(|| true),
-            live_channel: None,
+            live_channel: Arc::new(move || Some(live_channel.clone())),
             query: None,
             envelope_digest: [0; 32],
             test_issuer: Some(issuer),
@@ -641,8 +627,7 @@ impl OutboundRpcAuthorizer for RpcAuthority {
             },
             authority_id: authority_id(&c),
             state: Arc::new(RwLock::new(Some(c))),
-            live: Arc::new(|| false),
-            live_channel: None,
+            live_channel: Arc::new(|| None),
             query: Some(query),
             envelope_digest: hash_bytes(&env.encode_to_vec()),
             #[cfg(test)]

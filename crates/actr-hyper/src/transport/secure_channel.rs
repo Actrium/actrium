@@ -55,6 +55,17 @@ pub struct VerifiedPeerContext {
     pub transport_binding: Vec<u8>,
     pub transport_kind: String,
     pub channel_id: String,
+    /// Strictly monotonic logical Actr channel generation for this peer.
+    ///
+    /// Advances across both make-before-break in-channel certificate rotations
+    /// (where WebRTC `pc_generation` stays constant) and full PeerConnection
+    /// rebuilds (`channel_generation >= pc_generation`). Because an earlier PC
+    /// generation that rotated multiple times can carry a `channel_generation`
+    /// numerically greater than the next `pc_generation`, `channel_generation
+    /// >= pc_generation` is only a fast lower-bound sanity check; strict
+    /// PC-generation and transport-session isolation is enforced by each PC
+    /// generation owning a distinct [`SecureCell`] (with an isolated rotation
+    /// lineage) and its DTLS `transport_binding`.
     pub channel_generation: u64,
     pub transcript_digest: Vec<u8>,
     pub local_runtime_instance_id: String,
@@ -94,7 +105,7 @@ impl VerifiedPeerContext {
     /// same live [`SecureCell`] through an uninterrupted sequence of verified
     /// in-channel certificate rotations after `pinned`.
     pub(crate) fn is_same_or_in_channel_rotation_of(&self, pinned: &Self) -> bool {
-        if self == pinned {
+        if std::ptr::eq(self, pinned) || self == pinned {
             return true;
         }
         self.can_rotate_in_channel_from(pinned) && rotation_lineage_succeeds(pinned, self)
@@ -106,9 +117,51 @@ static NEXT_ROTATION_LINEAGE_ID: AtomicU64 = AtomicU64::new(1);
 
 type ContextRotationDigest = [u8; 32];
 
+/// Compute a collision-resistant digest over every field of `context` without
+/// heap allocation or JSON serialization.
 fn context_rotation_digest(context: &VerifiedPeerContext) -> ContextRotationDigest {
-    let encoded = serde_json::to_vec(context).expect("VerifiedPeerContext is JSON-serializable");
-    actr_protocol::verifier::hash_bytes(&encoded)
+    use sha2::{Digest, Sha256};
+
+    fn feed_bytes(hasher: &mut Sha256, bytes: &[u8]) {
+        hasher.update((bytes.len() as u64).to_be_bytes());
+        hasher.update(bytes);
+    }
+
+    fn feed_actr_id(hasher: &mut Sha256, id: &ActrId) {
+        feed_bytes(hasher, id.realm.as_bytes());
+        hasher.update(id.serial_number.to_be_bytes());
+    }
+
+    fn feed_actr_type(hasher: &mut Sha256, ty: &ActrType) {
+        feed_bytes(hasher, ty.publisher.as_bytes());
+        feed_bytes(hasher, ty.name.as_bytes());
+        feed_bytes(hasher, ty.version.as_bytes());
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"actrium/verified-peer-context-lineage/v1\0");
+    feed_actr_id(&mut hasher, &context.local_actr_id);
+    feed_actr_id(&mut hasher, &context.peer_actr_id);
+    feed_actr_type(&mut hasher, &context.peer_actr_type);
+    feed_bytes(&mut hasher, context.peer_member.as_bytes());
+    feed_bytes(&mut hasher, context.peer_client_key.as_bytes());
+    feed_bytes(&mut hasher, context.peer_role.as_bytes());
+    feed_bytes(&mut hasher, &context.local_actr_public_key);
+    feed_bytes(&mut hasher, &context.peer_actr_public_key);
+    feed_bytes(&mut hasher, &context.local_noise_public_key);
+    feed_bytes(&mut hasher, &context.peer_noise_public_key);
+    feed_bytes(&mut hasher, &context.handshake_hash);
+    feed_bytes(&mut hasher, &context.transport_binding);
+    feed_bytes(&mut hasher, context.transport_kind.as_bytes());
+    feed_bytes(&mut hasher, context.channel_id.as_bytes());
+    hasher.update(context.channel_generation.to_be_bytes());
+    feed_bytes(&mut hasher, &context.transcript_digest);
+    feed_bytes(&mut hasher, context.local_runtime_instance_id.as_bytes());
+    feed_bytes(&mut hasher, context.peer_runtime_instance_id.as_bytes());
+    hasher.update(context.peer_credential_expires_at_epoch_secs.to_be_bytes());
+    feed_bytes(&mut hasher, &context.current_policy_binding);
+    feed_bytes(&mut hasher, &context.current_state_binding);
+    hasher.finalize().into()
 }
 
 #[derive(Default)]
@@ -199,12 +252,17 @@ fn rotation_lineage_succeeds(earlier: &VerifiedPeerContext, current: &VerifiedPe
 #[derive(Debug)]
 struct CellLineageTracker {
     lineage_id: AtomicU64,
+    /// Per-cell mirror of `(digest, seq)` so [`SecureCell::accepts_pinned_channel`]
+    /// on fragment send/receive hot paths never contends on the process-wide
+    /// lineage registry.
+    local: RwLock<std::collections::VecDeque<(ContextRotationDigest, u64)>>,
 }
 
 impl CellLineageTracker {
     fn new() -> Self {
         Self {
             lineage_id: AtomicU64::new(NEXT_ROTATION_LINEAGE_ID.fetch_add(1, Ordering::Relaxed)),
+            local: RwLock::new(std::collections::VecDeque::new()),
         }
     }
 
@@ -212,13 +270,54 @@ impl CellLineageTracker {
         let id = self.lineage_id.load(Ordering::Acquire);
         let prev_digest = context_rotation_digest(prev);
         let next_digest = context_rotation_digest(next);
+        {
+            let mut local = self.local.write().unwrap_or_else(|p| p.into_inner());
+            let next_seq = match local.back().copied() {
+                Some((last_digest, last_seq)) if last_digest == prev_digest => {
+                    last_seq.saturating_add(1)
+                }
+                _ => {
+                    local.clear();
+                    local.push_back((prev_digest, 0));
+                    1
+                }
+            };
+            local.push_back((next_digest, next_seq));
+            while local.len() > MAX_ROTATION_LINEAGE_HISTORY {
+                local.pop_front();
+            }
+        }
         rotation_registry()
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .record(id, prev_digest, next_digest);
     }
 
+    fn succeeds_local(&self, earlier: &VerifiedPeerContext, current: &VerifiedPeerContext) -> bool {
+        let local = self.local.read().unwrap_or_else(|p| p.into_inner());
+        if local.is_empty() {
+            return false;
+        }
+        let earlier_digest = context_rotation_digest(earlier);
+        let current_digest = context_rotation_digest(current);
+        let mut earlier_seq = None;
+        let mut current_seq = None;
+        for &(digest, seq) in local.iter() {
+            if digest == earlier_digest {
+                earlier_seq = Some(seq);
+            }
+            if digest == current_digest {
+                current_seq = Some(seq);
+            }
+        }
+        matches!((earlier_seq, current_seq), (Some(e), Some(c)) if c > e)
+    }
+
     fn reset(&self) {
+        self.local
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         let fresh = NEXT_ROTATION_LINEAGE_ID.fetch_add(1, Ordering::Relaxed);
         let old = self.lineage_id.swap(fresh, Ordering::AcqRel);
         rotation_registry()
@@ -507,6 +606,11 @@ impl SecureCell {
         }
         self.lineage.record_rotation(previous, &context);
         *slot = Some(Arc::new(context));
+        drop(slot);
+        // Wake listeners observing cell changes without bumping `secure_epoch`
+        // (`wait_after` loops until `secure_epoch` changes, so active lanes
+        // remain uninterrupted).
+        self.changed.notify_waiters();
         true
     }
 
@@ -514,8 +618,12 @@ impl SecureCell {
     /// context is either `pinned` or an uninterrupted in-channel rotation of
     /// `pinned` on this cell.
     pub(crate) fn accepts_pinned_channel(&self, pinned: &VerifiedPeerContext) -> bool {
-        self.verified_peer()
-            .is_some_and(|current| current.is_same_or_in_channel_rotation_of(pinned))
+        self.verified_peer().is_some_and(|current| {
+            std::ptr::eq(current.as_ref(), pinned)
+                || current.as_ref() == pinned
+                || (current.can_rotate_in_channel_from(pinned)
+                    && self.lineage.succeeds_local(pinned, &current))
+        })
     }
 
     pub(crate) fn is_io_sendable(&self) -> bool {
@@ -1048,5 +1156,34 @@ mod tests {
         cell.rotate_path(1, 2);
         assert!(!cell.accepts_pinned_channel(&initial));
         assert!(pin.check(cell.verified_peer()).is_err());
+    }
+
+    #[tokio::test]
+    async fn publish_in_channel_rotation_notifies_changed_without_waking_epoch_waiters() {
+        let mut initial = test_context(1);
+        initial.channel_id = "rtc:gen-1".into();
+        initial.peer_credential_expires_at_epoch_secs = 4_000_000_000;
+        let cell = SecureCell::new_verified(initial.clone());
+        let epoch_before = cell.epoch();
+
+        let changed = cell.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+
+        let wait_epoch = cell.wait_after(epoch_before);
+        tokio::pin!(wait_epoch);
+        assert!(futures_util::poll!(wait_epoch.as_mut()).is_pending());
+
+        let mut rotated = initial;
+        rotated.channel_generation = 2;
+        rotated.channel_id = "rtc:gen-2".into();
+        rotated.peer_credential_expires_at_epoch_secs = 4_000_000_300;
+        assert!(cell.publish_in_channel_rotation(rotated));
+
+        // Direct `changed` subscribers wake immediately, while `wait_after`
+        // keeps active epoch-bound lanes open.
+        assert!(futures_util::poll!(changed.as_mut()).is_ready());
+        assert_eq!(cell.epoch(), epoch_before);
+        assert!(futures_util::poll!(wait_epoch.as_mut()).is_pending());
     }
 }

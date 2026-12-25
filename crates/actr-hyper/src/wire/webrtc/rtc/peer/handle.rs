@@ -423,6 +423,10 @@ impl RtcPeerControllerHandle {
         let epoch = secure.epoch();
         let transport = PinnedRtcTransport::capture(&self.snapshot());
         let result = async {
+            // `channel_generation` advances across in-channel rotations and PC
+            // rebuilds; `check_rtc_pin` below checks the per-PC-generation
+            // `SecureCell` lineage so stale contexts from an older PC
+            // generation are always rejected.
             if channel.channel_generation < generation
                 || channel.transport_kind != "webrtc"
                 || transport.pc_generation != generation

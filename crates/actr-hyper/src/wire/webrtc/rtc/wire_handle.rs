@@ -295,6 +295,10 @@ impl WireHandle for RtcWireHandle {
         let generation = snapshot.pc_generation;
         let secure = handle.secure_cell_for(generation);
         let epoch = secure.epoch();
+        // `channel_generation` is monotonic across in-channel rotations and PC
+        // rebuilds; `secure` is scoped to `generation` (`pc_generation`), so
+        // `secure.accepts_pinned_channel` enforces strict PC-generation
+        // isolation.
         if !snapshot.sendable
             || channel.transport_kind != "webrtc"
             || channel.channel_generation < generation

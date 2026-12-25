@@ -578,20 +578,27 @@ async fn send_envelope_to_caller(
     // Promote responses too: retaining the relay receive path must not pin
     // every reply to WSS once a classified (direct or TURN) ICE pair is
     // usable, since the relay socket rotates before each certificate expiry.
-    let direct = if let Some(manager) = rtc_route {
+    let classified_rtc = if let Some(manager) = rtc_route {
         manager.get_controller(caller).await.and_then(|handle| {
             let snapshot = handle.snapshot();
             let generation = snapshot.pc_generation;
             (snapshot.sendable
                 && snapshot.network_path.outranks_wss_relay()
                 && handle.secure_cell_for(generation).is_io_sendable())
-            .then_some((handle, generation))
+            .then_some((handle, generation, snapshot.network_path))
         })
     } else {
         None
     };
-    let direct_send = direct.map(|(handle, generation)| {
+    let direct_send = classified_rtc.map(|(handle, generation, network_path)| {
         let payload = Bytes::from(response_envelope.encode_to_vec());
+        tracing::debug!(
+            target: "actr_response_send",
+            request_id = %request_id,
+            target_actr = %caller,
+            ?network_path,
+            "attempting response send over classified WebRTC lane"
+        );
         async move {
             handle
                 .send_with_progress(
@@ -768,7 +775,7 @@ where
                     target: "actr_response_send",
                     request_id = %request_id,
                     target_actr = %caller,
-                    "response send succeeded via direct RTC reliable lane"
+                    "response send succeeded via WebRTC reliable lane"
                 );
                 return true;
             }
@@ -781,7 +788,7 @@ where
                     request_id = %request_id,
                     target_actr = %caller,
                     error = ?error,
-                    "direct RTC response failed before submission; falling back to relay"
+                    "WebRTC response failed before submission; falling back to relay"
                 );
             }
             Err(error) => {
@@ -790,7 +797,7 @@ where
                     request_id = %request_id,
                     target_actr = %caller,
                     error = ?error,
-                    "direct RTC response submission failed; delivery may be uncertain"
+                    "WebRTC response submission failed; delivery may be uncertain"
                 );
                 return true;
             }
@@ -873,15 +880,19 @@ async fn measured_channel_liveness(
             })?;
             let generation = handle.snapshot().pc_generation;
             Arc::new(move || {
+                // `channel_generation` advances across in-channel rotations and
+                // PC rebuilds, so `< generation` is only a lower-bound check;
+                // `secure_cell_for(generation).accepts_pinned_channel` enforces
+                // strict per-PC-generation lineage isolation.
                 if handle.snapshot().pc_generation != generation
                     || channel.channel_generation < generation
                 {
                     return None;
                 }
-                handle
-                    .secure_cell_for(generation)
-                    .verified_peer()
-                    .filter(|current| current.is_same_or_in_channel_rotation_of(&channel))
+                let cell = handle.secure_cell_for(generation);
+                cell.accepts_pinned_channel(&channel)
+                    .then(|| cell.verified_peer())
+                    .flatten()
             })
         }
         "relay" => {
@@ -2788,14 +2799,19 @@ impl Inner {
                         Ok(permit) => permit,
                         Err(error) => return ready_continuation(Err(error)),
                     };
-                    if live().as_deref() != Some(channel.as_ref())
+                    let Some(live_channel) = live() else {
+                        return ready_continuation(Err(ActrError::PermissionDenied(
+                            "request authorization does not match the current channel".into(),
+                        )));
+                    };
+                    if !live_channel.is_same_or_in_channel_rotation_of(&channel)
                         || permit.pin.channel.as_ref() != channel.as_ref()
                     {
                         return ready_continuation(Err(ActrError::PermissionDenied(
                             "request authorization does not match the current channel".into(),
                         )));
                     }
-                    if let Err(error) = permit.pin.check(Some(channel.clone())) {
+                    if let Err(error) = permit.pin.check(Some(live_channel)) {
                         return ready_continuation(Err(ActrError::from(error)));
                     }
                     let permit = permit.with_live_channel(live);
