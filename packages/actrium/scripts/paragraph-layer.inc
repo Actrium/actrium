@@ -6,6 +6,14 @@
   return self.bounds.size.width * self.bounds.size.height * scale * scale <= 2048 * 2048;
 }
 
+- (void)setActriumPreviewDeferred:(BOOL)deferred
+{
+  if (_actriumPreviewDeferred == deferred) return;
+  _actriumPreviewDeferred = deferred;
+  if (deferred) [self clearParagraph];
+  else [self invalidateParagraph];
+}
+
 - (void)invalidateParagraph
 {
   _paragraphDirty = YES;
@@ -46,7 +54,7 @@
 {
   [super updateLayer];
   CALayer *layer = self.layer;
-  if (!_state || CGRectIsEmpty(self.bounds)) {
+  if (_actriumPreviewDeferred || !_state || CGRectIsEmpty(self.bounds)) {
     [self clearParagraph];
     return;
   }
