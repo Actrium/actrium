@@ -55,6 +55,33 @@ patchFile('Libraries/Components/ScrollView/ScrollViewNativeComponentType.js', (s
 
 if (runtimePropsOnly) process.exit(0);
 
+patchFile('React/Fabric/Mounting/ComponentViews/Text/RCTParagraphComponentView.mm', source => {
+  const layer = fs.readFileSync(path.join(__dirname, 'paragraph-layer.inc'), 'utf8') + '\n';
+  source = insertBefore(source, '#import <React/RCTViewAccessibilityElement.h>', '#import <React/RCTLog.h>\n');
+  const draw = '- (void)drawRect:(CGRect)rect\n';
+  const start = source.indexOf('// Let AppKit composite an unchanged paragraph');
+  if (start === -1) {
+    source = insertBefore(source, draw, layer);
+  } else {
+    const end = source.indexOf(draw, start);
+    if (end === -1) throw new Error('Missing drawRect after the macOS paragraph layer patch');
+    source = replaceRequired(source, source.slice(start, end), layer);
+  }
+  source = insertBefore(source, '  CAShapeLayer *_highlightLayer;\n', '  BOOL _paragraphDirty;\n');
+  source = insertBefore(source, '  BOOL _paragraphDirty;\n',
+    '  CGFloat _paragraphScale;\n  NSColorSpace *_paragraphColorSpace;\n');
+  source = insertBefore(source, '@property (nonatomic) ParagraphAttributes paragraphAttributes;\n',
+    '- (void)invalidateParagraph;\n- (void)clearParagraph;\n');
+  source = insertBefore(source, '  _paragraphAttributes = newParagraphProps.paragraphAttributes;\n',
+    '  if (_paragraphAttributes != newParagraphProps.paragraphAttributes) [_textView invalidateParagraph];\n');
+  source = replaceRequired(source, '  _textView.layoutMetrics = _layoutMetrics;\n  [_textView setNeedsDisplay];',
+    '  if (_textView.layoutMetrics.getContentFrame() != _layoutMetrics.getContentFrame()) [_textView invalidateParagraph];\n' +
+    '  _textView.layoutMetrics = _layoutMetrics;');
+  source = replaceRequired(source, '  _textView.state = std::static_pointer_cast<const ParagraphShadowNode::ConcreteState>(state);\n  [_textView setNeedsDisplay];',
+    '  _textView.state = std::static_pointer_cast<const ParagraphShadowNode::ConcreteState>(state);\n  [_textView invalidateParagraph];');
+  return insertBefore(source, '  _textView.state = nullptr;\n', '  [_textView clearParagraph];\n');
+}, true);
+
 patchFile('ReactCommon/hermes/executor/HermesExecutorFactory.cpp', (source) => {
   if (source.includes('#include <thread>')) {
     return source;
@@ -133,7 +160,7 @@ patchFile('React/Fabric/Mounting/ComponentViews/ScrollView/RCTScrollViewComponen
       throw new Error(`Unrecognized macOS Fabric ScrollView source while applying:\n${after}`);
     }
   }
-  return patchNativeEndFollowing(source);
+  return patchHistoryRows(patchNativeEndFollowing(source));
 });
 
 function patchNativeEndFollowing(source) {
@@ -220,3 +247,123 @@ if (fs.existsSync(sourcePath)) {
     "export {default} from '../devsupport/devmenu/elementinspector/getInspectorDataForViewAtPoint';\n",
   );
 }
+
+// AppKit image views and controls do not implement Fabric's recursive clipping
+// protocol. A history cell exposes one child, so only attach that child.
+patchFile('React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm', source => {
+  const previous = '      if (!CGRectIntersectsRect(visible, child.frame)) {';
+  const buffered = [
+    '      // Mount two screens ahead and keep one extra screen on reversal.',
+    '      CGFloat margin = CGRectGetHeight(visible) * (child.superview ? 3 : 2);',
+    '      if (!CGRectIntersectsRect(CGRectInset(visible, 0, -margin), child.frame)) {',
+  ].join('\n');
+  // Upgrade the existing row patch before checking the full insertion.
+  if (source.includes(previous)) source = replaceRequired(source, previous, buffered);
+  return insertBefore(source, '  if (!_removeClippedSubviews) {\n', [
+    '#if TARGET_OS_OSX',
+    '  if (_props->nativeId == "keel-history-row") {',
+    '    if (!_removeClippedSubviews) return;',
+    '    CGRect visible = [clipView convertRect:clipRect toView:self];',
+    '    for (RCTUIView *child in _reactSubviews) {',
+    buffered,
+    '        NSResponder *focus = self.window.firstResponder;',
+    '        if ([focus isKindOfClass:NSView.class] && [(NSView *)focus isDescendantOf:child]) continue;',
+    '        if (child.superview) [child removeFromSuperview];',
+    '      } else if (!child.superview) {',
+    '        [self.currentContainerView addSubview:child];',
+    '      }',
+    '    }',
+    '    return;',
+    '  }',
+    '#endif',
+    '',
+  ].join('\n'));
+}, true);
+
+function patchHistoryRows(source) {
+  // History always scrolls vertically, even if a diagram overflows horizontally.
+  const scrollEnd = '- (void)scrollToEnd:(BOOL)animated\n{\n  BOOL isHorizontal = ';
+  source = replaceRequired(source, scrollEnd + '_scrollView.contentSize.width > self.frame.size.width;',
+    scrollEnd + '_props->nativeId != "keel-history" && _scrollView.contentSize.width > self.frame.size.width;');
+  source = insertBefore(source, '  CGRect _prevFirstVisibleFrame;\n', '  NSInteger _actriumAnchorTag;\n');
+  // Older installs expanded the viewport here before handing it to each row.
+  source = source.replace('  rect = NSInsetRect(rect, 0, -NSHeight(rect) / 2);\n', '');
+  const clip = [
+    '#if TARGET_OS_OSX',
+    '  if (_props->nativeId != "keel-history" || !_contentView) return;',
+    '  NSRect rect = [_contentView convertRect:_scrollView.documentVisibleRect fromView:_scrollView.documentView];',
+    '  for (RCTViewComponentView *row in _contentView.subviews) {',
+    '    if (![row isKindOfClass:RCTViewComponentView.class]) continue;',
+    '    auto props = [row props];',
+    '    if (props && props->nativeId == "keel-history-row") {',
+    '      [row updateClippedSubviewsWithClipRect:rect relativeToView:_contentView];',
+    '    }',
+    '  }',
+    '#endif',
+    '',
+  ].join('\n');
+  source = replaceRequired(source, '- (void)_remountChildren\n{\n', '- (void)_remountChildren\n{\n' + clip);
+  return patchHistoryAnchor(source);
+}
+
+function patchHistoryAnchor(source) {
+  // A partially visible row may still be growing. Prefer the top edge of
+  // the next visible row, whose screen position should survive that growth.
+  source = insertBefore(source, '  int minIdx = props.maintainVisibleContentPosition.value().minIndexForVisible;\n', [
+    '#if TARGET_OS_OSX',
+    '  if (_props->nativeId == "keel-history") {',
+    '    _firstVisibleView = nil;',
+    '    NSRect visible = _scrollView.documentVisibleRect;',
+    '    for (RCTPlatformView *row in _contentView.subviews) {',
+    '      if (!NSIntersectsRect(row.frame, visible) || ![row isKindOfClass:RCTViewComponentView.class]) continue;',
+    '      auto rowProps = [(RCTViewComponentView *)row props];',
+    '      if (!rowProps || rowProps->nativeId != "keel-history-row") continue;',
+    '      _actriumAnchorTag = row.tag;',
+    '      _firstVisibleView = row;',
+    '      _prevFirstVisibleFrame = row.frame;',
+    '      if (NSMinY(row.frame) >= NSMinY(visible)) break;',
+    '    }',
+    '    return;',
+    '  }',
+    '#endif',
+    '',
+  ].join('\n'));
+  return insertBefore(source, '  std::optional<int> autoscrollThreshold = props.maintainVisibleContentPosition.value().autoscrollToTopThreshold;\n', [
+    '#if TARGET_OS_OSX',
+    '  if (_props->nativeId == "keel-history") {',
+    '    NSView *anchor = _firstVisibleView;',
+    '    _firstVisibleView = nil;',
+    '    if (!anchor || anchor.superview != _contentView || anchor.tag != _actriumAnchorTag) return;',
+    '    CGFloat delta = NSMinY(anchor.frame) - NSMinY(_prevFirstVisibleFrame);',
+    '    if (fabs(delta) > 0.5) {',
+    '      NSClipView *clip = _scrollView.contentView;',
+    '      NSRect bounds = clip.bounds;',
+    '      bounds.origin.y += delta;',
+    '      [self _forceDispatchNextScrollEvent];',
+    '      [clip scrollToPoint:[clip constrainBoundsRect:bounds].origin];',
+    '      [_scrollView reflectScrolledClipView:clip];',
+    '    }',
+    '    return;',
+    '  }',
+    '#endif',
+    '',
+  ].join('\n'));
+}
+
+patchFile('React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm', source => {
+  // Recycled shells keep their old props but lose the active clipping flag.
+  source = replaceRequired(source, 'if (oldViewProps.removeClippedSubviews != newViewProps.removeClippedSubviews) {',
+    'if (oldViewProps.removeClippedSubviews != newViewProps.removeClippedSubviews ||\n' +
+    '        (newViewProps.nativeId == "keel-history-row" && _removeClippedSubviews != newViewProps.removeClippedSubviews)) {');
+  // Returning to a short branch disables clipping. Restore its detached child
+  // before Fabric resumes normal subview management.
+  return insertBefore(source, '      _removeClippedSubviews = newViewProps.removeClippedSubviews;\n', [
+    '      if (newViewProps.nativeId == "keel-history-row" && _removeClippedSubviews && !newViewProps.removeClippedSubviews) {',
+    '        for (RCTUIView *child in _reactSubviews) {',
+    '          if (!child.superview) [self.currentContainerView addSubview:child];',
+    '        }',
+    '        [_reactSubviews removeAllObjects];',
+    '      }',
+    '',
+  ].join('\n'));
+}, true);

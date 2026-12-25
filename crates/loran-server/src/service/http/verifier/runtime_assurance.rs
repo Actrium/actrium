@@ -278,7 +278,7 @@ impl Source {
         }
         let document = runtime_projection::service_document(&self.authority, self.service_id)
             .await?
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| unavailable("runtime assurance service document missing"))?;
         let service: Service = serde_json::from_str(&document).map_err(|_| Error::Invalid)?;
         if service.id != self.service_id
             || service
@@ -346,7 +346,7 @@ impl Source {
                     asp.direct_test_runtime_metadata(service, owner.operation_id, owner.revision)
                 })
                 .await
-                .map_err(|_| Error::Unavailable)?
+                .map_err(|_| unavailable("direct test runtime metadata task failed"))?
                 .map_err(|_| Error::Trust)?;
                 if metadata
                     .approval
@@ -392,8 +392,12 @@ impl Source {
                 manifest_lock.as_deref(),
             )
             .map_err(|_| Error::Invalid)?;
-        if !manifest.dependencies.is_empty()
-            || !manifest.workload.http.is_empty()
+        if !service.deployment.as_ref().is_some_and(|deployment| {
+            deployment
+                .dependencies
+                .keys()
+                .eq(manifest.dependencies.keys())
+        }) || !manifest.workload.http.is_empty()
             || !manifest.workload.config.is_empty()
             || !manifest.host.optional_capabilities.is_empty()
             || manifest
@@ -449,12 +453,19 @@ impl Source {
             .json(&request)
             .send()
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|error| unavailable(baseline_status_request_error(&error)))?;
         if !response.status().is_success() {
-            return Err(Error::Unavailable);
+            return Err(unavailable(format!(
+                "release baseline status returned HTTP {}",
+                response.status().as_u16()
+            )));
         }
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| unavailable("release baseline status body read failed"))?
+        {
             if chunk.len() > baseline_status::MAX_RESPONSE - body.len() {
                 return Err(Error::Invalid);
             }
@@ -616,8 +627,22 @@ impl Source {
         Ok((
             execution,
             grant,
-            has_closed_egress(deployment) && package.dependencies.is_empty(),
+            has_closed_egress(deployment)
+                && deployment
+                    .dependencies
+                    .keys()
+                    .eq(package.dependencies.keys()),
         ))
+    }
+}
+
+fn baseline_status_request_error(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "release baseline status request timed out"
+    } else if error.is_connect() {
+        "release baseline status connect failed"
+    } else {
+        "release baseline status request failed"
     }
 }
 
@@ -642,7 +667,6 @@ fn closed_oci_matches(
 
 fn has_closed_egress(deployment: &loran_asp::protocol::Deployment) -> bool {
     deployment.package.profile == "actr.container/1"
-        && deployment.dependencies.is_empty()
         && deployment.public_https.is_empty()
         && deployment.streaming_https.is_empty()
         && deployment.http_terminals.is_empty()
@@ -674,7 +698,9 @@ fn closed_report(policy: &LoadedPolicy, evidence: &SubmitActrStateEvidenceReques
         .map(|capability| capability.capability_id.as_str())
         .collect();
     requested.sort_unstable();
-    if requested != ["actr.receive", "fs.data.read-only", "gpu.cuda"] {
+    if requested != ["actr.receive", "fs.data.read-only", "gpu.cuda"]
+        && requested != ["actr.call", "actr.receive", "fs.data.read-only", "gpu.cuda"]
+    {
         return false;
     }
     let (result, findings) = policy.evaluate(evidence, true, true);
@@ -1085,6 +1111,38 @@ mod tests {
             .unwrap()
             .requested_capabilities
             .push(RequestedCapability {
+                capability_id: "actr.call".into(),
+                optional_request: false,
+            });
+        assert!(closed_report(&loaded, &report));
+        report
+            .capabilities
+            .as_mut()
+            .unwrap()
+            .requested_capabilities
+            .push(RequestedCapability {
+                capability_id: "net.https".into(),
+                optional_request: false,
+            });
+        assert!(!closed_report(&loaded, &report));
+        report
+            .capabilities
+            .as_mut()
+            .unwrap()
+            .requested_capabilities
+            .pop();
+        report
+            .capabilities
+            .as_mut()
+            .unwrap()
+            .requested_capabilities
+            .pop();
+        report
+            .capabilities
+            .as_mut()
+            .unwrap()
+            .requested_capabilities
+            .push(RequestedCapability {
                 capability_id: OCI_GUEST_LOG_CAPABILITY.into(),
                 optional_request: false,
             });
@@ -1248,6 +1306,55 @@ mod tests {
         .await?;
         assert!(source.current_record(&actor, 100).await.is_err());
         assert!(source.current_placement(&record, 100).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn baseline_status_request_error_classifies_timeout_and_connect_failures()
+    -> anyhow::Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let stall_addr = listener.local_addr()?;
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let accept_task = tokio::spawn(async move {
+            let _stream = listener.accept().await.ok();
+            let _ = done_rx.await;
+        });
+
+        let timeout_client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_millis(50))
+            .build()?;
+        let timeout_err = timeout_client
+            .post(format!("http://{stall_addr}{}", baseline_status::PATH))
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            baseline_status_request_error(&timeout_err),
+            "release baseline status request timed out"
+        );
+        let _ = done_tx.send(());
+        let _ = accept_task.await;
+
+        let closed_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let closed_addr = closed_listener.local_addr()?;
+        drop(closed_listener);
+
+        let connect_client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(2))
+            .build()?;
+        let connect_err = connect_client
+            .post(format!("http://{closed_addr}{}", baseline_status::PATH))
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            baseline_status_request_error(&connect_err),
+            "release baseline status connect failed"
+        );
         Ok(())
     }
 }

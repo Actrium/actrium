@@ -170,7 +170,7 @@ const SystemAppContent: React.FC<{ tab: NonNullable<SystemAppProps['tab']> }> = 
   switch (appType) {
     case 'actrDiscovery': {
       const { ActrDiscoveryPage } = require('./src/system-apps/ActrDiscoveryPage') as typeof import('./src/system-apps/ActrDiscoveryPage');
-      return <ActrDiscoveryPage key={tab.id} tabId={tab.id} />;
+      return <ActrDiscoveryPage key={`${tab.id}:${tab.reloadKey ?? 0}`} tabId={tab.id} />;
     }
     case 'loading':
       return (

@@ -1111,6 +1111,7 @@ dictionary RealmPackageInfo {
     string href;
     string sha256;
     string actr_type;
+    string? display_name;
     sequence<RealmDependencyInfo> dependencies;
     LocalRealmFront? local_path;
 };

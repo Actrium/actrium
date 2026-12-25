@@ -35,7 +35,9 @@
   },
   "pnpm": {
     "patchedDependencies": {
-      "@goaskaway/supramark-rn@0.1.0-rc.7": "patches/@goaskaway__supramark-rn@0.1.0-rc.7.patch"
+      "@boomsi/rn-speech-recognition@3.2.0": "patches/@boomsi__rn-speech-recognition@3.2.0.patch",
+      "@goaskaway/react-native-svg@15.15.5-goaskaway.3": "patches/@goaskaway__react-native-svg@15.15.5-goaskaway.3.patch",
+      "@goaskaway/supramark-rn@0.1.0-rc.9": "patches/@goaskaway__supramark-rn@0.1.0-rc.9.patch"
     }
   }
 }

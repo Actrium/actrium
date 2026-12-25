@@ -64,7 +64,9 @@ internal sealed class BrowserTab : IDisposable
         }
     }
 
-    public string? PendingRealmAddress { get; set; }
+    public PendingRealmInput? PendingRealmInput { get; set; }
+    public string? PendingDiscoveryAddress { get; set; }
+    public string? PendingRealmAddress => PendingRealmInput?.DisplayAddress ?? PendingDiscoveryAddress;
     public string? ActrOpenError { get; set; }
     private ActrTabSession? actrContent;
     public ActrTabSession? ActrContent
@@ -83,6 +85,12 @@ internal sealed class BrowserTab : IDisposable
     public BrowserTabSecurityState WebVerdict { get; set; }
 
     public bool IsUnavailable => IsShowingErrorPage || InitializationError is not null;
+
+    public bool CanRetryInitialization => InitializationError is not null && !IsShowingStartPage
+        && RendererPresentation is null;
+
+    public bool ShowsAddressSecurity => !IsUnavailable && !IsShowingStartPage && LibraryContent is null
+        && ActrContent is { Package: not null };
 
     public BrowserTabSecurityState SecurityState
     {
@@ -206,7 +214,8 @@ internal sealed class BrowserTab : IDisposable
             InitialAddress = NavigationPolicy.IsHomeAddress(Address) ? null : Address;
         var navigation = RealmNavigation;
         RealmNavigation = null;
-        PendingRealmAddress = null;
+        PendingRealmInput = null;
+        PendingDiscoveryAddress = null;
         navigation?.Cancel();
     }
 

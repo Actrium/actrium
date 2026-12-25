@@ -238,17 +238,8 @@ struct PhoneSafariToolbar: View {
         .onTapGesture(perform: beginEditingAddress)
     }
 
-    /// Security verdict for the current tab (mirrors Android `TabSecurityPolicy`
-    /// and macOS `Tab.securityBadgeState`): built-in `about:` pages are `.trusted`,
-    /// web pages use scheme + `WKWebView.hasOnlySecureContent`, and ACTR apps
-    /// follow their live Verifier assurance verdict.
-    private var currentSecurityState: TabSecurityState {
-        guard let tab else { return .unknown }
-        if tab.systemTabType != nil { return .trusted }
-        if tab.isWebPage {
-            let hasOnlySecureContent = viewModel.webNavigationState[tab.id]?.hasOnlySecureContent
-            return TabSecurityState.resolve(url: tab.url, hasOnlySecureContent: hasOnlySecureContent)
-        }
+    private var currentSecurityState: TabSecurityState? {
+        guard let tab, tab.showsAddressSecurity else { return nil }
         if tab.url?.scheme?.lowercased() == "actr" {
             return realmBindings.badge(for: tab.id, windowId: viewModel.windowId) ?? .unknown
         }
@@ -264,15 +255,13 @@ struct PhoneSafariToolbar: View {
                 isMenuPresented.toggle()
             }
         } label: {
-            PhoneAddressMenuIdentityIcon(
-                url: tab?.url,
-                securityState: state
-            )
+            PhoneAddressMenuIdentityIcon(securityState: state)
+                .equatable()
         }
         .buttonStyle(.plain)
         .disabled(tab == nil)
         .accessibilityLabel("Page menu")
-        .accessibilityValue(tab?.url != nil ? state.phoneAccessibilityDescription : "")
+        .accessibilityValue(state?.phoneAccessibilityDescription ?? "")
     }
 
     /// A static magnifier for the resting cursor-less state: it carries no
@@ -305,7 +294,7 @@ struct PhoneSafariToolbar: View {
         let securityState = currentSecurityState
         let canOpenDiscovery = viewModel.canOpenDiscovery(for: tab)
         return VStack(spacing: 0) {
-            if hasPage {
+            if let securityState {
                 if canOpenDiscovery, let tabId = tab?.id {
                     Button {
                         isMenuPresented = false
@@ -659,20 +648,25 @@ private struct PhoneAddBookmarkSheet: View {
 }
 
 private extension TabSecurityState {
+    private static let phoneTrustedColor = Color(red: 0x09 / 255.0, green: 0x60 / 255.0, blue: 0x3E / 255.0)
+    private static let phoneFairColor = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0, alpha: 1)
+            : UIColor(red: 0x38 / 255.0, green: 0x60 / 255.0, blue: 0x09 / 255.0, alpha: 1)
+    })
+    private static let phoneAlertColor = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 1.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1)
+            : UIColor(red: 0xC6 / 255.0, green: 0x28 / 255.0, blue: 0x28 / 255.0, alpha: 1)
+    })
+    private static let phoneNeutralColor = Color(red: 142 / 255.0, green: 142 / 255.0, blue: 147 / 255.0)
+
     var phoneColor: Color {
         switch self {
-        case .trusted: Color(red: 0x09 / 255.0, green: 0x60 / 255.0, blue: 0x3E / 255.0)
-        case .fair: Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0, alpha: 1)
-                : UIColor(red: 0x38 / 255.0, green: 0x60 / 255.0, blue: 0x09 / 255.0, alpha: 1)
-        })
-        case .warning, .danger: Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 1.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1)
-                : UIColor(red: 0xC6 / 255.0, green: 0x28 / 255.0, blue: 0x28 / 255.0, alpha: 1)
-        })
-        case .unavailable, .unknown: Color(red: 142 / 255.0, green: 142 / 255.0, blue: 147 / 255.0)
+        case .trusted: Self.phoneTrustedColor
+        case .fair: Self.phoneFairColor
+        case .warning, .danger: Self.phoneAlertColor
+        case .unavailable, .unknown: Self.phoneNeutralColor
         }
     }
 
@@ -717,18 +711,15 @@ private extension TabSecurityState {
     }
 }
 
-private struct PhoneAddressMenuIdentityIcon: View {
-    let url: URL?
-    let securityState: TabSecurityState
-
-    private var hasPage: Bool { url != nil }
+private struct PhoneAddressMenuIdentityIcon: View, Equatable {
+    let securityState: TabSecurityState?
 
     var body: some View {
         HStack(spacing: 5) {
             iconContent
                 .frame(width: 18, height: 18)
 
-            if hasPage, let symbol = securityState.phoneSymbol {
+            if let securityState, let symbol = securityState.phoneSymbol {
                 Text(symbol)
                     .font(.system(
                         size: securityState == .fair ? 11 : 8.5,

@@ -119,6 +119,7 @@ struct WebViewMultiProcessTabView: View {
     let url: URL
     let containerSize: CGSize
     var isFocused: Bool = false
+    var snapshot: NSImage? = nil
 
     @State private var webTitle: String = ""
     @State private var isLoading: Bool = true
@@ -130,8 +131,10 @@ struct WebViewMultiProcessTabView: View {
             Color.white
 
             if !isFocused {
-                // Try to show cached snapshot first
-                if let snapshot = WebViewHolderManager.shared.snapshot(for: tab.id) {
+                // Prefer the snapshot passed by the parent grid so a closing card
+                // keeps its image during the removal animation instead of flashing
+                // the globe placeholder after WebViewHolderManager.remove(tabId:).
+                if let snapshot = snapshot ?? WebViewHolderManager.shared.snapshot(for: tab.id) {
                     Image(nsImage: snapshot)
                         .resizable()
                         .aspectRatio(contentMode: .fill)

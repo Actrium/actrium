@@ -115,6 +115,26 @@ test.each(hosts)('%s delegates unmodified streams and completion to Supramark', 
   expect(onPreviewError).toHaveBeenCalledTimes(1);
 });
 
+test.each(hosts)('%s preserves diagram layout across streaming updates and resets omitted options', async (_, Component) => {
+  const update = async props => {
+    await render(props, undefined, Component);
+    return renderer.root.findByType(Renderer).props.config;
+  };
+  const defaults = await update({ markdown: 'A' });
+  const layout = { diagramHeight: 300, diagramAlign: 'center' };
+  const configured = await update({ markdown: 'AB', ...layout });
+  expect(configured.diagram).toEqual({ ...defaults.diagram, height: 300, align: 'center' });
+  expect(configured.diagram.defaultCache).toEqual({ maxSize: 256 });
+  expect(await update({ markdown: 'ABC', ...layout })).toBe(configured);
+  const aligned = await update({ markdown: 'ABC', diagramAlign: 'right' });
+  expect(aligned.diagram.height).toBeUndefined();
+  expect(aligned.diagram.align).toBe('right');
+  const fixed = await update({ markdown: 'ABC', diagramHeight: 200 });
+  expect(fixed.diagram.height).toBe(200);
+  expect(fixed.diagram.align).toBeUndefined();
+  expect(await update({ markdown: 'ABC' })).toBe(defaults);
+});
+
 test('Windows preserves padding and leaves text line heights to Supramark', async () => {
   await act(async () => {
     renderer = create(<WindowsSupramark markdown="Inline $x$" paddingHorizontal={12} />);
@@ -137,6 +157,11 @@ test.each(hosts)('%s rejects invalid options before rendering Markdown', async (
   for (const [options, message] of [
     [{ sourceState: 'pending' }, 'Invalid Markdown source state.'],
     [{ paddingHorizontal: -1 }, 'Invalid Markdown padding.'],
+    [{ diagramHeight: 0 }, 'Invalid diagram height.'],
+    [{ diagramHeight: -1 }, 'Invalid diagram height.'],
+    [{ diagramHeight: Infinity }, 'Invalid diagram height.'],
+    [{ diagramHeight: '300' }, 'Invalid diagram height.'],
+    [{ diagramAlign: 'start' }, 'Invalid diagram alignment.'],
     [{ variant: 'unknown' }, 'Invalid Markdown variant.'],
   ]) {
     await render({ markdown: 'Hello', ...options }, undefined, Component);
@@ -340,4 +365,14 @@ test.each(['light', 'dark'])('HTML card shows a compact %s label and opens only 
   expect(onOpenHtmlPage).not.toHaveBeenCalled();
   await untitled.props.onPress();
   expect(onOpenHtmlPage.mock.calls).toEqual([[{ title: '', html: '<p>other</p>' }]]);
+});
+
+test('unrelated history updates leave an unchanged document mounted without rendering it again', async () => {
+  const history = { markdown: 'Saved answer', sourceState: 'complete', theme: 'light' };
+  await render(history);
+  const first = renderer.root.findByType(Renderer).props;
+  await render({ ...history });
+  expect(renderer.root.findByType(Renderer).props).toBe(first);
+  await render({ ...history, theme: 'dark' });
+  expect(renderer.root.findByType(Renderer).props.theme).toBe('dark');
 });

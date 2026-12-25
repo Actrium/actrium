@@ -6,7 +6,7 @@
  * RendererGuestModule. This component verifies the signed v1 capability
  * manifest again and exposes the same Host contract used by macOS.
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppRegistry,
   BackHandler,
@@ -27,7 +27,7 @@ import { ActrDiscoveryPage } from './actrium-runtime/src/system-apps/ActrDiscove
 import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
 import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-host/service-events';
-import { createGuestMenuComponents } from './actrium-runtime/src/runtime-host/guest-menu';
+import { createGuestMenuComponents, createGuestSurfaceView } from './actrium-runtime/src/runtime-host/guest-menu';
 import { NativeServiceStreams } from './actrium-runtime/src/runtime-host/service-streams';
 import { GuestTTS } from './actrium-runtime/src/runtime-host/guest-tts';
 import { Svg } from './actrium-runtime/src/runtime-host/guest-svg-renderer.rnsvg';
@@ -42,7 +42,6 @@ import { createFilePreviewRequests } from './actrium-runtime/src/runtime-host/im
 import { RecoverableScrollView, ScrollRecoveryProvider } from './actrium-runtime/src/runtime-host/scroll-recovery';
 
 const { RendererGuestModule, KeelSandboxNative } = NativeModules;
-const guestInitialProps = { platformOS: Platform.OS };
 // Selection copy is user-initiated Host UI, matching the macOS document menu;
 // it does not require the Guest to declare the programmatic clipboard module.
 const writeSelectedText = (text) => Clipboard.setString(text);
@@ -211,6 +210,7 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
           console.warn('[ActriumGuestHost] Tab title update failed', error);
         });
       },
+      setActiveTopology: (edges) => invoke('host:tab', 'setActiveTopology', { edges }),
       localStorage: (operation, input) => invoke('host:local-storage', operation, input),
       pickFiles: (input) => invoke('host:file-import', 'pick', input),
       readFile: (input) => invoke('host:file-import', 'read', input),
@@ -279,6 +279,8 @@ function GuestButton({
   );
 }
 
+const GuestSurfaceView = createGuestSurfaceView(DefaultComponents.View);
+
 function registeredComponents(manifest, tabId) {
   // Android ties popup validity to the committed ReactRootView, not a numeric reload key.
   const menus = createGuestMenuComponents(
@@ -288,7 +290,7 @@ function registeredComponents(manifest, tabId) {
     NativeModules.GuestMenu,
   );
   const available = {
-    View: DefaultComponents.View,
+    View: GuestSurfaceView,
     Text: DefaultComponents.Text,
     ScrollView: RecoverableScrollView,
     TextInput: GuestTextInput,
@@ -427,6 +429,17 @@ function ActriumGuestHost({ tabId, frontRevision }) {
   const [error, setError] = useState(null);
   const [preview, setPreview] = useState(null);
   const [previewRequests] = useState(createFilePreviewRequests);
+  const colorScheme = useColorScheme();
+  // Guests resolve "Follow System" from their config (`config.colorScheme`).
+  // Capture the launch scheme once for loadBundle; later changes are pushed
+  // into the live Engine so the Guest never remounts and loses state.
+  const initialGuestPropsRef = useRef(null);
+  if (initialGuestPropsRef.current === null) {
+    initialGuestPropsRef.current = {
+      platformOS: Platform.OS,
+      ...(colorScheme ? { colorScheme } : {}),
+    };
+  }
 
   const verification = useMemo(() => {
     if (!source || !profile) return null;
@@ -525,6 +538,11 @@ function ActriumGuestHost({ tabId, frontRevision }) {
 
   useEffect(() => () => engineBundle?.cleanup(), [engineBundle]);
 
+  useEffect(() => {
+    if (!engineBundle || !colorScheme) return;
+    engineBundle.engine.updateConfig({ colorScheme });
+  }, [engineBundle, colorScheme]);
+
   const reportViewState = useCallback((state) => {
     if (!RendererGuestModule) return;
     void RendererGuestModule.reportViewState(tabId, frontRevision, JSON.stringify(state))
@@ -604,7 +622,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
           <EngineView
             engine={engineBundle.engine}
             source={source}
-            initialProps={guestInitialProps}
+            initialProps={initialGuestPropsRef.current}
             style={styles.blank}
             onLoad={() => console.log('[ActriumGuestHost] guest loaded')}
             onError={(e) => setError(String(e))}

@@ -63,6 +63,79 @@ struct RendererMouseTrackingRegression {
         checkHoverTransitions()
         checkScrollbarTracking(.legacy)
         checkScrollbarTracking(.overlay)
+        checkScrollFrames()
+        checkScrollMerging()
+        checkScrollMergingStopsAtTargetChange()
+    }
+
+    @MainActor
+    private static func checkScrollMergingStopsAtTargetChange() {
+        let step: RendererScrollFrames.Event = (.zero, NSPoint(x: 0, y: -5))
+        for count in [2, 3] {
+            var pending = ArraySlice(Array(repeating: step, count: count - 1))
+            let delta = RendererScrollFrames.mergedDelta(step, pending: &pending) { $0.y >= -5 }
+            precondition(delta == step.delta, "Do not merge across a nested scroll target")
+            precondition(pending.count == count - 1, "Leave rejected moves for the next hit test")
+        }
+
+        var pending: ArraySlice<RendererScrollFrames.Event> = [step, step]
+        var checked: [CGFloat] = []
+        let delta = RendererScrollFrames.mergedDelta(step, pending: &pending) {
+            checked.append($0.y)
+            return $0.y >= -10
+        }
+        precondition(checked == [-5, -10, -15], "Check each projected position once")
+        precondition(delta.y == -10 && pending.count == 1)
+    }
+
+    @MainActor
+    private static func checkScrollMerging() {
+        let p = NSPoint(x: 10, y: 20)
+        let other = NSPoint(x: 11, y: 20)
+        var pending: ArraySlice<RendererScrollFrames.Event> = [
+            (p, NSPoint(x: 0, y: -2)), (p, NSPoint(x: 0, y: -3)),
+            (p, NSPoint(x: 0, y: 4)), (other, NSPoint(x: 0, y: 2)),
+            (other, NSPoint(x: 0, y: 1)), (other, NSPoint(x: 0.5, y: 1)),
+            (other, NSPoint(x: 5, y: 0)), (other, NSPoint(x: 2, y: 0)),
+            (other, NSPoint(x: 0.5, y: 0)), (other, NSPoint(x: 0.5, y: 0))
+        ]
+        func next(_ sameTarget: Bool = true) -> NSPoint {
+            let first = pending.removeFirst()
+            return RendererScrollFrames.mergedDelta(first, pending: &pending) { _ in sameTarget }
+        }
+        precondition(next() == NSPoint(x: 0, y: -5))
+        precondition(next() == NSPoint(x: 0, y: 4))
+        precondition(next(false) == NSPoint(x: 0, y: 2))
+        precondition(next() == NSPoint(x: 0, y: 1))
+        precondition(next() == NSPoint(x: 0.5, y: 1))
+        precondition(next() == NSPoint(x: 7, y: 0))
+        precondition(next() == NSPoint(x: 0.5, y: 0))
+        precondition(next() == NSPoint(x: 0.5, y: 0))
+        precondition(pending.isEmpty)
+    }
+
+    @MainActor
+    private static func checkScrollFrames() {
+        _ = NSApplication.shared
+        guard NSScreen.main != nil else { return }
+        var frames: [[CGFloat]] = []
+        let scroll = RendererScrollFrames { events in
+            frames.append(events.map { $0.delta.y })
+        }
+        for y: CGFloat in [-20, -10, 5] {
+            scroll.enqueue(at: .zero, delta: NSPoint(x: 0, y: y))
+        }
+        precondition(frames.isEmpty)
+        scroll.drain()
+        scroll.drain()
+        precondition(frames == [[-20, -10, 5]], "Preserve reversals at the scroll limit")
+        scroll.enqueue(at: .zero, delta: NSPoint(x: 0, y: 7))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        precondition(frames.last == [7], "Deliver the final wheel event without another input")
+        scroll.enqueue(at: .zero, delta: NSPoint(x: 0, y: 10))
+        scroll.cancel()
+        scroll.drain()
+        precondition(frames.count == 2)
     }
 
     @MainActor

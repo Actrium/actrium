@@ -3,6 +3,7 @@ import { effectiveHealth, type AssuranceStatus, type Health, type NodeHealth } f
 type ProfilePackage = {
   reference: string;
   actrType: string;
+  displayName?: string;
   dependencies: { alias: string; targetPackage: string }[];
 };
 
@@ -18,7 +19,13 @@ export type DiscoveryConnection = { frontId: string; serviceId: string; kind: 'a
 
 export type DiscoverySnapshot = {
   realm: string;
-  app?: { displayName?: string; providerId?: string; profileSequence?: string; verifierUrl?: string | null };
+  app?: {
+    displayName?: string;
+    applicationTemplateId?: string;
+    providerId?: string;
+    profileSequence?: string;
+    verifierUrl?: string | null;
+  };
   discoveryId?: string;
   frontPackage: string;
   primaryPackage: string;

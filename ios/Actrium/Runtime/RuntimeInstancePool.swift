@@ -50,10 +50,12 @@ final class RuntimeInstancePool: ObservableObject {
     private var lastUsed: [String: Date] = [:]
     private let maxContentInstances: Int
     private var memoryWarningObserver: NSObjectProtocol?
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     private var watchdogWorkItems: [String: DispatchWorkItem] = [:]
     private let schedulesWatchdogs: Bool
     private let nowProvider: () -> TimeInterval
+    private(set) var isWatchdogSuspended: Bool
 
     /// Monotonically increasing rebuild tokens keyed by canonical fingerprint.
     /// A timeout changes only the affected fingerprint's token.
@@ -64,12 +66,21 @@ final class RuntimeInstancePool: ObservableObject {
     init(
         maxContentInstances: Int = RuntimeInstancePool.defaultMaxContentInstances,
         observeMemoryWarnings: Bool = true,
+        observeApplicationLifecycle: Bool = true,
+        initiallySuspended: Bool? = nil,
         scheduleWatchdogs: Bool = true,
         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         self.maxContentInstances = maxContentInstances
         self.schedulesWatchdogs = scheduleWatchdogs
         self.nowProvider = now
+        if let initiallySuspended {
+            self.isWatchdogSuspended = initiallySuspended
+        } else if observeApplicationLifecycle {
+            self.isWatchdogSuspended = Self.isApplicationCurrentlyInactive()
+        } else {
+            self.isWatchdogSuspended = false
+        }
         if observeMemoryWarnings {
             memoryWarningObserver = NotificationCenter.default.addObserver(
                 forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -79,13 +90,47 @@ final class RuntimeInstancePool: ObservableObject {
                 self?.evictAllIdleInstances(reason: "memory warning")
             }
         }
+        if observeApplicationLifecycle {
+            let center = NotificationCenter.default
+            for name in [
+                UIApplication.willResignActiveNotification,
+                UIApplication.didEnterBackgroundNotification
+            ] {
+                lifecycleObservers.append(
+                    center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                        self?.suspendWatchdogs()
+                    }
+                )
+            }
+            lifecycleObservers.append(
+                center.addObserver(
+                    forName: UIApplication.didBecomeActiveNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    self?.resumeWatchdogs()
+                }
+            )
+        }
     }
 
     deinit {
         if let memoryWarningObserver {
             NotificationCenter.default.removeObserver(memoryWarningObserver)
         }
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
         watchdogWorkItems.values.forEach { $0.cancel() }
+    }
+
+    private static func isApplicationCurrentlyInactive() -> Bool {
+        if Thread.isMainThread {
+            return UIApplication.shared.applicationState != .active
+        }
+        return DispatchQueue.main.sync {
+            UIApplication.shared.applicationState != .active
+        }
     }
 
     /// System pages share one instance regardless of the concrete page type.
@@ -208,9 +253,31 @@ final class RuntimeInstancePool: ObservableObject {
         scheduleWatchdog(for: canonical, instance: instance)
     }
 
+    /// Pauses watchdog evaluation while the app is inactive or backgrounded,
+    /// matching React Native's `RCTTiming` which stops JS `setInterval` timers
+    /// whenever `UIApplication` leaves `.active`.
+    func suspendWatchdogs() {
+        guard !isWatchdogSuspended else { return }
+        isWatchdogSuspended = true
+        watchdogWorkItems.values.forEach { $0.cancel() }
+        watchdogWorkItems.removeAll()
+    }
+
+    /// Re-arms watchdog deadlines from `uptime` once the app becomes active again.
+    func resumeWatchdogs(at uptime: TimeInterval? = nil) {
+        guard isWatchdogSuspended else { return }
+        let resumeUptime = uptime ?? nowProvider()
+        isWatchdogSuspended = false
+        for (canonical, instance) in instances {
+            instance.resetWatchdogDeadline(from: resumeUptime)
+            scheduleWatchdog(for: canonical, instance: instance)
+        }
+    }
+
     /// Deadline evaluation is independent from GCD scheduling so tests can
     /// advance monotonic time without sleeping.
     func checkWatchdogs(now uptime: TimeInterval) {
+        guard !isWatchdogSuspended else { return }
         for (canonical, instance) in Array(instances)
         where instance.watchdogDeadlineUptime <= uptime {
             guard instances[canonical] === instance else { continue }
@@ -225,7 +292,7 @@ final class RuntimeInstancePool: ObservableObject {
     }
 
     private func scheduleWatchdog(for canonical: String, instance: RuntimeInstance) {
-        guard schedulesWatchdogs, instances[canonical] === instance else { return }
+        guard schedulesWatchdogs, !isWatchdogSuspended, instances[canonical] === instance else { return }
         watchdogWorkItems.removeValue(forKey: canonical)?.cancel()
 
         let delay = max(0, instance.watchdogDeadlineUptime - nowProvider())

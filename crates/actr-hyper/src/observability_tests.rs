@@ -1648,54 +1648,147 @@ async fn profile_http_exporter_accepts_max_length_base_endpoint_across_logs_trac
     let tls_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tls_addr = tls_listener.local_addr().unwrap();
 
+    #[derive(Debug)]
+    struct CheckedLogExporter {
+        inner: opentelemetry_otlp::LogExporter,
+        outcomes: Arc<Mutex<Vec<Result<(), String>>>>,
+    }
+
+    impl opentelemetry_sdk::logs::LogExporter for CheckedLogExporter {
+        async fn export(
+            &self,
+            batch: opentelemetry_sdk::logs::LogBatch<'_>,
+        ) -> opentelemetry_sdk::error::OTelSdkResult {
+            let res = self.inner.export(batch).await;
+            self.outcomes
+                .lock()
+                .unwrap()
+                .push(res.as_ref().copied().map_err(|e| format!("{e:?}")));
+            res
+        }
+    }
+
+    #[derive(Debug)]
+    struct CheckedSpanExporter {
+        inner: opentelemetry_otlp::SpanExporter,
+        outcomes: Arc<Mutex<Vec<Result<(), String>>>>,
+    }
+
+    impl opentelemetry_sdk::trace::SpanExporter for CheckedSpanExporter {
+        async fn export(
+            &self,
+            batch: Vec<opentelemetry_sdk::trace::SpanData>,
+        ) -> opentelemetry_sdk::error::OTelSdkResult {
+            let res = self.inner.export(batch).await;
+            self.outcomes
+                .lock()
+                .unwrap()
+                .push(res.as_ref().copied().map_err(|e| format!("{e:?}")));
+            res
+        }
+    }
+
+    #[derive(Debug)]
+    struct CheckedMetricExporter {
+        inner: opentelemetry_otlp::MetricExporter,
+        outcomes: Arc<Mutex<Vec<Result<(), String>>>>,
+    }
+
+    impl opentelemetry_sdk::metrics::exporter::PushMetricExporter for CheckedMetricExporter {
+        async fn export(
+            &self,
+            metrics: &opentelemetry_sdk::metrics::data::ResourceMetrics,
+        ) -> opentelemetry_sdk::error::OTelSdkResult {
+            let res = self.inner.export(metrics).await;
+            self.outcomes
+                .lock()
+                .unwrap()
+                .push(res.as_ref().copied().map_err(|e| format!("{e:?}")));
+            res
+        }
+
+        fn force_flush(&self) -> opentelemetry_sdk::error::OTelSdkResult {
+            self.inner.force_flush()
+        }
+
+        fn shutdown_with_timeout(
+            &self,
+            timeout: std::time::Duration,
+        ) -> opentelemetry_sdk::error::OTelSdkResult {
+            self.inner.shutdown_with_timeout(timeout)
+        }
+
+        fn temporality(&self) -> opentelemetry_sdk::metrics::Temporality {
+            self.inner.temporality()
+        }
+    }
+
     let received_paths = Arc::new(Mutex::new(Vec::<String>::new()));
     let received_paths_srv = Arc::clone(&received_paths);
     let expected_requests = 6usize; // 3 signals * 2 boundary configurations
     let handled = Arc::new(AtomicUsize::new(0));
     let handled_srv = Arc::clone(&handled);
+    let all_done = Arc::new(tokio::sync::Notify::new());
+    let all_done_srv = Arc::clone(&all_done);
     let tls_server_task = tokio::spawn(async move {
-        while handled_srv.load(Ordering::SeqCst) < expected_requests {
-            let (tcp, _) = tls_listener.accept().await.unwrap();
-            let mut tls = tls_acceptor.accept(tcp).await.unwrap();
-            let mut raw = Vec::with_capacity(4096);
-            let mut chunk = [0u8; 2048];
-            let header_end = loop {
-                let n = tls.read(&mut chunk).await.unwrap();
-                assert!(n > 0, "unexpected EOF before HTTP headers");
-                raw.extend_from_slice(&chunk[..n]);
-                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                    break pos + 4;
-                }
+        loop {
+            let (tcp, _) = match tls_listener.accept().await {
+                Ok(conn) => conn,
+                Err(_) => break,
             };
-            let req_head = String::from_utf8_lossy(&raw[..header_end]);
-            let mut content_len = 0usize;
-            for (idx, line) in req_head.lines().enumerate() {
-                if idx == 0 {
-                    let parts: Vec<&str> = line.split_whitespace().collect();
-                    if parts.len() >= 2 {
-                        received_paths_srv
-                            .lock()
-                            .unwrap()
-                            .push(parts[1].to_string());
+            let acceptor = tls_acceptor.clone();
+            let paths = Arc::clone(&received_paths_srv);
+            let count = Arc::clone(&handled_srv);
+            let done = Arc::clone(&all_done_srv);
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let mut raw = Vec::with_capacity(4096);
+                let mut chunk = [0u8; 2048];
+                let header_end = loop {
+                    let Ok(n) = tls.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
                     }
-                } else if let Some((name, val)) = line.split_once(':')
-                    && name.trim().eq_ignore_ascii_case("content-length")
-                {
-                    content_len = val.trim().parse().unwrap_or(0);
+                    raw.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let req_head = String::from_utf8_lossy(&raw[..header_end]);
+                let mut content_len = 0usize;
+                for (idx, line) in req_head.lines().enumerate() {
+                    if idx == 0 {
+                        let parts: Vec<&str> = line.split_whitespace().collect();
+                        if parts.len() >= 2 {
+                            paths.lock().unwrap().push(parts[1].to_string());
+                        }
+                    } else if let Some((name, val)) = line.split_once(':')
+                        && name.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = val.trim().parse().unwrap_or(0);
+                    }
                 }
-            }
-            while raw.len() < header_end + content_len {
-                let n = tls.read(&mut chunk).await.unwrap();
-                if n == 0 {
-                    break;
+                while raw.len() < header_end + content_len {
+                    let Ok(n) = tls.read(&mut chunk).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
                 }
-                raw.extend_from_slice(&chunk[..n]);
-            }
-            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                .await
-                .unwrap();
-            let _ = tls.shutdown().await;
-            handled_srv.fetch_add(1, Ordering::SeqCst);
+                let _ = tls
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                let _ = tls.shutdown().await;
+                if count.fetch_add(1, Ordering::SeqCst) + 1 >= expected_requests {
+                    done.notify_waiters();
+                }
+            });
         }
     });
 
@@ -1742,6 +1835,7 @@ async fn profile_http_exporter_accepts_max_length_base_endpoint_across_logs_trac
             .expect("build OTLP HTTP client for boundary endpoint");
 
         // Export 1: Logs
+        let log_outcomes = Arc::new(Mutex::new(Vec::new()));
         let log_exporter = opentelemetry_otlp::LogExporter::builder()
             .with_http()
             .with_http_client(client.clone())
@@ -1749,7 +1843,10 @@ async fn profile_http_exporter_accepts_max_length_base_endpoint_across_logs_trac
             .build()
             .expect("build OTLP HTTP log exporter");
         let logger_provider = SdkLoggerProvider::builder()
-            .with_simple_exporter(log_exporter)
+            .with_simple_exporter(CheckedLogExporter {
+                inner: log_exporter,
+                outcomes: Arc::clone(&log_outcomes),
+            })
             .build();
         {
             use opentelemetry::logs::{LogRecord as _, Logger as _, LoggerProvider as _, Severity};
@@ -1761,9 +1858,15 @@ async fn profile_http_exporter_accepts_max_length_base_endpoint_across_logs_trac
         }
         logger_provider
             .shutdown()
-            .expect("logs export succeeds at boundary URL length");
+            .expect("logs shutdown succeeds at boundary URL length");
+        assert_eq!(
+            *log_outcomes.lock().unwrap(),
+            vec![Ok(())],
+            "logs OTLP HTTP export must succeed at boundary URL length"
+        );
 
         // Export 2: Traces
+        let span_outcomes = Arc::new(Mutex::new(Vec::new()));
         let span_exporter = opentelemetry_otlp::SpanExporter::builder()
             .with_http()
             .with_http_client(client.clone())
@@ -1771,7 +1874,10 @@ async fn profile_http_exporter_accepts_max_length_base_endpoint_across_logs_trac
             .build()
             .expect("build OTLP HTTP span exporter");
         let tracer_provider = SdkTracerProvider::builder()
-            .with_simple_exporter(span_exporter)
+            .with_simple_exporter(CheckedSpanExporter {
+                inner: span_exporter,
+                outcomes: Arc::clone(&span_outcomes),
+            })
             .build();
         {
             let tracer = tracer_provider.tracer("boundary-test");
@@ -1780,16 +1886,26 @@ async fn profile_http_exporter_accepts_max_length_base_endpoint_across_logs_trac
         }
         tracer_provider
             .shutdown()
-            .expect("traces export succeeds when signal URL exceeds 512 bytes");
+            .expect("traces shutdown succeeds when signal URL exceeds 512 bytes");
+        assert_eq!(
+            *span_outcomes.lock().unwrap(),
+            vec![Ok(())],
+            "traces OTLP HTTP export must succeed when signal URL exceeds 512 bytes"
+        );
 
         // Export 3: Metrics
+        let metric_outcomes = Arc::new(Mutex::new(Vec::new()));
         let metric_exporter = opentelemetry_otlp::MetricExporter::builder()
             .with_http()
             .with_http_client(client)
             .with_endpoint(metrics_endpoint)
             .build()
             .expect("build OTLP HTTP metric exporter");
-        let reader = opentelemetry_sdk::metrics::PeriodicReader::builder(metric_exporter).build();
+        let reader = opentelemetry_sdk::metrics::PeriodicReader::builder(CheckedMetricExporter {
+            inner: metric_exporter,
+            outcomes: Arc::clone(&metric_outcomes),
+        })
+        .build();
         let meter_provider = SdkMeterProvider::builder().with_reader(reader).build();
         let counter = meter_provider
             .meter("boundary-test")
@@ -1802,24 +1918,43 @@ async fn profile_http_exporter_accepts_max_length_base_endpoint_across_logs_trac
         meter_provider
             .shutdown()
             .expect("metrics shutdown succeeds");
+        {
+            let outcomes = metric_outcomes.lock().unwrap();
+            assert!(
+                !outcomes.is_empty() && outcomes.iter().all(Result::is_ok),
+                "metrics OTLP HTTP export must succeed when signal URL exceeds 512 bytes: {outcomes:?}"
+            );
+        }
     }
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), tls_server_task)
-        .await
-        .expect("TLS collector received all 6 signal exports")
-        .unwrap();
+    if handled.load(Ordering::SeqCst) < expected_requests {
+        tokio::time::timeout(std::time::Duration::from_secs(5), all_done.notified())
+            .await
+            .expect("TLS collector received all signal exports");
+    }
+    tls_server_task.abort();
 
     let paths = received_paths.lock().unwrap();
-    assert_eq!(paths.len(), 6);
     assert_eq!(paths.iter().filter(|p| p.ends_with("/v1/logs")).count(), 2);
     assert_eq!(
         paths.iter().filter(|p| p.ends_with("/v1/traces")).count(),
         2
     );
-    assert_eq!(
-        paths.iter().filter(|p| p.ends_with("/v1/metrics")).count(),
-        2
+    assert!(
+        paths.iter().filter(|p| p.ends_with("/v1/metrics")).count() >= 2,
+        "expected at least 2 /v1/metrics exports (cumulative reader exports on flush and shutdown), got: {paths:?}"
     );
+    for configured_len in [509usize, 512usize] {
+        let pad = "x".repeat(configured_len - otlp_prefix.len());
+        for suffix in ["/v1/logs", "/v1/traces", "/v1/metrics"] {
+            let expected_path = format!("/{pad}{suffix}");
+            assert!(
+                paths.contains(&expected_path),
+                "missing expected signal path ({} bytes) for configured_len={configured_len}",
+                expected_path.len()
+            );
+        }
+    }
 }
 
 #[cfg(all(feature = "opentelemetry", feature = "test-utils"))]

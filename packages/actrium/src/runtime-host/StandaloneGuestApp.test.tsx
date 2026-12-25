@@ -9,6 +9,7 @@ type EngineInstance = {
   updateCalls: Record<string, unknown>[];
   destroyed: boolean;
   config: Record<string, unknown>;
+  registered: Record<string, React.ComponentType<Record<string, unknown>>>;
 };
 
 const flattenStyle = (style: unknown): Style => {
@@ -41,12 +42,15 @@ class FakeEngine {
   updateCalls: Record<string, unknown>[] = [];
   destroyed = false;
   config: Record<string, unknown> = {};
+  registered: Record<string, React.ComponentType<Record<string, unknown>>> = {};
 
   constructor() {
     engines.push(this as unknown as EngineInstance);
   }
 
-  register() {}
+  register(components: Record<string, React.ComponentType<Record<string, unknown>>>) {
+    this.registered = { ...this.registered, ...components };
+  }
 
   createReceiver() {}
 
@@ -83,6 +87,7 @@ const selectPlatform = (options: { ios?: unknown; default?: unknown }) =>
   options.ios ?? options.default;
 const platformColor = (name: string) => name;
 const createStyles = <T,>(styles: T) => styles;
+let currentColorScheme: 'light' | 'dark' | null = 'light';
 
 mock.module('react-native', () => ({
   Platform: { OS: 'ios', select: selectPlatform },
@@ -95,7 +100,7 @@ mock.module('react-native', () => ({
     flatten: flattenStyle,
     hairlineWidth: 1,
   },
-  useColorScheme: () => 'light',
+  useColorScheme: () => currentColorScheme,
   ActivityIndicator: 'activity-indicator',
   Image: 'image',
   Pressable: 'pressable',
@@ -127,6 +132,7 @@ mock.module('keel/host/preset', () => ({
 
 fakeEngineActive = true;
 const { StandaloneGuestApp, GuestOverlayLayer } = await import('./StandaloneGuestApp');
+const { createGuestMenuComponents } = await import('./guest-menu');
 const { AttachmentPreview } = await import('./AttachmentPreview');
 
 const { create } = require('react-test-renderer') as {
@@ -196,6 +202,7 @@ afterEach(() => {
   }
   engines.length = 0;
   renderedContent = null;
+  currentColorScheme = 'light';
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
 });
 
@@ -403,4 +410,80 @@ test('a Guest handling vertical insets keeps only horizontal Host padding', asyn
   const root = guest.root.findByProps({ testID: 'guest-root' });
   expect(resolvedPadding(root.parent?.props.style)).toEqual({ top: 0, bottom: 0, left: 12, right: 8 });
   expect(engines[0]!.loadCalls[0]).toMatchObject({ contentInsets: { top: 59, bottom: 94 } });
+});
+
+test('loads Guest bundle with dark colorScheme when Host is in dark mode', async () => {
+  currentColorScheme = 'dark';
+  const guestRoot = React.createElement('view', { testID: 'guest-root', style: { flex: 1 } });
+  await renderGuest({ top: 0, bottom: 0 }, guestRoot);
+
+  expect(engines).toHaveLength(1);
+  expect(engines[0]!.loadCalls[0]).toMatchObject({ colorScheme: 'dark' });
+  expect(engines[0]!.config.colorScheme).toBe('dark');
+});
+
+test('colorScheme updates push into the live Engine without destroying Guest state', async () => {
+  currentColorScheme = 'light';
+  function DraftInput() {
+    const [value, setValue] = React.useState('');
+    return React.createElement('text-input', {
+      testID: 'guest-input',
+      value,
+      onChangeText: setValue,
+    });
+  }
+  const guestRoot = React.createElement(
+    'view',
+    { testID: 'guest-root', style: { flex: 1 } },
+    React.createElement(DraftInput),
+  );
+  const guest = await renderGuest({ top: 0, bottom: 0 }, guestRoot);
+  const engine = engines[0]!;
+  expect(engine.loadCalls[0]).toMatchObject({ colorScheme: 'light' });
+
+  const input = guest.root.findByProps({ testID: 'guest-input' });
+  act(() => {
+    (input.props.onChangeText as (value: string) => void)('keep draft across theme toggle');
+  });
+
+  currentColorScheme = 'dark';
+  await act(async () => {
+    guest.update(
+      <StandaloneGuestApp
+        tab={tab}
+        containerWidth={390}
+        containerHeight={844}
+        safeAreaInsets={{ top: 0, bottom: 0 }}
+      />,
+    );
+  });
+
+  expect(engines).toHaveLength(1);
+  expect(engine.loadCalls).toHaveLength(1);
+  expect(engine.destroyed).toBe(false);
+  expect(engine.updateCalls).toContainEqual({ colorScheme: 'dark' });
+  expect(engine.config.colorScheme).toBe('dark');
+  expect(guest.root.findByProps({ testID: 'guest-input' }).props.value).toBe('keep draft across theme toggle');
+});
+
+test('Select inside StandaloneGuestApp matches the Guest root background when Guest overrides Host colorScheme', async () => {
+  currentColorScheme = 'dark';
+  const menus = createGuestMenuComponents('tab-safe-area', 1, () => {}, {
+    show: async () => null,
+  })!;
+  const guestRoot = React.createElement(
+    'view',
+    { testID: 'guest-root', style: { flex: 1, backgroundColor: '#ffffff' } },
+    React.createElement(menus.Select, {
+      testID: 'guest-select',
+      options: [{ value: 'zh', label: 'Chinese' }],
+      value: 'zh',
+      onValueChange: () => {},
+    }),
+  );
+
+  const guest = await renderGuest({ top: 0, bottom: 0 }, guestRoot);
+  const pressables = guest.root.findAllByProps({ testID: 'guest-select', accessibilityRole: 'combobox' });
+  expect(pressables).toHaveLength(1);
+  expect(flattenStyle(pressables[0]!.props.style).backgroundColor).toBe('#f1f3f5');
 });

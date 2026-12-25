@@ -31,6 +31,8 @@ internal static partial class Program
             throw new InvalidOperationException("The failed tab did not retain its navigation and selection.");
         var error = (Control)Value(failed, "InitializationError")!;
         VerifyFailureAppearance(form, failed, background, error);
+        if (!ReloadButton(form).Enabled)
+            throw new InvalidOperationException("Reload was disabled for a failed tab with a pending file address.");
         var retry = error.Controls.OfType<Button>().Single();
         if (!retry.Visible)
             throw new InvalidOperationException("Retry was not visible on the selected tab.");
@@ -123,6 +125,8 @@ internal static partial class Program
         var start = (Control)type.GetField("startPage", PrivateInstance)!.GetValue(form)!;
         if (!start.Visible || Value(tab, "InitializationError") is not Control { Visible: false })
             throw new InvalidOperationException("A failed start-page controller covered the native start page.");
+        if (ReloadButton(form).Enabled)
+            throw new InvalidOperationException("A blank start page enabled reload after initialization failed.");
         await NavigateAfterFailureAsync(form, tab, page);
         Console.WriteLine("[ok] A failed start-page controller can navigate without an extra retry");
     }

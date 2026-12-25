@@ -8,7 +8,12 @@ import { DocumentSelectionContext, useCopyCode } from './DocumentSelectionSurfac
 import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
 
-const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
+// Keep adjacent history windows warm while retaining the renderer's byte limit.
+const defaultConfig = {
+  options: { cache: true },
+  diagram: { defaultCache: { maxSize: 256 } },
+  features: [{ id: '@supramark/feature-math', enabled: true }],
+};
 const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 
 function useMarkdownSelection() {
@@ -39,12 +44,20 @@ function useMarkdownSelection() {
 }
 
 function MarkdownDocument({
-  createMessageScheduler, markdown, sourceState, theme, paddingHorizontal, onOpenHtmlPage, onPreviewError,
+  createMessageScheduler, markdown, sourceState, theme, paddingHorizontal, diagramHeight, diagramAlign,
+  onOpenHtmlPage, onPreviewError,
 }) {
   const selection = useMarkdownSelection();
   const onCopyCode = useCopyCode();
   const openPage = useHtmlPageHandler(onOpenHtmlPage);
   const scheduleDocumentParse = useMemo(createMessageScheduler, [createMessageScheduler]);
+  const config = useMemo(() => {
+    if (diagramHeight === undefined && diagramAlign === undefined) return defaultConfig;
+    return {
+      ...defaultConfig,
+      diagram: { ...defaultConfig.diagram, height: diagramHeight, align: diagramAlign },
+    };
+  }, [diagramHeight, diagramAlign]);
   const styles = useMemo(() => (
     paddingHorizontal === undefined ? undefined : { root: { paddingHorizontal } }
   ), [paddingHorizontal]);
@@ -56,7 +69,7 @@ function MarkdownDocument({
 
 export function GuestMarkdown({
   createMessageScheduler = createIndependentMessageScheduler,
-  markdown, sourceState = 'streaming', theme, paddingHorizontal, variant,
+  markdown, sourceState = 'streaming', theme, paddingHorizontal, diagramHeight, diagramAlign, variant,
   onOpenHtmlPage, onPreviewError,
 }) {
   if (typeof markdown !== 'string' || (variant !== 'error' && markdown.length > 64 * 1024)) {
@@ -68,6 +81,12 @@ export function GuestMarkdown({
   if (paddingHorizontal !== undefined && (!Number.isFinite(paddingHorizontal) || paddingHorizontal < 0)) {
     return <Text>Invalid Markdown padding.</Text>;
   }
+  if (diagramHeight !== undefined && (!Number.isFinite(diagramHeight) || diagramHeight <= 0)) {
+    return <Text>Invalid diagram height.</Text>;
+  }
+  if (diagramAlign !== undefined && !['left', 'center', 'right'].includes(diagramAlign)) {
+    return <Text>Invalid diagram alignment.</Text>;
+  }
   if (variant !== undefined && variant !== 'error') {
     return <Text>Invalid Markdown variant.</Text>;
   }
@@ -78,11 +97,12 @@ export function GuestMarkdown({
     ) : (
       <MarkdownDocument createMessageScheduler={createMessageScheduler} markdown={markdown} sourceState={sourceState}
         theme={dark ? 'dark' : 'light'} paddingHorizontal={paddingHorizontal}
+        diagramHeight={diagramHeight} diagramAlign={diagramAlign}
         onOpenHtmlPage={onOpenHtmlPage} onPreviewError={onPreviewError} />
     )}
   </InitialScrollContent>;
 }
 
-export function Supramark(props) {
+export const Supramark = React.memo(function Supramark(props) {
   return <GuestMarkdown {...props} createMessageScheduler={createIndependentMessageScheduler} />;
-}
+});

@@ -1,8 +1,10 @@
 package io.actrium.app.renderer
 
 import android.app.Service
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.hardware.display.DisplayManager
 import android.os.Bundle
@@ -60,6 +62,23 @@ open class RendererService : Service() {
         removeCallbacks = { call -> mainHandler.removeCallbacks(call) },
         present = { tabId -> surfaceRecovery.forceFrame(tabId) },
     )
+
+    /** A renderer process has no Activity, so RN's Activity-driven
+     *  `onConfigurationChanged` never reaches the Appearance module: JS
+     *  `useColorScheme()` would stay at the launch scheme, and a Guest's
+     *  "Follow System" theme would keep that stale value until relaunch.
+     *  Forward system configuration changes to the React instance instead. */
+    private val configurationCallbacks = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) {
+            val reactHost = (application as? ReactApplication)?.reactNativeHost ?: return
+            if (!reactHost.hasInstance()) return
+            mainHandler.post {
+                reactHost.reactInstanceManager.onConfigurationChanged(application, newConfig)
+            }
+        }
+
+        override fun onLowMemory() = Unit
+    }
 
     @Volatile
     private var host: IRendererHost? = null
@@ -287,8 +306,12 @@ open class RendererService : Service() {
                             // Only the displayed root owns the tab's native
                             // menus. Registering the candidate earlier would
                             // let a discarded refresh displace the still-live
-                            // Guest's registration.
-                            RendererGuestMenus.register(tabId, candidate.view)
+                            // Guest's registration. Menus present through the
+                            // same repaint path as Guest frames; the renderer
+                            // has no Activity to drive vsync on its own.
+                            RendererGuestMenus.register(tabId, candidate.view) {
+                                surfaceRecovery.forceFrame(tabId)
+                            }
                             // The adopted Guest's first frames race the
                             // surface exactly like the first attach does, but
                             // the attach-time fallback (3 s) may already have
@@ -438,6 +461,7 @@ open class RendererService : Service() {
     override fun onCreate() {
         super.onCreate()
         active = this
+        application.registerComponentCallbacks(configurationCallbacks)
         RendererCapabilityDispatcher.setTransport { tabId, frontRevision, requestId, moduleId, method, payloadFd ->
             val currentHost = host ?: throw IllegalStateException("The host callback is not registered")
             currentHost.onCapabilityRequest(tabId, frontRevision, requestId, moduleId, method, payloadFd)
@@ -448,6 +472,7 @@ open class RendererService : Service() {
 
     override fun onDestroy() {
         if (active === this) active = null
+        application.unregisterComponentCallbacks(configurationCallbacks)
         RendererCapabilityDispatcher.setTransport(null)
         mainHandler.post {
             tabs.forEach { (tabId, tab) -> releaseTabSurface(tabId, tab) }

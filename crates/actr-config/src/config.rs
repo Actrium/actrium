@@ -16,6 +16,9 @@ pub struct ManifestConfig {
     /// Package info
     pub package: PackageInfo,
 
+    /// Optional human-readable display name declared in `[package]`.
+    pub display_name: Option<String>,
+
     /// Exported proto files (contents loaded)
     pub exports: Vec<ProtoFile>,
 
@@ -645,6 +648,7 @@ mod tests {
                 authors: vec![],
                 license: None,
             },
+            display_name: None,
             exports: vec![],
             dependencies: vec![
                 Dependency {

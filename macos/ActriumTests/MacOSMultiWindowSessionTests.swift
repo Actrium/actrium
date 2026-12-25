@@ -1,0 +1,298 @@
+import AppKit
+import XCTest
+@testable import Actrium
+
+@MainActor
+final class MacOSMultiWindowSessionTests: XCTestCase {
+
+    private struct RecordedSessionWrite: Equatable {
+        let urls: [String]
+        let activeURL: String?
+    }
+
+    private func makeTempStore() throws -> (store: MacOSWindowSessionStore, dir: URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("actrium-multi-window-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = MacOSWindowSessionStore(
+            fileURL: dir.appendingPathComponent("macos-window-session.json", isDirectory: false)
+        )
+        return (store, dir)
+    }
+
+    private func makeIsolatedAppDelegate(
+        store: MacOSWindowSessionStore,
+        onSaveBrowserSession: @escaping ([Tab], UUID?) -> Void = { _, _ in }
+    ) -> AppDelegate {
+        let appDelegate = AppDelegate()
+        appDelegate.windowSessionStore = store
+        appDelegate.makeBrowserViewModel = {
+            BrowserViewModel(saveBrowserSession: onSaveBrowserSession)
+        }
+        return appDelegate
+    }
+
+    private func makeController(
+        urls: [String],
+        activeIndex: Int = 0,
+        frame: NSRect
+    ) throws -> MainWindowController {
+        let vm = BrowserViewModel(saveBrowserSession: { _, _ in })
+        vm.tabs = try urls.enumerated().map { idx, address in
+            Tab(title: "Tab \(idx)", url: try XCTUnwrap(URL(string: address)))
+        }
+        vm.tabSlotPositions = Dictionary(
+            uniqueKeysWithValues: vm.tabs.enumerated().map { ($1.id, $0) }
+        )
+        vm.currentTabId = vm.tabs[activeIndex].id
+        return MainWindowController(
+            viewModel: vm,
+            historyVM: HistoryViewModel(),
+            bookmarkVM: BookmarkViewModel(),
+            initialFrame: frame
+        )
+    }
+
+    func testQuitRestoresAllOpenWindowsWithTabsAndFrames() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let screenFrame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let frameA = NSRect(x: 60, y: 100, width: 900, height: 700)
+        let frameB = NSRect(x: 980, y: 120, width: 840, height: 680)
+
+        let firstLaunch = makeIsolatedAppDelegate(store: store)
+
+        let winA = try makeController(
+            urls: ["https://one.example/", "https://two.example/"],
+            activeIndex: 1,
+            frame: frameA
+        )
+        let winB = try makeController(
+            urls: ["https://three.example/"],
+            activeIndex: 0,
+            frame: frameB
+        )
+        firstLaunch.registerWindowController(winA)
+        firstLaunch.assignSessionOwnership(to: winB.viewModel, isLaunchRestoreWindow: false)
+        firstLaunch.registerWindowController(winB)
+        firstLaunch.focusedViewModel = winB.viewModel
+
+        // Simulate ⌘Q: applicationShouldTerminate persists all open windows,
+        // and any windowWillClose fired during shutdown must not shrink it.
+        XCTAssertEqual(firstLaunch.applicationShouldTerminate(NSApp), .terminateNow)
+        winB.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: winB.window))
+        winA.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: winA.window))
+
+        // Relaunch into a fresh AppDelegate with an isolated in-memory session recorder
+        // so restoreSessionIfNeeded never writes fixture tabs to BrowserDataRepository.shared.
+        var relaunchWrites: [RecordedSessionWrite] = []
+        let relaunch = makeIsolatedAppDelegate(store: store) { tabs, currentTabId in
+            let activeURL = tabs.first { $0.id == currentTabId }?.url?.absoluteString
+            relaunchWrites.append(
+                RecordedSessionWrite(
+                    urls: tabs.compactMap { $0.url?.absoluteString },
+                    activeURL: activeURL
+                )
+            )
+        }
+        relaunch.restoreLaunchWindowsOrCreateDefault(visibleFrames: [screenFrame], showWindows: false)
+        defer {
+            relaunch.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+
+        XCTAssertEqual(relaunch.activeWindowControllers.count, 2)
+        XCTAssertEqual(
+            relaunchWrites,
+            [
+                RecordedSessionWrite(
+                    urls: ["https://one.example/", "https://two.example/"],
+                    activeURL: "https://two.example/"
+                )
+            ]
+        )
+
+        let restoredA = relaunch.activeWindowControllers[0]
+        XCTAssertEqual(
+            restoredA.viewModel.tabs.compactMap { $0.url?.absoluteString },
+            ["https://one.example/", "https://two.example/"]
+        )
+        XCTAssertEqual(restoredA.viewModel.currentTab?.url?.absoluteString, "https://two.example/")
+        XCTAssertEqual(restoredA.window?.frame, frameA)
+        XCTAssertTrue(restoredA.viewModel.ownsSessionPersistence)
+
+        let restoredB = relaunch.activeWindowControllers[1]
+        XCTAssertEqual(
+            restoredB.viewModel.tabs.compactMap { $0.url?.absoluteString },
+            ["https://three.example/"]
+        )
+        XCTAssertEqual(restoredB.window?.frame, frameB)
+        XCTAssertFalse(restoredB.viewModel.ownsSessionPersistence)
+        XCTAssertTrue(relaunch.focusedViewModel === restoredB.viewModel)
+    }
+
+    func testSettingsFocusAtQuitPreservesLastActiveBrowserWindow() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let screenFrame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let frameA = NSRect(x: 60, y: 100, width: 900, height: 700)
+        let frameB = NSRect(x: 980, y: 120, width: 840, height: 680)
+
+        let firstLaunch = makeIsolatedAppDelegate(store: store)
+        firstLaunch.installWindowFocusObservers()
+
+        let winA = try makeController(urls: ["https://window-a.example/"], frame: frameA)
+        let winB = try makeController(urls: ["https://window-b.example/"], frame: frameB)
+        firstLaunch.registerWindowController(winA)
+        firstLaunch.assignSessionOwnership(to: winB.viewModel, isLaunchRestoreWindow: false)
+        firstLaunch.registerWindowController(winB)
+
+        let windowA = try XCTUnwrap(winA.window)
+        let windowB = try XCTUnwrap(winB.window)
+        let settingsWindow = NSWindow(
+            contentRect: NSRect(x: 400, y: 300, width: 520, height: 420),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: true
+        )
+
+        // Focus A, then focus B, then make Settings key so no browser window is key.
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: windowA)
+        RunLoop.main.run(until: Date())
+        XCTAssertTrue(firstLaunch.focusedViewModel === winA.viewModel)
+
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: windowA)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: windowB)
+        RunLoop.main.run(until: Date())
+        XCTAssertTrue(firstLaunch.focusedViewModel === winB.viewModel)
+        XCTAssertTrue(firstLaunch.lastFocusedBrowserViewModel === winB.viewModel)
+
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: windowB)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: settingsWindow)
+        RunLoop.main.run(until: Date())
+        XCTAssertNil(firstLaunch.focusedViewModel)
+        XCTAssertTrue(firstLaunch.lastFocusedBrowserViewModel === winB.viewModel)
+
+        XCTAssertEqual(firstLaunch.applicationShouldTerminate(NSApp), .terminateNow)
+
+        let relaunch = makeIsolatedAppDelegate(store: store)
+        relaunch.restoreLaunchWindowsOrCreateDefault(visibleFrames: [screenFrame], showWindows: false)
+        defer {
+            relaunch.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+
+        XCTAssertEqual(relaunch.activeWindowControllers.count, 2)
+        XCTAssertTrue(relaunch.focusedViewModel === relaunch.activeWindowControllers[1].viewModel)
+    }
+
+    func testManuallyClosedWindowIsNotRestoredOnRelaunch() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let screenFrame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let frameA = NSRect(x: 80, y: 120, width: 900, height: 700)
+        let frameB = NSRect(x: 980, y: 120, width: 840, height: 680)
+
+        let firstLaunch = makeIsolatedAppDelegate(store: store)
+
+        let winA = try makeController(urls: ["https://keep.example/"], frame: frameA)
+        let winB = try makeController(urls: ["https://closed.example/"], frame: frameB)
+        firstLaunch.registerWindowController(winA)
+        firstLaunch.assignSessionOwnership(to: winB.viewModel, isLaunchRestoreWindow: false)
+        firstLaunch.registerWindowController(winB)
+
+        // User manually closes Window B before quitting.
+        winB.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: winB.window))
+        XCTAssertEqual(firstLaunch.applicationShouldTerminate(NSApp), .terminateNow)
+        winA.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: winA.window))
+
+        let relaunch = makeIsolatedAppDelegate(store: store)
+        relaunch.restoreLaunchWindowsOrCreateDefault(visibleFrames: [screenFrame], showWindows: false)
+        defer {
+            relaunch.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+
+        XCTAssertEqual(relaunch.activeWindowControllers.count, 1)
+        XCTAssertEqual(
+            relaunch.activeWindowControllers[0].viewModel.tabs.compactMap { $0.url?.absoluteString },
+            ["https://keep.example/"]
+        )
+        XCTAssertEqual(relaunch.activeWindowControllers[0].window?.frame, frameA)
+    }
+
+    func testManuallyClosingAllWindowsOpensSingleFreshWindowOnRelaunch() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let screenFrame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let firstLaunch = makeIsolatedAppDelegate(store: store)
+
+        let winA = try makeController(
+            urls: ["https://closed-only.example/"],
+            frame: NSRect(x: 100, y: 100, width: 900, height: 700)
+        )
+        firstLaunch.registerWindowController(winA)
+        winA.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: winA.window))
+        XCTAssertEqual(firstLaunch.applicationShouldTerminate(NSApp), .terminateNow)
+
+        let relaunch = makeIsolatedAppDelegate(store: store)
+        relaunch.restoreLaunchWindowsOrCreateDefault(visibleFrames: [screenFrame], showWindows: false)
+        defer {
+            relaunch.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+
+        XCTAssertEqual(relaunch.activeWindowControllers.count, 1)
+        XCTAssertEqual(relaunch.activeWindowControllers[0].viewModel.tabs.count, 1)
+        XCTAssertEqual(relaunch.activeWindowControllers[0].viewModel.tabs[0].systemTabType, .startPage)
+    }
+
+    func testOffScreenFrameIsClampedToAvailableScreen() throws {
+        let visible = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let offScreen = WindowFrameRect(x: 5000, y: 2000, width: 1600, height: 1000)
+
+        let clamped = try XCTUnwrap(offScreen.clamped(to: [visible]))
+        XCTAssertEqual(clamped.width, 1440)
+        XCTAssertEqual(clamped.height, 900)
+        XCTAssertTrue(visible.contains(clamped))
+    }
+
+    func testOpenURLInNewWindowOpensSeparateWindowAndPreservesOriginatingStartPage() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appDelegate = makeIsolatedAppDelegate(store: store)
+        XCTAssertNotNil(AppDelegate.shared)
+
+        let startVM = BrowserViewModel(saveBrowserSession: { _, _ in })
+        let originWindow = MainWindowController(
+            viewModel: startVM,
+            historyVM: HistoryViewModel(),
+            bookmarkVM: BookmarkViewModel(),
+            initialFrame: NSRect(x: 120, y: 140, width: 960, height: 720)
+        )
+        appDelegate.registerWindowController(originWindow)
+        XCTAssertEqual(originWindow.viewModel.tabs.count, 1)
+        XCTAssertEqual(originWindow.viewModel.tabs[0].systemTabType, .startPage)
+
+        let targetURL = try XCTUnwrap(URL(string: "https://new-window-bookmark.example/path"))
+        let createdWindow = try XCTUnwrap(appDelegate.openURLInNewWindow(targetURL, show: false))
+        defer {
+            appDelegate.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+
+        XCTAssertEqual(appDelegate.activeWindowControllers.count, 2)
+        XCTAssertFalse(createdWindow === originWindow)
+
+        // Originating Start Page window must remain untouched on its single Start Page tab.
+        XCTAssertEqual(originWindow.viewModel.tabs.count, 1)
+        XCTAssertEqual(originWindow.viewModel.tabs[0].systemTabType, .startPage)
+        XCTAssertNil(originWindow.viewModel.tabs[0].url)
+
+        // Newly created window navigates its initial tab directly to the requested URL.
+        XCTAssertEqual(createdWindow.viewModel.tabs.count, 1)
+        XCTAssertEqual(createdWindow.viewModel.currentTab?.url, targetURL)
+        XCTAssertFalse(createdWindow.viewModel.ownsSessionPersistence)
+        XCTAssertNotEqual(createdWindow.window?.frame.origin, originWindow.window?.frame.origin)
+    }
+}

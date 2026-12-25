@@ -210,6 +210,7 @@ struct RealmDiscoveryTests {
         let snapshot = result.snapshot
         let results = Dictionary(uniqueKeysWithValues: snapshot.instances.map { ($0.actrType, $0) })
         #expect(snapshot.app?.displayName == profile.displayName)
+        #expect(snapshot.app?.applicationTemplateId == profile.applicationTemplateId)
         #expect(snapshot.app?.providerId == profile.providerId)
         #expect(snapshot.app?.profileSequence == String(profile.sequence))
         #expect(snapshot.app?.verifierUrl == profile.verifier?.url)
@@ -494,10 +495,13 @@ struct RealmDiscoveryTests {
         )
     }
 
-    private func package(_ reference: String, dependencies: [RealmDependencyInfo] = []) -> RealmPackageInfo {
+    private func package(
+        _ reference: String, dependencies: [RealmDependencyInfo] = [], displayName: String? = nil
+    ) -> RealmPackageInfo {
         RealmPackageInfo(
             reference: reference, href: "https://example.test/\(reference).actr",
-            sha256: "", actrType: "example.test/\(reference)@1.0.0", dependencies: dependencies, localPath: nil
+            sha256: "", actrType: "example.test/\(reference)@1.0.0", displayName: displayName,
+            dependencies: dependencies, localPath: nil
         )
     }
 }

@@ -122,6 +122,9 @@ pub struct AppProfilePackage {
     pub sha256: String,
     /// Actr type of the package manifest, `publisher/program@version`.
     pub r#type: String,
+    /// Optional human-readable display name for this Actr component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// Dependency alias in this package's signed manifest -> selected package reference.
     /// Omitted bindings continue to use the package's normal dependency resolution.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -201,6 +204,17 @@ impl AppProfilePackage {
         {
             return Err(
                 "measured_rpc needs an explicit boolean and a fixed Service package".into(),
+            );
+        }
+        if let Some(display_name) = &self.display_name
+            && (display_name.is_empty()
+                || display_name.trim() != display_name
+                || display_name.chars().count() > 128
+                || display_name.chars().any(char::is_control))
+        {
+            return Err(
+                "package.display_name must be a non-empty trimmed string of at most 128 characters without control characters"
+                    .into(),
             );
         }
         let actr = self.actr_type()?;
@@ -1694,6 +1708,30 @@ mod tests {
             bad["observability"] = invalid;
             sign_document(&mut bad, "k1", &key);
             assert!(AppProfile::verify(bad.to_string().as_bytes(), NAME, &realm_keys).is_err());
+        }
+    }
+
+    #[test]
+    fn validates_optional_package_display_name() {
+        let valid: AppProfilePackage = serde_json::from_value(json!({
+            "href": "https://publisher.example/llm.actr",
+            "sha256": "a".repeat(64),
+            "type": "publisher.example/llm-service@0.1.2",
+            "display_name": "AI Assistant"
+        }))
+        .unwrap();
+        valid.check().unwrap();
+        assert_eq!(valid.display_name.as_deref(), Some("AI Assistant"));
+
+        for invalid in ["", " untrimmed", "ctrl\nchar"] {
+            let bad: AppProfilePackage = serde_json::from_value(json!({
+                "href": "https://publisher.example/llm.actr",
+                "sha256": "a".repeat(64),
+                "type": "publisher.example/llm-service@0.1.2",
+                "display_name": invalid
+            }))
+            .unwrap();
+            assert!(bad.check().is_err(), "expected {invalid:?} to be rejected");
         }
     }
 }

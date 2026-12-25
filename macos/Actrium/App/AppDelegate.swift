@@ -6,6 +6,21 @@ import ActriumIPC
 /// Application delegate - manages AppKit windows
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
+    private static weak var launchedInstance: AppDelegate?
+    private static weak var latestInstance: AppDelegate?
+
+    /// Active AppDelegate instance. SwiftUI's `@NSApplicationDelegateAdaptor`
+    /// installs an internal wrapper on `NSApplication.shared.delegate`, so
+    /// `NSApp.delegate as? AppDelegate` evaluates to `nil` at runtime.
+    static var shared: AppDelegate? {
+        (NSApplication.shared.delegate as? AppDelegate) ?? launchedInstance ?? latestInstance
+    }
+
+    override init() {
+        super.init()
+        Self.latestInstance = self
+    }
+
     // MARK: - Properties
 
     /// Shared view models (global across all windows)
@@ -14,9 +29,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     /// Active window controllers
     private var windowControllers: [MainWindowController] = []
+    var activeWindowControllers: [MainWindowController] { windowControllers }
 
-    /// Currently focused browser view model
-    @Published var focusedViewModel: BrowserViewModel?
+    /// Multi-window session store (persists all open windows + frames across ⌘Q).
+    var windowSessionStore: MacOSWindowSessionStore = .shared
+    /// Factory for browser view models (injectable in tests to isolate persistence side effects).
+    var makeBrowserViewModel: () -> BrowserViewModel = { BrowserViewModel() }
+    private var isTerminating = false
+    private var isRestoringLaunchWindows = false
+
+    /// Currently focused browser view model (nil when a non-browser window such as Settings is key).
+    @Published var focusedViewModel: BrowserViewModel? {
+        didSet {
+            if let focusedViewModel {
+                lastFocusedBrowserViewModel = focusedViewModel
+            }
+        }
+    }
+
+    /// Most recently focused browser view model while its window remains open,
+    /// preserved when auxiliary windows (e.g. Settings) become key so quit
+    /// snapshots restore focus to the last active browser window.
+    private(set) weak var lastFocusedBrowserViewModel: BrowserViewModel?
 
     private let zoomMenu = ZoomMenu()
     private var cancellables = Set<AnyCancellable>()
@@ -32,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     // MARK: - NSApplicationDelegate
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.launchedInstance = self
         AppearanceManager.shared.apply()
         // Disable window state restoration
         UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
@@ -46,8 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         setupNotifications()
         zoomMenu.install(delegate: self)
 
-        // Create initial window
-        createNewWindow()
+        // Restore multi-window session (or create initial window)
+        restoreLaunchWindowsOrCreateDefault()
 
         // Ensure focusedViewModel is set after the run loop settles
         DispatchQueue.main.async { [weak self] in
@@ -63,7 +98,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         RealmServiceBindings.shared.refreshAssurance()
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        persistWindowSession()
+        isTerminating = true
+        return .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        if !isTerminating {
+            persistWindowSession()
+            isTerminating = true
+        }
         RendererProcessPool.shared.shutdown()
         VaultManager.shared.lock()
     }
@@ -183,15 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Track key window changes so SwiftUI menus re-evaluate
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
-            NotificationCenter.default.publisher(for: name)
-                .receive(on: RunLoop.main)
-                .sink { [weak self] _ in
-                    self?.refreshFocusedViewModel()
-                }
-                .store(in: &cancellables)
-        }
+        installWindowFocusObservers()
 
         NotificationCenter.default.publisher(
             for: XPCNotificationBridge.capabilityPermissionRequest
@@ -267,7 +304,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    private func refreshFocusedViewModel() {
+    func installWindowFocusObservers() {
+        // Track key window changes so SwiftUI menus re-evaluate
+        NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] notification in
+                self?.refreshFocusedViewModel(keyWindow: notification.object as? NSWindow)
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.refreshFocusedViewModel()
+            }
+            .store(in: &cancellables)
+    }
+
+    func refreshFocusedViewModel(keyWindow: NSWindow? = nil) {
+        if let keyWindow {
+            focusedViewModel = windowControllers.first { $0.window === keyWindow }?.viewModel
+            return
+        }
         focusedViewModel = windowControllers.first { $0.window?.isKeyWindow == true }?.viewModel
     }
 
@@ -288,29 +346,130 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     @objc func createNewWindow() {
-        createWindow()
+        _ = createWindow()
     }
 
-    private func createWindow(groupTransfer: TabGroupWindowTransfer? = nil) {
-        let viewModel = BrowserViewModel()
+    /// Create a new browser window and navigate its initial tab directly to `url`,
+    /// leaving the originating window and its tabs untouched.
+    @discardableResult
+    func openURLInNewWindow(_ url: URL, show: Bool = true) -> MainWindowController? {
+        guard let controller = createWindow(show: show, suppressLaunchRestore: true) else {
+            return nil
+        }
+        if url.isFileURL,
+           url.pathExtension.lowercased() == "actr",
+           let currentTabId = controller.viewModel.currentTabId,
+           controller.viewModel.currentTab?.isShowingStartPage == true {
+            _ = controller.viewModel.importACTRPackage(
+                from: url.standardizedFileURL,
+                replacingTabId: currentTabId
+            )
+        } else {
+            controller.viewModel.navigateCurrentTab(to: url.absoluteString)
+        }
+        return controller
+    }
+
+    /// Restore all windows that were open when the app last quit via ⌘Q.
+    /// Falls back to the legacy single-window BrowserDataRepository snapshot
+    /// when no multi-window snapshot file exists yet (upgrade path).
+    func restoreLaunchWindowsOrCreateDefault(
+        visibleFrames: [NSRect] = NSScreen.screens.map(\.visibleFrame),
+        showWindows: Bool = true
+    ) {
+        guard !didRestoreLaunchSession else {
+            createNewWindow()
+            return
+        }
+
+        guard let snapshot = windowSessionStore.load() else {
+            // No multi-window snapshot yet — fall back to legacy single-window restore.
+            createWindow(show: showWindows)
+            return
+        }
+
+        didRestoreLaunchSession = true
+
+        // User manually closed all windows before quitting: open one fresh window.
+        guard !snapshot.windows.isEmpty else {
+            createWindow(show: showWindows)
+            return
+        }
+
+        isRestoringLaunchWindows = true
+        defer { isRestoringLaunchWindows = false }
+
+        var restoredControllers: [MainWindowController] = []
+        for (index, entry) in snapshot.windows.enumerated() {
+            let viewModel = makeBrowserViewModel()
+            viewModel.historyVM = historyVM
+
+            let frame = entry.frame?.clamped(to: visibleFrames)
+            let windowController = MainWindowController(
+                viewModel: viewModel,
+                historyVM: historyVM,
+                bookmarkVM: bookmarkVM,
+                initialFrame: frame
+            )
+
+            assignSessionOwnership(to: viewModel, isLaunchRestoreWindow: index == 0)
+            registerWindowController(windowController)
+            viewModel.restoreSessionIfNeeded { entry.restoredSession }
+            restoredControllers.append(windowController)
+        }
+
+        let activeIndex = max(0, min(snapshot.activeWindowIndex, restoredControllers.count - 1))
+        if showWindows {
+            for (index, controller) in restoredControllers.enumerated() where index != activeIndex {
+                controller.showWindow(makeKey: false)
+            }
+            restoredControllers[activeIndex].showWindow(makeKey: true)
+        }
+
+        focusedViewModel = restoredControllers[activeIndex].viewModel
+        DevToolsManager.shared.activeBrowserViewModel = restoredControllers[activeIndex].viewModel
+        if showWindows {
+            refreshFocusedViewModel()
+        }
+    }
+
+    @discardableResult
+    private func createWindow(
+        groupTransfer: TabGroupWindowTransfer? = nil,
+        initialFrame: NSRect? = nil,
+        show: Bool = true,
+        suppressLaunchRestore: Bool = false
+    ) -> MainWindowController? {
+        let anchorWindow = initialFrame == nil
+            ? (windowControllers.first { $0.window?.isKeyWindow == true } ?? windowControllers.last)?.window
+            : nil
+
+        let viewModel = makeBrowserViewModel()
         viewModel.historyVM = historyVM
 
         let windowController = MainWindowController(
             viewModel: viewModel,
             historyVM: historyVM,
-            bookmarkVM: bookmarkVM
+            bookmarkVM: bookmarkVM,
+            initialFrame: initialFrame
         )
+        if let anchorWindow, !anchorWindow.styleMask.contains(.fullScreen) {
+            let anchorTopLeft = NSPoint(x: anchorWindow.frame.minX, y: anchorWindow.frame.maxY)
+            _ = windowController.window?.cascadeTopLeft(from: anchorTopLeft)
+        }
 
         // Ownership must be settled before a group transfer inserts tabs:
         // insertTabFromCrossWindow persists the destination's session, and
         // a non-owner destination must not overwrite the owner's snapshot.
-        let isLaunchRestoreWindow = groupTransfer == nil && !didRestoreLaunchSession
+        let isLaunchRestoreWindow = !suppressLaunchRestore && groupTransfer == nil && !didRestoreLaunchSession
         assignSessionOwnership(to: viewModel, isLaunchRestoreWindow: isLaunchRestoreWindow)
 
-        if let groupTransfer, !groupTransfer.move(to: viewModel) { return }
+        if let groupTransfer, !groupTransfer.move(to: viewModel) { return nil }
 
         registerWindowController(windowController)
-        windowController.showWindow()
+        if show {
+            windowController.showWindow()
+        }
         refreshFocusedViewModel()
 
         // Restart restore (15-B B7): rebuild the persisted session into the
@@ -320,8 +479,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             viewModel.restoreSessionIfNeeded()
         }
 
+        persistWindowSession()
+
         // Register with DevTools
         DevToolsManager.shared.activeBrowserViewModel = viewModel
+        return windowController
     }
 
     /// Decide restart-snapshot ownership for a window about to be created.
@@ -345,6 +507,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         controller.onWindowClosed = { [weak self] closed in
             self?.removeWindowController(closed)
         }
+        controller.onWindowFrameChanged = { [weak self] in
+            self?.persistWindowSession()
+        }
+        controller.viewModel.onWindowSessionMutated = { [weak self] in
+            self?.persistWindowSession()
+        }
     }
 
     func removeWindowController(_ controller: MainWindowController) {
@@ -355,11 +523,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         // in-flight task (e.g. restoreInstanceTab awaiting serviceRecover)
         // may retain its view model and persist after this point.
         controller.viewModel.ownsSessionPersistence = false
+        controller.viewModel.onWindowSessionMutated = nil
+        controller.onWindowFrameChanged = nil
         if wasSessionOwner, let heir = windowControllers.first {
             // Keep the restart snapshot owned by a live window.
             heir.viewModel.adoptSessionPersistence()
         }
+        if lastFocusedBrowserViewModel === controller.viewModel {
+            lastFocusedBrowserViewModel = nil
+        }
         refreshFocusedViewModel()
+        if !isTerminating {
+            persistWindowSession()
+        }
+    }
+
+    func persistWindowSession() {
+        guard !isRestoringLaunchWindows, !isTerminating else { return }
+        let entries = windowControllers.map { controller in
+            MacOSWindowSessionStore.entry(
+                tabs: controller.viewModel.tabs,
+                currentTabId: controller.viewModel.currentTabId,
+                frame: controller.persistableWindowFrame
+            )
+        }
+        let activeIndex = windowControllers.firstIndex { $0.window?.isKeyWindow == true }
+            ?? windowControllers.firstIndex { $0.viewModel === focusedViewModel }
+            ?? windowControllers.firstIndex { $0.viewModel === lastFocusedBrowserViewModel }
+            ?? 0
+        windowSessionStore.save(
+            MacOSWindowSessionSnapshot(windows: entries, activeWindowIndex: activeIndex)
+        )
     }
 
     func toggleNativeFullScreenForKeyWindow() {

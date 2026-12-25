@@ -153,7 +153,7 @@ internal sealed partial class MainForm : Form
         Text = GetProductWindowTitle();
         Width = 1280;
         Height = 800;
-        MinimumSize = new Size(960, 640);
+        MinimumSize = new Size(BrowserWindowStateStore.MinimumWidth, BrowserWindowStateStore.MinimumHeight);
 
         appMenu = new BrowserAppMenu();
         toolbar = new BrowserToolbar();
@@ -744,9 +744,6 @@ internal sealed partial class MainForm : Form
             if (isFullScreen)
                 toolbar.Visible = false;
         };
-        // Every toolbar button routes through the single command router,
-        // except the reload/stop pair: its state-dependent flip already
-        // lives in ReloadOrStopActiveTab, shared with the menu commands.
         // There is no Home button (Chrome default); home stays a menu
         // command plus Alt+Home.
         toolbar.NewTabRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.NewTab);
@@ -754,7 +751,7 @@ internal sealed partial class MainForm : Form
         toolbar.CloseActiveTabRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.CloseTab);
         toolbar.BackRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.Back);
         toolbar.ForwardRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.Forward);
-        toolbar.ReloadRequested += (_, _) => ReloadOrStopActiveTab();
+        toolbar.ReloadRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.Reload);
         toolbar.BookmarkRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.BookmarkPage);
         toolbar.BindAppMenu(appMenu);
         toolbar.AddressRequested += (_, args) => NavigateAddress(args.Address);
@@ -1801,7 +1798,7 @@ internal sealed partial class MainForm : Form
         };
         Trace.TraceError("Could not initialize {0} for tab {1} ({2}, 0x{3:X8}).",
             engineError is null ? "view" : "WebView2 engine", tab.Id, error.GetType().Name, error.HResult);
-        tab.PendingRealmAddress = null;
+        tab.PendingRealmInput = null;
         tab.FailInitialization(engineError ?? BrowserStrings.Get("tab.initializationFailed"),
             engineError is null ? () => RetryTabInitialization(tab, recordActrVisit) : null);
         if (engineError is not null && activeTab?.IsShowingStartPage == true)
@@ -2374,35 +2371,35 @@ internal sealed partial class MainForm : Form
             tab.WebView.CoreWebView2.GoForward();
     }
 
-    private void ReloadOrStopActiveTab()
+    private bool TryReloadRealm(BrowserTab tab)
     {
-        if (activeTab?.IsNavigating == true)
+        if (tab.PendingRealmInput is { } pending)
         {
-            StopLoadingActiveTab();
-            return;
+            NavigateAddress(pending.ReloadInput, recordActrVisit: pending.RecordVisit);
+            return true;
         }
+        var address = tab.PendingDiscoveryAddress ?? tab.Address;
+        if (NavigationPolicy.TryGetDiscoveryAddress(address, out var source))
+        {
+            _ = OpenActrDiscoveryAsync(tab, address, source);
+            return true;
+        }
+        if (!ActrAddressInput.IsActrInput(address))
+            return false;
 
-        ReloadActiveTab();
+        NavigateAddress(address, recordActrVisit: tab.ActrContent is null);
+        return true;
     }
 
     private void ReloadActiveTab()
     {
-        if (activeTab is { InitializationError: not null, IsShowingStartPage: false, RendererPresentation: null } failed)
+        if (activeTab is { CanRetryInitialization: true } failed)
         {
             RetryTabInitialization(failed, recordActrVisit: false);
             return;
         }
-        if (activeTab is { } target
-            && ActrAddressInput.IsActrInput(target.PendingRealmAddress ?? target.Address))
-        {
-            NavigateAddress(target.PendingRealmAddress ?? target.Address, recordActrVisit: target.ActrContent is null);
+        if (activeTab is { } target && TryReloadRealm(target))
             return;
-        }
-        if (activeTab is { } discovery && NavigationPolicy.TryGetDiscoveryAddress(discovery.Address, out var source))
-        {
-            _ = OpenActrDiscoveryAsync(discovery, discovery.Address, source);
-            return;
-        }
         if (activeTab?.ActrContent is { Package: { } launch } actr)
         {
             if (TryGetActrFile(actr.Address, out _))
@@ -2415,10 +2412,8 @@ internal sealed partial class MainForm : Form
             NavigateHomeDocument(home);
             return;
         }
-        if (activeTab?.WebView.CoreWebView2 is null)
-        {
+        if (activeTab?.WebView.CoreWebView2 is not { } core)
             return;
-        }
 
         if (NavigationPolicy.TryGetLibraryAddress(activeTab.Address, out var libraryAddress))
         {
@@ -2444,7 +2439,19 @@ internal sealed partial class MainForm : Form
         }
 
         if (activeTab.ActrOpenError is null)
-            activeTab.WebView.CoreWebView2.Reload();
+            ReloadWebPage(core, activeTab.IsLoading, activeTab.Address);
+    }
+
+    private static void ReloadWebPage(CoreWebView2 core, bool isLoading, string targetAddress)
+    {
+        // Before commit, Reload targets the outgoing page and Navigate alone can coalesce with the pending request.
+        if (BrowserPageActionPolicy.ShouldRestartNavigation(isLoading, targetAddress, core.Source))
+        {
+            core.Stop();
+            core.Navigate(targetAddress);
+            return;
+        }
+        core.Reload();
     }
 
     private void StopLoadingActiveTab()
@@ -3330,7 +3337,7 @@ internal sealed partial class MainForm : Form
             return;
         }
         tab.InitialAddress = address;
-        tab.PendingRealmAddress = ActrAddressInput.GetPendingAddress(address);
+        tab.PendingRealmInput = new PendingRealmInput(address, recordActrVisit);
         ShowWebContent(tab);
         RetryTabInitialization(tab, recordActrVisit);
         SyncActiveTabUi();
@@ -3379,7 +3386,8 @@ internal sealed partial class MainForm : Form
         tab.CancelRealmNavigation();
         using var navigation = new CancellationTokenSource();
         tab.RealmNavigation = navigation;
-        tab.PendingRealmAddress = ActrAddressInput.GetPendingAddress(input);
+        var pending = new PendingRealmInput(input, recordVisit);
+        tab.PendingRealmInput = pending;
         string priorAddress = tab.Address;
         bool IsCurrent() => !IsDisposed && !Disposing && tabs.Contains(tab)
             && tab.RealmNavigation == navigation && tab.Address == priorAddress;
@@ -3402,7 +3410,7 @@ internal sealed partial class MainForm : Form
             var address = await Task.Run(() => ParseRealmInput(discovery, input), navigation.Token);
             if (!IsCurrent())
                 return;
-            tab.PendingRealmAddress = address.Address;
+            pending.DisplayAddress = address.Address;
             if (activeTab == tab)
                 SyncActiveTabUi();
 
@@ -3419,6 +3427,7 @@ internal sealed partial class MainForm : Form
             if (!discovery.IsCurrent(realm))
                 throw new ActrOpenException(ActrOpenFailure.RealmUnverified, "The Realm Profile changed while opening the application.");
 #if ACTRIUM_RUNTIME_BINDINGS
+            pending.MarkAdmitted();
             await VerifyRealmFrontForTabAsync(tab, root, realm, IsCurrent, navigation.Token, recordVisit);
 #else
             ShowActrOpenFailure(tab, address.Address, ActrOpenFailure.HostFeatureMissing);
@@ -3440,7 +3449,7 @@ internal sealed partial class MainForm : Form
             if (tab.RealmNavigation == navigation)
             {
                 tab.RealmNavigation = null;
-                tab.PendingRealmAddress = null;
+                tab.PendingRealmInput = null;
                 if (!IsDisposed && !Disposing)
                 {
                     SyncActiveTabUi();
@@ -3524,7 +3533,8 @@ internal sealed partial class MainForm : Form
         if (!ActrOpenFailure.ShouldReplaceRunningApp(sameAddress, code))
             return;
 
-        tab.PendingRealmAddress = null;
+        tab.PendingRealmInput = null;
+        tab.PendingDiscoveryAddress = null;
         tab.Address = safeAddress;
         tab.ActrOpenError = code;
         tab.Favicon = null;
@@ -3645,7 +3655,7 @@ internal sealed partial class MainForm : Form
         if (activeTab is null)
         {
             toolbar.SetAddress(null, string.Empty);
-            toolbar.SetNavigationState(canGoBack: false, canGoForward: false, isLoading: false);
+            toolbar.SetNavigationState(canGoBack: false, canGoForward: false, canReload: false);
             toolbar.SetBookmarkState(canBookmark: false, isBookmarked: false);
             appMenu.SetNavigationState(
                 canGoBack: false,
@@ -3678,7 +3688,9 @@ internal sealed partial class MainForm : Form
         toolbar.SetNavigationState(
             canGoBack,
             canGoForward,
-            activeTab.IsNavigating);
+            activeTab.PendingRealmInput is not null
+                || BrowserPageActionPolicy.CanReload(
+                    activeTab.Address, activeTab.PendingDiscoveryAddress, activeTab.CanRetryInitialization));
         toolbar.SetBookmarkState(canBookmarkPage, isActivePageBookmarked);
         appMenu.SetNavigationState(
             canGoBack,
@@ -3782,7 +3794,7 @@ internal sealed partial class MainForm : Form
                 tab.GroupId,
                 tab.SecurityState,
                 tab.IsUnavailable,
-                tab.IsShowingStartPage)).ToList(),
+                tab.ShowsAddressSecurity)).ToList(),
             tabGroups.Select(g => new BrowserTabGroupHeader(g.Id, g.Name, g.Color, g.IsCollapsed)).ToList(),
             activeTab?.Id);
         if (overviewPanel.Visible)
@@ -4052,12 +4064,7 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        var snapshot = windowStateStore.Load();
-        if (snapshot is null)
-        {
-            return;
-        }
-
+        var snapshot = windowStateStore.LoadOrCreate(Screen.FromControl(this).WorkingArea);
         StartPosition = FormStartPosition.Manual;
         Bounds = EnsureVisibleWindowBounds(new Rectangle(
             snapshot.X,

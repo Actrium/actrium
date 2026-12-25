@@ -12,6 +12,8 @@ internal sealed class BrowserTabStrip : Panel
     private readonly ContextMenuStrip tabMenu = new();
     private readonly System.Windows.Forms.Timer edgeScroll = new() { Interval = 60 };
     private readonly System.Windows.Forms.Timer animTimer = new() { Interval = 16 };
+    private readonly Dictionary<Guid, long> badgeRevealStart = new();
+    private const long BadgeRevealDurationMs = 260;
 
     private IReadOnlyList<BrowserTabHeader> tabs = [];
     private IReadOnlyList<BrowserTabGroupHeader> groups = [];
@@ -112,8 +114,19 @@ internal sealed class BrowserTabStrip : Panel
         var index = FindTab(tabId);
         if (index < 0 || tabs[index].SecurityState == state) return;
         var updated = tabs.ToArray();
+        var previous = tabs[index].SecurityState;
         updated[index] = updated[index] with { SecurityState = state };
         tabs = updated;
+        if (state == BrowserTabSecurityState.Unknown)
+        {
+            badgeRevealStart.Remove(tabId);
+        }
+        else if (previous == BrowserTabSecurityState.Unknown && updated[index].ShowsAddressSecurity)
+        {
+            badgeRevealStart[tabId] = Environment.TickCount64;
+            if (!animTimer.Enabled)
+                animTimer.Start();
+        }
         if (activeTabId != tabId)
         {
             if (slotVisible[index])
@@ -310,6 +323,12 @@ internal sealed class BrowserTabStrip : Panel
 
     private void StepAnimation()
     {
+        // Hidden or closed tabs may never paint another frame.
+        var now = Environment.TickCount64;
+        foreach (var (id, start) in badgeRevealStart)
+            if (now - start >= BadgeRevealDurationMs)
+                badgeRevealStart.Remove(id);
+
         var anyMoving = false;
         for (var index = 0; index < tabs.Count; index++)
         {
@@ -333,7 +352,7 @@ internal sealed class BrowserTabStrip : Panel
             }
         }
 
-        if (!anyMoving && !dragging && ActiveHeader?.IsLoading != true)
+        if (!anyMoving && !dragging && ActiveHeader?.IsLoading != true && badgeRevealStart.Count == 0)
             animTimer.Stop();
         ActiveBoundsChanged?.Invoke(this, EventArgs.Empty);
         Invalidate();
@@ -531,10 +550,21 @@ internal sealed class BrowserTabStrip : Panel
 
     private static string? BadgeDisplayText(BrowserTabSecurityState state, bool active)
     {
+        if (state == BrowserTabSecurityState.Unknown) return null;
         var symbol = SecuritySymbol(state);
         if (!active) return symbol;
         var label = SecurityLabel(state);
         return symbol is null ? label : $"{symbol} {label}";
+    }
+
+    private float BadgeRevealProgress(Guid tabId)
+    {
+        if (!badgeRevealStart.TryGetValue(tabId, out var start)) return 1f;
+        var elapsed = Environment.TickCount64 - start;
+        var t = Math.Clamp((float)elapsed / BadgeRevealDurationMs, 0f, 1f);
+        // Ease-out cubic so the capsule smoothly pushes right from a circle.
+        var inv = 1f - t;
+        return 1f - inv * inv * inv;
     }
 
     private BrowserTabHeader? ActiveHeader
@@ -568,7 +598,7 @@ internal sealed class BrowserTabStrip : Panel
 
     private (Rectangle Bounds, Rectangle Capsule) BadgeLayout(Rectangle icon, BrowserTabHeader tab, bool active)
     {
-        if (tab.IsShowingStartPage) return (icon, Rectangle.Empty);
+        if (!tab.ShowsAddressSecurity) return (icon, Rectangle.Empty);
         var text = BadgeDisplayText(tab.SecurityState, active);
         if (text is null) return (icon, Rectangle.Empty);
 
@@ -596,22 +626,33 @@ internal sealed class BrowserTabStrip : Panel
         }
     }
 
-    private void DrawSecurityBadge(Graphics graphics, Rectangle capsule, BrowserTabSecurityState state, bool active)
+    private void DrawSecurityBadge(Graphics graphics, Rectangle capsule, BrowserTabHeader tab, bool active)
     {
         if (capsule.IsEmpty) return;
+        var state = tab.SecurityState;
         var text = BadgeDisplayText(state, active);
         if (text is null) return;
 
+        var progress = BadgeRevealProgress(tab.Id);
+        var drawWidth = progress < 1f
+            ? capsule.Height + (int)Math.Round((capsule.Width - capsule.Height) * progress)
+            : capsule.Width;
+        var drawRect = new Rectangle(capsule.Left, capsule.Top, Math.Max(capsule.Height, drawWidth), capsule.Height);
+
         var (textColor, fillColor) = TabSecurity.BadgeColors(state, theme);
 
-        using var capsulePath = RoundedCapsule(capsule);
+        using var capsulePath = RoundedCapsule(drawRect);
         using var fill = new SolidBrush(fillColor);
         graphics.FillPath(fill, capsulePath);
 
+        var saved = graphics.Save();
+        graphics.SetClip(capsulePath, CombineMode.Intersect);
         using var badgeFont = CreateBadgeFont();
         const TextFormatFlags centerFlags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
-            | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+            | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding
+            | TextFormatFlags.PreserveGraphicsClipping;
         TextRenderer.DrawText(graphics, text, badgeFont, capsule, textColor, centerFlags);
+        graphics.Restore(saved);
     }
 
     private Rectangle DrawIdentity(Graphics graphics, BrowserTabHeader tab, Rectangle iconBox, bool active)
@@ -648,7 +689,7 @@ internal sealed class BrowserTabStrip : Panel
             DrawLoadingRing(graphics, iconBox);
 
         var (bounds, capsule) = BadgeLayout(iconBox, tab, active);
-        DrawSecurityBadge(graphics, capsule, tab.SecurityState, active);
+        DrawSecurityBadge(graphics, capsule, tab, active);
         return bounds;
     }
 
@@ -1000,7 +1041,7 @@ internal sealed record BrowserTabHeader(
     Guid? GroupId = null,
     BrowserTabSecurityState SecurityState = BrowserTabSecurityState.Unknown,
     bool IsUnavailable = false,
-    bool IsShowingStartPage = false);
+    bool ShowsAddressSecurity = false);
 
 internal sealed class BrowserTabRequestedEventArgs(Guid tabId, bool identityClick = false) : EventArgs
 {

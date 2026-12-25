@@ -322,8 +322,19 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// session (a fresh window holding only a Start Page would erase it).
     var ownsSessionPersistence = true
 
+    /// Invoked when the last tab in this window is closed so the owning
+    /// window controller closes only this window (instead of terminating the
+    /// whole application and closing every other window).
+    var onRequestWindowClose: (() -> Void)?
+
+    /// Invoked whenever this window's restorable tab state changes so
+    /// AppDelegate can update the macOS multi-window session snapshot.
+    var onWindowSessionMutated: (() -> Void)?
+
     private func persistBrowserPageSession() {
-        guard ownsSessionPersistence, !restoringSession else { return }
+        guard !restoringSession else { return }
+        onWindowSessionMutated?()
+        guard ownsSessionPersistence else { return }
         saveBrowserSession(tabs, currentTabId)
     }
 
@@ -376,7 +387,13 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     func openDiscovery(for source: UUID) {
         guard let tab = currentTab, tab.id == source, canOpenDiscovery(for: tab) else { return }
-        addNewTab(focusAddressBar: false)
+        if let existing = tabs.first(where: { $0.systemTabType == .actrDiscovery }) {
+            shouldAutoFocusAddressBar = false
+            currentTabId = existing.id
+            actriumMode = .focus(tabId: existing.id)
+        } else {
+            addNewTab(focusAddressBar: false)
+        }
         navigateCurrentTab(to: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(source.uuidString)")
     }
 
@@ -474,22 +491,32 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     func closeTab(id: UUID) {
-        releaseTabRuntime(id)
         // Get the slot position of the tab being closed
         guard let closedPosition = tabSlotPositions[id] else {
+            releaseTabRuntime(id)
             logger.warning(" Cannot find tab slot position")
             return
         }
 
-        // If this is the last tab, exit application after closing
+        // If this is the last tab, close only this window instead of
+        // terminating the entire application (other open windows must stay alive).
         if tabs.count == 1 {
-            logger.debug("🚪 Close last tab, apply the exit is about to be completed")
+            logger.debug("🚪 Closing last tab in window")
             if ownsSessionPersistence {
                 saveBrowserSession([], nil)
             }
-            NSApplication.shared.terminate(nil)
+            if let onRequestWindowClose {
+                // Close the window before releasing runtime/snapshots (windowWillClose
+                // invokes releaseRuntimeForWindowClose) so the last Overview card does
+                // not flash its fallback placeholder while the window is dismissing.
+                onRequestWindowClose()
+            } else {
+                releaseTabRuntime(id)
+            }
             return
         }
+
+        releaseTabRuntime(id)
 
         // Switch to the adjacent label if the current tab is closed
         if currentTabId == id {
@@ -3043,7 +3070,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     // MARK: - .actr Apply Load
 
     private func schedulePackageCacheEviction() {
-        guard let appDelegate = NSApplication.shared.delegate as? AppDelegate else { return }
+        guard let appDelegate = AppDelegate.shared else { return }
         let protectedDigests = appDelegate.protectedPackageDigests()
         let cacheRootOverride = ActrPackageCache.rootOverrideForTesting
         Task.detached(priority: .utility) {

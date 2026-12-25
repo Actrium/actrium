@@ -363,6 +363,26 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("https://previous.example/", NavigationPolicy.GetAddressBarText("https://previous.example/"));
         return Task.CompletedTask;
     }),
+    ("reload preserves an invite only until Realm admission", () =>
+    {
+        const string address = "actr://realm.example/echo?mode=test";
+        const string link = address + "&%61rgs=%7B%22invite%22%3A%22ri_test%22%7D#details";
+        var pending = new PendingRealmInput(link, recordVisit: false);
+        AssertEqual(address + "#details", pending.DisplayAddress);
+        AssertEqual(link, pending.ReloadInput);
+        AssertFalse(pending.RecordVisit);
+        var other = new PendingRealmInput("ri_other", recordVisit: true);
+        AssertEqual("", other.DisplayAddress);
+        AssertEqual("ri_other", other.ReloadInput);
+        other.DisplayAddress = "actr://realm.example/other";
+        AssertEqual("ri_other", other.ReloadInput);
+        pending.MarkAdmitted();
+        AssertEqual(address + "#details", pending.ReloadInput);
+        AssertEqual("ri_other", other.ReloadInput);
+        other.MarkAdmitted();
+        AssertEqual("actr://realm.example/other", other.ReloadInput);
+        return Task.CompletedTask;
+    }),
     ("recognizes and canonicalizes both library addresses and their legacy aliases", () =>
     {
         AssertEqual("about:history", NavigationPolicy.HistoryAddress);
@@ -828,6 +848,36 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         AssertEqual("100%", BrowserZoomPolicy.FormatZoom(1.0));
         AssertEqual("125%", BrowserZoomPolicy.FormatZoom(1.25));
+        return Task.CompletedTask;
+    }),
+    ("reload remains available for failed initialization with a blank display address", () =>
+    {
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, canRetryInitialization: true));
+        AssertTrue(BrowserPageActionPolicy.CanReload("", canRetryInitialization: true));
+        AssertFalse(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, canRetryInitialization: false));
+        return Task.CompletedTask;
+    }),
+    ("restarts only a pending web target that differs from the current document", () =>
+    {
+        const string current = "https://example.com/A";
+        const string target = "https://example.com/a";
+        AssertTrue(BrowserPageActionPolicy.ShouldRestartNavigation(true, target, current));
+        AssertTrue(BrowserPageActionPolicy.ShouldRestartNavigation(true, target, NavigationPolicy.HomeAddress));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(false, target, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, current, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, NavigationPolicy.HistoryAddress, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, "file:///C:/test.actr", current));
+        return Task.CompletedTask;
+    }),
+    ("reload follows the navigation target even while leaving the start page", () =>
+    {
+        AssertFalse(BrowserPageActionPolicy.CanReload(" "));
+        AssertFalse(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress));
+        AssertTrue(BrowserPageActionPolicy.CanReload("https://example.com/"));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HistoryAddress));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, NavigationPolicy.ActrDiscoveryAddress));
+        AssertFalse(BrowserPageActionPolicy.CanReload("https://example.com/", string.Empty));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, "actr://example.com"));
         return Task.CompletedTask;
     }),
     ("normalizes copyable page addresses", () =>
@@ -4269,6 +4319,31 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(new BrowserLibraryPage(0, 1), BrowserLibrarySnapshot.History([], 9).Page);
         return Task.CompletedTask;
     }),
+    ("searches all visits before paging and matches only visible titles and addresses", () =>
+    {
+        var history = Enumerable.Range(1, 201).Select(i =>
+            new BrowserHistoryVisit($"v{i}", $"https://user:secret@example.com/{i}", $"\u6587\u6863 {i}", i)).ToArray();
+        var result = BrowserLibrarySnapshot.History(history, 1, "\u6863 201");
+        AssertEqual(new BrowserLibraryPage(0, 1), result.Page);
+        AssertEqual("v201", result.Items.Single().VisitId);
+        AssertEqual("v201", BrowserLibrarySnapshot.History(history, 1, "EXAMPLE.com").Items.Single().VisitId);
+        AssertEqual(0, BrowserLibrarySnapshot.History(history, 0, "secret").Items.Count);
+        return Task.CompletedTask;
+    }),
+    ("searches bookmarks by title or URL while preserving order and identity", () =>
+    {
+        BrowserBookmarkItemSnapshot[] bookmarks = [
+            new("My Docs", "https://example.com/", 1),
+            new("Reference", "https://example.com/docs", 2),
+            new("Other", "https://other.example/", 3),
+        ];
+        var result = BrowserLibrarySnapshot.Bookmarks(bookmarks, "DOCS");
+        AssertEqual(2, result.Items.Count);
+        AssertEqual(bookmarks[1].Address, result.Items[0].Id);
+        AssertEqual(bookmarks[0].Address, result.Items[1].Id);
+        AssertEqual(3, BrowserLibrarySnapshot.Bookmarks(bookmarks, "").Items.Count);
+        return Task.CompletedTask;
+    }),
     ("builds RN bookmark snapshots with stable identities and newest first", () =>
     {
         var older = new BrowserBookmarkItemSnapshot("Older", "https://example.com/older", 1);
@@ -4301,6 +4376,31 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(today.ToLocalTime().ToString("t"), snapshot.Items[0].VisitTimeLabel);
         return Task.CompletedTask;
     }),
+    ("centers the first window at 75% by 80% of the monitor work area", () =>
+    {
+        var filePath = CreateTempPath();
+        var store = new BrowserWindowStateStore(filePath);
+        var snapshot = store.LoadOrCreate(new Rectangle(-1920, 40, 1920, 1040));
+
+        AssertEqual(-1680, snapshot.X);
+        AssertEqual(144, snapshot.Y);
+        AssertEqual(1440, snapshot.Width);
+        AssertEqual(832, snapshot.Height);
+        AssertFalse(snapshot.IsMaximized);
+        AssertFalse(File.Exists(filePath));
+        return Task.CompletedTask;
+    }),
+    ("centers the first window after applying the minimum size", () =>
+    {
+        var store = new BrowserWindowStateStore(CreateTempPath());
+        var snapshot = store.LoadOrCreate(new Rectangle(0, 0, 1024, 728));
+
+        AssertEqual(32, snapshot.X);
+        AssertEqual(44, snapshot.Y);
+        AssertEqual(960, snapshot.Width);
+        AssertEqual(640, snapshot.Height);
+        return Task.CompletedTask;
+    }),
     ("round trips browser window state snapshots", () =>
     {
         var filePath = CreateTempPath();
@@ -4316,6 +4416,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(1440, restored?.Width);
         AssertEqual(900, restored?.Height);
         AssertEqual(true, restored?.IsMaximized);
+        AssertEqual(snapshot, store.LoadOrCreate(new Rectangle(0, 0, 2560, 1400)));
         File.Delete(filePath);
         return Task.CompletedTask;
     }),

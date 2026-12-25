@@ -5,7 +5,7 @@ import { createMarkdownParseScheduler } from './markdown-parse-scheduler.mjs';
 
 // Exercise the patched renderer and scheduler with only the platform and parser stubbed.
 mock.module('react-native', () => ({
-  UIManager: {}, findNodeHandle: () => null,
+  I18nManager: { isRTL: false }, UIManager: {}, findNodeHandle: () => null,
   Text: 'text', View: 'view', Pressable: 'pressable', Image: 'image', ScrollView: 'scroll',
   ActivityIndicator: 'spinner', TouchableOpacity: 'touchable', Linking: { openURL: mock(async () => {}) }, Dimensions: {},
   StyleSheet: { create: styles => styles, flatten: style => style },
@@ -115,6 +115,23 @@ test('the default video renderer loads the poster and opens the source only on p
   expect(Linking.openURL).not.toHaveBeenCalled();
   await act(async () => tree.root.findByType('pressable').props.onPress());
   expect(Linking.openURL).toHaveBeenCalledWith(src);
+});
+
+test.each([
+  ['left', 'flex-start'],
+  ['center', 'center'],
+  ['right', 'flex-end'],
+])('guest diagrams reserve height and align %s while streaming in LTR', async (diagramAlign, alignSelf) => {
+  const code = 'flowchart LR\nA --> C';
+  parse.mockResolvedValueOnce({
+    type: 'root', children: [{ type: 'diagram', engine: 'mermaid', code, fence_closed: false }],
+  });
+  await act(async () => {
+    tree = create(<GuestMarkdown markdown={'```mermaid\n' + code} diagramHeight={240} diagramAlign={diagramAlign} />);
+  });
+  const { style } = tree.root.findByProps({ testID: 'supramark-diagram-receiving' }).props;
+  expect(Object.assign({}, ...[style].flat()))
+    .toMatchObject({ height: 240, alignSelf });
 });
 
 test('an open diagram waits for its own completed revision before rendering', async () => {
@@ -267,4 +284,22 @@ test.each(hosts)('%s passes image URLs and custom links to native components', a
   const link = tree.root.findAllByType('text').find(node => node.props.onPress);
   await act(async () => link.props.onPress({}));
   expect(Linking.openURL.mock.calls).toEqual([[href]]);
+});
+
+test.each(hosts)('%s reuses completed history across remounts but never caches a live prefix', async (_, Host) => {
+  clearSupramarkRenderCache();
+  parse.mockImplementation(async text => doc(text));
+  const markdown = '# History\n\n|x|y|\n|-|-|\n|1|2|\n\n```ts\nconst x = 1\n```';
+  const mount = async state => {
+    await act(async () => {
+      tree = create(<Host markdown={markdown} sourceState={state} />);
+    });
+    await act(async () => tree.unmount());
+  };
+  await mount('streaming');
+  await mount('complete');
+  await mount('complete');
+  expect(parse).toHaveBeenCalledTimes(2);
+  await mount('streaming');
+  expect(parse).toHaveBeenCalledTimes(3);
 });

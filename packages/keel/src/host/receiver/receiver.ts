@@ -19,6 +19,7 @@ import {
   type SerializedError,
   type SerializedFunction,
 } from '../types';
+import { skippedRowCallback } from './row-callback';
 import { AttributionTracker } from './stats';
 import {
   type ReceiverApplyStats,
@@ -38,6 +39,17 @@ import {
 export class Receiver {
   private attributionTracker: AttributionTracker;
   private nodeMap = new Map<number, NodeInstance>();
+  private readonly rowGenerations = new WeakMap<NodeInstance, Map<BridgeValue, symbol>>();
+  // A stream update can change one leaf in an otherwise identical history.
+  // Key by node instance so deleting and recreating an ID cannot revive old refs.
+  private readonly rendered = new WeakMap<
+    NodeInstance,
+    {
+      props: NodeInstance['props'];
+      children: (React.ReactElement | string)[];
+      element: React.ReactElement;
+    }
+  >();
   private rootChildren: number[] = [];
   // O(1) lookup index for rootChildren (Set mirrors array for fast has/delete)
   private rootChildrenSet = new Set<number>();
@@ -366,8 +378,8 @@ export class Receiver {
     }
 
     // Merge new properties
-    const newProps = op.props;
-    node.props = { ...node.props, ...newProps };
+    const previous = node.props;
+    node.props = { ...previous, ...op.props };
 
     // Remove deleted properties
     if (op.removedProps) {
@@ -375,6 +387,8 @@ export class Receiver {
         delete node.props[key];
       }
     }
+
+    if (node.type === 'FlatList') this.updateLiveRows(node, previous.rowIds);
 
     // Track new function references
     const fnIds = (op as Operation & { _fnIds?: Set<string> })._fnIds;
@@ -626,7 +640,7 @@ export class Receiver {
   private handleText(op: Extract<Operation, { op: 'TEXT' }>): void {
     const node = this.nodeMap.get(op.id);
     if (node) {
-      node.props.text = op.text;
+      node.props = { ...node.props, text: op.text };
     }
   }
 
@@ -772,6 +786,114 @@ export class Receiver {
     return callbacks;
   }
 
+  // TODO(#1014): Retire callback IDs on Host commit and move event policy out of Receiver.
+  // A fresh array with the same ordered IDs or an appended tail keeps the old
+  // view valid. Invalidate at UPDATE, even if React skips the intermediate tree.
+  private updateLiveRows(node: NodeInstance, previous: BridgeValue) {
+    const live = this.rowGenerations.get(node);
+    if (!live) return;
+    const { rowIds, onRenderRows } = node.props;
+    if (
+      'data' in node.props ||
+      typeof onRenderRows !== 'function' ||
+      !Array.isArray(rowIds) ||
+      !Array.isArray(previous)
+    ) {
+      this.rowGenerations.delete(node);
+      return;
+    }
+    if (previous === rowIds) return;
+    if (
+      previous.length &&
+      previous.length <= rowIds.length &&
+      previous.every((id, index) => id === rowIds[index])
+    ) {
+      if (previous.length === rowIds.length) return;
+      const generation = Symbol();
+      for (let i = previous.length; i < rowIds.length; i++) live.set(rowIds[i], generation);
+      return;
+    }
+    // Both list implementations deduplicate requests. Keep a pending window
+    // valid if every requested ID stayed in place across all intervening updates.
+    const next = new Map<BridgeValue, symbol>();
+    const generation = Symbol();
+    rowIds.forEach((id, i) => {
+      next.set(id, previous[i] === id ? (live.get(id) ?? generation) : generation);
+    });
+    this.rowGenerations.set(node, next);
+  }
+
+  private getLiveRowCallbacks(node: NodeInstance) {
+    const { rowIds, onRenderRows } = node.props;
+    if ('data' in node.props || !Array.isArray(rowIds) || typeof onRenderRows !== 'function')
+      return;
+    let live = this.rowGenerations.get(node);
+    if (!live) {
+      live = new Map<BridgeValue, symbol>();
+      const generation = Symbol();
+      for (const id of rowIds) live.set(id, generation);
+      this.rowGenerations.set(node, live);
+    }
+    // A stream update can release callback IDs before React commits the new
+    // list. Losing a window request leaves a gap, and losing the last scroll
+    // event prevents the Guest from resuming end following.
+    const callbacks: Record<
+      string,
+      (...args: ReviewedUnknown[]) => undefined | typeof skippedRowCallback
+    > = {};
+    for (const name of [
+      'onRenderRows',
+      'onScroll',
+      'onInitialScrollComplete',
+      'onLayout',
+      'onContentSizeChange',
+      'onRowLayout',
+    ]) {
+      if (typeof node.props[name] !== 'function') continue;
+      callbacks[name] = (...args) => {
+        if (this.nodeMap.get(node.id) !== node) return skippedRowCallback;
+        const current = this.rowGenerations.get(node);
+        if (!current) return skippedRowCallback;
+        if (name === 'onRenderRows') {
+          const ids = args[0];
+          if (!Array.isArray(ids) || (!ids.length && current !== live)) return skippedRowCallback;
+          for (const id of ids) {
+            if (typeof id !== 'string' || !live.has(id) || live.get(id) !== current.get(id))
+              return skippedRowCallback;
+          }
+        } else if (current !== live) return skippedRowCallback;
+        if (name === 'onRowLayout' && (typeof args[0] !== 'string' || !live.has(args[0])))
+          return skippedRowCallback;
+        const callback = node.props[name];
+        if (typeof callback !== 'function') return skippedRowCallback;
+        callback(...args);
+        return undefined;
+      };
+    }
+    return callbacks;
+  }
+
+  private renderText(node: NodeInstance): React.ReactElement | null {
+    const TextComponent =
+      this.opts.textNodeRenderer ??
+      this.registry.get('Text') ??
+      (React as unknown as { Text?: React.ComponentType }).Text;
+    if (!TextComponent) {
+      console.error('[keel] Text component not registered; cannot render text node');
+      return null;
+    }
+    const cached = this.rendered.get(node);
+    if (cached?.props === node.props && cached.element.type === TextComponent)
+      return cached.element;
+    const element = React.createElement(
+      TextComponent as React.ComponentType,
+      { key: `keel-text-${node.id}` },
+      node.props.text as string
+    );
+    this.rendered.set(node, { props: node.props, children: [], element });
+    return element;
+  }
+
   /**
    * Render single node
    *
@@ -785,25 +907,7 @@ export class Receiver {
       return null;
     }
 
-    // Handle text node
-    if (node.type === '__TEXT__') {
-      // React Native needs a Text renderer. Hosts without a dedicated renderer
-      // retain the existing lookup through their component registry.
-      const TextComponent =
-        this.opts.textNodeRenderer ??
-        this.registry.get('Text') ??
-        // Reason: Some React hosts provide a Text export outside the standard type definitions.
-        (React as unknown as { Text?: unknown }).Text;
-      if (!TextComponent) {
-        console.error('[keel] Text component not registered; cannot render text node');
-        return null;
-      }
-      return React.createElement(
-        TextComponent as React.ComponentType,
-        { key: `keel-text-${id}` },
-        node.props.text as string
-      );
-    }
+    if (node.type === '__TEXT__') return this.renderText(node);
 
     // Get component implementation
     const Component = this.registry.get(node.type);
@@ -816,6 +920,16 @@ export class Receiver {
     const children = node.children
       .map((childId) => this.renderNode(childId))
       .filter((child): child is React.ReactElement | string => child !== null);
+
+    const cached = this.rendered.get(node);
+    if (
+      cached?.props === node.props &&
+      cached.element.type === Component &&
+      cached.children.length === children.length &&
+      children.every((child, i) => child === cached.children[i])
+    ) {
+      return cached.element;
+    }
 
     // Create or fetch the ref that Remote Ref support hangs off
     let nodeRef = this.refMap.get(id);
@@ -831,11 +945,14 @@ export class Receiver {
     const props: Record<string, unknown> = {
       ...filteredProps,
       ...(node.type === 'TextInput' && this.getLiveTextInputCallbacks(node)),
+      ...(node.type === 'FlatList' && this.getLiveRowCallbacks(node)),
       key: `keel-${id}`,
       ref: nodeRef, // Inject ref for Remote Ref method calls
     };
 
-    return React.createElement(Component, props, ...children);
+    const element = React.createElement(Component, props, ...children);
+    this.rendered.set(node, { props: node.props, children, element });
+    return element;
   }
 
   /**

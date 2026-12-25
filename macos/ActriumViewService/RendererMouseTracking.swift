@@ -1,4 +1,74 @@
 import AppKit
+import QuartzCore
+
+/// The renderer's window is offscreen, so its own display link would never fire.
+@MainActor
+final class RendererScrollFrames {
+    typealias Event = (location: NSPoint, delta: NSPoint)
+    private let apply: ([Event]) -> Void
+    private var pending: [Event] = []
+    private var link: CADisplayLink?
+
+    init(apply: @escaping ([Event]) -> Void) {
+        self.apply = apply
+    }
+
+    func enqueue(at location: NSPoint, delta: NSPoint) {
+        guard delta != .zero else { return }
+        pending.append((location, delta))
+        if link == nil {
+            guard let screen = NSScreen.main else { return drain() }
+            let display = screen.displayLink(target: self, selector: #selector(tick(_:)))
+            display.add(to: .main, forMode: .common)
+            link = display
+        }
+        link?.isPaused = false
+    }
+
+    @objc private func tick(_ sender: CADisplayLink) {
+        drain()
+    }
+
+    func drain() {
+        guard !pending.isEmpty else { return }
+        link?.isPaused = true
+        let events = pending
+        pending = []
+        apply(events)
+    }
+
+    // Only combine whole-point moves on one axis. Clamping and pixel rounding
+    // must still happen in order on reversals, diagonals and fractional input.
+    static func mergedDelta(
+        _ first: Event, pending: inout ArraySlice<Event>, sameTarget: (NSPoint) -> Bool
+    ) -> NSPoint {
+        var delta = first.delta
+        let vertical = delta.x == 0
+        let initial = vertical ? delta.y : delta.x
+        guard (vertical || delta.y == 0), initial.rounded() == initial else { return delta }
+        var checkedFirst = false
+        while let next = pending.first, next.location == first.location {
+            let step = vertical ? next.delta.y : next.delta.x
+            guard (vertical ? next.delta.x : next.delta.y) == 0,
+                  step.sign == initial.sign, step.rounded() == step else { break }
+            if !checkedFirst {
+                guard sameTarget(delta) else { break }
+                checkedFirst = true
+            }
+            let candidate = NSPoint(x: delta.x + next.delta.x, y: delta.y + next.delta.y)
+            guard sameTarget(candidate) else { break }
+            delta = candidate
+            pending.removeFirst()
+        }
+        return delta
+    }
+
+    func cancel() {
+        link?.invalidate()
+        link = nil
+        pending = []
+    }
+}
 
 func extendMultiClickSelection(from start: NSRange, to target: NSRange, at index: Int) -> (range: NSRange, anchor: Int) {
     (NSUnionRange(start, target), index < start.location ? start.upperBound : start.location)
