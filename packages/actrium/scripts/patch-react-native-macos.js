@@ -72,6 +72,18 @@ patchFile('React/Fabric/Mounting/ComponentViews/Text/RCTParagraphComponentView.m
     '  CGFloat _paragraphScale;\n  NSColorSpace *_paragraphColorSpace;\n');
   source = insertBefore(source, '@property (nonatomic) ParagraphAttributes paragraphAttributes;\n',
     '- (void)invalidateParagraph;\n- (void)clearParagraph;\n');
+  source = insertBefore(source, '- (void)invalidateParagraph;\n',
+    '@property (nonatomic, assign) BOOL actriumPreviewDeferred;\n');
+  source = insertBefore(source, '- (NSString *)description\n', [
+    '- (void)actriumDeferPreviewImage:(BOOL)deferred',
+    '{',
+    '  _textView.actriumPreviewDeferred = deferred;',
+    '}',
+    '',
+  ].join('\n'));
+  source = insertBefore(source, '  _textView.state = nullptr;\n', '  [_textView clearParagraph];\n');
+  source = insertBefore(source, '  [_textView clearParagraph];\n  _textView.state = nullptr;',
+    '  _textView.actriumPreviewDeferred = NO;\n');
   source = insertBefore(source, '  _paragraphAttributes = newParagraphProps.paragraphAttributes;\n',
     '  if (_paragraphAttributes != newParagraphProps.paragraphAttributes) [_textView invalidateParagraph];\n');
   source = replaceRequired(source, '  _textView.layoutMetrics = _layoutMetrics;\n  [_textView setNeedsDisplay];',
@@ -79,7 +91,7 @@ patchFile('React/Fabric/Mounting/ComponentViews/Text/RCTParagraphComponentView.m
     '  _textView.layoutMetrics = _layoutMetrics;');
   source = replaceRequired(source, '  _textView.state = std::static_pointer_cast<const ParagraphShadowNode::ConcreteState>(state);\n  [_textView setNeedsDisplay];',
     '  _textView.state = std::static_pointer_cast<const ParagraphShadowNode::ConcreteState>(state);\n  [_textView invalidateParagraph];');
-  return insertBefore(source, '  _textView.state = nullptr;\n', '  [_textView clearParagraph];\n');
+  return source;
 }, true);
 
 patchFile('ReactCommon/hermes/executor/HermesExecutorFactory.cpp', (source) => {
@@ -160,8 +172,40 @@ patchFile('React/Fabric/Mounting/ComponentViews/ScrollView/RCTScrollViewComponen
       throw new Error(`Unrecognized macOS Fabric ScrollView source while applying:\n${after}`);
     }
   }
-  return patchHistoryRows(patchNativeEndFollowing(source));
+  return patchPreviewParagraphs(patchHistoryRows(patchNativeEndFollowing(source)));
 });
+
+function patchPreviewParagraphs(source) {
+  const methods = fs.readFileSync(path.join(__dirname, 'preview-paragraphs.inc'), 'utf8');
+  const end = '- (void)_remountChildrenIfNeeded\n';
+  const start = source.indexOf('// Index only the preview subtree.');
+  if (start !== -1) {
+    const stop = source.indexOf(end, start);
+    if (stop === -1) throw new Error('Missing scroll callback after preview paragraph patch');
+    source = source.slice(0, start) + source.slice(stop);
+  }
+  source = insertBefore(source, end, methods + '\n');
+  source = insertBefore(source, 'using namespace facebook::react;\n', [
+    '#import <React/RCTParagraphComponentView.h>',
+    '@interface RCTParagraphComponentView (ActriumPreview)',
+    '- (void)actriumDeferPreviewImage:(BOOL)deferred;',
+    '@end',
+    '',
+  ].join('\n'));
+  source = insertBefore(source, '  CGPoint _contentOffsetWhenClipped;\n', [
+    '  NSMutableDictionary<NSNumber *, NSMutableArray<RCTParagraphComponentView *> *> *_previewPages;',
+    '  NSMutableSet<RCTParagraphComponentView *> *_previewActive;',
+    '  NSMutableSet<NSNumber *> *_previewTags;',
+    '  NSRect _previewWindow;',
+    '',
+  ].join('\n'));
+  source = insertBefore(source, '  [self _adjustForMaintainVisibleContentPosition];\n',
+    '  [self _mountPreview:transaction];\n');
+  source = insertBefore(source, '  [super prepareForRecycle];\n',
+    '  if (_previewPages) [self _resetPreviewWindow];\n');
+  return insertBefore(source, '  _contentOffsetWhenClipped = contentOffset;\n',
+    '  if (_previewPages) [self _updatePreviewWindow];\n');
+}
 
 function patchNativeEndFollowing(source) {
   source = insertBefore(source, '- (void)updateLayoutMetrics:(const LayoutMetrics &)layoutMetrics\n', [
