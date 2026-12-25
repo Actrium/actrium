@@ -10,7 +10,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -32,7 +31,7 @@ class BookmarkSheet(
     private val initialTitle: String,
     private val initialAddress: String,
     private val onSave: (String, String) -> Unit,
-) : BottomSheetDialog(context) {
+) : BottomSheetDialog(context, R.style.BookmarkSheetDialogTheme) {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,17 +113,26 @@ class BookmarkSheet(
 
         setContentView(root)
 
+        // The app runs on an AppCompat theme, which leaves Material's fallback
+        // dialog theme in charge: the sheet then wraps its content instead of
+        // filling the window. Pin it to the window so the form reads full width.
+        findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
+            sheet.layoutParams = sheet.layoutParams.apply {
+                width = ViewGroup.LayoutParams.MATCH_PARENT
+                height = ViewGroup.LayoutParams.WRAP_CONTENT
+            }
+        }
+
         behavior.apply {
             state = BottomSheetBehavior.STATE_EXPANDED
             peekHeight = dp(340)
             isHideable = true
         }
 
-        // Active on arrival: the name field takes focus and the keyboard
-        // comes up without an extra tap.
+        // Active on arrival: the name field takes focus, and the dialog
+        // theme's stateAlwaysVisible raises the keyboard without an extra tap.
         setOnShowListener {
             etName.requestFocus()
-            window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         }
     }
 
