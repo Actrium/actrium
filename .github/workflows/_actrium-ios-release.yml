@@ -68,33 +68,7 @@ jobs:
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
 
-          app_version=$(python3 - <<'PY'
-          import re
-          from pathlib import Path
-
-          pbxproj = Path("ios/Actrium.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
-          blocks = re.findall(
-              r"\n\t\t[0-9A-F]{24} /\* [^*]+ \*/ = \{\n\t\t\tisa = XCBuildConfiguration;(.*?)\n\t\t\};",
-              pbxproj,
-              re.S,
-          )
-          versions = set()
-          for block in blocks:
-              if not re.search(r"^\t\t\tname = Release;$", block, re.M):
-                  continue
-              match = re.search(r"^\t\t\t\tMARKETING_VERSION = ([^;]+);$", block, re.M)
-              if match:
-                  versions.add(match.group(1).strip().strip('"'))
-          if len(versions) != 1:
-              raise SystemExit(
-                  f"Expected a single Release MARKETING_VERSION in project.pbxproj, found: {sorted(versions)}"
-              )
-          version = next(iter(versions))
-          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-              raise SystemExit(f"Invalid iOS MARKETING_VERSION: {version}")
-          print(version)
-          PY
-          )
+          workspace_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           [[ "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]]
           attempt="${GITHUB_RUN_ATTEMPT:-1}"
           [[ "$attempt" =~ ^[1-9][0-9]*$ ]]
@@ -113,12 +87,14 @@ jobs:
               echo "::error::internal_test requires publish=false, signed_dry_run=true, and an empty tag."
               exit 1
             fi
+            app_version="${workspace_version%%-*}"
           elif [[ -z "$RELEASE_TAG" ]]; then
             test "$GITHUB_REF" = refs/heads/main
+            app_version="${workspace_version%%-*}"
           else
             [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            workspace_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-            test "$workspace_version" = "${RELEASE_TAG#v}"
+            app_version="${RELEASE_TAG#v}"
+            test "$workspace_version" = "$app_version"
             if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
               test "$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")" = "$SOURCE_SHA"
             elif [[ "$PUBLISH" == true ]]; then
@@ -126,6 +102,7 @@ jobs:
               exit 1
             fi
           fi
+          [[ "$app_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
           printf 'APP_VERSION=%s\nBUILD_NUMBER=%s\nRELEASE_TAG=%s\n' \
             "$app_version" "$build_number" "$RELEASE_TAG" >> "$GITHUB_ENV"

@@ -1522,7 +1522,7 @@ def test_ios_release_matches_macos_triggers() -> None:
     assert 'if [[ "$bundle_id" != "io.actrium.ios" ]]; then' in verify_script
 
 
-def test_ios_release_reads_project_marketing_version() -> None:
+def test_ios_release_resolves_workspace_and_tag_version() -> None:
     workflow = RELEASE_TRAIN_WORKFLOW.parent / "_actrium-ios-release.yml"
     step = workflow.read_text(encoding="utf-8").split(
         "      - name: Validate source and choose the tag\n", 1,
@@ -1531,18 +1531,7 @@ def test_ios_release_reads_project_marketing_version() -> None:
 
     with tempfile.TemporaryDirectory() as temp_dir:
         root = Path(temp_dir)
-        (root / "ios/Actrium.xcodeproj").mkdir(parents=True)
-        (root / "ios/Actrium.xcodeproj/project.pbxproj").write_text(
-            "\n\t\tE55901B22F163A5D00514034 /* Release */ = {\n"
-            "\t\t\tisa = XCBuildConfiguration;\n"
-            "\t\t\tbuildSettings = {\n"
-            "\t\t\t\tMARKETING_VERSION = 0.15.0;\n"
-            "\t\t\t};\n"
-            "\t\t\tname = Release;\n"
-            "\t\t};\n",
-            encoding="utf-8",
-        )
-        (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.13.0"\n', encoding="utf-8")
+        (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.15.0-alpha.1"\n', encoding="utf-8")
         github_env = root / "github-env"
         base_env = {
             **os.environ,
@@ -1558,7 +1547,7 @@ def test_ios_release_reads_project_marketing_version() -> None:
             'elif [[ "$1" == rev-parse ]]; then printf "%s\\n" "$SOURCE_SHA"; fi; }\n'
         )
 
-        # Manual publish followed by a later tagged Release Train run must strictly increase build_number.
+        # Internal test on a feature branch strips pre-release suffix from Cargo.toml.
         result_manual = subprocess.run(
             ["bash", "-eo", "pipefail", "-c", git_mock + script],
             cwd=root,
@@ -1580,7 +1569,31 @@ def test_ios_release_reads_project_marketing_version() -> None:
         )
         manual_build = int("5173800278102")
 
+        # Manual publish on main resolves workspace version from Cargo.toml.
         github_env.unlink()
+        (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.15.0"\n', encoding="utf-8")
+        result_main = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", git_mock + script],
+            cwd=root,
+            env={
+                **base_env,
+                "GITHUB_RUN_ID": "51738002850",
+                "GITHUB_RUN_ATTEMPT": "1",
+                "RELEASE_TAG": "",
+                "PUBLISH": "true",
+                "GITHUB_REF": "refs/heads/main",
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert result_main.returncode == 0, result_main.stderr
+        assert github_env.read_text(encoding="utf-8") == (
+            "APP_VERSION=0.15.0\nBUILD_NUMBER=5173800285001\nRELEASE_TAG=\n"
+        )
+
+        # Tagged Release Train run uses RELEASE_TAG (verified against Cargo.toml) and strictly increases build_number.
+        github_env.unlink()
+        (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.16.0"\n', encoding="utf-8")
         result_tagged = subprocess.run(
             ["bash", "-eo", "pipefail", "-c", git_mock + script],
             cwd=root,
@@ -1588,7 +1601,7 @@ def test_ios_release_reads_project_marketing_version() -> None:
                 **base_env,
                 "GITHUB_RUN_ID": "51738002900",
                 "GITHUB_RUN_ATTEMPT": "1",
-                "RELEASE_TAG": "v0.13.0",
+                "RELEASE_TAG": "v0.16.0",
                 "PUBLISH": "true",
                 "GITHUB_REF": "refs/heads/main",
             },
@@ -1597,17 +1610,36 @@ def test_ios_release_reads_project_marketing_version() -> None:
         )
         assert result_tagged.returncode == 0, result_tagged.stderr
         assert github_env.read_text(encoding="utf-8") == (
-            "APP_VERSION=0.15.0\nBUILD_NUMBER=5173800290001\nRELEASE_TAG=v0.13.0\n"
+            "APP_VERSION=0.16.0\nBUILD_NUMBER=5173800290001\nRELEASE_TAG=v0.16.0\n"
         )
         tagged_build = int("5173800290001")
         assert tagged_build > manual_build
 
-        result = subprocess.run(
+        # Tagged Release Train run fails when Cargo.toml version mismatches RELEASE_TAG.
+        github_env.unlink()
+        (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.15.0"\n', encoding="utf-8")
+        result_mismatch = subprocess.run(
             ["bash", "-eo", "pipefail", "-c", git_mock + script],
             cwd=root,
             env={
                 **base_env,
                 "GITHUB_RUN_ID": "51738002901",
+                "RELEASE_TAG": "v0.16.0",
+                "PUBLISH": "true",
+                "GITHUB_REF": "refs/heads/main",
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert result_mismatch.returncode != 0
+
+        # Manual publish on a non-main branch is rejected.
+        result = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", git_mock + script],
+            cwd=root,
+            env={
+                **base_env,
+                "GITHUB_RUN_ID": "51738002902",
                 "RELEASE_TAG": "",
                 "PUBLISH": "true",
                 "INTERNAL_TEST": "false",
@@ -1753,7 +1785,7 @@ if __name__ == "__main__":
     test_windows_release_uses_shared_installer()
     test_windows_release_validates_formal_tag_with_windows_python()
     test_ios_release_matches_macos_triggers()
-    test_ios_release_reads_project_marketing_version()
+    test_ios_release_resolves_workspace_and_tag_version()
     test_ios_profile_validation_uses_ios_app_id_and_wildcard_domains()
     test_ios_signing_overrides_scope_only_to_actrium_app_target()
     test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix()
