@@ -14,7 +14,7 @@ This records the selection from the 22 commits between upstream commit `755dea23
 | `5d48aa041`, `5829f4677`, `cf13d83f2`, `d7dd5b934`, `2f57d8bbe`, `3453d6eb5`, `e10b12e18`, `5e73ff311`, `761933a39`, `63df36bc6`, `7347f25e3` | Skip ordinary WebKit, download, permission, dialog, and browser-data changes as requested. |
 | `cb417c921`, `a24274b8e` | Skip passkey and native package staging as requested. |
 
-To regenerate icons, install `librsvg` and ImageMagick, then run `scripts/actrium/generate-app-icons.sh`. The source is `ios/Actrium/Resources/actrium-logo.icon/Assets/color-and-text-restored.svg`.
+To regenerate icons, install Python 3 with Pillow, then run `scripts/actrium/generate-app-icons.sh`. The source is `ios/Actrium/Resources/actrium-logo.icon/Assets/actrium.png`.
 
 ## August 25–28 local interaction follow-up
 

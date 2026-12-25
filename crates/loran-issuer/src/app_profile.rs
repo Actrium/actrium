@@ -34,7 +34,8 @@ use platform::storage::db::get_database;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::{Mutex, OnceCell};
 
@@ -181,12 +182,23 @@ impl From<AppProfileError> for ProfileError {
 }
 
 /// Signs and keeps App Profiles for the Realms this Loran serves.
+const VERIFIER_SIGNER_STRIPES: usize = 4;
+const MAX_CACHED_VERIFIER_KEYS: usize = 4096;
+
 pub struct AppProfiles {
     endpoints: ProviderEndpoints,
     signer: SignerClientWrapper,
     /// Admin polls may span multiple batches and retries. Keep their lock off
     /// the path used to provision keys and sign Profiles and Assurances.
     verifier_key_reader: SignerClientWrapper,
+    /// Striped Signer channels dedicated to high-frequency per-RPC Verifier
+    /// grants so multi-chunk uploads neither serialize on one gRPC lock nor
+    /// block Profile/Issuer key operations.
+    verifier_signers: [SignerClientWrapper; VERIFIER_SIGNER_STRIPES],
+    next_verifier_signer: AtomicUsize,
+    /// Bounded cache of `(key_id, public_key)` for `realm-verifier:<realm>`,
+    /// avoiding a redundant `ensure_named_key` RPC on every Verifier grant.
+    verifier_keys: StdMutex<BTreeMap<String, (u32, [u8; 32])>>,
     /// Longest Actr credential lifetime, which a retired issuer key
     /// outlives.
     credential_ttl_secs: u64,
@@ -206,9 +218,13 @@ impl AppProfiles {
         credential_ttl_secs: u64,
         sqlite_path: std::path::PathBuf,
     ) -> Self {
+        let verifier_signers = std::array::from_fn(|_| signer.independent_client());
         Self {
             endpoints,
             verifier_key_reader: signer.independent_client(),
+            verifier_signers,
+            next_verifier_signer: AtomicUsize::new(0),
+            verifier_keys: StdMutex::new(BTreeMap::new()),
             signer,
             credential_ttl_secs,
             sqlite_path,
@@ -272,11 +288,53 @@ impl AppProfiles {
             .collect())
     }
 
+    fn pick_verifier_signer(&self) -> &SignerClientWrapper {
+        let idx = self.next_verifier_signer.fetch_add(1, Ordering::Relaxed);
+        &self.verifier_signers[idx % VERIFIER_SIGNER_STRIPES]
+    }
+
+    fn cached_verifier_key(&self, realm: &str, expected_public_key: &[u8; 32]) -> Option<u32> {
+        let cache = self
+            .verifier_keys
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache
+            .get(realm)
+            .and_then(|(key_id, pubkey)| (pubkey == expected_public_key).then_some(*key_id))
+    }
+
+    fn store_verifier_key(&self, realm: &str, entry: (u32, [u8; 32])) {
+        let mut cache = self
+            .verifier_keys
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cache.len() >= MAX_CACHED_VERIFIER_KEYS && !cache.contains_key(realm) {
+            cache.pop_first();
+        }
+        cache.insert(realm.to_owned(), entry);
+    }
+
+    fn invalidate_verifier_key(&self, realm: &str, key_id: u32) {
+        let mut cache = self
+            .verifier_keys
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cache
+            .get(realm)
+            .is_some_and(|(cached, _)| *cached == key_id)
+        {
+            cache.remove(realm);
+        }
+    }
+
     async fn ensure_verifier_key(&self, realm: &str) -> Result<(u32, [u8; 32]), ProfileError> {
-        self.signer
+        let resolved = self
+            .signer
             .ensure_named_key(&verifier_key_name(realm))
             .await
-            .map_err(|error| ProfileError::Unavailable(format!("Verifier Signer: {error}")))
+            .map_err(|error| ProfileError::Unavailable(format!("Verifier Signer: {error}")))?;
+        self.store_verifier_key(realm, resolved);
+        Ok(resolved)
     }
 
     pub async fn sign_verifier_assurance(
@@ -285,15 +343,25 @@ impl AppProfiles {
         public_key: &[u8; 32],
         message: &[u8],
     ) -> Result<Option<Vec<u8>>, ProfileError> {
-        let (key, actual) = self.ensure_verifier_key(realm).await?;
-        if &actual != public_key {
-            return Ok(None);
+        let key = match self.cached_verifier_key(realm, public_key) {
+            Some(cached) => cached,
+            None => {
+                let (key, actual) = self.ensure_verifier_key(realm).await?;
+                if &actual != public_key {
+                    return Ok(None);
+                }
+                key
+            }
+        };
+        match self.pick_verifier_signer().sign(key, message).await {
+            Ok(signature) => Ok(Some(signature)),
+            Err(error) => {
+                self.invalidate_verifier_key(realm, key);
+                Err(ProfileError::Unavailable(format!(
+                    "Verifier Signer: {error}"
+                )))
+            }
         }
-        self.signer
-            .sign(key, message)
-            .await
-            .map(Some)
-            .map_err(|error| ProfileError::Unavailable(format!("Verifier Signer: {error}")))
     }
 
     async fn verifier_config(
@@ -1122,4 +1190,164 @@ pub fn unsigned_realm_signing_keys(
         members.remove("signature");
     }
     (member, jcs(&payload))
+}
+
+#[cfg(test)]
+mod verifier_key_cache_tests {
+    use super::*;
+    use crate::signer_client_wrapper::create_signer_client;
+    use ed25519_dalek::{Verifier as _, VerifyingKey};
+    use nonce_auth::storage::MemoryStorage;
+    use platform::config::signer::SignerClientConfig;
+    use signer::{KeyStorage, SignerServiceConfig, create_grpc_service};
+    use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn sign_verifier_assurance_caches_key_and_handles_concurrent_burst() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared_key = "test-verifier-cache-key";
+        let service_config = SignerServiceConfig::default();
+        let storage = KeyStorage::from_config(
+            &service_config.storage,
+            signer::KeyEncryptor::no_encryption(),
+            dir.path(),
+        )
+        .await
+        .unwrap();
+        let ensure_calls = Arc::new(AtomicUsize::new(0));
+        let sign_calls = Arc::new(AtomicUsize::new(0));
+        let ensure_counter = ensure_calls.clone();
+        let sign_counter = sign_calls.clone();
+
+        let service = create_grpc_service(storage, MemoryStorage::new(), shared_key.to_string());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = axum::Router::new()
+            .route_service("/signer.v1.Signer/{*grpc_method}", service)
+            .layer(axum::middleware::from_fn(
+                move |req: axum::extract::Request, next: axum::middleware::Next| {
+                    let ensure_counter = ensure_counter.clone();
+                    let sign_counter = sign_counter.clone();
+                    async move {
+                        match req.uri().path() {
+                            "/signer.v1.Signer/EnsureNamedKey" => {
+                                ensure_counter.fetch_add(1, Ordering::SeqCst);
+                            }
+                            "/signer.v1.Signer/Sign" => {
+                                sign_counter.fetch_add(1, Ordering::SeqCst);
+                            }
+                            _ => {}
+                        }
+                        next.run(req).await
+                    }
+                },
+            ));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let signer_client = create_signer_client(
+            &SignerClientConfig {
+                endpoint: format!("http://{addr}"),
+                timeout_seconds: 10,
+                enable_tls: false,
+                tls_domain: None,
+                ca_cert: None,
+                client_cert: None,
+                client_key: None,
+            },
+            shared_key,
+        )
+        .await
+        .unwrap();
+        for _ in 0..50 {
+            if signer_client.health_check().await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let (_, realm_pubkey) = signer_client
+            .ensure_named_key(&verifier_key_name("chat@provider.example"))
+            .await
+            .unwrap();
+        ensure_calls.store(0, Ordering::SeqCst);
+        sign_calls.store(0, Ordering::SeqCst);
+
+        let profiles = Arc::new(AppProfiles::new(
+            ProviderEndpoints {
+                provider_id: "provider.example".into(),
+                issuer_url: "https://provider.example/issuer".into(),
+                signaling: vec![],
+                ice: vec![],
+                apps_base: "https://provider.example/actr/apps/".into(),
+            },
+            signer_client,
+            3600,
+            dir.path().to_path_buf(),
+        ));
+
+        // First call populates the cache (1 EnsureNamedKey + 1 Sign).
+        let first_sig = profiles
+            .sign_verifier_assurance("chat@provider.example", &realm_pubkey, b"grant-0")
+            .await
+            .unwrap()
+            .expect("matching key signs");
+        let vk = VerifyingKey::from_bytes(&realm_pubkey).unwrap();
+        vk.verify(
+            b"grant-0",
+            &ed25519_dalek::Signature::from_slice(&first_sig).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ensure_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(sign_calls.load(Ordering::SeqCst), 1);
+
+        // Concurrent burst across striped Signer channels hits zero additional EnsureNamedKey calls.
+        let mut tasks = Vec::new();
+        for i in 1..=64usize {
+            let profiles = profiles.clone();
+            tasks.push(tokio::spawn(async move {
+                let msg = format!("grant-{i}");
+                let sig = profiles
+                    .sign_verifier_assurance("chat@provider.example", &realm_pubkey, msg.as_bytes())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                (msg, sig)
+            }));
+        }
+        for task in tasks {
+            let (msg, sig) = task.await.unwrap();
+            vk.verify(
+                msg.as_bytes(),
+                &ed25519_dalek::Signature::from_slice(&sig).unwrap(),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            ensure_calls.load(Ordering::SeqCst),
+            1,
+            "cached realm verifier key must avoid repeated EnsureNamedKey calls"
+        );
+        assert_eq!(sign_calls.load(Ordering::SeqCst), 65);
+
+        // Wrong expected public key re-verifies against Signer and returns None without poisoning the actual key.
+        let wrong_pubkey = [0xAA; 32];
+        assert_eq!(
+            profiles
+                .sign_verifier_assurance("chat@provider.example", &wrong_pubkey, b"mismatch")
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(
+            profiles
+                .sign_verifier_assurance("chat@provider.example", &realm_pubkey, b"after-mismatch")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        server.abort();
+    }
 }

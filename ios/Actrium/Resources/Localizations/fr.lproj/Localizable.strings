@@ -23,8 +23,8 @@ If you do not agree, you will not be able to use the features of this applicatio
 "blackTab" = "New Tab";
 
 /* Menu appui long */
-"bookmark" = "Signet";
-"unbookmark" = "Supprimer le signet";
+"bookmark" = "Ajouter aux favoris";
+"unbookmark" = "Retirer des favoris";
 "closeTab" = "Fermer l'onglet";
 "closeOtherTabs" = "Fermer les autres onglets";
 

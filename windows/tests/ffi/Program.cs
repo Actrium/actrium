@@ -88,6 +88,7 @@ internal sealed class CoreProbe(string fixtures)
         var app = json.GetProperty("app");
         Equal("9007199254740993", app.GetProperty("profileSequence").GetString());
         Equal("Echo", app.GetProperty("displayName").GetString());
+        Equal("echo", app.GetProperty("applicationTemplateId").GetString());
         Equal("provider.example", app.GetProperty("providerId").GetString());
         Equal(url, app.GetProperty("verifierUrl").GetString());
         Equal(RealmName, snapshot.Realm);

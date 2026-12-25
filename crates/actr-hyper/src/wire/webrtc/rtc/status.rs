@@ -83,6 +83,22 @@ pub(crate) enum NetworkPath {
     Relayed,
 }
 
+impl NetworkPath {
+    /// Whether a WebRTC wire on this selected ICE pair should carry RPCs ahead
+    /// of the WSS relay.
+    ///
+    /// TURN-relayed pairs qualify as well as direct ones: WebRTC rotates its
+    /// channel certificate in-place over the unchanged DTLS association, while
+    /// the WSS relay socket (and every virtual channel on it) is torn down
+    /// shortly before each relay certificate expires
+    /// (`actr_relay_security::CERTIFICATE_TTL`), which aborts in-flight pinned
+    /// RPCs such as multi-chunk uploads (#1001). Only a still-unclassified pair
+    /// stays behind the relay.
+    pub(crate) fn outranks_wss_relay(self) -> bool {
+        matches!(self, Self::Direct | Self::Relayed)
+    }
+}
+
 /// Stable, FFI-safe reason a peer is unavailable. Aliased to the public
 /// framework enum (single source of truth; the FFI-facing snapshot conversion
 /// is then a plain field copy).
@@ -254,6 +270,16 @@ mod tests {
         assert_eq!(snap.to_public().relayed, Some(false));
         snap.network_path = NetworkPath::Relayed;
         assert_eq!(snap.to_public().relayed, Some(true));
+    }
+
+    /// #1001: a classified ICE pair (direct or TURN) outranks the WSS relay so
+    /// RPCs ride the WebRTC channel that rotates certificates in-place; an
+    /// unclassified pair keeps the relay as the preferred path.
+    #[test]
+    fn classified_ice_pairs_outrank_wss_relay() {
+        assert!(NetworkPath::Direct.outranks_wss_relay());
+        assert!(NetworkPath::Relayed.outranks_wss_relay());
+        assert!(!NetworkPath::Unknown.outranks_wss_relay());
     }
 
     /// S6-4: a public subscribe replays the current state immediately and

@@ -1,3 +1,4 @@
+import ActriumCore
 import XCTest
 @testable import Actrium
 
@@ -119,6 +120,92 @@ final class RealmDiscoveryTests: XCTestCase {
         XCTAssertTrue(emitted.isEmpty)
     }
 
+    func testCompletedDiscoveryReplyRetainsApplicationMetadata() async throws {
+        let registry = RealmServiceBindings()
+        let discoveryTabId = UUID()
+        let sourceTabId = UUID()
+        let realm = "acme@example.com"
+        let packages = [
+            RealmPackageInfo(
+                reference: "front",
+                href: "https://cdn.example/front.actr",
+                sha256: String(repeating: "a", count: 64),
+                actrType: "example.test/front@1.0.0",
+                displayName: "Chat",
+                dependencies: [RealmDependencyInfo(alias: "primary", targetPackage: "service")],
+                localPath: nil
+            ),
+            RealmPackageInfo(
+                reference: "service",
+                href: "https://cdn.example/service.actr",
+                sha256: String(repeating: "b", count: 64),
+                actrType: "example.test/service@1.0.0",
+                displayName: "AI Assistant",
+                dependencies: [],
+                localPath: nil
+            ),
+        ]
+        let profile = AppProfileInfo(
+            realmName: realm,
+            applicationTemplateId: "safe-chat",
+            displayName: "Safe Chat",
+            status: "active",
+            sequence: 7,
+            primaryPackage: "service",
+            frontPackage: "front",
+            packages: packages,
+            packageHref: packages[0].href,
+            packageSha256: packages[0].sha256,
+            packageType: packages[0].actrType,
+            serviceHref: packages[1].href,
+            serviceSha256: packages[1].sha256,
+            serviceType: packages[1].actrType,
+            issuerUrl: "https://issuer.example",
+            providerId: "provider.example",
+            verifier: nil
+        )
+        let binding = try RealmServiceBinding.makeForDiscoveryTesting(
+            profile: profile, tabId: sourceTabId.uuidString
+        )
+        registry.openTabs = {
+            [
+                Tab(id: discoveryTabId, title: "Discovery", systemTabType: .actrDiscovery),
+                Tab(id: sourceTabId, title: "Safe Chat"),
+            ]
+        }
+        registry.attach(binding, to: sourceTabId)
+        defer { registry.remove(sourceTabId) }
+
+        var progressSnapshots: [RealmDiscoverySnapshot] = []
+        let requestId = UUID()
+        let reply = try await registry.discoveryReply(
+            for: RealmDiscoveryRequest(
+                id: requestId,
+                operation: .discover(sourceTabId: sourceTabId, sourceBindingId: binding.id)
+            ),
+            from: discoveryTabId
+        ) { update in
+            if case .profile(let snapshot) = update {
+                progressSnapshots.append(snapshot)
+            }
+        }
+
+        let progressApp = try XCTUnwrap(progressSnapshots.first?.app)
+        XCTAssertEqual(progressApp.applicationTemplateId, "safe-chat")
+        XCTAssertEqual(progressApp.displayName, "Safe Chat")
+
+        guard case .snapshot(let completed) = reply.payload else {
+            return XCTFail("Expected a completed snapshot reply, got \(reply.payload)")
+        }
+        XCTAssertEqual(completed.discoveryId, requestId)
+        XCTAssertEqual(completed.app, progressApp)
+        XCTAssertEqual(completed.app?.applicationTemplateId, "safe-chat")
+        XCTAssertEqual(completed.app?.displayName, "Safe Chat")
+        XCTAssertEqual(completed.app?.providerId, "provider.example")
+        XCTAssertEqual(completed.app?.profileSequence, "7")
+        XCTAssertEqual(completed.packages.map(\.displayName), ["Chat", "AI Assistant"])
+    }
+
     // MARK: - DTO contract
 
     private let encoder: JSONEncoder = {
@@ -136,18 +223,29 @@ final class RealmDiscoveryTests: XCTestCase {
                 RealmDiscoveryPackage(
                     reference: "pkg/reference",
                     actrType: "pub/app@1.0.0",
-                    dependencies: [RealmDiscoveryDependency(alias: "db", targetPackage: "db/pkg")]
+                    dependencies: [RealmDiscoveryDependency(alias: "db", targetPackage: "db/pkg")],
+                    displayName: "Chat"
                 )
             ],
             connection: RealmDiscoveryConnection(frontId: "ff.acme@example.com", serviceId: "01.acme@example.com", kind: .rpc),
             instances: [RealmDiscoveryInstances(actrType: "pub/app@1.0.0", actrIds: ["01.acme@example.com"], limitReached: true)],
-            discoveryId: UUID()
+            discoveryId: UUID(),
+            app: RealmDiscoveryApp(
+                displayName: "Safe Chat",
+                providerId: "provider.example",
+                profileSequence: "7",
+                verifierUrl: "https://verifier.example",
+                applicationTemplateId: "safe-chat"
+            )
         )
 
         let decoded = try JSONDecoder().decode(
             RealmDiscoverySnapshot.self, from: encoder.encode(snapshot)
         )
         XCTAssertEqual(decoded, snapshot)
+        XCTAssertEqual(decoded.app?.applicationTemplateId, "safe-chat")
+        XCTAssertEqual(decoded.app?.displayName, "Safe Chat")
+        XCTAssertEqual(decoded.packages.first?.displayName, "Chat")
     }
 
     func testConnectionAndInstancesRoundTrip() throws {
@@ -361,5 +459,147 @@ final class RealmDiscoveryTests: XCTestCase {
         let refreshed = await iterator.next()
         XCTAssertEqual(invalidated, .unknown)
         XCTAssertEqual(refreshed, .trusted)
+    }
+
+    func testDiscoveryTabPayloadIncludesInitialSource() {
+        let source = RealmDiscoveryTab(
+            tabId: UUID(),
+            bindingId: UUID(),
+            title: "Selected App",
+            realm: "app@example.com",
+            initialSource: true
+        )
+        let other = RealmDiscoveryTab(
+            tabId: UUID(),
+            bindingId: UUID(),
+            title: "Other App",
+            realm: "other@example.com",
+            initialSource: false
+        )
+
+        let sourcePayload = RealmService.discoveryTabPayload(source)
+        XCTAssertEqual(sourcePayload["tabId"] as? String, source.tabId.uuidString)
+        XCTAssertEqual(sourcePayload["bindingId"] as? String, source.bindingId.uuidString)
+        XCTAssertEqual(sourcePayload["title"] as? String, source.title)
+        XCTAssertEqual(sourcePayload["realm"] as? String, source.realm)
+        XCTAssertEqual(sourcePayload["initialSource"] as? Bool, true)
+
+        let otherPayload = RealmService.discoveryTabPayload(other)
+        XCTAssertEqual(otherPayload["initialSource"] as? Bool, false)
+    }
+
+    private final class StubDiscoverySourceBinding: RealmServiceBindingHandle, @unchecked Sendable {
+        let id = UUID()
+        private let response: Data
+
+        init(response: String) {
+            self.response = Data(response.utf8)
+        }
+
+        func call(_ request: RealmServiceCall) async throws -> Data { response }
+        func subscribe(events: [String], generation: UInt64) async throws {}
+        func suspendEvents(ifGeneration generation: UInt64) async {}
+        func stop() async {}
+    }
+
+    func testOpenDiscoveryTargetsSourceAndReusesExistingDiscoveryTab() async throws {
+        let vm = BrowserViewModel()
+        let firstSource = Tab(
+            id: UUID(),
+            title: "First App",
+            url: try XCTUnwrap(URL(string: "actr://example.test/first"))
+        )
+        let secondSource = Tab(
+            id: UUID(),
+            title: "Second App",
+            url: try XCTUnwrap(URL(string: "actr://example.test/second"))
+        )
+        vm.tabs = [firstSource, secondSource]
+        vm.currentTabId = firstSource.id
+
+        let firstBinding = StubDiscoverySourceBinding(response: "first-live")
+        let secondBinding = StubDiscoverySourceBinding(response: "second-live")
+        RealmServiceBindings.shared.attach(firstBinding, to: firstSource.id, windowId: vm.windowId)
+        RealmServiceBindings.shared.attach(secondBinding, to: secondSource.id, windowId: vm.windowId)
+        defer {
+            RealmServiceBindings.shared.remove(firstSource.id, windowId: vm.windowId)
+            RealmServiceBindings.shared.remove(secondSource.id, windowId: vm.windowId)
+        }
+
+        // First tap opens an ACTR Discovery tab targeting the first source.
+        vm.openDiscovery(for: firstSource.id)
+        let firstDiscovery = try XCTUnwrap(vm.currentTab)
+        let initialNonce = firstDiscovery.reloadNonce
+        XCTAssertNotEqual(firstDiscovery.id, firstSource.id)
+        XCTAssertEqual(firstDiscovery.systemTabType, .actrDiscovery)
+        XCTAssertEqual(
+            firstDiscovery.url?.absoluteString,
+            "about:actr-discovery/\(firstSource.id.uuidString)"
+        )
+        XCTAssertEqual(SystemTabType.discoverySource(in: firstDiscovery.url), firstSource.id)
+        let tabCountAfterFirstOpen = vm.tabs.count
+
+        // Subsequent tap from another ACTR tab reuses the existing discovery tab
+        // instead of creating a duplicate, and retargets it to the new source.
+        vm.switchToTab(id: secondSource.id)
+        vm.openDiscovery(for: secondSource.id)
+        let reusedDiscovery = try XCTUnwrap(vm.currentTab)
+        XCTAssertEqual(vm.tabs.count, tabCountAfterFirstOpen)
+        XCTAssertEqual(reusedDiscovery.id, firstDiscovery.id)
+        XCTAssertEqual(reusedDiscovery.systemTabType, .actrDiscovery)
+        XCTAssertEqual(
+            reusedDiscovery.url?.absoluteString,
+            "about:actr-discovery/\(secondSource.id.uuidString)"
+        )
+        XCTAssertEqual(SystemTabType.discoverySource(in: reusedDiscovery.url), secondSource.id)
+        XCTAssertGreaterThan(reusedDiscovery.reloadNonce, initialNonce)
+
+        // Both source tabs must retain their live Realm service bindings.
+        let probe = RealmServiceCall(route: "ping", payload: Data(), timeoutMs: 1_000)
+        let firstReply = try await RealmServiceBindings.shared.call(probe, tabId: firstSource.id, windowId: vm.windowId)
+        let secondReply = try await RealmServiceBindings.shared.call(probe, tabId: secondSource.id, windowId: vm.windowId)
+        XCTAssertEqual(String(data: firstReply, encoding: .utf8), "first-live")
+        XCTAssertEqual(String(data: secondReply, encoding: .utf8), "second-live")
+    }
+
+    func testOpenDiscoveryScopesReuseAndCreationToTabGroup() throws {
+        let vm = BrowserViewModel()
+        let groupA = TabGroup(name: "Group A", color: .blue)
+        let groupB = TabGroup(name: "Group B", color: .green)
+        vm.tabGroups = [groupA, groupB]
+
+        let sourceInGroupA = Tab(
+            id: UUID(),
+            title: "App A",
+            url: try XCTUnwrap(URL(string: "actr://example.test/a")),
+            groupId: groupA.id
+        )
+        let sourceInGroupB = Tab(
+            id: UUID(),
+            title: "App B",
+            url: try XCTUnwrap(URL(string: "actr://example.test/b")),
+            groupId: groupB.id
+        )
+        vm.tabs = [sourceInGroupA, sourceInGroupB]
+        vm.currentTabId = sourceInGroupA.id
+
+        vm.openDiscovery(for: sourceInGroupA.id)
+        let discoveryInGroupA = try XCTUnwrap(vm.currentTab)
+        XCTAssertEqual(discoveryInGroupA.systemTabType, .actrDiscovery)
+        XCTAssertEqual(discoveryInGroupA.groupId, groupA.id)
+
+        // Opening discovery from Group B creates a discovery tab in Group B
+        // instead of retargeting Group A's discovery tab.
+        vm.switchToTab(id: sourceInGroupB.id)
+        vm.openDiscovery(for: sourceInGroupB.id)
+        let discoveryInGroupB = try XCTUnwrap(vm.currentTab)
+        XCTAssertNotEqual(discoveryInGroupB.id, discoveryInGroupA.id)
+        XCTAssertEqual(discoveryInGroupB.systemTabType, .actrDiscovery)
+        XCTAssertEqual(discoveryInGroupB.groupId, groupB.id)
+        XCTAssertEqual(SystemTabType.discoverySource(in: discoveryInGroupB.url), sourceInGroupB.id)
+        XCTAssertEqual(
+            SystemTabType.discoverySource(in: vm.tabs.first(where: { $0.id == discoveryInGroupA.id })?.url),
+            sourceInGroupA.id
+        )
     }
 }

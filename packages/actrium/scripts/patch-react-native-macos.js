@@ -55,6 +55,45 @@ patchFile('Libraries/Components/ScrollView/ScrollViewNativeComponentType.js', (s
 
 if (runtimePropsOnly) process.exit(0);
 
+patchFile('React/Fabric/Mounting/ComponentViews/Text/RCTParagraphComponentView.mm', source => {
+  const layer = fs.readFileSync(path.join(__dirname, 'paragraph-layer.inc'), 'utf8') + '\n';
+  source = insertBefore(source, '#import <React/RCTViewAccessibilityElement.h>', '#import <React/RCTLog.h>\n');
+  const draw = '- (void)drawRect:(CGRect)rect\n';
+  const start = source.indexOf('// Let AppKit composite an unchanged paragraph');
+  if (start === -1) {
+    source = insertBefore(source, draw, layer);
+  } else {
+    const end = source.indexOf(draw, start);
+    if (end === -1) throw new Error('Missing drawRect after the macOS paragraph layer patch');
+    source = replaceRequired(source, source.slice(start, end), layer);
+  }
+  source = insertBefore(source, '  CAShapeLayer *_highlightLayer;\n', '  BOOL _paragraphDirty;\n');
+  source = insertBefore(source, '  BOOL _paragraphDirty;\n',
+    '  CGFloat _paragraphScale;\n  NSColorSpace *_paragraphColorSpace;\n');
+  source = insertBefore(source, '@property (nonatomic) ParagraphAttributes paragraphAttributes;\n',
+    '- (void)invalidateParagraph;\n- (void)clearParagraph;\n');
+  source = insertBefore(source, '- (void)invalidateParagraph;\n',
+    '@property (nonatomic, assign) BOOL actriumPreviewDeferred;\n');
+  source = insertBefore(source, '- (NSString *)description\n', [
+    '- (void)actriumDeferPreviewImage:(BOOL)deferred',
+    '{',
+    '  _textView.actriumPreviewDeferred = deferred;',
+    '}',
+    '',
+  ].join('\n'));
+  source = insertBefore(source, '  _textView.state = nullptr;\n', '  [_textView clearParagraph];\n');
+  source = insertBefore(source, '  [_textView clearParagraph];\n  _textView.state = nullptr;',
+    '  _textView.actriumPreviewDeferred = NO;\n');
+  source = insertBefore(source, '  _paragraphAttributes = newParagraphProps.paragraphAttributes;\n',
+    '  if (_paragraphAttributes != newParagraphProps.paragraphAttributes) [_textView invalidateParagraph];\n');
+  source = replaceRequired(source, '  _textView.layoutMetrics = _layoutMetrics;\n  [_textView setNeedsDisplay];',
+    '  if (_textView.layoutMetrics.getContentFrame() != _layoutMetrics.getContentFrame()) [_textView invalidateParagraph];\n' +
+    '  _textView.layoutMetrics = _layoutMetrics;');
+  source = replaceRequired(source, '  _textView.state = std::static_pointer_cast<const ParagraphShadowNode::ConcreteState>(state);\n  [_textView setNeedsDisplay];',
+    '  _textView.state = std::static_pointer_cast<const ParagraphShadowNode::ConcreteState>(state);\n  [_textView invalidateParagraph];');
+  return source;
+}, true);
+
 patchFile('ReactCommon/hermes/executor/HermesExecutorFactory.cpp', (source) => {
   if (source.includes('#include <thread>')) {
     return source;
@@ -133,8 +172,40 @@ patchFile('React/Fabric/Mounting/ComponentViews/ScrollView/RCTScrollViewComponen
       throw new Error(`Unrecognized macOS Fabric ScrollView source while applying:\n${after}`);
     }
   }
-  return patchHistoryRows(patchNativeEndFollowing(source));
+  return patchPreviewParagraphs(patchHistoryRows(patchNativeEndFollowing(source)));
 });
+
+function patchPreviewParagraphs(source) {
+  const methods = fs.readFileSync(path.join(__dirname, 'preview-paragraphs.inc'), 'utf8');
+  const end = '- (void)_remountChildrenIfNeeded\n';
+  const start = source.indexOf('// Index only the preview subtree.');
+  if (start !== -1) {
+    const stop = source.indexOf(end, start);
+    if (stop === -1) throw new Error('Missing scroll callback after preview paragraph patch');
+    source = source.slice(0, start) + source.slice(stop);
+  }
+  source = insertBefore(source, end, methods + '\n');
+  source = insertBefore(source, 'using namespace facebook::react;\n', [
+    '#import <React/RCTParagraphComponentView.h>',
+    '@interface RCTParagraphComponentView (ActriumPreview)',
+    '- (void)actriumDeferPreviewImage:(BOOL)deferred;',
+    '@end',
+    '',
+  ].join('\n'));
+  source = insertBefore(source, '  CGPoint _contentOffsetWhenClipped;\n', [
+    '  NSMutableDictionary<NSNumber *, NSMutableArray<RCTParagraphComponentView *> *> *_previewPages;',
+    '  NSMutableSet<RCTParagraphComponentView *> *_previewActive;',
+    '  NSMutableSet<NSNumber *> *_previewTags;',
+    '  NSRect _previewWindow;',
+    '',
+  ].join('\n'));
+  source = insertBefore(source, '  [self _adjustForMaintainVisibleContentPosition];\n',
+    '  [self _mountPreview:transaction];\n');
+  source = insertBefore(source, '  [super prepareForRecycle];\n',
+    '  if (_previewPages) [self _resetPreviewWindow];\n');
+  return insertBefore(source, '  _contentOffsetWhenClipped = contentOffset;\n',
+    '  if (_previewPages) [self _updatePreviewWindow];\n');
+}
 
 function patchNativeEndFollowing(source) {
   source = insertBefore(source, '- (void)updateLayoutMetrics:(const LayoutMetrics &)layoutMetrics\n', [
@@ -223,14 +294,22 @@ if (fs.existsSync(sourcePath)) {
 
 // AppKit image views and controls do not implement Fabric's recursive clipping
 // protocol. A history cell exposes one child, so only attach that child.
-patchFile('React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm', source =>
-  insertBefore(source, '  if (!_removeClippedSubviews) {\n', [
+patchFile('React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm', source => {
+  const previous = '      if (!CGRectIntersectsRect(visible, child.frame)) {';
+  const buffered = [
+    '      // Mount two screens ahead and keep one extra screen on reversal.',
+    '      CGFloat margin = CGRectGetHeight(visible) * (child.superview ? 3 : 2);',
+    '      if (!CGRectIntersectsRect(CGRectInset(visible, 0, -margin), child.frame)) {',
+  ].join('\n');
+  // Upgrade the existing row patch before checking the full insertion.
+  if (source.includes(previous)) source = replaceRequired(source, previous, buffered);
+  return insertBefore(source, '  if (!_removeClippedSubviews) {\n', [
     '#if TARGET_OS_OSX',
     '  if (_props->nativeId == "keel-history-row") {',
     '    if (!_removeClippedSubviews) return;',
     '    CGRect visible = [clipView convertRect:clipRect toView:self];',
     '    for (RCTUIView *child in _reactSubviews) {',
-    '      if (!CGRectIntersectsRect(visible, child.frame)) {',
+    buffered,
     '        NSResponder *focus = self.window.firstResponder;',
     '        if ([focus isKindOfClass:NSView.class] && [(NSView *)focus isDescendantOf:child]) continue;',
     '        if (child.superview) [child removeFromSuperview];',
@@ -242,7 +321,8 @@ patchFile('React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm', s
     '  }',
     '#endif',
     '',
-  ].join('\n')), true);
+  ].join('\n'));
+}, true);
 
 function patchHistoryRows(source) {
   // History always scrolls vertically, even if a diagram overflows horizontally.
@@ -250,11 +330,12 @@ function patchHistoryRows(source) {
   source = replaceRequired(source, scrollEnd + '_scrollView.contentSize.width > self.frame.size.width;',
     scrollEnd + '_props->nativeId != "keel-history" && _scrollView.contentSize.width > self.frame.size.width;');
   source = insertBefore(source, '  CGRect _prevFirstVisibleFrame;\n', '  NSInteger _actriumAnchorTag;\n');
+  // Older installs expanded the viewport here before handing it to each row.
+  source = source.replace('  rect = NSInsetRect(rect, 0, -NSHeight(rect) / 2);\n', '');
   const clip = [
     '#if TARGET_OS_OSX',
     '  if (_props->nativeId != "keel-history" || !_contentView) return;',
     '  NSRect rect = [_contentView convertRect:_scrollView.documentVisibleRect fromView:_scrollView.documentView];',
-    '  rect = NSInsetRect(rect, 0, -NSHeight(rect) / 2);',
     '  for (RCTViewComponentView *row in _contentView.subviews) {',
     '    if (![row isKindOfClass:RCTViewComponentView.class]) continue;',
     '    auto props = [row props];',

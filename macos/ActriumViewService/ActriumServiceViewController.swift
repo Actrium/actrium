@@ -547,20 +547,15 @@ final class ServiceReactNativeHost {
         }
         hostCreated = true
 
-        // Monitor ALL notifications to catch any RCT-related ones
-        NotificationCenter.default.addObserver(forName: nil, object: nil, queue: nil) { [weak self] notification in
-            let name = notification.name.rawValue
-            if name.contains("RCT") || name.contains("React") || name.contains("JavaScript") || name.contains("Host") || name.contains("Bundle") {
-                ipcLog("📡 [NOTIF] \(name)")
-                if name.contains("DidLoadBundle") {
-                    self?.bundleLoaded = true
-                }
-                if name.contains("FailToLoad") || name.contains("DidFailToLoad") {
-                    self?.bundleLoadFailed = true
-                    let error = notification.userInfo?["error"] ?? "?"
-                    ipcLog("❌ [NOTIF] error: \(error)")
-                }
-            }
+        // Only bundle lifecycle events need synchronous diagnostics.
+        let notifications = NotificationCenter.default
+        notifications.addObserver(forName: .init("RCTInstanceDidLoadBundle"), object: nil, queue: nil) { [weak self] _ in
+            self?.bundleLoaded = true
+        }
+        notifications.addObserver(forName: .init("RCTJavaScriptDidFailToLoadNotification"), object: nil, queue: nil) { [weak self] notification in
+            self?.bundleLoadFailed = true
+            let error = notification.userInfo?["error"] ?? "?"
+            ipcLog("❌ [NOTIF] error: \(error)")
         }
 
         // Install error handlers BEFORE creating factory

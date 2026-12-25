@@ -27,7 +27,7 @@ import { ActrDiscoveryPage } from './actrium-runtime/src/system-apps/ActrDiscove
 import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
 import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-host/service-events';
-import { createGuestMenuComponents } from './actrium-runtime/src/runtime-host/guest-menu';
+import { createGuestMenuComponents, createGuestSurfaceView } from './actrium-runtime/src/runtime-host/guest-menu';
 import { NativeServiceStreams } from './actrium-runtime/src/runtime-host/service-streams';
 import { GuestTTS } from './actrium-runtime/src/runtime-host/guest-tts';
 import { Svg } from './actrium-runtime/src/runtime-host/guest-svg-renderer.rnsvg';
@@ -279,6 +279,8 @@ function GuestButton({
   );
 }
 
+const GuestSurfaceView = createGuestSurfaceView(DefaultComponents.View);
+
 function registeredComponents(manifest, tabId) {
   // Android ties popup validity to the committed ReactRootView, not a numeric reload key.
   const menus = createGuestMenuComponents(
@@ -288,7 +290,7 @@ function registeredComponents(manifest, tabId) {
     NativeModules.GuestMenu,
   );
   const available = {
-    View: DefaultComponents.View,
+    View: GuestSurfaceView,
     Text: DefaultComponents.Text,
     ScrollView: RecoverableScrollView,
     TextInput: GuestTextInput,

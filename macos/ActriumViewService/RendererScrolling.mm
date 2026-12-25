@@ -28,8 +28,20 @@ NSString *ActriumRendererCursorForHitView(NSView *hitView)
     return isText ? @"text" : @"default";
 }
 
-static NSScrollView *scrollViewForHit(NSView *hitView)
+static BOOL hasScrollRange(NSScrollView *scroll, BOOL horizontal)
 {
+    NSClipView *clip = scroll.contentView;
+    // Fabric measures content against the full viewport. A legacy scrollbar
+    // shrinks the clip view without adding content on the other axis.
+    NSRect viewport = [scroll isKindOfClass:RCTUIScrollView.class] ? scroll.bounds : clip.bounds;
+    return horizontal ? NSWidth(clip.documentRect) > NSWidth(viewport)
+                      : NSHeight(clip.documentRect) > NSHeight(viewport);
+}
+
+static NSScrollView *scrollViewForHit(NSView *hitView, NSPoint delta = NSZeroPoint)
+{
+    NSScrollView *nearest = nil;
+    const BOOL horizontal = fabs(delta.x) > fabs(delta.y);
     for (NSView *view = hitView; view != nil; view = view.superview) {
         NSScrollView *candidate = nil;
         if ([view isKindOfClass:NSScrollView.class]) {
@@ -39,12 +51,16 @@ static NSScrollView *scrollViewForHit(NSView *hitView)
             // scroll view is a child, so the ancestor walk alone misses it.
             candidate = ((RCTScrollViewComponentView *)view).scrollView;
         }
-        if (candidate != nil &&
-            (![candidate isKindOfClass:RCTUIScrollView.class] || ((RCTUIScrollView *)candidate).isScrollEnabled)) {
-            return candidate;
-        }
+        if (!candidate || candidate == nearest) continue;
+        if ([candidate isKindOfClass:RCTUIScrollView.class] && !((RCTUIScrollView *)candidate).isScrollEnabled) continue;
+        if (NSEqualPoints(delta, NSZeroPoint)) return candidate;
+        if (!nearest) nearest = candidate;
+
+        // Route wheel input by its dominant axis. A list at its edge still owns that axis.
+        if (hasScrollRange(candidate, horizontal)) return candidate;
     }
-    return nil;
+    // Keep the original target when no ancestor supports the dominant axis.
+    return nearest;
 }
 
 static BOOL scrollerContainsPoint(NSScroller *scroller, NSPoint location)
@@ -63,9 +79,27 @@ NSScroller *ActriumRendererScrollerForHitView(NSView *hitView, NSPoint location)
     return nil;
 }
 
+BOOL ActriumRendererCanExtendScroll(NSView *hitView, NSPoint location, NSPoint delta)
+{
+    NSScrollView *scroll = scrollViewForHit(hitView, delta);
+    NSClipView *clip = scroll.contentView;
+    if (![scroll isKindOfClass:RCTUIScrollView.class] || ![hitView isDescendantOf:scroll.documentView]) return NO;
+
+    // Look up the next target in document coordinates before moving the clip.
+    // Outside the current viewport a clipped child may not be attached yet.
+    NSPoint projected = [clip convertPoint:location fromView:nil];
+    projected.x -= delta.x;
+    projected.y -= delta.y;
+    if (!NSPointInRect(projected, clip.bounds)) return NO;
+    NSRect next = NSOffsetRect(clip.bounds, -delta.x, -delta.y);
+    if (!NSEqualPoints([clip constrainBoundsRect:next].origin, next.origin)) return NO;
+    NSView *hit = [scroll.documentView hitTest:projected];
+    return hit && scrollViewForHit(hit, delta) == scroll;
+}
+
 BOOL ActriumScrollRendererContent(NSView *hitView, NSPoint delta)
 {
-    NSScrollView *scrollView = scrollViewForHit(hitView);
+    NSScrollView *scrollView = scrollViewForHit(hitView, delta);
     if (scrollView == nil) {
         return NO;
     }
@@ -76,7 +110,9 @@ BOOL ActriumScrollRendererContent(NSView *hitView, NSPoint delta)
     NSRect bounds = clip.bounds;
     bounds.origin.x -= delta.x;
     bounds.origin.y -= delta.y;
-    [clip scrollToPoint:[clip constrainBoundsRect:bounds].origin];
+    NSPoint target = [clip constrainBoundsRect:bounds].origin;
+    if (NSEqualPoints(target, clip.bounds.origin)) return NO;
+    [clip scrollToPoint:target];
     [scrollView reflectScrolledClipView:clip];
     return YES;
 }

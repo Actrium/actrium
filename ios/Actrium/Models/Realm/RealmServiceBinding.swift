@@ -66,7 +66,9 @@ nonisolated protocol RealmServiceBindingHandle: AnyObject, Sendable {
 
 nonisolated protocol RealmServiceTopologyControlling: RealmServiceBindingHandle {
     var topologyAllowed: Bool { get }
-    func setActiveTopology(edgesJson: String) throws
+    /// Updates the active topology and returns `true` only when the
+    /// canonical active edge set actually changed.
+    func setActiveTopology(edgesJson: String) throws -> Bool
 }
 
 nonisolated protocol RealmServiceUploading: RealmServiceBindingHandle {
@@ -359,7 +361,7 @@ final class RealmServiceBindings: ObservableObject {
             let snapshot = RealmDiscoverySnapshot(
                 realm: graph.realm, frontPackage: graph.frontPackage, primaryPackage: graph.primaryPackage,
                 packages: graph.packages, connection: graph.connection, instances: graph.instances,
-                discoveryId: requestID, activeEdges: graph.activeEdges
+                discoveryId: requestID, app: graph.app, activeEdges: graph.activeEdges
             )
             let scope = RealmDiscoveryAssuranceScope(
                 tabId: tabId, sourceTabId: sourceTabId, sourceBindingId: sourceBindingId, discoveryId: requestID
@@ -470,7 +472,7 @@ final class RealmServiceBindings: ObservableObject {
         guard let source = bindings[session] as? any RealmServiceTopologyControlling, source.topologyAllowed else {
             throw RealmServiceError(message: "No application topology for this tab.")
         }
-        try source.setActiveTopology(edgesJson: edges)
+        guard try source.setActiveTopology(edgesJson: edges) else { return }
         monitors[session]?.topologyChanged()
         for tab in openTabs() where tab.systemTabType == .actrDiscovery {
             topologyHandler?(tab.id, source.id)
@@ -934,8 +936,10 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
     nonisolated let topology: ActrTabTopology
     nonisolated let topologyAllowed: Bool
 
-    nonisolated func setActiveTopology(edgesJson: String) throws {
+    nonisolated func setActiveTopology(edgesJson: String) throws -> Bool {
+        let previous = topology.activeEdges()
         try topology.setActiveTopology(edgesJson: edgesJson)
+        return topology.activeEdges() != previous
     }
     nonisolated let runtimeChanges = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private var badgePeer: (id: UUID, subscription: ActrBindings.RtcPeerStateSubscription?)?
@@ -973,6 +977,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
     }
     private let eventRelay: RealmServiceEventRelay
     private let eventPeers = RealmServiceEventPeerController()
+    private let discoveryConnectionOverride: (@Sendable () async throws -> DiscoveryConnection)?
     private var startup: (id: UUID, task: Task<RuntimeConnection, Error>)?
     private var recovery: (id: UUID, task: Task<RuntimeConnection, Error>, discoversTarget: Bool)?
     private var stopped = false
@@ -988,7 +993,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         trustedFrontKey: Data,
         capabilitiesJSON: String,
         permissions: [String],
-        tabId: String
+        tabId: String,
+        discoveryConnectionOverride: (@Sendable () async throws -> DiscoveryConnection)? = nil
     ) throws {
         let connection = try Connection(profile: profile, verifiedProfileBody: verifiedProfileBody)
         let capabilities = try JSONDecoder().decode(Capabilities.self, from: Data(capabilitiesJSON.utf8))
@@ -1020,7 +1026,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
                 && permissions.contains("host:service-stream.send")
                 && permissions.contains("host:service-stream.closeUpload")
                 && metadata.programCapabilities.contains("host:service-stream.send"),
-            tabId: tabId
+            tabId: tabId,
+            discoveryConnectionOverride: discoveryConnectionOverride
         )
     }
 
@@ -1038,7 +1045,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         events: Set<String>,
         replyStreamsAllowed: Bool,
         uploadsAllowed: Bool,
-        tabId: String
+        tabId: String,
+        discoveryConnectionOverride: (@Sendable () async throws -> DiscoveryConnection)? = nil
     ) throws {
         self.connection = connection
         self.profile = profile
@@ -1047,6 +1055,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         let bindingId = UUID()
         self.id = bindingId
         self.eventRelay = RealmServiceEventRelay(bindingId: bindingId, registry: .shared)
+        self.discoveryConnectionOverride = discoveryConnectionOverride
         self.front = front
         self.metadata = metadata
         self.frontType = frontType
@@ -1909,12 +1918,59 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
     func discover(publish: @escaping DiscoveryPublisher) async throws -> DiscoveryResult {
         guard !stopped else { throw CancellationError() }
         let edges = try JSONDecoder().decode([[String]].self, from: Data(topology.activeEdges().utf8))
+        let connectOverride = discoveryConnectionOverride
         let snapshot = try await Self.discoverySnapshot(in: profile, activeEdges: edges, publish: publish) {
+            if let connectOverride {
+                return try await connectOverride()
+            }
             let connection = try await self.readyConnection()
             return self.discoveryConnection(connection)
         }
         guard !stopped else { throw CancellationError() }
         return snapshot
+    }
+
+    @MainActor
+    static func makeForDiscoveryTesting(
+        profile: AppProfileInfo,
+        tabId: String,
+        frontSerialNumber: UInt64 = 1,
+        serviceSerialNumber: UInt64 = 2
+    ) throws -> RealmServiceBinding {
+        let body = Data(#"{"provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]}}"#.utf8)
+        let metadata = ActriumSessionMetadata(
+            program: ProgramRelease(publisher: "example.test", name: "service", version: "1.0.0"),
+            packageDigest: Data(),
+            guestDigest: Data(),
+            protocolFingerprint: Data(),
+            runtime: ActriumRuntime(actriumVersion: "1.0.0", frontHostApi: "1.0", keelApi: "1.0"),
+            programCapabilities: [],
+            routes: []
+        )
+        let realm = profile.realmName
+        return try RealmServiceBinding(
+            profile: profile,
+            verifiedProfileBody: body,
+            front: Data(),
+            metadata: metadata,
+            trustedFrontKey: Data(),
+            capabilitiesJSON: #"{"hostModules":{}}"#,
+            permissions: [],
+            tabId: tabId,
+            discoveryConnectionOverride: {
+                DiscoveryConnection(
+                    front: ActrBindings.ActrId(realm: realm, serialNumber: frontSerialNumber),
+                    service: ActrBindings.ActrId(realm: realm, serialNumber: serviceSerialNumber),
+                    kind: .rpc,
+                    prepareService: { _ in },
+                    lookup: { type in
+                        let serial = type.name == "front" ? frontSerialNumber : serviceSerialNumber
+                        return [ActrBindings.ActrId(realm: realm, serialNumber: serial)]
+                    },
+                    validate: {}
+                )
+            }
+        )
     }
 
     private actor DiscoveryPeer: ActrBindings.RtcPeerStateListener {
@@ -2031,7 +2087,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         profile.packages.map { package in
             RealmDiscoveryPackage(
                 reference: package.reference, actrType: package.actrType,
-                dependencies: package.dependencies.map { .init(alias: $0.alias, targetPackage: $0.targetPackage) }
+                dependencies: package.dependencies.map { .init(alias: $0.alias, targetPackage: $0.targetPackage) },
+                displayName: package.displayName
             )
         }
     }
@@ -2041,9 +2098,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         connect: () async throws -> DiscoveryConnection
     ) async throws -> DiscoveryResult {
         let packages = discoveryPackages(profile)
+        let app = RealmDiscoveryApp(
+            displayName: profile.displayName, providerId: profile.providerId,
+            profileSequence: String(profile.sequence), verifierUrl: profile.verifier?.url,
+            applicationTemplateId: profile.applicationTemplateId
+        )
         try await publish(.profile(RealmDiscoverySnapshot(
             realm: profile.realmName, frontPackage: profile.frontPackage, primaryPackage: profile.primaryPackage,
-            packages: packages, activeEdges: activeEdges
+            packages: packages, app: app, activeEdges: activeEdges
         )), {})
         let connection = try await connect()
         try await connection.prepareService(connection.service)
@@ -2060,7 +2122,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         try connection.validate()
         let snapshot = RealmDiscoverySnapshot(
             realm: profile.realmName, frontPackage: profile.frontPackage, primaryPackage: profile.primaryPackage,
-            packages: packages, connection: peers, instances: instances, activeEdges: activeEdges
+            packages: packages, connection: peers, instances: instances, app: app, activeEdges: activeEdges
         )
         return DiscoveryResult(snapshot: snapshot, validate: connection.validate)
     }

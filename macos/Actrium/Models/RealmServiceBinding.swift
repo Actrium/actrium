@@ -1662,7 +1662,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         profile.packages.map { package in
             RealmDiscoveryPackage(
                 reference: package.reference, actrType: package.actrType,
-                dependencies: package.dependencies.map { .init(alias: $0.alias, targetPackage: $0.targetPackage) }
+                dependencies: package.dependencies.map { .init(alias: $0.alias, targetPackage: $0.targetPackage) },
+                displayName: package.displayName
             )
         }
     }
@@ -1674,7 +1675,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let packages = discoveryPackages(profile)
         let app = RealmDiscoveryApp(
             displayName: profile.displayName, providerId: profile.providerId,
-            profileSequence: String(profile.sequence), verifierUrl: profile.verifier?.url
+            profileSequence: String(profile.sequence), verifierUrl: profile.verifier?.url,
+            applicationTemplateId: profile.applicationTemplateId
         )
         try await publish(.profile(RealmDiscoverySnapshot(
             realm: profile.realmName, frontPackage: profile.frontPackage, primaryPackage: profile.primaryPackage,

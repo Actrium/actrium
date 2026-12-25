@@ -142,9 +142,13 @@ class RealmDiscoverySessionTest {
         assertEquals("7", snapshot.getString("discoveryId"))
         val app = snapshot.getJSONObject("app")
         assertEquals("Sample", app.getString("displayName"))
+        assertEquals("sample-template", app.getString("applicationTemplateId"))
         assertEquals("provider.example", app.getString("providerId"))
         assertEquals("9007199254740993", app.getString("profileSequence"))
         assertEquals(false, app.has("verifiedProfileBody"))
+        val snapshotPackages = snapshot.getJSONArray("packages")
+        assertEquals("Chat", snapshotPackages.getJSONObject(0).getString("displayName"))
+        assertFalse(snapshotPackages.getJSONObject(1).has("displayName"))
         val connection = snapshot.getJSONObject("connection")
         assertEquals("1.$REALM", connection.getString("frontId"))
         assertEquals("2.$REALM", connection.getString("serviceId"))
@@ -493,6 +497,7 @@ class RealmDiscoverySessionTest {
                     reference = "front",
                     actrType = "publisher/front@1.0.0",
                     dependencies = listOf(RealmDiscoverySession.Dependency("svc", "service")),
+                    displayName = "Chat",
                 ),
                 RealmDiscoverySession.Package(
                     reference = "service",
@@ -503,6 +508,7 @@ class RealmDiscoverySessionTest {
             verifierConfigured = verifierConfigured,
             profileJson = JSONObject()
                 .put("displayName", "Sample")
+                .put("applicationTemplateId", "sample-template")
                 .put("providerId", "provider.example")
                 .put("profileSequence", "9007199254740993")
                 .put("verifiedProfileBody", "not part of the discovery snapshot")

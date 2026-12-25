@@ -6,6 +6,7 @@ import {
   type ListRenderItem,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  Platform,
   ScrollView,
   StyleSheet,
   View,
@@ -428,6 +429,9 @@ function scrollEvents(
 }
 
 const VirtualRows = React.forwardRef<FlatList<unknown>, RowsFlatListProps>((props, ref) => {
+  // Opt into the Windows renderer's bounded history tail retention.
+  const windowsHistory =
+    (Platform.OS as string) === 'windows' && props.initialScrollPosition === 'end';
   const { mounted, rows, render, onRowLayout, heights } = useRowContent(props);
   const lastId = props.rowIds.at(-1);
   const { list, position, size, schedule } = useEndPosition(
@@ -475,6 +479,7 @@ const VirtualRows = React.forwardRef<FlatList<unknown>, RowsFlatListProps>((prop
             ? historyAnchor
             : undefined
         }
+        nativeID={windowsHistory ? 'keel-history' : undefined}
         windowSize={7}
         removeClippedSubviews={false}
         CellRendererComponent={RowCell}

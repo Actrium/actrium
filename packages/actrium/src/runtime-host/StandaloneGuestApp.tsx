@@ -7,6 +7,7 @@ import {
   Platform,
   Pressable,
   Text as NativeText,
+  useColorScheme,
   type ViewStyle,
   View as NativeView,
 } from 'react-native';
@@ -34,7 +35,12 @@ import {
   contract, type FileExportSaveInput, type FileExportSaveOutput, type FileImportPickInput, type FileImportPickOutput,
 } from './contract';
 import { createHostModules, type ActrCall } from './host-modules';
-import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
+import {
+  createGuestMenuComponents,
+  GuestColorSchemeContext,
+  guestMenuNames,
+  inferGuestSurfaceColorScheme,
+} from './guest-menu';
 import { runWithRendererActivity } from './renderer-activity';
 import { GuestTTS, type GuestTTSBridge } from './guest-tts';
 import { guestImage } from './GuestFileImage';
@@ -195,6 +201,14 @@ const guestInsetsConfig = (safeAreaInsets: ResolvedSafeAreaInsets) => ({
   contentInsets: { top: safeAreaInsets.top, bottom: safeAreaInsets.bottom },
 });
 
+const normalizeColorScheme = (
+  value: string | null | undefined,
+): 'light' | 'dark' | undefined =>
+  value === 'dark' || value === 'light' ? value : undefined;
+
+const guestColorSchemeConfig = (colorScheme: 'light' | 'dark' | undefined) =>
+  colorScheme ? { colorScheme } : {};
+
 const logToNative = (message: string) => {
   console.log(message);
   try {
@@ -316,6 +330,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     () => normalizeSafeAreaInsets(safeAreaInsets),
     [safeAreaInsets?.top, safeAreaInsets?.right, safeAreaInsets?.bottom, safeAreaInsets?.left],
   );
+  const colorScheme = normalizeColorScheme(useColorScheme());
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
   const [error, setError] = React.useState<{ code: string; detail?: string } | null>(null);
   const [preview, setPreview] = React.useState<Preview | null>(null);
@@ -384,6 +399,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   );
 
   const safeAreaRef = React.useRef(safeArea);
+  const colorSchemeRef = React.useRef(colorScheme);
+  colorSchemeRef.current = colorScheme;
   const engineRef = React.useRef<Engine | null>(null);
   React.useEffect(() => {
     // Insets are layout inputs, not bundle inputs: push them into the live
@@ -391,6 +408,13 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     safeAreaRef.current = safeArea;
     engineRef.current?.updateConfig(guestInsetsConfig(safeArea));
   }, [safeArea]);
+  React.useEffect(() => {
+    // Guests resolve "Follow System" from config.colorScheme; push changes
+    // into the live Engine so appearance transitions never destroy Guest state.
+    colorSchemeRef.current = colorScheme;
+    if (!colorScheme) return;
+    engineRef.current?.updateConfig({ colorScheme });
+  }, [colorScheme]);
 
   React.useEffect(() => {
     // A reload must start from a clean state, otherwise a previous load
@@ -820,8 +844,12 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         containerWidth,
         platformOS: Platform.OS,
         ...guestInsetsConfig(safeAreaRef.current),
+        ...guestColorSchemeConfig(colorSchemeRef.current),
       });
-      engine.updateConfig(guestInsetsConfig(safeAreaRef.current));
+      engine.updateConfig({
+        ...guestInsetsConfig(safeAreaRef.current),
+        ...guestColorSchemeConfig(colorSchemeRef.current),
+      });
       update();
       setTimeout(update, 0);
     };
@@ -864,6 +892,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
 
   const guestHandlesVertical = React.isValidElement<{ handlesVerticalSafeArea?: boolean }>(content)
     && content.props.handlesVerticalSafeArea === true;
+  const guestSurfaceColorScheme = inferGuestSurfaceColorScheme(content) ?? colorScheme;
   const hostInsets = guestHandlesVertical ? { ...safeArea, top: 0, bottom: 0 } : safeArea;
   const body = (
     <ScrollRecoveryProvider
@@ -874,40 +903,42 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       scrollViewComponent={NativeScrollView}
       reportViewState={reportTabViewState}
     >
-      <>
-        <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(hostInsets) }}>
-          {content ?? (
-            <NativeView
-              style={{
-                flex: 1,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: guestLoadingColors(Platform.OS).guest,
-              }}
-            >
-              <NativeActivityIndicator color='#60a5fa' />
-            </NativeView>
-          )}
-        </NativeView>
-        <GuestOverlayLayer insets={safeArea}>
-          {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
-            previewRequests.invalidate(preview.fileId);
-            setPreview(current => current === preview ? null : current);
-          }} /> : null}
-          {voiceNotice && (
-            <NativeView pointerEvents="none" style={{
-              position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
-            }}>
-              <NativeText accessibilityLiveRegion="polite" style={{
-                color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
-                paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+      <GuestColorSchemeContext.Provider value={guestSurfaceColorScheme}>
+        <>
+          <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(hostInsets) }}>
+            {content ?? (
+              <NativeView
+                style={{
+                  flex: 1,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: guestLoadingColors(Platform.OS).guest,
+                }}
+              >
+                <NativeActivityIndicator color='#60a5fa' />
+              </NativeView>
+            )}
+          </NativeView>
+          <GuestOverlayLayer insets={safeArea}>
+            {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
+              previewRequests.invalidate(preview.fileId);
+              setPreview(current => current === preview ? null : current);
+            }} /> : null}
+            {voiceNotice && (
+              <NativeView pointerEvents="none" style={{
+                position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
               }}>
-                {voiceNotice.message}
-              </NativeText>
-            </NativeView>
-          )}
-        </GuestOverlayLayer>
-      </>
+                <NativeText accessibilityLiveRegion="polite" style={{
+                  color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
+                  paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+                }}>
+                  {voiceNotice.message}
+                </NativeText>
+              </NativeView>
+            )}
+          </GuestOverlayLayer>
+        </>
+      </GuestColorSchemeContext.Provider>
     </ScrollRecoveryProvider>
   );
   return Supramark && !nativeModules?.Clipboard ? (

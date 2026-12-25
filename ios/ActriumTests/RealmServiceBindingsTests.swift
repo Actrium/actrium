@@ -17,8 +17,10 @@ private final class StubRealmServiceBinding: RealmServiceTopologyControlling, @u
     func suspendEvents(ifGeneration generation: UInt64) async {}
     func stop() async {}
 
-    func setActiveTopology(edgesJson: String) throws {
+    func setActiveTopology(edgesJson: String) throws -> Bool {
+        let changed = activeEdges != edgesJson
         activeEdges = edgesJson
+        return changed
     }
 }
 
@@ -232,5 +234,70 @@ final class RealmServiceBindingsTests: XCTestCase {
         XCTAssertEqual(bindingB.activeEdges, "[[\"front\",\"svcB2\"]]")
         try registry.setActiveTopology("[[\"front\",\"legacy\"]]", tabId: tabId, windowId: nil)
         XCTAssertEqual(bindingB.activeEdges, "[[\"front\",\"legacy\"]]")
+    }
+
+    @MainActor
+    func testIdenticalActiveTopologyUpdateDoesNotInvalidateBadgeOrNotifyDiscovery() async throws {
+        let registry = RealmServiceBindings()
+        let tabId = UUID()
+        let discoveryTabId = UUID()
+        let windowId = UUID()
+        let binding = StubRealmServiceBinding(response: "a")
+        let futureMs = UInt64(Date().timeIntervalSince1970 * 1000) + 60_000
+        let dangerJSON = """
+        {
+          "application": {"status": "UNCONTROLLED", "unavailableCode": null, "validUntilMs": \(futureMs)},
+          "rows": [
+            {"actrId": "front", "status": "UNCONTROLLED", "stateDigestHex": "aaa", "findings": [], "unavailableCode": null, "validUntilMs": \(futureMs)},
+            {"actrId": "service", "status": "CONTROLLED", "stateDigestHex": "bbb", "findings": [], "unavailableCode": null, "validUntilMs": \(futureMs)}
+          ]
+        }
+        """
+
+        var queryCount = 0
+        var topologyNotifications = 0
+        registry.openTabs = { [Tab(id: discoveryTabId, title: "Discovery", systemTabType: .actrDiscovery)] }
+        registry.topologyHandler = { _, _ in topologyNotifications += 1 }
+
+        let stream = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        registry.attach(binding, to: tabId, windowId: windowId)
+        registry.attachAssuranceMonitor(
+            for: tabId,
+            windowId: windowId,
+            query: {
+                queryCount += 1
+                return try RealmAssurance(json: dangerJSON, front: "front", service: "service")
+            },
+            changes: stream.stream
+        )
+        defer {
+            registry.remove(tabId, windowId: windowId)
+            stream.continuation.finish()
+        }
+
+        stream.continuation.yield(true)
+        for _ in 0..<40 {
+            if registry.badge(for: tabId, windowId: windowId) == .danger { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(registry.badge(for: tabId, windowId: windowId), .danger)
+
+        // First selection changes edges: triggers one refresh and one Discovery notification.
+        try registry.setActiveTopology("[[\"front\",\"svcA\"]]", tabId: tabId, windowId: windowId)
+        XCTAssertEqual(topologyNotifications, 1)
+        for _ in 0..<40 {
+            if registry.badge(for: tabId, windowId: windowId) == .danger, queryCount >= 2 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(registry.badge(for: tabId, windowId: windowId), .danger)
+        let queriesAfterChange = queryCount
+
+        // Repeating the identical edges during streaming must not invalidate the
+        // badge to .unknown, re-query assurance, or notify Discovery again.
+        try registry.setActiveTopology("[[\"front\",\"svcA\"]]", tabId: tabId, windowId: windowId)
+        try registry.setActiveTopology("[[\"front\",\"svcA\"]]", tabId: tabId, windowId: windowId)
+        XCTAssertEqual(registry.badge(for: tabId, windowId: windowId), .danger)
+        XCTAssertEqual(topologyNotifications, 1)
+        XCTAssertEqual(queryCount, queriesAfterChange)
     }
 }

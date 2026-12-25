@@ -603,7 +603,7 @@ class TabOverviewActivity : AppCompatActivity() {
                 Toast.makeText(this, "Copied ${urls.size} URL(s)", Toast.LENGTH_SHORT).show()
             }
         })
-        menu.addView(menuRow("Bookmark All Tabs") {
+        menu.addView(menuRow("Add All Tabs to Favorites") {
             popup?.dismiss()
             val tabs = GuestTabStore.tabsInGroup(GuestTabStore.activeGroupId)
             var added = 0
@@ -613,7 +613,7 @@ class TabOverviewActivity : AppCompatActivity() {
                     added++
                 }
             }
-            val msg = if (added > 0) "Bookmarked $added tab(s)" else "No tabs to bookmark"
+            val msg = if (added > 0) "Added $added tab(s) to Favorites" else "No tabs to add"
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         })
         menu.addView(menuDivider())

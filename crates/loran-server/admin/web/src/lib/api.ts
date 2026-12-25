@@ -204,6 +204,7 @@ export interface LocalFront {
 
 export interface AppPackage {
   type: string;
+  display_name?: string;
   sha256?: string;
   href: string;
   dependencies?: Record<string, string>;
@@ -234,6 +235,7 @@ export interface PublishedPackage {
   profile_href?: string;
   signing_key_id?: string;
   actr_type: string;
+  display_name?: string | null;
   runtime: string;
   sha256: string;
   href: string;

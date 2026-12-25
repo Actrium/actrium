@@ -3,11 +3,14 @@ using System.Text.Json;
 namespace Actrium.Windows;
 
 internal sealed record ActrDiscoveryDependency(string Alias, string TargetPackage);
-internal sealed record ActrDiscoveryPackage(string Reference, string ActrType, ActrDiscoveryDependency[] Dependencies);
+internal sealed record ActrDiscoveryPackage(
+    string Reference, string ActrType, ActrDiscoveryDependency[] Dependencies, string? DisplayName = null);
 internal sealed record ActrDiscoveryConnection(string FrontId, string ServiceId, string Kind);
 internal sealed record ActrDiscoveryInstances(
     string ActrType, string[] ActrIds, bool LimitReached = false, string? ErrorMessage = null, bool ManagedBinding = false);
-internal sealed record ActrDiscoveryApp(string DisplayName, string ProviderId, string ProfileSequence, string? VerifierUrl);
+internal sealed record ActrDiscoveryApp(
+    string DisplayName, string ProviderId, string ProfileSequence, string? VerifierUrl,
+    string? ApplicationTemplateId = null);
 internal sealed record ActrDiscoverySnapshot(
     string Realm, string FrontPackage, string PrimaryPackage, ActrDiscoveryPackage[] Packages,
     ActrDiscoveryInstances[] Instances, ActrDiscoveryConnection? Connection = null, Guid? DiscoveryId = null,
@@ -19,10 +22,12 @@ internal static class ActrDiscoveryGraph
     public static ActrDiscoverySnapshot FromProfile(uniffi.actrium_core.AppProfileInfo profile)
     {
         var packages = profile.packages.Select(package => new ActrDiscoveryPackage(package.reference, package.actrType,
-            package.dependencies.Select(dependency => new ActrDiscoveryDependency(dependency.alias, dependency.targetPackage)).ToArray()))
+            package.dependencies.Select(dependency => new ActrDiscoveryDependency(dependency.alias, dependency.targetPackage)).ToArray(),
+            package.displayName))
             .ToArray();
         var app = new ActrDiscoveryApp(profile.displayName, profile.providerId,
-            profile.sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), profile.verifier?.url);
+            profile.sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), profile.verifier?.url,
+            profile.applicationTemplateId);
         return new ActrDiscoverySnapshot(profile.realmName, profile.frontPackage, profile.primaryPackage, packages, [], App: app);
     }
 #endif

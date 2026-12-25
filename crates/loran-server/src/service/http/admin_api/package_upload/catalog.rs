@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize, Serialize)]
 pub(super) struct Entry {
     pub(super) actr_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) display_name: Option<String>,
     pub(super) runtime: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) size: Option<u64>,
@@ -28,6 +30,7 @@ impl Entry {
     pub(super) fn from_manifest(manifest: &ActrPackageManifest, size: u64) -> Self {
         Self {
             actr_type: manifest.actr_type(),
+            display_name: manifest.display_name().map(str::to_owned),
             runtime: manifest.workload.profile.clone(),
             size: Some(size),
             signing_key_id: Some(manifest.signature.key_id.clone()),

@@ -1319,10 +1319,10 @@ async fn not_attempted_first_lane_still_falls_back() {
 }
 
 #[tokio::test]
-async fn data_prefers_relay_until_ice_is_direct_and_falls_back_without_replaying() {
+async fn data_prefers_relay_until_ice_is_classified_and_falls_back_without_replaying() {
     let rtc = Arc::new(FakeWire::new(ConnType::WebRTC));
     let relay = Arc::new(FakeWire::new(ConnType::WebSocket));
-    rtc.priority.store(0, Ordering::Relaxed); // TURN or unknown
+    rtc.priority.store(0, Ordering::Relaxed); // ICE pair not yet classified
     relay.priority.store(1, Ordering::Relaxed);
     let transport = test_transport(vec![rtc.clone(), relay.clone()]).await;
     let mut ready = transport.watch_ready();
@@ -1339,9 +1339,9 @@ async fn data_prefers_relay_until_ice_is_direct_and_falls_back_without_replaying
         .unwrap();
     assert_eq!(relay.send_count.load(Ordering::Relaxed), 1);
     assert_eq!(rtc.send_count.load(Ordering::Relaxed), 0);
-    rtc.priority.store(2, Ordering::Relaxed); // selected ICE pair is direct
+    rtc.priority.store(2, Ordering::Relaxed); // selected ICE pair is direct or TURN
     transport
-        .send_with_identity(PayloadType::RpcReliable, b"promoted to direct")
+        .send_with_identity(PayloadType::RpcReliable, b"promoted to WebRTC")
         .await
         .unwrap();
     assert_eq!(rtc.send_count.load(Ordering::Relaxed), 1);

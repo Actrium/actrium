@@ -81,6 +81,16 @@ final class RendererProcessPool: ObservableObject {
     private let guestMenu = RendererGuestMenu()
 
     nonisolated static let systemFingerprintPrefix = "system."
+    nonisolated static let appearanceArgument = "--appearance"
+    nonisolated static let hostAppearanceChangedEvent = "com.actrium.hostAppearanceChanged"
+
+    nonisolated static func colorScheme(for appearance: NSAppearance?) -> String {
+        appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? "dark" : "light"
+    }
+
+    static var currentColorScheme: String {
+        colorScheme(for: (NSApp ?? NSApplication.shared).effectiveAppearance)
+    }
 
     nonisolated static func canonicalFingerprint(_ fingerprint: String) -> String {
         fingerprint.hasPrefix(systemFingerprintPrefix)
@@ -137,18 +147,21 @@ final class RendererProcessPool: ObservableObject {
         var surfaces: [UUID: UInt32] = [:]
         var isReady = false
         var isTerminating = false
+        var appliedColorScheme: String
         var lastUsedAt = Date()
 
         init(
             id: String,
             fingerprint: String?,
             connection: IPCConnection,
-            process: Process
+            process: Process,
+            appliedColorScheme: String = "light"
         ) {
             self.id = id
             self.fingerprint = fingerprint
             self.connection = connection
             self.process = process
+            self.appliedColorScheme = appliedColorScheme
         }
     }
 
@@ -199,6 +212,8 @@ final class RendererProcessPool: ObservableObject {
     /// belong to a replacement renderer.
     private var rendererEpoch: [UUID: Int] = [:]
     private var uploadScopes: [UUID: RealmServiceUploadScope] = [:]
+    private var effectiveAppearanceObservation: NSKeyValueObservation?
+    private var appearanceNotificationObserver: NSObjectProtocol?
 
     init(
         localStorage: RendererLocalStorage,
@@ -223,6 +238,52 @@ final class RendererProcessPool: ObservableObject {
             await RendererProcessPool.shared.forwardReplyChunk(event, tabId: tabId)
         }
         setupMemoryPressureHandling()
+        setupAppearanceObservation()
+    }
+
+    private func setupAppearanceObservation() {
+        let app = NSApp ?? NSApplication.shared
+        effectiveAppearanceObservation = app.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.syncAppearanceToRenderers()
+            }
+        }
+        appearanceNotificationObserver = NotificationCenter.default.addObserver(
+            forName: .hostAppearanceDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.syncAppearanceToRenderers()
+            }
+        }
+    }
+
+    func syncAppearanceToRenderers(scheme: String? = nil) {
+        let resolvedScheme = scheme ?? Self.currentColorScheme
+        for worker in workers.values where worker.isReady && !worker.isTerminating {
+            syncAppearance(to: worker, scheme: resolvedScheme)
+        }
+    }
+
+    @discardableResult
+    func syncAppearance(to worker: Worker, scheme: String? = nil) -> Bool {
+        let resolvedScheme = scheme ?? Self.currentColorScheme
+        guard worker.isReady, !worker.isTerminating, worker.appliedColorScheme != resolvedScheme else {
+            return false
+        }
+        do {
+            try worker.connection.sendHostEvent(
+                name: Self.hostAppearanceChangedEvent,
+                userInfoJSON: resolvedScheme,
+                tabId: ""
+            )
+            worker.appliedColorScheme = resolvedScheme
+            return true
+        } catch {
+            AppLogger.reactNative.warning("Renderer appearance update failed: \(error.localizedDescription)")
+            return false
+        }
     }
 
     private func forwardServiceEvent(_ event: RealmServiceEvent, tabId: UUID) {
@@ -557,11 +618,13 @@ final class RendererProcessPool: ObservableObject {
         let attachmentDirectory = attachmentStorage.flatMap {
             RendererAttachmentDirectory.url(rendererID: id, in: $0.container)
         }
+        let colorScheme = Self.currentColorScheme
         var arguments = [
             "--renderer-id", id,
             "--fingerprint", fingerprint ?? "prewarm",
             "--ipc-stdin",
-            "--host-pid", String(ProcessInfo.processInfo.processIdentifier)
+            "--host-pid", String(ProcessInfo.processInfo.processIdentifier),
+            Self.appearanceArgument, colorScheme
         ]
         if let attachmentDirectory {
             arguments += ["--attachment-cache-directory", attachmentDirectory.path]
@@ -573,7 +636,8 @@ final class RendererProcessPool: ObservableObject {
             id: id,
             fingerprint: fingerprint,
             connection: connection,
-            process: process
+            process: process,
+            appliedColorScheme: colorScheme
         )
         configureCallbacks(for: worker)
 
@@ -616,6 +680,7 @@ final class RendererProcessPool: ObservableObject {
         worker.connection.onRendererReady = { [weak self, weak worker] rendererId, pid in
             guard let self, let worker, self.workers[rendererId] === worker, !worker.isTerminating else { return }
             worker.isReady = true
+            self.syncAppearance(to: worker)
             self.consecutivePrewarmFailures = 0
             self.prewarmRetryWorkItem?.cancel()
             self.prewarmRetryWorkItem = nil

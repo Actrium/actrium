@@ -17,14 +17,14 @@ If you do not agree, you will not be able to use the features of this applicatio
 /* 起始页 */
 "activity" = "Активность";
 "preferences" = "Настройки";
-"bookmarks" = "Закладки";
+"bookmarks" = "Избранное";
 "search" = "Поиск";
 "goback" = "Назад";
 "blackTab" = "New Tab";
 
 /* Меню долгого нажатия */
-"bookmark" = "Закладка";
-"unbookmark" = "Удалить закладку";
+"bookmark" = "Добавить в избранное";
+"unbookmark" = "Удалить из избранного";
 "closeTab" = "Закрыть вкладку";
 "closeOtherTabs" = "Закрыть остальные вкладки";
 

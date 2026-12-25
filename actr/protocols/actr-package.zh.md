@@ -223,6 +223,7 @@ Workload。清单和依赖示例见
 | `publisher` | 发布及命名 Actr 类型的 publisher 标识（规范化 DNS 域名）。 |
 | `name` | 该 publisher 下的 Actr 类型名称。 |
 | `version` | 此 release 的语义版本。 |
+| `display-name` | 可选的人类可读显示名称（1–128 字符，首尾无空白、无控制字符），不是标识符，不参与类型或路由绑定。 |
 
 三者共同形成 Actr 类型，唯一的规范文本形式为（`program` 即 `name` 字段）：
 

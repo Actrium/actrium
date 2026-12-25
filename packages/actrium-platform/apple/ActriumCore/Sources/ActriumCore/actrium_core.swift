@@ -6285,16 +6285,18 @@ public struct RealmPackageInfo {
     public var href: String
     public var sha256: String
     public var actrType: String
+    public var displayName: String?
     public var dependencies: [RealmDependencyInfo]
     public var localPath: LocalRealmFront?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(reference: String, href: String, sha256: String, actrType: String, dependencies: [RealmDependencyInfo], localPath: LocalRealmFront?) {
+    public init(reference: String, href: String, sha256: String, actrType: String, displayName: String?, dependencies: [RealmDependencyInfo], localPath: LocalRealmFront?) {
         self.reference = reference
         self.href = href
         self.sha256 = sha256
         self.actrType = actrType
+        self.displayName = displayName
         self.dependencies = dependencies
         self.localPath = localPath
     }
@@ -6319,6 +6321,9 @@ extension RealmPackageInfo: Equatable, Hashable {
         if lhs.actrType != rhs.actrType {
             return false
         }
+        if lhs.displayName != rhs.displayName {
+            return false
+        }
         if lhs.dependencies != rhs.dependencies {
             return false
         }
@@ -6333,6 +6338,7 @@ extension RealmPackageInfo: Equatable, Hashable {
         hasher.combine(href)
         hasher.combine(sha256)
         hasher.combine(actrType)
+        hasher.combine(displayName)
         hasher.combine(dependencies)
         hasher.combine(localPath)
     }
@@ -6351,6 +6357,7 @@ public struct FfiConverterTypeRealmPackageInfo: FfiConverterRustBuffer {
                 href: FfiConverterString.read(from: &buf),
                 sha256: FfiConverterString.read(from: &buf),
                 actrType: FfiConverterString.read(from: &buf),
+                displayName: FfiConverterOptionString.read(from: &buf),
                 dependencies: FfiConverterSequenceTypeRealmDependencyInfo.read(from: &buf),
                 localPath: FfiConverterOptionTypeLocalRealmFront.read(from: &buf)
         )
@@ -6361,6 +6368,7 @@ public struct FfiConverterTypeRealmPackageInfo: FfiConverterRustBuffer {
         FfiConverterString.write(value.href, into: &buf)
         FfiConverterString.write(value.sha256, into: &buf)
         FfiConverterString.write(value.actrType, into: &buf)
+        FfiConverterOptionString.write(value.displayName, into: &buf)
         FfiConverterSequenceTypeRealmDependencyInfo.write(value.dependencies, into: &buf)
         FfiConverterOptionTypeLocalRealmFront.write(value.localPath, into: &buf)
     }

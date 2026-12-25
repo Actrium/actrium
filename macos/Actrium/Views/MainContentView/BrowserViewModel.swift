@@ -89,6 +89,10 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     @Published private(set) var addressBarFocusPresentation: AddressBarFocusPresentation = .immediate
 
+    /// Monotonic counter incremented on every address bar focus request so
+    /// back-to-back `addNewTab()` calls never coalesce away a focus trigger.
+    @Published private(set) var addressBarFocusRequestID: UInt64 = 0
+
     /// Flag to trigger address bar focus (set by addNewTab, consumed by view).
     @Published var shouldAutoFocusAddressBar: Bool = false {
         didSet {
@@ -327,8 +331,14 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// whole application and closing every other window).
     var onRequestWindowClose: (() -> Void)?
 
+    /// Invoked whenever this window's restorable tab state changes so
+    /// AppDelegate can update the macOS multi-window session snapshot.
+    var onWindowSessionMutated: (() -> Void)?
+
     private func persistBrowserPageSession() {
-        guard ownsSessionPersistence, !restoringSession else { return }
+        guard !restoringSession else { return }
+        onWindowSessionMutated?()
+        guard ownsSessionPersistence else { return }
         saveBrowserSession(tabs, currentTabId)
     }
 
@@ -344,6 +354,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         presentation: AddressBarFocusPresentation = .immediate
     ) {
         addressBarFocusPresentation = presentation
+        addressBarFocusRequestID &+= 1
         shouldAutoFocusAddressBar = true
     }
 
@@ -381,7 +392,13 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     func openDiscovery(for source: UUID) {
         guard let tab = currentTab, tab.id == source, canOpenDiscovery(for: tab) else { return }
-        addNewTab(focusAddressBar: false)
+        if let existing = tabs.first(where: { $0.systemTabType == .actrDiscovery }) {
+            shouldAutoFocusAddressBar = false
+            currentTabId = existing.id
+            actriumMode = .focus(tabId: existing.id)
+        } else {
+            addNewTab(focusAddressBar: false)
+        }
         navigateCurrentTab(to: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(source.uuidString)")
     }
 
@@ -479,9 +496,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     func closeTab(id: UUID) {
-        releaseTabRuntime(id)
         // Get the slot position of the tab being closed
         guard let closedPosition = tabSlotPositions[id] else {
+            releaseTabRuntime(id)
             logger.warning(" Cannot find tab slot position")
             return
         }
@@ -493,9 +510,18 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             if ownsSessionPersistence {
                 saveBrowserSession([], nil)
             }
-            onRequestWindowClose?()
+            if let onRequestWindowClose {
+                // Close the window before releasing runtime/snapshots (windowWillClose
+                // invokes releaseRuntimeForWindowClose) so the last Overview card does
+                // not flash its fallback placeholder while the window is dismissing.
+                onRequestWindowClose()
+            } else {
+                releaseTabRuntime(id)
+            }
             return
         }
+
+        releaseTabRuntime(id)
 
         // Switch to the adjacent label if the current tab is closed
         if currentTabId == id {
@@ -3049,7 +3075,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     // MARK: - .actr Apply Load
 
     private func schedulePackageCacheEviction() {
-        guard let appDelegate = NSApplication.shared.delegate as? AppDelegate else { return }
+        guard let appDelegate = AppDelegate.shared else { return }
         let protectedDigests = appDelegate.protectedPackageDigests()
         let cacheRootOverride = ActrPackageCache.rootOverrideForTesting
         Task.detached(priority: .utility) {

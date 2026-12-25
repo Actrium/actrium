@@ -321,6 +321,7 @@ pub(crate) struct LanePlumbing {
 pub(crate) struct InboundGenerationGate {
     admitted: watch::Sender<Option<u64>>,
     security: Arc<std::sync::Mutex<HashMap<u64, SecureCell>>>,
+    next_channel_generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl InboundGenerationGate {
@@ -329,6 +330,27 @@ impl InboundGenerationGate {
         Self {
             admitted,
             security: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            next_channel_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
+    /// Allocate a strictly increasing logical Actr channel generation that is
+    /// always at least `min_pc_generation`. Initial PC `1` receives `1`;
+    /// in-channel rotations on PC `1` advance `2, 3, ...`; a subsequent Hard
+    /// Recovery PC continues monotonically above all prior generations.
+    pub(crate) fn alloc_channel_generation(&self, min_pc_generation: u64) -> u64 {
+        let mut current = self.next_channel_generation.load(Ordering::Acquire);
+        loop {
+            let candidate = current.saturating_add(1).max(min_pc_generation);
+            match self.next_channel_generation.compare_exchange_weak(
+                current,
+                candidate,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return candidate,
+                Err(actual) => current = actual,
+            }
         }
     }
 
@@ -607,8 +629,12 @@ async fn stream_ingress_waits_for_verification_on_the_rpc_lane() {
 
 fn channel_rotation_delay(expires_at: u64, now: u64) -> std::time::Duration {
     let remaining = expires_at.saturating_sub(now);
-    let margin = (remaining / 2).min(60);
+    let margin = (remaining / 2).min(crate::wire::relay::WEBRTC_CHANNEL_ROTATION_MARGIN_SECS);
     std::time::Duration::from_secs(remaining.saturating_sub(margin))
+}
+
+fn channel_hard_expiry_delay(expires_at: u64, now: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(expires_at.saturating_sub(now))
 }
 
 #[test]
@@ -622,6 +648,69 @@ fn channel_rotation_preserves_time_for_reauthentication() {
 /// ICE/DTLS/SCTP stages routinely take most of the initial connection attempt,
 /// so this starts at `OnOpen` rather than at the pump spawn.
 const ACTR_AUTHENTICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Per-attempt timeout while probing whether the remote peer supports
+/// in-channel certificate rotation. Kept strictly smaller than
+/// [`REAUTH_UNANSWERED_PROBE_BUDGET`] so one transient loss/slow fetch can
+/// retry once before falling back to a proactive reconnect.
+const REAUTH_UNANSWERED_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Maximum wall time spent probing an unanswered peer (such as `actr-web` or
+/// an older native runtime that does not implement in-channel rotation) before
+/// falling back to the classic proactive lane close well ahead of certificate
+/// expiry (48s remaining on a 300s certificate with 60s rotation margin).
+const REAUTH_UNANSWERED_PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(12);
+/// Retry interval when a proactive in-channel re-authentication attempt hits a
+/// transient issuer fetch / handshake timeout while the existing certificate
+/// still has valid lifetime left.
+const REAUTH_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(2);
+/// Clock-skew tolerance before the local rotation deadline during which a
+/// peer-initiated `REAUTHV1` nudge or unsolicited re-auth `msg1` is honored.
+/// Requests arriving earlier than both this window and half of the rotation
+/// interval are ignored so a buggy/hostile peer cannot spam rotations and evict
+/// the bounded 64-entry lineage history.
+const REAUTH_EARLY_PEER_TOLERANCE: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn earliest_peer_reauth_instant(
+    now_inst: Instant,
+    rotation_delay: std::time::Duration,
+    hard_expiry_delay: std::time::Duration,
+) -> Instant {
+    let lead = rotation_delay
+        .saturating_sub(REAUTH_EARLY_PEER_TOLERANCE)
+        .max(rotation_delay / 2);
+    let min_floor = if hard_expiry_delay > std::time::Duration::from_secs(2) {
+        std::time::Duration::from_secs(1)
+    } else {
+        std::time::Duration::ZERO
+    };
+    now_inst + lead.max(min_floor)
+}
+
+fn select_reassembled_context(
+    lane: LaneKind,
+    complete: &bytes::Bytes,
+    first: Arc<crate::transport::VerifiedPeerContext>,
+    latest: Arc<crate::transport::VerifiedPeerContext>,
+) -> Arc<crate::transport::VerifiedPeerContext> {
+    if Arc::ptr_eq(&first, &latest) || first == latest {
+        return first;
+    }
+    // Signed requests, tells, and stream chunks commit to the channel active
+    // when submission began (`first`). Responses carry no channel-id claim of
+    // their own, while the waiting caller refreshes its pending pin to the
+    // rotated live channel, so carry forward the verified successor `latest`
+    // only for RPC responses sharing an uninterrupted in-channel rotation
+    // lineage (path changes and unrelated channels are never promoted).
+    use actr_protocol::prost::Message as _;
+    if matches!(lane, LaneKind::RpcReliable | LaneKind::RpcSignal)
+        && latest.is_same_or_in_channel_rotation_of(&first)
+        && actr_protocol::RpcEnvelope::decode(&complete[..])
+            .is_ok_and(|env| env.direction == Some(actr_protocol::Direction::Response as i32))
+    {
+        latest
+    } else {
+        first
+    }
+}
 
 fn discard_early_auth_on_cancel(
     early_authentication: &mut Option<webrtc::data_channel::RTCDataChannelMessage>,
@@ -691,8 +780,15 @@ pub(super) async fn lane_pump(
     let mut authentication = authentication;
     // Set when the lane opens: the proof cannot start before then, so budgeting
     // it from the pump spawn would charge the ICE/DTLS/SCTP stages against it.
-    let mut security_deadline = None;
+    let mut lane_opened = false;
     let mut auth_rejected = false;
+    let mut initial_opened_reported = authentication.is_none();
+    let mut peer_supports_in_channel_rotation = false;
+    let mut auth_deadline: Option<Instant> = None;
+    let mut rotation_deadline: Option<Instant> = None;
+    let mut hard_expiry_deadline: Option<Instant> = None;
+    let mut unanswered_probe_deadline: Option<Instant> = None;
+    let mut earliest_peer_reauth: Option<Instant> = None;
     // A locally created data channel can deliver the peer's first record
     // before its OnOpen event. The Noise exchange cannot start until OnOpen,
     // so retain one bounded record and replay it once the exchange starts.
@@ -708,9 +804,18 @@ pub(super) async fn lane_pump(
             );
             return;
         }
+        let next_deadline = [
+            auth_deadline,
+            rotation_deadline,
+            hard_expiry_deadline,
+            unanswered_probe_deadline,
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         let event = if let Some(message) = replay_authentication.take() {
             Some(E::OnMessage(message))
-        } else if let Some(deadline) = security_deadline {
+        } else if let Some(deadline) = next_deadline {
             let timed_poll = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => {
@@ -731,24 +836,170 @@ pub(super) async fn lane_pump(
             match timed_poll {
                 Ok(event) => event,
                 Err(_) => {
-                    // An expired rotation deadline is routine; a proof that never
-                    // completed is not, and used to exit here without a trace.
-                    if secure.verified_peer().is_some() {
-                        tracing::debug!(
-                            peer = %peer_id.to_string_repr(),
-                            generation,
-                            ?lane,
-                            "RTC lane rotation deadline elapsed; closing the lane"
-                        );
-                    } else {
+                    let now = Instant::now();
+                    if !initial_opened_reported {
                         tracing::warn!(
                             peer = %peer_id.to_string_repr(),
                             generation,
                             ?lane,
                             "RTC Actr authentication deadline elapsed; closing the lane"
                         );
+                        break;
                     }
-                    break;
+                    if hard_expiry_deadline.is_some_and(|exp| now >= exp)
+                        || secure.verified_peer().is_none()
+                    {
+                        tracing::warn!(
+                            peer = %peer_id.to_string_repr(),
+                            generation,
+                            ?lane,
+                            "RTC channel certificate expired before in-channel rotation completed; closing the lane"
+                        );
+                        break;
+                    }
+                    if !peer_supports_in_channel_rotation
+                        && unanswered_probe_deadline.is_some_and(|probe_exp| now >= probe_exp)
+                    {
+                        if let Some(auth) = authentication.as_mut() {
+                            auth.abort_reauth();
+                        }
+                        tracing::info!(
+                            peer = %peer_id.to_string_repr(),
+                            generation,
+                            ?lane,
+                            "WebRTC peer did not answer in-channel rotation probe; falling back to proactive lane close before expiry"
+                        );
+                        break;
+                    }
+                    if auth_deadline.is_some_and(|att| now >= att) {
+                        if let Some(auth) = authentication.as_mut() {
+                            auth.abort_reauth();
+                        }
+                        auth_deadline = None;
+                        if !peer_supports_in_channel_rotation
+                            && unanswered_probe_deadline
+                                .is_some_and(|probe_exp| now + REAUTH_RETRY_BACKOFF >= probe_exp)
+                        {
+                            tracing::info!(
+                                peer = %peer_id.to_string_repr(),
+                                generation,
+                                ?lane,
+                                "WebRTC peer did not answer in-channel rotation probe within fallback budget; closing the lane proactively"
+                            );
+                            break;
+                        }
+                        if let Some(exp) = hard_expiry_deadline
+                            && now + REAUTH_RETRY_BACKOFF < exp
+                        {
+                            tracing::debug!(
+                                peer = %peer_id.to_string_repr(),
+                                generation,
+                                ?lane,
+                                "RTC in-channel rotation attempt timed out; scheduling retry before expiry"
+                            );
+                            rotation_deadline = Some(now + REAUTH_RETRY_BACKOFF);
+                            continue;
+                        }
+                        tracing::warn!(
+                            peer = %peer_id.to_string_repr(),
+                            generation,
+                            ?lane,
+                            "RTC in-channel rotation timed out with insufficient remaining lifetime; closing the lane"
+                        );
+                        break;
+                    }
+                    if rotation_deadline.is_some_and(|rot| now >= rot) {
+                        rotation_deadline = None;
+                        let Some(exp) = hard_expiry_deadline else {
+                            break;
+                        };
+                        if !peer_supports_in_channel_rotation && unanswered_probe_deadline.is_none()
+                        {
+                            let probe_budget = (exp.saturating_duration_since(now) / 2)
+                                .min(REAUTH_UNANSWERED_PROBE_BUDGET);
+                            if probe_budget.is_zero() {
+                                tracing::info!(
+                                    peer = %peer_id.to_string_repr(),
+                                    generation,
+                                    ?lane,
+                                    "WebRTC channel has no remaining probe margin; closing the lane proactively"
+                                );
+                                break;
+                            }
+                            unanswered_probe_deadline = Some(now + probe_budget);
+                        }
+                        let per_attempt = if peer_supports_in_channel_rotation {
+                            ACTR_AUTHENTICATION_TIMEOUT
+                        } else {
+                            REAUTH_UNANSWERED_ATTEMPT_TIMEOUT
+                        };
+                        let mut attempt_deadline = (now + per_attempt).min(exp);
+                        if let Some(probe_exp) = unanswered_probe_deadline {
+                            attempt_deadline = attempt_deadline.min(probe_exp);
+                        }
+                        auth_deadline = Some(attempt_deadline);
+                        if let Some(auth) = authentication.as_mut() {
+                            let started = tokio::select! {
+                                biased;
+                                _ = cancellation.cancelled() => {
+                                    discard_early_auth_on_cancel(
+                                        &mut early_authentication,
+                                        &mut replay_authentication,
+                                        true,
+                                        &secure,
+                                    );
+                                    return;
+                                }
+                                result = crate::timer::timeout_at(
+                                    crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
+                                    attempt_deadline,
+                                    auth.start_reauth(&channel, &secure, true),
+                                ) => result,
+                            };
+                            if !matches!(started, Ok(Ok(()))) {
+                                auth.abort_reauth();
+                                auth_deadline = None;
+                                let after = Instant::now();
+                                if !peer_supports_in_channel_rotation
+                                    && unanswered_probe_deadline.is_some_and(|probe_exp| {
+                                        after + REAUTH_RETRY_BACKOFF >= probe_exp
+                                    })
+                                {
+                                    tracing::warn!(
+                                        peer = %peer_id.to_string_repr(),
+                                        generation,
+                                        ?lane,
+                                        ?started,
+                                        "WebRTC in-channel rotation failed to start within probe budget; closing the lane proactively"
+                                    );
+                                    break;
+                                }
+                                if after + REAUTH_RETRY_BACKOFF < exp
+                                    && secure.verified_peer().is_some()
+                                {
+                                    tracing::warn!(
+                                        peer = %peer_id.to_string_repr(),
+                                        generation,
+                                        ?lane,
+                                        ?started,
+                                        "WebRTC in-channel rotation failed to start; retrying before certificate expiry"
+                                    );
+                                    rotation_deadline = Some(after + REAUTH_RETRY_BACKOFF);
+                                } else {
+                                    tracing::warn!(
+                                        peer = %peer_id.to_string_repr(),
+                                        generation,
+                                        ?lane,
+                                        ?started,
+                                        "WebRTC in-channel rotation failed near expiry; closing the lane"
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    continue;
                 }
             }
         } else {
@@ -771,10 +1022,11 @@ pub(super) async fn lane_pump(
         };
         match event {
             E::OnOpen => {
+                lane_opened = true;
                 if authentication.is_some() {
-                    security_deadline = Some(Instant::now() + ACTR_AUTHENTICATION_TIMEOUT);
+                    auth_deadline = Some(Instant::now() + ACTR_AUTHENTICATION_TIMEOUT);
                 }
-                if let (Some(auth), Some(deadline)) = (authentication.as_mut(), security_deadline) {
+                if let (Some(auth), Some(deadline)) = (authentication.as_mut(), auth_deadline) {
                     let start = tokio::select! {
                         biased;
                         _ = cancellation.cancelled() => {
@@ -810,6 +1062,7 @@ pub(super) async fn lane_pump(
                 // In particular, a replacement must not retire the old generation
                 // merely because its DataChannel opened.
                 if authentication.is_none() || secure.verified_peer().is_some() {
+                    initial_opened_reported = true;
                     if lane_tx
                         .send(LaneEvent::Opened { generation, lane })
                         .await
@@ -821,7 +1074,7 @@ pub(super) async fn lane_pump(
             }
             E::OnMessage(message) => {
                 if authentication.is_some()
-                    && security_deadline.is_none()
+                    && !lane_opened
                     && let Some(record) = message
                         .data
                         .strip_prefix(actr_relay_security::RTC_AUTH_FRAME_PREFIX)
@@ -848,9 +1101,95 @@ pub(super) async fn lane_pump(
                 // and reassemble multi-fragment messages before dispatch.
                 let raw = message.data.freeze();
                 if let Some(record) = raw.strip_prefix(actr_relay_security::RTC_AUTH_FRAME_PREFIX) {
-                    if let (Some(auth), Some(deadline)) =
-                        (authentication.as_mut(), security_deadline)
-                    {
+                    if let Some(auth) = authentication.as_mut() {
+                        if record == super::authentication::RTC_REAUTH_REQUEST_RECORD {
+                            if !initial_opened_reported {
+                                auth_rejected = true;
+                                tracing::warn!(
+                                    peer = %peer_id.to_string_repr(),
+                                    generation,
+                                    ?lane,
+                                    "unexpected WebRTC re-authentication nudge before initial verification"
+                                );
+                                break;
+                            }
+                            peer_supports_in_channel_rotation = true;
+                            unanswered_probe_deadline = None;
+                            let now = Instant::now();
+                            if earliest_peer_reauth.is_some_and(|earliest| now < earliest) {
+                                tracing::debug!(
+                                    peer = %peer_id.to_string_repr(),
+                                    generation,
+                                    ?lane,
+                                    "ignoring premature WebRTC re-authentication nudge outside rotation window"
+                                );
+                                continue;
+                            }
+                            if !auth.is_in_progress() && auth_deadline.is_none() {
+                                let exp = hard_expiry_deadline
+                                    .unwrap_or_else(|| now + ACTR_AUTHENTICATION_TIMEOUT);
+                                let deadline = (now + ACTR_AUTHENTICATION_TIMEOUT).min(exp);
+                                let nudged = tokio::select! {
+                                    biased;
+                                    _ = cancellation.cancelled() => {
+                                        discard_early_auth_on_cancel(
+                                            &mut early_authentication,
+                                            &mut replay_authentication,
+                                            true,
+                                            &secure,
+                                        );
+                                        return;
+                                    }
+                                    result = crate::timer::timeout_at(
+                                        crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
+                                        deadline,
+                                        auth.handle_reauth_request(&channel, &secure),
+                                    ) => result,
+                                };
+                                match nudged {
+                                    Ok(Ok(true)) => {
+                                        rotation_deadline = None;
+                                        auth_deadline = Some(deadline);
+                                    }
+                                    Ok(Ok(false)) => {}
+                                    _ => {
+                                        auth.abort_reauth();
+                                        let after = Instant::now();
+                                        if after + REAUTH_RETRY_BACKOFF < exp
+                                            && secure.verified_peer().is_some()
+                                        {
+                                            rotation_deadline = Some(after + REAUTH_RETRY_BACKOFF);
+                                        }
+                                        tracing::warn!(
+                                            ?nudged,
+                                            "WebRTC re-authentication nudge start failed"
+                                        );
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        let was_probing = !peer_supports_in_channel_rotation;
+                        if initial_opened_reported
+                            && actr_relay_security::signing_key_id(record).is_ok()
+                        {
+                            peer_supports_in_channel_rotation = true;
+                            unanswered_probe_deadline = None;
+                            if was_probing {
+                                // The peer answered our capability probe with a
+                                // real handshake record: grant the full
+                                // authentication budget rather than the shorter
+                                // unanswered-peer probe timeout.
+                                auth_deadline = None;
+                            }
+                        }
+                        let now = Instant::now();
+                        let allow_new_reauth =
+                            earliest_peer_reauth.is_none_or(|earliest| now >= earliest);
+                        let exp = hard_expiry_deadline
+                            .unwrap_or_else(|| now + ACTR_AUTHENTICATION_TIMEOUT);
+                        let op_deadline = auth_deadline
+                            .unwrap_or_else(|| (now + ACTR_AUTHENTICATION_TIMEOUT).min(exp));
                         let receive = tokio::select! {
                             biased;
                             _ = cancellation.cancelled() => {
@@ -864,30 +1203,138 @@ pub(super) async fn lane_pump(
                             }
                             result = crate::timer::timeout_at(
                                 crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
-                                deadline,
-                                auth.receive(record, &channel, &secure),
+                                op_deadline,
+                                auth.receive(record, &channel, &secure, allow_new_reauth),
                             ) => result,
                         };
-                        if !matches!(receive, Ok(Ok(()))) {
-                            auth_rejected =
-                                matches!(receive, Ok(Err(NetworkError::AuthenticationError(_))));
-                            tracing::warn!(?receive, "WebRTC Actr authentication failed");
-                            break;
-                        }
-                        if let Some(context) = secure.verified_peer() {
-                            security_deadline = Some(
-                                Instant::now()
-                                    + channel_rotation_delay(
+                        use super::authentication::{AuthFailure, AuthReceiveOutcome};
+                        let outcome = match receive {
+                            Ok(Ok(outcome)) => outcome,
+                            Ok(Err(AuthFailure::Fatal(error))) => {
+                                auth_rejected = !initial_opened_reported
+                                    && matches!(error, NetworkError::AuthenticationError(_));
+                                tracing::warn!(
+                                    ?error,
+                                    "WebRTC Actr authentication failed fatally; closing the lane"
+                                );
+                                break;
+                            }
+                            Ok(Err(AuthFailure::Exchange(error))) if initial_opened_reported => {
+                                auth.abort_reauth();
+                                auth_deadline = None;
+                                let after = Instant::now();
+                                if hard_expiry_deadline
+                                    .is_some_and(|hard| after + REAUTH_RETRY_BACKOFF < hard)
+                                    && secure.verified_peer().is_some()
+                                {
+                                    tracing::warn!(
+                                        peer = %peer_id.to_string_repr(),
+                                        generation,
+                                        ?lane,
+                                        ?error,
+                                        "WebRTC in-channel re-authentication exchange failed; retrying before expiry"
+                                    );
+                                    rotation_deadline = Some(after + REAUTH_RETRY_BACKOFF);
+                                    continue;
+                                }
+                                tracing::warn!(
+                                    peer = %peer_id.to_string_repr(),
+                                    generation,
+                                    ?lane,
+                                    ?error,
+                                    "WebRTC in-channel re-authentication failed near expiry; closing the lane"
+                                );
+                                break;
+                            }
+                            Err(_elapsed) if initial_opened_reported => {
+                                auth.abort_reauth();
+                                auth_deadline = None;
+                                let after = Instant::now();
+                                if !peer_supports_in_channel_rotation
+                                    && unanswered_probe_deadline.is_some_and(|probe_exp| {
+                                        after + REAUTH_RETRY_BACKOFF >= probe_exp
+                                    })
+                                {
+                                    tracing::info!(
+                                        peer = %peer_id.to_string_repr(),
+                                        generation,
+                                        ?lane,
+                                        "WebRTC re-authentication receive timed out within probe budget; closing the lane proactively"
+                                    );
+                                    break;
+                                }
+                                if hard_expiry_deadline
+                                    .is_some_and(|hard| after + REAUTH_RETRY_BACKOFF < hard)
+                                    && secure.verified_peer().is_some()
+                                {
+                                    tracing::warn!(
+                                        peer = %peer_id.to_string_repr(),
+                                        generation,
+                                        ?lane,
+                                        "WebRTC in-channel re-authentication receive timed out; retrying before expiry"
+                                    );
+                                    rotation_deadline = Some(after + REAUTH_RETRY_BACKOFF);
+                                    continue;
+                                }
+                                tracing::warn!(
+                                    peer = %peer_id.to_string_repr(),
+                                    generation,
+                                    ?lane,
+                                    "WebRTC in-channel re-authentication timed out near expiry; closing the lane"
+                                );
+                                break;
+                            }
+                            other => {
+                                tracing::warn!(?other, "WebRTC Actr authentication failed");
+                                break;
+                            }
+                        };
+                        match outcome {
+                            AuthReceiveOutcome::IgnoredStaleReauthRecord => {}
+                            AuthReceiveOutcome::InProgress => {
+                                rotation_deadline = None;
+                                auth_deadline = Some(op_deadline);
+                            }
+                            AuthReceiveOutcome::BecameReady => {
+                                if let Some(context) = secure.verified_peer() {
+                                    let now_epoch = crate::wire::relay::now_secs();
+                                    let now_inst = Instant::now();
+                                    let rot_delay = channel_rotation_delay(
                                         context.peer_credential_expires_at_epoch_secs,
-                                        crate::wire::relay::now_secs(),
-                                    ),
-                            );
-                            if lane_tx
-                                .send(LaneEvent::Opened { generation, lane })
-                                .await
-                                .is_err()
-                            {
-                                return;
+                                        now_epoch,
+                                    );
+                                    let hard_delay = channel_hard_expiry_delay(
+                                        context.peer_credential_expires_at_epoch_secs,
+                                        now_epoch,
+                                    );
+                                    auth_deadline = None;
+                                    unanswered_probe_deadline = None;
+                                    rotation_deadline = Some(now_inst + rot_delay);
+                                    hard_expiry_deadline = Some(now_inst + hard_delay);
+                                    earliest_peer_reauth = Some(earliest_peer_reauth_instant(
+                                        now_inst, rot_delay, hard_delay,
+                                    ));
+                                    if !initial_opened_reported {
+                                        initial_opened_reported = true;
+                                        if lane_tx
+                                            .send(LaneEvent::Opened { generation, lane })
+                                            .await
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                    } else {
+                                        peer_supports_in_channel_rotation = true;
+                                        tracing::debug!(
+                                            peer = %peer_id.to_string_repr(),
+                                            generation,
+                                            channel_generation = context.channel_generation,
+                                            expires_at =
+                                                context.peer_credential_expires_at_epoch_secs,
+                                            "WebRTC Actr channel rotated in-place"
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
@@ -898,10 +1345,8 @@ pub(super) async fn lane_pump(
                     continue;
                 };
                 let ingress_epoch = secure.epoch();
-                if peer_context.channel_generation != generation
-                    || !secure
-                        .verified_peer()
-                        .is_some_and(|current| Arc::ptr_eq(&current, &peer_context))
+                if peer_context.channel_generation < generation
+                    || !secure.accepts_pinned_channel(&peer_context)
                     || secure.epoch() != ingress_epoch
                 {
                     continue;
@@ -965,9 +1410,7 @@ pub(super) async fn lane_pump(
                     InboundAdmission::Admitted => {
                         if *admission.borrow() != Some(generation)
                             || secure.epoch() != ingress_epoch
-                            || !secure
-                                .verified_peer()
-                                .is_some_and(|current| Arc::ptr_eq(&current, &peer_context))
+                            || !secure.accepts_pinned_channel(&peer_context)
                         {
                             continue;
                         }
@@ -997,8 +1440,17 @@ pub(super) async fn lane_pump(
                             match reassembly.try_insert(msg_id, frag_index, total_frags, payload) {
                                 Ok(Some(complete)) => {
                                     message_admissions.remove(msg_id);
-                                    let msg_context =
-                                        fragment_contexts.remove(&msg_id).unwrap_or(peer_context);
+                                    let msg_context = fragment_contexts
+                                        .remove(&msg_id)
+                                        .map(|first| {
+                                            select_reassembled_context(
+                                                lane,
+                                                &complete,
+                                                first,
+                                                peer_context.clone(),
+                                            )
+                                        })
+                                        .unwrap_or(peer_context);
                                     tracing::debug!(
                                         peer = %peer_id.to_string_repr(),
                                         generation,
@@ -1192,6 +1644,7 @@ impl PeerConnectionSession {
                     plumbing.peer_id.clone(),
                     self.generation,
                 )
+                .with_generation_gate(plumbing.inbound_generation.clone())
             });
         self.tasks.spawn(lane_pump(
             self.generation,

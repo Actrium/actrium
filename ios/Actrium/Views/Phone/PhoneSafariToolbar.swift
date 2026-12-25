@@ -107,15 +107,12 @@ struct PhoneSafariToolbar: View {
             Group {
                 if isNavigationExpanded {
                     // The base itself becomes one capsule that wraps both
-                    // glyphs, with a hairline between them.
+                    // glyphs without a divider between them.
                     HStack(spacing: 0) {
                         navigationGlyph("chevron.left", enabled: canGoBack) {
                             viewModel.goBack()
                             collapseNavigation()
                         }
-                        Rectangle()
-                            .fill(ActriumTheme.separator)
-                            .frame(width: Self.navigationDividerWidth, height: controlHeight * 0.45)
                         navigationGlyph("chevron.right", enabled: canGoForward) {
                             viewModel.goForward()
                             collapseNavigation()
@@ -124,15 +121,18 @@ struct PhoneSafariToolbar: View {
                     .asGlassEffect(in: Capsule(), interactive: false)
                     .asGlassEffectID("navigationControl", in: navigationGlass)
                 } else {
-                    // Tapping the bare back circle reveals the pair.
+                    // Tapping the bare back circle reveals the pair when
+                    // there is navigation history available.
+                    let canNavigate = canGoBack || canGoForward
                     Button {
                         withAnimation(.smooth(duration: 0.25)) {
                             isNavigationExpanded = true
                         }
                     } label: {
-                        glyphLabel("chevron.left", enabled: true)
+                        glyphLabel("chevron.left", enabled: canNavigate)
                     }
-                    .asGlassEffect(in: Circle(), interactive: true)
+                    .disabled(!canNavigate)
+                    .asGlassEffect(in: Circle(), interactive: canNavigate)
                     .asGlassEffectID("navigationControl", in: navigationGlass)
                 }
             }
@@ -143,10 +143,8 @@ struct PhoneSafariToolbar: View {
     private func glyphLabel(_ symbol: String, enabled: Bool) -> some View {
         Image(systemName: symbol)
             .font(ActriumTheme.Typography.iosControlGlyph)
-            .foregroundStyle(ActriumTheme.label)
+            .foregroundStyle(enabled ? ActriumTheme.label : Color(uiColor: .systemGray3))
             .frame(width: controlHeight, height: controlHeight)
-            // Matches the macOS toolbar's disabled treatment.
-            .opacity(enabled ? 1 : 0.35)
     }
 
     private func navigationGlyph(
@@ -256,6 +254,7 @@ struct PhoneSafariToolbar: View {
             }
         } label: {
             PhoneAddressMenuIdentityIcon(securityState: state)
+                .equatable()
         }
         .buttonStyle(.plain)
         .disabled(tab == nil)
@@ -316,7 +315,7 @@ struct PhoneSafariToolbar: View {
             }
 
             menuRow(
-                title: isBookmarked ? "Remove Bookmark" : "Add Bookmark",
+                title: isBookmarked ? "Remove from Favorites" : "Add to Favorites",
                 systemImage: isBookmarked ? "star.slash" : "star",
                 enabled: tab?.supportsBookmark == true
             ) {
@@ -592,7 +591,7 @@ private struct PhoneAddBookmarkSheet: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 16)
-            .navigationTitle("Add Bookmark")
+            .navigationTitle("Add to Favorites")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -638,7 +637,7 @@ private struct PhoneAddBookmarkSheet: View {
             return
         }
         guard onSave(trimmedTitle, trimmedAddress) else {
-            errorMessage = "Couldn't save this bookmark. Try again."
+            errorMessage = "Couldn't add to Favorites. Try again."
             return
         }
         errorMessage = nil
@@ -647,20 +646,25 @@ private struct PhoneAddBookmarkSheet: View {
 }
 
 private extension TabSecurityState {
+    private static let phoneTrustedColor = Color(red: 0x09 / 255.0, green: 0x60 / 255.0, blue: 0x3E / 255.0)
+    private static let phoneFairColor = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0, alpha: 1)
+            : UIColor(red: 0x38 / 255.0, green: 0x60 / 255.0, blue: 0x09 / 255.0, alpha: 1)
+    })
+    private static let phoneAlertColor = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 1.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1)
+            : UIColor(red: 0xC6 / 255.0, green: 0x28 / 255.0, blue: 0x28 / 255.0, alpha: 1)
+    })
+    private static let phoneNeutralColor = Color(red: 142 / 255.0, green: 142 / 255.0, blue: 147 / 255.0)
+
     var phoneColor: Color {
         switch self {
-        case .trusted: Color(red: 0x09 / 255.0, green: 0x60 / 255.0, blue: 0x3E / 255.0)
-        case .fair: Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0, alpha: 1)
-                : UIColor(red: 0x38 / 255.0, green: 0x60 / 255.0, blue: 0x09 / 255.0, alpha: 1)
-        })
-        case .warning, .danger: Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 1.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1)
-                : UIColor(red: 0xC6 / 255.0, green: 0x28 / 255.0, blue: 0x28 / 255.0, alpha: 1)
-        })
-        case .unavailable, .unknown: Color(red: 142 / 255.0, green: 142 / 255.0, blue: 147 / 255.0)
+        case .trusted: Self.phoneTrustedColor
+        case .fair: Self.phoneFairColor
+        case .warning, .danger: Self.phoneAlertColor
+        case .unavailable, .unknown: Self.phoneNeutralColor
         }
     }
 
@@ -705,7 +709,7 @@ private extension TabSecurityState {
     }
 }
 
-private struct PhoneAddressMenuIdentityIcon: View {
+private struct PhoneAddressMenuIdentityIcon: View, Equatable {
     let securityState: TabSecurityState?
 
     var body: some View {

@@ -35,6 +35,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -315,6 +316,8 @@ class HomeActivity : AppCompatActivity() {
     private var addressKeyboardVisible = false
     /** Tallest content height seen, the baseline for keyboard detection. */
     private var addressRootHeight = 0
+    /** Whether the edge-to-edge status bar has been restyled for the shell. */
+    private var statusBarConfigured = false
     /** Whether the back circle was expanded into the back/forward pair. */
     private var navAreaExpanded = false
     private val guestFileExporter = GuestFileExporter(this, guestFileImporter, ::isFrontRevisionLive) { request, capability ->
@@ -717,6 +720,11 @@ class HomeActivity : AppCompatActivity() {
                             JSONObject()
                                 .put("reference", packageInfo.reference)
                                 .put("actrType", packageInfo.actrType)
+                                .apply {
+                                    packageInfo.displayName?.takeIf { it.isNotEmpty() }?.let {
+                                        put("displayName", it)
+                                    }
+                                }
                                 .put(
                                     "dependencies",
                                     JSONArray().apply {
@@ -899,16 +907,37 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
-    /** Keeps both the native address bar and the embedded guest viewport above
-     *  the IME. Resizing the root also shrinks the SurfaceView, whose changed
-     *  callback forwards the new dimensions to the renderer process. */
+    /** The shell is white; once the window draws edge-to-edge, the status bar
+     *  is the padded window background and needs dark icons to stay readable. */
+    private fun configureStatusBar() {
+        if (statusBarConfigured) return
+        statusBarConfigured = true
+        // Android 15+ draws edge-to-edge and ignores statusBarColor, so the
+        // white background behind the padded status bar is what shows. Older
+        // edge-to-edge windows still paint this color.
+        window.statusBarColor = Color.WHITE
+        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = true
+    }
+
+    /** Applies the window insets: the content area stays below the status bar,
+     *  and both the native address bar and the embedded guest viewport stay
+     *  above the IME. Resizing the root also shrinks the SurfaceView, whose
+     *  changed callback forwards the new dimensions to the renderer process. */
     private fun configureKeyboardAvoidance() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val statusBar = insets.getInsets(WindowInsetsCompat.Type.statusBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             // Only the keyboard pushes the content up. The system navigation
             // bar no longer reserves a bottom strip: pages and the start page
             // extend behind it, so no black band sits under the bottom bar.
+            // The status bar is different: an edge-to-edge window (Android 15)
+            // would put the page under the clock and the battery, so the
+            // content area starts below it.
+            binding.flGuestContent.setPadding(0, statusBar.top, 0, 0)
+            // A nonzero status bar inset is the edge-to-edge case: the bar is
+            // this window's own background, not a system-painted strip.
+            if (statusBar.top > 0) configureStatusBar()
             view.setPadding(
                 systemBars.left,
                 0,
@@ -1696,6 +1725,7 @@ class HomeActivity : AppCompatActivity() {
                     RealmDiscoverySession.Package(
                         reference = packageInfo.optString("reference"),
                         actrType = packageInfo.optString("actrType"),
+                        displayName = packageInfo.optString("displayName").takeIf { it.isNotEmpty() },
                         dependencies = (0 until dependencies.length()).mapNotNull { dependencyIndex ->
                             dependencies.optJSONObject(dependencyIndex)?.let { dependency ->
                                 RealmDiscoverySession.Dependency(
@@ -2445,9 +2475,9 @@ class HomeActivity : AppCompatActivity() {
         }
 
         // System pages (`about:`) and other non-addressable targets cannot be
-        // bookmarked, so they never offer an action that would do nothing.
+        // added to Favorites, so they never offer an action that would do nothing.
         if (FavoriteStore.canBookmark(favoriteAddress)) {
-            menu.addView(menuRow(if (favorited) "Remove Bookmark" else "Add Bookmark") {
+            menu.addView(menuRow(if (favorited) "Remove from Favorites" else "Add to Favorites") {
                 popup?.dismiss()
                 if (favorited) {
                     FavoriteStore.remove(favoriteAddress)
@@ -2714,13 +2744,20 @@ class HomeActivity : AppCompatActivity() {
         val web = currentWebTabId != null
         val backEnabled = (web && webView.canGoBack()) || history?.backStack?.isNotEmpty() == true
         val forwardEnabled = (web && webView.canGoForward()) || history?.forwardStack?.isNotEmpty() == true
-        // The glyphs keep the bar's black tint while available. A direction
-        // with no history entry fades to the same 35% the iOS and macOS
-        // toolbars use, so it reads as unavailable instead of swallowing taps.
+        val anyNavEnabled = backEnabled || forwardEnabled
+        val enabledColor = Color.parseColor("#1D1D1F")
+        val disabledColor = Color.parseColor("#C7C7CC")
+
+        binding.ivBack.isEnabled = anyNavEnabled
+        binding.ivBack.setColorFilter(if (anyNavEnabled) enabledColor else disabledColor)
+        binding.ivBack.alpha = 1f
+
         binding.ivNavBack.isEnabled = backEnabled
         binding.ivNavForward.isEnabled = forwardEnabled
-        binding.ivNavBack.alpha = if (backEnabled) 1f else DISABLED_NAV_ALPHA
-        binding.ivNavForward.alpha = if (forwardEnabled) 1f else DISABLED_NAV_ALPHA
+        binding.ivNavBack.setColorFilter(if (backEnabled) enabledColor else disabledColor)
+        binding.ivNavForward.setColorFilter(if (forwardEnabled) enabledColor else disabledColor)
+        binding.ivNavBack.alpha = 1f
+        binding.ivNavForward.alpha = 1f
         syncAssurance()
     }
 

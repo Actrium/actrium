@@ -294,6 +294,7 @@ mod tests {
                             href: format!("https://publisher.example/{name}.actr"),
                             sha256: "a".repeat(64),
                             r#type: manifest.actr_type(),
+                            display_name: manifest.display_name().map(str::to_owned),
                             dependencies: BTreeMap::new(),
                             local_path: None,
                             extensions: BTreeMap::new(),
