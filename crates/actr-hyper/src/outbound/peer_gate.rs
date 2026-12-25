@@ -1067,15 +1067,21 @@ impl PeerGate {
         };
         transport.wait_for_rpc_payload_lane(payload_type).await?;
         let selected = if let Some(expected) = expected {
+            let expected_unexpired = expected
+                .peer_credential_expires_at_epoch_secs
+                .saturating_mul(1_000)
+                > actr_protocol::verifier::now_ms();
             let mut matched = None;
-            for conn_type in [ConnType::WebRTC, ConnType::WebSocket] {
-                if let Some((kind, context)) = transport
-                    .verified_rpc_context(payload_type, Some(conn_type))
-                    .await
-                    && *context == *expected
-                {
-                    matched = Some((kind, context));
-                    break;
+            if expected_unexpired {
+                for conn_type in [ConnType::WebRTC, ConnType::WebSocket] {
+                    if let Some((kind, context)) = transport
+                        .verified_rpc_context(payload_type, Some(conn_type))
+                        .await
+                        && context.is_same_or_in_channel_rotation_of(&expected)
+                    {
+                        matched = Some((kind, context));
+                        break;
+                    }
                 }
             }
             matched
@@ -1852,7 +1858,7 @@ impl PeerGate {
         envelope: RpcEnvelope,
         deadline: RpcDeadline,
     ) -> ActrResult<Bytes> {
-        self.send_request_until(target, payload_type, envelope, deadline, None)
+        self.send_request_until(target, payload_type, envelope, deadline, None, None)
             .await
     }
 
@@ -1862,6 +1868,20 @@ impl PeerGate {
         envelope: RpcEnvelope,
         deadline: RpcDeadline,
         channel: Arc<crate::transport::VerifiedPeerContext>,
+    ) -> ActrResult<Bytes> {
+        self.send_request_on_verified_channel_with_on_submitted(
+            target, envelope, deadline, channel, None,
+        )
+        .await
+    }
+
+    pub(crate) async fn send_request_on_verified_channel_with_on_submitted(
+        &self,
+        target: &ActrId,
+        envelope: RpcEnvelope,
+        deadline: RpcDeadline,
+        channel: Arc<crate::transport::VerifiedPeerContext>,
+        on_submitted: Option<Box<dyn FnOnce() + Send>>,
     ) -> ActrResult<Bytes> {
         let signed_channel = envelope
             .metadata
@@ -1880,6 +1900,7 @@ impl PeerGate {
             envelope,
             deadline,
             Some(channel),
+            on_submitted,
         )
         .await
     }
@@ -1891,6 +1912,7 @@ impl PeerGate {
         envelope: RpcEnvelope,
         deadline: RpcDeadline,
         expected_channel: Option<Arc<crate::transport::VerifiedPeerContext>>,
+        mut on_submitted: Option<Box<dyn FnOnce() + Send>>,
     ) -> ActrResult<Bytes> {
         deadline.ensure_remaining()?;
         let envelope = Self::stamp_envelope_direction(envelope, Direction::Request);
@@ -1953,6 +1975,9 @@ impl PeerGate {
                         request_id = %request_id,
                         "pending RPC was completed while the physical send was resolving"
                     );
+                }
+                if let Some(done) = on_submitted.take() {
+                    done();
                 }
                 tracing::debug!("Sent request to {:?}", target);
 

@@ -178,6 +178,12 @@ pub struct ActriumPeerSession {
     state: Mutex<SessionState>,
     session_transport: ConnType,
     lease_transition: Mutex<()>,
+    /// Coordinates signed business/stream message submission with session lease
+    /// migration (`Resume` / `Takeover`): outbound messages hold a shared read
+    /// guard from envelope signing until all wire fragments are submitted, so a
+    /// concurrent `Resume` cannot advance the Service's expected `channel_id` /
+    /// `lease_epoch` ahead of an in-flight fragmented request.
+    submission_gate: Arc<tokio::sync::RwLock<()>>,
     heartbeat: Mutex<Option<JoinHandle<()>>>,
     lease_migration: Mutex<Option<JoinHandle<()>>>,
 }
@@ -450,6 +456,7 @@ impl ActriumPeerSession {
                 let Some(session) = weak.upgrade() else {
                     break;
                 };
+                let _ = session.sync_in_channel_rotation().await;
                 let (request, channel) = {
                     let state = session.state.lock().await;
                     (
@@ -522,6 +529,34 @@ impl ActriumPeerSession {
         Ok(())
     }
 
+    /// Lock a consistent `(SessionState, OwnedRwLockReadGuard)` snapshot for
+    /// signing and submitting one outbound session message. Holding the read
+    /// guard until wire submission completes prevents `Resume` from migrating
+    /// the Service lease past `state.channel` while fragments of this signed
+    /// message are still entering the wire.
+    async fn lock_state_for_submission(
+        &self,
+    ) -> ActrResult<(SessionState, tokio::sync::OwnedRwLockReadGuard<()>)> {
+        loop {
+            self.sync_in_channel_rotation().await?;
+            let guard = self.submission_gate.clone().read_owned().await;
+            let state = self.state.lock().await.clone();
+            Self::ensure_usable(&state, now_secs())?;
+            if let Ok((_, live)) = self
+                .runtime
+                .verified_context(&self.service, Some(self.session_transport))
+                .await
+                && live != state.channel
+                && live.is_same_or_in_channel_rotation_of(&state.channel)
+            {
+                drop(guard);
+                self.resume().await?;
+                continue;
+            }
+            return Ok((state, guard));
+        }
+    }
+
     async fn business_envelope_with_graph(
         &self,
         route: &str,
@@ -530,9 +565,13 @@ impl ActriumPeerSession {
         payload: Vec<u8>,
         timeout: Duration,
         graph: Option<Arc<crate::topology::Graph>>,
-    ) -> ActrResult<(RpcEnvelope, PendingCall, Arc<VerifiedPeerContext>)> {
-        self.sync_in_channel_rotation().await?;
-        let state = self.state.lock().await.clone();
+    ) -> ActrResult<(
+        RpcEnvelope,
+        PendingCall,
+        Arc<VerifiedPeerContext>,
+        tokio::sync::OwnedRwLockReadGuard<()>,
+    )> {
+        let (state, submission_guard) = self.lock_state_for_submission().await?;
         let now = now_secs();
         Self::ensure_usable(&state, now)?;
         if let Some(graph) = graph.as_deref() {
@@ -589,6 +628,7 @@ impl ActriumPeerSession {
             },
             pending,
             state.channel,
+            submission_guard,
         ))
     }
 
@@ -600,7 +640,7 @@ impl ActriumPeerSession {
         timeout: Duration,
         graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<Vec<u8>> {
-        let (envelope, pending, channel) = self
+        let (envelope, pending, channel, submission_guard) = self
             .business_envelope_with_graph(
                 route,
                 capability,
@@ -615,7 +655,13 @@ impl ActriumPeerSession {
         let _pending = PendingCallGuard::new(self.runtime.shared.clone(), request_id, pending);
         self.runtime
             .gate
-            .send_request_on_verified_channel(&self.service, envelope, deadline, channel)
+            .send_request_on_verified_channel_with_on_submitted(
+                &self.service,
+                envelope,
+                deadline,
+                channel,
+                Some(Box::new(move || drop(submission_guard))),
+            )
             .await
             .map(|bytes| bytes.to_vec())
     }
@@ -627,7 +673,7 @@ impl ActriumPeerSession {
         payload: Vec<u8>,
         graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<()> {
-        let (envelope, _pending, _) = self
+        let (envelope, _pending, _channel, _submission_guard) = self
             .business_envelope_with_graph(
                 route,
                 capability,
@@ -657,8 +703,7 @@ impl ActriumPeerSession {
         timeout: Duration,
         graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<()> {
-        self.sync_in_channel_rotation().await?;
-        let state = self.state.lock().await.clone();
+        let (state, _submission_guard) = self.lock_state_for_submission().await?;
         let now = now_secs();
         Self::ensure_usable(&state, now)?;
         if let Some(graph) = graph.as_deref() {
@@ -780,12 +825,21 @@ impl ActriumPeerSession {
         // Wait for the replacement *outside* the lease transition. This can
         // take the whole recovery window, and `detach` must not queue behind a
         // background migration while it does.
-        let (_, channel) = self
+        let (_, initial_channel) = self
             .runtime
             .wait_for_verified_context(&self.service, Some(self.session_transport))
             .await?;
         let _transition = self.lease_transition.lock().await;
-        // Revalidate now that the transition is held: the lease may have
+        // Wait for any in-flight signed session messages bound to the previous
+        // channel to finish submitting their wire fragments before sending
+        // `Resume` so `Resume` never overtakes them on `RpcReliable`.
+        let _submission_barrier = self.submission_gate.write().await;
+        let channel = self
+            .runtime
+            .verified_context(&self.service, Some(self.session_transport))
+            .await
+            .map_or(initial_channel, |(_, current)| current);
+        // Revalidate now that both barriers are held: the lease may have
         // expired, or already moved onto this channel, during the wait.
         let previous = self.state.lock().await.clone();
         Self::ensure_usable(&previous, now_secs())?;
@@ -826,6 +880,7 @@ impl ActriumPeerSession {
     /// lease to the complete new Attach request.
     pub async fn takeover(self: &Arc<Self>, session_id: &str, lease_epoch: u64) -> ActrResult<()> {
         let _transition = self.lease_transition.lock().await;
+        let _submission_barrier = self.submission_gate.write().await;
         let (_, channel) = self
             .runtime
             .wait_for_verified_context(&self.service, Some(self.session_transport))
@@ -953,7 +1008,9 @@ impl ActriumPeerSession {
 
     /// Release the lease immediately and stop the heartbeat.
     pub async fn detach(&self) -> ActrResult<()> {
+        let _ = self.sync_in_channel_rotation().await;
         let _transition = self.lease_transition.lock().await;
+        let _submission_barrier = self.submission_gate.write().await;
         let (request, channel) = {
             let state = self.state.lock().await;
             (
@@ -1048,6 +1105,7 @@ impl ActrRef {
             }),
             session_transport,
             lease_transition: Mutex::new(()),
+            submission_gate: Arc::new(tokio::sync::RwLock::new(())),
             heartbeat: Mutex::new(None),
             lease_migration: Mutex::new(None),
         });

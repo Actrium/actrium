@@ -1406,18 +1406,12 @@ pub(super) async fn lane_pump(
                             match reassembly.try_insert(msg_id, frag_index, total_frags, payload) {
                                 Ok(Some(complete)) => {
                                     message_admissions.remove(msg_id);
-                                    let msg_context = fragment_contexts
-                                        .remove(&msg_id)
-                                        .map(|first| {
-                                            if peer_context
-                                                .is_same_or_in_channel_rotation_of(&first)
-                                            {
-                                                peer_context.clone()
-                                            } else {
-                                                first
-                                            }
-                                        })
-                                        .unwrap_or(peer_context);
+                                    // Preserve the verified channel context captured on the
+                                    // first fragment so a session-signed request whose
+                                    // remaining fragments cross an in-channel rotation keeps
+                                    // the exact channel binding it was signed under.
+                                    let msg_context =
+                                        fragment_contexts.remove(&msg_id).unwrap_or(peer_context);
                                     tracing::debug!(
                                         peer = %peer_id.to_string_repr(),
                                         generation,

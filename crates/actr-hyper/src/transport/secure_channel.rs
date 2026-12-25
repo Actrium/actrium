@@ -110,6 +110,28 @@ impl VerifiedPeerContext {
         }
         self.can_rotate_in_channel_from(pinned) && rotation_lineage_succeeds(pinned, self)
     }
+
+    /// If `claimed_channel_id` names an unexpired ancestor context from which
+    /// `self` rotated in-place on the same uninterrupted [`SecureCell`], return
+    /// that exact verified ancestor context so admission can validate a
+    /// pre-rotation signed session request without weakening registry checks.
+    pub(crate) fn resolve_unexpired_in_channel_ancestor(
+        &self,
+        claimed_channel_id: &str,
+        now_epoch_secs: u64,
+    ) -> Option<Arc<Self>> {
+        if claimed_channel_id.is_empty() || claimed_channel_id == self.channel_id {
+            return None;
+        }
+        let current_digest = context_rotation_digest(self);
+        let ancestor = rotation_registry()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .find_ancestor(&current_digest, claimed_channel_id)?;
+        (ancestor.peer_credential_expires_at_epoch_secs > now_epoch_secs
+            && self.can_rotate_in_channel_from(&ancestor))
+        .then_some(ancestor)
+    }
 }
 
 const MAX_ROTATION_LINEAGE_HISTORY: usize = 64;
@@ -164,10 +186,11 @@ fn context_rotation_digest(context: &VerifiedPeerContext) -> ContextRotationDige
     hasher.finalize().into()
 }
 
+type LineageEntry = (ContextRotationDigest, u64, Arc<VerifiedPeerContext>);
+
 #[derive(Default)]
 struct RotationLineageRegistry {
-    by_lineage:
-        std::collections::HashMap<u64, std::collections::VecDeque<(ContextRotationDigest, u64)>>,
+    by_lineage: std::collections::HashMap<u64, std::collections::VecDeque<LineageEntry>>,
     by_context: std::collections::HashMap<ContextRotationDigest, (u64, u64)>,
 }
 
@@ -175,14 +198,18 @@ impl RotationLineageRegistry {
     fn record(
         &mut self,
         lineage_id: u64,
-        prev: ContextRotationDigest,
-        next: ContextRotationDigest,
+        prev: (ContextRotationDigest, Arc<VerifiedPeerContext>),
+        next: (ContextRotationDigest, Arc<VerifiedPeerContext>),
     ) {
+        let (prev_digest, prev_ctx) = prev;
+        let (next_digest, next_ctx) = next;
         let history = self.by_lineage.entry(lineage_id).or_default();
-        let next_seq = match history.back().copied() {
-            Some((last_digest, last_seq)) if last_digest == prev => last_seq.saturating_add(1),
+        let next_seq = match history.back() {
+            Some((last_digest, last_seq, _)) if *last_digest == prev_digest => {
+                last_seq.saturating_add(1)
+            }
             _ => {
-                for (digest, _) in history.drain(..) {
+                for (digest, _, _) in history.drain(..) {
                     if self
                         .by_context
                         .get(&digest)
@@ -191,15 +218,15 @@ impl RotationLineageRegistry {
                         self.by_context.remove(&digest);
                     }
                 }
-                history.push_back((prev, 0));
-                self.by_context.insert(prev, (lineage_id, 0));
+                history.push_back((prev_digest, 0, prev_ctx));
+                self.by_context.insert(prev_digest, (lineage_id, 0));
                 1
             }
         };
-        history.push_back((next, next_seq));
-        self.by_context.insert(next, (lineage_id, next_seq));
+        history.push_back((next_digest, next_seq, next_ctx));
+        self.by_context.insert(next_digest, (lineage_id, next_seq));
         while history.len() > MAX_ROTATION_LINEAGE_HISTORY {
-            if let Some((evicted, _)) = history.pop_front()
+            if let Some((evicted, _, _)) = history.pop_front()
                 && self
                     .by_context
                     .get(&evicted)
@@ -212,7 +239,7 @@ impl RotationLineageRegistry {
 
     fn clear_lineage(&mut self, lineage_id: u64) {
         if let Some(history) = self.by_lineage.remove(&lineage_id) {
-            for (digest, _) in history {
+            for (digest, _, _) in history {
                 if self
                     .by_context
                     .get(&digest)
@@ -231,6 +258,20 @@ impl RotationLineageRegistry {
             return false;
         };
         earlier_id == current_id && current_seq > earlier_seq
+    }
+
+    fn find_ancestor(
+        &self,
+        current: &ContextRotationDigest,
+        claimed_channel_id: &str,
+    ) -> Option<Arc<VerifiedPeerContext>> {
+        let &(lineage_id, current_seq) = self.by_context.get(current)?;
+        let history = self.by_lineage.get(&lineage_id)?;
+        history
+            .iter()
+            .rev()
+            .find(|(_, seq, ctx)| *seq < current_seq && ctx.channel_id == claimed_channel_id)
+            .map(|(_, _, ctx)| ctx.clone())
     }
 }
 
@@ -266,7 +307,7 @@ impl CellLineageTracker {
         }
     }
 
-    fn record_rotation(&self, prev: &VerifiedPeerContext, next: &VerifiedPeerContext) {
+    fn record_rotation(&self, prev: &Arc<VerifiedPeerContext>, next: &Arc<VerifiedPeerContext>) {
         let id = self.lineage_id.load(Ordering::Acquire);
         let prev_digest = context_rotation_digest(prev);
         let next_digest = context_rotation_digest(next);
@@ -290,7 +331,7 @@ impl CellLineageTracker {
         rotation_registry()
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .record(id, prev_digest, next_digest);
+            .record(id, (prev_digest, prev.clone()), (next_digest, next.clone()));
     }
 
     fn succeeds_local(&self, earlier: &VerifiedPeerContext, current: &VerifiedPeerContext) -> bool {
@@ -604,8 +645,9 @@ impl SecureCell {
         {
             return false;
         }
-        self.lineage.record_rotation(previous, &context);
-        *slot = Some(Arc::new(context));
+        let next = Arc::new(context);
+        self.lineage.record_rotation(previous, &next);
+        *slot = Some(next);
         drop(slot);
         // Wake listeners observing cell changes without bumping `secure_epoch`
         // (`wait_after` loops until `secure_epoch` changes, so active lanes
@@ -1146,16 +1188,39 @@ mod tests {
         assert!(cell.accepts_pinned_channel(&initial));
         assert!(rotated.is_same_or_in_channel_rotation_of(&initial));
         assert!(pin.check(cell.verified_peer()).is_ok());
+        assert_eq!(
+            rotated
+                .resolve_unexpired_in_channel_ancestor(&initial.channel_id, 3_999_999_999)
+                .as_deref(),
+            Some(&initial)
+        );
+        assert!(
+            rotated
+                .resolve_unexpired_in_channel_ancestor(&initial.channel_id, 4_000_000_000)
+                .is_none(),
+            "expired ancestor certificate must not be resolved"
+        );
 
         // An unrelated context from another channel/cell never matches.
         let mut unrelated = rotated.clone();
         unrelated.channel_id = "rtc:other".into();
         assert!(!unrelated.is_same_or_in_channel_rotation_of(&initial));
+        assert!(
+            unrelated
+                .resolve_unexpired_in_channel_ancestor(&initial.channel_id, 3_999_999_999)
+                .is_none()
+        );
 
         // Soft ICE path rotation invalidates prior lineage immediately.
         cell.rotate_path(1, 2);
         assert!(!cell.accepts_pinned_channel(&initial));
         assert!(pin.check(cell.verified_peer()).is_err());
+        assert!(
+            cell.verified_peer()
+                .unwrap()
+                .resolve_unexpired_in_channel_ancestor(&initial.channel_id, 3_999_999_999)
+                .is_none()
+        );
     }
 
     #[tokio::test]
