@@ -395,7 +395,7 @@ async fn router_inner(
         release_baseline,
         active: Mutex::new(None),
         appraisals: Semaphore::new(1),
-        discovery: Semaphore::new(4),
+        discovery: Semaphore::new(DISCOVERY_CONCURRENCY),
     });
     // Fail before listening if the configured public key differs from the
     // one held by the Realm Signer.
@@ -446,20 +446,53 @@ async fn handle(
         Err(_) => Err(StatusCode::GATEWAY_TIMEOUT),
     }
 }
+const DISCOVERY_CONCURRENCY: usize = 16;
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(4);
+
+async fn run_discovery_status<F, Fut>(
+    discovery: &Semaphore,
+    timeout: Duration,
+    work: F,
+) -> Result<Json<baseline_status::Response>, StatusCode>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<baseline_status::Response>>,
+{
+    let result = tokio::time::timeout(timeout, async {
+        let _permit = discovery
+            .acquire()
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        match work().await {
+            Ok(status) => Ok(Json(status)),
+            Err(e) if is_transient_error(&e) => {
+                tracing::warn!(reason = %e, "release baseline status temporarily unavailable");
+                Err(StatusCode::SERVICE_UNAVAILABLE)
+            }
+            Err(_) => {
+                tracing::warn!("denied release baseline status request");
+                Err(StatusCode::FORBIDDEN)
+            }
+        }
+    })
+    .await;
+    match result {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            tracing::warn!("release baseline status timed out waiting for completion");
+            Err(StatusCode::GATEWAY_TIMEOUT)
+        }
+    }
+}
+
 async fn release_baseline_status(
     State(s): State<Arc<Service>>,
     Json(request): Json<baseline_status::Request>,
 ) -> Result<Json<baseline_status::Response>, StatusCode> {
-    let _permit = s
-        .discovery
-        .try_acquire()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    match tokio::time::timeout(Duration::from_secs(4), s.discovery_status(&request)).await {
-        Ok(Ok(status)) => Ok(Json(status)),
-        Ok(Err(e)) if is_transient_error(&e) => Err(StatusCode::SERVICE_UNAVAILABLE),
-        Ok(Err(_)) => Err(StatusCode::FORBIDDEN),
-        Err(_) => Err(StatusCode::GATEWAY_TIMEOUT),
-    }
+    run_discovery_status(&s.discovery, DISCOVERY_TIMEOUT, || {
+        s.discovery_status(&request)
+    })
+    .await
 }
 
 async fn require_authority_pins(
@@ -2050,5 +2083,56 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn release_baseline_status_burst_does_not_shed_with_503() -> Result<()> {
+        let discovery = Arc::new(Semaphore::new(4));
+        let barrier = Arc::new(tokio::sync::Barrier::new(5));
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let discovery = discovery.clone();
+            let barrier = barrier.clone();
+            tasks.push(tokio::spawn(async move {
+                run_discovery_status(&discovery, Duration::from_secs(4), || async move {
+                    let _ = tokio::time::timeout(Duration::from_millis(50), barrier.wait()).await;
+                    Ok(baseline_status::Response {
+                        deadline_ms: 1000,
+                        authority_digest: [1; 32],
+                        signature: "00".into(),
+                    })
+                })
+                .await
+                .map(|_| ())
+            }));
+        }
+        let mut statuses = Vec::new();
+        for task in tasks {
+            statuses.push(task.await?);
+        }
+        let unavailable = statuses
+            .iter()
+            .filter(|r| matches!(r, Err(StatusCode::SERVICE_UNAVAILABLE)))
+            .count();
+        assert_eq!(
+            unavailable, 0,
+            "expected concurrent release-baseline-status burst to queue instead of returning 503"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn release_baseline_status_times_out_when_permits_stay_saturated() {
+        let discovery = Semaphore::new(1);
+        let _held = discovery.acquire().await.unwrap();
+        let outcome = run_discovery_status(&discovery, Duration::from_millis(20), || async {
+            Ok(baseline_status::Response {
+                deadline_ms: 1000,
+                authority_digest: [1; 32],
+                signature: "00".into(),
+            })
+        })
+        .await;
+        assert!(matches!(outcome, Err(StatusCode::GATEWAY_TIMEOUT)));
     }
 }

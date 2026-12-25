@@ -453,12 +453,19 @@ impl Source {
             .json(&request)
             .send()
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|_| unavailable("release baseline status request failed"))?;
         if !response.status().is_success() {
-            return Err(Error::Unavailable);
+            return Err(unavailable(format!(
+                "release baseline status returned HTTP {}",
+                response.status().as_u16()
+            )));
         }
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| unavailable("release baseline status body read failed"))?
+        {
             if chunk.len() > baseline_status::MAX_RESPONSE - body.len() {
                 return Err(Error::Invalid);
             }
