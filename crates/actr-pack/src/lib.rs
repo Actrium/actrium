@@ -55,8 +55,9 @@ pub use actr_package::{
     ActriumExtension, BROWSER_PROFILE_V1, COMPONENT_PROFILE_V1, HostRequirements,
     InspectedActrPackage, KEEL_GUEST_PROFILE_V1, KeelGuestDescriptor, PackageExtensions,
     PackageFileEntry, SignatureDescriptor, WasmWorkloadDescriptor, WorkloadDescriptor,
-    inspect_actr_package, inspect_actr_package_bounded, pack_actr_package, read_actr_package_file,
-    read_actr_workload, verify_actr_package,
+    WorkspaceAccess, WorkspaceRequirement, WorkspaceRequirements, inspect_actr_package,
+    inspect_actr_package_bounded, pack_actr_package, read_actr_package_file, read_actr_workload,
+    verify_actr_package,
 };
 pub use error::PackError;
 pub use identity::{StorageNamespaceId, ValidatedActrIdentity};

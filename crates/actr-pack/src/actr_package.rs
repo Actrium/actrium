@@ -39,6 +39,8 @@ pub struct ActrPackageManifest {
     pub actr: ActrDescriptor,
     pub workload: WorkloadDescriptor,
     pub host: HostRequirements,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRequirements>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, ActrDependency>,
     #[serde(default, skip_serializing_if = "PackageExtensions::is_empty")]
@@ -114,6 +116,34 @@ pub struct HostRequirements {
     pub required_capabilities: Vec<String>,
     #[serde(default, rename = "optional-capabilities")]
     pub optional_capabilities: Vec<String>,
+}
+
+/// Whether a Service package requires a user Workspace (`[workspace].requirement`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkspaceRequirement {
+    None,
+    Optional,
+    Required,
+}
+
+/// Upper-bound Workspace access mode declared by a Service package (`[workspace].access`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkspaceAccess {
+    ReadOnly,
+    ReadWrite,
+}
+
+/// Static `[workspace]` requirements declared in a signed Service manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceRequirements {
+    pub requirement: WorkspaceRequirement,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<WorkspaceAccess>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +236,24 @@ fn reject_legacy_manifest(source: &str) -> Result<(), PackError> {
 
 const LEGACY_PUBLISHER_KEY: &str = "manufacturer";
 
+fn validate_workspace_grant(
+    ws: &WorkspaceRequirements,
+    provider: &str,
+    access: WorkspaceAccess,
+) -> Result<(), PackError> {
+    if !ws.providers.is_empty() && !ws.providers.iter().any(|p| p == provider) {
+        return Err(PackError::InvalidPackage(format!(
+            "Workspace provider `{provider}` is not allowed by manifest [workspace].providers"
+        )));
+    }
+    if ws.access == Some(WorkspaceAccess::ReadOnly) && access == WorkspaceAccess::ReadWrite {
+        return Err(PackError::InvalidPackage(
+            "Workspace binding cannot widen declared read-only access to read-write".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 impl ActrPackageManifest {
     /// Check the supported Workload Profile of an already verified package.
     #[cfg(all(feature = "profile-validation", not(target_arch = "wasm32")))]
@@ -236,6 +284,51 @@ impl ActrPackageManifest {
         self.validate()?;
         toml::to_string_pretty(self)
             .map_err(|error| PackError::ManifestParseError(error.to_string()))
+    }
+
+    /// Validate an instance's bound Workspace `(provider, access_mode)` against
+    /// this manifest's `[workspace]` declaration.
+    ///
+    /// Permissions may only narrow (`read-write` -> `read-only`), never widen.
+    pub fn validate_workspace_binding(
+        &self,
+        binding: Option<(&str, WorkspaceAccess)>,
+    ) -> Result<(), PackError> {
+        let Some(ws) = &self.workspace else {
+            if binding.is_some() {
+                return Err(PackError::InvalidPackage(
+                    "manifest omits [workspace] (requirement = none) and does not accept a Workspace binding"
+                        .to_owned(),
+                ));
+            }
+            return Ok(());
+        };
+        match ws.requirement {
+            WorkspaceRequirement::None => {
+                if binding.is_some() {
+                    return Err(PackError::InvalidPackage(
+                        "manifest declares workspace.requirement = none and does not accept a Workspace binding"
+                            .to_owned(),
+                    ));
+                }
+                Ok(())
+            }
+            WorkspaceRequirement::Required => {
+                let Some((provider, access)) = binding else {
+                    return Err(PackError::InvalidPackage(
+                        "manifest declares workspace.requirement = required, but no Workspace is bound"
+                            .to_owned(),
+                    ));
+                };
+                validate_workspace_grant(ws, provider, access)
+            }
+            WorkspaceRequirement::Optional => {
+                if let Some((provider, access)) = binding {
+                    validate_workspace_grant(ws, provider, access)?;
+                }
+                Ok(())
+            }
+        }
     }
 
     pub fn actr_type(&self) -> String {
@@ -386,6 +479,31 @@ impl ActrPackageManifest {
     }
 
     pub fn validate(&self) -> Result<(), PackError> {
+        if let Some(ws) = &self.workspace {
+            match ws.requirement {
+                WorkspaceRequirement::None => {
+                    if ws.access.is_some() || !ws.providers.is_empty() {
+                        return Err(PackError::InvalidPackage(
+                            "workspace.requirement = \"none\" must not declare access or providers"
+                                .to_owned(),
+                        ));
+                    }
+                }
+                WorkspaceRequirement::Optional | WorkspaceRequirement::Required => {
+                    if ws.access.is_none() {
+                        return Err(PackError::InvalidPackage(
+                            "workspace.access must be declared when requirement is optional or required"
+                                .to_owned(),
+                        ));
+                    }
+                    if ws.providers.iter().any(|p| p.trim().is_empty()) {
+                        return Err(PackError::InvalidPackage(
+                            "workspace.providers entries must not be empty".to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
         if self.format != ACTR_PACKAGE_FORMAT_V2 {
             return Err(PackError::InvalidPackage(format!(
                 "unsupported package format `{}`",
@@ -983,6 +1101,48 @@ mod tests {
     use super::*;
     use rand::rngs::OsRng;
 
+    #[test]
+    fn workspace_declaration_parses_and_enforces_narrowing() {
+        let mut m = manifest();
+        m.workspace = Some(WorkspaceRequirements {
+            requirement: WorkspaceRequirement::Required,
+            access: Some(WorkspaceAccess::ReadOnly),
+            providers: vec!["managed-store".to_owned()],
+        });
+        let toml_str = m.to_toml().unwrap();
+        let parsed = ActrPackageManifest::from_toml(&toml_str).unwrap();
+        assert_eq!(parsed.workspace, m.workspace);
+
+        // Required missing -> rejected.
+        assert!(parsed.validate_workspace_binding(None).is_err());
+        // Widening read-only -> read-write -> rejected.
+        assert!(
+            parsed
+                .validate_workspace_binding(Some(("managed-store", WorkspaceAccess::ReadWrite)))
+                .is_err()
+        );
+        // Disallowed provider -> rejected.
+        assert!(
+            parsed
+                .validate_workspace_binding(Some(("cloud-drive", WorkspaceAccess::ReadOnly)))
+                .is_err()
+        );
+        // Exact match -> allowed.
+        assert!(
+            parsed
+                .validate_workspace_binding(Some(("managed-store", WorkspaceAccess::ReadOnly)))
+                .is_ok()
+        );
+
+        // Declared read-write can narrow to read-only.
+        let mut rw = m.clone();
+        rw.workspace.as_mut().unwrap().access = Some(WorkspaceAccess::ReadWrite);
+        assert!(
+            rw.validate_workspace_binding(Some(("managed-store", WorkspaceAccess::ReadOnly)))
+                .is_ok()
+        );
+    }
+
     fn manifest() -> ActrPackageManifest {
         ActrPackageManifest {
             format: ACTR_PACKAGE_FORMAT_V2.to_string(),
@@ -1013,6 +1173,7 @@ mod tests {
                 required_capabilities: vec!["actr.call".to_string(), "ui.render".to_string()],
                 optional_capabilities: Vec::new(),
             },
+            workspace: None,
             dependencies: BTreeMap::new(),
             extensions: PackageExtensions {
                 actrium: Some(ActriumExtension {

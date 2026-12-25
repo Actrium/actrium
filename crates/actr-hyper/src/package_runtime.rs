@@ -418,6 +418,7 @@ files = [{{ path = "echo/echo.proto", fingerprint = "{}" }}]
                 required_capabilities: vec![],
                 optional_capabilities: vec![],
             },
+            workspace: None,
             dependencies: BTreeMap::from([(
                 "echo".into(),
                 actr_pack::ActrDependency {

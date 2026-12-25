@@ -5,7 +5,7 @@
 //! <https://github.com/Actrium/actrium/issues/400> as part of the Front-Service
 //! flow in <https://github.com/Actrium/actrium/issues/324>.
 
-use actr_protocol::uri::{ActrUri, ActrUriError};
+pub use actr_protocol::uri::{ActrUri, ActrUriError, LOCAL_REALM_SUFFIX, parse_realm_name};
 
 /// Parse a Realm link, validate local installation ownership, and select its
 /// resolution path.

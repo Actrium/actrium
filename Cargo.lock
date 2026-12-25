@@ -552,10 +552,14 @@ dependencies = [
 name = "actrium-runtime"
 version = "0.15.0"
 dependencies = [
+ "actr-pack",
  "actr-relay-security",
  "actrium-core",
+ "aes-gcm",
  "async-trait",
+ "base64 0.22.1",
  "ed25519-dalek",
+ "hex",
  "hmac 0.12.1",
  "rand 0.8.8",
  "serde",
