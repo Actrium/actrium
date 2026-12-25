@@ -301,11 +301,12 @@ impl InboundPermit {
         envelope: &RpcEnvelope,
         issuer: Option<Arc<dyn Fn() -> Result<Claims, ()> + Send + Sync>>,
     ) -> Self {
+        let live_channel = pin.channel.clone();
         Self {
             pin,
             authority_id: authority_id(&claims),
             state: Arc::new(RwLock::new(Some(claims))),
-            live: Arc::new(|| true),
+            live_channel: Arc::new(move || Some(live_channel.clone())),
             query: None,
             envelope_digest: hash_bytes(&envelope.encode_to_vec()),
             test_issuer: issuer,
