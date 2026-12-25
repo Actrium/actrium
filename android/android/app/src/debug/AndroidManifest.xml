@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug-only stand-in for a system DocumentsProvider. The platform
+             only lets the system process call real DocumentsProvider
+             instances, so the exporter tests use this provider to exercise the
+             same deletion contract: ContentResolver.delete is rejected and
+             DocumentsContract.deleteDocument works. -->
+        <provider
+            android:name="io.actrium.app.home.TestDocumentsProvider"
+            android:authorities="io.actrium.app.test.documents"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+    </application>
+</manifest>
