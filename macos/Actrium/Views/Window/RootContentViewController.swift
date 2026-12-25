@@ -671,6 +671,7 @@ struct MainWindowTabsView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var addressText: String = ""
+    @State private var addressDrafts: [UUID: String] = [:]
     @State private var hasInputActivity: Bool = false
     /// True while an input method holds uncommitted (pre-edit) text in the
     /// address field. That text never reaches the binding, so the placeholder
@@ -2195,7 +2196,7 @@ struct MainWindowTabsView: View {
                             text: $addressText,
                             requestsFirstResponder: addressPresentationPhase.showsFocusAffordances,
                             onSubmit: submitAddress,
-                            onBlur: exitEditingMode,
+                            onBlur: { exitEditingMode() },
                             onInputActivity: { hasInputActivity = true },
                             isComposing: $isAddressComposing
                         )
@@ -2343,6 +2344,9 @@ struct MainWindowTabsView: View {
             if systemType == .startPage { return "" }
             return (tab.url ?? systemType.aboutURL).absoluteString
         }
+        if let draft = addressDrafts[tab.id], !draft.isEmpty {
+            return draft
+        }
         if let url = tab.url {
             return url.absoluteString
         }
@@ -2410,7 +2414,21 @@ struct MainWindowTabsView: View {
         }
     }
 
-    private func exitEditingMode() {
+    private func exitEditingMode(commit: Bool = false) {
+        let editingTabID = interaction.interactionTabID ?? viewModel.currentTabId
+        if let editingTabID {
+            if commit {
+                addressDrafts.removeValue(forKey: editingTabID)
+            } else {
+                let committedURL = viewModel.tabs.first(where: { $0.id == editingTabID })?.url?.absoluteString ?? ""
+                let trimmed = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty && addressText != committedURL {
+                    addressDrafts[editingTabID] = addressText
+                } else {
+                    addressDrafts.removeValue(forKey: editingTabID)
+                }
+            }
+        }
         addressPresentationTask?.cancel()
         addressPresentationPhase = .backgroundOnly
         interaction.endAddressEditing(activeTabID: viewModel.currentTabId)
@@ -2423,12 +2441,16 @@ struct MainWindowTabsView: View {
         let input = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
         viewModel.navigateCurrentTab(to: input, fromAddressBar: true)
-        exitEditingMode()
+        exitEditingMode(commit: true)
     }
 
     private func updateDisplayText() {
         guard !interaction.isAddressEditing else { return }
-        addressText = displayText(for: viewModel.currentTab)
+        if let tabID = viewModel.currentTabId, let draft = addressDrafts[tabID], !draft.isEmpty {
+            addressText = draft
+        } else {
+            addressText = displayText(for: viewModel.currentTab)
+        }
     }
 
     // MARK: - Actions

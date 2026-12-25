@@ -12,6 +12,7 @@ internal sealed class BrowserAddressEditState
     private string displayText = "";
     private string? draft;
     private string? beforeComposition;
+    private readonly Dictionary<Guid, string> tabDrafts = new();
 
     public bool IsEditing => draft is not null;
     public bool IsComposing => beforeComposition is not null;
@@ -23,8 +24,16 @@ internal sealed class BrowserAddressEditState
     {
         if (tabId != tab)
         {
+            if (tabId is { } previousTab)
+            {
+                if (!string.IsNullOrWhiteSpace(draft) && draft != address)
+                    tabDrafts[previousTab] = draft;
+                else
+                    tabDrafts.Remove(previousTab);
+            }
             revision++;
-            EndEdit();
+            beforeComposition = null;
+            draft = tab is { } nextTab && tabDrafts.TryGetValue(nextTab, out var saved) ? saved : null;
         }
         tabId = tab;
         address = NavigationPolicy.GetAddressBarText(currentAddress, pendingAddress);
@@ -67,6 +76,8 @@ internal sealed class BrowserAddressEditState
     {
         beforeComposition = null;
         draft = null;
+        if (tabId is { } id)
+            tabDrafts.Remove(id);
     }
 
     public BrowserAddressFocus? Capture(int start, int length) =>
