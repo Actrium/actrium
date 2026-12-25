@@ -112,7 +112,7 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
                           style={[styles.card, !item.active && styles.inactive, { width: cardWidth * zoom, height: cardHeight * zoom,
                             borderStyle: id ? 'solid' : 'dashed', borderColor: tone.color, backgroundColor: tone.fill }]}>
                           <Indicator id={'status-' + key} health={health} />
-                          <Text numberOfLines={2} style={[styles.name, { fontSize: Math.max(11, 15 * zoom) }]}>{item.active ? title : 'Inactive · ' + title}</Text>
+                          <Text numberOfLines={2} style={[styles.name, { fontSize: Math.max(11, 15 * zoom) }]}>{title}</Text>
                         </Pressable>
                       );
                     })}
