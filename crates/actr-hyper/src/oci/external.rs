@@ -840,7 +840,9 @@ impl DriverState {
     }
 
     fn dispatch_pending(&mut self) -> bool {
-        while self.inflight.len() < self.max_inflight {
+        while self.inflight.len() < self.max_inflight
+            && self.pending_writes.len() < self.max_pending_writes
+        {
             let Some(item) = self.pending_queue.pop_front() else {
                 break;
             };
@@ -1183,13 +1185,16 @@ async fn run_driver(config: DriverConfig) {
                 if let Some(frame) = state.pending_writes.pop_front() {
                     permit.send(frame);
                 }
+                if !state.dispatch_pending() {
+                    break;
+                }
             }
             Some(inv_seq) = state.caller_closed.next(), if !state.caller_closed.is_empty() => {
                 if let Some(entry) = state.inflight.get_mut(&inv_seq) {
                     entry.mark_abandoned(state.drain_timeout);
                 }
             }
-            Some((host_seq, inv_seq, outcome)) = state.pending_host_replies.next(), if !state.pending_host_replies.is_empty() => {
+            Some((host_seq, inv_seq, outcome)) = state.pending_host_replies.next(), if !state.pending_host_replies.is_empty() && state.pending_writes.len() < state.max_pending_writes => {
                 if let Some(entry) = state.inflight.get_mut(&inv_seq) {
                     entry.active_host_requests = entry.active_host_requests.saturating_sub(1);
                     let result = match outcome {
