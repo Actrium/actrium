@@ -50,25 +50,30 @@ struct Entry<M> {
 
 impl<M> Entry<M> {
     fn accepts_response(&self, ingress: Option<&VerifiedPeerContext>) -> bool {
-        self.expected_pin
-            .as_ref()
-            .is_none_or(|pin| Some(pin.channel.as_ref()) == ingress && pin_is_live(pin))
+        self.expected_pin.as_ref().is_none_or(|pin| {
+            ingress.is_some_and(|ing| ing.is_same_or_in_channel_rotation_of(&pin.channel))
+                && pin_is_live_with(pin, ingress)
+        })
     }
 }
 
 fn pin_is_live(pin: &RpcPin) -> bool {
+    pin_is_live_with(pin, None)
+}
+
+fn pin_is_live_with(pin: &RpcPin, live_ingress: Option<&VerifiedPeerContext>) -> bool {
+    let credential_expires_secs = live_ingress
+        .filter(|live| live.is_same_or_in_channel_rotation_of(&pin.channel))
+        .map_or(pin.channel.peer_credential_expires_at_epoch_secs, |live| {
+            live.peer_credential_expires_at_epoch_secs
+        });
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
         .is_some_and(|wall| {
             let now = wall.max(actr_protocol::verifier::now_ms());
-            now < pin.not_after_ms
-                && now
-                    < pin
-                        .channel
-                        .peer_credential_expires_at_epoch_secs
-                        .saturating_mul(1_000)
+            now < pin.not_after_ms && now < credential_expires_secs.saturating_mul(1_000)
         })
 }
 
@@ -443,10 +448,12 @@ impl<M> PendingPinHandle<M> {
             return PinRefresh::Completed;
         };
         if !Arc::ptr_eq(&entry.registration, &self.registration)
-            || !entry
-                .expected_pin
-                .as_ref()
-                .is_some_and(|old_pin| old_pin.channel == new_pin.channel && pin_is_live(old_pin))
+            || !entry.expected_pin.as_ref().is_some_and(|old_pin| {
+                new_pin
+                    .channel
+                    .is_same_or_in_channel_rotation_of(&old_pin.channel)
+                    && pin_is_live_with(old_pin, Some(&new_pin.channel))
+            })
             || !pin_is_live(&new_pin)
         {
             return PinRefresh::Rejected;

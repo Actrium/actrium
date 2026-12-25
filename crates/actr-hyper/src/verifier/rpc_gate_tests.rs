@@ -15,6 +15,7 @@ fn fixture() -> (InboundPermit, Claims, Arc<AtomicBool>) {
     let channel = Arc::new(crate::transport::secure_channel::test_context(1));
     let live = Arc::new(AtomicBool::new(true));
     let observed = live.clone();
+    let live_ctx = channel.clone();
     let permit = InboundPermit {
         pin: RpcPin {
             channel,
@@ -22,7 +23,7 @@ fn fixture() -> (InboundPermit, Claims, Arc<AtomicBool>) {
         },
         authority_id: authority_id(&claims),
         state: Arc::new(RwLock::new(Some(claims.clone()))),
-        live: Arc::new(move || observed.load(Ordering::SeqCst)),
+        live_channel: Arc::new(move || observed.load(Ordering::SeqCst).then(|| live_ctx.clone())),
         query: None,
         envelope_digest: [0; 32],
         test_issuer: None,
