@@ -1765,10 +1765,7 @@ private struct PersistentNativeTabLayer: View {
                         viewModel.openURLInNewTab(url)
                     },
                     onOpenInNewWindow: { url in
-                        (NSApp.delegate as? AppDelegate)?.createNewWindow()
-                        if let windowVM = (NSApp.keyWindow?.windowController as? MainWindowController)?.viewModel {
-                            windowVM.navigateCurrentTab(to: url.absoluteString)
-                        }
+                        AppDelegate.shared?.openURLInNewWindow(url)
                     },
                     onOpenInNewTabGroup: { url in
                         let group = viewModel.createGroup(name: "", color: .blue)

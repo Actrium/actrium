@@ -6,6 +6,21 @@ import ActriumIPC
 /// Application delegate - manages AppKit windows
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
+    private static weak var launchedInstance: AppDelegate?
+    private static weak var latestInstance: AppDelegate?
+
+    /// Active AppDelegate instance. SwiftUI's `@NSApplicationDelegateAdaptor`
+    /// installs an internal wrapper on `NSApplication.shared.delegate`, so
+    /// `NSApp.delegate as? AppDelegate` evaluates to `nil` at runtime.
+    static var shared: AppDelegate? {
+        (NSApplication.shared.delegate as? AppDelegate) ?? launchedInstance ?? latestInstance
+    }
+
+    override init() {
+        super.init()
+        Self.latestInstance = self
+    }
+
     // MARK: - Properties
 
     /// Shared view models (global across all windows)
@@ -51,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     // MARK: - NSApplicationDelegate
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.launchedInstance = self
         AppearanceManager.shared.apply()
         // Disable window state restoration
         UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
@@ -330,7 +346,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     @objc func createNewWindow() {
-        createWindow()
+        _ = createWindow()
+    }
+
+    /// Create a new browser window and navigate its initial tab directly to `url`,
+    /// leaving the originating window and its tabs untouched.
+    @discardableResult
+    func openURLInNewWindow(_ url: URL, show: Bool = true) -> MainWindowController? {
+        guard let controller = createWindow(show: show, suppressLaunchRestore: true) else {
+            return nil
+        }
+        if url.isFileURL,
+           url.pathExtension.lowercased() == "actr",
+           let currentTabId = controller.viewModel.currentTabId,
+           controller.viewModel.currentTab?.isShowingStartPage == true {
+            _ = controller.viewModel.importACTRPackage(
+                from: url.standardizedFileURL,
+                replacingTabId: currentTabId
+            )
+        } else {
+            controller.viewModel.navigateCurrentTab(to: url.absoluteString)
+        }
+        return controller
     }
 
     /// Restore all windows that were open when the app last quit via ⌘Q.
@@ -396,11 +433,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
+    @discardableResult
     private func createWindow(
         groupTransfer: TabGroupWindowTransfer? = nil,
         initialFrame: NSRect? = nil,
-        show: Bool = true
-    ) {
+        show: Bool = true,
+        suppressLaunchRestore: Bool = false
+    ) -> MainWindowController? {
+        let anchorWindow = initialFrame == nil
+            ? (windowControllers.first { $0.window?.isKeyWindow == true } ?? windowControllers.last)?.window
+            : nil
+
         let viewModel = makeBrowserViewModel()
         viewModel.historyVM = historyVM
 
@@ -410,14 +453,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             bookmarkVM: bookmarkVM,
             initialFrame: initialFrame
         )
+        if let anchorWindow, !anchorWindow.styleMask.contains(.fullScreen) {
+            let anchorTopLeft = NSPoint(x: anchorWindow.frame.minX, y: anchorWindow.frame.maxY)
+            _ = windowController.window?.cascadeTopLeft(from: anchorTopLeft)
+        }
 
         // Ownership must be settled before a group transfer inserts tabs:
         // insertTabFromCrossWindow persists the destination's session, and
         // a non-owner destination must not overwrite the owner's snapshot.
-        let isLaunchRestoreWindow = groupTransfer == nil && !didRestoreLaunchSession
+        let isLaunchRestoreWindow = !suppressLaunchRestore && groupTransfer == nil && !didRestoreLaunchSession
         assignSessionOwnership(to: viewModel, isLaunchRestoreWindow: isLaunchRestoreWindow)
 
-        if let groupTransfer, !groupTransfer.move(to: viewModel) { return }
+        if let groupTransfer, !groupTransfer.move(to: viewModel) { return nil }
 
         registerWindowController(windowController)
         if show {
@@ -436,6 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         // Register with DevTools
         DevToolsManager.shared.activeBrowserViewModel = viewModel
+        return windowController
     }
 
     /// Decide restart-snapshot ownership for a window about to be created.
