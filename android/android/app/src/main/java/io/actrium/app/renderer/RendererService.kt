@@ -306,8 +306,12 @@ open class RendererService : Service() {
                             // Only the displayed root owns the tab's native
                             // menus. Registering the candidate earlier would
                             // let a discarded refresh displace the still-live
-                            // Guest's registration.
-                            RendererGuestMenus.register(tabId, candidate.view)
+                            // Guest's registration. Menus present through the
+                            // same repaint path as Guest frames; the renderer
+                            // has no Activity to drive vsync on its own.
+                            RendererGuestMenus.register(tabId, candidate.view) {
+                                surfaceRecovery.forceFrame(tabId)
+                            }
                             // The adopted Guest's first frames race the
                             // surface exactly like the first attach does, but
                             // the attach-time fallback (3 s) may already have
