@@ -744,9 +744,6 @@ internal sealed partial class MainForm : Form
             if (isFullScreen)
                 toolbar.Visible = false;
         };
-        // Every toolbar button routes through the single command router,
-        // except the reload/stop pair: its state-dependent flip already
-        // lives in ReloadOrStopActiveTab, shared with the menu commands.
         // There is no Home button (Chrome default); home stays a menu
         // command plus Alt+Home.
         toolbar.NewTabRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.NewTab);
@@ -754,7 +751,7 @@ internal sealed partial class MainForm : Form
         toolbar.CloseActiveTabRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.CloseTab);
         toolbar.BackRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.Back);
         toolbar.ForwardRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.Forward);
-        toolbar.ReloadRequested += (_, _) => ReloadOrStopActiveTab();
+        toolbar.ReloadRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.Reload);
         toolbar.BookmarkRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.BookmarkPage);
         toolbar.BindAppMenu(appMenu);
         toolbar.AddressRequested += (_, args) => NavigateAddress(args.Address);
@@ -2374,17 +2371,6 @@ internal sealed partial class MainForm : Form
             tab.WebView.CoreWebView2.GoForward();
     }
 
-    private void ReloadOrStopActiveTab()
-    {
-        if (activeTab?.IsNavigating == true)
-        {
-            StopLoadingActiveTab();
-            return;
-        }
-
-        ReloadActiveTab();
-    }
-
     private void ReloadActiveTab()
     {
         if (activeTab is { InitializationError: not null, IsShowingStartPage: false, RendererPresentation: null } failed)
@@ -2398,9 +2384,10 @@ internal sealed partial class MainForm : Form
             NavigateAddress(target.PendingRealmAddress ?? target.Address, recordActrVisit: target.ActrContent is null);
             return;
         }
-        if (activeTab is { } discovery && NavigationPolicy.TryGetDiscoveryAddress(discovery.Address, out var source))
+        if (activeTab is { } discovery
+            && NavigationPolicy.TryGetDiscoveryAddress(discovery.PendingRealmAddress ?? discovery.Address, out var source))
         {
-            _ = OpenActrDiscoveryAsync(discovery, discovery.Address, source);
+            _ = OpenActrDiscoveryAsync(discovery, discovery.PendingRealmAddress ?? discovery.Address, source);
             return;
         }
         if (activeTab?.ActrContent is { Package: { } launch } actr)
@@ -3645,7 +3632,7 @@ internal sealed partial class MainForm : Form
         if (activeTab is null)
         {
             toolbar.SetAddress(null, string.Empty);
-            toolbar.SetNavigationState(canGoBack: false, canGoForward: false, isLoading: false);
+            toolbar.SetNavigationState(canGoBack: false, canGoForward: false, canReload: false);
             toolbar.SetBookmarkState(canBookmark: false, isBookmarked: false);
             appMenu.SetNavigationState(
                 canGoBack: false,
@@ -3678,7 +3665,7 @@ internal sealed partial class MainForm : Form
         toolbar.SetNavigationState(
             canGoBack,
             canGoForward,
-            activeTab.IsNavigating);
+            BrowserPageActionPolicy.CanReload(activeTab.Address, activeTab.PendingRealmAddress));
         toolbar.SetBookmarkState(canBookmarkPage, isActivePageBookmarked);
         appMenu.SetNavigationState(
             canGoBack,

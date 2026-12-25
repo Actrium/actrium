@@ -8,6 +8,9 @@ internal static class BrowserPageActionPolicy
     public const string NoExternalAddressStatus = "This page cannot be opened in the default browser";
     public const string OpenExternalFailedStatus = "Open in default browser failed";
 
+    public static bool CanReload(string address, string? pendingAddress = null) =>
+        !string.IsNullOrWhiteSpace(NavigationPolicy.GetAddressBarText(address, pendingAddress));
+
     public static bool TryGetCopyableAddress(string? address, out string copyableAddress)
     {
         if (string.IsNullOrWhiteSpace(address))

@@ -830,6 +830,18 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("125%", BrowserZoomPolicy.FormatZoom(1.25));
         return Task.CompletedTask;
     }),
+    ("reload follows the navigation target even while leaving the start page", () =>
+    {
+        AssertFalse(BrowserPageActionPolicy.CanReload(" "));
+        AssertFalse(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress));
+        AssertFalse(BrowserPageActionPolicy.CanReload("actro://home"));
+        AssertTrue(BrowserPageActionPolicy.CanReload("https://example.com/"));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HistoryAddress));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, NavigationPolicy.ActrDiscoveryAddress));
+        AssertFalse(BrowserPageActionPolicy.CanReload("https://example.com/", string.Empty));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, "actr://example.com"));
+        return Task.CompletedTask;
+    }),
     ("normalizes copyable page addresses", () =>
     {
         AssertTrue(BrowserPageActionPolicy.TryGetCopyableAddress(NavigationPolicy.HomeAddress, out var homeAddress));
