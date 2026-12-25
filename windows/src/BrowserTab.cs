@@ -64,7 +64,9 @@ internal sealed class BrowserTab : IDisposable
         }
     }
 
-    public string? PendingRealmAddress { get; set; }
+    public PendingRealmInput? PendingRealmInput { get; set; }
+    public string? PendingDiscoveryAddress { get; set; }
+    public string? PendingRealmAddress => PendingRealmInput?.DisplayAddress ?? PendingDiscoveryAddress;
     public string? ActrOpenError { get; set; }
     private ActrTabSession? actrContent;
     public ActrTabSession? ActrContent
@@ -209,7 +211,8 @@ internal sealed class BrowserTab : IDisposable
             InitialAddress = NavigationPolicy.IsHomeAddress(Address) ? null : Address;
         var navigation = RealmNavigation;
         RealmNavigation = null;
-        PendingRealmAddress = null;
+        PendingRealmInput = null;
+        PendingDiscoveryAddress = null;
         navigation?.Cancel();
     }
 

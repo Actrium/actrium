@@ -363,6 +363,26 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("https://previous.example/", NavigationPolicy.GetAddressBarText("https://previous.example/"));
         return Task.CompletedTask;
     }),
+    ("reload preserves an invite only until Realm admission", () =>
+    {
+        const string address = "actr://realm.example/echo?mode=test";
+        const string link = address + "&%61rgs=%7B%22invite%22%3A%22ri_test%22%7D#details";
+        var pending = new PendingRealmInput(link, recordVisit: false);
+        AssertEqual(address + "#details", pending.DisplayAddress);
+        AssertEqual(link, pending.ReloadInput);
+        AssertFalse(pending.RecordVisit);
+        var other = new PendingRealmInput("ri_other", recordVisit: true);
+        AssertEqual("", other.DisplayAddress);
+        AssertEqual("ri_other", other.ReloadInput);
+        other.DisplayAddress = "actr://realm.example/other";
+        AssertEqual("ri_other", other.ReloadInput);
+        pending.MarkAdmitted();
+        AssertEqual(address + "#details", pending.ReloadInput);
+        AssertEqual("ri_other", other.ReloadInput);
+        other.MarkAdmitted();
+        AssertEqual("actr://realm.example/other", other.ReloadInput);
+        return Task.CompletedTask;
+    }),
     ("recognizes and canonicalizes both library addresses and their legacy aliases", () =>
     {
         AssertEqual("about:history", NavigationPolicy.HistoryAddress);
