@@ -684,6 +684,8 @@ struct MainWindowTabsView: View {
     @State private var activeTabRevealTask: Task<Void, Never>?
     @State private var addressPresentationTask: Task<Void, Never>?
     @State private var addressPresentationPhase: AddressEditingPresentationPhase = .backgroundOnly
+    @State private var addressEditingSessionID: UInt64 = 0
+    @State private var isCurrentTabObscured = false
     @State private var tabStripContentOffsetX: CGFloat = 0
     @StateObject private var addressPanelPresentation = AddressBarPanelPresentationCoordinator()
 
@@ -731,29 +733,39 @@ struct MainWindowTabsView: View {
                 layoutState.updateTabStripWidth(width)
             }
         }
-        .onAppear { updateDisplayText() }
+        .onAppear {
+            updateDisplayText()
+            consumePendingAddressBarFocusRequest()
+        }
         .onChange(of: viewModel.currentTab?.url) { _, _ in updateDisplayText() }
         .onChange(of: viewModel.currentTab?.title) { _, _ in updateDisplayText() }
         .onChange(of: viewModel.currentTabId) { oldTabID, newTabID in
             if interaction.isAddressEditing,
-               let outgoingTabID = interaction.interactionTabID ?? oldTabID {
+               let outgoingTabID = interaction.interactionTabID ?? oldTabID,
+               outgoingTabID != newTabID {
                 saveAddressDraftIfNeeded(for: outgoingTabID)
             }
             hoveredBadgeTabID = nil
             interaction.activeTabChanged(to: newTabID)
             updateDisplayText()
         }
+        .onChange(of: viewModel.addressBarFocusRequestID) { _, _ in
+            consumePendingAddressBarFocusRequest()
+        }
         .onChange(of: viewModel.shouldAutoFocusAddressBar) { _, shouldFocus in
             if shouldFocus {
-                let presentation = viewModel.addressBarFocusPresentation
-                viewModel.shouldAutoFocusAddressBar = false
-                focusAddressBar(presentation: presentation)
+                consumePendingAddressBarFocusRequest()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("com.actro.dismissAddressBarFocus"))) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("com.actro.dismissAddressBarFocus"))) { notification in
+            if let sourceViewModel = notification.object as? BrowserViewModel,
+               sourceViewModel !== viewModel {
+                return
+            }
             exitEditingMode()
         }
         .onDisappear {
+            activeTabRevealTask?.cancel()
             addressPresentationTask?.cancel()
         }
     }
@@ -776,6 +788,9 @@ struct MainWindowTabsView: View {
                 viewportWidth: geo.size.width,
                 contentOffsetX: tabStripContentOffsetX
             )
+            let currentTabObscured = viewModel.currentTabId.flatMap {
+                accordionPresentations[$0]?.isObscured
+            } ?? false
 
             ZStack(alignment: .topLeading) {
                 ScrollViewReader { proxy in
@@ -836,9 +851,7 @@ struct MainWindowTabsView: View {
                     }
                     .onChange(of: viewModel.currentTabId) { _, tabID in
                         guard let tabID else { return }
-                        withAnimation(ToolbarTabMotion.slide) {
-                            proxy.scrollTo(tabID, anchor: .center)
-                        }
+                        scheduleActiveTabSelectionScroll(to: tabID, in: proxy)
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .ensureActiveTabVisibleRequested)) { notification in
                         guard let sourceViewModel = notification.object as? BrowserViewModel,
@@ -850,9 +863,15 @@ struct MainWindowTabsView: View {
                 movingTabForeground
                 movingGroupForeground(tabWidths: tabWidths)
             }
-            .onAppear { interaction.updateTabStripWidth(geo.size.width) }
+            .onAppear {
+                interaction.updateTabStripWidth(geo.size.width)
+                isCurrentTabObscured = currentTabObscured
+            }
             .onChange(of: geo.size.width) { _, width in
                 interaction.updateTabStripWidth(width)
+            }
+            .onChange(of: currentTabObscured) { _, obscured in
+                isCurrentTabObscured = obscured
             }
         }
         .coordinateSpace(name: ToolbarTabStripCoordinateSpace.name)
@@ -922,6 +941,34 @@ struct MainWindowTabsView: View {
             try? await Task.sleep(nanoseconds: 210_000_000)
             guard !Task.isCancelled else { return }
             revealActiveTabIfNeeded(in: proxy)
+        }
+    }
+
+    /// Ensures a newly selected or newly appended Tab scrolls completely past
+    /// the accordion edge inset even when `currentTabId` changes before the
+    /// ScrollView's document content size reflects the new active-Tab width.
+    private func scheduleActiveTabSelectionScroll(
+        to tabID: UUID,
+        in proxy: ScrollViewProxy
+    ) {
+        withAnimation(ToolbarTabMotion.slide) {
+            proxy.scrollTo(tabID, anchor: .center)
+        }
+        activeTabRevealTask?.cancel()
+        activeTabRevealTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, viewModel.currentTabId == tabID else { return }
+            withAnimation(ToolbarTabMotion.slide) {
+                proxy.scrollTo(tabID, anchor: .center)
+            }
+
+            try? await Task.sleep(nanoseconds: 210_000_000)
+            guard !Task.isCancelled,
+                  viewModel.currentTabId == tabID,
+                  isCurrentTabObscured else { return }
+            withAnimation(ToolbarTabMotion.slide) {
+                proxy.scrollTo(tabID, anchor: .center)
+            }
         }
     }
 
@@ -2178,7 +2225,9 @@ struct MainWindowTabsView: View {
     }
 
     private func addressEditingTab(_ tab: Tab) -> some View {
-        ZStack {
+        let editingTabID = tab.id
+        let editingSessionID = addressEditingSessionID
+        return ZStack {
             if addressPresentationPhase.showsContents {
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass")
@@ -2197,10 +2246,16 @@ struct MainWindowTabsView: View {
                         }
 
                         SelfDrawnAddressInputField(
+                            tabID: editingTabID,
                             text: $addressText,
                             requestsFirstResponder: addressPresentationPhase.showsFocusAffordances,
                             onSubmit: submitAddress,
-                            onBlur: { exitEditingMode() },
+                            onBlur: {
+                                handleAddressFieldBlur(
+                                    for: editingTabID,
+                                    sessionID: editingSessionID
+                                )
+                            },
                             onInputActivity: { hasInputActivity = true },
                             isComposing: $isAddressComposing
                         )
@@ -2357,23 +2412,47 @@ struct MainWindowTabsView: View {
         return displayText(for: tab)
     }
 
+    private func consumePendingAddressBarFocusRequest() {
+        guard viewModel.shouldAutoFocusAddressBar else { return }
+        let presentation = viewModel.addressBarFocusPresentation
+        viewModel.shouldAutoFocusAddressBar = false
+        focusAddressBar(presentation: presentation)
+    }
+
     private func enterEditingMode(
         presentationPhase: AddressEditingPresentationPhase = .focused
     ) {
         guard let currentTabID = viewModel.currentTabId else { return }
 
         if interaction.isAddressEditing,
+           let outgoingTabID = interaction.interactionTabID,
+           outgoingTabID != currentTabID {
+            saveAddressDraftIfNeeded(for: outgoingTabID)
+        }
+
+        // Ensure stale address-editing ownership from a previous Tab is
+        // released even if SwiftUI evaluates the focus request before
+        // `.onChange(of: viewModel.currentTabId)`.
+        interaction.activeTabChanged(to: currentTabID)
+
+        if interaction.isAddressEditing,
            interaction.interactionTabID == currentTabID {
+            addressEditingSessionID &+= 1
             addressPresentationPhase = presentationPhase
+            hasInputActivity = false
+            isAddressComposing = false
             addressText = editingText(for: viewModel.currentTab)
             return
         }
 
         guard interaction.beginAddressEditing(
                   tabID: currentTabID,
-                  activeTabID: viewModel.currentTabId
+                  activeTabID: currentTabID
               ) else { return }
+        addressEditingSessionID &+= 1
         addressPresentationPhase = presentationPhase
+        hasInputActivity = false
+        isAddressComposing = false
         addressText = editingText(for: viewModel.currentTab)
     }
 
@@ -2391,11 +2470,15 @@ struct MainWindowTabsView: View {
             // Stage 1: reserve the complete active-Tab surface, but allow only
             // its background to participate in compression and scrolling.
             enterEditingMode(presentationPhase: .backgroundOnly)
+            guard interaction.isAddressEditing,
+                  interaction.interactionTabID == requestedTabID else { return }
+            let sessionID = addressEditingSessionID
             addressPresentationTask = Task { @MainActor in
                 try? await Task.sleep(
                     nanoseconds: ToolbarTabMotion.addressContentsDelayNanoseconds
                 )
                 guard !Task.isCancelled,
+                      addressEditingSessionID == sessionID,
                       viewModel.currentTabId == requestedTabID,
                       interaction.isAddressEditing else { return }
 
@@ -2408,8 +2491,23 @@ struct MainWindowTabsView: View {
                     nanoseconds: ToolbarTabMotion.addressFocusDelayNanoseconds
                 )
                 guard !Task.isCancelled,
+                      addressEditingSessionID == sessionID,
                       viewModel.currentTabId == requestedTabID,
                       interaction.isAddressEditing else { return }
+
+                // When rapid `+` clicks overflow the strip, wait briefly for
+                // the scroll reveal to unfold the new trailing Tab before
+                // exposing focus affordances (otherwise the obscured-focus
+                // guard immediately dismisses editing mid-scroll).
+                var settleAttempts = 0
+                while isCurrentTabObscured, settleAttempts < 12 {
+                    settleAttempts += 1
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                    guard !Task.isCancelled,
+                          addressEditingSessionID == sessionID,
+                          viewModel.currentTabId == requestedTabID,
+                          interaction.isAddressEditing else { return }
+                }
 
                 // Stage 3: the existing NSTextField takes first responder in
                 // the same update that exposes the complete focus ring.
@@ -2428,6 +2526,16 @@ struct MainWindowTabsView: View {
         }
     }
 
+    private func handleAddressFieldBlur(for tabID: UUID, sessionID: UInt64) {
+        guard sessionID == addressEditingSessionID,
+              interaction.isAddressEditing,
+              interaction.interactionTabID == tabID,
+              viewModel.currentTabId == tabID else {
+            return
+        }
+        exitEditingMode()
+    }
+
     private func exitEditingMode(commit: Bool = false) {
         let wasEditing = interaction.isAddressEditing
         let editingTabID = interaction.interactionTabID ?? viewModel.currentTabId
@@ -2439,6 +2547,7 @@ struct MainWindowTabsView: View {
             }
         }
         addressPresentationTask?.cancel()
+        addressEditingSessionID &+= 1
         addressPresentationPhase = .backgroundOnly
         interaction.endAddressEditing(activeTabID: viewModel.currentTabId)
         hasInputActivity = false
@@ -2869,6 +2978,7 @@ private struct ChromeTabLoadingRing: View {
 // MARK: - Address Input Field (NSViewRepresentable)
 
 private struct SelfDrawnAddressInputField: NSViewRepresentable {
+    let tabID: UUID
     @Binding var text: String
     var requestsFirstResponder: Bool
     var onSubmit: () -> Void
@@ -2879,6 +2989,7 @@ private struct SelfDrawnAddressInputField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSTextField {
         let textField = NSTextField()
+        textField.setAccessibilityIdentifier("addressInputField-\(tabID.uuidString)")
         textField.font = .systemFont(ofSize: 13)
         textField.isBordered = false
         textField.drawsBackground = false
@@ -2896,17 +3007,25 @@ private struct SelfDrawnAddressInputField: NSViewRepresentable {
         context.coordinator.parent = self
 
         if requestsFirstResponder {
-            context.coordinator.requestFirstResponder(allowDeferredAttempt: true)
+            context.coordinator.requestFirstResponder(remainingDeferredAttempts: 30)
         }
 
         return textField
     }
 
     func updateNSView(_ nsView: NSTextField, context: Context) {
+        nsView.setAccessibilityIdentifier("addressInputField-\(tabID.uuidString)")
         context.coordinator.parent = self
         if requestsFirstResponder {
-            context.coordinator.requestFirstResponder(allowDeferredAttempt: false)
+            context.coordinator.requestFirstResponder(remainingDeferredAttempts: 30)
+        } else {
+            context.coordinator.resetFirstResponderRequest()
         }
+    }
+
+    static func dismantleNSView(_ nsView: NSTextField, coordinator: Coordinator) {
+        coordinator.invalidate()
+        nsView.delegate = nil
     }
 
     func makeCoordinator() -> Coordinator {
@@ -2918,6 +3037,8 @@ private struct SelfDrawnAddressInputField: NSViewRepresentable {
         weak var textField: NSTextField?
         private var firstResponderObservation: NSKeyValueObservation?
         private var didRequestFirstResponder = false
+        private var isFocusRetryScheduled = false
+        private var isActiveSession = true
         private var compositionObservers: [NSObjectProtocol] = []
 
         init(_ parent: SelfDrawnAddressInputField) {
@@ -2926,32 +3047,72 @@ private struct SelfDrawnAddressInputField: NSViewRepresentable {
         }
 
         deinit {
+            invalidate()
+        }
+
+        func invalidate() {
+            isActiveSession = false
+            isFocusRetryScheduled = false
             stopObservingFirstResponder()
             stopObservingComposition()
         }
 
-        func requestFirstResponder(allowDeferredAttempt: Bool) {
-            guard parent.requestsFirstResponder,
+        func resetFirstResponderRequest() {
+            didRequestFirstResponder = false
+            isFocusRetryScheduled = false
+        }
+
+        private func isCurrentFirstResponder(in window: NSWindow, textField: NSTextField) -> Bool {
+            let firstResponder = window.firstResponder
+            return firstResponder === textField
+                || (firstResponder as? NSTextView)?.delegate === textField
+        }
+
+        private func scheduleDeferredFirstResponderAttempt(remaining: Int) {
+            guard remaining > 0, !isFocusRetryScheduled else { return }
+            isFocusRetryScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isFocusRetryScheduled = false
+                self.requestFirstResponder(remainingDeferredAttempts: remaining - 1)
+            }
+        }
+
+        func requestFirstResponder(remainingDeferredAttempts: Int) {
+            guard isActiveSession,
+                  parent.requestsFirstResponder,
                   !didRequestFirstResponder,
                   let textField else { return }
 
+            // SwiftUI mounts NSViews into ScrollView/HStack subtrees during layout,
+            // which can trail behind state updates across multiple runloop turns
+            // during rapid tab creation. Retry until attached and focused.
             guard let window = textField.window else {
-                if allowDeferredAttempt {
-                    DispatchQueue.main.async { [weak self] in
-                        self?.requestFirstResponder(allowDeferredAttempt: false)
-                    }
-                }
+                scheduleDeferredFirstResponderAttempt(remaining: remainingDeferredAttempts)
                 return
             }
 
-            didRequestFirstResponder = true
+            if isCurrentFirstResponder(in: window, textField: textField) {
+                didRequestFirstResponder = true
+                textField.currentEditor()?.selectAll(nil)
+                startObservingFirstResponder()
+                return
+            }
+
             window.makeFirstResponder(textField)
-            textField.currentEditor()?.selectAll(nil)
-            startObservingFirstResponder()
+            if isCurrentFirstResponder(in: window, textField: textField) {
+                didRequestFirstResponder = true
+                textField.currentEditor()?.selectAll(nil)
+                startObservingFirstResponder()
+            } else {
+                scheduleDeferredFirstResponderAttempt(remaining: remainingDeferredAttempts)
+            }
         }
 
         func startObservingFirstResponder() {
-            guard let window = textField?.window else { return }
+            guard isActiveSession,
+                  firstResponderObservation == nil,
+                  let window = textField?.window else { return }
             firstResponderObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
                 self?.checkFirstResponder()
             }
@@ -2963,14 +3124,13 @@ private struct SelfDrawnAddressInputField: NSViewRepresentable {
         }
 
         private func checkFirstResponder() {
-            guard let textField = textField, let window = textField.window else { return }
+            guard isActiveSession,
+                  let textField = textField,
+                  let window = textField.window else { return }
 
-            let firstResponder = window.firstResponder
-            let isOurTextField = (firstResponder === textField)
-            let isFieldEditor = (firstResponder as? NSTextView)?.delegate === textField
-
-            if !isOurTextField && !isFieldEditor {
-                DispatchQueue.main.async {
+            if !isCurrentFirstResponder(in: window, textField: textField) {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.isActiveSession else { return }
                     self.parent.onBlur()
                 }
             }
@@ -2979,6 +3139,7 @@ private struct SelfDrawnAddressInputField: NSViewRepresentable {
         func controlTextDidEndEditing(_ obj: Notification) {
             stopObservingFirstResponder()
             stopObservingComposition()
+            guard isActiveSession else { return }
             reportComposition(false)
             parent.onBlur()
         }

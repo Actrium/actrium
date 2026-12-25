@@ -89,6 +89,10 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     @Published private(set) var addressBarFocusPresentation: AddressBarFocusPresentation = .immediate
 
+    /// Monotonic counter incremented on every address bar focus request so
+    /// back-to-back `addNewTab()` calls never coalesce away a focus trigger.
+    @Published private(set) var addressBarFocusRequestID: UInt64 = 0
+
     /// Flag to trigger address bar focus (set by addNewTab, consumed by view).
     @Published var shouldAutoFocusAddressBar: Bool = false {
         didSet {
@@ -350,6 +354,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         presentation: AddressBarFocusPresentation = .immediate
     ) {
         addressBarFocusPresentation = presentation
+        addressBarFocusRequestID &+= 1
         shouldAutoFocusAddressBar = true
     }
 

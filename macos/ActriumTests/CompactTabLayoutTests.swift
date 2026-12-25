@@ -461,4 +461,162 @@ struct CompactTabLayoutTests {
         #expect(deep.count == 32)
         #expect(deep.last == 5)
     }
+
+    @MainActor
+    private func waitForAddressFieldFocus(
+        of tabID: UUID,
+        in window: NSWindow,
+        interaction: ToolbarTabInteractionCoordinator,
+        timeoutNanoseconds: UInt64 = 3_000_000_000
+    ) async throws {
+        let expectedIdentifier = "addressInputField-\(tabID.uuidString)"
+        let start = DispatchTime.now().uptimeNanoseconds
+        while true {
+            let activeField = (window.firstResponder as? NSTextView)?.delegate as? NSTextField
+            if interaction.isAddressEditing,
+               interaction.interactionTabID == tabID,
+               activeField?.accessibilityIdentifier() == expectedIdentifier {
+                return
+            }
+            if DispatchTime.now().uptimeNanoseconds - start >= timeoutNanoseconds {
+                #expect(interaction.isAddressEditing)
+                #expect(interaction.interactionTabID == tabID)
+                #expect(activeField?.accessibilityIdentifier() == expectedIdentifier)
+                return
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    @Test @MainActor func rapidNewTabAdditionsAlwaysActivateTheLatestAddressBar() async throws {
+        let viewModel = BrowserViewModel(saveBrowserSession: { _, _ in })
+        let historyVM = HistoryViewModel()
+        let bookmarkVM = BookmarkViewModel()
+        let layoutState = SidebarLayoutState()
+        let interaction = ToolbarTabInteractionCoordinator()
+
+        let toolbarView = MainWindowTabsView(
+            viewModel: viewModel,
+            historyVM: historyVM,
+            bookmarkVM: bookmarkVM,
+            layoutState: layoutState,
+            interaction: interaction
+        )
+        let frame = NSRect(x: 120, y: 120, width: 680, height: 45)
+        let window = NSWindow(
+            contentRect: frame,
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let host = NSHostingView(rootView: toolbarView.frame(width: frame.width, height: frame.height))
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+
+        // 1. Create the first new tab and wait until its exact address NSTextField
+        // becomes first responder.
+        let firstNewTab = viewModel.addNewTab()
+        try await waitForAddressFieldFocus(of: firstNewTab.id, in: window, interaction: interaction)
+
+        // Type an interrupted draft in firstNewTab, then immediately add
+        // another tab in a single synchronous turn while firstNewTab's
+        // NSTextField is still first responder (reproducing fast `+` clicks /
+        // trackpad tap-to-click / repeated ⌘T).
+        let firstEditor = try #require(window.firstResponder as? NSTextView)
+        firstEditor.insertText("draft.example", replacementRange: firstEditor.selectedRange())
+
+        let immediateNext = viewModel.addNewTab()
+        try await waitForAddressFieldFocus(of: immediateNext.id, in: window, interaction: interaction)
+        #expect(viewModel.currentTabId == immediateNext.id)
+
+        // 3. Burst-click `+` 10 more times across mixed intervals so the 680pt
+        // strip overflows horizontally and scrolls while stages 1–3 overlap.
+        var latestTab = immediateNext
+        let intervalsMs: [UInt64] = [0, 35, 180, 245, 20, 90, 250, 15, 60, 120]
+        for delayMs in intervalsMs {
+            if delayMs > 0 {
+                try await Task.sleep(nanoseconds: delayMs * 1_000_000)
+            }
+            latestTab = viewModel.addNewTab()
+        }
+
+        // Wait for the final tab's scroll reveal + Stage 3 focus to settle.
+        try await waitForAddressFieldFocus(of: latestTab.id, in: window, interaction: interaction)
+        #expect(viewModel.currentTabId == latestTab.id)
+
+        // Switching back to firstNewTab must still preserve its interrupted draft.
+        viewModel.switchToTab(id: firstNewTab.id)
+        viewModel.requestAddressBarFocus()
+        try await waitForAddressFieldFocus(of: firstNewTab.id, in: window, interaction: interaction)
+        let restoredField = try #require((window.firstResponder as? NSTextView)?.delegate as? NSTextField)
+        #expect(restoredField.stringValue == "draft.example")
+    }
+
+    @Test @MainActor func rapidClicksOnNewTabButtonAlwaysActivateTheLatestAddressBar() async throws {
+        let viewModel = BrowserViewModel(saveBrowserSession: { _, _ in })
+        let historyVM = HistoryViewModel()
+        let bookmarkVM = BookmarkViewModel()
+        let layoutState = SidebarLayoutState()
+        let interaction = ToolbarTabInteractionCoordinator()
+
+        let toolbarView = MainWindowTabsView(
+            viewModel: viewModel,
+            historyVM: historyVM,
+            bookmarkVM: bookmarkVM,
+            layoutState: layoutState,
+            interaction: interaction
+        )
+        let frame = NSRect(x: 140, y: 140, width: 680, height: 45)
+        let window = NSWindow(
+            contentRect: frame,
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let host = NSHostingView(rootView: toolbarView.frame(width: frame.width, height: frame.height))
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+
+        let buttonFrame = try #require(
+            compactToolbarInteractionFrames(
+                in: CGRect(origin: .zero, size: frame.size),
+                isFullScreen: false,
+                tabStripWidth: 320
+            ).buttons[.newTab]
+        )
+        let clickX = Int(buttonFrame.midX.rounded())
+        let initialCount = viewModel.tabs.count
+
+        // Click the `+` button repeatedly across fast (<16ms), Stage-2 (180ms),
+        // Stage-3 boundary (245ms), and post-focus (320ms) intervals until the
+        // strip overflows horizontally.
+        let clickDelaysMs: [UInt64] = [0, 320, 10, 180, 245, 30, 260, 15, 90, 320]
+        for (index, delayMs) in clickDelaysMs.enumerated() {
+            if delayMs > 0 {
+                try await Task.sleep(nanoseconds: delayMs * 1_000_000)
+            }
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(
+                    with: type,
+                    location: NSPoint(x: CGFloat(clickX), y: frame.height / 2),
+                    modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    eventNumber: 1000 + index,
+                    clickCount: 1,
+                    pressure: 1
+                ))
+                window.sendEvent(event)
+            }
+        }
+
+        #expect(viewModel.tabs.count == initialCount + clickDelaysMs.count)
+        let latestTabID = try #require(viewModel.currentTabId)
+        try await waitForAddressFieldFocus(of: latestTabID, in: window, interaction: interaction)
+    }
 }
