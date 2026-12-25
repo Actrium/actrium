@@ -2,7 +2,6 @@ package io.actrium.app.home
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
@@ -10,23 +9,20 @@ import java.io.OutputStream
 /**
  * Writes one staged export into the destination the system picker returned.
  *
- * A destination only becomes ours once [open] succeeds, because opening it
- * truncates whatever was there. A target that was never opened (a rejected
- * attachment, an existing document picked for replacement) is left untouched.
- * When opening succeeded but copying did not finish, the unfinished document
- * is discarded; that cleanup runs even when the hosting scope was cancelled
- * mid-copy, and the completion callback runs after cleanup so a callback
- * failure can never remove a finished file.
+ * The picker result does not prove the document is new: ACTION_CREATE_DOCUMENT
+ * can hand back an existing document the user chose to replace, and some
+ * providers stage the replacement while keeping the previous version until the
+ * stream closes cleanly. A failed copy therefore never deletes the target; it
+ * only reports the failure. Completion is recorded inside the I/O block and the
+ * callback runs after it, so a callback failure cannot change the outcome.
  */
 internal class ExportDestinationWriter<T>(
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher,
     private val open: (T) -> OutputStream?,
-    private val discard: (T) -> Boolean,
 ) {
     class Outcome(
         val written: Boolean,
-        val discarded: Boolean,
         val error: Throwable?,
     )
 
@@ -37,28 +33,18 @@ internal class ExportDestinationWriter<T>(
         done: (Outcome) -> Unit,
     ) {
         scope.launch {
-            var opened = false
             var completed = false
             var error: Throwable? = null
             try {
                 prepare()
                 withContext(io) {
-                    copy {
-                        val stream = open(target) ?: error("Could not open the export destination")
-                        opened = true
-                        stream
-                    }
+                    copy { open(target) ?: error("Could not open the export destination") }
                     completed = true
                 }
             } catch (failure: Exception) {
                 error = failure
             }
-            val discarded = if (opened && !completed) {
-                withContext(NonCancellable + io) { discard(target) }
-            } else {
-                false
-            }
-            done(Outcome(completed, discarded, error))
+            done(Outcome(completed, error))
         }
     }
 }

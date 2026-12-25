@@ -1,8 +1,6 @@
 package io.actrium.app.home
 
-import android.content.Context
 import android.net.Uri
-import android.provider.DocumentsContract
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,11 +39,6 @@ internal class GuestFileExporter(
         scope = activity.lifecycleScope,
         io = Dispatchers.IO,
         open = { activity.contentResolver.openOutputStream(it, "wt") },
-        discard = { uri ->
-            val removed = discardExportDocument(activity.applicationContext, uri)
-            if (!removed) AppLog.w(TAG) { "the provider did not remove the export destination" }
-            removed
-        },
     )
 
     private fun requireAccess(request: KeelCapabilityRequest, reference: Boolean) {
@@ -200,7 +193,7 @@ internal class GuestFileExporter(
                     AppLog.i(TAG) { "export destination written (${item.fileId != null})" }
                     if (owned) item.complete(result(true))
                 } else {
-                    AppLog.w(TAG, outcome.error) { "export destination failed (discarded=${outcome.discarded})" }
+                    AppLog.w(TAG, outcome.error) { "export destination failed" }
                     if (owned) {
                         item.complete(
                             KeelCapabilityResult.failure(outcome.error?.message ?: "Could not write file"),
@@ -265,25 +258,6 @@ internal class GuestFileExporter(
 
 private const val CHUNK = 256 * 1024
 private const val TAG = "GuestFileExporter"
-
-/**
- * Removes a destination document this export truncated. The standard
- * DocumentsProvider rejects [android.content.ContentResolver.delete], so
- * document URIs go through [DocumentsContract.deleteDocument]. Returns false
- * when the provider refused to remove the document.
- */
-internal fun discardExportDocument(context: Context, uri: Uri): Boolean {
-    val resolver = context.contentResolver
-    return runCatching {
-        if (DocumentsContract.isDocumentUri(context, uri)) {
-            DocumentsContract.deleteDocument(resolver, uri)
-        } else {
-            resolver.delete(uri, null, null) > 0
-        }
-    }.onFailure {
-        AppLog.w(TAG, it) { "could not discard the export destination" }
-    }.getOrDefault(false)
-}
 
 // Different provider URIs can alias the same file. Finish reading before opening a truncating stream.
 internal fun stageReference(spool: RandomAccessFile, read: () -> Unit, open: () -> OutputStream) {

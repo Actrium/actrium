@@ -1,7 +1,7 @@
 package io.actrium.app.home
 
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -31,35 +31,43 @@ class ExportDestinationWriterTest {
         destination.delete()
     }
 
+    /**
+     * Models providers that stage the replacement: bytes only reach the
+     * document when the stream closes cleanly, so an interrupted copy keeps the
+     * previous version.
+     */
+    private class StagingOutputStream(private val destination: File) : OutputStream() {
+        private val staged = ByteArrayOutputStream()
+
+        override fun write(b: Int) = staged.write(b)
+
+        override fun write(b: ByteArray, off: Int, len: Int) = staged.write(b, off, len)
+
+        override fun close() {
+            destination.writeBytes(staged.toByteArray())
+        }
+    }
+
     private class Harness(
         private val destination: File,
         handler: CoroutineExceptionHandler? = null,
-        private val open: (File) -> OutputStream? = { FileOutputStream(it) },
+        private val open: (File) -> OutputStream? = { StagingOutputStream(it) },
         private val onDone: (ExportDestinationWriter.Outcome) -> Unit = {},
     ) {
-        val discarded = mutableListOf<File>()
-        val events = mutableListOf<String>()
-        val finished = CompletableDeferred<ExportDestinationWriter.Outcome>()
-
         private val scope = CoroutineScope(
             SupervisorJob() + Dispatchers.Unconfined + (handler ?: CoroutineExceptionHandler { _, _ -> }),
         )
-        val writer = ExportDestinationWriter<File>(
+        private val writer = ExportDestinationWriter<File>(
             scope = scope,
             io = Dispatchers.Unconfined,
             open = open,
-            discard = {
-                discarded += it
-                events += "discard"
-                it.delete()
-            },
         )
+        private val finished = CompletableDeferred<ExportDestinationWriter.Outcome>()
 
         fun write(
             prepare: () -> Unit = {},
             copy: (open: () -> OutputStream) -> Unit,
         ) = writer.write(target = destination, prepare = prepare, copy = copy) { outcome ->
-            events += "done"
             onDone(outcome)
             finished.complete(outcome)
         }
@@ -70,27 +78,28 @@ class ExportDestinationWriterTest {
     @Test
     fun completedCopyReplacesTheDestination() {
         val harness = Harness(destination)
-        harness.write(copy = { open -> open().write(NEW) })
+        harness.write(copy = { open -> open().use { it.write(NEW) } })
         val outcome = harness.outcome()
         assertTrue(outcome.written)
-        assertFalse(outcome.discarded)
-        assertTrue(harness.discarded.isEmpty())
         assertArrayEquals(NEW, destination.readBytes())
     }
 
     @Test
-    fun failedCopyDiscardsTheTruncatedDestination() {
+    fun failedFirstWriteLeavesTheOriginalDocumentIntact() {
+        // The picker can return an existing document for replacement. A write
+        // that fails before the provider commits any bytes must not delete or
+        // truncate the document the user already had.
         val harness = Harness(destination)
         harness.write(copy = { open ->
-            open().write(byteArrayOf(1))
-            throw IllegalStateException("The document closed")
+            val stream = open()
+            stream.write(NEW)
+            throw IllegalStateException("The provider rejected the write")
         })
         val outcome = harness.outcome()
         assertFalse(outcome.written)
-        assertTrue(outcome.discarded)
-        assertEquals(listOf(destination), harness.discarded)
-        assertEquals(listOf("discard", "done"), harness.events)
-        assertFalse(destination.exists())
+        assertNotNull(outcome.error)
+        assertTrue(destination.exists())
+        assertArrayEquals(EXISTING, destination.readBytes())
     }
 
     @Test
@@ -104,8 +113,6 @@ class ExportDestinationWriterTest {
         )
         val outcome = harness.outcome()
         assertFalse(outcome.written)
-        assertFalse(outcome.discarded)
-        assertTrue(harness.discarded.isEmpty())
         assertEquals("The document closed", outcome.error?.message)
         assertArrayEquals(EXISTING, destination.readBytes())
     }
@@ -116,14 +123,12 @@ class ExportDestinationWriterTest {
         harness.write(copy = { open -> open() })
         val outcome = harness.outcome()
         assertFalse(outcome.written)
-        assertFalse(outcome.discarded)
-        assertTrue(harness.discarded.isEmpty())
         assertEquals("Could not open the export destination", outcome.error?.message)
         assertArrayEquals(EXISTING, destination.readBytes())
     }
 
     @Test
-    fun callbackFailureCannotDiscardAFinishedDestination() {
+    fun callbackFailureLeavesAFinishedDestinationIntact() {
         val called = CountDownLatch(1)
         val harness = Harness(
             destination,
@@ -133,33 +138,30 @@ class ExportDestinationWriterTest {
                 throw IllegalStateException("the guest is gone")
             },
         )
-        harness.write(copy = { open -> open().write(NEW) })
+        harness.write(copy = { open -> open().use { it.write(NEW) } })
         assertTrue(called.await(5, TimeUnit.SECONDS))
-        assertTrue(harness.discarded.isEmpty())
-        assertFalse(harness.events.contains("discard"))
         assertArrayEquals(NEW, destination.readBytes())
     }
 
     @Test
-    fun cancelledScopeStillDiscardsAnUnfinishedDestination() {
+    fun cancelledScopeMidCopyLeavesTheOriginalDocumentIntact() {
         val started = CountDownLatch(1)
         val proceed = CountDownLatch(1)
-        val discarded = mutableListOf<String>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val writer = ExportDestinationWriter<String>(
+        val writer = ExportDestinationWriter<File>(
             scope = scope,
             io = Dispatchers.IO,
-            open = { java.io.ByteArrayOutputStream() },
-            discard = { target -> discarded += target; true },
+            open = { StagingOutputStream(it) },
         )
         val finished = CompletableDeferred<ExportDestinationWriter.Outcome>()
         writer.write(
-            target = "actrium.zip",
+            target = destination,
             copy = { open ->
-                open().write(byteArrayOf(1))
+                val stream = open()
+                stream.write(NEW)
                 started.countDown()
                 proceed.await(5, TimeUnit.SECONDS)
-                throw IllegalStateException("The document closed")
+                throw IllegalStateException("The activity was destroyed")
             },
             done = { finished.complete(it) },
         )
@@ -168,9 +170,7 @@ class ExportDestinationWriterTest {
         proceed.countDown()
         val outcome = runBlocking { withTimeout(5_000) { finished.await() } }
         assertFalse(outcome.written)
-        assertTrue(outcome.discarded)
-        assertNotNull(outcome.error)
-        assertEquals(listOf("actrium.zip"), discarded)
+        assertArrayEquals(EXISTING, destination.readBytes())
     }
 
     private companion object {
