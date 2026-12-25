@@ -822,22 +822,34 @@ struct WorkspaceMainView: View {
 
             // Exiting address bar edit status when clicking on the main window area
             mouseEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+                guard event.window === hostingWindow else { return event }
                 // Announcements LiquidGlassToolbar Unfocus (for native titlebar)
                 let shouldNotifyDismiss: Bool = {
                     if useNativeToolbar {
-                        if let window = event.window ?? NSApp.keyWindow,
-                           let contentView = window.contentView {
-                            let pointInContent = contentView.convert(event.locationInWindow, from: nil)
-                            return contentView.bounds.contains(pointInContent)
+                        guard let window = event.window,
+                              let contentView = window.contentView else {
+                            return false
                         }
-                        return false
+                        let hitPoint = contentView.superview?.convert(event.locationInWindow, from: nil)
+                            ?? event.locationInWindow
+                        if let hitView = contentView.hitTest(hitPoint),
+                           sequence(first: hitView, next: \.superview).contains(where: {
+                               $0.accessibilityIdentifier() == "compactTabStrip"
+                           }) {
+                            return false
+                        }
+                        let pointInContent = contentView.convert(event.locationInWindow, from: nil)
+                        return contentView.bounds.contains(pointInContent)
                     } else {
                         return true
                     }
                 }()
 
                 if shouldNotifyDismiss {
-                    NotificationCenter.default.post(name: NSNotification.Name("com.actro.dismissAddressBarFocus"), object: nil)
+                    NotificationCenter.default.post(
+                        name: NSNotification.Name("com.actro.dismissAddressBarFocus"),
+                        object: viewModel
+                    )
                     NotificationCenter.default.post(
                         name: .ensureActiveTabVisibleRequested,
                         object: viewModel
