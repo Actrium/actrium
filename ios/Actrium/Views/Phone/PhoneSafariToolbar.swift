@@ -103,7 +103,7 @@ struct PhoneSafariToolbar: View {
     /// Collapsed: a single back circle. Expanded: the same base grows into one
     /// capsule wrapping a back/forward pair.
     private var navigationControl: some View {
-        GlassEffectContainer(spacing: 6) {
+        AdaptiveGlassEffectContainer(spacing: 6) {
             Group {
                 if isNavigationExpanded {
                     // The base itself becomes one capsule that wraps both

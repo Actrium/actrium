@@ -2118,6 +2118,7 @@ private struct TabSwapDropDelegate: DropDelegate {
         return DropProposal(operation: .move)
     }
 
+    @available(macOS 26.0, *)
     func dropSessionDidEnd(_ session: DropSession) {
         // Clear Suspended Status (Present)draggingTabId By onSwapPositions Revert delay clearance)
         hoveringOverTabId = nil
@@ -2152,6 +2153,7 @@ private struct NoOpDropDelegate: DropDelegate {
         return DropProposal(operation: .move)
     }
 
+    @available(macOS 26.0, *)
     func dropSessionDidEnd(_ session: DropSession) {
         draggingTabId = nil
         hoveringOverTabId = nil
@@ -2178,6 +2180,7 @@ private struct CancelDragDropDelegate: DropDelegate {
         return DropProposal(operation: .move)
     }
 
+    @available(macOS 26.0, *)
     func dropSessionDidEnd(_ session: DropSession) {
         draggingTabId = nil
         hoveringOverTabId = nil

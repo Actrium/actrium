@@ -1,5 +1,25 @@
 import SwiftUI
 
+struct AdaptiveGlassEffectContainer<Content: View>: View {
+    let spacing: CGFloat?
+    @ViewBuilder let content: () -> Content
+
+    init(spacing: CGFloat? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+    }
+}
+
 extension View {
     @ViewBuilder
     func asButtonStyle(_ color: Color = .primary, _ isProminent: Bool = false) -> some View {

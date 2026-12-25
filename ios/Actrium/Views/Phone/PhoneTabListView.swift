@@ -125,7 +125,7 @@ struct PhoneTabListView: View {
     // MARK: - Top bar
 
     private var topBar: some View {
-        GlassEffectContainer(spacing: ActriumTheme.Metrics.iosControlSpacing) {
+        AdaptiveGlassEffectContainer(spacing: ActriumTheme.Metrics.iosControlSpacing) {
             HStack(spacing: ActriumTheme.Metrics.iosControlSpacing) {
                 if isSearchActive {
                     searchField
@@ -337,7 +337,7 @@ struct PhoneTabListView: View {
     }
 
     private var bottomBar: some View {
-        GlassEffectContainer(spacing: ActriumTheme.Metrics.iosControlSpacing) {
+        AdaptiveGlassEffectContainer(spacing: ActriumTheme.Metrics.iosControlSpacing) {
             HStack(spacing: ActriumTheme.Metrics.iosControlSpacing) {
                 circleControl("plus", accessibility: "New Tab", action: addTab)
 
