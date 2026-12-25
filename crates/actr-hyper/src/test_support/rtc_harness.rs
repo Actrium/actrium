@@ -2033,3 +2033,33 @@ async fn rejected_actr_identity_fails_rpc_without_disrupting_another_peer() {
     assert_eq!(call(3).await.unwrap().as_ref(), b"pong");
     h.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn reverse_rpc_retries_promptly_when_the_remote_rejects_authentication() {
+    use actr_framework::Dest;
+
+    let mut h = TestHarness::new().await;
+    h.add_peer(1).await;
+    h.add_peer_with_options(TestPeerOptions {
+        channel_identity: Some(make_actr_id(4)),
+        ..TestPeerOptions::new(2)
+    })
+    .await;
+    h.wait_for_signaling_registration(1, Duration::from_secs(5))
+        .await;
+    // Reverse the RPC direction. The caller only sees a closed channel,
+    // so it should retry without waiting for the 15 s initial deadline.
+    let caller = h.peer(2);
+    let peer = &h.peer(1).id;
+    let ctx = caller.runtime_context_for_peer_calls("reverse");
+    let dest = Dest::Peer(peer.clone());
+    tokio::select! {
+        result = ctx.call_raw(&dest, "test.method".into(), PayloadType::RpcReliable, bytes::Bytes::new(), 20_000) => {
+            panic!("unexpected result before retry: {result:?}");
+        }
+        retry = caller.rtc.wait_state(peer, Duration::from_secs(10), |s| s.pc_generation > 1) => {
+            assert!(retry.is_some(), "caller did not retry after the remote closed the lane");
+        }
+    }
+    h.shutdown().await;
+}

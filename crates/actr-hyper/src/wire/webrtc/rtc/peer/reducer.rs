@@ -3746,11 +3746,10 @@ fn reduce_lane_event(state: &mut RtcPeerState, event: LaneEvent, effects: &mut V
             }
             if lane == LaneKind::READINESS_ANCHOR {
                 state.rpc_reliable_open = false;
-                if matches!(event, LaneEvent::AuthenticationRejected { .. })
-                    && state.initial_connection_inflight
-                    && !state.close_requested
-                {
-                    state.auth_rejected = true;
+                if state.initial_connection_inflight && !state.close_requested {
+                    // A closed readiness lane cannot reopen on this generation.
+                    // Only a local rejection establishes why it closed.
+                    state.auth_rejected = matches!(event, LaneEvent::AuthenticationRejected { .. });
                     terminate_transport_attempt(
                         state,
                         RtcUnavailableReason::NegotiationFailed,

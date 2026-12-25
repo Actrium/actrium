@@ -1464,16 +1464,16 @@ async fn assert_early_authentication_closes(events: Vec<webrtc::data_channel::Da
             1,
         )),
     ));
-    let opened = matches!(
+    let closed_by_peer = matches!(
         events.last(),
-        Some(webrtc::data_channel::DataChannelEvent::OnOpen)
+        Some(webrtc::data_channel::DataChannelEvent::OnClose)
     );
     for event in events {
         events_tx.send(event).expect("deliver channel event");
     }
     let event = timeout(WAIT, lane_rx.recv()).await.expect("lane closes");
     assert!(matches!(
-        (opened, event),
+        (!closed_by_peer, event),
         (
             true,
             Some(LaneEvent::AuthenticationRejected {
@@ -1532,6 +1532,12 @@ async fn lane_pump_rejects_invalid_early_record_after_open() {
     use super::authentication::{ActrChannelCredentials, RtcAuthentication};
     use super::effects::test_support::NoopSessionOps;
     use webrtc::data_channel::DataChannelEvent;
+
+    assert_early_authentication_closes(vec![
+        DataChannelEvent::OnOpen,
+        authentication_test_message(b"invalid"),
+    ])
+    .await;
 
     // Case A (responder side): passes pre-OnOpen header check, fails Noise read_message on replay.
     let bad_noise_initial = initial_authentication_frame(&[0xaa; 31]);

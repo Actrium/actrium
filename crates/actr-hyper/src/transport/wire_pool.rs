@@ -303,6 +303,7 @@ impl WirePool {
                             {
                                 false
                             } else {
+                                Self::clear_failure_on_ready(&last_failures, conn_type).await;
                                 conns[conn_type.as_index()] =
                                     Some(WireStatus::Ready(Arc::clone(&connection)));
                                 true
@@ -325,7 +326,6 @@ impl WirePool {
                         let initial_epoch = connection.secure_epoch();
 
                         // Broadcast new ready connection set (keep all connections, no replacement)
-                        last_failures.write().await[conn_type.as_index()] = None;
                         Self::broadcast_ready_connections(&connections, &ready_tx).await;
 
                         // Observe asynchronous secure-state transitions (e.g.
@@ -410,6 +410,16 @@ impl WirePool {
                 {
                     false
                 } else {
+                    // The fallback can become ready before this attempt finishes.
+                    if conn_type == ConnType::WebRTC
+                        && matches!(last_error, Some(NetworkError::AuthenticationError(_)))
+                        && matches!(
+                            conns[ConnType::WebSocket.as_index()],
+                            Some(WireStatus::Ready(_))
+                        )
+                    {
+                        last_error = None;
+                    }
                     last_failures.write().await[conn_type.as_index()] = last_error;
                     conns[conn_type.as_index()] = Some(WireStatus::Failed(Arc::clone(&connection)));
 
@@ -506,6 +516,17 @@ impl WirePool {
         self.ready_rx.clone()
     }
 
+    async fn clear_failure_on_ready(
+        failures: &RwLock<[Option<NetworkError>; 2]>,
+        conn_type: ConnType,
+    ) {
+        let mut failures = failures.write().await;
+        failures[conn_type.as_index()] = None;
+        // A later fallback disconnect must not inherit an old RTC rejection.
+        failures[ConnType::WebRTC.as_index()]
+            .take_if(|err| matches!(err, NetworkError::AuthenticationError(_)));
+    }
+
     pub(crate) async fn rtc_auth_failure(&self) -> Option<NetworkError> {
         match &self.last_failures.read().await[ConnType::WebRTC.as_index()] {
             Some(NetworkError::AuthenticationError(message)) => {
@@ -590,10 +611,10 @@ impl WirePool {
                 }
                 _ => {}
             }
+            Self::clear_failure_on_ready(&self.last_failures, connection.connection_type()).await;
             slots[index] = Some(WireStatus::Ready(connection.clone()));
         }
         let mut epoch = connection.secure_epoch();
-        self.last_failures.write().await[index] = None;
         Self::broadcast_ready_connections(&self.connections, &self.ready_tx).await;
         let connections = self.connections.clone();
         let ready_tx = self.ready_tx.clone();

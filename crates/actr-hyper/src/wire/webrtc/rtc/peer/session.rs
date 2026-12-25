@@ -32,7 +32,7 @@ use actr_protocol::ActrId;
 
 use super::authentication::{ActrChannelCredentials, RtcAuthentication};
 use crate::inbound::MediaFrameRegistry;
-use crate::transport::{SecureCell, SecureChannelState};
+use crate::transport::{NetworkError, SecureCell, SecureChannelState};
 use crate::wire::webrtc::rtc::inbound::InboundRouter;
 use crate::wire::webrtc::rtc::media::TrackMeta;
 use crate::wire::webrtc::rtc::status::LaneKind;
@@ -793,6 +793,8 @@ pub(super) async fn lane_pump(
                         ) => result,
                     };
                     if !matches!(start, Ok(Ok(()))) {
+                        auth_rejected =
+                            matches!(start, Ok(Err(NetworkError::AuthenticationError(_))));
                         tracing::warn!(?start, "WebRTC Actr authentication failed to start");
                         break;
                     }
@@ -827,6 +829,7 @@ pub(super) async fn lane_pump(
                     if early_authentication.is_some()
                         || actr_relay_security::validate_initial_handshake_record(record).is_err()
                     {
+                        auth_rejected = true;
                         tracing::warn!(
                             peer = %peer_id.to_string_repr(),
                             generation,
@@ -866,10 +869,8 @@ pub(super) async fn lane_pump(
                             ) => result,
                         };
                         if !matches!(receive, Ok(Ok(()))) {
-                            auth_rejected = matches!(
-                                receive,
-                                Ok(Err(crate::transport::NetworkError::AuthenticationError(_)))
-                            );
+                            auth_rejected =
+                                matches!(receive, Ok(Err(NetworkError::AuthenticationError(_))));
                             tracing::warn!(?receive, "WebRTC Actr authentication failed");
                             break;
                         }

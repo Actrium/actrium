@@ -1416,6 +1416,48 @@ async fn rtc_rejection_skips_retries_but_allows_websocket_fallback() {
         .await
         .unwrap();
     assert_eq!(relay.send_count.load(Ordering::Relaxed), 1);
+    transport
+        .close_connection(ConnType::WebSocket)
+        .await
+        .unwrap();
+    assert!(matches!(
+        transport
+            .send_with_identity(PayloadType::RpcReliable, b"again")
+            .await,
+        Err(NetworkError::NoRoute(_))
+    ));
+    assert!(matches!(
+        transport.wait_for_rpc_lane().await,
+        Err(NetworkError::ConnectionClosed(_))
+    ));
+}
+
+#[tokio::test]
+async fn closing_adopted_websocket_does_not_resurface_rtc_rejection() {
+    let transport = test_transport(vec![Arc::new(AlwaysFailConnectWire {
+        conn_type: ConnType::WebRTC,
+        error: || NetworkError::AuthenticationError("rejected".into()),
+    })])
+    .await;
+    assert!(matches!(
+        transport.wait_for_rpc_lane().await,
+        Err(NetworkError::AuthenticationError(_))
+    ));
+    let relay = Arc::new(FakeWire::new(ConnType::WebSocket));
+    relay.connect().await.unwrap();
+    transport.conn_mgr.adopt_ready(relay).await;
+    transport.wait_for_rpc_lane().await.unwrap();
+    transport.close().await.unwrap();
+    assert!(matches!(
+        transport
+            .send_with_identity(PayloadType::RpcReliable, b"again")
+            .await,
+        Err(NetworkError::ChannelClosed(_))
+    ));
+    assert!(matches!(
+        transport.wait_for_rpc_lane().await,
+        Err(NetworkError::ConnectionClosed(_))
+    ));
 }
 
 #[tokio::test]
