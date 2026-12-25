@@ -671,6 +671,7 @@ struct MainWindowTabsView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var addressText: String = ""
+    @State private var addressDrafts: [UUID: String] = [:]
     @State private var hasInputActivity: Bool = false
     /// True while an input method holds uncommitted (pre-edit) text in the
     /// address field. That text never reaches the binding, so the placeholder
@@ -733,9 +734,13 @@ struct MainWindowTabsView: View {
         .onAppear { updateDisplayText() }
         .onChange(of: viewModel.currentTab?.url) { _, _ in updateDisplayText() }
         .onChange(of: viewModel.currentTab?.title) { _, _ in updateDisplayText() }
-        .onChange(of: viewModel.currentTabId) { _, _ in
+        .onChange(of: viewModel.currentTabId) { oldTabID, newTabID in
+            if interaction.isAddressEditing,
+               let outgoingTabID = interaction.interactionTabID ?? oldTabID {
+                saveAddressDraftIfNeeded(for: outgoingTabID)
+            }
             hoveredBadgeTabID = nil
-            interaction.activeTabChanged(to: viewModel.currentTabId)
+            interaction.activeTabChanged(to: newTabID)
             updateDisplayText()
         }
         .onChange(of: viewModel.shouldAutoFocusAddressBar) { _, shouldFocus in
@@ -2195,7 +2200,7 @@ struct MainWindowTabsView: View {
                             text: $addressText,
                             requestsFirstResponder: addressPresentationPhase.showsFocusAffordances,
                             onSubmit: submitAddress,
-                            onBlur: exitEditingMode,
+                            onBlur: { exitEditingMode() },
                             onInputActivity: { hasInputActivity = true },
                             isComposing: $isAddressComposing
                         )
@@ -2339,6 +2344,9 @@ struct MainWindowTabsView: View {
 
     private func editingText(for tab: Tab?) -> String {
         guard let tab = tab else { return "" }
+        if let draft = addressDrafts[tab.id], !draft.isEmpty {
+            return draft
+        }
         if let systemType = tab.systemTabType {
             if systemType == .startPage { return "" }
             return (tab.url ?? systemType.aboutURL).absoluteString
@@ -2410,7 +2418,26 @@ struct MainWindowTabsView: View {
         }
     }
 
-    private func exitEditingMode() {
+    private func saveAddressDraftIfNeeded(for tabID: UUID) {
+        let committedURL = viewModel.tabs.first(where: { $0.id == tabID })?.url?.absoluteString ?? ""
+        let trimmed = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && addressText != committedURL {
+            addressDrafts[tabID] = addressText
+        } else {
+            addressDrafts.removeValue(forKey: tabID)
+        }
+    }
+
+    private func exitEditingMode(commit: Bool = false) {
+        let wasEditing = interaction.isAddressEditing
+        let editingTabID = interaction.interactionTabID ?? viewModel.currentTabId
+        if wasEditing, let editingTabID {
+            if commit {
+                addressDrafts.removeValue(forKey: editingTabID)
+            } else {
+                saveAddressDraftIfNeeded(for: editingTabID)
+            }
+        }
         addressPresentationTask?.cancel()
         addressPresentationPhase = .backgroundOnly
         interaction.endAddressEditing(activeTabID: viewModel.currentTabId)
@@ -2423,12 +2450,16 @@ struct MainWindowTabsView: View {
         let input = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
         viewModel.navigateCurrentTab(to: input, fromAddressBar: true)
-        exitEditingMode()
+        exitEditingMode(commit: true)
     }
 
     private func updateDisplayText() {
         guard !interaction.isAddressEditing else { return }
-        addressText = displayText(for: viewModel.currentTab)
+        if let tabID = viewModel.currentTabId, let draft = addressDrafts[tabID], !draft.isEmpty {
+            addressText = draft
+        } else {
+            addressText = displayText(for: viewModel.currentTab)
+        }
     }
 
     // MARK: - Actions
