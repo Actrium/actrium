@@ -224,7 +224,7 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
           <View onMouseEnter={() => writeText({ text: 'hover-in' })} onMouseLeave={() => writeText({ text: 'hover-out' })}>
             Hello
           </View>
-          {'Standalone text'}<Supramark markdown="# Hello"
+          {'Standalone text'}<Supramark markdown="# Hello" diagramHeight={300} diagramAlign="center"
             onOpenHtmlPage={({ title, html }) => writeText({ text: title + html })} />
           <Select value="zh" options={[{ value: 'zh', label: 'Chinese' }]} onValueChange={(text) => writeText({ text })} />
           <Menu title="More" items={[{ value: 'rename', label: 'Rename' }]} onSelect={(text) => writeText({ text })} />
@@ -320,7 +320,7 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
         children: [
           { props: { children: { type: ProtocolText, props: { children: 'Hello' } } } },
           { type: ProtocolText, props: { children: 'Standalone text' } },
-          { type: HostSupramark, props: { markdown: '# Hello' } },
+          { type: HostSupramark, props: { markdown: '# Hello', diagramHeight: 300, diagramAlign: 'center' } },
           { type: HostSelect, props: { value: 'zh', options: [{ value: 'zh', label: 'Chinese' }] } },
           { type: HostMenu, props: { title: 'More', items: [{ value: 'rename', label: 'Rename' }] } },
           { type: HostSvg, props: { width: 48, height: 32, viewBox: '0 0 24 16', paths: [{ d: 'M2 2 L22 14', stroke: '#123456' }] } },

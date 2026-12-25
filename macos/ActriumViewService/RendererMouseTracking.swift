@@ -37,6 +37,32 @@ final class RendererScrollFrames {
         apply(events)
     }
 
+    // Only combine whole-point moves on one axis. Clamping and pixel rounding
+    // must still happen in order on reversals, diagonals and fractional input.
+    static func mergedDelta(
+        _ first: Event, pending: inout ArraySlice<Event>, sameTarget: (NSPoint) -> Bool
+    ) -> NSPoint {
+        var delta = first.delta
+        let vertical = delta.x == 0
+        let initial = vertical ? delta.y : delta.x
+        guard (vertical || delta.y == 0), initial.rounded() == initial else { return delta }
+        var checkedFirst = false
+        while let next = pending.first, next.location == first.location {
+            let step = vertical ? next.delta.y : next.delta.x
+            guard (vertical ? next.delta.x : next.delta.y) == 0,
+                  step.sign == initial.sign, step.rounded() == step else { break }
+            if !checkedFirst {
+                guard sameTarget(delta) else { break }
+                checkedFirst = true
+            }
+            let candidate = NSPoint(x: delta.x + next.delta.x, y: delta.y + next.delta.y)
+            guard sameTarget(candidate) else { break }
+            delta = candidate
+            pending.removeFirst()
+        }
+        return delta
+    }
+
     func cancel() {
         link?.invalidate()
         link = nil

@@ -15,6 +15,7 @@
 - (void)clearParagraph
 {
   self.layer.contents = nil;
+  _paragraphColorSpace = nil;
   [_highlightLayer removeFromSuperlayer];
   _highlightLayer = nil;
   _paragraphDirty = YES;
@@ -23,7 +24,9 @@
 - (void)viewDidChangeBackingProperties
 {
   [super viewDidChangeBackingProperties];
-  [self invalidateParagraph];
+  // Reattaching a clipped row also sends this notification on the same screen.
+  // Check the backing used to render the image when the layer is displayed.
+  self.needsDisplay = YES;
 }
 
 - (void)viewDidChangeEffectiveAppearance
@@ -48,7 +51,12 @@
     return;
   }
   CGFloat scale = self.window.backingScaleFactor ?: (layer.contentsScale ?: 1);
-  if (!_paragraphDirty && layer.contents && layer.contentsScale == scale) return;
+  NSColorSpace *space = self.window.colorSpace;
+  if (!_paragraphDirty && layer.contents && _paragraphScale == scale &&
+      (space == _paragraphColorSpace || [space isEqual:_paragraphColorSpace])) {
+    if (layer.contentsScale != scale) layer.contentsScale = scale;
+    return;
+  }
 
   CGSize size = self.bounds.size;
   CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -75,6 +83,8 @@
     layer.contentsScale = scale;
     layer.contents = (__bridge id)image;
     CGImageRelease(image);
+    _paragraphScale = scale;
+    _paragraphColorSpace = space;
     _paragraphDirty = NO;
   } @finally {
     [NSGraphicsContext restoreGraphicsState];

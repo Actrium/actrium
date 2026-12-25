@@ -68,6 +68,8 @@ patchFile('React/Fabric/Mounting/ComponentViews/Text/RCTParagraphComponentView.m
     source = replaceRequired(source, source.slice(start, end), layer);
   }
   source = insertBefore(source, '  CAShapeLayer *_highlightLayer;\n', '  BOOL _paragraphDirty;\n');
+  source = insertBefore(source, '  BOOL _paragraphDirty;\n',
+    '  CGFloat _paragraphScale;\n  NSColorSpace *_paragraphColorSpace;\n');
   source = insertBefore(source, '@property (nonatomic) ParagraphAttributes paragraphAttributes;\n',
     '- (void)invalidateParagraph;\n- (void)clearParagraph;\n');
   source = insertBefore(source, '  _paragraphAttributes = newParagraphProps.paragraphAttributes;\n',
@@ -248,14 +250,22 @@ if (fs.existsSync(sourcePath)) {
 
 // AppKit image views and controls do not implement Fabric's recursive clipping
 // protocol. A history cell exposes one child, so only attach that child.
-patchFile('React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm', source =>
-  insertBefore(source, '  if (!_removeClippedSubviews) {\n', [
+patchFile('React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm', source => {
+  const previous = '      if (!CGRectIntersectsRect(visible, child.frame)) {';
+  const buffered = [
+    '      // Mount two screens ahead and keep one extra screen on reversal.',
+    '      CGFloat margin = CGRectGetHeight(visible) * (child.superview ? 3 : 2);',
+    '      if (!CGRectIntersectsRect(CGRectInset(visible, 0, -margin), child.frame)) {',
+  ].join('\n');
+  // Upgrade the existing row patch before checking the full insertion.
+  if (source.includes(previous)) source = replaceRequired(source, previous, buffered);
+  return insertBefore(source, '  if (!_removeClippedSubviews) {\n', [
     '#if TARGET_OS_OSX',
     '  if (_props->nativeId == "keel-history-row") {',
     '    if (!_removeClippedSubviews) return;',
     '    CGRect visible = [clipView convertRect:clipRect toView:self];',
     '    for (RCTUIView *child in _reactSubviews) {',
-    '      if (!CGRectIntersectsRect(visible, child.frame)) {',
+    buffered,
     '        NSResponder *focus = self.window.firstResponder;',
     '        if ([focus isKindOfClass:NSView.class] && [(NSView *)focus isDescendantOf:child]) continue;',
     '        if (child.superview) [child removeFromSuperview];',
@@ -267,7 +277,8 @@ patchFile('React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm', s
     '  }',
     '#endif',
     '',
-  ].join('\n')), true);
+  ].join('\n'));
+}, true);
 
 function patchHistoryRows(source) {
   // History always scrolls vertically, even if a diagram overflows horizontally.
@@ -275,11 +286,12 @@ function patchHistoryRows(source) {
   source = replaceRequired(source, scrollEnd + '_scrollView.contentSize.width > self.frame.size.width;',
     scrollEnd + '_props->nativeId != "keel-history" && _scrollView.contentSize.width > self.frame.size.width;');
   source = insertBefore(source, '  CGRect _prevFirstVisibleFrame;\n', '  NSInteger _actriumAnchorTag;\n');
+  // Older installs expanded the viewport here before handing it to each row.
+  source = source.replace('  rect = NSInsetRect(rect, 0, -NSHeight(rect) / 2);\n', '');
   const clip = [
     '#if TARGET_OS_OSX',
     '  if (_props->nativeId != "keel-history" || !_contentView) return;',
     '  NSRect rect = [_contentView convertRect:_scrollView.documentVisibleRect fromView:_scrollView.documentView];',
-    '  rect = NSInsetRect(rect, 0, -NSHeight(rect) / 2);',
     '  for (RCTViewComponentView *row in _contentView.subviews) {',
     '    if (![row isKindOfClass:RCTViewComponentView.class]) continue;',
     '    auto props = [row props];',

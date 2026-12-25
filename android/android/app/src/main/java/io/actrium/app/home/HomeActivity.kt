@@ -720,6 +720,11 @@ class HomeActivity : AppCompatActivity() {
                             JSONObject()
                                 .put("reference", packageInfo.reference)
                                 .put("actrType", packageInfo.actrType)
+                                .apply {
+                                    packageInfo.displayName?.takeIf { it.isNotEmpty() }?.let {
+                                        put("displayName", it)
+                                    }
+                                }
                                 .put(
                                     "dependencies",
                                     JSONArray().apply {
@@ -1720,6 +1725,7 @@ class HomeActivity : AppCompatActivity() {
                     RealmDiscoverySession.Package(
                         reference = packageInfo.optString("reference"),
                         actrType = packageInfo.optString("actrType"),
+                        displayName = packageInfo.optString("displayName").takeIf { it.isNotEmpty() },
                         dependencies = (0 until dependencies.length()).mapNotNull { dependencyIndex ->
                             dependencies.optJSONObject(dependencyIndex)?.let { dependency ->
                                 RealmDiscoverySession.Dependency(

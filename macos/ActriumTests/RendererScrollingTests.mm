@@ -56,7 +56,7 @@ using namespace facebook::react;
     [self layOutList:list contentSize:facebook::react::Size{300, 600}];
 }
 
-- (void)layOutList:(RCTScrollViewComponentView *)list contentSize:(facebook::react::Size)size
+- (RCTViewComponentView *)layOutList:(RCTScrollViewComponentView *)list contentSize:(facebook::react::Size)size
 {
     auto data = std::make_shared<ScrollViewState>();
     data->contentBoundingRect = {{0, 0}, size};
@@ -70,6 +70,7 @@ using namespace facebook::react;
     NSRect frame = NSMakeRect(16, 16, size.width - 32, size.height - 32);
     RCTViewComponentView *content = [[RCTViewComponentView alloc] initWithFrame:frame];
     [list mountChildComponentView:content index:0];
+    return content;
 }
 
 - (NSWindow *)mountList:(RCTScrollViewComponentView *)list
@@ -107,6 +108,67 @@ using namespace facebook::react;
     XCTAssertFalse(ActriumScrollRendererContent(list, NSMakePoint(0, -40)));
     XCTAssertTrue(ActriumScrollRendererContent(list, NSMakePoint(0, 10)));
     XCTAssertEqual(NSMinY(list.scrollView.contentView.bounds), 290);
+    [window close];
+}
+
+- (void)testHistoryPreloadsWithinTwoScreensAndRetainsUntilThreeInBothDirections
+{
+    RCTScrollViewComponentView *list = [[RCTScrollViewComponentView alloc] initWithFrame:NSZeroRect];
+    auto props = std::make_shared<ScrollViewProps>();
+    props->nativeId = "keel-history";
+    [list updateProps:props oldProps:[list props]];
+    RCTViewComponentView *content = [self layOutList:list contentSize:facebook::react::Size{300, 3000}];
+    RCTViewComponentView *row = [[RCTViewComponentView alloc] initWithFrame:NSMakeRect(0, 1484, 268, 100)];
+    auto rowProps = std::make_shared<ViewProps>();
+    rowProps->nativeId = "keel-history-row";
+    rowProps->removeClippedSubviews = true;
+    [row updateProps:rowProps oldProps:[row props]];
+    RCTViewComponentView *child = [[RCTViewComponentView alloc] initWithFrame:row.bounds];
+    [row mountChildComponentView:child index:0];
+    [content mountChildComponentView:row index:0];
+
+    // The viewport is 300 points tall. Check the same gap on approach and retreat.
+    auto check = [&](CGFloat offset, BOOL attached) {
+        CGFloat delta = list.scrollView.contentView.bounds.origin.y - offset;
+        XCTAssertTrue(ActriumScrollRendererContent(list, NSMakePoint(0, delta)));
+        XCTAssertEqual(child.superview != nil, attached, @"offset %.0f", offset);
+    };
+    check(550, NO);
+    check(650, YES);
+    check(550, YES);
+    check(350, YES);
+    check(250, NO);
+    check(1500, YES);
+    check(2450, YES);
+    check(2550, NO);
+    check(2250, NO);
+    check(2150, YES);
+}
+
+- (void)checkParagraphBacking:(NSView *)text
+{
+    id themed = text.layer.contents;
+    [text viewDidChangeBackingProperties];
+    [text updateLayer];
+    XCTAssertEqual(themed, text.layer.contents);
+    text.layer.contentsScale *= 2;
+    [text viewDidChangeBackingProperties];
+    [text updateLayer];
+    XCTAssertNotEqual(themed, text.layer.contents);
+
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(-100000, -100000, 300, 300)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;
+    NSView *row = text.superview;
+    [window.contentView addSubview:row];
+    [text updateLayer];
+    id attached = text.layer.contents;
+    XCTAssertNotNil(attached);
+    [row removeFromSuperview];
+    [window.contentView addSubview:row];
+    [text updateLayer];
+    XCTAssertEqual(attached, text.layer.contents);
+    [row removeFromSuperview];
     [window close];
 }
 
@@ -149,10 +211,7 @@ using namespace facebook::react;
     [text viewDidChangeEffectiveAppearance];
     [text updateLayer];
     XCTAssertNotEqual(resized, text.layer.contents);
-    id themed = text.layer.contents;
-    [text viewDidChangeBackingProperties];
-    [text updateLayer];
-    XCTAssertNotEqual(themed, text.layer.contents);
+    [self checkParagraphBacking:text];
     text.frame = NSMakeRect(0, 0, 2048, 4096);
     XCTAssertFalse(text.wantsUpdateLayer);
     [paragraph prepareForRecycle];
@@ -223,7 +282,7 @@ using namespace facebook::react;
     [window.contentView layoutSubtreeIfNeeded];
     XCTAssertTrue(ActriumScrollRendererContent(inner, NSMakePoint(0, -30)));
     XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 30, 0.01);
-    XCTAssertTrue(ActriumScrollRendererContent(inner, NSMakePoint(-30, -2)));
+    XCTAssertFalse(ActriumScrollRendererContent(inner, NSMakePoint(-30, -2)));
     XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 30, 0.01);
     [window close];
 }
@@ -237,7 +296,7 @@ using namespace facebook::react;
     [outer mountChildComponentView:inner index:1];
     [window.contentView layoutSubtreeIfNeeded];
     XCTAssertTrue(ActriumScrollRendererContent(inner, NSMakePoint(0, -300)));
-    XCTAssertTrue(ActriumScrollRendererContent(inner, NSMakePoint(0, -50)));
+    XCTAssertFalse(ActriumScrollRendererContent(inner, NSMakePoint(0, -50)));
     XCTAssertEqualWithAccuracy(inner.reportedOffset.y, 300, 0.01);
     XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 0, 0.01);
 
@@ -246,6 +305,25 @@ using namespace facebook::react;
     XCTAssertEqualWithAccuracy(outer.reportedOffset.y, 50, 0.01);
     outer.scrollView.scrollEnabled = NO;
     XCTAssertFalse(ActriumScrollRendererContent(inner, NSMakePoint(0, 50)));
+    [window close];
+}
+
+- (void)testWheelBatchStopsWhenTheNextMoveWouldHitANestedScroller
+{
+    OffsetRecordingScrollView *outer = [[OffsetRecordingScrollView alloc] initWithFrame:NSZeroRect];
+    NSWindow *window = [self mountList:outer];
+    OffsetRecordingScrollView *inner = [[OffsetRecordingScrollView alloc] initWithFrame:NSZeroRect];
+    [self layOutList:inner];
+    inner.frame = NSMakeRect(0, 150, 300, 300);
+    [outer mountChildComponentView:inner index:1];
+    [window.contentView layoutSubtreeIfNeeded];
+    NSPoint point = [outer convertPoint:NSMakePoint(40, 60) toView:nil];
+    NSView *hit = [outer hitTest:[outer.superview convertPoint:point fromView:nil]];
+    XCTAssertFalse([hit isDescendantOf:inner]);
+    XCTAssertTrue(ActriumRendererCanExtendScroll(hit, point, NSMakePoint(0, -25)));
+    XCTAssertFalse(ActriumRendererCanExtendScroll(hit, point, NSMakePoint(0, -125)));
+    XCTAssertFalse(ActriumRendererCanExtendScroll(hit, point, NSMakePoint(0, -400)));
+    XCTAssertEqual(outer.reportedOffset.y, 0);
     [window close];
 }
 
