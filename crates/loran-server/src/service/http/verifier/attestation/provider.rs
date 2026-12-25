@@ -2,7 +2,7 @@
 //! placement and baseline and decides which data may enter a live session.
 use actr_protocol::verifier::{
     compute::{
-        Binding, NO_EXPIRY_MS, POLICY_VERSION,
+        Binding, POLICY_VERSION,
         context::Context,
         evidence::{EvidenceCoverage, EvidenceEnvelope, EvidenceProfile},
         receipt::{Permission, check_advisories, expected_warnings},
@@ -129,7 +129,6 @@ pub struct Policy {
 pub struct Evaluation {
     pub facts: HardwareFacts,
     pub permission: Permission,
-    pub expires_ms: u64,
     pub findings_digest: [u8; 32],
     pub warnings: Vec<String>,
 }
@@ -302,7 +301,6 @@ impl Policy {
             None if self.allow_unknown_accelerator_expiry => {}
             None => return Err(ProviderError::CollateralUnavailable),
         }
-        let expires_ms = NO_EXPIRY_MS;
         let findings_digest = hash_json(
             "actrium/compute-hardware-findings/1",
             json!([
@@ -328,7 +326,6 @@ impl Policy {
         Ok(Evaluation {
             facts,
             permission: Permission::Allow,
-            expires_ms,
             findings_digest,
             warnings,
         })
@@ -545,7 +542,6 @@ mod tests {
         let (mut p, mut ctx, r) = fixture();
         let e = check(&p, &ctx, &r, |_| {}).await.unwrap();
         assert_eq!(e.permission, Permission::Allow);
-        assert_eq!(e.expires_ms, NO_EXPIRY_MS);
         assert_eq!(e.facts.advisories, OBSERVED);
         assert_eq!(e.facts.tcb, Tcb::OutOfDate);
         assert!(e.warnings.is_empty());
@@ -557,7 +553,6 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(e.findings_digest, second.findings_digest);
-        assert_eq!(second.expires_ms, NO_EXPIRY_MS);
         p.allow_unknown_accelerator_expiry = false;
         assert_ne!(p.digest(), ctx.policy_digest);
         ctx.policy_digest = p.digest();
@@ -573,7 +568,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(current.permission, Permission::Allow);
-        assert_eq!(current.expires_ms, NO_EXPIRY_MS);
         assert!(current.warnings.is_empty());
     }
 

@@ -8,7 +8,7 @@
 use super::release_baseline::Audit as ReleaseBaselineAudit;
 use actr_protocol::verifier::{
     compute::{
-        self, Binding,
+        Binding,
         context::Context,
         proofs::{CurrentResult, ResultClaims},
     },
@@ -32,9 +32,7 @@ pub(in super::super) struct RuntimeProjection {
     pub(in super::super) instance: String,
     pub(in super::super) assignment: Vec<u8>,
     pub(in super::super) generation: i64,
-    pub(in super::super) deadline: i64,
     pub(in super::super) id: Vec<u8>,
-    pub(in super::super) expires: i64,
     pub(in super::super) projection: Vec<u8>,
 }
 
@@ -82,14 +80,7 @@ pub(in super::super) async fn current_runtime(
     now: i64,
 ) -> std::result::Result<Vec<RuntimeProjection>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT l.instance, l.assignment, l.generation,
-                CASE
-                    WHEN l.deadline = 0 AND g.expires_ms = 0 THEN 0
-                    WHEN l.deadline = 0 THEN g.expires_ms
-                    WHEN g.expires_ms = 0 THEN l.deadline
-                    ELSE min(l.deadline, g.expires_ms)
-                END AS deadline,
-                    c.id, c.expires, a.projection
+        "SELECT l.instance, l.assignment, l.generation, c.id, a.projection
              FROM compute_v1_launch l
              JOIN compute_v1_scope s ON s.instance=l.instance AND s.scope='runtime-admission'
              JOIN compute_v1_challenge c ON c.result=s.result AND c.instance=l.instance
@@ -99,18 +90,13 @@ pub(in super::super) async fn current_runtime(
              WHERE l.service=? AND l.retired=0 AND s.revoked=0 AND l.ready=c.id
                  AND c.consumed=1 AND length(a.projection)<=131072
                  AND json_extract(CAST(a.projection AS TEXT), '$.context[4]')=?
-                 AND (l.deadline=0 OR l.deadline>?) AND (c.expires=0 OR c.expires>?)
-                 AND g.state='active'
-                 AND g.issued_ms<=? AND (g.expires_ms=0 OR g.expires_ms>?)
+                 AND g.state='active' AND g.issued_ms<=?
                  AND NOT EXISTS(SELECT 1 FROM compute_v1_launch newer
                      WHERE newer.service=l.service AND newer.generation>l.generation)
              LIMIT 2",
     )
     .bind(service)
     .bind(actor)
-    .bind(now)
-    .bind(now)
-    .bind(now)
     .bind(now)
     .fetch_all(pool)
     .await
@@ -125,7 +111,6 @@ pub(super) struct Pending {
     challenge: Id,
     caller: Digest,
     context: Digest,
-    pub(super) previous: Option<Id>,
 }
 
 pub(super) struct SignedAdmission<'a> {
@@ -169,11 +154,6 @@ impl Keys {
 }
 
 #[derive(sqlx::FromRow)]
-struct Launch {
-    deadline: i64,
-}
-
-#[derive(sqlx::FromRow)]
 struct Head {
     endpoint: Vec<u8>,
     caller: Vec<u8>,
@@ -186,29 +166,7 @@ struct Head {
 struct Grant {
     id: Vec<u8>,
     issued: i64,
-    expires: i64,
     generation: i64,
-}
-
-fn deadline_live(deadline: i64, now: i64) -> bool {
-    u64::try_from(deadline)
-        .ok()
-        .zip(u64::try_from(now).ok())
-        .is_some_and(|(deadline, now)| !compute::is_expired(deadline, now))
-}
-
-fn deadline_le(a: i64, b: i64) -> bool {
-    u64::try_from(a)
-        .ok()
-        .zip(u64::try_from(b).ok())
-        .is_some_and(|(a, b)| compute::deadline_le(a, b))
-}
-
-fn deadline_min(a: i64, b: i64) -> i64 {
-    match (u64::try_from(a), u64::try_from(b)) {
-        (Ok(a), Ok(b)) => compute::min_deadline(a, b) as i64,
-        _ => a.min(b),
-    }
 }
 
 impl Grant {
@@ -217,10 +175,7 @@ impl Grant {
     }
 
     fn live(&self, now: i64) -> Result<()> {
-        ensure!(
-            self.issued <= now && deadline_live(self.expires, now),
-            "inactive compute grant"
-        );
+        ensure!(self.issued <= now, "inactive compute grant");
         Ok(())
     }
 }
@@ -255,7 +210,7 @@ impl Ledger {
             "CREATE TABLE IF NOT EXISTS compute_v1_launch (
                 instance TEXT PRIMARY KEY NOT NULL, service TEXT NOT NULL,
                 assignment BLOB NOT NULL, generation INTEGER NOT NULL, facts BLOB NOT NULL,
-                deadline INTEGER NOT NULL, observed INTEGER NOT NULL,
+                observed INTEGER NOT NULL,
                 retired INTEGER NOT NULL DEFAULT 0, ready BLOB,
                 UNIQUE(service, generation)
             );
@@ -264,8 +219,8 @@ impl Ledger {
                 instance TEXT NOT NULL REFERENCES compute_v1_launch(instance),
                 scope TEXT NOT NULL, context BLOB NOT NULL, caller BLOB NOT NULL,
                 created INTEGER NOT NULL, deadline INTEGER NOT NULL,
-                consumed INTEGER NOT NULL DEFAULT 0, previous BLOB, parent BLOB,
-                result BLOB UNIQUE, issued INTEGER, expires INTEGER, generation INTEGER,
+                consumed INTEGER NOT NULL DEFAULT 0, parent BLOB,
+                result BLOB UNIQUE, issued INTEGER, generation INTEGER,
                 evidence BLOB UNIQUE, assessment BLOB
             );
             CREATE TABLE IF NOT EXISTS compute_v1_scope (
@@ -293,30 +248,15 @@ impl Ledger {
 
     /// Called only for an authoritative ASP assignment. A new generation
     /// fences all earlier instances for the Service, including pending work.
-    pub(super) async fn register(
-        &self,
-        ctx: &Context,
-        live_until_ms: u64,
-        now_ms: u64,
-    ) -> Result<()> {
+    pub(super) async fn register(&self, ctx: &Context, now_ms: u64) -> Result<()> {
         let keys = Keys::new(ctx)?;
         let now = integer(now_ms)?;
-        let until = integer(live_until_ms)?;
-        ensure!(now > 0 && deadline_live(until, now), "expired launch");
+        ensure!(now > 0, "invalid launch timestamp");
         let start = Instant::now();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let execution_time = at_execution(now, start)?;
-        ensure!(
-            deadline_live(until, execution_time),
-            "launch expired while queued"
-        );
         if let Some(pool) = self.1 {
-            let slot =
-                runtime_projection::admission_slot(&mut tx, pool, ctx, execution_time).await?;
-            ensure!(
-                deadline_le(until, i64::try_from(slot.expires_at_ms)?),
-                "launch exceeds the active accelerator deadline"
-            );
+            runtime_projection::admission_slot(&mut tx, pool, ctx, execution_time).await?;
         }
         let service = ctx.service_id.to_string();
         let generation = integer(ctx.lease_generation)?;
@@ -333,19 +273,16 @@ impl Ledger {
                 "stale launch generation"
             );
             if generation == prior {
-                // Repeated registration is not a lease renewal.
                 let matched = sqlx::query(
                     "UPDATE compute_v1_launch SET observed=?
                      WHERE instance=? AND service=? AND generation=? AND facts=?
-                     AND retired=0 AND deadline=? AND (deadline=0 OR deadline>?)",
+                     AND retired=0",
                 )
                 .bind(now)
                 .bind(keys.instance)
                 .bind(service)
                 .bind(generation)
                 .bind(keys.facts.as_slice())
-                .bind(until)
-                .bind(now)
                 .execute(&mut *tx)
                 .await?;
                 ensure!(matched.rows_affected() == 1, "conflicting registration");
@@ -361,15 +298,14 @@ impl Ledger {
         }
         sqlx::query(
             "INSERT INTO compute_v1_launch
-                (instance,service,assignment,generation,facts,deadline,observed)
-             VALUES(?,?,?,?,?,?,?)",
+                (instance,service,assignment,generation,facts,observed)
+             VALUES(?,?,?,?,?,?)",
         )
         .bind(keys.instance)
         .bind(service)
         .bind(ctx.deployment_digest.as_slice())
         .bind(generation)
         .bind(keys.facts.as_slice())
-        .bind(until)
         .bind(now)
         .execute(&mut *tx)
         .await?;
@@ -385,7 +321,7 @@ impl Ledger {
         ctx: &Context,
         now_ms: u64,
         consume: bool,
-        op: impl AsyncFnOnce(&mut SqliteConnection, &Keys, &Launch, i64) -> Result<T>,
+        op: impl AsyncFnOnce(&mut SqliteConnection, &Keys, i64) -> Result<T>,
     ) -> Result<T> {
         let start = Instant::now();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
@@ -400,30 +336,23 @@ impl Ledger {
         let result = async {
             let sampled = integer(now_ms)?;
             let keys = Keys::new(ctx)?;
-            let now = at_execution(sampled, start)?;
-            let mut launch = sqlx::query_as::<_, Launch>(
-                "UPDATE compute_v1_launch SET observed=?,
-                    retired=CASE WHEN deadline!=0 AND deadline<=? THEN 1 ELSE 0 END
-                 WHERE instance=? AND facts=? AND retired=0 AND observed<=?
-                 RETURNING deadline",
+            let updated = sqlx::query(
+                "UPDATE compute_v1_launch SET observed=?
+                 WHERE instance=? AND facts=? AND retired=0 AND observed<=?",
             )
             .bind(sampled)
-            .bind(now)
             .bind(&keys.instance)
             .bind(keys.facts.as_slice())
             .bind(sampled)
-            .fetch_optional(&mut *tx)
-            .await?
-            .context("inactive or changed launch")?;
-            ensure!(deadline_live(launch.deadline, now), "expired launch");
+            .execute(&mut *tx)
+            .await?;
+            ensure!(updated.rows_affected() == 1, "inactive or changed launch");
             let mut changes = tx.begin().await?;
             let now = at_execution(sampled, start)?;
             if let Some(pool) = self.1 {
-                let slot = runtime_projection::admission_slot(&mut changes, pool, ctx, now).await?;
-                launch.deadline = deadline_min(launch.deadline, i64::try_from(slot.expires_at_ms)?);
+                runtime_projection::admission_slot(&mut changes, pool, ctx, now).await?;
             }
-            ensure!(deadline_live(launch.deadline, now), "expired launch");
-            let output = op(&mut changes, &keys, &launch, now).await;
+            let output = op(&mut changes, &keys, now).await;
             if output.is_ok() {
                 changes.commit().await?;
             } else {
@@ -436,35 +365,10 @@ impl Ledger {
         result
     }
 
-    /// Require a freshly authenticated lease for this exact launch.
-    pub(super) async fn heartbeat(
-        &self,
-        ctx: &Context,
-        live_until_ms: u64,
-        now_ms: u64,
-    ) -> Result<()> {
-        let pool = self.1;
-        self.checked(ctx, now_ms, false, async |db, k, launch, now| {
-            let until = integer(live_until_ms)?;
-            ensure!(
-                deadline_le(launch.deadline, until),
-                "lease deadline regressed"
-            );
-            if let Some(pool) = pool {
-                let slot = runtime_projection::admission_slot(db, pool, ctx, now).await?;
-                ensure!(
-                    deadline_le(until, i64::try_from(slot.expires_at_ms)?),
-                    "lease deadline exceeds active accelerator deadline"
-                );
-            }
-            sqlx::query("UPDATE compute_v1_launch SET deadline=? WHERE instance=?")
-                .bind(until)
-                .bind(&k.instance)
-                .execute(db)
-                .await?;
-            Ok(())
-        })
-        .await
+    /// Verify the launch and its active accelerator slot without modifying deadlines.
+    pub(super) async fn heartbeat(&self, ctx: &Context, now_ms: u64) -> Result<()> {
+        self.checked(ctx, now_ms, false, async |_, _, _| Ok(()))
+            .await
     }
 
     async fn head(db: &mut SqliteConnection, k: &Keys) -> Result<Option<Head>> {
@@ -487,7 +391,7 @@ impl Ledger {
 
     async fn grant(db: &mut SqliteConnection, id: &[u8], now: i64) -> Result<Grant> {
         let grant = sqlx::query_as::<_, Grant>(
-            "SELECT result AS id,issued,expires,generation
+            "SELECT result AS id,issued,generation
              FROM compute_v1_challenge WHERE result=? AND parent IS NULL",
         )
         .bind(id)
@@ -505,7 +409,7 @@ impl Ledger {
         admission_id: Id,
         now_ms: u64,
     ) -> Result<()> {
-        self.checked(ctx, now_ms, false, async |db, k, _, now| {
+        self.checked(ctx, now_ms, false, async |db, k, now| {
             let h = Self::head(db, k).await?.context("admission missing")?;
             ensure!(
                 h.result.as_deref() == Some(admission_id.as_slice()),
@@ -523,7 +427,7 @@ impl Ledger {
     }
 
     pub(super) async fn issue(&self, ctx: &Context, caller: Digest, now_ms: u64) -> Result<()> {
-        self.checked(ctx, now_ms, false, async |db, k, _, now| {
+        self.checked(ctx, now_ms, false, async |db, k, now| {
             let deadline = integer(ctx.expires_at_ms)?;
             ensure!(
                 caller != [0; 32]
@@ -535,19 +439,15 @@ impl Ledger {
             let old = Self::head(db, k).await?;
             if let Some(old) = &old {
                 ensure!(old.caller == caller, "different scope owner");
-            }
-            let previous = old.as_ref().and_then(|h| h.result.as_deref());
-            if let Some(previous) = previous {
-                let prior = Self::grant(db, previous, now).await?;
                 ensure!(
-                    prior.expires != 0,
+                    old.result.is_none(),
                     "startup-once admission cannot be renewed"
                 );
             }
             sqlx::query(
                 "INSERT INTO compute_v1_challenge
-                (id,nonce_hash,instance,scope,context,caller,created,deadline,previous,parent)
-                VALUES(?,?,?,?,?,?,?,?,?,NULL)",
+                (id,nonce_hash,instance,scope,context,caller,created,deadline,parent)
+                VALUES(?,?,?,?,?,?,?,?,NULL)",
             )
             .bind(ctx.challenge_id.as_slice())
             .bind(hash_bytes(&ctx.nonce).to_vec())
@@ -557,7 +457,6 @@ impl Ledger {
             .bind(caller.as_slice())
             .bind(integer(now_ms)?)
             .bind(deadline)
-            .bind(previous)
             .execute(&mut *db)
             .await?;
             sqlx::query(
@@ -584,25 +483,24 @@ impl Ledger {
         caller: Digest,
         now_ms: u64,
     ) -> Result<Pending> {
-        self.checked(ctx, now_ms, true, async |db, k, l, now| {
-            let row: (Option<Vec<u8>>,) = sqlx::query_as(
-                "SELECT previous FROM compute_v1_challenge
-                 WHERE id=? AND context=? AND caller=? AND deadline>?",
+        self.checked(ctx, now_ms, true, async |db, k, now| {
+            let matched: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM compute_v1_challenge
+                 WHERE id=? AND context=? AND caller=? AND deadline>?)",
             )
             .bind(ctx.challenge_id.as_slice())
             .bind(k.context.as_slice())
             .bind(caller.as_slice())
             .bind(now)
-            .fetch_optional(&mut *db)
-            .await?
-            .context("wrong challenge owner or binding")?;
+            .fetch_one(&mut *db)
+            .await?;
+            ensure!(matched, "wrong challenge owner or binding");
             let pending = Pending {
                 challenge: ctx.challenge_id,
                 caller,
                 context: k.context,
-                previous: row.0.as_deref().map(Id::try_from).transpose()?,
             };
-            Self::validate(db, k, l, now, &pending, ctx).await?;
+            Self::validate(db, k, now, &pending, ctx).await?;
             Ok(pending)
         })
         .await
@@ -611,54 +509,45 @@ impl Ledger {
     async fn validate(
         db: &mut SqliteConnection,
         k: &Keys,
-        l: &Launch,
         now: i64,
         p: &Pending,
         ctx: &Context,
-    ) -> Result<(i64, Option<Grant>, i64)> {
+    ) -> Result<i64> {
         ensure!(
             ctx.challenge_id == p.challenge && k.context == p.context,
             "different challenge"
         );
         let h = Self::head(db, k).await?.context("unknown channel")?;
         ensure!(
-            h.caller == p.caller
-                && h.latest == p.challenge
-                && h.result.as_deref() == p.previous.as_ref().map(Id::as_slice),
+            h.caller == p.caller && h.latest == p.challenge && h.result.is_none(),
             "newer challenge or grant"
         );
         let created: i64 = sqlx::query_scalar(
             "SELECT created FROM compute_v1_challenge
              WHERE id=? AND consumed=1 AND result IS NULL AND deadline>? AND caller=? AND context=?
-               AND previous IS ? AND parent IS NULL",
+               AND parent IS NULL",
         )
         .bind(p.challenge.as_slice())
         .bind(now)
         .bind(p.caller.as_slice())
         .bind(p.context.as_slice())
-        .bind(p.previous.as_ref().map(Id::as_slice))
         .fetch_optional(&mut *db)
         .await?
         .context("expired or changed challenge")?;
-        let previous = if let Some(id) = p.previous {
-            Some(Self::grant(db, &id, now).await?)
-        } else {
-            None
-        };
-        Ok((created, previous, l.deadline))
+        Ok(created)
     }
 
     /// Check again after appraisal, before sending anything to the Signer.
     pub(super) async fn recheck(&self, p: &Pending, ctx: &Context, now_ms: u64) -> Result<()> {
-        self.checked(ctx, now_ms, false, async |db, k, l, now| {
-            Self::validate(db, k, l, now, p, ctx).await?;
+        self.checked(ctx, now_ms, false, async |db, k, now| {
+            Self::validate(db, k, now, p, ctx).await?;
             Ok(())
         })
         .await
     }
 
     /// The caller must verify the returned Realm signature over these exact
-    /// claims and the assessment (including the previous result) first.
+    /// claims and the assessment first.
     #[cfg(test)]
     pub(super) async fn commit(
         &self,
@@ -711,53 +600,29 @@ impl Ledger {
         result: SignedAdmission<'_>,
         prior: Option<Lease>,
     ) -> Result<()> {
-        self.checked(ctx, now_ms, false, async |db, k, l, now| {
-            let (created, previous, bound) = Self::validate(db, k, l, now, &p, ctx).await?;
+        self.checked(ctx, now_ms, false, async |db, k, now| {
+            let created = Self::validate(db, k, now, &p, ctx).await?;
             let claims = result.claims;
             claims.signing_input(ctx).map_err(anyhow::Error::msg)?;
             let issued = integer(claims.issued_at_ms)?;
-            let expires = integer(claims.not_after_ms)?;
             let generation = integer(claims.revocation_generation)?;
-            let bound = if let Some(prior) = prior {
-                let renewed = runtime_projection::renew_with_admission(
-                    db, prior, claims.issued_at_ms, claims.not_after_ms, now,
-                ).await?;
-                sqlx::query("UPDATE compute_v1_launch SET deadline=? WHERE instance=?")
-                    .bind(renewed)
-                    .bind(&k.instance)
-                    .execute(&mut *db)
-                    .await?;
-                renewed
-            } else {
-                bound
-            };
+            if let Some(prior) = prior {
+                runtime_projection::record_admission(db, prior, claims.issued_at_ms, now).await?;
+            }
             ensure!(
-                claims.revocation_generation == ctx.lease_generation
+                claims.id == p.challenge
+                    && claims.revocation_generation == ctx.lease_generation
                     && created <= issued
-                    && issued <= now
-                    && deadline_live(expires, now)
-                    && deadline_le(expires, bound)
-                    && (expires == 0 || expires - issued <= 600_000),
+                    && issued <= now,
                 "result outside authorization window"
             );
-            if let Some(g) = previous {
-                ensure!(
-                    expires != 0
-                        && g.expires != 0
-                        && issued > g.issued
-                        && expires > g.expires
-                        && generation == g.generation,
-                    "renewal must extend the active authorization"
-                );
-            }
             let updated = sqlx::query(
-                "UPDATE compute_v1_challenge SET result=?, issued=?, expires=?,
+                "UPDATE compute_v1_challenge SET result=?, issued=?,
                      generation=?, evidence=?, assessment=?
                  WHERE id=? AND consumed=1 AND result IS NULL",
             )
             .bind(claims.id.as_slice())
             .bind(issued)
-            .bind(expires)
             .bind(generation)
             .bind(claims.evidence_digest.as_slice())
             .bind(claims.assessment_digest.as_slice())
@@ -767,13 +632,12 @@ impl Ledger {
             ensure!(updated.rows_affected() == 1, "challenge already committed");
             let changed = sqlx::query(
                 "UPDATE compute_v1_scope SET result=?
-                WHERE instance=? AND scope=? AND latest=? AND result IS ? AND revoked=0",
+                WHERE instance=? AND scope=? AND latest=? AND result IS NULL AND revoked=0",
             )
             .bind(claims.id.as_slice())
             .bind(&k.instance)
             .bind(&k.scope)
             .bind(p.challenge.as_slice())
-            .bind(p.previous.as_ref().map(Id::as_slice))
             .execute(&mut *db)
             .await?;
             ensure!(changed.rows_affected() == 1, "lost publication race");
@@ -808,7 +672,7 @@ impl Ledger {
                 .execute(&mut *db)
                 .await?;
             }
-            // Every renewed admission requires the launcher to reconfirm model readiness.
+            // Launch readiness must be explicitly confirmed after admission commits.
             sqlx::query("UPDATE compute_v1_launch SET ready=NULL WHERE instance=?")
                 .bind(&k.instance)
                 .execute(db)
@@ -819,9 +683,9 @@ impl Ledger {
     }
 
     pub(super) async fn current(&self, ctx: &Context, now_ms: u64) -> Result<CurrentResult> {
-        self.checked(ctx, now_ms, false, async |db, k, l, now| {
+        self.checked(ctx, now_ms, false, async |db, k, now| {
             let h = Self::head(db, k).await?.context("unknown channel")?;
-            Self::live_result(db, &h, l, now).await
+            Self::live_result(db, &h, now).await
         })
         .await
     }
@@ -834,14 +698,14 @@ impl Ledger {
         caller: Digest,
         now_ms: u64,
     ) -> Result<(CurrentResult, Vec<u8>)> {
-        self.checked(ctx, now_ms, false, async |db, k, launch, now| {
+        self.checked(ctx, now_ms, false, async |db, k, now| {
             let head = Self::head(db, k).await?.context("unknown channel")?;
             ensure!(
                 head.caller == caller
                     && head.result.as_deref() == Some(ctx.challenge_id.as_slice()),
                 "receipt no longer current for this caller"
             );
-            let current = Self::live_result(db, &head, launch, now).await?;
+            let current = Self::live_result(db, &head, now).await?;
             let projection = sqlx::query_scalar(
                 "SELECT projection FROM compute_v1_receipt
                  WHERE id=? AND length(projection)<=131072",
@@ -857,18 +721,12 @@ impl Ledger {
     async fn live_result(
         db: &mut SqliteConnection,
         head: &Head,
-        launch: &Launch,
         now: i64,
     ) -> Result<CurrentResult> {
         let g = Self::grant(db, head.result.as_deref().context("no active grant")?, now).await?;
-        ensure!(
-            deadline_le(g.expires, launch.deadline),
-            "grant exceeds live authority"
-        );
         Ok(CurrentResult {
             id: g.id()?,
             revocation_generation: g.generation.try_into()?,
-            deadline_ms: g.expires.try_into()?,
         })
     }
 
@@ -955,12 +813,11 @@ mod tests {
         }
     }
 
-    fn claims(ctx: &Context, now: u64, until: u64) -> ResultClaims {
+    fn claims(ctx: &Context, now: u64) -> ResultClaims {
         ResultClaims {
             id: ctx.challenge_id,
             revocation_generation: ctx.lease_generation,
             issued_at_ms: now,
-            not_after_ms: until,
             evidence_digest: hash_bytes(&ctx.nonce),
             assessment_digest: [41; 32],
         }
@@ -973,16 +830,16 @@ mod tests {
         p
     }
 
-    async fn grant(db: &Ledger, ctx: &Context, now: u64, until: u64) {
+    async fn grant(db: &Ledger, ctx: &Context, now: u64) {
         let p = pending(db, ctx, now).await;
-        db.commit(p, ctx, &claims(ctx, now, until), now, None, b"{}")
+        db.commit(p, ctx, &claims(ctx, now), now, None, b"{}")
             .await
             .unwrap();
     }
 
     async fn ready(db: &Ledger, ctx: &Context) {
-        db.register(ctx, 1_000_000, 100).await.unwrap();
-        grant(db, ctx, 110, 50_000).await;
+        db.register(ctx, 100).await.unwrap();
+        grant(db, ctx, 110).await;
         db.mark_ready(ctx, ctx.challenge_id, 115).await.unwrap();
     }
 
@@ -991,8 +848,8 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let db = open(&file).await;
         let c = launch();
-        db.register(&c, 1_000_000, 100).await.unwrap();
-        db.register(&c, 1_000_000, 100).await.unwrap();
+        db.register(&c, 100).await.unwrap();
+        db.register(&c, 100).await.unwrap();
         for i in 3..=7 {
             let context = next(&c, i);
             db.issue(&context, CALLER, 102).await.unwrap();
@@ -1016,8 +873,7 @@ mod tests {
         db.issue(&fresh, CALLER, 105).await.unwrap();
         db.0.close().await;
         let db = open(&file).await;
-        let dropped = db.consume(&fresh, CALLER, 106).await.unwrap();
-        assert!(dropped.previous.is_none());
+        let _dropped = db.consume(&fresh, CALLER, 106).await.unwrap();
         db.0.close().await;
         let db = open(&file).await;
         assert!(db.consume(&fresh, CALLER, 107).await.is_err());
@@ -1038,7 +894,7 @@ mod tests {
         let db = open(&file).await;
         let peer = open(&file).await;
         let c = launch();
-        db.register(&c, 100_000, 100).await.unwrap();
+        db.register(&c, 100).await.unwrap();
         db.issue(&c, CALLER, 101).await.unwrap();
         let other = c.clone();
         let task = tokio::spawn(async move { peer.consume(&other, CALLER, 102).await });
@@ -1053,7 +909,7 @@ mod tests {
         db.commit(
             new,
             &replacement,
-            &claims(&replacement, 107, 3000),
+            &claims(&replacement, 107),
             107,
             None,
             b"{}",
@@ -1061,7 +917,7 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            db.commit(p, &c, &claims(&c, 104, 4000), 108, None, b"{}")
+            db.commit(p, &c, &claims(&c, 104), 108, None, b"{}")
                 .await
                 .is_err()
         );
@@ -1069,33 +925,17 @@ mod tests {
             db.current(&c, 109).await.unwrap().id,
             replacement.challenge_id
         );
-        let renewal = next(&c, 4);
-        let p = pending(&db, &renewal, 110).await;
-        assert_eq!(p.previous, Some(replacement.challenge_id));
-        assert!(
-            db.commit(p, &renewal, &claims(&renewal, 111, 4000), 3000, None, b"{}")
-                .await
-                .is_err()
-        );
-        assert!(db.current(&c, 2999).await.is_err());
-        assert!(db.issue(&next(&c, 5), CALLER, 3001).await.is_err());
+        // Once committed, no second challenge can be issued for this instance.
+        assert!(db.issue(&next(&c, 4), CALLER, 110).await.is_err());
     }
 
     #[tokio::test]
-    async fn renewed_admission_requires_fresh_model_readiness() {
+    async fn admission_requires_explicit_model_readiness() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let db = open(&file).await;
         let c = launch();
-        ready(&db, &c).await;
-        let ready_id: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT ready FROM compute_v1_launch WHERE instance=?")
-                .bind(c.instance_id.to_string())
-                .fetch_one(&db.0)
-                .await
-                .unwrap();
-        assert_eq!(ready_id.as_deref(), Some(c.challenge_id.as_slice()));
-        let renewal = next(&c, 3);
-        grant(&db, &renewal, 120, 60_000).await;
+        db.register(&c, 100).await.unwrap();
+        grant(&db, &c, 110).await;
         let ready_id: Option<Vec<u8>> =
             sqlx::query_scalar("SELECT ready FROM compute_v1_launch WHERE instance=?")
                 .bind(c.instance_id.to_string())
@@ -1103,17 +943,18 @@ mod tests {
                 .await
                 .unwrap();
         assert!(ready_id.is_none());
-        assert!(db.mark_ready(&c, c.challenge_id, 121).await.is_err());
-        let mut wrong = renewal.clone();
+        let mut wrong = c.clone();
         wrong.model_digest[0] ^= 1;
-        assert!(
-            db.mark_ready(&wrong, renewal.challenge_id, 122)
+        assert!(db.mark_ready(&wrong, c.challenge_id, 112).await.is_err());
+        assert!(db.mark_ready(&c, [99; 16], 112).await.is_err());
+        db.mark_ready(&c, c.challenge_id, 115).await.unwrap();
+        let ready_id: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT ready FROM compute_v1_launch WHERE instance=?")
+                .bind(c.instance_id.to_string())
+                .fetch_one(&db.0)
                 .await
-                .is_err()
-        );
-        db.mark_ready(&renewal, renewal.challenge_id, 123)
-            .await
-            .unwrap();
+                .unwrap();
+        assert_eq!(ready_id.as_deref(), Some(c.challenge_id.as_slice()));
     }
 
     #[tokio::test]
@@ -1121,77 +962,61 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let db = open(&file).await;
         let first = launch();
-        ready(&db, &first).await;
-        let second = next(&first, 3);
-        let request = pending(&db, &second, 118).await;
+        db.register(&first, 100).await.unwrap();
+        let request = pending(&db, &first, 118).await;
         let receipt = b"committed signed receipt";
-        db.commit(
-            request,
-            &second,
-            &claims(&second, 120, 60_000),
-            120,
-            None,
-            receipt,
-        )
-        .await
-        .unwrap();
-        let restarted = open(&file).await;
-        let (current, recovered) = restarted
-            .recover_receipt(&second, CALLER, 121)
+        db.commit(request, &first, &claims(&first, 120), 120, None, receipt)
             .await
             .unwrap();
-        assert_eq!(current.id, second.challenge_id);
+        let restarted = open(&file).await;
+        let (current, recovered) = restarted
+            .recover_receipt(&first, CALLER, 121)
+            .await
+            .unwrap();
+        assert_eq!(current.id, first.challenge_id);
         assert_eq!(recovered, receipt);
         assert!(
             restarted
-                .recover_receipt(&first, CALLER, 121)
+                .recover_receipt(&next(&first, 3), CALLER, 121)
                 .await
                 .is_err()
         );
         assert!(
             restarted
-                .recover_receipt(&second, [0; 32], 121)
+                .recover_receipt(&first, [0; 32], 121)
                 .await
                 .is_err()
         );
-        restarted.invalidate(&second, 122).await.unwrap();
+        restarted.invalidate(&first, 122).await.unwrap();
         assert!(
             restarted
-                .recover_receipt(&second, CALLER, 123)
+                .recover_receipt(&first, CALLER, 123)
                 .await
                 .is_err()
         );
     }
 
     #[tokio::test]
-    async fn invalidation_survives_restart_and_denies_old_admission() {
+    async fn invalidation_survives_restart_and_denies_pending_and_committed_admission() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let db = open(&file).await;
         let c = launch();
-        ready(&db, &c).await;
-        let renewal = next(&c, 3);
-        let pending = pending(&db, &renewal, 120).await;
+        db.register(&c, 100).await.unwrap();
+        let pending = pending(&db, &c, 120).await;
         db.invalidate(&c, 121).await.unwrap();
         assert!(
-            db.commit(
-                pending,
-                &renewal,
-                &claims(&renewal, 120, 60_000),
-                122,
-                None,
-                b"{}"
-            )
-            .await
-            .is_err()
+            db.commit(pending, &c, &claims(&c, 120), 122, None, b"{}")
+                .await
+                .is_err()
         );
         db.0.close().await;
         let db = open(&file).await;
         assert!(db.current(&c, 123).await.is_err());
-        assert!(db.register(&c, 1_000_000, 124).await.is_err());
+        assert!(db.register(&c, 124).await.is_err());
     }
 
     #[tokio::test]
-    async fn identity_replacement_expiry_and_generation_fencing_survive_restart() {
+    async fn identity_replacement_and_generation_fencing_survive_restart() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let db = open(&file).await;
         let c = launch();
@@ -1213,27 +1038,30 @@ mod tests {
             let mut changed = c.clone();
             change(&mut changed);
             assert!(db.current(&changed, 120).await.is_err());
-            assert!(db.heartbeat(&changed, 2_000_000, 120).await.is_err());
+            assert!(db.heartbeat(&changed, 120).await.is_err());
         }
-        let wait = next(&c, 3);
-        let p = pending(&db, &wait, 130).await;
         let mut newer = next(&c, 4);
         newer.instance_id = Uuid::new_v4();
-        assert!(db.register(&newer, 1500, 131).await.is_err());
+        assert!(db.register(&newer, 131).await.is_err());
         newer.lease_generation += 1;
-        db.register(&newer, 1500, 132).await.unwrap();
+        db.register(&newer, 132).await.unwrap();
+        let p = pending(&db, &newer, 133).await;
+        let mut even_newer = next(&newer, 5);
+        even_newer.instance_id = Uuid::new_v4();
+        even_newer.lease_generation += 1;
+        db.register(&even_newer, 134).await.unwrap();
         assert!(
-            db.commit(p, &wait, &claims(&wait, 131, 60_000), 133, None, b"{}")
+            db.commit(p, &newer, &claims(&newer, 133), 135, None, b"{}")
                 .await
                 .is_err()
         );
-        db.heartbeat(&newer, 3000, 1400).await.unwrap();
-        db.heartbeat(&newer, 3000, 1500).await.unwrap();
-        assert!(db.heartbeat(&newer, 4000, 3000).await.is_err());
+        db.heartbeat(&even_newer, 1400).await.unwrap();
+        // Clock rollback is rejected.
+        assert!(db.heartbeat(&even_newer, 1399).await.is_err());
         db.0.close().await;
         let db = open(&file).await;
-        assert!(db.heartbeat(&newer, 4000, 1600).await.is_err());
-        assert!(db.register(&c, 1_000_000, 3100).await.is_err());
+        assert!(db.heartbeat(&even_newer, 1399).await.is_err());
+        assert!(db.register(&c, 3100).await.is_err());
         assert!(db.current(&c, 3101).await.is_err());
     }
 
@@ -1242,7 +1070,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let db = open(&file).await;
         let c = launch();
-        db.register(&c, 100_000, 100).await.unwrap();
+        db.register(&c, 100).await.unwrap();
         db.issue(&c, CALLER, 101).await.unwrap();
         let lock = db.0.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let (result, ()) = tokio::join!(db.consume(&c, CALLER, c.expires_at_ms - 10), async {
@@ -1254,20 +1082,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_publication_keeps_the_predecessor_but_spends_the_challenge() {
+    async fn failed_publication_spends_the_challenge_without_committing() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let db = open(&file).await;
         let c = launch();
-        ready(&db, &c).await;
-        for n in 3..=7 {
-            let renewal = next(&c, n);
-            let p = pending(&db, &renewal, 200).await;
-            let mut result = claims(&renewal, 200, 60_000);
+        db.register(&c, 100).await.unwrap();
+        for n in 3..=5 {
+            let attempt = next(&c, n);
+            let p = pending(&db, &attempt, 200).await;
+            let mut result = claims(&attempt, 200);
             match n {
-                3 => result.evidence_digest = hash_bytes(&c.nonce),
-                4 => result.revocation_generation += 1,
-                5 => result.not_after_ms = 50_000,
-                6 => result.id = c.challenge_id,
+                3 => result.revocation_generation += 1,
+                4 => result.id = [77; 16],
                 _ => {
                     sqlx::query("INSERT INTO compute_v1_receipt(id,projection) VALUES(?,?)")
                         .bind(result.id.as_slice())
@@ -1278,13 +1104,16 @@ mod tests {
                 }
             }
             assert!(
-                db.commit(p, &renewal, &result, 200, None, b"{}")
+                db.commit(p, &attempt, &result, 200, None, b"{}")
                     .await
                     .is_err()
             );
-            assert!(db.consume(&renewal, CALLER, 200).await.is_err());
-            assert_eq!(db.current(&c, 200).await.unwrap().id, c.challenge_id);
+            assert!(db.consume(&attempt, CALLER, 200).await.is_err());
+            assert!(db.current(&c, 200).await.is_err());
         }
+        let valid = next(&c, 6);
+        grant(&db, &valid, 201).await;
+        assert_eq!(db.current(&c, 202).await.unwrap().id, valid.challenge_id);
     }
 
     #[tokio::test]
@@ -1292,16 +1121,15 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let db = open(&file).await;
         let c = launch();
-        db.register(&c, 0, 100).await.unwrap();
-        db.register(&c, 0, 101).await.unwrap();
-        grant(&db, &c, 110, 0).await;
+        db.register(&c, 100).await.unwrap();
+        db.register(&c, 101).await.unwrap();
+        grant(&db, &c, 110).await;
         db.mark_ready(&c, c.challenge_id, 115).await.unwrap();
 
         let far_future = 100 + 86_400_000 * 30;
         let current = db.current(&c, far_future).await.unwrap();
         assert_eq!(current.id, c.challenge_id);
-        assert_eq!(current.deadline_ms, 0);
-        db.heartbeat(&c, 0, far_future + 1).await.unwrap();
+        db.heartbeat(&c, far_future + 1).await.unwrap();
 
         // Renewal of an already committed startup-once admission is refused.
         let mut renewal = next(&c, 3);

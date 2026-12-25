@@ -10,8 +10,7 @@ use actr_protocol::{
     app_profile::jcs,
     signed_json,
     verifier::{
-        compute::{context::Context as ComputeContext, effective_deadline},
-        decode_digest, hash_bytes, hash_json, now_ms,
+        compute::context::Context as ComputeContext, decode_digest, hash_bytes, hash_json, now_ms,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -281,29 +280,28 @@ impl Guard {
         // The stored audit proves which baseline was checked at issuance.
         // Its original status deadline has since been replaced by this live
         // query and therefore must not cap the newly signed projection.
-        let (launch_deadline, grant_expires, lease_expires): (i64, i64, i64) = sqlx::query_as(
-            "SELECT l.deadline, c.expires, g.expires_ms
-             FROM compute_v1_launch l
-             JOIN compute_v1_scope s ON s.instance=l.instance AND s.scope='runtime-admission'
-             JOIN compute_v1_challenge c ON c.result=s.result AND c.instance=l.instance AND c.scope=s.scope
-             JOIN compute_v1_release_baseline_audit a ON a.result=c.result
-             JOIN accelerator_leases g ON g.generation=l.generation AND g.instance_id=l.instance
-             WHERE l.service=? AND l.retired=0 AND s.revoked=0 AND l.ready=c.id
-                 AND c.consumed=1 AND c.result=? AND a.commitment=? AND g.state='active'
-                 AND NOT EXISTS(SELECT 1 FROM compute_v1_launch newer
-                     WHERE newer.service=l.service AND newer.generation>l.generation)",
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                 SELECT 1
+                 FROM compute_v1_launch l
+                 JOIN compute_v1_scope s ON s.instance=l.instance AND s.scope='runtime-admission'
+                 JOIN compute_v1_challenge c ON c.result=s.result AND c.instance=l.instance AND c.scope=s.scope
+                 JOIN compute_v1_release_baseline_audit a ON a.result=c.result
+                 JOIN accelerator_leases g ON g.generation=l.generation AND g.instance_id=l.instance
+                 WHERE l.service=? AND l.retired=0 AND s.revoked=0 AND l.ready=c.id
+                     AND c.consumed=1 AND c.result=? AND a.commitment=? AND g.state='active'
+                     AND NOT EXISTS(SELECT 1 FROM compute_v1_launch newer
+                         WHERE newer.service=l.service AND newer.generation>l.generation)
+             )",
         )
         .bind(service.to_string())
         .bind(receipt.as_slice())
         .bind(self.commitment.as_slice())
         .fetch_one(records)
         .await?;
-        let deadline = effective_deadline(u64::try_from(launch_deadline)?)
-            .min(effective_deadline(u64::try_from(grant_expires)?))
-            .min(effective_deadline(u64::try_from(lease_expires)?))
-            .min(approval_deadline);
-        ensure!(now_ms() < deadline, "runtime admission expired");
-        Ok(deadline)
+        ensure!(active, "runtime admission inactive");
+        ensure!(now_ms() < approval_deadline, "release baseline expired");
+        Ok(approval_deadline)
     }
 
     /// On a stale or unavailable approval, invalidate the current launch so
@@ -571,23 +569,21 @@ mod tests {
         let caller = [99; 32];
         sqlx::query(
             "CREATE TABLE accelerator_leases
-             (generation INTEGER, instance_id TEXT, expires_ms INTEGER, state TEXT)",
+             (generation INTEGER, instance_id TEXT, state TEXT)",
         )
         .execute(&pool)
         .await?;
-        sqlx::query("INSERT INTO accelerator_leases VALUES (1,?,?,'active')")
+        sqlx::query("INSERT INTO accelerator_leases VALUES (1,?,'active')")
             .bind(ctx.instance_id.to_string())
-            .bind(i64::try_from(now + 55_000)?)
             .execute(&pool)
             .await?;
-        ledger.register(&ctx, now + 55_000, now).await?;
+        ledger.register(&ctx, now).await?;
         ledger.issue(&ctx, caller, now + 1).await?;
         let pending = ledger.consume(&ctx, caller, now + 2).await?;
         let claims = ResultClaims {
             id: ctx.challenge_id,
             revocation_generation: 1,
             issued_at_ms: now + 2,
-            not_after_ms: now + 20_000,
             evidence_digest: [13; 32],
             assessment_digest: [14; 32],
         };
@@ -674,7 +670,7 @@ mod tests {
             guard
                 .discovery_deadline(&pool, current.service_id, &current.challenge_id)
                 .await?,
-            baseline.expires_ms.min(claims.not_after_ms)
+            baseline.expires_ms
         );
         let mut replacement = baseline;
         replacement.revision += 1;
@@ -701,94 +697,6 @@ mod tests {
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(retired, 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn discovery_deadline_uses_approval_deadline_for_startup_once_admission() -> Result<()> {
-        use actr_protocol::verifier::{
-            ActrStateRef,
-            compute::{
-                context::{Context, Purpose},
-                proofs::ResultClaims,
-            },
-            principal_id,
-        };
-        use sqlx::sqlite::SqlitePoolOptions;
-        use uuid::Uuid;
-
-        let (scope, baseline) = fixture();
-        let authority = Arc::new(MemoryAuthority(RwLock::new(Some(baseline.clone()))));
-        let guard = Guard::open(authority, scope).await?;
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await?;
-        let ledger = Ledger::open(pool.clone()).await?;
-        let now = now_ms();
-        let realm = "sample@sample.example";
-        let ctx = Context {
-            challenge_id: [31; 16],
-            nonce: [32; 32],
-            realm: realm.into(),
-            subject: ActrStateRef {
-                actr_id: format!("2af01.{realm}"),
-                principal_id: principal_id(realm, "member"),
-                revision: 1,
-                actr_state_digest: vec![3; 32].into(),
-            },
-            actr_key_digest: [4; 32],
-            instance_id: Uuid::new_v4(),
-            service_id: Uuid::new_v4(),
-            deployment_revision: 1,
-            lease_generation: 1,
-            profile_sequence: 1,
-            policy_digest: [5; 32],
-            deployment_digest: [6; 32],
-            reference_digest: [7; 32],
-            launch_digest: [8; 32],
-            audience: "launcher.test".into(),
-            purpose: Purpose::RuntimeAdmission,
-            model_digest: [9; 32],
-            archive_digest: [10; 32],
-            recipient_key_digest: [11; 32],
-            channel_digest: [12; 32],
-            expires_at_ms: now + 30_000,
-        };
-        sqlx::query(
-            "CREATE TABLE accelerator_leases
-             (generation INTEGER, instance_id TEXT, expires_ms INTEGER, state TEXT)",
-        )
-        .execute(&pool)
-        .await?;
-        sqlx::query("INSERT INTO accelerator_leases VALUES (1,?,0,'active')")
-            .bind(ctx.instance_id.to_string())
-            .execute(&pool)
-            .await?;
-        ledger
-            .register(&ctx, actr_protocol::verifier::compute::NO_EXPIRY_MS, now)
-            .await?;
-        ledger.issue(&ctx, [99; 32], now + 1).await?;
-        let pending = ledger.consume(&ctx, [99; 32], now + 2).await?;
-        let claims = ResultClaims {
-            id: ctx.challenge_id,
-            revocation_generation: 1,
-            issued_at_ms: now + 2,
-            not_after_ms: actr_protocol::verifier::compute::NO_EXPIRY_MS,
-            evidence_digest: [13; 32],
-            assessment_digest: [14; 32],
-        };
-        let audit = guard.audit([21; 32], claims.assessment_digest, baseline.expires_ms);
-        ledger
-            .commit(pending, &ctx, &claims, now + 2, Some(&audit), b"{}")
-            .await?;
-        ledger.mark_ready(&ctx, ctx.challenge_id, now + 3).await?;
-        assert_eq!(
-            guard
-                .discovery_deadline(&pool, ctx.service_id, &ctx.challenge_id)
-                .await?,
-            baseline.expires_ms
-        );
         Ok(())
     }
 }

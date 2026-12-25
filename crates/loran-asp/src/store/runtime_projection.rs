@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{Operation, Service, Store, accelerator};
 use crate::protocol::{
     Capacity,
-    accelerator::{Lease, MAX_LEASE_MS, NO_EXPIRY_MS, Owner},
+    accelerator::{Lease, Owner},
 };
 
 /// Open the authority database already owned by this ASP Store. Sharing the
@@ -56,16 +56,15 @@ pub async fn admission_slot(
     context: &AdmissionContext,
     now: i64,
 ) -> Result<Lease> {
-    type Row = (String, i64, i64, String, String, bool, String);
-    let (raw_owner, issued, expires, service, operation, enabled, capacity): Row = sqlx::query_as(
-        "SELECT l.owner,l.issued_ms,l.expires_ms,s.document,o.document,p.enabled,p.capacity
+    type Row = (String, i64, String, String, bool, String);
+    let (raw_owner, issued, service, operation, enabled, capacity): Row = sqlx::query_as(
+        "SELECT l.owner,l.issued_ms,s.document,o.document,p.enabled,p.capacity
          FROM accelerator_leases l
          JOIN pools p ON p.id=l.pool_id
          JOIN operations o ON o.id=l.operation_id
          JOIN services s ON s.id=o.service_id
          WHERE l.pool_id=? AND l.slot=0 AND l.instance_id=? AND l.generation=?
-           AND s.id=? AND l.state='active' AND l.issued_ms<=?
-           AND l.observed_ms<=? AND (l.expires_ms=0 OR l.expires_ms>?)
+           AND s.id=? AND l.state='active' AND l.issued_ms<=? AND l.observed_ms<=?
            AND NOT EXISTS(SELECT 1 FROM accelerator_leases newer
                WHERE newer.pool_id=l.pool_id AND newer.slot=l.slot
                  AND newer.generation>l.generation)",
@@ -74,7 +73,6 @@ pub async fn admission_slot(
     .bind(context.instance_id.to_string())
     .bind(i64::try_from(context.lease_generation)?)
     .bind(context.service_id.to_string())
-    .bind(now)
     .bind(now)
     .bind(now)
     .fetch_optional(&mut *db)
@@ -98,70 +96,37 @@ pub async fn admission_slot(
         owner,
         generation: context.lease_generation,
         issued_at_ms: issued.try_into()?,
-        expires_at_ms: expires.try_into()?,
     };
     lease.validate()?;
     Ok(lease)
 }
 
-/// Use the appraised admission's deadline for the device after publication.
-/// The first admission can shorten a provisional reservation. A failed or
-/// competing publication leaves both heads unchanged.
-pub async fn renew_with_admission(
+/// Record startup-once admission observation on the active accelerator lease.
+pub async fn record_admission(
     db: &mut SqliteConnection,
     prior: Lease,
     issued_ms: u64,
-    expires_ms: u64,
     now: i64,
-) -> Result<i64> {
+) -> Result<()> {
     prior.validate()?;
     let issued = i64::try_from(issued_ms)?;
-    let expires = i64::try_from(expires_ms)?;
-    if expires_ms == NO_EXPIRY_MS {
-        ensure!(
-            prior.expires_at_ms == NO_EXPIRY_MS && issued_ms >= prior.issued_at_ms && issued <= now,
-            "invalid admission authorization window"
-        );
-        let rows = sqlx::query(
-            "UPDATE accelerator_leases SET observed_ms=max(observed_ms,?)
-             WHERE generation=? AND owner=? AND issued_ms=? AND expires_ms=0
-               AND state='active'",
-        )
-        .bind(issued)
-        .bind(i64::try_from(prior.generation)?)
-        .bind(serde_json::to_string(&prior.owner)?)
-        .bind(i64::try_from(prior.issued_at_ms)?)
-        .execute(db)
-        .await?
-        .rows_affected();
-        ensure!(rows == 1, "admission lost the accelerator renewal race");
-        return Ok(0);
-    }
     ensure!(
-        issued_ms > prior.issued_at_ms
-            && issued <= now
-            && now < expires
-            && expires_ms - issued_ms <= MAX_LEASE_MS,
+        issued_ms >= prior.issued_at_ms && issued <= now,
         "invalid admission authorization window"
     );
     let rows = sqlx::query(
-        "UPDATE accelerator_leases SET issued_ms=?, expires_ms=?, observed_ms=max(observed_ms,?)
-         WHERE generation=? AND owner=? AND issued_ms=? AND expires_ms=?
-           AND state='active' AND (expires_ms=0 OR expires_ms>?)",
+        "UPDATE accelerator_leases SET observed_ms=max(observed_ms,?)
+         WHERE generation=? AND owner=? AND issued_ms=? AND state='active'",
     )
-    .bind(issued)
-    .bind(expires)
     .bind(issued)
     .bind(i64::try_from(prior.generation)?)
     .bind(serde_json::to_string(&prior.owner)?)
     .bind(i64::try_from(prior.issued_at_ms)?)
-    .bind(i64::try_from(prior.expires_at_ms)?)
-    .bind(now)
     .execute(db)
     .await?
     .rows_affected();
-    ensure!(rows == 1, "admission lost the accelerator renewal race");
-    Ok(expires)
+    ensure!(rows == 1, "admission lost the accelerator reservation race");
+    Ok(())
 }
 
 /// A retired admission cannot leave its own GPU assignment active. Fencing
@@ -192,7 +157,6 @@ pub async fn fence_admission_slot(
 pub struct Placement {
     pub owner: String,
     pub issued_ms: i64,
-    pub expires_ms: i64,
     pub document: String,
 }
 
@@ -220,11 +184,11 @@ pub async fn placement(
     instance: &str,
     now_ms: i64,
 ) -> sqlx::Result<Option<Placement>> {
-    let row: Option<(String, i64, i64, String)> = sqlx::query_as(
-        "SELECT l.owner,l.issued_ms,l.expires_ms,s.document
+    let row: Option<(String, i64, String)> = sqlx::query_as(
+        "SELECT l.owner,l.issued_ms,s.document
          FROM accelerator_leases l JOIN services s ON s.id=?
          WHERE l.generation=? AND l.instance_id=? AND l.state='active'
-           AND l.issued_ms<=? AND (l.expires_ms=0 OR l.expires_ms>?)
+           AND l.issued_ms<=?
            AND NOT EXISTS(SELECT 1 FROM accelerator_leases newer
                WHERE newer.pool_id=l.pool_id AND newer.slot=l.slot
                  AND newer.generation>l.generation)",
@@ -233,17 +197,13 @@ pub async fn placement(
     .bind(generation)
     .bind(instance)
     .bind(now_ms)
-    .bind(now_ms)
     .fetch_optional(pool)
     .await?;
-    Ok(
-        row.map(|(owner, issued_ms, expires_ms, document)| Placement {
-            owner,
-            issued_ms,
-            expires_ms,
-            document,
-        }),
-    )
+    Ok(row.map(|(owner, issued_ms, document)| Placement {
+        owner,
+        issued_ms,
+        document,
+    }))
 }
 
 /// Read bounded local-release metadata, leaving signature checks to the caller.
@@ -295,8 +255,7 @@ mod tests {
         sqlx::raw_sql(
             "CREATE TABLE services (id TEXT PRIMARY KEY, document TEXT NOT NULL);
              CREATE TABLE accelerator_leases (generation INTEGER PRIMARY KEY, pool_id TEXT,
-                 slot INTEGER, instance_id TEXT, owner TEXT, issued_ms INTEGER,
-                 expires_ms INTEGER, state TEXT);
+                 slot INTEGER, instance_id TEXT, owner TEXT, issued_ms INTEGER, state TEXT);
              CREATE TABLE local_releases (service_id TEXT PRIMARY KEY, operator BLOB, approval BLOB);
              CREATE TABLE local_release_metadata (service_id TEXT PRIMARY KEY, manifest TEXT,
                  signature BLOB, manifest_lock TEXT);",
@@ -310,7 +269,7 @@ mod tests {
             .execute(&writer)
             .await?;
         sqlx::query(
-            "INSERT INTO accelerator_leases VALUES (7,'pool',0,'instance','owner',50,200,'active')",
+            "INSERT INTO accelerator_leases VALUES (7,'pool',0,'instance','owner',50,'active')",
         )
         .execute(&writer)
         .await?;
@@ -338,17 +297,18 @@ mod tests {
         let initial = placement(&reader, service, 7, "instance", 50)
             .await?
             .unwrap();
-        assert_eq!(
-            (&*initial.owner, initial.issued_ms, initial.expires_ms),
-            ("owner", 50, 200)
-        );
+        assert_eq!((&*initial.owner, initial.issued_ms), ("owner", 50));
         assert_eq!(initial.document, "service-document");
+        assert!(
+            placement(&reader, service, 7, "instance", 9_999_999_999)
+                .await?
+                .is_some()
+        );
         for (service_id, generation, instance, now) in [
             (Uuid::from_u128(2), 7, "instance", 100),
             (service, 6, "instance", 100),
             (service, 7, "other", 100),
             (service, 7, "instance", 49),
-            (service, 7, "instance", 200),
         ] {
             assert!(
                 placement(&reader, service_id, generation, instance, now)
@@ -374,26 +334,12 @@ mod tests {
             .execute(&writer)
             .await?;
         sqlx::query(
-            "INSERT INTO accelerator_leases VALUES (8,'pool',0,'replacement','owner',80,200,'released')",
+            "INSERT INTO accelerator_leases VALUES (8,'pool',0,'replacement','owner',80,'released')",
         )
         .execute(&writer)
         .await?;
         assert!(
             placement(&reader, service, 7, "instance", 100)
-                .await?
-                .is_none()
-        );
-        sqlx::query(
-            "INSERT INTO accelerator_leases VALUES (9,'pool',0,'startup-once','owner',100,0,'active')",
-        )
-        .execute(&writer)
-        .await?;
-        let endless = placement(&reader, service, 9, "startup-once", 9_999_999_999)
-            .await?
-            .unwrap();
-        assert_eq!(endless.expires_ms, 0);
-        assert!(
-            placement(&reader, service, 9, "startup-once", 99)
                 .await?
                 .is_none()
         );
@@ -457,10 +403,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn renew_with_admission_preserves_no_expiry_and_forbids_widening_finite_lease()
-    -> anyhow::Result<()> {
+    async fn record_admission_advances_observed_ms_for_active_lease() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let db_path = dir.path().join("renew.db");
+        let db_path = dir.path().join("record.db");
         let writer = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
@@ -473,7 +418,7 @@ mod tests {
             "CREATE TABLE accelerator_leases (
                 generation INTEGER PRIMARY KEY, pool_id TEXT NOT NULL, slot INTEGER NOT NULL,
                 instance_id TEXT NOT NULL, owner TEXT NOT NULL, issued_ms INTEGER NOT NULL,
-                expires_ms INTEGER NOT NULL, observed_ms INTEGER NOT NULL, state TEXT NOT NULL
+                observed_ms INTEGER NOT NULL, state TEXT NOT NULL
             );",
         )
         .execute(&writer)
@@ -489,61 +434,27 @@ mod tests {
             release_digest: [0x11; 32],
         };
         let owner_json = serde_json::to_string(&owner)?;
-        sqlx::query("INSERT INTO accelerator_leases VALUES (1, ?, 0, ?, ?, 100, 0, 100, 'active')")
+        sqlx::query("INSERT INTO accelerator_leases VALUES (1, ?, 0, ?, ?, 100, 100, 'active')")
             .bind(owner.pool_id.to_string())
             .bind(owner.instance_id.to_string())
             .bind(&owner_json)
             .execute(&writer)
             .await?;
-        let endless = Lease {
+        let lease = Lease {
             owner,
             generation: 1,
             issued_at_ms: 100,
-            expires_at_ms: NO_EXPIRY_MS,
         };
         let mut conn = writer.acquire().await?;
-        // Rejects issued_ms < prior.issued_at_ms and issued_ms > now.
-        assert!(
-            renew_with_admission(&mut conn, endless, 99, NO_EXPIRY_MS, 200)
-                .await
-                .is_err()
-        );
-        assert!(
-            renew_with_admission(&mut conn, endless, 201, NO_EXPIRY_MS, 200)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            renew_with_admission(&mut conn, endless, 150, NO_EXPIRY_MS, 200).await?,
-            0
-        );
-        let (issued, expires, observed): (i64, i64, i64) = sqlx::query_as(
-            "SELECT issued_ms, expires_ms, observed_ms FROM accelerator_leases WHERE generation=1",
+        assert!(record_admission(&mut conn, lease, 99, 200).await.is_err());
+        assert!(record_admission(&mut conn, lease, 201, 200).await.is_err());
+        record_admission(&mut conn, lease, 150, 200).await?;
+        let (issued, observed): (i64, i64) = sqlx::query_as(
+            "SELECT issued_ms, observed_ms FROM accelerator_leases WHERE generation=1",
         )
         .fetch_one(&mut *conn)
         .await?;
-        assert_eq!((issued, expires, observed), (100, 0, 150));
-
-        // Finite lease cannot be widened to NO_EXPIRY_MS.
-        sqlx::query(
-            "INSERT INTO accelerator_leases VALUES (2, ?, 0, ?, ?, 100, 500, 100, 'active')",
-        )
-        .bind(owner.pool_id.to_string())
-        .bind(owner.instance_id.to_string())
-        .bind(&owner_json)
-        .execute(&mut *conn)
-        .await?;
-        let finite = Lease {
-            owner,
-            generation: 2,
-            issued_at_ms: 100,
-            expires_at_ms: 500,
-        };
-        assert!(
-            renew_with_admission(&mut conn, finite, 150, NO_EXPIRY_MS, 200)
-                .await
-                .is_err()
-        );
+        assert_eq!((issued, observed), (100, 150));
         Ok(())
     }
 }

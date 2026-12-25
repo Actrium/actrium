@@ -32,8 +32,7 @@ fn fixture() -> (ActrId, ActrId, Claims, RpcEnvelope, Arc<SessionGate>) {
         ..Default::default()
     };
     let gate = Arc::new(SessionGate::default());
-    gate.admit(instance, [3; 32], [2; 16], None, now + 30_000, 4)
-        .unwrap();
+    gate.admit(instance, [3; 32], [2; 16], 4).unwrap();
     gate.set_report_deadline(now + 25_000).unwrap();
     (service, peer, claims, env, gate)
 }
@@ -264,9 +263,7 @@ async fn report_expiry_cancels_an_in_flight_exchange() {
         let mut byte = [0; 1];
         assert_eq!(server.read(&mut byte).await.unwrap(), 0);
     });
-    let now = now_ms();
-    gate.admit(Uuid::from_u128(1), [3; 32], [2; 16], None, now + 30_000, 4)
-        .unwrap();
+    gate.admit(Uuid::from_u128(1), [3; 32], [2; 16], 4).unwrap();
     let mut guest = ExternalGuest::start(client, service.clone(), vec![], gate.clone())
         .await
         .unwrap();

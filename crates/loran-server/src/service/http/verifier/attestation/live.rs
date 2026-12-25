@@ -19,10 +19,9 @@ use actr_protocol::{
     verifier::{
         check_proof,
         compute::{
-            NO_EXPIRY_MS, POLICY_VERSION, TICKET_DOMAIN,
+            POLICY_VERSION, TICKET_DOMAIN,
             context::Context as Transcript,
             execution::{Challenge, Deployment, Grant, Launch, Registration},
-            min_deadline,
             proofs::{CurrentResult, Possession, ResultClaims, challenge_input, verify_challenge},
             receipt::{Assessment, Permission},
             transport::{MAX_WIRE_BYTES, Request, Response, Scope},
@@ -254,7 +253,7 @@ fn challenge(expiry: u64) -> Challenge {
     Challenge {
         id: rand::random(),
         nonce: rand::random(),
-        expires_ms: min_deadline(expiry, now_ms() + 118_000),
+        expires_ms: expiry.min(now_ms() + 118_000),
     }
 }
 fn owner(d: &Deployment, l: &Launch) -> Owner {
@@ -784,12 +783,12 @@ impl Service {
         let live = self.identity(&l, &credential).await?;
         let mut table = self.active.lock().await;
         let owner = owner(d, &l);
-        let lease = self
+        let _lease = self
             .slots
             .current(&owner, l.generation)
             .await
             .context("live generation")?;
-        let expiry = min_deadline(live.expires_at_ms, lease.expires_at_ms);
+        let expiry = live.expires_at_ms;
         let binds_reported_state = live.current_state.is_some();
         let (revision, state) = match &live.current_state {
             Some(s) => (s.revision, s.actr_state_digest.as_ref().try_into()?),
@@ -831,7 +830,7 @@ impl Service {
         };
         let seed = checked(challenge(expiry).context(d, &l, &registration))?;
         self.ledger
-            .register(&seed, lease.expires_at_ms, now_ms())
+            .register(&seed, now_ms())
             .await
             .context("launch registration declined")?;
         let value = json!(registration);
@@ -940,9 +939,8 @@ impl Service {
             .current(&a.owner, a.launch.generation)
             .await
             .context("slot fenced")?;
-        let expires = slot.expires_at_ms;
         self.ledger
-            .heartbeat(&a.seed, expires, now_ms())
+            .heartbeat(&a.seed, now_ms())
             .await
             .context("stale assignment")?;
         if let Some(raw) = fresh {
@@ -955,8 +953,8 @@ impl Service {
     }
     async fn issue(&self, request: Begin) -> Result<Value> {
         let a = self.active(request.instance).await?;
-        let (live, slot) = self.check(&a, None).await?;
-        let challenge = challenge(min_deadline(slot.expires_at_ms, live.expires_at_ms));
+        let (live, _) = self.check(&a, None).await?;
+        let challenge = challenge(live.expires_at_ms);
         let ctx = checked(challenge.context(self.deployment(), &a.launch, &a.registration))?;
         self.ledger
             .issue(&ctx, self.caller(), now_ms())
@@ -974,14 +972,7 @@ impl Service {
             q.challenge
                 .context(self.deployment(), &a.launch, &a.registration),
         )?;
-        let (live, slot) = self.check(&a, None).await?;
-        let within_authority = |deadline_ms: u64| {
-            if deadline_ms == NO_EXPIRY_MS {
-                slot.expires_at_ms == NO_EXPIRY_MS
-            } else {
-                deadline_ms <= min_deadline(slot.expires_at_ms, live.expires_at_ms)
-            }
-        };
+        let _ = self.check(&a, None).await?;
         if op == "receipt" {
             let (current, projection) = self
                 .ledger
@@ -992,8 +983,7 @@ impl Service {
             ensure!(
                 audit["context"] == json!(checked(ctx.fields())?)
                     && grant.challenge == q.challenge
-                    && current.id == q.id
-                    && within_authority(current.deadline_ms),
+                    && current.id == q.id,
                 "receipt binding changed"
             );
             checked(
@@ -1015,10 +1005,7 @@ impl Service {
             .current(&ctx, now_ms())
             .await
             .context("inactive result")?;
-        ensure!(
-            q.id == current.id && within_authority(current.deadline_ms),
-            "grant superseded"
-        );
+        ensure!(q.id == current.id, "grant superseded");
         if op == "ready" {
             self.ledger
                 .mark_ready(&ctx, q.id, now_ms())
@@ -1045,10 +1032,6 @@ impl Service {
             .consume(&ctx, self.caller(), now_ms())
             .await
             .context("stale or replayed challenge")?;
-        ensure!(
-            pending.previous.is_none(),
-            "runtime admission renewal is disabled"
-        );
         let credential = raw_hex(&q.credential)?;
         let (live, _) = self.check(&a, Some(&credential)).await?;
         live.verify_possession(
@@ -1095,7 +1078,7 @@ impl Service {
         if let Some(baseline) = &baseline {
             evaluated.findings_digest = baseline.bind_findings(evaluated.findings_digest);
         }
-        let (live, _) = self.check(&a, None).await?;
+        let _ = self.check(&a, None).await?;
         let prior = self.slots.current(&a.owner, a.launch.generation).await?;
         self.ledger
             .recheck(&pending, &ctx, now_ms())
@@ -1110,7 +1093,6 @@ impl Service {
             coverage: evaluated.facts.coverage,
             profile_digest: evaluated.facts.profile_digest,
             findings_digest: evaluated.findings_digest,
-            previous: pending.previous,
             admission: None,
         };
         let assessment_digest = checked(assessment.digest())?;
@@ -1128,20 +1110,10 @@ impl Service {
         {
             return Err(super::provider::ProviderError::CollateralUnavailable.into());
         }
-        let until = if evaluated.expires_ms == NO_EXPIRY_MS && prior.expires_at_ms == NO_EXPIRY_MS {
-            NO_EXPIRY_MS
-        } else {
-            min_deadline(
-                live.expires_at_ms,
-                min_deadline(evaluated.expires_ms, prior.expires_at_ms),
-            )
-            .min(issued_at_ms.saturating_add(600_000))
-        };
         let claims = ResultClaims {
             id: q.challenge.id,
             revocation_generation: a.launch.generation,
             issued_at_ms,
-            not_after_ms: until,
             evidence_digest,
             assessment_digest,
         };
@@ -1164,11 +1136,7 @@ impl Service {
         }
         let ticket_sig = hex::encode(self.sign(jcs(&projection).as_bytes()).await?);
         let ticket = json!({"claims":projection,"signature":ticket_sig});
-        let (current_identity, _) = self.check(&a, None).await?;
-        ensure!(
-            until == NO_EXPIRY_MS || current_identity.expires_at_ms >= until,
-            "identity authorization shortened"
-        );
+        let _ = self.check(&a, None).await?;
         ensure!(
             self.settings.approval_digest().await? == authority_digest,
             "authority changed during admission signing"
@@ -1176,7 +1144,6 @@ impl Service {
         let current = CurrentResult {
             id: claims.id,
             revocation_generation: claims.revocation_generation,
-            deadline_ms: claims.not_after_ms,
         };
         let grant = Grant {
             challenge: q.challenge,
@@ -1242,8 +1209,8 @@ fn projection(
         "guest_sign":hex::encode(a.launch.guest_sign),"guest_dh":hex::encode(a.launch.guest_dh)
     });
     let findings = json!({
-        "evidence":hex::encode(claims.evidence_digest),"issued":claims.issued_at_ms,"expires":claims.not_after_ms,
-        "admission":assessment.admission.map(hex::encode),"previous":assessment.previous.map(hex::encode),
+        "evidence":hex::encode(claims.evidence_digest),"issued":claims.issued_at_ms,
+        "admission":assessment.admission.map(hex::encode),
         "decision":assessment.permission,"policy_version":assessment.policy_version,"model_visibility":"public","private_release":false,
         "attachment":f.coverage.attachment,"gpu":"success","tcb":f.tcb.as_str(),"events":f.boot_events,
         "advisories":f.advisories,"warnings":e.warnings,"gpu_expiry_exception":f.accelerator_collateral_expires_ms.is_none(),
@@ -1603,7 +1570,7 @@ mod tests {
             .bind(operation.to_string())
             .execute(&mut db)
             .await?;
-        let lease = accelerator::acquire(&store, owner, now_ms(), 60_000)?;
+        let lease = accelerator::acquire(&store, owner, now_ms())?;
         let ledger = Ledger::open_authority(
             runtime_projection::admission_pool(&store).await?,
             owner.pool_id,
@@ -1637,9 +1604,7 @@ mod tests {
             channel_digest: [67; 32],
             expires_at_ms: lease.issued_at_ms + 30_000,
         };
-        ledger
-            .register(&transcript, lease.expires_at_ms, now_ms())
-            .await?;
+        ledger.register(&transcript, now_ms()).await?;
         ledger.issue(&transcript, [68; 32], now_ms()).await?;
         let pending = ledger.consume(&transcript, [68; 32], now_ms()).await?;
         tokio::time::sleep(Duration::from_millis(2)).await;
@@ -1647,7 +1612,6 @@ mod tests {
             id: transcript.challenge_id,
             revocation_generation: lease.generation,
             issued_at_ms: now_ms(),
-            not_after_ms: lease.issued_at_ms + 30_000,
             evidence_digest: [69; 32],
             assessment_digest: [70; 32],
         };
@@ -1665,35 +1629,24 @@ mod tests {
                 lease,
             )
             .await?;
-        let (renewed, state) =
+        let (observed, state) =
             accelerator::status(&store, owner.pool_id, owner.slot, now_ms())?.unwrap();
         assert_eq!(state, State::Active);
-        assert_eq!(renewed.generation, lease.generation);
-        assert_eq!(renewed.expires_at_ms, initial_claims.not_after_ms);
-        assert!(renewed.expires_at_ms < lease.expires_at_ms);
+        assert_eq!(observed, lease);
         assert_eq!(
             ledger.current(&transcript, now_ms()).await?.id,
             initial_claims.id
         );
         assert_eq!(
             accelerator::current_generation(&store, lease, now_ms())?,
-            renewed
+            lease
         );
-        let lease = renewed;
-        let transcript = Transcript {
+        let renewal = Transcript {
             challenge_id: [71; 16],
             nonce: [72; 32],
-            ..transcript
+            ..transcript.clone()
         };
-        ledger.issue(&transcript, [68; 32], now_ms()).await?;
-        let pending = ledger.consume(&transcript, [68; 32], now_ms()).await?;
-        let pending_claims = ResultClaims {
-            id: transcript.challenge_id,
-            issued_at_ms: now_ms(),
-            not_after_ms: initial_claims.not_after_ms + 10_000,
-            evidence_digest: [73; 32],
-            ..initial_claims
-        };
+        assert!(ledger.issue(&renewal, [68; 32], now_ms()).await.is_err());
         store.install_test_authority(&deployment, &signed_release)?;
         store.revoke_test_authority(deployment.service)?;
         let profiles = AppProfiles::new(
@@ -1795,22 +1748,6 @@ mod tests {
         assert_eq!(
             call_control(&app, &scope, &launcher, "revoke", body(Some(lease)), nonce).await?,
             StatusCode::OK
-        );
-        assert!(
-            ledger
-                .commit_authority(
-                    pending,
-                    &transcript,
-                    now_ms(),
-                    SignedAdmission {
-                        claims: &pending_claims,
-                        baseline: None,
-                        receipt: b"{}",
-                    },
-                    lease,
-                )
-                .await
-                .is_err()
         );
         assert!(ledger.current(&transcript, now_ms()).await.is_err());
         nonce += 1;
@@ -2073,7 +2010,7 @@ mod tests {
             .bind(operation.to_string())
             .execute(&mut db)
             .await?;
-        let lease = accelerator::acquire(&store, owner, now_ms(), 60_000)?;
+        let lease = accelerator::acquire(&store, owner, now_ms())?;
         let profiles = AppProfiles::new(
             ProviderEndpoints {
                 provider_id: "test.example".into(),

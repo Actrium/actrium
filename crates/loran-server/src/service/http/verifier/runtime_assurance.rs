@@ -8,9 +8,7 @@ use actr_protocol::{
     verifier::compute::{
         Binding, TICKET_DOMAIN,
         context::{Context as Execution, Purpose},
-        effective_deadline,
         execution::Grant,
-        is_expired,
         proofs::CurrentResult,
     },
 };
@@ -175,8 +173,6 @@ impl Source {
         let placement = self.current_placement(&record, now).await?;
         let (execution, grant, egress_closed) =
             self.authenticate(context, actor, identity, &record, &placement, now)?;
-        let visibility_ceiling =
-            effective_deadline(u64::try_from(placement.expires_ms).map_err(|_| Error::Invalid)?);
         let (baseline_deadline, authority_digest) = self
             .baseline_deadline(context, &execution.realm, &record, &grant)
             .await?;
@@ -189,9 +185,7 @@ impl Source {
             .and_then(decode_digest)
             .filter(|raw| VerifyingKey::from_bytes(raw).is_ok_and(|key| !key.is_weak()))
             .map(|raw| hash_bytes(&raw));
-        let mut not_after_ms = effective_deadline(grant.claims.not_after_ms)
-            .min(visibility_ceiling)
-            .min(baseline_deadline);
+        let mut not_after_ms = baseline_deadline;
         let eligible = signed_claims["reporter_bound"] == json!(true)
             && closed_oci_matches(
                 self.controlled_oci
@@ -545,19 +539,10 @@ impl Source {
         .map_err(|_| Error::Invalid)?;
         let execution = execution(&audit)?;
         let grant = audit.grant;
-        let deadline_ms = match (row.expires, row.deadline) {
-            (0, other) | (other, 0) => other,
-            (a, b) => a.min(b),
-        };
         let current = CurrentResult {
             id: row.id.as_slice().try_into().map_err(|_| Error::Invalid)?,
             revocation_generation: row.generation.try_into().map_err(|_| Error::Invalid)?,
-            deadline_ms: deadline_ms.try_into().map_err(|_| Error::Invalid)?,
         };
-        let placement_expires = u64::try_from(placement.expires_ms).map_err(|_| Error::Invalid)?;
-        if is_expired(current.deadline_ms, now) || is_expired(placement_expires, now) {
-            return Err(Error::Expired);
-        }
         let key = context.config.key().map_err(|_| Error::Trust)?;
         grant
             .receipt(&grant.signature_bytes().map_err(|_| Error::Invalid)?)
@@ -909,17 +894,17 @@ mod tests {
         let actor = canonical_actr_id("1.demo@example.test").map_err(anyhow::Error::msg)?;
         sqlx::raw_sql(
             "CREATE TABLE compute_v1_launch (instance TEXT, service TEXT, assignment BLOB,
-                 generation INTEGER, deadline INTEGER, retired INTEGER, ready BLOB);
+                 generation INTEGER, retired INTEGER, ready BLOB);
              CREATE TABLE compute_v1_scope (instance TEXT, scope TEXT, result BLOB, revoked INTEGER);
              CREATE TABLE compute_v1_challenge (id BLOB, result BLOB, instance TEXT,
-                 scope TEXT, expires INTEGER, consumed INTEGER);
+                 scope TEXT, consumed INTEGER);
              CREATE TABLE compute_v1_receipt (id BLOB, projection BLOB);
              INSERT INTO compute_v1_scope VALUES ('first','runtime-admission',X'01',0);
-             INSERT INTO compute_v1_challenge VALUES (X'01',X'01','first','runtime-admission',300,1);",
+             INSERT INTO compute_v1_challenge VALUES (X'01',X'01','first','runtime-admission',1);",
         )
         .execute(&authority)
         .await?;
-        sqlx::query("INSERT INTO compute_v1_launch VALUES ('first',?,X'01',7,400,0,X'01')")
+        sqlx::query("INSERT INTO compute_v1_launch VALUES ('first',?,X'01',7,0,X'01')")
             .bind(service_id.to_string())
             .execute(&authority)
             .await?;
@@ -934,8 +919,8 @@ mod tests {
         sqlx::raw_sql(
             "CREATE TABLE services (id TEXT, document TEXT);
              CREATE TABLE accelerator_leases (generation INTEGER, pool_id TEXT, slot INTEGER,
-                 instance_id TEXT, owner TEXT, issued_ms INTEGER, expires_ms INTEGER, state TEXT);
-             INSERT INTO accelerator_leases VALUES (7,'pool',0,'first','{}',50,200,'active');",
+                 instance_id TEXT, owner TEXT, issued_ms INTEGER, state TEXT);
+             INSERT INTO accelerator_leases VALUES (7,'pool',0,'first','{}',50,'active');",
         )
         .execute(&authority)
         .await?;
@@ -1200,9 +1185,7 @@ mod tests {
         assert_eq!(record.instance, "first");
         assert_eq!(record.assignment, [1]);
         assert_eq!(record.generation, 7);
-        assert_eq!(record.deadline, 200);
         assert_eq!(record.id, [1]);
-        assert_eq!(record.expires, 300);
 
         let other = canonical_actr_id("2.demo@example.test").map_err(anyhow::Error::msg)?;
         assert!(matches!(
@@ -1220,34 +1203,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compute_and_gpu_deadlines_are_exclusive() -> anyhow::Result<()> {
-        let (source, actor) = fixture().await?;
-        let record = source.current_record(&actor, 199).await.unwrap();
-        assert!(source.current_placement(&record, 199).await.is_ok());
-        assert!(source.current_placement(&record, 200).await.is_err());
-        assert!(source.current_record(&actor, 200).await.is_err());
-        assert!(source.current_record(&actor, 300).await.is_err());
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn startup_once_records_and_placements_do_not_expire_with_time() -> anyhow::Result<()> {
         let (source, actor) = fixture().await?;
-        sqlx::query("UPDATE compute_v1_launch SET deadline=0 WHERE instance='first'")
-            .execute(&source.authority)
-            .await?;
-        sqlx::query("UPDATE compute_v1_challenge SET expires=0 WHERE instance='first'")
-            .execute(&source.authority)
-            .await?;
-        sqlx::query("UPDATE accelerator_leases SET expires_ms=0 WHERE generation=7")
-            .execute(&source.authority)
-            .await?;
         let far_future = 9_999_999_999_u64;
         let record = source.current_record(&actor, far_future).await.unwrap();
-        assert_eq!(record.deadline, 0);
-        assert_eq!(record.expires, 0);
-        let placement = source.current_placement(&record, far_future).await.unwrap();
-        assert_eq!(placement.expires_ms, 0);
+        assert_eq!(record.id, [1]);
+        assert!(source.current_placement(&record, far_future).await.is_ok());
+        // Before lease issuance timestamp is still rejected.
+        assert!(source.current_record(&actor, 49).await.is_err());
+        assert!(source.current_placement(&record, 49).await.is_err());
         // Explicit fencing still blocks projection immediately.
         sqlx::query("UPDATE accelerator_leases SET state='fenced' WHERE generation=7")
             .execute(&source.authority)
@@ -1322,12 +1286,12 @@ mod tests {
     async fn replacing_instance_fences_even_a_retained_old_receipt() -> anyhow::Result<()> {
         let (source, actor) = fixture().await?;
         let record = source.current_record(&actor, 100).await.unwrap();
-        sqlx::query("INSERT INTO compute_v1_launch VALUES ('replacement',?,X'02',8,400,0,NULL)")
+        sqlx::query("INSERT INTO compute_v1_launch VALUES ('replacement',?,X'02',8,0,NULL)")
             .bind(source.service_id.to_string())
             .execute(&source.authority)
             .await?;
         sqlx::query(
-            "INSERT INTO accelerator_leases VALUES (8,'pool',0,'replacement','{}',90,200,'active')",
+            "INSERT INTO accelerator_leases VALUES (8,'pool',0,'replacement','{}',90,'active')",
         )
         .execute(&source.authority)
         .await?;
