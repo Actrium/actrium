@@ -3177,10 +3177,16 @@ extension BrowserViewModel {
 
     func openDiscovery(for sourceTabId: UUID) {
         guard let tab = currentTab, tab.id == sourceTabId, canOpenDiscovery(for: tab) else { return }
-        let newTab = addNewTab()
         let discoveryURL = URL(string: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(sourceTabId.uuidString)")!
-        recordVisitedURL(discoveryURL, for: newTab.id)
-        navigateCurrentTabToSystemPage(.actrDiscovery, url: discoveryURL, tabId: newTab.id)
+        let targetTabId: UUID
+        if let existing = tabs.first(where: { $0.systemTabType == .actrDiscovery }) {
+            targetTabId = existing.id
+            switchToTab(id: existing.id)
+        } else {
+            targetTabId = addNewTab().id
+        }
+        recordVisitedURL(discoveryURL, for: targetTabId)
+        navigateCurrentTabToSystemPage(.actrDiscovery, url: discoveryURL, tabId: targetTabId)
     }
 
     /// Converts the tab in place into a tab-backed `about:` system page,
