@@ -5,7 +5,7 @@ use actr_protocol::{
     verifier::{now_ms, rpc::Claims},
 };
 use std::sync::Mutex;
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// Restrict incoming RPCs to one canonical type within the service Realm.
@@ -40,42 +40,84 @@ struct State {
 /// A service-local gate updated only by the trusted Runtime controller.
 pub struct SessionGate {
     state: Mutex<State>,
-    changed: watch::Sender<()>,
+    revoked: CancellationToken,
 }
 
 impl Default for SessionGate {
     fn default() -> Self {
-        let (changed, _) = watch::channel(());
         Self {
             state: Mutex::new(State::default()),
-            changed,
+            revoked: CancellationToken::new(),
         }
     }
 }
 
 pub(super) struct Permit {
     claims: Claims,
-    pub(super) changed: watch::Receiver<()>,
+}
+
+impl Permit {
+    /// Returns whether `fresh` preserves this invocation's stable execution
+    /// scope (allowing ephemeral `RuntimeAdmission` rotation on the same
+    /// instance, launch, and lease).
+    pub(super) fn matches_stable_scope(&self, fresh: &Claims) -> bool {
+        let old = &self.claims;
+        fresh.instance == old.instance
+            && fresh.launch_digest == old.launch_digest
+            && fresh.lease_generation == old.lease_generation
+            && fresh.deployment_digest == old.deployment_digest
+            && fresh.guest_digest == old.guest_digest
+            && fresh.profile_digest == old.profile_digest
+            && fresh.authority_digest == old.authority_digest
+            && fresh.measured == old.measured
+            && fresh.debug == old.debug
+    }
 }
 
 pub(super) fn denied() -> ActrError {
     ActrError::PermissionDenied("no live authorization for this RPC".into())
 }
 
+fn valid_admission_id(bytes: &[u8]) -> bool {
+    bytes.len() == 16 && bytes.iter().any(|b| *b != 0)
+}
+
 impl State {
-    fn deadline(&self, claims: &Claims, now: u64) -> ActrResult<u64> {
-        let admission = self.admission.as_ref().ok_or_else(denied)?;
+    fn current_open(&self, now: u64) -> ActrResult<(&Admission, u64)> {
+        let current = self.admission.as_ref().ok_or_else(denied)?;
         let report = self.report_deadline.ok_or_else(denied)?;
-        if self.closed
-            || report <= now
+        if self.closed || report <= now {
+            return Err(denied());
+        }
+        Ok((current, report))
+    }
+
+    fn admit_deadline(&self, claims: &Claims, now: u64) -> ActrResult<u64> {
+        let (current, report) = self.current_open(now)?;
+        if claims.admission.as_slice() != current.id.as_slice()
             || claims.not_after_ms <= now
             || claims.issued_at_ms == 0
             || claims.issued_at_ms >= claims.not_after_ms
             || !claims.measured
-            || claims.instance != admission.instance.to_string()
-            || claims.admission.as_slice() != admission.id.as_slice()
-            || claims.launch_digest.as_slice() != admission.launch_digest.as_slice()
-            || claims.lease_generation != admission.lease_generation
+            || claims.instance != current.instance.to_string()
+            || claims.launch_digest.as_slice() != current.launch_digest.as_slice()
+            || claims.lease_generation != current.lease_generation
+        {
+            return Err(denied());
+        }
+        Ok(report.min(claims.not_after_ms))
+    }
+
+    fn host_call_deadline(&self, claims: &Claims, now: u64) -> ActrResult<u64> {
+        let (current, report) = self.current_open(now)?;
+        if !valid_admission_id(&claims.admission)
+            || claims.not_after_ms <= now
+            || claims.issued_at_ms == 0
+            || claims.issued_at_ms >= claims.not_after_ms
+            || !claims.measured
+            || claims.instance != current.instance.to_string()
+            || claims.launch_digest.as_slice() != current.launch_digest.as_slice()
+            || claims.lease_generation != current.lease_generation
         {
             return Err(denied());
         }
@@ -111,7 +153,6 @@ impl SessionGate {
             id,
             lease_generation,
         });
-        self.changed.send_replace(());
         Ok(())
     }
 
@@ -130,7 +171,6 @@ impl SessionGate {
         }
         if state.report_deadline != Some(deadline_ms) {
             state.report_deadline = Some(deadline_ms);
-            self.changed.send_replace(());
         }
         Ok(())
     }
@@ -141,12 +181,32 @@ impl SessionGate {
         if !state.closed {
             state.closed = true;
             state.admission = None;
-            self.changed.send_replace(());
+            self.revoked.cancel();
         }
         Ok(())
     }
 
-    /// The caller must first authenticate `claims` against the actual channel.
+    pub(super) fn is_closed(&self) -> bool {
+        match self.state.lock() {
+            Ok(state) => state.closed,
+            Err(_) => true,
+        }
+    }
+
+    pub(super) fn revoked(&self) -> CancellationToken {
+        self.revoked.clone()
+    }
+
+    /// Whether the gate is currently open for admitting new work (not closed,
+    /// with live current admission and verifier report).
+    pub(super) fn can_admit(&self, now: u64) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.current_open(now).is_ok())
+    }
+
+    /// Admit new work. The caller must first authenticate `claims` against the
+    /// actual channel.
     pub(super) fn begin(&self, env: &RpcEnvelope, claims: &Claims) -> ActrResult<Permit> {
         let direction_valid = (env.direction == Some(Direction::Request as i32)
             && env.timeout_ms > 0)
@@ -160,32 +220,21 @@ impl SessionGate {
             return Err(denied());
         }
         let state = self.state.lock().map_err(|_| denied())?;
-        state.deadline(claims, now_ms())?;
-        // Subscribe while holding the state lock so a concurrent update cannot
-        // land between the check and registration for change notifications.
+        state.admit_deadline(claims, now_ms())?;
         Ok(Permit {
             claims: claims.clone(),
-            changed: self.changed.subscribe(),
         })
     }
 
-    /// Recheck the authority on every wait and at return. A newly verified
-    /// channel proof may extend its own lifetime, but not change its scope.
-    pub(super) fn check(&self, permit: &mut Permit, claims: &Claims) -> ActrResult<u64> {
+    /// Recheck authority before making or returning a Host call (or before
+    /// committing a queued invocation to the Guest). Preserves the invocation's
+    /// stable execution scope while tolerating valid `RuntimeAdmission`
+    /// rotation (`A -> B`) on the same instance, launch, and lease.
+    pub(super) fn check_host_call(&self, permit: &mut Permit, claims: &Claims) -> ActrResult<u64> {
         let old = &permit.claims;
         if old != claims
-            && (claims.instance != old.instance
-                || claims.admission != old.admission
-                || claims.launch_digest != old.launch_digest
-                || claims.lease_generation != old.lease_generation
-                || claims.deployment_digest != old.deployment_digest
-                || claims.guest_digest != old.guest_digest
-                || claims.profile_digest != old.profile_digest
-                || claims.authority_digest != old.authority_digest
-                || claims.measured != old.measured
-                || claims.debug != old.debug
-                || claims.issued_at_ms <= old.issued_at_ms
-                || claims.issued_at_ms > old.not_after_ms
+            && (!permit.matches_stable_scope(claims)
+                || claims.issued_at_ms < old.issued_at_ms
                 || claims.not_after_ms < old.not_after_ms)
         {
             return Err(denied());
@@ -194,7 +243,7 @@ impl SessionGate {
             .state
             .lock()
             .map_err(|_| denied())?
-            .deadline(claims, now_ms())?;
+            .host_call_deadline(claims, now_ms())?;
         permit.claims = claims.clone();
         Ok(deadline)
     }
@@ -268,14 +317,21 @@ mod tests {
         assert!(gate.begin(&env, &claims).is_err());
         gate.set_report_deadline(now + 25_000).unwrap();
         let mut permit = gate.begin(&env, &claims).unwrap();
-        assert_eq!(gate.check(&mut permit, &claims).unwrap(), now + 4_000);
+        assert_eq!(
+            gate.check_host_call(&mut permit, &claims).unwrap(),
+            now + 4_000
+        );
+
+        let mut wrong_admission = claims.clone();
+        wrong_admission.admission = vec![8; 16];
+        assert!(gate.begin(&env, &wrong_admission).is_err());
 
         let mut variants = Vec::new();
         let mut changed = claims.clone();
         changed.instance = Uuid::from_u128(2).to_string();
         variants.push(changed);
         let mut changed = claims.clone();
-        changed.admission = vec![8; 16];
+        changed.admission = vec![0; 16];
         variants.push(changed);
         let mut changed = claims.clone();
         changed.launch_digest = vec![8; 32];
@@ -300,7 +356,7 @@ mod tests {
         variants.push(changed);
         for changed in variants {
             assert!(gate.begin(&env, &changed).is_err());
-            assert!(gate.check(&mut permit, &changed).is_err());
+            assert!(gate.check_host_call(&mut permit, &changed).is_err());
         }
 
         // Long-lived claims are accepted and bounded by the current report deadline.
@@ -308,7 +364,7 @@ mod tests {
         long_lived.not_after_ms = now + 3_600_000;
         let mut long_permit = gate.begin(&env, &long_lived).unwrap();
         assert_eq!(
-            gate.check(&mut long_permit, &long_lived).unwrap(),
+            gate.check_host_call(&mut long_permit, &long_lived).unwrap(),
             now + 25_000
         );
 
@@ -327,12 +383,15 @@ mod tests {
         }
 
         let state = gate.state.lock().unwrap();
-        assert!(state.deadline(&claims, now + 4_000).is_err());
+        assert!(state.admit_deadline(&claims, now + 4_000).is_err());
         let mut later = claims.clone();
         later.issued_at_ms = now + 22_000;
         later.not_after_ms = now + 26_000;
-        assert_eq!(state.deadline(&later, now + 24_999).unwrap(), now + 25_000);
-        assert!(state.deadline(&later, now + 25_000).is_err());
+        assert_eq!(
+            state.admit_deadline(&later, now + 24_999).unwrap(),
+            now + 25_000
+        );
+        assert!(state.admit_deadline(&later, now + 25_000).is_err());
     }
 
     #[test]
@@ -348,23 +407,39 @@ mod tests {
         renewed.issued_at_ms = now;
         renewed.not_after_ms = now + 4_500;
         renewed.request_digest = vec![7; 32];
-        assert_eq!(gate.check(&mut permit, &renewed).unwrap(), now + 4_500);
-        assert!(gate.check(&mut permit, &claims).is_err());
+        assert_eq!(
+            gate.check_host_call(&mut permit, &renewed).unwrap(),
+            now + 4_500
+        );
+        assert!(gate.check_host_call(&mut permit, &claims).is_err());
 
-        let mut changed = renewed.clone();
+        // Host calls may advance across a long compute gap and rotated admission
+        // IDs while preserving the exact instance, launch, lease, and digests.
+        let mut rotated = renewed.clone();
+        rotated.admission = vec![5; 16];
+        rotated.issued_at_ms = now + 500;
+        rotated.not_after_ms = now + 5_000;
+        assert_eq!(
+            gate.check_host_call(&mut permit, &rotated).unwrap(),
+            now + 5_000
+        );
+
+        let mut changed = rotated.clone();
         changed.issued_at_ms += 1;
         changed.not_after_ms += 1;
         changed.debug = !changed.debug;
-        assert!(gate.check(&mut permit, &changed).is_err());
-        changed = renewed.clone();
+        assert!(gate.check_host_call(&mut permit, &changed).is_err());
+        changed = rotated.clone();
         changed.issued_at_ms += 1;
         changed.not_after_ms += 1;
         changed.authority_digest = vec![10; 32];
-        assert!(gate.check(&mut permit, &changed).is_err());
-        changed = renewed.clone();
-        changed.issued_at_ms = renewed.not_after_ms + 1;
-        changed.not_after_ms = renewed.not_after_ms + 2;
-        assert!(gate.check(&mut permit, &changed).is_err());
+        assert!(gate.check_host_call(&mut permit, &changed).is_err());
+        changed = rotated.clone();
+        changed.issued_at_ms = rotated.issued_at_ms - 1;
+        assert!(gate.check_host_call(&mut permit, &changed).is_err());
+        changed = rotated.clone();
+        changed.not_after_ms = rotated.not_after_ms - 1;
+        assert!(gate.check_host_call(&mut permit, &changed).is_err());
     }
 
     #[test]
@@ -372,6 +447,7 @@ mod tests {
         let gate = SessionGate::default();
         let now = now_ms();
         let (instance, claims, env) = fixture(now);
+        let revoked = gate.revoked();
         gate.admit(instance, [3; 32], [2; 16], 4).unwrap();
         // Cannot replace an established startup-once admission.
         assert!(gate.admit(instance, [3; 32], [5; 16], 4).is_err());
@@ -380,23 +456,68 @@ mod tests {
         gate.set_report_deadline(now + 25_000).unwrap();
         assert!(gate.set_report_deadline(now + 24_000).is_err());
         let mut permit = gate.begin(&env, &claims).unwrap();
-        assert_eq!(gate.check(&mut permit, &claims).unwrap(), now + 4_000);
+        assert_eq!(
+            gate.check_host_call(&mut permit, &claims).unwrap(),
+            now + 4_000
+        );
+        assert!(!revoked.is_cancelled());
 
-        // Simulated report outage: in-flight check and new RPCs fail closed while expired,
-        // then recover automatically on a fresh report.
+        // Simulated report outage: in-flight host calls and new RPCs fail closed while expired,
+        // without revoking the gate, then recover automatically on a fresh report.
         gate.state.lock().unwrap().report_deadline = Some(now);
-        assert!(gate.check(&mut permit, &claims).is_err());
+        assert!(!revoked.is_cancelled());
+        assert!(!gate.is_closed());
+        assert!(gate.check_host_call(&mut permit, &claims).is_err());
         assert!(gate.begin(&env, &claims).is_err());
         assert!(gate.set_report_deadline(now - 1).is_err());
         gate.set_report_deadline(now + 30_000).unwrap();
+        assert!(!revoked.is_cancelled());
         let mut recovered = gate.begin(&env, &claims).unwrap();
-        assert_eq!(gate.check(&mut recovered, &claims).unwrap(), now + 4_000);
+        assert_eq!(
+            gate.check_host_call(&mut recovered, &claims).unwrap(),
+            now + 4_000
+        );
 
         // Explicit close permanently revokes the gate.
         gate.close().unwrap();
         gate.close().unwrap();
+        assert!(gate.is_closed());
+        assert!(revoked.is_cancelled());
+        assert!(gate.check_host_call(&mut permit, &claims).is_err());
+        assert!(gate.check_host_call(&mut recovered, &claims).is_err());
         assert!(gate.admit(instance, [3; 32], [6; 16], 4).is_err());
         assert!(gate.set_report_deadline(now + 60_000).is_err());
         assert!(gate.begin(&env, &claims).is_err());
+    }
+
+    #[test]
+    fn can_admit_and_revoked_distinguish_expiry_from_explicit_close() {
+        let gate = SessionGate::default();
+        let now = now_ms();
+        let (instance, _, _) = fixture(now);
+        assert!(!gate.can_admit(now));
+        assert!(!gate.is_closed());
+
+        gate.admit(instance, [3; 32], [2; 16], 4).unwrap();
+        assert!(!gate.can_admit(now));
+
+        gate.set_report_deadline(now + 20_000).unwrap();
+        assert!(gate.can_admit(now));
+        assert!(gate.can_admit(now + 19_999));
+        assert!(!gate.can_admit(now + 20_000));
+        assert!(!gate.is_closed());
+        assert!(!gate.revoked().is_cancelled());
+
+        gate.set_report_deadline(now + 35_000).unwrap();
+        assert!(gate.can_admit(now));
+        assert!(gate.can_admit(now + 34_999));
+        assert!(!gate.can_admit(now + 35_000));
+        assert!(!gate.is_closed());
+        assert!(!gate.revoked().is_cancelled());
+
+        gate.close().unwrap();
+        assert!(!gate.can_admit(now));
+        assert!(gate.is_closed());
+        assert!(gate.revoked().is_cancelled());
     }
 }

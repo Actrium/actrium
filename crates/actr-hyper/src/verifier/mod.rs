@@ -23,7 +23,9 @@ mod rpc_gate;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub(crate) use rpc_gate::measured_inbound;
-pub(crate) use rpc_gate::{InboundPermit, OutboundPermit, RpcAuthContext, RpcAuthority, dispatch};
+pub(crate) use rpc_gate::{
+    InboundPermit, LiveChannelResolver, OutboundPermit, RpcAuthContext, RpcAuthority, dispatch,
+};
 mod possession;
 mod view;
 pub use facts::{
@@ -417,10 +419,35 @@ impl Client {
     }
 
     #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn report_state(
+        &self,
+        actor: &str,
+        generation: u64,
+    ) -> crate::actr_ref::VerifierState {
+        let Ok(report) = self.last_report.lock() else {
+            return crate::actr_ref::VerifierState::Invalid;
+        };
+        let Some((id, expires, issued_generation)) = report.as_ref() else {
+            return crate::actr_ref::VerifierState::Transient;
+        };
+        let now = now_ms();
+        if id != actor || now >= *expires || generation < *issued_generation {
+            return crate::actr_ref::VerifierState::Invalid;
+        }
+        if generation > *issued_generation {
+            return crate::actr_ref::VerifierState::Transient;
+        }
+        crate::actr_ref::VerifierState::Active(*expires)
+    }
+
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn report_deadline(&self, actor: &str, generation: u64) -> Option<u64> {
-        let report = self.last_report.lock().ok()?;
-        let (id, expires, issued_generation) = report.as_ref()?;
-        (id == actor && generation == *issued_generation && now_ms() < *expires).then_some(*expires)
+        match self.report_state(actor, generation) {
+            crate::actr_ref::VerifierState::Active(expires) => Some(expires),
+            crate::actr_ref::VerifierState::Transient | crate::actr_ref::VerifierState::Invalid => {
+                None
+            }
+        }
     }
 
     fn check_current(&self, state: &ActrStateRef, issued: u64) -> Result<(), VerifierError> {
@@ -797,5 +824,51 @@ mod tests {
                 .code(),
             "UNAUTHENTICATED"
         );
+    }
+
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn report_state_classifies_pending_active_rebound_and_invalid_states() {
+        use crate::actr_ref::VerifierState;
+
+        let key = ed25519_dalek::SigningKey::from_bytes(&[17; 32]).verifying_key();
+        let binding = VerifierBinding {
+            config: RealmVerifier {
+                url: "https://example.test/verifier".into(),
+                public_key: hex::encode(key.as_bytes()),
+                policy_digest: hex::encode([3; 32]),
+            },
+            profile_sequence: 1,
+            allow_unbound_streams: false,
+        };
+        let client = Client::new(binding).unwrap();
+        let actor = "1.service@example.test";
+        let now = now_ms();
+
+        // No report yet -> Transient.
+        assert_eq!(client.report_state(actor, 1), VerifierState::Transient);
+
+        // Fresh report matching actor and generation -> Active(expires).
+        let expires = now + 60_000;
+        *client.last_report.lock().unwrap() = Some((actor.to_owned(), expires, 2));
+        assert_eq!(
+            client.report_state(actor, 2),
+            VerifierState::Active(expires)
+        );
+
+        // Advanced generation while previous report is still unexpired -> Transient.
+        assert_eq!(client.report_state(actor, 3), VerifierState::Transient);
+
+        // Regressed generation or mismatched actor -> Invalid.
+        assert_eq!(client.report_state(actor, 1), VerifierState::Invalid);
+        assert_eq!(
+            client.report_state("2.other@example.test", 2),
+            VerifierState::Invalid
+        );
+
+        // Expired report -> Invalid (even if generation advanced).
+        *client.last_report.lock().unwrap() = Some((actor.to_owned(), now, 2));
+        assert_eq!(client.report_state(actor, 2), VerifierState::Invalid);
+        assert_eq!(client.report_state(actor, 3), VerifierState::Invalid);
     }
 }

@@ -168,7 +168,7 @@ struct PrivacySettingsView: View {
 
     @MainActor
     private func clearPackageCache() {
-        guard let appDelegate = NSApplication.shared.delegate as? AppDelegate else { return }
+        guard let appDelegate = AppDelegate.shared else { return }
         isClearingPackageCache = true
         let protectedDigests = appDelegate.protectedPackageDigests()
         Task { @MainActor in

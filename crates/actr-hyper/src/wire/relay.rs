@@ -63,6 +63,25 @@ const OUTGOING_QUEUE_SLOTS: usize = 128;
 const CLOSE_QUEUE_SLOTS: usize = 512;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Remaining certificate lifetime at which the WSS relay socket exits its read
+/// loop so the reconnect loop opens a freshly authenticated socket.
+pub(crate) const RELAY_SOCKET_ROTATION_MARGIN_SECS: u64 = 30;
+/// Maximum remaining certificate lifetime at which WebRTC initiates proactive
+/// channel credential rotation (`channel_rotation_delay`).
+pub(crate) const WEBRTC_CHANNEL_ROTATION_MARGIN_SECS: u64 = 60;
+/// Minimum remaining lifetime required to reuse a cached relay / Actr channel
+/// certificate in [`RelayClient::certified_identity`]. Must stay strictly
+/// greater than both transport rotation margins so a rotating connection always
+/// receives a newly minted certificate instead of re-entering rotation with the
+/// expiring cached certificate.
+pub(crate) const CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS: u64 = 90;
+
+const _: () = {
+    assert!(CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS > WEBRTC_CHANNEL_ROTATION_MARGIN_SECS);
+    assert!(WEBRTC_CHANNEL_ROTATION_MARGIN_SECS > RELAY_SOCKET_ROTATION_MARGIN_SECS);
+    assert!(CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS < actr_relay_security::CERTIFICATE_TTL);
+};
 const MAX_DESIRED_PEERS: usize = 1024;
 
 static RUNTIME_INSTANCE_ID: OnceLock<String> = OnceLock::new();
@@ -1083,7 +1102,11 @@ impl RelayClient {
                 _ = identity_check.tick() => {
                     let current = self.session.snapshot().await;
                     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-                    if identity.expires_at.min(transport.actr_identity.expires_at()) <= now_secs() + 30 { break Ok(()); }
+                    if identity.expires_at.min(transport.actr_identity.expires_at())
+                        <= now_secs() + RELAY_SOCKET_ROTATION_MARGIN_SECS
+                    {
+                        break Ok(());
+                    }
                     let expired: Vec<_> = self.channels.read().await.iter().filter_map(|(id, entry)| {
                         let expired = if *entry.ready.borrow() {
                             !entry.conn.secure_cell().is_io_sendable()
@@ -1889,7 +1912,8 @@ impl RelayClient {
                 .await
                 .as_ref()
                 .filter(|identity| {
-                    identity.endpoint == endpoint && identity.expires_at > now_secs() + 30
+                    identity.endpoint == endpoint
+                        && identity.expires_at > now_secs() + CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS
                 })
                 .cloned()
             {
@@ -1901,7 +1925,8 @@ impl RelayClient {
                     .filter(|actr| {
                         actr.claims().actr_credential_digest == credential_digest
                             && actr.claims().actr_state_digest == state_digest
-                            && actr.expires_at() > now_secs() + 30
+                            && actr.expires_at()
+                                > now_secs() + CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS
                     })
                     .cloned()
                 {

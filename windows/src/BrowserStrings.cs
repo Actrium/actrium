@@ -33,17 +33,14 @@ internal static class BrowserStrings
 
             ["tab.loadingTitleFormat"] = "{0} ...",
 
-            // Toolbar (glyph buttons carry tooltips, not captions; the
-            // reload button's tooltip flips with the loading state and the
-            // bookmark star with the bookmarked state)
+            // Toolbar glyph buttons carry tooltips instead of captions.
             ["toolbar.tooltip.newTab"] = "New tab (Ctrl+T)",
             ["toolbar.tooltip.closeTab"] = "Close tab (Ctrl+W)",
             ["toolbar.tooltip.back"] = "Go back (Alt+Left)",
             ["toolbar.tooltip.forward"] = "Go forward (Alt+Right)",
             ["toolbar.tooltip.reload"] = "Reload (Ctrl+R)",
-            ["toolbar.tooltip.stop"] = "Stop loading (Esc)",
-            ["toolbar.tooltip.bookmark"] = "Bookmark this page (Ctrl+D)",
-            ["toolbar.tooltip.removeBookmark"] = "Remove bookmark (Ctrl+D)",
+            ["toolbar.tooltip.bookmark"] = "Add this page to Favorites (Ctrl+D)",
+            ["toolbar.tooltip.removeBookmark"] = "Remove from Favorites (Ctrl+D)",
             ["toolbar.tooltip.tabOverview"] = "Tab overview (Ctrl+Shift+A)",
             ["toolbar.tooltip.menu"] = "Menu (Alt+E)",
             ["toolbar.address"] = "Address",
@@ -74,8 +71,9 @@ internal static class BrowserStrings
             ["menu.findNext"] = "Find Ne&xt",
             ["menu.findPrevious"] = "Find Pre&vious",
             ["menu.showHistory"] = "H&istory",
-            ["menu.bookmarkPage"] = "Book&mark This Page",
-            ["menu.showBookmarks"] = "Show Bookmark&s",
+            ["menu.bookmarkPage"] = "Add to Fa&vorites",
+            ["menu.removeFavorite"] = "Remo&ve from Favorites",
+            ["menu.showBookmarks"] = "F&avorites",
             ["menu.page"] = "Pa&ge",
             ["menu.openFile"] = "&Open File",
             ["menu.copyAddress"] = "Copy Page &Address",
@@ -122,11 +120,11 @@ internal static class BrowserStrings
             ["status.privateWindowUnavailable"] = "Private window management is unavailable",
             ["status.tabDuplicated"] = "Duplicated tab",
 
-            // Bookmarks and history
-            ["status.pageNotBookmarkable"] = "This page cannot be bookmarked",
-            ["status.bookmarkAdded"] = "Page bookmarked",
-            ["status.bookmarkRemoved"] = "Bookmark removed",
-            ["status.bookmarkUpdateFailed"] = "Bookmark update failed",
+            // Favorites and history
+            ["status.pageNotBookmarkable"] = "This page can't be added to Favorites",
+            ["status.bookmarkAdded"] = "Added to Favorites",
+            ["status.bookmarkRemoved"] = "Removed from Favorites",
+            ["status.bookmarkUpdateFailed"] = "Couldn't update Favorites",
             ["status.historyEntryRemoved"] = "History entry removed",
 
             // Settings

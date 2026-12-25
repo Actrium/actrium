@@ -12,7 +12,7 @@ use crate::request_scope::RequestScope;
 use crate::transport::DATA_CHUNK_SEND_TIMEOUT;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::transport::correlation::{CompleteOutcome, RpcCorrelation};
-use crate::transport::correlation::{PendingRequestsMap, PendingRpc};
+use crate::transport::correlation::{PendingRequestsMap, PendingRpc, PinRefresh};
 use crate::transport::secure_channel::RpcPin;
 use crate::transport::{
     ConnType, DeliveryProgress, DeliveryProgressCell, Dest, DestTransport, DestTransportRef,
@@ -151,6 +151,7 @@ struct RpcRoute {
     conn_type: ConnType,
     payload_type: PayloadType,
     pin: RpcPin,
+    authorized: bool,
 }
 
 /// Hard limits for readiness waiters.  These are deliberately conservative:
@@ -998,7 +999,11 @@ impl PeerGate {
         })
     }
 
-    async fn rpc_route_is_current(&self, target: &ActrId, route: &RpcRoute) -> ActrResult<()> {
+    async fn rpc_route_current_channel(
+        &self,
+        target: &ActrId,
+        route: &RpcRoute,
+    ) -> ActrResult<Arc<VerifiedPeerContext>> {
         let remaining = route
             .pin
             .not_after_ms
@@ -1006,7 +1011,7 @@ impl PeerGate {
             .filter(|remaining| *remaining > 0)
             .ok_or_else(|| ActrError::PermissionDenied("RPC authorization expired".into()))?;
         let dest = Self::actr_id_to_dest(target);
-        crate::timer::timeout(
+        let live_channel = crate::timer::timeout(
             crate::timer::ids::PEER_RPC_AUTHORIZATION_EXPIRY,
             Duration::from_millis(remaining.min(86_400_000)),
             async {
@@ -1020,22 +1025,33 @@ impl PeerGate {
                 let selected = current
                     .verified_rpc_context(route.payload_type, Some(route.conn_type))
                     .await;
+                let Some((_, context)) = selected else {
+                    return Err(ActrError::PermissionDenied(
+                        "RPC channel or runtime instance changed".into(),
+                    ));
+                };
                 if !Arc::ptr_eq(&current, &route.transport)
-                    || selected
-                        .as_ref()
-                        .is_none_or(|(_, context)| **context != *route.pin.channel)
+                    || !context.is_same_or_in_channel_rotation_of(&route.pin.channel)
                 {
                     return Err(ActrError::PermissionDenied(
                         "RPC channel or runtime instance changed".into(),
                     ));
                 }
-                Ok(())
+                Ok(context)
             },
         )
         .await
         .map_err(|_| ActrError::PermissionDenied("RPC authorization expired".into()))??;
-        Self::checked_rpc_pin(route.pin.channel.clone(), route.pin.not_after_ms)?;
-        Ok(())
+        // Validate the existing deadline against the live (possibly rotated)
+        // channel credential expiry.
+        Self::checked_rpc_pin(live_channel.clone(), route.pin.not_after_ms)?;
+        Ok(live_channel)
+    }
+
+    async fn rpc_route_is_current(&self, target: &ActrId, route: &RpcRoute) -> ActrResult<()> {
+        self.rpc_route_current_channel(target, route)
+            .await
+            .map(|_| ())
     }
 
     /// Resolve the physical channel before authorization. The returned pin is
@@ -1070,15 +1086,21 @@ impl PeerGate {
         };
         transport.wait_for_rpc_payload_lane(payload_type).await?;
         let selected = if let Some(expected) = expected.as_ref() {
+            let expected_unexpired = expected
+                .peer_credential_expires_at_epoch_secs
+                .saturating_mul(1_000)
+                > actr_protocol::verifier::now_ms();
             let mut matched = None;
-            for conn_type in [ConnType::WebRTC, ConnType::WebSocket] {
-                if let Some((kind, context)) = transport
-                    .verified_rpc_context(payload_type, Some(conn_type))
-                    .await
-                    && *context == **expected
-                {
-                    matched = Some((kind, context));
-                    break;
+            if expected_unexpired {
+                for conn_type in [ConnType::WebRTC, ConnType::WebSocket] {
+                    if let Some((kind, context)) = transport
+                        .verified_rpc_context(payload_type, Some(conn_type))
+                        .await
+                        && context.is_same_or_in_channel_rotation_of(expected)
+                    {
+                        matched = Some((kind, context));
+                        break;
+                    }
                 }
             }
             matched
@@ -1123,6 +1145,7 @@ impl PeerGate {
             conn_type,
             payload_type,
             pin,
+            authorized: needs_auth,
         };
         self.rpc_route_is_current(target, &route).await?;
         Ok(Some(route))
@@ -1132,19 +1155,44 @@ impl PeerGate {
         &self,
         target: &ActrId,
         pending: PendingRpc<ActrId>,
-        route: RpcRoute,
+        mut route: RpcRoute,
     ) -> ActrResult<Bytes> {
+        let renewal = pending.pin_handle();
         let mut dest_state = self.transport_manager.watch_dest_state();
         let mut transports_rev = self.transport_manager.watch_transports_revision();
         let mut response = Box::pin(pending.recv());
         loop {
-            self.rpc_route_is_current(target, &route).await?;
+            let live_channel = self.rpc_route_current_channel(target, &route).await?;
+            if *live_channel != *route.pin.channel {
+                let expiry = if route.authorized {
+                    route.pin.not_after_ms
+                } else {
+                    live_channel
+                        .peer_credential_expires_at_epoch_secs
+                        .saturating_mul(1_000)
+                };
+                let pin = Self::checked_rpc_pin(live_channel, expiry)?;
+                match renewal.refresh(pin.clone()) {
+                    PinRefresh::Updated => route.pin = pin,
+                    PinRefresh::Completed => {
+                        let result = response.await;
+                        self.rpc_route_is_current(target, &route).await?;
+                        return result;
+                    }
+                    PinRefresh::Rejected => {
+                        return Err(ActrError::PermissionDenied(
+                            "RPC authorization changed or expired during channel rotation".into(),
+                        ));
+                    }
+                }
+            }
             let remaining = route
                 .pin
                 .not_after_ms
                 .checked_sub(Self::now_ms()?)
                 .filter(|remaining| *remaining > 0)
                 .ok_or_else(|| ActrError::PermissionDenied("RPC authorization expired".into()))?;
+            let delay = Duration::from_millis((remaining / 2).clamp(1, 1_000));
             tokio::select! {
                 biased;
                 result = &mut response => {
@@ -1163,7 +1211,7 @@ impl PeerGate {
                 }
                 _ = crate::timer::sleep(
                     crate::timer::ids::PEER_RPC_AUTHORIZATION_EXPIRY,
-                    Duration::from_millis(remaining.min(86_400_000)),
+                    delay,
                 ) => {}
             }
         }
@@ -1808,7 +1856,7 @@ impl PeerGate {
         envelope: RpcEnvelope,
         deadline: RpcDeadline,
     ) -> ActrResult<Bytes> {
-        self.send_request_until(target, payload_type, envelope, deadline, None)
+        self.send_request_until(target, payload_type, envelope, deadline, None, None)
             .await
     }
 
@@ -1818,6 +1866,20 @@ impl PeerGate {
         envelope: RpcEnvelope,
         deadline: RpcDeadline,
         channel: Arc<crate::transport::VerifiedPeerContext>,
+    ) -> ActrResult<Bytes> {
+        self.send_request_on_verified_channel_with_on_submitted(
+            target, envelope, deadline, channel, None,
+        )
+        .await
+    }
+
+    pub(crate) async fn send_request_on_verified_channel_with_on_submitted(
+        &self,
+        target: &ActrId,
+        envelope: RpcEnvelope,
+        deadline: RpcDeadline,
+        channel: Arc<crate::transport::VerifiedPeerContext>,
+        on_submitted: Option<Box<dyn FnOnce() + Send>>,
     ) -> ActrResult<Bytes> {
         let signed_channel = envelope
             .metadata
@@ -1836,6 +1898,7 @@ impl PeerGate {
             envelope,
             deadline,
             Some(channel),
+            on_submitted,
         )
         .await
     }
@@ -1847,6 +1910,7 @@ impl PeerGate {
         envelope: RpcEnvelope,
         deadline: RpcDeadline,
         expected_channel: Option<Arc<crate::transport::VerifiedPeerContext>>,
+        mut on_submitted: Option<Box<dyn FnOnce() + Send>>,
     ) -> ActrResult<Bytes> {
         deadline.ensure_remaining()?;
         let envelope = Self::stamp_envelope_direction(envelope, Direction::Request);
@@ -1909,6 +1973,9 @@ impl PeerGate {
                         request_id = %request_id,
                         "pending RPC was completed while the physical send was resolving"
                     );
+                }
+                if let Some(done) = on_submitted.take() {
+                    done();
                 }
                 tracing::debug!("Sent request to {:?}", target);
 

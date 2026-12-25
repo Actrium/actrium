@@ -154,7 +154,7 @@ struct PhoneTabListView: View {
                         Button {
                             bookmarkAllTabs()
                         } label: {
-                            Label("Bookmark All Tabs", systemImage: "star")
+                            Label("Add All Tabs to Favorites", systemImage: "star")
                         }
 
                         Divider()

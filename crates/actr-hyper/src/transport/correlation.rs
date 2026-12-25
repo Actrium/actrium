@@ -50,25 +50,30 @@ struct Entry<M> {
 
 impl<M> Entry<M> {
     fn accepts_response(&self, ingress: Option<&VerifiedPeerContext>) -> bool {
-        self.expected_pin
-            .as_ref()
-            .is_none_or(|pin| Some(pin.channel.as_ref()) == ingress && pin_is_live(pin))
+        self.expected_pin.as_ref().is_none_or(|pin| {
+            ingress.is_some_and(|ing| ing.is_same_or_in_channel_rotation_of(&pin.channel))
+                && pin_is_live_with(pin, ingress)
+        })
     }
 }
 
 fn pin_is_live(pin: &RpcPin) -> bool {
+    pin_is_live_with(pin, None)
+}
+
+fn pin_is_live_with(pin: &RpcPin, live_ingress: Option<&VerifiedPeerContext>) -> bool {
+    let credential_expires_secs = live_ingress
+        .filter(|live| live.is_same_or_in_channel_rotation_of(&pin.channel))
+        .map_or(pin.channel.peer_credential_expires_at_epoch_secs, |live| {
+            live.peer_credential_expires_at_epoch_secs
+        });
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
         .is_some_and(|wall| {
             let now = wall.max(actr_protocol::verifier::now_ms());
-            now < pin.not_after_ms
-                && now
-                    < pin
-                        .channel
-                        .peer_credential_expires_at_epoch_secs
-                        .saturating_mul(1_000)
+            now < pin.not_after_ms && now < credential_expires_secs.saturating_mul(1_000)
         })
 }
 
@@ -422,7 +427,51 @@ pub(crate) struct PendingRpc<M> {
     registration: Arc<()>,
 }
 
+/// A renewal can update only the exact pending registration which requested it.
+pub(crate) struct PendingPinHandle<M> {
+    map: PendingMap<M>,
+    request_id: String,
+    registration: Arc<()>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PinRefresh {
+    Updated,
+    Completed,
+    Rejected,
+}
+
+impl<M> PendingPinHandle<M> {
+    pub(crate) fn refresh(&self, new_pin: RpcPin) -> PinRefresh {
+        let mut map = lock_ignore_poison(&self.map);
+        let Some(entry) = map.get_mut(&self.request_id) else {
+            return PinRefresh::Completed;
+        };
+        if !Arc::ptr_eq(&entry.registration, &self.registration)
+            || !entry.expected_pin.as_ref().is_some_and(|old_pin| {
+                new_pin
+                    .channel
+                    .is_same_or_in_channel_rotation_of(&old_pin.channel)
+                    && pin_is_live_with(old_pin, Some(&new_pin.channel))
+            })
+            || !pin_is_live(&new_pin)
+        {
+            return PinRefresh::Rejected;
+        }
+        entry.expected_pin = Some(new_pin);
+        PinRefresh::Updated
+    }
+}
+
 impl<M> PendingRpc<M> {
+    pub(crate) fn pin_handle(&self) -> PendingPinHandle<M> {
+        PendingPinHandle {
+            map: self.map.clone(),
+            request_id: self.request_id.clone(),
+            registration: self.registration.clone(),
+        }
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn request_id(&self) -> &str {
         &self.request_id
@@ -515,12 +564,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expired_pin_cannot_accept_a_response() {
+    async fn expired_pin_cannot_accept_a_response_or_be_revived() {
         let correlation = RpcCorrelation::new();
         let mut expired = future_pin(1);
         expired.not_after_ms = 1;
-        let _pending = correlation.register_on_pin("expired", (), Some(expired));
+        let pending = correlation.register_on_pin("expired", (), Some(expired));
+        let renewal = pending.pin_handle();
         let fresh = future_pin(1);
+        assert_eq!(renewal.refresh(fresh.clone()), PinRefresh::Rejected);
         let response = RpcEnvelope {
             request_id: "expired".into(),
             payload: Some(Bytes::from_static(b"must-not-arrive")),
@@ -539,6 +590,93 @@ mod tests {
             CompleteOutcome::Orphan
         );
         assert_eq!(correlation.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn renewal_is_bound_to_its_channel_and_registration() {
+        let correlation = RpcCorrelation::new();
+        let pin = future_pin(1);
+        let first = correlation.register_on_pin("same-id", (), Some(pin.clone()));
+        let old_renewal = first.pin_handle();
+        assert_eq!(old_renewal.refresh(future_pin(2)), PinRefresh::Rejected);
+        assert_eq!(old_renewal.refresh(pin.clone()), PinRefresh::Updated);
+
+        let replacement = correlation.register_on_pin("same-id", (), Some(pin.clone()));
+        assert_eq!(old_renewal.refresh(pin.clone()), PinRefresh::Rejected);
+        drop(first);
+        assert_eq!(correlation.len(), 1);
+        let response = RpcEnvelope {
+            request_id: "same-id".into(),
+            payload: Some(Bytes::from_static(b"response")),
+            ..Default::default()
+        };
+        assert_eq!(
+            correlation
+                .complete_from_envelope_matching(
+                    response,
+                    None,
+                    Some(pin.channel),
+                    |_| true,
+                    String::new
+                )
+                .await,
+            CompleteOutcome::Completed
+        );
+        assert_eq!(
+            replacement.recv().await.unwrap(),
+            Bytes::from_static(b"response")
+        );
+    }
+
+    #[tokio::test]
+    async fn renewal_accepts_in_channel_rotation_and_rejects_unrelated_channel() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let mut initial = crate::transport::secure_channel::test_context(1);
+        initial.channel_id = "rtc:gen-1".into();
+        let cell = crate::transport::SecureCell::new_verified(initial.clone());
+
+        let mut rotated = initial.clone();
+        rotated.channel_generation = 2;
+        rotated.channel_id = "rtc:gen-2".into();
+        rotated.handshake_hash = vec![41; 32];
+        rotated.transcript_digest = vec![42; 32];
+        rotated.peer_credential_expires_at_epoch_secs += 300;
+        assert!(cell.publish_in_channel_rotation(rotated.clone()));
+
+        let correlation = RpcCorrelation::new();
+        let initial_pin = RpcPin {
+            channel: Arc::new(initial),
+            not_after_ms: now + 60_000,
+        };
+        let pending = correlation.register_on_pin("rotated-req", (), Some(initial_pin));
+        let renewal = pending.pin_handle();
+
+        assert_eq!(renewal.refresh(future_pin(3)), PinRefresh::Rejected);
+        let rotated_pin = RpcPin {
+            channel: Arc::new(rotated.clone()),
+            not_after_ms: now + 60_000,
+        };
+        assert_eq!(renewal.refresh(rotated_pin), PinRefresh::Updated);
+        assert_eq!(
+            correlation
+                .complete_from_envelope_matching(
+                    RpcEnvelope {
+                        request_id: "rotated-req".into(),
+                        payload: Some(Bytes::from_static(b"ok")),
+                        ..Default::default()
+                    },
+                    None,
+                    Some(Arc::new(rotated)),
+                    |_| true,
+                    String::new
+                )
+                .await,
+            CompleteOutcome::Completed
+        );
+        assert_eq!(pending.recv().await.unwrap(), Bytes::from_static(b"ok"));
     }
 
     struct BlockingResponseGuard {

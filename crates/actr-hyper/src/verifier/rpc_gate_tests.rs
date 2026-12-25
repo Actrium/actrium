@@ -29,6 +29,7 @@ fn fixture(session: Option<SessionLiveness>) -> (InboundPermit, Claims, Arc<Atom
     let channel = Arc::new(crate::transport::secure_channel::test_context(1));
     let live = Arc::new(AtomicBool::new(true));
     let observed = live.clone();
+    let live_ctx = channel.clone();
     let permit = InboundPermit {
         pin: RpcPin {
             channel,
@@ -36,7 +37,7 @@ fn fixture(session: Option<SessionLiveness>) -> (InboundPermit, Claims, Arc<Atom
         },
         authority_id: authority_id(&claims),
         state: Arc::new(RwLock::new(Some(claims.clone()))),
-        live: Arc::new(move || observed.load(Ordering::SeqCst)),
+        live_channel: Arc::new(move || observed.load(Ordering::SeqCst).then(|| live_ctx.clone())),
         session,
         envelope_digest: [0; 32],
     };
@@ -145,6 +146,69 @@ async fn dispatch_runs_long_execution_without_requerying_and_enforces_local_live
     .await
     .unwrap_err();
     assert!(matches!(err, ActrError::PermissionDenied(_)));
+}
+
+#[test]
+fn authority_id_ignores_admission_rotation_but_detects_lease_change() {
+    let now = now_ms();
+    let claims_a = Claims {
+        instance: "instance".into(),
+        lease_generation: 4,
+        admission: vec![1; 16],
+        launch_digest: vec![3; 32],
+        deployment_digest: vec![6; 32],
+        guest_digest: vec![7; 32],
+        profile_digest: vec![8; 32],
+        authority_digest: vec![9; 32],
+        measured: true,
+        issued_at_ms: now.saturating_sub(1),
+        not_after_ms: now + 4_000,
+        ..Default::default()
+    };
+    let mut claims_b = claims_a.clone();
+    claims_b.admission = vec![2; 16];
+    claims_b.issued_at_ms = now + 1;
+    claims_b.not_after_ms = now + 6_000;
+    assert_eq!(authority_id(&claims_a), authority_id(&claims_b));
+
+    let mut new_lease = claims_b.clone();
+    new_lease.lease_generation += 1;
+    assert_ne!(authority_id(&claims_a), authority_id(&new_lease));
+}
+
+#[test]
+fn inbound_permit_accepts_in_channel_rotation_and_rejects_unrelated_or_path_rotated_channel() {
+    let mut initial = crate::transport::secure_channel::test_context(1);
+    initial.transport_kind = "webrtc".into();
+    initial.channel_id = "rtc:gen-1".into();
+    let cell = crate::transport::SecureCell::new_verified(initial.clone());
+
+    let mut rotated = initial.clone();
+    rotated.channel_generation = 2;
+    rotated.channel_id = "rtc:gen-2".into();
+    rotated.handshake_hash = vec![51; 32];
+    rotated.transcript_digest = vec![52; 32];
+    rotated.peer_credential_expires_at_epoch_secs += 300;
+    assert!(cell.publish_in_channel_rotation(rotated));
+
+    let cell_for_live = cell.clone();
+    let permit = InboundPermit::for_test(RpcPin {
+        channel: Arc::new(initial),
+        not_after_ms: now_ms() + 60_000,
+    })
+    .with_live_channel(Arc::new(move || cell_for_live.verified_peer()));
+    assert!(permit.current_pin().is_some());
+
+    // Unrelated channel generation is rejected.
+    let unrelated = Arc::new(crate::transport::secure_channel::test_context(9));
+    let unrelated_permit = permit
+        .clone()
+        .with_live_channel(Arc::new(move || Some(unrelated.clone())));
+    assert!(unrelated_permit.current_pin().is_none());
+
+    // ICE path rotation invalidates prior lineage immediately.
+    cell.rotate_path(1, 2);
+    assert!(permit.current_pin().is_none());
 }
 
 fn bound_authority(binding: actr_protocol::verifier::VerifierBinding) -> RpcAuthority {

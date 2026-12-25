@@ -7,7 +7,7 @@ struct AddBookmarkCommand: View {
         if let browser = appDelegate.focusedViewModel {
             AddBookmarkButton(browser: browser, bookmarkVM: appDelegate.bookmarkVM)
         } else {
-            Button("Add Bookmark...") {}
+            Button("Add to Favorites...") {}
                 .keyboardShortcut("d", modifiers: .command)
                 .disabled(true)
         }
@@ -24,7 +24,7 @@ private struct AddBookmarkButton: View {
     }
 
     var body: some View {
-        Button(isBookmarked ? "Edit Bookmark..." : "Add Bookmark...") {
+        Button(isBookmarked ? "Edit Favorite..." : "Add to Favorites...") {
             browser.editCurrentBookmark(in: bookmarkVM)
         }
         .keyboardShortcut("d", modifiers: .command)

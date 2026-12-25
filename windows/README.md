@@ -238,10 +238,16 @@ when there is no session to restore or when the user opens a new tab.
 and recent visits. Previously saved `actro://home` tabs open the same Start Page.
 
 The toolbar, main menu, and WebView navigation loop are Windows-owned. They keep
-address entry, back/forward history, reload/stop, home navigation, page zoom,
+address entry, back/forward history, home navigation, page zoom,
 loading status, source changes, document title changes, local file opening,
 save-as-PDF, native print UI, developer tools, and WebView2 process failures
-local to this app. Navigation failures render a safe local error page through
+local to this app.
+
+The toolbar’s Reload button is disabled on a blank Start Page. During loading,
+it still reloads the page, just like `Ctrl+R` or `F5`. To stop loading, press
+`Esc` or choose **Stop** from the main menu.
+
+Navigation failures render a safe local error page through
 `BrowserNavigationErrorPolicy`; reload from that state retries the original tab
 address instead of refreshing the generated error document. Address entry first
 tries browser-safe local/file/http/https/about targets, then treats user-entered

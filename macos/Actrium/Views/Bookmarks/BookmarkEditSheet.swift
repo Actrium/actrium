@@ -24,7 +24,7 @@ struct BookmarkEditSheet: View {
         VStack(spacing: 0) {
             // Header
             HStack {
-                Text("Bookmark added")
+                Text("Added to Favorites")
                     .font(.headline)
 
                 Spacer()
@@ -47,7 +47,7 @@ struct BookmarkEditSheet: View {
                     Text("Name")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    TextField("Bookmark name", text: $title)
+                    TextField("Favorite name", text: $title)
                         .textFieldStyle(.roundedBorder)
                 }
 

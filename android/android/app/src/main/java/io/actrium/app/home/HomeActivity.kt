@@ -2475,9 +2475,9 @@ class HomeActivity : AppCompatActivity() {
         }
 
         // System pages (`about:`) and other non-addressable targets cannot be
-        // bookmarked, so they never offer an action that would do nothing.
+        // added to Favorites, so they never offer an action that would do nothing.
         if (FavoriteStore.canBookmark(favoriteAddress)) {
-            menu.addView(menuRow(if (favorited) "Remove Bookmark" else "Add Bookmark") {
+            menu.addView(menuRow(if (favorited) "Remove from Favorites" else "Add to Favorites") {
                 popup?.dismiss()
                 if (favorited) {
                     FavoriteStore.remove(favoriteAddress)
@@ -2744,13 +2744,20 @@ class HomeActivity : AppCompatActivity() {
         val web = currentWebTabId != null
         val backEnabled = (web && webView.canGoBack()) || history?.backStack?.isNotEmpty() == true
         val forwardEnabled = (web && webView.canGoForward()) || history?.forwardStack?.isNotEmpty() == true
-        // The glyphs keep the bar's black tint while available. A direction
-        // with no history entry fades to the same 35% the iOS and macOS
-        // toolbars use, so it reads as unavailable instead of swallowing taps.
+        val anyNavEnabled = backEnabled || forwardEnabled
+        val enabledColor = Color.parseColor("#1D1D1F")
+        val disabledColor = Color.parseColor("#C7C7CC")
+
+        binding.ivBack.isEnabled = anyNavEnabled
+        binding.ivBack.setColorFilter(if (anyNavEnabled) enabledColor else disabledColor)
+        binding.ivBack.alpha = 1f
+
         binding.ivNavBack.isEnabled = backEnabled
         binding.ivNavForward.isEnabled = forwardEnabled
-        binding.ivNavBack.alpha = if (backEnabled) 1f else DISABLED_NAV_ALPHA
-        binding.ivNavForward.alpha = if (forwardEnabled) 1f else DISABLED_NAV_ALPHA
+        binding.ivNavBack.setColorFilter(if (backEnabled) enabledColor else disabledColor)
+        binding.ivNavForward.setColorFilter(if (forwardEnabled) enabledColor else disabledColor)
+        binding.ivNavBack.alpha = 1f
+        binding.ivNavForward.alpha = 1f
         syncAssurance()
     }
 

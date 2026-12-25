@@ -145,6 +145,132 @@ using namespace facebook::react;
     check(2150, YES);
 }
 
+- (NSView *)addPreviewParagraph:(RCTViewComponentView *)content atY:(float)y
+{
+    auto data = std::make_shared<ParagraphState>();
+    data->layoutManager = std::make_shared<TextLayoutManager>(std::make_shared<ContextContainer>());
+    AttributedString::Fragment fragment;
+    fragment.string = "Preview paragraph";
+    fragment.textAttributes = TextAttributes::defaultTextAttributes();
+    data->attributedString.appendFragment(std::move(fragment));
+    auto state = std::make_shared<ParagraphShadowNode::ConcreteState>(data, ShadowNodeFamily::Weak{});
+    RCTParagraphComponentView *paragraph = [[RCTParagraphComponentView alloc] initWithFrame:NSZeroRect];
+    [paragraph updateState:state oldState:nullptr];
+    LayoutMetrics metrics = {};
+    metrics.frame = {{0, y}, {200, 40}};
+    [paragraph updateLayoutMetrics:metrics oldLayoutMetrics:EmptyLayoutMetrics];
+    [content mountChildComponentView:paragraph index:0];
+    NSView *text = paragraph.contentView;
+    text.wantsLayer = YES;
+    text.frame = NSMakeRect(0, 0, 200, 40);
+    return text;
+}
+
+- (void)testPreviewBoundsParagraphImagesAcrossJumpsAndReversals
+{
+    RCTScrollViewComponentView *list = [[RCTScrollViewComponentView alloc] initWithFrame:NSZeroRect];
+    auto props = std::make_shared<ScrollViewProps>();
+    props->nativeId = "actrium-markdown-preview";
+    [list updateProps:props oldProps:[list props]];
+    RCTViewComponentView *content = [self layOutList:list contentSize:facebook::react::Size{300, 12000}];
+    NSView *first = [self addPreviewParagraph:content atY:0];
+    NSView *middle = [self addPreviewParagraph:content atY:6000];
+    NSView *beforeLast = [self addPreviewParagraph:content atY:11300];
+    NSView *last = [self addPreviewParagraph:content atY:11800];
+    MountingTransaction mount(1, 1, {}, TransactionTelemetry{});
+    [list mountingTransactionDidMount:mount withSurfaceTelemetry:SurfaceTelemetry{}];
+    auto check = [&](NSView *visible, NSView *distant) {
+        [visible updateLayer];
+        [distant updateLayer];
+        [middle updateLayer];
+        XCTAssertNotNil(visible.layer.contents);
+        XCTAssertNil(distant.layer.contents);
+        XCTAssertNil(middle.layer.contents);
+    };
+    check(first, last);
+    XCTAssertTrue(ActriumScrollRendererContent(list, NSMakePoint(0, -11700)));
+    XCTAssertNil(first.layer.contents);
+    check(last, first);
+    // A distant jump must not synchronously paint two extra screens.
+    [beforeLast updateLayer];
+    XCTAssertNil(beforeLast.layer.contents);
+    id retained = last.layer.contents;
+    XCTAssertTrue(ActriumScrollRendererContent(list, NSMakePoint(0, 800)));
+    XCTAssertEqual(last.layer.contents, retained);
+    XCTAssertTrue(ActriumScrollRendererContent(list, NSMakePoint(0, -800)));
+    [last updateLayer];
+    XCTAssertEqual(last.layer.contents, retained);
+    XCTAssertTrue(ActriumScrollRendererContent(list, NSMakePoint(0, 11700)));
+    check(first, last);
+
+    [list updateProps:std::make_shared<ScrollViewProps>() oldProps:[list props]];
+    [list mountingTransactionDidMount:mount withSurfaceTelemetry:SurfaceTelemetry{}];
+    [middle updateLayer];
+    XCTAssertNotNil(middle.layer.contents);
+}
+
+- (void)testPreviewReindexesInsertedParagraphsAndLeavesNestedScrollersAlone
+{
+    RCTScrollViewComponentView *list = [[RCTScrollViewComponentView alloc] initWithFrame:NSZeroRect];
+    auto props = std::make_shared<ScrollViewProps>();
+    props->nativeId = "actrium-markdown-preview";
+    [list updateProps:props oldProps:[list props]];
+    RCTViewComponentView *content = [self layOutList:list contentSize:facebook::react::Size{300, 12000}];
+    [content setReactTag:@42];
+    MountingTransaction mount(1, 1, {}, TransactionTelemetry{});
+    [list mountingTransactionDidMount:mount withSurfaceTelemetry:SurfaceTelemetry{}];
+
+    NSView *late = [self addPreviewParagraph:content atY:6000];
+    NSView *wideCell = [self addPreviewParagraph:content atY:30];
+    [wideCell.superview setFrameOrigin:NSMakePoint(500, 30)];
+    RCTScrollViewComponentView *nested = [[RCTScrollViewComponentView alloc] initWithFrame:NSZeroRect];
+    RCTViewComponentView *inner = [self layOutList:nested contentSize:facebook::react::Size{300, 12000}];
+    NSView *independent = [self addPreviewParagraph:inner atY:6000];
+    [content mountChildComponentView:nested index:2];
+    MountingTransaction insert(1, 2, {ShadowViewMutation::InsertMutation(42, ShadowView{}, 0)}, TransactionTelemetry{});
+    [list mountingTransactionDidMount:insert withSurfaceTelemetry:SurfaceTelemetry{}];
+    [late updateLayer];
+    [independent updateLayer];
+    [wideCell updateLayer];
+    XCTAssertNotNil(wideCell.layer.contents);
+    XCTAssertNil(late.layer.contents);
+    XCTAssertNotNil(independent.layer.contents);
+    XCTAssertTrue(ActriumScrollRendererContent(list, NSMakePoint(0, -6000)));
+    [late updateLayer];
+    XCTAssertNotNil(late.layer.contents);
+}
+
+- (void)testPreviewTracksParagraphsMovedByDiagramLayout
+{
+    RCTScrollViewComponentView *list = [[RCTScrollViewComponentView alloc] initWithFrame:NSZeroRect];
+    auto props = std::make_shared<ScrollViewProps>();
+    props->nativeId = "actrium-markdown-preview";
+    [list updateProps:props oldProps:[list props]];
+    RCTViewComponentView *content = [self layOutList:list contentSize:facebook::react::Size{300, 12000}];
+    RCTViewComponentView *block = [[RCTViewComponentView alloc] initWithFrame:NSMakeRect(0, 0, 250, 60)];
+    [block setReactTag:@84];
+    [content mountChildComponentView:block index:0];
+    NSView *text = [self addPreviewParagraph:block atY:0];
+    MountingTransaction mount(1, 1, {}, TransactionTelemetry{});
+    [list mountingTransactionDidMount:mount withSurfaceTelemetry:SurfaceTelemetry{}];
+    [text updateLayer];
+    XCTAssertNotNil(text.layer.contents);
+
+    // An asynchronously rendered diagram pushes the entire following block down.
+    ShadowView before{};
+    before.tag = 84;
+    ShadowView after = before;
+    after.layoutMetrics.frame.origin.y = 6000;
+    block.frame = NSMakeRect(0, 6000, 250, 60);
+    MountingTransaction layout(1, 2, {ShadowViewMutation::UpdateMutation(before, after, 42)}, TransactionTelemetry{});
+    [list mountingTransactionDidMount:layout withSurfaceTelemetry:SurfaceTelemetry{}];
+    [text updateLayer];
+    XCTAssertNil(text.layer.contents);
+    XCTAssertTrue(ActriumScrollRendererContent(list, NSMakePoint(0, -6000)));
+    [text updateLayer];
+    XCTAssertNotNil(text.layer.contents);
+}
+
 - (void)checkParagraphBacking:(NSView *)text
 {
     id themed = text.layer.contents;
