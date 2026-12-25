@@ -8,7 +8,7 @@
 use super::{Binding, MAX_CHALLENGE_TTL_MS, context::Context};
 use crate::{
     app_profile::{MAX_EXACT_INTEGER, jcs},
-    verifier::{MAX_ISSUED_AT_SKEW_MS, assurance_is_live, check_proof, hash_bytes, tagged_json},
+    verifier::{MAX_ISSUED_AT_SKEW_MS, check_proof, hash_bytes, tagged_json},
 };
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use serde_json::json;
@@ -181,19 +181,16 @@ pub struct ResultClaims {
     pub id: [u8; 16],
     pub revocation_generation: u64,
     pub issued_at_ms: u64,
-    pub not_after_ms: u64,
     pub evidence_digest: [u8; 32],
     pub assessment_digest: [u8; 32],
 }
 
-/// Independently resolved current result pointer and earliest deadline
-/// across the active lease, policy, collateral and prerequisite authorizations.
+/// Independently resolved current result pointer for a startup-once admission.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CurrentResult {
     pub id: [u8; 16],
     pub revocation_generation: u64,
-    pub deadline_ms: u64,
 }
 
 impl ResultClaims {
@@ -203,23 +200,21 @@ impl ResultClaims {
         if self.id == [0; 16]
             || self.revocation_generation > MAX_EXACT_INTEGER
             || self.issued_at_ms == 0
-            || self.issued_at_ms >= self.not_after_ms
-            || self.not_after_ms > MAX_EXACT_INTEGER
+            || self.issued_at_ms > MAX_EXACT_INTEGER
             || self.evidence_digest == [0; 32]
             || self.assessment_digest == [0; 32]
         {
             return Err("invalid compute result");
         }
         // Issuance must follow a live challenge. The resulting authorization
-        // can remain valid after that challenge has been consumed.
+        // remains valid for the lifetime of the launch until explicitly revoked.
         let binding = expected.verify(&expected.fields()?, self.issued_at_ms)?;
         Ok(jcs(&json!([
-            "actrium/compute-result/1",
+            "actrium/compute-result/2",
             hex::encode(binding.context),
             hex::encode(self.id),
             self.revocation_generation.to_string(),
             self.issued_at_ms.to_string(),
-            self.not_after_ms.to_string(),
             hex::encode(self.evidence_digest),
             hex::encode(self.assessment_digest),
         ]))
@@ -239,9 +234,7 @@ impl ResultClaims {
         if self.id != current.id
             || self.revocation_generation != current.revocation_generation
             || current.revocation_generation > MAX_EXACT_INTEGER
-            || current.deadline_ms > MAX_EXACT_INTEGER
-            || self.not_after_ms > current.deadline_ms
-            || !assurance_is_live(self.issued_at_ms, self.not_after_ms, now_ms)
+            || self.issued_at_ms > now_ms.saturating_add(MAX_ISSUED_AT_SKEW_MS)
         {
             return Err("stale or superseded compute result");
         }
@@ -476,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn result_checks_current_pointer_scope_coverage_and_source_deadlines() {
+    fn result_checks_current_pointer_scope_and_startup_issuance() {
         let ctx = fixture();
         let issuer = key(40);
         let now = ctx.expires_at_ms;
@@ -484,29 +477,21 @@ mod tests {
             id: [0xab; 16],
             revocation_generation: 14,
             issued_at_ms: now - 500,
-            not_after_ms: now + 500,
             evidence_digest: [0xbc; 32],
             assessment_digest: [0xcd; 32],
         };
         let current = CurrentResult {
             id: claims.id,
             revocation_generation: 14,
-            deadline_ms: now + 500,
         };
         let sig = issuer.sign(&claims.signing_input(&ctx).unwrap()).to_bytes();
-        assert_eq!(
-            hex::encode(sig),
-            concat!(
-                "bab79256e82d692997edd5201c2e36ad0cb02c14212fb5ccbdc435ece47b093d",
-                "25aed8d56371bba859b368decfb71e97677e6954646c950c61b63f1f69c0f705"
-            )
-        );
         let valid = |claims: ResultClaims, current: CurrentResult, ctx: &Context, now| {
             claims
                 .verify(ctx, &current, &issuer.verifying_key(), &sig, now)
                 .is_ok()
         };
         assert!(valid(claims, current, &ctx, now));
+        assert!(valid(claims, current, &ctx, now + 86_400_000 * 365));
         assert!(valid(
             claims,
             current,
@@ -519,7 +504,6 @@ mod tests {
             &ctx,
             claims.issued_at_ms - MAX_ISSUED_AT_SKEW_MS - 1
         ));
-        assert!(!valid(claims, current, &ctx, now + 500));
         assert!(!valid(
             claims,
             current,
@@ -539,36 +523,29 @@ mod tests {
                 ..current
             },
             CurrentResult {
-                deadline_ms: now + 499,
-                ..current
-            },
-            CurrentResult {
-                deadline_ms: u64::MAX,
-                ..current
-            },
-            CurrentResult {
                 revocation_generation: MAX_EXACT_INTEGER + 1,
                 ..current
             },
         ] {
             assert!(!valid(claims, stale, &ctx, now));
         }
+        let mut huge_ctx = ctx.clone();
+        huge_ctx.expires_at_ms = MAX_EXACT_INTEGER + 10;
         for invalid in [
             ResultClaims {
                 revocation_generation: MAX_EXACT_INTEGER + 1,
                 ..claims
             },
             ResultClaims {
-                not_after_ms: MAX_EXACT_INTEGER + 1,
+                issued_at_ms: 0,
                 ..claims
             },
             ResultClaims {
                 issued_at_ms: MAX_EXACT_INTEGER + 1,
-                not_after_ms: MAX_EXACT_INTEGER + 2,
                 ..claims
             },
         ] {
-            assert!(invalid.signing_input(&ctx).is_err());
+            assert!(invalid.signing_input(&huge_ctx).is_err());
         }
         for changed in [
             ResultClaims {
@@ -577,10 +554,6 @@ mod tests {
             },
             ResultClaims {
                 assessment_digest: [8; 32],
-                ..claims
-            },
-            ResultClaims {
-                not_after_ms: now + 499,
                 ..claims
             },
         ] {

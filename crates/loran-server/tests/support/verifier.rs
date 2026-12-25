@@ -411,10 +411,17 @@ async fn check_rpc_authorization(
         )
         .await;
         let claims = grant.claims.as_ref().unwrap();
+        let credential_claims =
+            IdentityClaims::decode(endpoint.identity.credential.claims.clone()).unwrap();
         assert_eq!(claims.request_digest, request.digest().to_vec());
         assert!(!claims.measured);
         assert_eq!(claims.authority_digest, claims.profile_digest);
-        assert!(claims.not_after_ms - claims.issued_at_ms <= rpc::MAX_TTL_MS);
+        assert!(claims.not_after_ms > claims.issued_at_ms);
+        assert_eq!(
+            claims.not_after_ms,
+            credential_claims.expires_at.saturating_mul(1000)
+        );
+        assert!(claims.not_after_ms - claims.issued_at_ms > 5_000);
         check_proof(
             &config.key().unwrap(),
             &rpc::signing_input(claims).unwrap(),

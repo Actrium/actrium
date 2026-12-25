@@ -14,7 +14,7 @@ pub mod transport;
 
 pub const CONTEXT_DOMAIN: &str = "actrium/compute-context/1";
 /// Versioned Guest projection. Admission never issues a model key.
-pub const TICKET_DOMAIN: &str = "actrium/compute-ticket/2";
+pub const TICKET_DOMAIN: &str = "actrium/compute-ticket/3";
 pub const POLICY_VERSION: &str = "default-v1";
 pub const MAX_CHALLENGE_TTL_MS: u64 = 120_000;
 
