@@ -438,6 +438,11 @@ mod tests {
         let gate = SessionGate::default();
         let now = now_ms();
         let (instance, claims, env) = fixture(now);
+        // Empty gate rejects startup-once admission claiming a previous grant.
+        assert!(
+            gate.admit(instance, [3; 32], [2; 16], Some([1; 16]), NO_EXPIRY_MS, 4)
+                .is_err()
+        );
         gate.admit(instance, [3; 32], [2; 16], None, NO_EXPIRY_MS, 4)
             .unwrap();
         // Cannot replace a startup-once admission.
@@ -458,12 +463,15 @@ mod tests {
         let mut permit = gate.begin(&env, &claims).unwrap();
         assert_eq!(gate.check(&mut permit, &claims).unwrap(), now + 4_000);
 
-        // Simulated report outage: RPCs fail closed while expired, then recover on a fresh report.
+        // Simulated report outage: in-flight check and new RPCs fail closed while expired,
+        // then recover automatically on a fresh report.
         gate.state.lock().unwrap().report_deadline = Some(now);
+        assert!(gate.check(&mut permit, &claims).is_err());
         assert!(gate.begin(&env, &claims).is_err());
         assert!(gate.set_report_deadline(now - 1).is_err());
         gate.set_report_deadline(now + 30_000).unwrap();
-        assert!(gate.begin(&env, &claims).is_ok());
+        let mut recovered = gate.begin(&env, &claims).unwrap();
+        assert_eq!(gate.check(&mut recovered, &claims).unwrap(), now + 4_000);
 
         // Explicit close still permanently revokes the gate.
         gate.close().unwrap();

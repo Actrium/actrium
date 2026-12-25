@@ -1276,6 +1276,7 @@ mod tests {
         )?;
         assert!(!acquired.observation.revoked);
         let lease = acquired.observation.lease;
+        assert_eq!(lease.expires_at_ms, NO_EXPIRY_MS);
         let observed = store.accelerator_for_agent(
             owner.pool_id,
             "certificate",

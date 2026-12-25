@@ -437,12 +437,20 @@ impl Ledger {
         live_until_ms: u64,
         now_ms: u64,
     ) -> Result<()> {
-        self.checked(ctx, now_ms, false, async |db, k, launch, _| {
+        let pool = self.1;
+        self.checked(ctx, now_ms, false, async |db, k, launch, now| {
             let until = integer(live_until_ms)?;
             ensure!(
                 deadline_le(launch.deadline, until),
                 "lease deadline regressed"
             );
+            if let Some(pool) = pool {
+                let slot = runtime_projection::admission_slot(db, pool, ctx, now).await?;
+                ensure!(
+                    deadline_le(until, i64::try_from(slot.expires_at_ms)?),
+                    "lease deadline exceeds active accelerator deadline"
+                );
+            }
             sqlx::query("UPDATE compute_v1_launch SET deadline=? WHERE instance=?")
                 .bind(until)
                 .bind(&k.instance)

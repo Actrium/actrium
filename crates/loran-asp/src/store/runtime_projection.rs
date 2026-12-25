@@ -455,4 +455,95 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn renew_with_admission_preserves_no_expiry_and_forbids_widening_finite_lease()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("renew.db");
+        let writer = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&db_path)
+                    .create_if_missing(true),
+            )
+            .await?;
+        sqlx::query(
+            "CREATE TABLE accelerator_leases (
+                generation INTEGER PRIMARY KEY, pool_id TEXT NOT NULL, slot INTEGER NOT NULL,
+                instance_id TEXT NOT NULL, owner TEXT NOT NULL, issued_ms INTEGER NOT NULL,
+                expires_ms INTEGER NOT NULL, observed_ms INTEGER NOT NULL, state TEXT NOT NULL
+            );",
+        )
+        .execute(&writer)
+        .await?;
+
+        let owner = Owner {
+            pool_id: Uuid::from_u128(1),
+            slot: 0,
+            service_id: Uuid::from_u128(2),
+            operation_id: Uuid::from_u128(3),
+            instance_id: Uuid::from_u128(4),
+            revision: 1,
+            release_digest: [0x11; 32],
+        };
+        let owner_json = serde_json::to_string(&owner)?;
+        sqlx::query("INSERT INTO accelerator_leases VALUES (1, ?, 0, ?, ?, 100, 0, 100, 'active')")
+            .bind(owner.pool_id.to_string())
+            .bind(owner.instance_id.to_string())
+            .bind(&owner_json)
+            .execute(&writer)
+            .await?;
+        let endless = Lease {
+            owner,
+            generation: 1,
+            issued_at_ms: 100,
+            expires_at_ms: NO_EXPIRY_MS,
+        };
+        let mut conn = writer.acquire().await?;
+        // Rejects issued_ms < prior.issued_at_ms and issued_ms > now.
+        assert!(
+            renew_with_admission(&mut conn, endless, 99, NO_EXPIRY_MS, 200)
+                .await
+                .is_err()
+        );
+        assert!(
+            renew_with_admission(&mut conn, endless, 201, NO_EXPIRY_MS, 200)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            renew_with_admission(&mut conn, endless, 150, NO_EXPIRY_MS, 200).await?,
+            0
+        );
+        let (issued, expires, observed): (i64, i64, i64) = sqlx::query_as(
+            "SELECT issued_ms, expires_ms, observed_ms FROM accelerator_leases WHERE generation=1",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        assert_eq!((issued, expires, observed), (100, 0, 150));
+
+        // Finite lease cannot be widened to NO_EXPIRY_MS.
+        sqlx::query(
+            "INSERT INTO accelerator_leases VALUES (2, ?, 0, ?, ?, 100, 500, 100, 'active')",
+        )
+        .bind(owner.pool_id.to_string())
+        .bind(owner.instance_id.to_string())
+        .bind(&owner_json)
+        .execute(&mut *conn)
+        .await?;
+        let finite = Lease {
+            owner,
+            generation: 2,
+            issued_at_ms: 100,
+            expires_at_ms: 500,
+        };
+        assert!(
+            renew_with_admission(&mut conn, finite, 150, NO_EXPIRY_MS, 200)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
 }

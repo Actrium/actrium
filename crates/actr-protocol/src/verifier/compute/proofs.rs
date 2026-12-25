@@ -203,6 +203,7 @@ impl ResultClaims {
         if self.id == [0; 16]
             || self.revocation_generation > MAX_EXACT_INTEGER
             || self.issued_at_ms == 0
+            || self.issued_at_ms > MAX_EXACT_INTEGER
             || (self.not_after_ms != NO_EXPIRY_MS
                 && (self.issued_at_ms >= self.not_after_ms
                     || self.not_after_ms > MAX_EXACT_INTEGER))
@@ -661,6 +662,17 @@ mod tests {
                     issued,
                 )
                 .is_err()
+        );
+        let mut huge_ctx = ctx.clone();
+        huge_ctx.expires_at_ms = MAX_EXACT_INTEGER + 10;
+        assert!(
+            ResultClaims {
+                issued_at_ms: MAX_EXACT_INTEGER + 1,
+                not_after_ms: NO_EXPIRY_MS,
+                ..claims
+            }
+            .signing_input(&huge_ctx)
+            .is_err()
         );
     }
 }

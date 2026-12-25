@@ -1125,6 +1125,14 @@ impl Service {
             .as_ref()
             .map(|baseline| baseline.audit(hardware_findings, assessment_digest, checked_until));
         let issued_at_ms = now_ms();
+        if evaluated.facts.cpu_collateral_expires_ms <= issued_at_ms
+            || evaluated
+                .facts
+                .accelerator_collateral_expires_ms
+                .is_some_and(|expiry| expiry <= issued_at_ms)
+        {
+            return Err(super::provider::ProviderError::CollateralUnavailable.into());
+        }
         let until = if evaluated.expires_ms == NO_EXPIRY_MS && prior.expires_at_ms == NO_EXPIRY_MS {
             NO_EXPIRY_MS
         } else {
