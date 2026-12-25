@@ -155,14 +155,14 @@ export function createGuestSurfaceView<P extends { style?: unknown; children?: R
       ViewComponent as React.ComponentType<Record<string, unknown>>,
       { ...props, ref },
     );
-    if (surfaceScheme && surfaceScheme !== inherited) {
-      return (
-        <GuestColorSchemeContext.Provider value={surfaceScheme}>
-          {element}
-        </GuestColorSchemeContext.Provider>
-      );
-    }
-    return element;
+    // Keep the provider mounted unconditionally so changing between a contrasting
+    // surface, an inherited-matching surface, and a translucent background never
+    // changes the element type and remounts the subtree.
+    return (
+      <GuestColorSchemeContext.Provider value={surfaceScheme ?? inherited}>
+        {element}
+      </GuestColorSchemeContext.Provider>
+    );
   });
   GuestSurfaceView.displayName = 'GuestSurfaceView';
   return GuestSurfaceView;
