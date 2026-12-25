@@ -743,7 +743,14 @@ internal sealed class BrowserThemedButton : Button
             (ClientSize.Height - diameter) / 2,
             diameter,
             diameter);
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
         DrawCircularBackground(graphics, circle);
+
+        if (Text is [BrowserGlyphs.Reload or BrowserGlyphs.BookmarkStar or BrowserGlyphs.BookmarkStarFilled or BrowserGlyphs.Stop])
+        {
+            DrawOutlineCenteredIcon(graphics, circle, textColor);
+            return;
+        }
 
         TextRenderer.DrawText(
             graphics,
@@ -796,44 +803,6 @@ internal sealed class BrowserThemedButton : Button
             focusBounds.Inflate(-2, -2);
             ControlPaint.DrawFocusRectangle(args.Graphics, focusBounds, textColor, background);
         }
-    }
-
-    private void DrawCircularButton(Graphics graphics, Color restingColor, Color textColor)
-    {
-        graphics.Clear(restingColor);
-        var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
-        var circle = new Rectangle(
-            (ClientSize.Width - diameter) / 2,
-            (ClientSize.Height - diameter) / 2,
-            diameter,
-            diameter);
-        graphics.PixelOffsetMode = PixelOffsetMode.Half;
-        var centerByOutline = Text.Length == 1 && Text[0] is BrowserGlyphs.Reload or BrowserGlyphs.BookmarkStar
-            or BrowserGlyphs.BookmarkStarFilled or BrowserGlyphs.Stop;
-
-        if (Enabled && (isPressed || isHovered || isActive))
-        {
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var brush = new SolidBrush((isPressed || isActive) ? theme.ControlPressed : theme.ControlHover);
-            graphics.FillEllipse(brush, circle);
-        }
-
-        if (centerByOutline)
-        {
-            DrawOutlineCenteredIcon(graphics, circle, textColor);
-            return;
-        }
-
-        TextRenderer.DrawText(
-            graphics,
-            Text,
-            Font,
-            circle,
-            textColor,
-            TextFormatFlags.HorizontalCenter
-            | TextFormatFlags.VerticalCenter
-            | TextFormatFlags.NoPadding
-            | TextFormatFlags.NoPrefix);
     }
 
     private void DrawOutlineCenteredIcon(Graphics graphics, Rectangle circle, Color color)
