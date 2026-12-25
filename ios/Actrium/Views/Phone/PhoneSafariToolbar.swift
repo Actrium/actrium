@@ -256,6 +256,7 @@ struct PhoneSafariToolbar: View {
             }
         } label: {
             PhoneAddressMenuIdentityIcon(securityState: state)
+                .equatable()
         }
         .buttonStyle(.plain)
         .disabled(tab == nil)
@@ -647,20 +648,25 @@ private struct PhoneAddBookmarkSheet: View {
 }
 
 private extension TabSecurityState {
+    private static let phoneTrustedColor = Color(red: 0x09 / 255.0, green: 0x60 / 255.0, blue: 0x3E / 255.0)
+    private static let phoneFairColor = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0, alpha: 1)
+            : UIColor(red: 0x38 / 255.0, green: 0x60 / 255.0, blue: 0x09 / 255.0, alpha: 1)
+    })
+    private static let phoneAlertColor = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 1.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1)
+            : UIColor(red: 0xC6 / 255.0, green: 0x28 / 255.0, blue: 0x28 / 255.0, alpha: 1)
+    })
+    private static let phoneNeutralColor = Color(red: 142 / 255.0, green: 142 / 255.0, blue: 147 / 255.0)
+
     var phoneColor: Color {
         switch self {
-        case .trusted: Color(red: 0x09 / 255.0, green: 0x60 / 255.0, blue: 0x3E / 255.0)
-        case .fair: Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0x93 / 255.0, green: 0xD6 / 255.0, blue: 0x29 / 255.0, alpha: 1)
-                : UIColor(red: 0x38 / 255.0, green: 0x60 / 255.0, blue: 0x09 / 255.0, alpha: 1)
-        })
-        case .warning, .danger: Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 1.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1)
-                : UIColor(red: 0xC6 / 255.0, green: 0x28 / 255.0, blue: 0x28 / 255.0, alpha: 1)
-        })
-        case .unavailable, .unknown: Color(red: 142 / 255.0, green: 142 / 255.0, blue: 147 / 255.0)
+        case .trusted: Self.phoneTrustedColor
+        case .fair: Self.phoneFairColor
+        case .warning, .danger: Self.phoneAlertColor
+        case .unavailable, .unknown: Self.phoneNeutralColor
         }
     }
 
@@ -705,7 +711,7 @@ private extension TabSecurityState {
     }
 }
 
-private struct PhoneAddressMenuIdentityIcon: View {
+private struct PhoneAddressMenuIdentityIcon: View, Equatable {
     let securityState: TabSecurityState?
 
     var body: some View {

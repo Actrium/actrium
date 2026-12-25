@@ -66,7 +66,9 @@ nonisolated protocol RealmServiceBindingHandle: AnyObject, Sendable {
 
 nonisolated protocol RealmServiceTopologyControlling: RealmServiceBindingHandle {
     var topologyAllowed: Bool { get }
-    func setActiveTopology(edgesJson: String) throws
+    /// Updates the active topology and returns `true` only when the
+    /// canonical active edge set actually changed.
+    func setActiveTopology(edgesJson: String) throws -> Bool
 }
 
 nonisolated protocol RealmServiceUploading: RealmServiceBindingHandle {
@@ -470,7 +472,7 @@ final class RealmServiceBindings: ObservableObject {
         guard let source = bindings[session] as? any RealmServiceTopologyControlling, source.topologyAllowed else {
             throw RealmServiceError(message: "No application topology for this tab.")
         }
-        try source.setActiveTopology(edgesJson: edges)
+        guard try source.setActiveTopology(edgesJson: edges) else { return }
         monitors[session]?.topologyChanged()
         for tab in openTabs() where tab.systemTabType == .actrDiscovery {
             topologyHandler?(tab.id, source.id)
@@ -934,8 +936,10 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
     nonisolated let topology: ActrTabTopology
     nonisolated let topologyAllowed: Bool
 
-    nonisolated func setActiveTopology(edgesJson: String) throws {
+    nonisolated func setActiveTopology(edgesJson: String) throws -> Bool {
+        let previous = topology.activeEdges()
         try topology.setActiveTopology(edgesJson: edgesJson)
+        return topology.activeEdges() != previous
     }
     nonisolated let runtimeChanges = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private var badgePeer: (id: UUID, subscription: ActrBindings.RtcPeerStateSubscription?)?
