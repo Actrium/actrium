@@ -52,6 +52,7 @@ import io.actrium.app.data.repository.AppBookmarkRepository
 import io.actrium.app.data.repository.BrowserDataRepository
 import io.actrium.app.data.sync.BrowserSyncStack
 import io.actrium.app.databinding.ActivityHomeBinding
+import io.actrium.app.renderer.GuestImeContract
 import io.actrium.app.renderer.RendererAttachResult
 import io.actrium.app.renderer.RendererExitKind
 import io.actrium.app.renderer.RendererProcessPool
@@ -220,9 +221,27 @@ class HomeActivity : AppCompatActivity() {
             capabilityHandler = capabilityBroker,
             onTabClosed = { tabId -> closeGuestSessions(setOf(tabId)) },
             onTabInvalidated = ::closeInvalidatedGuestSession,
+            onGuestImeProxy = { tabId, config ->
+                // A background tab can focus a field programmatically; only
+                // the displayed Guest may drive this window's keyboard. And
+                // while the user edits the address bar, only their tap on the
+                // Guest field may take the keyboard over.
+                if (tabId == guestImeTabId) {
+                    val fromTap = config.getBoolean(GuestImeContract.KEY_FROM_TAP, false)
+                    val addressEditing = binding.etAddress.hasFocus()
+                    if (!addressEditing || fromTap) {
+                        if (addressEditing) binding.etAddress.clearFocus()
+                        guestImeProxy.offer(tabId, config)
+                    }
+                }
+            },
+            onGuestImeProxyDismissed = { tabId -> guestImeProxy.dismiss(tabId) },
         )
     }
     private lateinit var guestSurfaceController: GuestSurfaceController
+    private lateinit var guestImeProxy: GuestImeProxy
+    /** The Guest tab whose field the Host IME editor may currently serve. */
+    private var guestImeTabId: String? = null
     private lateinit var webView: WebView
 
     /** The web tab currently shown in the WebView, null while a guest or a
@@ -397,6 +416,28 @@ class HomeActivity : AppCompatActivity() {
         setContentView(binding.root)
         configureKeyboardAvoidance()
 
+        // Serves Guest text input on ROMs that will not accept the embedded
+        // renderer surface as an IME target. Invisible until a Guest field
+        // actually needs it.
+        guestImeProxy = GuestImeProxy(
+            activity = this,
+            container = binding.flGuestContent,
+            onState = { tabId, sessionId, text, selectionStart, selectionEnd ->
+                rendererPool.applyGuestImeState(
+                    tabId,
+                    sessionId,
+                    text,
+                    selectionStart,
+                    selectionEnd,
+                )
+            },
+            onAction = { tabId, sessionId, actionId ->
+                rendererPool.performGuestImeAction(tabId, sessionId, actionId)
+            },
+            onGuestBlur = { tabId -> rendererPool.blurGuestTextInput(tabId) },
+            onCaretColor = { tabId, color -> rendererPool.setGuestImeCaretColor(tabId, color) },
+        )
+
         // The content area hosts the renderer process's SurfacePackage.
         val surfaceView = SurfaceView(this)
         binding.flGuestContent.addView(
@@ -411,6 +452,20 @@ class HomeActivity : AppCompatActivity() {
             // The bar names whatever page the content area shows, so a surface
             // commit or a blank switch repaints it.
             renderAddressBarText()
+            // A different surface now owns the content area: any Host IME
+            // session belonged to the previous Guest and must end with it, or
+            // the keyboard would keep typing into a hidden tab.
+            if (guestImeTabId != tabId) {
+                guestImeTabId?.let { previous ->
+                    guestImeProxy.dismiss(previous)
+                    rendererPool.blurGuestTextInput(previous)
+                }
+                guestImeTabId = tabId
+                // A field that auto-focused while the tab was off screen
+                // reported before this window could accept it; let it report
+                // again now that its surface is actually displayed.
+                tabId?.let(rendererPool::refreshGuestImeOffer)
+            }
         }
 
         // Web pages share the content area with the guest surface; exactly
@@ -1427,6 +1482,7 @@ class HomeActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        guestImeProxy.onResume()
         guestFileImporter.showVideosFor(guestSurfaceController.showingTabId)
         // Only reconcile after a trip to the tab overview: on a plain launch
         // the store is empty and applying it would blank the fresh tab.
@@ -1436,6 +1492,13 @@ class HomeActivity : AppCompatActivity() {
         }
         // Polling stops on pause; the badge resumes with the Verifier verdict.
         syncAssurance()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // A dialog or another window took the keyboard away while the Guest
+        // field kept focus; restore it when this window is back in front.
+        if (hasFocus && this::guestImeProxy.isInitialized) guestImeProxy.onWindowFocused()
     }
 
     override fun onPostResume() {
@@ -1593,6 +1656,7 @@ class HomeActivity : AppCompatActivity() {
         assuranceTabId = null
         assuranceFrontRevision = null
         guestFileImporter.showVideosFor(null)
+        guestImeProxy.onPause()
         webView.onPause()
         super.onPause()
     }
@@ -1616,6 +1680,7 @@ class HomeActivity : AppCompatActivity() {
         inviteDialog = null
         errorDialog?.dismiss()
         errorDialog = null
+        guestImeProxy.close()
         rendererPool.shutdown()
         super.onDestroy()
     }

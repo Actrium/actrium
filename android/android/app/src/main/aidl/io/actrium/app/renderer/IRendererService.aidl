@@ -96,4 +96,39 @@ interface IRendererService {
      *  to one broadcast. Empty when no revision committed yet (reaches every
      *  root). */
     void emitGuestEvent(String tabId, String frontRevision, String eventName, in ParcelFileDescriptor payloadFd);
+
+    /**
+     * Mirrors the Host IME proxy's editor state into the Guest's focused text
+     * field. [sessionId] echoes the value carried by requestGuestImeProxy, so
+     * a report that was in flight while focus moved to another field cannot
+     * overwrite that field's text. The renderer applies the text and selection
+     * to the native field, so the Guest's JS sees the same edits it would get
+     * from its own keyboard. The IME's composing underline is host-local (the
+     * public framework API cannot mark a sub-range as composing); the composed
+     * text itself arrives as ordinary text.
+     */
+    oneway void applyGuestImeState(String tabId, int sessionId, String text, int selectionStart, int selectionEnd);
+
+    /** Delivers the Host IME proxy's editor action (IME_ACTION_*) to the
+     *  Guest's focused text field, driving onSubmitEditing and blur. */
+    oneway void performGuestImeAction(String tabId, int sessionId, int actionId);
+
+    /** Clears the Guest text-field focus when the Host proxy is dismissed, so
+     *  the Guest's JS sees the same blur it would get from its own keyboard. */
+    oneway void blurGuestTextInput(String tabId);
+
+    /**
+     * The Host just displayed [tabId]. A Guest field that auto-focused while
+     * the tab was still off screen reported before the Host could accept it;
+     * this asks the renderer to report it again if it still has focus.
+     */
+    oneway void refreshGuestImeOffer(String tabId);
+
+    /**
+     * The Host's native cursor color: the Activity theme's
+     * colorControlActivated, the exact value the address bar's EditText uses
+     * for its cursor. The renderer's self-drawn Guest caret paints with it so
+     * the two carets match.
+     */
+    oneway void setGuestImeCaretColor(String tabId, int color);
 }

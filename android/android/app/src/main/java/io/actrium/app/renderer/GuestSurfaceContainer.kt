@@ -56,6 +56,13 @@ internal object GuestSurfaceContainer {
             throw e
         }
     }
+
+    /** Lets the renderer claim touches over specific Guest controls before
+     *  the native editors see them (the container is the first responder on
+     *  the embedded surface). */
+    fun setTouchInterceptor(container: FrameLayout, interceptor: ((MotionEvent) -> Boolean)?) {
+        (container as? TapPresentingLayout)?.touchInterceptor = interceptor
+    }
 }
 
 private class TapPresentingLayout(
@@ -67,7 +74,11 @@ private class TapPresentingLayout(
     private var downY = 0f
     private var tracking = false
 
+    /** Claims a touch before any child sees it. Return true when consumed. */
+    var touchInterceptor: ((MotionEvent) -> Boolean)? = null
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (touchInterceptor?.invoke(event) == true) return true
         var tapped = false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {

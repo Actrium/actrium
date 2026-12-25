@@ -162,6 +162,7 @@ open class RendererService : Service() {
             val container = GuestSurfaceContainer.create(displayContext, view) {
                 tapPresentation.request(tabId)
             }
+            RendererIme.registerContainer(tabId, container)
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
             // ViewRootImpl installs a SurfaceControlViewHost root only once.
             // Keep this container stable and swap its child on adoption.
@@ -308,6 +309,9 @@ open class RendererService : Service() {
                             // let a discarded refresh displace the still-live
                             // Guest's registration.
                             RendererGuestMenus.register(tabId, candidate.view)
+                            // The adopted root may auto-focus a text field
+                            // while it mounts, before anyone watches it.
+                            RendererIme.refresh(tabId)
                             // The adopted Guest's first frames race the
                             // surface exactly like the first attach does, but
                             // the attach-time fallback (3 s) may already have
@@ -316,6 +320,7 @@ open class RendererService : Service() {
                             // or the new bounded deadline — reconfigures the
                             // surface AFTER the Guest actually drew.
                             surfaceRecovery.markNeedsReconfigure(tabId)
+                            previous?.let(RendererIme::detach)
                             runCatching { previous?.unmountReactApplication() }
                                 .onFailure { AppLog.w(TAG, it) { "failed to unmount replaced view for $tabId" } }
                             AppLog.i(TAG) { "adopted committed guest for $tabId (pid=${Process.myPid()})" }
@@ -435,6 +440,47 @@ open class RendererService : Service() {
                 AppLog.e(TAG, e) { "failed to deliver guest event $eventName" }
             }
         }
+
+        override fun applyGuestImeState(
+            tabId: String,
+            sessionId: Int,
+            text: String?,
+            selectionStart: Int,
+            selectionEnd: Int,
+        ) {
+            text ?: return
+            mainHandler.post {
+                if (tabs.containsKey(tabId)) {
+                    RendererIme.applyState(tabId, sessionId, text, selectionStart, selectionEnd)
+                }
+            }
+        }
+
+        override fun performGuestImeAction(tabId: String, sessionId: Int, actionId: Int) {
+            mainHandler.post {
+                if (tabs.containsKey(tabId)) {
+                    RendererIme.performAction(tabId, sessionId, actionId)
+                }
+            }
+        }
+
+        override fun blurGuestTextInput(tabId: String) {
+            mainHandler.post {
+                if (tabs.containsKey(tabId)) RendererIme.blur(tabId)
+            }
+        }
+
+        override fun refreshGuestImeOffer(tabId: String) {
+            mainHandler.post {
+                if (tabs.containsKey(tabId)) RendererIme.refresh(tabId)
+            }
+        }
+
+        override fun setGuestImeCaretColor(tabId: String, color: Int) {
+            mainHandler.post {
+                if (tabs.containsKey(tabId)) RendererIme.setCaretColor(tabId, color)
+            }
+        }
     }
 
     /** Removes every root and package for a tab on the renderer main thread. */
@@ -491,7 +537,9 @@ open class RendererService : Service() {
      *  the embedded surface and its native resources are released. */
     private fun releaseTabSurface(tabId: String, tab: TabSurface) {
         tapPresentation.release(tabId)
+        RendererIme.unregisterContainer(tabId)
         tab.view?.let { view ->
+            RendererIme.detach(view)
             RendererGuestMenus.unregister(tabId, view)
             view.unmountReactApplication()
         }
@@ -501,6 +549,7 @@ open class RendererService : Service() {
     /** Releases a candidate root whose content never became visible. Runs on
      *  the renderer main thread, where React expects lifecycle events. */
     private fun releaseCommittedCandidate(candidate: CommittedCandidate) {
+        RendererIme.detach(candidate.view)
         runCatching { candidate.view.unmountReactApplication() }
             .onFailure { AppLog.w(TAG, it) { "failed to release committed candidate" } }
     }
@@ -549,8 +598,10 @@ open class RendererService : Service() {
         reactRootView.setIsFabric(BuildConfig.IS_NEW_ARCHITECTURE_ENABLED)
         try {
             startGuestApplication(reactRootView, tabId, frontRevision)
+            RendererIme.attach(tabId, reactRootView)
             return reactRootView
         } catch (e: Exception) {
+            RendererIme.detach(reactRootView)
             runCatching { reactRootView.unmountReactApplication() }
             throw e
         }
@@ -652,6 +703,29 @@ open class RendererService : Service() {
                 } else {
                     service.surfaceRecovery.forceFrame(tabId)
                 }
+            }
+        }
+
+        /** Asks the Host to serve [tabId]'s focused Guest field from its own
+         *  IME editor. The binder call is oneway, so the renderer main thread
+         *  never waits on the Host. */
+        fun requestGuestImeProxy(tabId: String, config: Bundle) {
+            val service = active ?: return
+            service.mainHandler.post {
+                val host = service.host ?: return@post
+                runCatching { host.requestGuestImeProxy(tabId, config) }
+                    .onFailure { AppLog.w(TAG, it) { "failed to request the Guest IME proxy for $tabId" } }
+            }
+        }
+
+        /** Ends the Host IME editor session. No-op when the tab never had
+         *  one; the Host also ignores a tab it does not serve. */
+        fun dismissGuestImeProxy(tabId: String) {
+            val service = active ?: return
+            service.mainHandler.post {
+                val host = service.host ?: return@post
+                runCatching { host.dismissGuestImeProxy(tabId) }
+                    .onFailure { AppLog.w(TAG, it) { "failed to dismiss the Guest IME proxy for $tabId" } }
             }
         }
     }

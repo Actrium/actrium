@@ -70,6 +70,11 @@ class RendererProcessPool(
     private val capabilityHandler: KeelCapabilityHandler,
     private val onTabClosed: (tabId: String) -> Unit = {},
     private val onTabInvalidated: (owner: RendererTabAttachment) -> Unit = {},
+    /** A Guest text field needs the Host editor proxy (this ROM has no
+     *  embedded IME target); [Bundle] carries the field's editor config. */
+    private val onGuestImeProxy: (tabId: String, config: Bundle) -> Unit = { _, _ -> },
+    /** The Guest text field ended its Host-served input session. */
+    private val onGuestImeProxyDismissed: (tabId: String) -> Unit = {},
 ) {
 
     private val appContext = context.applicationContext
@@ -983,6 +988,63 @@ class RendererProcessPool(
         }
     }
 
+    /** Mirrors the Host IME proxy's editor state into the Guest's focused
+     *  field. The calls are oneway; a dead renderer's exception is logged and
+     *  the Host editor's next edit retries. */
+    fun applyGuestImeState(
+        tabId: String,
+        sessionId: Int,
+        text: String,
+        selectionStart: Int,
+        selectionEnd: Int,
+    ) {
+        mainHandler.post {
+            val service = slots.firstOrNull { tabId in it.tabIds }?.service ?: return@post
+            runCatching {
+                service.applyGuestImeState(tabId, sessionId, text, selectionStart, selectionEnd)
+            }.onFailure { AppLog.w(TAG, it) { "failed to mirror IME state for $tabId" } }
+        }
+    }
+
+    /** Delivers an IME action (search/send/done) from the Host editor. */
+    fun performGuestImeAction(tabId: String, sessionId: Int, actionId: Int) {
+        mainHandler.post {
+            val service = slots.firstOrNull { tabId in it.tabIds }?.service ?: return@post
+            runCatching { service.performGuestImeAction(tabId, sessionId, actionId) }
+                .onFailure { AppLog.w(TAG, it) { "failed to deliver IME action for $tabId" } }
+        }
+    }
+
+    /** Drops the Guest field's focus when the Host editor ended its session
+     *  for a reason other than the Guest itself (address bar, dialog). */
+    fun blurGuestTextInput(tabId: String) {
+        mainHandler.post {
+            val service = slots.firstOrNull { tabId in it.tabIds }?.service ?: return@post
+            runCatching { service.blurGuestTextInput(tabId) }
+                .onFailure { AppLog.w(TAG, it) { "failed to blur the Guest text input for $tabId" } }
+        }
+    }
+
+    /** Asks the renderer to report a still-focused Guest field after its tab
+     *  became visible, covering an autoFocus that raced the first display. */
+    fun refreshGuestImeOffer(tabId: String) {
+        mainHandler.post {
+            val service = slots.firstOrNull { tabId in it.tabIds }?.service ?: return@post
+            runCatching { service.refreshGuestImeOffer(tabId) }
+                .onFailure { AppLog.w(TAG, it) { "failed to refresh the Guest IME offer for $tabId" } }
+        }
+    }
+
+    /** Sends the Host's native cursor color so the Guest's self-drawn caret
+     *  matches the address bar's. */
+    fun setGuestImeCaretColor(tabId: String, color: Int) {
+        mainHandler.post {
+            val service = slots.firstOrNull { tabId in it.tabIds }?.service ?: return@post
+            runCatching { service.setGuestImeCaretColor(tabId, color) }
+                .onFailure { AppLog.w(TAG, it) { "failed to send the caret color for $tabId" } }
+        }
+    }
+
     fun shutdown() {
         if (!closed.compareAndSet(false, true)) return
         execute {
@@ -1121,6 +1183,15 @@ class RendererProcessPool(
 
         override fun onGuestError(tabId: String, message: String) {
             AppLog.e(TAG) { "guest error: $tabId (${slot.fingerprint}): $message" }
+        }
+
+        override fun requestGuestImeProxy(tabId: String, config: Bundle?) {
+            config ?: return
+            mainHandler.post { if (tabId in slot.tabIds) onGuestImeProxy(tabId, config) }
+        }
+
+        override fun dismissGuestImeProxy(tabId: String) {
+            mainHandler.post { onGuestImeProxyDismissed(tabId) }
         }
 
         override fun onCapabilityRequest(
