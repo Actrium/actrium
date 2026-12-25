@@ -1865,7 +1865,15 @@ impl PeerGate {
         expected_channel: Option<Arc<crate::transport::VerifiedPeerContext>>,
     ) -> ActrResult<Bytes> {
         deadline.ensure_remaining()?;
-        let envelope = Self::stamp_envelope_direction(envelope, Direction::Request);
+        #[cfg_attr(not(feature = "opentelemetry"), allow(unused_mut))]
+        let mut envelope = Self::stamp_envelope_direction(envelope, Direction::Request);
+        #[cfg(feature = "opentelemetry")]
+        if envelope.traceparent.is_none() {
+            crate::wire::webrtc::trace::inject_span_context_to_rpc(
+                &tracing::Span::current(),
+                &mut envelope,
+            );
+        }
         let dest = Self::actr_id_to_dest(target);
         let request_id = envelope.request_id.clone();
         // Serialize once up front so the waiter budget retains the full
@@ -2059,7 +2067,15 @@ impl PeerGate {
         dispatch_id: Option<&std::sync::OnceLock<String>>,
     ) -> ActrResult<()> {
         deadline.ensure_remaining()?;
-        let envelope = Self::stamp_envelope_direction(envelope, Direction::Tell);
+        #[cfg_attr(not(feature = "opentelemetry"), allow(unused_mut))]
+        let mut envelope = Self::stamp_envelope_direction(envelope, Direction::Tell);
+        #[cfg(feature = "opentelemetry")]
+        if envelope.traceparent.is_none() {
+            crate::wire::webrtc::trace::inject_span_context_to_rpc(
+                &tracing::Span::current(),
+                &mut envelope,
+            );
+        }
         let dest = Self::actr_id_to_dest(target);
         // An empty request id carries no correlation value; report the
         // documented placeholder instead of an empty operation id.

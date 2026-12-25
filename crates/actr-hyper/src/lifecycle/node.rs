@@ -42,7 +42,6 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio_util::sync::CancellationToken;
-#[cfg(feature = "opentelemetry")]
 use tracing::Instrument as _;
 
 /// The outcome of an inbound RPC's dispatch continuation (RFC-0323).
@@ -3340,6 +3339,7 @@ impl Inner {
         // Route through the conflict-key scheduler when the gate is on; otherwise
         // the continuation dispatches straight to the runner — bit-for-bit the
         // B1 path once awaited.
+        let dispatch_span = tracing::Span::current();
         if let Some(scheduler) = &self.dispatch_scheduler {
             let key = self.conflict_keys.extract(
                 &envelope.route_key,
@@ -3351,26 +3351,31 @@ impl Inner {
             let ctx_run = ctx.clone();
             let invocation = dispatch_ctx;
             let executor = call_executor;
+            let run_span = dispatch_span.clone();
             let run: crate::dispatch::scheduler::DispatchFn = Box::new(move || {
-                Box::pin(async move {
-                    if let Some(scope) = ctx_run.scope.as_ref() {
-                        if !scope.is_active() {
-                            tracing::debug!(
-                                request_id = %env.request_id,
-                                "request scope cancelled while queued in dispatch scheduler; skipping"
-                            );
-                            return Err(ActrError::TimedOut);
+                let span = run_span.clone();
+                Box::pin(
+                    async move {
+                        if let Some(scope) = ctx_run.scope.as_ref() {
+                            if !scope.is_active() {
+                                tracing::debug!(
+                                    request_id = %env.request_id,
+                                    "request scope cancelled while queued in dispatch scheduler; skipping"
+                                );
+                                return Err(ActrError::TimedOut);
+                            }
                         }
+                        tracing::debug!(
+                            "dispatch scheduler started job: route_key={}, request_id={}",
+                            env.route_key,
+                            env.request_id
+                        );
+                        workload
+                            .dispatch_envelope(env, ctx_run, invocation, &executor)
+                            .await
                     }
-                    tracing::debug!(
-                        "dispatch scheduler started job: route_key={}, request_id={}",
-                        env.route_key,
-                        env.request_id
-                    );
-                    workload
-                        .dispatch_envelope(env, ctx_run, invocation, &executor)
-                        .await
-                })
+                    .instrument(span),
+                )
             });
             // Submission (queue-slot acquisition + arrival-order enqueue) happens
             // now, before returning — this `.await` is the back-pressure point.
@@ -3382,31 +3387,37 @@ impl Inner {
                 key
             );
             let rx = scheduler.submit(key, run).await;
-            Box::pin(async move {
-                let result = rx.await.unwrap_or_else(|_| {
-                    Err(ActrError::Unavailable(
-                        "dispatch scheduler terminated".to_string(),
-                    ))
-                });
-                wrap_outcome(result).await
-            })
+            Box::pin(
+                async move {
+                    let result = rx.await.unwrap_or_else(|_| {
+                        Err(ActrError::Unavailable(
+                            "dispatch scheduler terminated".to_string(),
+                        ))
+                    });
+                    wrap_outcome(result).await
+                }
+                .instrument(dispatch_span),
+            )
         } else {
             let workload = self.workload_dispatch.clone();
-            Box::pin(async move {
-                if let Some(scope) = ctx.scope.as_ref() {
-                    if !scope.is_active() {
-                        tracing::debug!(
-                            request_id = %envelope.request_id,
-                            "request scope cancelled before dispatch; rejecting"
-                        );
-                        return wrap_outcome(Err(ActrError::TimedOut)).await;
+            Box::pin(
+                async move {
+                    if let Some(scope) = ctx.scope.as_ref() {
+                        if !scope.is_active() {
+                            tracing::debug!(
+                                request_id = %envelope.request_id,
+                                "request scope cancelled before dispatch; rejecting"
+                            );
+                            return wrap_outcome(Err(ActrError::TimedOut)).await;
+                        }
                     }
+                    let result = workload
+                        .dispatch_envelope(envelope, ctx, dispatch_ctx, &call_executor)
+                        .await;
+                    wrap_outcome(result).await
                 }
-                let result = workload
-                    .dispatch_envelope(envelope, ctx, dispatch_ctx, &call_executor)
-                    .await;
-                wrap_outcome(result).await
-            })
+                .instrument(dispatch_span),
+            )
         }
     }
 
@@ -5273,7 +5284,10 @@ impl Inner {
                                                 response_tx: response_tx.clone(),
                                                 span: span.clone(),
                                             };
-                                            let cont = node.admit_incoming(envelope, None, Some(reply_sink), scope).await;
+                                            let admit_fut = node.admit_incoming(envelope, None, Some(reply_sink), scope);
+                                            #[cfg(feature = "opentelemetry")]
+                                            let admit_fut = admit_fut.instrument(span.clone());
+                                            let cont = admit_fut.await;
                                             let response_tx = response_tx.clone();
                                             inflight.push(Box::pin(async move {
                                                 match cont.await {
@@ -5820,9 +5834,10 @@ impl Inner {
                                                         span: span.clone(),
                                                         authorization: authorization.clone(),
                                                     };
-                                                    let cont = node
-                                                        .admit_incoming_with_context(envelope.clone(), caller_ref, peer_context.clone(), Some(reply_sink), None)
-                                                        .await;
+                                                    let admit_fut = node.admit_incoming_with_context(envelope.clone(), caller_ref, peer_context.clone(), Some(reply_sink), None);
+                                                    #[cfg(feature = "opentelemetry")]
+                                                    let admit_fut = admit_fut.instrument(span.clone());
+                                                    let cont = admit_fut.await;
                                                     inflight.push(Box::pin(async move {
                                                         match cont.await {
                                                             IncomingOutcome::Replied(result) => {

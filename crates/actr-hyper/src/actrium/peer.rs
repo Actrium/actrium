@@ -30,6 +30,7 @@ use actrium_runtime::{
 use bytes::Bytes;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use super::metadata;
@@ -177,6 +178,7 @@ pub struct ActriumPeerSession {
     lease_transition: Mutex<()>,
     heartbeat: Mutex<Option<JoinHandle<()>>>,
     lease_migration: Mutex<Option<JoinHandle<()>>>,
+    otel_session: Option<crate::observability::OtelSessionGuard>,
 }
 
 #[derive(Clone)]
@@ -365,6 +367,11 @@ impl ActriumPeerSession {
             key: metadata::CHANNEL_ID.into(),
             value: channel.channel_id.clone(),
         });
+        #[cfg(feature = "opentelemetry")]
+        crate::wire::webrtc::trace::inject_span_context_to_rpc(
+            &tracing::Span::current(),
+            &mut envelope,
+        );
         let deadline = RpcDeadline::from_timeout_ms(envelope.timeout_ms)?;
         self.runtime
             .gate
@@ -501,6 +508,7 @@ impl ActriumPeerSession {
         *self.heartbeat.lock().await = Some(handle);
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn business_envelope_with_graph(
         &self,
         route: &str,
@@ -509,6 +517,7 @@ impl ActriumPeerSession {
         payload: Vec<u8>,
         timeout: Duration,
         graph: Option<Arc<crate::topology::Graph>>,
+        span: &tracing::Span,
     ) -> ActrResult<(RpcEnvelope, PendingCall, Arc<VerifiedPeerContext>)> {
         let state = self.state.lock().await.clone();
         let now = now_secs();
@@ -548,26 +557,28 @@ impl ActriumPeerSession {
             request: request.clone(),
             secret: state.secret,
         };
-        Ok((
-            RpcEnvelope {
-                request_id: request.request_id,
-                route_key: route.to_string(),
-                direction: Some(match kind {
-                    MessageKind::Request => Direction::Request as i32,
-                    MessageKind::Tell => Direction::Tell as i32,
-                    _ => unreachable!("only Request and Tell use business_envelope"),
-                }),
-                payload: Some(Bytes::from(payload)),
-                timeout_ms: match kind {
-                    MessageKind::Request => timeout.as_millis().min(i64::MAX as u128) as i64,
-                    _ => 0,
-                },
-                metadata,
-                ..Default::default()
+        #[cfg_attr(not(feature = "opentelemetry"), allow(unused_mut))]
+        let mut envelope = RpcEnvelope {
+            request_id: request.request_id,
+            route_key: route.to_string(),
+            direction: Some(match kind {
+                MessageKind::Request => Direction::Request as i32,
+                MessageKind::Tell => Direction::Tell as i32,
+                _ => unreachable!("only Request and Tell use business_envelope"),
+            }),
+            payload: Some(Bytes::from(payload)),
+            timeout_ms: match kind {
+                MessageKind::Request => timeout.as_millis().min(i64::MAX as u128) as i64,
+                _ => 0,
             },
-            pending,
-            state.channel,
-        ))
+            metadata,
+            ..Default::default()
+        };
+        #[cfg(feature = "opentelemetry")]
+        crate::wire::webrtc::trace::inject_span_context_to_rpc(span, &mut envelope);
+        #[cfg(not(feature = "opentelemetry"))]
+        let _ = span;
+        Ok((envelope, pending, state.channel))
     }
 
     async fn call_with_graph(
@@ -578,24 +589,41 @@ impl ActriumPeerSession {
         timeout: Duration,
         graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<Vec<u8>> {
-        let (envelope, pending, channel) = self
-            .business_envelope_with_graph(
-                route,
-                capability,
-                MessageKind::Request,
-                payload,
-                timeout,
-                graph,
-            )
-            .await?;
-        let request_id = envelope.request_id.clone();
-        let deadline = RpcDeadline::from_timeout_ms(envelope.timeout_ms)?;
-        let _pending = PendingCallGuard::new(self.runtime.shared.clone(), request_id, pending);
-        self.runtime
-            .gate
-            .send_request_on_verified_channel(&self.service, envelope, deadline, channel)
+        crate::observability::scope_otel_session(self.otel_session.as_ref(), async move {
+            let span = tracing::info_span!(
+                "ActriumPeerSession.call",
+                front_actr_id = %self.front_actr_id,
+                service_actr_id = %self.service_actr_id,
+                route = %route,
+                capability = %capability,
+            );
+            let span_for_envelope = span.clone();
+            async move {
+                let (envelope, pending, channel) = self
+                    .business_envelope_with_graph(
+                        route,
+                        capability,
+                        MessageKind::Request,
+                        payload,
+                        timeout,
+                        graph,
+                        &span_for_envelope,
+                    )
+                    .await?;
+                let request_id = envelope.request_id.clone();
+                let deadline = RpcDeadline::from_timeout_ms(envelope.timeout_ms)?;
+                let _pending =
+                    PendingCallGuard::new(self.runtime.shared.clone(), request_id, pending);
+                self.runtime
+                    .gate
+                    .send_request_on_verified_channel(&self.service, envelope, deadline, channel)
+                    .await
+                    .map(|bytes| bytes.to_vec())
+            }
+            .instrument(span)
             .await
-            .map(|bytes| bytes.to_vec())
+        })
+        .await
     }
 
     async fn tell_with_graph(
@@ -605,25 +633,41 @@ impl ActriumPeerSession {
         payload: Vec<u8>,
         graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<()> {
-        let (envelope, _pending, _) = self
-            .business_envelope_with_graph(
-                route,
-                capability,
-                MessageKind::Tell,
-                payload,
-                Duration::from_secs(1),
-                graph,
-            )
-            .await?;
-        self.runtime
-            .gate
-            .send_tell_with_type_until(
-                &self.service,
-                PayloadType::RpcReliable,
-                envelope,
-                RpcDeadline::from_duration(Duration::from_secs(30)),
-            )
+        crate::observability::scope_otel_session(self.otel_session.as_ref(), async move {
+            let span = tracing::info_span!(
+                "ActriumPeerSession.tell",
+                front_actr_id = %self.front_actr_id,
+                service_actr_id = %self.service_actr_id,
+                route = %route,
+                capability = %capability,
+            );
+            let span_for_envelope = span.clone();
+            async move {
+                let (envelope, _pending, _) = self
+                    .business_envelope_with_graph(
+                        route,
+                        capability,
+                        MessageKind::Tell,
+                        payload,
+                        Duration::from_secs(1),
+                        graph,
+                        &span_for_envelope,
+                    )
+                    .await?;
+                self.runtime
+                    .gate
+                    .send_tell_with_type_until(
+                        &self.service,
+                        PayloadType::RpcReliable,
+                        envelope,
+                        RpcDeadline::from_duration(Duration::from_secs(30)),
+                    )
+                    .await
+            }
+            .instrument(span)
             .await
+        })
+        .await
     }
 
     async fn send_data_chunk_with_graph(
@@ -1031,6 +1075,7 @@ impl ActrRef {
                     lease_transition: Mutex::new(()),
                     heartbeat: Mutex::new(None),
                     lease_migration: Mutex::new(None),
+                    otel_session: self.shared.otel_session.clone(),
                 });
                 let mut attach = session.attach_request(&channel);
                 sign_attach_request(&mut attach, &session.actr_signing_key);

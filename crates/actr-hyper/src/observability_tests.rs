@@ -1560,3 +1560,1014 @@ fn concurrent_wait_for_shutdown_waiters_preserve_final_task_telemetry_and_return
         });
     });
 }
+
+#[cfg(feature = "opentelemetry")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_http_exporter_accepts_max_length_base_endpoint_across_logs_traces_and_metrics() {
+    use opentelemetry::metrics::MeterProvider as _;
+    use opentelemetry::trace::Tracer as _;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // 1. Retain the 512-byte limit on the configured endpoint itself.
+    let prefix_4318 = "https://collector.otel.example.test:4318/";
+    let over_limit_513 = format!("{prefix_4318}{}", "a".repeat(513 - prefix_4318.len()));
+    assert_eq!(over_limit_513.len(), 513);
+    let over_limit_cfg = ObservabilityConfig {
+        tracing_enabled: true,
+        tracing_endpoint: over_limit_513,
+        enforce_public_destination: true,
+        ..cfg()
+    };
+    assert!(
+        build_http_client_inner(&over_limit_cfg, None).is_err(),
+        "configured endpoint exceeding 512 bytes must still be rejected"
+    );
+
+    // 2. Verify exact 504-byte (logs=512, traces=514, metrics=515) and 512-byte
+    // (logs=520, traces=522, metrics=523) HTTPS base URLs on port 4318 pass
+    // configured-endpoint validation, resolve to OTLP/HTTP, and pass normalized
+    // destination validation across all three signal suffixes.
+    for target_base_len in [504usize, 512usize] {
+        let base_4318 = format!(
+            "{prefix_4318}{}",
+            "p".repeat(target_base_len - prefix_4318.len())
+        );
+        assert_eq!(base_4318.len(), target_base_len);
+        let boundary_cfg = ObservabilityConfig {
+            tracing_enabled: true,
+            tracing_endpoint: base_4318.clone(),
+            enforce_public_destination: true,
+            ..cfg()
+        };
+        validate_exporter_config(&boundary_cfg)
+            .expect("configured endpoint within 512-byte Profile limit must be valid");
+        let resolved = resolve_otlp_endpoint(&boundary_cfg.tracing_endpoint, false);
+        assert_eq!(resolved.transport, OtlpTransport::Http);
+        assert_eq!(resolved.base_url.len(), target_base_len);
+
+        let logs_url = http_signal_endpoint(&resolved.base_url, "/v1/logs");
+        let traces_url = http_signal_endpoint(&resolved.base_url, "/v1/traces");
+        let metrics_url = http_signal_endpoint(&resolved.base_url, "/v1/metrics");
+        assert_eq!(logs_url.len(), target_base_len + 8);
+        assert_eq!(traces_url.len(), target_base_len + 10);
+        assert_eq!(metrics_url.len(), target_base_len + 11);
+
+        for signal_url in [&logs_url, &traces_url, &metrics_url] {
+            let parsed = reqwest::Url::parse(signal_url).unwrap();
+            validate_public_reqwest_url(&parsed).unwrap_or_else(|err| {
+                panic!(
+                    "normalized signal URL ({} bytes) must pass destination check: {err}",
+                    signal_url.len()
+                )
+            });
+        }
+    }
+
+    // 3. End-to-end live TLS export across all three signals (logs, traces, metrics)
+    // when the base URL is 504 bytes (producing 512 / 514 / 515-byte signal URLs)
+    // and when the configured `otlp+https://` endpoint is at the full 512-byte cap.
+    let certified =
+        rcgen::generate_simple_self_signed(vec!["collector.otel.example.test".to_string()])
+            .expect("generate self-signed test cert");
+    let cert_pem = certified.cert.pem().into_bytes();
+    let cert_der = rustls_pki_types::CertificateDer::from(certified.cert.der().to_vec());
+    let key_der =
+        rustls_pki_types::PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let server_tls_cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key_der)
+        .unwrap();
+    let tls_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_tls_cfg));
+    let tls_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tls_addr = tls_listener.local_addr().unwrap();
+
+    let received_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+    let received_paths_srv = Arc::clone(&received_paths);
+    let expected_requests = 6usize; // 3 signals * 2 boundary configurations
+    let handled = Arc::new(AtomicUsize::new(0));
+    let handled_srv = Arc::clone(&handled);
+    let tls_server_task = tokio::spawn(async move {
+        while handled_srv.load(Ordering::SeqCst) < expected_requests {
+            let (tcp, _) = tls_listener.accept().await.unwrap();
+            let mut tls = tls_acceptor.accept(tcp).await.unwrap();
+            let mut raw = Vec::with_capacity(4096);
+            let mut chunk = [0u8; 2048];
+            let header_end = loop {
+                let n = tls.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "unexpected EOF before HTTP headers");
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let req_head = String::from_utf8_lossy(&raw[..header_end]);
+            let mut content_len = 0usize;
+            for (idx, line) in req_head.lines().enumerate() {
+                if idx == 0 {
+                    let parts: Vec<&str> = line.split_whitespace().collect();
+                    if parts.len() >= 2 {
+                        received_paths_srv
+                            .lock()
+                            .unwrap()
+                            .push(parts[1].to_string());
+                    }
+                } else if let Some((name, val)) = line.split_once(':')
+                    && name.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = val.trim().parse().unwrap_or(0);
+                }
+            }
+            while raw.len() < header_end + content_len {
+                let n = tls.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+            }
+            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let _ = tls.shutdown().await;
+            handled_srv.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let tls_fixture_opts = TestPublicClientOptions {
+        dns_override: Some(Arc::new(move |host, _port| {
+            assert_eq!(host, "collector.otel.example.test");
+            Ok(vec![tls_addr])
+        })),
+        allowed_fixture: Some(("collector.otel.example.test".to_string(), tls_addr)),
+        extra_root_pem: Some(cert_pem),
+    };
+
+    // Case A: 509-byte `otlp+https://...` -> 504-byte `https://...` base URL ->
+    // 512-byte `/v1/logs`, 514-byte `/v1/traces`, 515-byte `/v1/metrics`.
+    // Case B: 512-byte `otlp+https://...` (max configured endpoint length) ->
+    // 507-byte `https://...` base URL -> 515 / 517 / 518-byte signal URLs.
+    let otlp_prefix = format!(
+        "otlp+https://collector.otel.example.test:{}/",
+        tls_addr.port()
+    );
+    for configured_len in [509usize, 512usize] {
+        let configured_endpoint = format!(
+            "{otlp_prefix}{}",
+            "x".repeat(configured_len - otlp_prefix.len())
+        );
+        assert_eq!(configured_endpoint.len(), configured_len);
+        let export_cfg = ObservabilityConfig {
+            tracing_enabled: true,
+            logs_enabled: true,
+            tracing_endpoint: configured_endpoint,
+            enforce_public_destination: true,
+            ..cfg()
+        };
+        let resolved = resolve_otlp_endpoint(&export_cfg.tracing_endpoint, false);
+        assert_eq!(resolved.transport, OtlpTransport::Http);
+        assert_eq!(resolved.base_url.len(), configured_len - 5);
+
+        let logs_endpoint = http_signal_endpoint(&resolved.base_url, "/v1/logs");
+        let traces_endpoint = http_signal_endpoint(&resolved.base_url, "/v1/traces");
+        let metrics_endpoint = http_signal_endpoint(&resolved.base_url, "/v1/metrics");
+        assert!(traces_endpoint.len() > 512 && metrics_endpoint.len() > 512);
+
+        let client = build_http_client_inner(&export_cfg, Some(&tls_fixture_opts))
+            .expect("build OTLP HTTP client for boundary endpoint");
+
+        // Export 1: Logs
+        let log_exporter = opentelemetry_otlp::LogExporter::builder()
+            .with_http()
+            .with_http_client(client.clone())
+            .with_endpoint(logs_endpoint)
+            .build()
+            .expect("build OTLP HTTP log exporter");
+        let logger_provider = SdkLoggerProvider::builder()
+            .with_simple_exporter(log_exporter)
+            .build();
+        {
+            use opentelemetry::logs::{LogRecord as _, Logger as _, LoggerProvider as _, Severity};
+            let logger = logger_provider.logger("boundary-test");
+            let mut record = logger.create_log_record();
+            record.set_severity_number(Severity::Info);
+            record.set_body("boundary-log".into());
+            logger.emit(record);
+        }
+        logger_provider
+            .shutdown()
+            .expect("logs export succeeds at boundary URL length");
+
+        // Export 2: Traces
+        let span_exporter = opentelemetry_otlp::SpanExporter::builder()
+            .with_http()
+            .with_http_client(client.clone())
+            .with_endpoint(traces_endpoint)
+            .build()
+            .expect("build OTLP HTTP span exporter");
+        let tracer_provider = SdkTracerProvider::builder()
+            .with_simple_exporter(span_exporter)
+            .build();
+        {
+            let tracer = tracer_provider.tracer("boundary-test");
+            let mut span = tracer.start("boundary-span");
+            opentelemetry::trace::Span::end(&mut span);
+        }
+        tracer_provider
+            .shutdown()
+            .expect("traces export succeeds when signal URL exceeds 512 bytes");
+
+        // Export 3: Metrics
+        let metric_exporter = opentelemetry_otlp::MetricExporter::builder()
+            .with_http()
+            .with_http_client(client)
+            .with_endpoint(metrics_endpoint)
+            .build()
+            .expect("build OTLP HTTP metric exporter");
+        let reader = opentelemetry_sdk::metrics::PeriodicReader::builder(metric_exporter).build();
+        let meter_provider = SdkMeterProvider::builder().with_reader(reader).build();
+        let counter = meter_provider
+            .meter("boundary-test")
+            .u64_counter("boundary_counter")
+            .build();
+        counter.add(1, &[]);
+        meter_provider
+            .force_flush()
+            .expect("metrics force_flush succeeds when signal URL exceeds 512 bytes");
+        meter_provider
+            .shutdown()
+            .expect("metrics shutdown succeeds");
+    }
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), tls_server_task)
+        .await
+        .expect("TLS collector received all 6 signal exports")
+        .unwrap();
+
+    let paths = received_paths.lock().unwrap();
+    assert_eq!(paths.len(), 6);
+    assert_eq!(paths.iter().filter(|p| p.ends_with("/v1/logs")).count(), 2);
+    assert_eq!(
+        paths.iter().filter(|p| p.ends_with("/v1/traces")).count(),
+        2
+    );
+    assert_eq!(
+        paths.iter().filter(|p| p.ends_with("/v1/metrics")).count(),
+        2
+    );
+}
+
+#[cfg(all(feature = "opentelemetry", feature = "test-utils"))]
+#[test]
+fn session_rpcs_propagate_shared_trace_and_parent_hierarchy_across_client_primary_and_dependency() {
+    use crate::Node;
+    use crate::actrium::ActriumAttachParams;
+    use actr_framework::{Bytes as FrameworkBytes, Dest, MessageDispatcher, Workload};
+    use actr_mock_loran::MockLoranServer;
+    use actrium_runtime::{
+        AttachmentPolicy, InMemorySessionService, ProgramRelease, ServiceConfig, ServicePolicies,
+    };
+    use opentelemetry::trace::{SpanId, TraceId};
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::trace::{SpanData, SpanExporter};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    const CAP_INVOKE: &str = "svc.invoke";
+
+    #[derive(Clone, Default, Debug)]
+    struct CapturingSpanExporter {
+        spans: Arc<Mutex<Vec<SpanData>>>,
+    }
+
+    impl SpanExporter for CapturingSpanExporter {
+        async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+            self.spans.lock().unwrap().extend(batch);
+            Ok(())
+        }
+    }
+
+    struct AllowSessionPolicies;
+
+    #[async_trait::async_trait]
+    impl actrium_runtime::MembershipProvider for AllowSessionPolicies {
+        async fn principal(
+            &self,
+            _front_actr_id: &str,
+            member: &str,
+            client_key: &str,
+        ) -> Result<Option<actrium_runtime::Principal>, actrium_runtime::SessionError> {
+            Ok(Some(actrium_runtime::Principal {
+                member: member.to_string(),
+                client_key: client_key.to_string(),
+                role: actrium_runtime::MemberRole::Owner,
+                capabilities: BTreeSet::from([CAP_INVOKE.to_string()]),
+            }))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl actrium_runtime::AuthorizeAttach for AllowSessionPolicies {
+        async fn authorize_attach(
+            &self,
+            context: actrium_runtime::AttachAuthorization,
+        ) -> Result<actrium_runtime::AuthorizeAttachDecision, actrium_runtime::SessionError>
+        {
+            Ok(actrium_runtime::AuthorizeAttachDecision {
+                allowed: true,
+                denial_reason: None,
+                allowed_capabilities: context.requested_capabilities,
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl actrium_runtime::AuthorizeTakeover for AllowSessionPolicies {
+        async fn authorize_takeover(
+            &self,
+            _context: actrium_runtime::TakeoverContext,
+        ) -> Result<bool, actrium_runtime::SessionError> {
+            Ok(true)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl actrium_runtime::AuthorizeRequest for AllowSessionPolicies {
+        async fn authorize_request(
+            &self,
+            _context: actrium_runtime::RequestContext,
+        ) -> Result<actrium_runtime::RequestAuthorizationDecision, actrium_runtime::SessionError>
+        {
+            Ok(actrium_runtime::RequestAuthorizationDecision {
+                allowed: true,
+                denial_reason: None,
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl actrium_runtime::PrivacyPolicy for AllowSessionPolicies {
+        async fn evaluate(
+            &self,
+            context: actrium_runtime::PrivacyContext,
+        ) -> Result<actrium_runtime::PrivacyDecision, actrium_runtime::SessionError> {
+            Ok(actrium_runtime::PrivacyDecision {
+                state: actrium_runtime::PrivacyState {
+                    actr_state_digest: vec![1; 32],
+                    application_state_digest: vec![2; 32],
+                    assurance_digest: vec![3; 32],
+                    expires_at_epoch_secs: u64::MAX,
+                },
+                allowed_capabilities: context.requested_capabilities,
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl actrium_runtime::ResourceQuota for AllowSessionPolicies {
+        async fn check_attach(
+            &self,
+            _context: actrium_runtime::AttachQuotaContext,
+        ) -> Result<actrium_runtime::QuotaDecision, actrium_runtime::SessionError> {
+            Ok(actrium_runtime::QuotaDecision {
+                allowed: true,
+                denial_reason: None,
+            })
+        }
+
+        async fn check_request(
+            &self,
+            _context: actrium_runtime::RequestQuotaContext,
+        ) -> Result<actrium_runtime::QuotaDecision, actrium_runtime::SessionError> {
+            Ok(actrium_runtime::QuotaDecision {
+                allowed: true,
+                denial_reason: None,
+            })
+        }
+    }
+
+    #[derive(Clone, PartialEq, actr_protocol::prost::Message)]
+    struct DepNotify {
+        #[prost(string, tag = "1")]
+        tag: String,
+    }
+
+    impl actr_protocol::RpcRequest for DepNotify {
+        type Response = DepNotify;
+
+        fn route_key() -> &'static str {
+            "dep.notify"
+        }
+    }
+
+    #[derive(Clone)]
+    struct PrimaryWorkload {
+        dep_id: actr_protocol::ActrId,
+    }
+    struct PrimaryDispatcher;
+
+    #[async_trait::async_trait]
+    impl MessageDispatcher for PrimaryDispatcher {
+        type Workload = PrimaryWorkload;
+
+        async fn dispatch<C: actr_framework::Context>(
+            workload: &Self::Workload,
+            envelope: actr_protocol::RpcEnvelope,
+            ctx: &C,
+        ) -> actr_protocol::ActrResult<FrameworkBytes> {
+            use tracing::Instrument as _;
+            let payload = envelope.payload.unwrap_or_default();
+            let tag = String::from_utf8_lossy(&payload).into_owned();
+            let span = tracing::info_span!(
+                "primary_service.dispatch",
+                route = %envelope.route_key,
+                tag = %tag.clone()
+            );
+            async move {
+                match envelope.route_key.as_str() {
+                    "forward.call" => {
+                        let dep_reply = ctx
+                            .call_raw(&workload.dep_id, "dep.compute", payload, 10_000)
+                            .await?;
+                        Ok(FrameworkBytes::from(format!(
+                            "primary->{}",
+                            String::from_utf8_lossy(&dep_reply)
+                        )))
+                    }
+                    "forward.tell" => {
+                        ctx.tell(&Dest::Peer(workload.dep_id.clone()), DepNotify { tag })
+                            .await?;
+                        Ok(FrameworkBytes::new())
+                    }
+                    other => Err(actr_protocol::ActrError::UnknownRoute(other.to_string())),
+                }
+            }
+            .instrument(span)
+            .await
+        }
+    }
+
+    impl Workload for PrimaryWorkload {
+        type Dispatcher = PrimaryDispatcher;
+    }
+
+    #[derive(Clone)]
+    struct DependencyWorkload {
+        tell_tx: tokio::sync::mpsc::UnboundedSender<String>,
+    }
+    struct DependencyDispatcher;
+
+    #[async_trait::async_trait]
+    impl MessageDispatcher for DependencyDispatcher {
+        type Workload = DependencyWorkload;
+
+        async fn dispatch<C: actr_framework::Context>(
+            workload: &Self::Workload,
+            envelope: actr_protocol::RpcEnvelope,
+            _ctx: &C,
+        ) -> actr_protocol::ActrResult<FrameworkBytes> {
+            use actr_protocol::prost::Message as _;
+            let payload = envelope.payload.unwrap_or_default();
+            if envelope.route_key == "dep.notify" {
+                let msg = DepNotify::decode(payload)
+                    .map_err(|e| actr_protocol::ActrError::DecodeFailure(e.to_string()))?;
+                let span = tracing::info_span!(
+                    "dependency_service.dispatch",
+                    route = %envelope.route_key,
+                    tag = %msg.tag
+                );
+                let _entered = span.enter();
+                let _ = workload.tell_tx.send(msg.tag);
+                return Ok(FrameworkBytes::new());
+            }
+            let tag = String::from_utf8_lossy(&payload).into_owned();
+            let span = tracing::info_span!(
+                "dependency_service.dispatch",
+                route = %envelope.route_key,
+                tag = %tag
+            );
+            let _entered = span.enter();
+            Ok(FrameworkBytes::from(format!("dep:{tag}")))
+        }
+    }
+
+    impl Workload for DependencyWorkload {
+        type Dispatcher = DependencyDispatcher;
+    }
+
+    ensure_text_map_propagator();
+    let otel_trace_layer = tracing_opentelemetry::layer()
+        .with_tracer(ScopedDispatchTracer)
+        .with_filter(ScopedActiveFilter);
+    let subscriber = tracing_subscriber::registry()
+        .with(ScopedSessionInheritanceLayer)
+        .with(otel_trace_layer);
+    let dispatch = tracing::Dispatch::new(subscriber);
+    let worker_dispatch = dispatch.clone();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(3)
+        .enable_all()
+        .on_thread_start(move || {
+            let guard = tracing::dispatcher::set_default(&worker_dispatch);
+            std::mem::forget(guard);
+        })
+        .build()
+        .expect("build multi-thread test runtime");
+
+    tracing::dispatcher::with_default(&dispatch, || {
+        rt.block_on(async {
+            let mut loran = MockLoranServer::start().await.expect("start mock loran");
+            let dir_client = tempfile::tempdir().unwrap();
+            let dir_primary = tempfile::tempdir().unwrap();
+            let dir_dep = tempfile::tempdir().unwrap();
+
+            let write_cfg = |dir: &std::path::Path, svc_name: &str| -> std::path::PathBuf {
+                let path = dir.join("actr.toml");
+                let data_dir = dir.join("hyper").display().to_string().replace('\\', "/");
+                std::fs::write(
+                    &path,
+                    format!(
+                        "edition = 1\n\
+                         [signaling]\n\
+                         url = \"{}\"\n\
+                         [issuer_endpoint]\n\
+                         url = \"{}/issuer\"\n\
+                         [deployment]\n\
+                         realm = \"otel-session-3node@example.com\"\n\
+                         [hyper]\n\
+                         data_dir = \"{}\"\n\
+                         [hyper.trust]\n\
+                         kind = \"dev_only\"\n\
+                         [[acl.rules]]\n\
+                         permission = \"allow\"\n\
+                         type = \"acme/SessionClient@1.0.0\"\n\
+                         realm = \"self\"\n\
+                         [[acl.rules]]\n\
+                         permission = \"allow\"\n\
+                         type = \"acme/PrimaryService@1.0.0\"\n\
+                         realm = \"self\"\n\
+                         [[acl.rules]]\n\
+                         permission = \"allow\"\n\
+                         type = \"acme/DependencyService@1.0.0\"\n\
+                         realm = \"self\"\n\
+                         [observability]\n\
+                         tracing_enabled = true\n\
+                         tracing_endpoint = \"otlp+https://otel.example.com\"\n\
+                         tracing_service_name = \"{}\"\n",
+                        loran.ws_url(),
+                        loran.http_url(),
+                        data_dir,
+                        svc_name,
+                    ),
+                )
+                .unwrap();
+                path
+            };
+
+            let make_session = |name: &str| {
+                let exporter = CapturingSpanExporter::default();
+                let guard = register_otel_session_with_providers(
+                    &ObservabilityConfig {
+                        tracing_enabled: true,
+                        tracing_service_name: name.into(),
+                        ..cfg()
+                    },
+                    Some(
+                        SdkTracerProvider::builder()
+                            .with_simple_exporter(exporter.clone())
+                            .build(),
+                    ),
+                    None,
+                    None,
+                );
+                (guard, exporter)
+            };
+
+            let (client_otel, client_exporter) = make_session("client");
+            let (primary_otel, primary_exporter) = make_session("primary");
+            let (dep_otel, dep_exporter) = make_session("dependency");
+
+            let make_actrium_service =
+                |actr_id: &actr_protocol::ActrId, signing_key: ed25519_dalek::SigningKey| {
+                    let policies = ServicePolicies {
+                        membership: Arc::new(AllowSessionPolicies),
+                        authorize_attach: Arc::new(AllowSessionPolicies),
+                        authorize_takeover: Arc::new(AllowSessionPolicies),
+                        authorize_request: Arc::new(AllowSessionPolicies),
+                        privacy: Arc::new(AllowSessionPolicies),
+                        quota: Arc::new(AllowSessionPolicies),
+                    };
+                    let config = ServiceConfig {
+                        service_actr_id: actr_id.to_string_repr(),
+                        runtime_instance_id: crate::process_runtime_instance_id().to_owned(),
+                        service_signing_key: signing_key,
+                        allowed_front_actr_types: BTreeSet::from([
+                            "acme/SessionClient@1.0.0".to_string(),
+                            "acme/PrimaryService@1.0.0".to_string(),
+                        ]),
+                        program: ProgramRelease {
+                            publisher: "acme".into(),
+                            name: "primary".into(),
+                            version: "1.0.0".into(),
+                        },
+                        package_digest: vec![4; 32],
+                        guest_digest: vec![5; 32],
+                        protocol_fingerprint: vec![6; 32],
+                        supported_runtimes: vec![actrium_runtime::Runtime {
+                            actrium_version: "1".into(),
+                            front_host_api: "1".into(),
+                            keel_api: "1".into(),
+                        }],
+                        program_capabilities: BTreeSet::from([CAP_INVOKE.to_string()]),
+                        routes: BTreeMap::from([
+                            (
+                                "forward.call".to_string(),
+                                BTreeSet::from([CAP_INVOKE.to_string()]),
+                            ),
+                            (
+                                "forward.tell".to_string(),
+                                BTreeSet::from([CAP_INVOKE.to_string()]),
+                            ),
+                        ]),
+                        attachment_policy: AttachmentPolicy::Concurrent,
+                        lease_duration: Duration::from_secs(120),
+                        heartbeat_interval: Duration::from_secs(30),
+                        grace_period: Duration::from_secs(60),
+                        replay_retention: ServiceConfig::DEFAULT_REPLAY_RETENTION,
+                        max_active_sessions: ServiceConfig::DEFAULT_MAX_ACTIVE_SESSIONS,
+                        max_replay_entries: ServiceConfig::DEFAULT_MAX_REPLAY_ENTRIES,
+                        max_completed_sessions: ServiceConfig::DEFAULT_MAX_COMPLETED_SESSIONS,
+                    };
+                    InMemorySessionService::new(config, policies).unwrap()
+                };
+
+            // 1. Start Dependency Service
+            let (tell_tx, mut tell_rx) = tokio::sync::mpsc::unbounded_channel();
+            let dep_init = Node::from_config_file(&write_cfg(dir_dep.path(), "dependency"))
+                .await
+                .unwrap();
+            let dep_issuer = dep_init.runtime_config().issuer_endpoint.clone();
+            let dep_ref = dep_init
+                .with_actr_type(
+                    actr_protocol::ActrType::from_string_repr("acme/DependencyService@1.0.0")
+                        .unwrap(),
+                )
+                .with_otel_session(Some(dep_otel.clone()))
+                .link(DependencyWorkload {
+                    tell_tx: tell_tx.clone(),
+                })
+                .await
+                .unwrap()
+                .register(&dep_issuer)
+                .await
+                .unwrap()
+                .start()
+                .await
+                .unwrap();
+            let dep_id = dep_ref.actr_id();
+
+            // 2. Start Primary Service (with Actrium session registry + guard)
+            let primary_init = Node::from_config_file(&write_cfg(dir_primary.path(), "primary"))
+                .await
+                .unwrap();
+            let primary_issuer = primary_init.runtime_config().issuer_endpoint.clone();
+            let primary_registered = primary_init
+                .with_actr_type(
+                    actr_protocol::ActrType::from_string_repr("acme/PrimaryService@1.0.0").unwrap(),
+                )
+                .with_otel_session(Some(primary_otel.clone()))
+                .link(PrimaryWorkload {
+                    dep_id: dep_id.clone(),
+                })
+                .await
+                .unwrap()
+                .register(&primary_issuer)
+                .await
+                .unwrap();
+            let primary_service = make_actrium_service(
+                &primary_registered.actr_id(),
+                primary_registered.actrium_actr_signing_key().unwrap(),
+            );
+            let primary_ref = primary_registered
+                .with_actrium_service(primary_service)
+                .start()
+                .await
+                .unwrap();
+            let primary_id = primary_ref.actr_id();
+
+            // 3. Start Client Node (with Actrium peer runtime enabled)
+            let client_init = Node::from_config_file(&write_cfg(dir_client.path(), "client"))
+                .await
+                .unwrap();
+            let client_issuer = client_init.runtime_config().issuer_endpoint.clone();
+            let client_registered = client_init
+                .with_actr_type(
+                    actr_protocol::ActrType::from_string_repr("acme/SessionClient@1.0.0").unwrap(),
+                )
+                .with_otel_session(Some(client_otel.clone()))
+                .link(DependencyWorkload { tell_tx })
+                .await
+                .unwrap()
+                .register(&client_issuer)
+                .await
+                .unwrap();
+            let client_peer_service = make_actrium_service(
+                &client_registered.actr_id(),
+                client_registered.actrium_actr_signing_key().unwrap(),
+            );
+            let client_ref = client_registered
+                .with_actrium_service(client_peer_service)
+                .start()
+                .await
+                .unwrap();
+
+            let attach_params = ActriumAttachParams {
+                program: ProgramRelease {
+                    publisher: "acme".into(),
+                    name: "primary".into(),
+                    version: "1.0.0".into(),
+                },
+                package_digest: vec![4; 32],
+                guest_digest: vec![5; 32],
+                protocol_fingerprint: vec![6; 32],
+                runtime: actrium_runtime::Runtime {
+                    actrium_version: "1".into(),
+                    front_host_api: "1".into(),
+                    keel_api: "1".into(),
+                },
+                requested_capabilities: vec![CAP_INVOKE.to_string()],
+            };
+            let peer_session = client_ref
+                .attach_actrium(&primary_id, attach_params)
+                .await
+                .expect("client attaches Actrium session to primary service");
+
+            // Case A: Inherited outer client span across Client -> Primary -> Dependency (`call`)
+            let reply_inherited = {
+                use tracing::Instrument as _;
+                let client_root = client_otel.scope_sync(|| tracing::info_span!("client.root_op"));
+                peer_session
+                    .call(
+                        "forward.call",
+                        CAP_INVOKE,
+                        b"inherited-call".to_vec(),
+                        Duration::from_secs(10),
+                    )
+                    .instrument(client_root)
+                    .await
+                    .expect("session.call with inherited outer span")
+            };
+            assert_eq!(reply_inherited, b"primary->dep:inherited-call");
+
+            // Case B: Direct `session.call` without an outer span (creates its own root trace)
+            let reply_direct = peer_session
+                .call(
+                    "forward.call",
+                    CAP_INVOKE,
+                    b"direct-call".to_vec(),
+                    Duration::from_secs(10),
+                )
+                .await
+                .expect("direct session.call creates root client span");
+            assert_eq!(reply_direct, b"primary->dep:direct-call");
+
+            // Case C: Direct `session.tell` across Client -> Primary -> Dependency
+            peer_session
+                .tell("forward.tell", CAP_INVOKE, b"direct-tell".to_vec())
+                .await
+                .expect("session.tell succeeds");
+            let told = tokio::time::timeout(Duration::from_secs(10), tell_rx.recv())
+                .await
+                .expect("dependency receives forwarded tell")
+                .expect("tell channel open");
+            assert_eq!(told, "direct-tell");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+
+            peer_session.detach().await.expect("detach session");
+            client_ref.shutdown();
+            client_ref.wait_for_shutdown().await;
+            primary_ref.shutdown();
+            primary_ref.wait_for_shutdown().await;
+            dep_ref.shutdown();
+            dep_ref.wait_for_shutdown().await;
+            loran.shutdown().await;
+
+            let client_spans = client_exporter.spans.lock().unwrap();
+            let primary_spans = primary_exporter.spans.lock().unwrap();
+            let dep_spans = dep_exporter.spans.lock().unwrap();
+
+            let has_attr = |span: &SpanData, key: &str, val: &str| {
+                span.attributes
+                    .iter()
+                    .any(|kv| kv.key.as_str() == key && kv.value.as_str() == val)
+            };
+            let is_ancestor = |spans: &[SpanData], ancestor: SpanId, mut cur: SpanId| -> bool {
+                for _ in 0..8 {
+                    if cur == ancestor {
+                        return true;
+                    }
+                    let Some(found) = spans.iter().find(|s| s.span_context.span_id() == cur) else {
+                        return false;
+                    };
+                    cur = found.parent_span_id;
+                }
+                false
+            };
+
+            // Verify Case A (`inherited-call`): client.root_op -> ActriumPeerSession.call ->
+            // Primary ActrNode.mailbox_receive -> primary_service.dispatch -> RuntimeContext.call_raw ->
+            // Dependency ActrNode.mailbox_receive -> dependency_service.dispatch
+            let client_root = client_spans
+                .iter()
+                .find(|s| s.name == "client.root_op")
+                .expect("client.root_op exported");
+            let trace_a = client_root.span_context.trace_id();
+            assert_ne!(trace_a, TraceId::INVALID);
+            assert_eq!(client_root.parent_span_id, SpanId::INVALID);
+
+            let client_call_a = client_spans
+                .iter()
+                .find(|s| {
+                    s.name == "ActriumPeerSession.call"
+                        && s.parent_span_id == client_root.span_context.span_id()
+                })
+                .expect("ActriumPeerSession.call inherits client.root_op");
+            assert_eq!(client_call_a.span_context.trace_id(), trace_a);
+
+            let primary_work_a = primary_spans
+                .iter()
+                .find(|s| {
+                    s.name == "primary_service.dispatch" && has_attr(s, "tag", "inherited-call")
+                })
+                .expect("primary_service.dispatch for inherited-call");
+            assert_eq!(primary_work_a.span_context.trace_id(), trace_a);
+            let primary_recv_a = primary_spans
+                .iter()
+                .find(|s| {
+                    s.name == "ActrNode.mailbox_receive"
+                        && s.span_context.span_id() == primary_work_a.parent_span_id
+                })
+                .expect("primary ActrNode.mailbox_receive is parent of primary_service.dispatch");
+            assert_eq!(primary_recv_a.span_context.trace_id(), trace_a);
+            assert_eq!(
+                primary_recv_a.parent_span_id,
+                client_call_a.span_context.span_id(),
+                "primary mailbox_receive must parent directly to client ActriumPeerSession.call"
+            );
+
+            let dep_work_a = dep_spans
+                .iter()
+                .find(|s| {
+                    s.name == "dependency_service.dispatch" && has_attr(s, "tag", "inherited-call")
+                })
+                .expect("dependency_service.dispatch for inherited-call");
+            assert_eq!(dep_work_a.span_context.trace_id(), trace_a);
+            let dep_recv_a = dep_spans
+                .iter()
+                .find(|s| {
+                    s.name == "ActrNode.mailbox_receive"
+                        && s.span_context.span_id() == dep_work_a.parent_span_id
+                })
+                .expect(
+                    "dependency ActrNode.mailbox_receive is parent of dependency_service.dispatch",
+                );
+            assert_eq!(dep_recv_a.span_context.trace_id(), trace_a);
+
+            let primary_out_a = primary_spans
+                .iter()
+                .find(|s| {
+                    s.name == "RuntimeContext.call_raw"
+                        && s.span_context.span_id() == dep_recv_a.parent_span_id
+                })
+                .expect(
+                    "dependency mailbox_receive must parent to primary RuntimeContext.call_raw",
+                );
+            assert_eq!(primary_out_a.span_context.trace_id(), trace_a);
+            assert!(
+                is_ancestor(
+                    &primary_spans,
+                    primary_work_a.span_context.span_id(),
+                    primary_out_a.parent_span_id
+                ),
+                "primary RuntimeContext.call_raw must descend from primary_service.dispatch"
+            );
+
+            // Verify Case B (`direct-call`): created root ActriumPeerSession.call -> Primary -> Dependency
+            let primary_work_b = primary_spans
+                .iter()
+                .find(|s| s.name == "primary_service.dispatch" && has_attr(s, "tag", "direct-call"))
+                .expect("primary_service.dispatch for direct-call");
+            let trace_b = primary_work_b.span_context.trace_id();
+            assert_ne!(trace_b, TraceId::INVALID);
+            assert_ne!(trace_b, trace_a);
+
+            let client_call_b = client_spans
+                .iter()
+                .find(|s| {
+                    s.name == "ActriumPeerSession.call" && s.span_context.trace_id() == trace_b
+                })
+                .expect("direct ActriumPeerSession.call creates root client span");
+            assert_eq!(client_call_b.parent_span_id, SpanId::INVALID);
+
+            let primary_recv_b = primary_spans
+                .iter()
+                .find(|s| {
+                    s.name == "ActrNode.mailbox_receive"
+                        && s.span_context.span_id() == primary_work_b.parent_span_id
+                })
+                .expect("primary mailbox_receive for direct-call");
+            assert_eq!(
+                primary_recv_b.parent_span_id,
+                client_call_b.span_context.span_id()
+            );
+
+            let dep_work_b = dep_spans
+                .iter()
+                .find(|s| {
+                    s.name == "dependency_service.dispatch" && has_attr(s, "tag", "direct-call")
+                })
+                .expect("dependency_service.dispatch for direct-call");
+            assert_eq!(dep_work_b.span_context.trace_id(), trace_b);
+            let dep_recv_b = dep_spans
+                .iter()
+                .find(|s| {
+                    s.name == "ActrNode.mailbox_receive"
+                        && s.span_context.span_id() == dep_work_b.parent_span_id
+                })
+                .expect("dependency mailbox_receive for direct-call");
+            let primary_out_b = primary_spans
+                .iter()
+                .find(|s| {
+                    s.name == "RuntimeContext.call_raw"
+                        && s.span_context.span_id() == dep_recv_b.parent_span_id
+                })
+                .expect("dependency mailbox_receive parents to primary call_raw for direct-call");
+            assert!(is_ancestor(
+                &primary_spans,
+                primary_work_b.span_context.span_id(),
+                primary_out_b.parent_span_id
+            ));
+
+            // Verify Case C (`direct-tell`): ActriumPeerSession.tell -> Primary -> Dependency
+            let primary_work_c = primary_spans
+                .iter()
+                .find(|s| s.name == "primary_service.dispatch" && has_attr(s, "tag", "direct-tell"))
+                .expect("primary_service.dispatch for direct-tell");
+            let trace_c = primary_work_c.span_context.trace_id();
+            assert_ne!(trace_c, TraceId::INVALID);
+            assert_ne!(trace_c, trace_a);
+            assert_ne!(trace_c, trace_b);
+
+            let client_tell_c = client_spans
+                .iter()
+                .find(|s| {
+                    s.name == "ActriumPeerSession.tell" && s.span_context.trace_id() == trace_c
+                })
+                .expect("ActriumPeerSession.tell creates client span");
+            assert_eq!(client_tell_c.parent_span_id, SpanId::INVALID);
+
+            let primary_recv_c = primary_spans
+                .iter()
+                .find(|s| {
+                    s.name == "ActrNode.mailbox_receive"
+                        && s.span_context.span_id() == primary_work_c.parent_span_id
+                })
+                .expect("primary mailbox_receive for direct-tell");
+            assert_eq!(
+                primary_recv_c.parent_span_id,
+                client_tell_c.span_context.span_id()
+            );
+
+            let dep_work_c = dep_spans
+                .iter()
+                .find(|s| {
+                    s.name == "dependency_service.dispatch" && has_attr(s, "tag", "direct-tell")
+                })
+                .expect("dependency_service.dispatch for direct-tell");
+            assert_eq!(dep_work_c.span_context.trace_id(), trace_c);
+            let dep_recv_c = dep_spans
+                .iter()
+                .find(|s| {
+                    s.name == "ActrNode.mailbox_receive"
+                        && s.span_context.span_id() == dep_work_c.parent_span_id
+                })
+                .expect("dependency mailbox_receive for direct-tell");
+            assert_eq!(dep_recv_c.span_context.trace_id(), trace_c);
+            assert!(
+                is_ancestor(
+                    &primary_spans,
+                    primary_work_c.span_context.span_id(),
+                    dep_recv_c.parent_span_id
+                ),
+                "dependency mailbox_receive must descend from primary_service.dispatch for direct-tell"
+            );
+        });
+    });
+}

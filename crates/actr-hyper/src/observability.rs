@@ -1170,6 +1170,49 @@ struct PublicOtlpDnsResolver {
 }
 
 #[cfg(feature = "opentelemetry")]
+fn validate_public_otlp_host(raw_host: &str) -> Result<(), &'static str> {
+    if raw_host.is_empty()
+        || raw_host.trim() != raw_host
+        || raw_host
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err("host must be nonempty without whitespace or control characters");
+    }
+    if let Some(bracketed) = raw_host.strip_prefix('[') {
+        let ipv6_str = bracketed
+            .strip_suffix(']')
+            .ok_or("invalid bracketed IPv6 literal")?;
+        let ipv6: std::net::Ipv6Addr = ipv6_str.parse().map_err(|_| "invalid IPv6 literal")?;
+        if actr_protocol::uri::is_forbidden_address(std::net::IpAddr::V6(ipv6)) {
+            return Err("must target a public IP address");
+        }
+        return Ok(());
+    }
+    if raw_host.contains(['[', ']']) {
+        return Err("invalid bracket character in host");
+    }
+    if let Ok(ip) = raw_host.parse::<std::net::IpAddr>() {
+        if actr_protocol::uri::is_forbidden_address(ip) {
+            return Err("must target a public IP address");
+        }
+        return Ok(());
+    }
+    let normalized = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    if normalized.is_empty()
+        || normalized == "localhost"
+        || normalized.ends_with(".localhost")
+        || normalized == "local"
+        || normalized.ends_with(".local")
+        || normalized == "alt"
+        || normalized.ends_with(".alt")
+    {
+        return Err("must target a public DNS host");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "opentelemetry")]
 impl reqwest::dns::Resolve for PublicOtlpDnsResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_owned();
@@ -1183,12 +1226,10 @@ impl reqwest::dns::Resolve for PublicOtlpDnsResolver {
             } else {
                 host.clone()
             };
-            if actr_protocol::app_profile::check_otlp_endpoint_url(&format!("https://{url_host}"))
-                .is_err()
-            {
+            if let Err(reason) = validate_public_otlp_host(&url_host) {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
-                    format!("OTLP host '{host}' violates public destination policy"),
+                    format!("OTLP host '{host}' violates public destination policy: {reason}"),
                 ))
                     as Box<dyn std::error::Error + Send + Sync>);
             }
@@ -1220,6 +1261,17 @@ impl reqwest::dns::Resolve for PublicOtlpDnsResolver {
 
 #[cfg(feature = "opentelemetry")]
 fn validate_public_reqwest_url(url: &reqwest::Url) -> std::io::Result<()> {
+    if url.as_str().is_empty()
+        || url
+            .as_str()
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Profile-provided OTLP HTTP URL must not contain whitespace or control characters",
+        ));
+    }
     if url.scheme() != "https" {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -1236,25 +1288,19 @@ fn validate_public_reqwest_url(url: &reqwest::Url) -> std::io::Result<()> {
             "Profile-provided OTLP HTTP URL must not contain credentials, query, or fragment",
         ));
     }
+    if url.port() == Some(0) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Profile-provided OTLP HTTP URL port must be non-zero",
+        ));
+    }
     let host_str = url.host_str().filter(|h| !h.is_empty()).ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "Profile-provided OTLP HTTP URL has no host",
         )
     })?;
-    let unbracketed = host_str
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host_str);
-    if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>()
-        && actr_protocol::uri::is_forbidden_address(ip)
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("Profile-provided OTLP HTTP destination normalized to non-public IP {ip}"),
-        ));
-    }
-    if let Err(reason) = actr_protocol::app_profile::check_otlp_endpoint_url(url.as_str()) {
+    if let Err(reason) = validate_public_otlp_host(host_str) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!(
@@ -1453,15 +1499,11 @@ fn build_public_tonic_channel(
                     } else {
                         raw_host.to_owned()
                     };
-                    if actr_protocol::app_profile::check_otlp_endpoint_url(&format!(
-                        "https://{url_host}"
-                    ))
-                    .is_err()
-                    {
+                    if let Err(reason) = validate_public_otlp_host(&url_host) {
                         return Err(Box::new(std::io::Error::new(
                             std::io::ErrorKind::PermissionDenied,
                             format!(
-                                "OTLP gRPC host '{raw_host}' violates public destination policy"
+                                "OTLP gRPC host '{raw_host}' violates public destination policy: {reason}"
                             ),
                         ))
                             as Box<dyn std::error::Error + Send + Sync>);
