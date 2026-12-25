@@ -483,6 +483,13 @@ mod tests {
         // Advance chain A1 -> A2.
         gate.admit(instance, [3; 32], [5; 16], Some([2; 16]), now + 40_000, 4)
             .unwrap();
+        // A new RPC that just acquired A1 claims before the renewal landed can still begin
+        // during the overlap window (bounded by old.until).
+        let mut overlap_v1 = gate.begin(&env, &claims_v1).unwrap();
+        assert_eq!(
+            gate.check(&mut overlap_v1, &claims_v1).unwrap(),
+            now + 4_000
+        );
         let claims_v2 = Claims {
             admission: vec![5; 16],
             ..claims_v1.clone()

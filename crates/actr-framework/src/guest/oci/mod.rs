@@ -59,7 +59,6 @@ struct Port {
     session: Vec<u8>,
     send: mpsc::Sender<Outbound>,
     pending: Mutex<HashMap<u64, Reply>>,
-    slots: Arc<Semaphore>,
     sequence: Mutex<u64>,
     streams: streams::Callbacks,
 }
@@ -157,7 +156,6 @@ async fn run_connected<W: Workload>(workload: W, mut stream: UnixStream) -> Actr
         session: frame.session,
         send,
         pending: Mutex::new(HashMap::new()),
-        slots: Arc::new(Semaphore::new(wire::MAX_HOST_REQUESTS)),
         sequence: Mutex::new(1),
         streams: streams::Callbacks::default(),
     });
@@ -261,6 +259,7 @@ fn build_context(
     Ok(GuestContext {
         measured,
         port: Arc::clone(port),
+        slots: Arc::new(Semaphore::new(wire::MAX_HOST_REQUESTS)),
         active: Arc::new(AtomicBool::new(true)),
         token: invocation.token.clone(),
         invocation: sequence,
@@ -285,7 +284,9 @@ async fn drain_dispatches(
     incoming: &mut mpsc::Receiver<wire::Frame>,
     port: &Arc<Port>,
     previous: &mut u64,
-) -> ActrResult<()> {
+    allow_shutdown: bool,
+) -> ActrResult<Option<u64>> {
+    let mut pending_shutdown = None;
     while !dispatch_tasks.is_empty() {
         tokio::select! {
             biased;
@@ -301,7 +302,10 @@ async fn drain_dispatches(
                 match frame.body {
                     Some(wire::Body::Invoke(invocation))
                         if invocation.token.len() == wire::SESSION_BYTES
-                            && invocation.kind == wire::InvocationKind::Dispatch as i32 =>
+                            && matches!(
+                                invocation.kind(),
+                                wire::InvocationKind::Dispatch | wire::InvocationKind::Observe
+                            ) =>
                     {
                         let rejected: ActrResult<Vec<u8>> = Err(ActrError::Unavailable(
                             "OCI Guest is shutting down".into(),
@@ -309,12 +313,17 @@ async fn drain_dispatches(
                         port.send(frame.sequence, wire::Body::InvokeResult(rejected.into()))
                             .await?;
                     }
+                    Some(wire::Body::Shutdown(_))
+                        if allow_shutdown && pending_shutdown.is_none() =>
+                    {
+                        pending_shutdown = Some(frame.sequence);
+                    }
                     _ => return Err(protocol_error()),
                 }
             }
         }
     }
-    Ok(())
+    Ok(pending_shutdown)
 }
 
 async fn serve<W: Workload>(
@@ -380,13 +389,27 @@ async fn serve<W: Workload>(
                         }
                     }
                     wire::InvocationKind::Stop => {
+                        if stopping {
+                            return Err(protocol_error());
+                        }
                         stopping = true;
-                        drain_dispatches(&mut dispatch_tasks, &mut incoming, &port, &mut previous)
-                            .await?;
+                        let pending_shutdown = drain_dispatches(
+                            &mut dispatch_tasks,
+                            &mut incoming,
+                            &port,
+                            &mut previous,
+                            true,
+                        )
+                        .await?;
                         let result = invoke(&*workload, invocation, &ctx).await;
                         ctx.settle().await?;
                         port.send(frame.sequence, wire::Body::InvokeResult(result.into()))
                             .await?;
+                        if let Some(shutdown_seq) = pending_shutdown {
+                            return port
+                                .send(shutdown_seq, wire::Body::ShutdownAck(wire::Empty {}))
+                                .await;
+                        }
                     }
                     wire::InvocationKind::Dispatch => {
                         if stopping {
@@ -419,6 +442,13 @@ async fn serve<W: Workload>(
                         }
                     }
                     wire::InvocationKind::Observe => {
+                        if stopping {
+                            let rejected: ActrResult<Vec<u8>> =
+                                Err(ActrError::Unavailable("OCI Guest is shutting down".into()));
+                            port.send(frame.sequence, wire::Body::InvokeResult(rejected.into()))
+                                .await?;
+                            continue;
+                        }
                         let result = invoke(&*workload, invocation, &ctx).await;
                         ctx.settle().await?;
                         port.send(frame.sequence, wire::Body::InvokeResult(result.into()))
@@ -428,7 +458,14 @@ async fn serve<W: Workload>(
                 }
             }
             Some(wire::Body::Shutdown(_)) => {
-                drain_dispatches(&mut dispatch_tasks, &mut incoming, &port, &mut previous).await?;
+                let _ = drain_dispatches(
+                    &mut dispatch_tasks,
+                    &mut incoming,
+                    &port,
+                    &mut previous,
+                    false,
+                )
+                .await?;
                 return port
                     .send(frame.sequence, wire::Body::ShutdownAck(wire::Empty {}))
                     .await;
@@ -1918,6 +1955,248 @@ mod tests {
             let ack = wire::read_frame(&mut host).await.unwrap();
             assert_eq!(ack.sequence, 4);
             assert!(matches!(ack.body, Some(wire::Body::ShutdownAck(_))));
+            task.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn more_than_max_host_requests_concurrent_dispatches_can_each_call_host() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let count = wire::MAX_HOST_REQUESTS + 8; // 40 > 32
+            let (guest, mut host) = UnixStream::pair().unwrap();
+            let probe = ConcurrentProbe {
+                burst_barrier: Arc::new(tokio::sync::Barrier::new(1)),
+                slow_release: Arc::new(tokio::sync::Notify::new()),
+                slow_entered: Arc::new(tokio::sync::Notify::new()),
+                dispatched_after_stop: Arc::new(AtomicBool::new(false)),
+                stop_seen: Arc::new(AtomicBool::new(false)),
+            };
+            let task = tokio::spawn(run_connected(probe, guest));
+            let session = vec![24; wire::SESSION_BYTES];
+            let frame = |sequence, body| wire::Frame {
+                session: session.clone(),
+                sequence,
+                body: Some(body),
+            };
+            wire::write_frame(
+                &mut host,
+                &frame(
+                    0,
+                    wire::Body::Hello(wire::Hello {
+                        major: wire::MAJOR,
+                        minor: wire::MINOR,
+                        actr: Some(ActrId::default()),
+                        capabilities: vec!["actr.call".into(), "actr.receive".into()],
+                        max_inflight: wire::DEFAULT_MAX_INFLIGHT,
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+            let _ = wire::read_frame(&mut host).await.unwrap();
+            for (seq, kind) in [
+                (1u64, wire::InvocationKind::Start),
+                (2u64, wire::InvocationKind::Ready),
+            ] {
+                wire::write_frame(
+                    &mut host,
+                    &frame(
+                        seq,
+                        wire::Body::Invoke(wire::Invocation {
+                            token: vec![seq as u8; wire::SESSION_BYTES],
+                            kind: kind as i32,
+                            ..Default::default()
+                        }),
+                    ),
+                )
+                .await
+                .unwrap();
+                let _ = wire::read_frame(&mut host).await.unwrap();
+            }
+
+            let base_seq = 10u64;
+            for i in 0..count {
+                let seq = base_seq + i as u64;
+                let id = format!("hc-{i}");
+                wire::write_frame(
+                    &mut host,
+                    &frame(
+                        seq,
+                        wire::Body::Invoke(wire::Invocation {
+                            token: vec![(i + 1) as u8; wire::SESSION_BYTES],
+                            kind: wire::InvocationKind::Dispatch as i32,
+                            request_id: id.clone(),
+                            expects_response: true,
+                            envelope: Some(RpcEnvelope {
+                                route_key: "probe.HostCall".into(),
+                                request_id: id,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }),
+                    ),
+                )
+                .await
+                .unwrap();
+            }
+
+            let mut host_req_seqs = Vec::with_capacity(count);
+            for _ in 0..count {
+                let req = wire::read_frame(&mut host).await.unwrap();
+                assert!(
+                    matches!(req.body, Some(wire::Body::HostRequest(_))),
+                    "expected all {count} concurrent dispatches to issue HostRequest, got {:?}",
+                    req.body
+                );
+                host_req_seqs.push(req.sequence);
+            }
+            for seq in host_req_seqs {
+                wire::write_frame(
+                    &mut host,
+                    &frame(
+                        seq,
+                        wire::Body::HostResult(Ok::<_, ActrError>(b"ok".to_vec()).into()),
+                    ),
+                )
+                .await
+                .unwrap();
+            }
+            for _ in 0..count {
+                let res = wire::read_frame(&mut host).await.unwrap();
+                let Some(wire::Body::InvokeResult(op)) = res.body else {
+                    panic!("expected InvokeResult");
+                };
+                assert_eq!(op.into_actr_result().unwrap(), b"ok");
+            }
+
+            wire::write_frame(
+                &mut host,
+                &frame(
+                    base_seq + count as u64,
+                    wire::Body::Shutdown(wire::Empty {}),
+                ),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                wire::read_frame(&mut host).await.unwrap().body,
+                Some(wire::Body::ShutdownAck(_))
+            ));
+            task.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pipelined_shutdown_during_stop_drain_completes_cleanly() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (guest, mut host) = UnixStream::pair().unwrap();
+            let slow_release = Arc::new(tokio::sync::Notify::new());
+            let slow_entered = Arc::new(tokio::sync::Notify::new());
+            let stop_seen = Arc::new(AtomicBool::new(false));
+            let probe = ConcurrentProbe {
+                burst_barrier: Arc::new(tokio::sync::Barrier::new(1)),
+                slow_release: Arc::clone(&slow_release),
+                slow_entered: Arc::clone(&slow_entered),
+                dispatched_after_stop: Arc::new(AtomicBool::new(false)),
+                stop_seen: Arc::clone(&stop_seen),
+            };
+            let task = tokio::spawn(run_connected(probe, guest));
+            let session = vec![25; wire::SESSION_BYTES];
+            let frame = |sequence, body| wire::Frame {
+                session: session.clone(),
+                sequence,
+                body: Some(body),
+            };
+            wire::write_frame(
+                &mut host,
+                &frame(
+                    0,
+                    wire::Body::Hello(wire::Hello {
+                        major: wire::MAJOR,
+                        minor: wire::MINOR,
+                        actr: Some(ActrId::default()),
+                        capabilities: vec!["actr.receive".into()],
+                        max_inflight: 16,
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+            let _ = wire::read_frame(&mut host).await.unwrap();
+            for (seq, kind) in [
+                (1u64, wire::InvocationKind::Start),
+                (2u64, wire::InvocationKind::Ready),
+            ] {
+                wire::write_frame(
+                    &mut host,
+                    &frame(
+                        seq,
+                        wire::Body::Invoke(wire::Invocation {
+                            token: vec![seq as u8; wire::SESSION_BYTES],
+                            kind: kind as i32,
+                            ..Default::default()
+                        }),
+                    ),
+                )
+                .await
+                .unwrap();
+                let _ = wire::read_frame(&mut host).await.unwrap();
+            }
+
+            wire::write_frame(
+                &mut host,
+                &frame(
+                    3,
+                    wire::Body::Invoke(wire::Invocation {
+                        token: vec![3; wire::SESSION_BYTES],
+                        kind: wire::InvocationKind::Dispatch as i32,
+                        request_id: "hold".into(),
+                        expects_response: true,
+                        envelope: Some(RpcEnvelope {
+                            route_key: "probe.Hold".into(),
+                            request_id: "hold".into(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+            slow_entered.notified().await;
+
+            wire::write_frame(
+                &mut host,
+                &frame(
+                    4,
+                    wire::Body::Invoke(wire::Invocation {
+                        token: vec![4; wire::SESSION_BYTES],
+                        kind: wire::InvocationKind::Stop as i32,
+                        ..Default::default()
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+            wire::write_frame(&mut host, &frame(5, wire::Body::Shutdown(wire::Empty {})))
+                .await
+                .unwrap();
+
+            slow_release.notify_one();
+            let res3 = wire::read_frame(&mut host).await.unwrap();
+            assert_eq!(res3.sequence, 3);
+            assert!(matches!(res3.body, Some(wire::Body::InvokeResult(_))));
+            let res4 = wire::read_frame(&mut host).await.unwrap();
+            assert_eq!(res4.sequence, 4);
+            assert!(matches!(res4.body, Some(wire::Body::InvokeResult(_))));
+            assert!(stop_seen.load(std::sync::atomic::Ordering::SeqCst));
+            let ack5 = wire::read_frame(&mut host).await.unwrap();
+            assert_eq!(ack5.sequence, 5);
+            assert!(matches!(ack5.body, Some(wire::Body::ShutdownAck(_))));
             task.await.unwrap().unwrap();
         })
         .await

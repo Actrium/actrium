@@ -2085,12 +2085,20 @@ async fn dropping_outer_dispatch_future_during_large_write_keeps_socket_intact()
     env.payload = Some(vec![0x5a; 2 * 1024 * 1024].into());
     let (client, mut server) = UnixStream::pair().unwrap();
     let expected_service = service.clone();
-    let (start_read_tx, start_read_rx) = oneshot::channel();
+    let (write_started_tx, write_started_rx) = oneshot::channel();
+    let (dropped_tx, dropped_rx) = oneshot::channel();
     let server_task = tokio::spawn(async move {
         acknowledge_start(&mut server, &expected_service).await;
-        // Wait until caller A has already dropped its future before reading the 2 MiB frame.
-        start_read_rx.await.unwrap();
-        let mut frame1 = oci::read_frame(&mut server).await.unwrap();
+        // Read only the 4-byte length prefix to confirm Driver started writing frame 1
+        // before caller A drops its future; then finish reading the full 2 MiB frame.
+        let mut len_buf = [0u8; 4];
+        server.read_exact(&mut len_buf).await.unwrap();
+        write_started_tx.send(()).unwrap();
+        dropped_rx.await.unwrap();
+        let frame_len = u32::from_be_bytes(len_buf) as usize;
+        let mut payload_buf = vec![0u8; frame_len];
+        server.read_exact(&mut payload_buf).await.unwrap();
+        let mut frame1 = Frame::decode(payload_buf.as_slice()).unwrap();
         assert_eq!(frame1.sequence, 3);
         frame1.body = Some(Body::InvokeResult(oci::OperationResult::from(Ok(
             b"late-large".to_vec(),
@@ -2109,17 +2117,18 @@ async fn dropping_outer_dispatch_future_during_large_write_keeps_socket_intact()
         .await
         .unwrap();
     let base_ctx = DummyContext::new(service).with_caller_id(peer);
-    let _ = tokio::time::timeout(
-        Duration::from_millis(20),
-        guest.dispatch_with_verifier(
-            env.clone(),
-            &base_ctx.clone().with_request_id("one"),
-            |_, _, _| Ok((claims.clone(), [11; 32])),
-        ),
-    )
-    .await;
-    // Driver owns the write half, so dropping caller A does not corrupt framing.
-    start_read_tx.send(()).unwrap();
+    {
+        let ctx1 = base_ctx.clone().with_request_id("one");
+        let dispatch = guest
+            .dispatch_with_verifier(env.clone(), &ctx1, |_, _, _| Ok((claims.clone(), [11; 32])));
+        tokio::pin!(dispatch);
+        tokio::select! {
+            _ = &mut dispatch => panic!("dispatch unexpectedly finished before server read"),
+            res = write_started_rx => res.unwrap(),
+        }
+        // Drop caller A mid-write: Driver owns the write half, so framing stays intact.
+    }
+    dropped_tx.send(()).unwrap();
 
     let env2 = RpcEnvelope {
         request_id: "two".into(),
@@ -2457,4 +2466,213 @@ async fn multiplexed_guest_runs_concurrent_dispatches_without_head_of_line_block
     assert_eq!(reply_a, b"slow-a-done");
     drop(guest);
     server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_envelope_returns_invalid_argument_without_closing_socket() {
+    let (service, peer, claims, mut env, gate) = fixture();
+    env.timeout_ms = 2_000;
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let server_task = tokio::spawn(async move {
+        acknowledge_start(&mut server, &expected_service).await;
+        // The oversized request must never reach the socket; the first Invoke received is seq 3 ("two").
+        let mut frame = oci::read_frame(&mut server).await.unwrap();
+        assert_eq!(frame.sequence, 3);
+        let Some(Body::Invoke(inv)) = &frame.body else {
+            panic!("expected Invoke");
+        };
+        assert_eq!(inv.request_id, "two");
+        frame.body = Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+            b"still-healthy".to_vec(),
+        ))));
+        oci::write_frame(&mut server, &frame).await.unwrap();
+        let _ = oci::read_frame(&mut server).await;
+    });
+    let guest = ExternalGuest::start(client, service.clone(), vec![], gate)
+        .await
+        .unwrap();
+    let base_ctx = DummyContext::new(service).with_caller_id(peer);
+
+    let oversized = RpcEnvelope {
+        request_id: "oversized".into(),
+        payload: Some(vec![0xaa; oci::MAX_FRAME_BYTES].into()),
+        ..env.clone()
+    };
+    let err = guest
+        .dispatch_with_verifier(
+            oversized,
+            &base_ctx.clone().with_request_id("oversized"),
+            |_, _, _| Ok((claims.clone(), [11; 32])),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ActrError::InvalidArgument(_)), "{err:?}");
+    assert!(!guest.is_closed());
+
+    let normal = RpcEnvelope {
+        request_id: "two".into(),
+        ..env
+    };
+    let reply = guest
+        .dispatch_with_verifier(normal, &base_ctx.with_request_id("two"), |_, _, _| {
+            Ok((claims.clone(), [11; 32]))
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply, b"still-healthy");
+    assert!(!guest.is_closed());
+    drop(guest);
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn exceeding_max_host_requests_per_invocation_closes_socket() {
+    let (service, peer, claims, mut env, gate) = fixture();
+    env.timeout_ms = 5_000;
+    let (_, deps) = search_deps();
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let server_task = tokio::spawn(async move {
+        acknowledge_start(&mut server, &expected_service).await;
+        let frame = oci::read_frame(&mut server).await.unwrap();
+        let session = frame.session.clone();
+        let Some(Body::Invoke(inv)) = frame.body else {
+            panic!("expected Invoke");
+        };
+        // Send MAX_HOST_REQUESTS + 1 concurrent HostRequests without waiting for replies.
+        for seq in 1..=(oci::MAX_HOST_REQUESTS as u64 + 1) {
+            let write = oci::write_frame(
+                &mut server,
+                &Frame {
+                    session: session.clone(),
+                    sequence: seq,
+                    body: Some(Body::HostRequest(HostRequest {
+                        token: inv.token.clone(),
+                        operation: HostOperation::Call as i32,
+                        alias: "search".into(),
+                        route: "actrium.websearch.v1.WebSearchService.Search".into(),
+                        ..Default::default()
+                    })),
+                },
+            )
+            .await;
+            if write.is_err() {
+                break;
+            }
+        }
+        let mut byte = [0; 1];
+        assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+    });
+    let guest = ExternalGuest::start_with_dependencies(
+        client,
+        service.clone(),
+        vec!["actr.call".into(), "actr.receive".into()],
+        gate,
+        deps,
+    )
+    .await
+    .unwrap();
+    let ctx = ControlledCallContext {
+        inner: DummyContext::new(service)
+            .with_request_id("one")
+            .with_caller_id(peer),
+        delay: Duration::from_secs(5),
+        timeouts: Arc::default(),
+        calls: Arc::default(),
+    };
+    let err = guest
+        .dispatch_with_verifier(env, &ctx, |_, _, _| Ok((claims.clone(), [11; 32])))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ActrError::DeliveryUncertain { .. }));
+    tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .unwrap()
+        .unwrap();
+    wait_for_closed(&guest).await;
+}
+
+#[tokio::test]
+async fn host_request_with_sequence_zero_closes_socket() {
+    let (service, peer, claims, env, gate) = fixture();
+    let (_, deps) = search_deps();
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let server_task = tokio::spawn(async move {
+        acknowledge_start(&mut server, &expected_service).await;
+        let frame = oci::read_frame(&mut server).await.unwrap();
+        let Some(Body::Invoke(inv)) = frame.body else {
+            panic!("expected Invoke");
+        };
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: frame.session,
+                sequence: 0,
+                body: Some(Body::HostRequest(HostRequest {
+                    token: inv.token,
+                    operation: HostOperation::Call as i32,
+                    alias: "search".into(),
+                    route: "actrium.websearch.v1.WebSearchService.Search".into(),
+                    ..Default::default()
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        let mut byte = [0; 1];
+        assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+    });
+    let guest = ExternalGuest::start_with_dependencies(
+        client,
+        service.clone(),
+        vec!["actr.call".into(), "actr.receive".into()],
+        gate,
+        deps,
+    )
+    .await
+    .unwrap();
+    let ctx = RecordingCallContext {
+        inner: DummyContext::new(service)
+            .with_request_id("one")
+            .with_caller_id(peer),
+        calls: Arc::default(),
+    };
+    let err = guest
+        .dispatch_with_verifier(env, &ctx, |_, _, _| Ok((claims.clone(), [11; 32])))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ActrError::DeliveryUncertain { .. }));
+    server_task.await.unwrap();
+    wait_for_closed(&guest).await;
+}
+
+#[tokio::test]
+async fn closed_future_resolves_immediately_on_gate_close() {
+    let (service, _, _, _, gate) = fixture();
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let server_task = tokio::spawn(async move {
+        acknowledge_start(&mut server, &expected_service).await;
+        let mut byte = [0; 1];
+        assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+    });
+    let guest = ExternalGuest::start(client, service, vec![], gate.clone())
+        .await
+        .unwrap();
+    let watcher = guest.clone();
+    let closed_task = tokio::spawn(async move {
+        watcher.closed().await;
+    });
+    gate.close().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), closed_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(guest.is_closed());
+    tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .unwrap()
+        .unwrap();
 }

@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use prost::Message;
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 
 use crate::{Context, Dest, HttpsStreamBatch, MaybeSendBoxFuture, MaybeSendSync, MediaSample};
 
@@ -18,6 +18,7 @@ use super::{Port, Reply, disconnected};
 #[derive(Clone)]
 pub(super) struct GuestContext {
     pub(super) port: Arc<Port>,
+    pub(super) slots: Arc<Semaphore>,
     pub(super) active: Arc<AtomicBool>,
     pub(super) token: Vec<u8>,
     pub(super) invocation: u64,
@@ -61,13 +62,9 @@ impl GuestContext {
             let permit = if settling {
                 None
             } else {
-                Some(
-                    Arc::clone(&self.port.slots)
-                        .try_acquire_owned()
-                        .map_err(|_| {
-                            ActrError::Unavailable("OCI Guest host-request limit reached".into())
-                        })?,
-                )
+                Some(Arc::clone(&self.slots).try_acquire_owned().map_err(|_| {
+                    ActrError::Unavailable("OCI Guest host-request limit reached".into())
+                })?)
             };
 
             let sequence = *next;

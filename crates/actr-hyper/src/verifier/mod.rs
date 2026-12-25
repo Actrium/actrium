@@ -819,4 +819,50 @@ mod tests {
             "UNAUTHENTICATED"
         );
     }
+
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn report_state_classifies_pending_active_rebound_and_invalid_states() {
+        use crate::actr_ref::VerifierState;
+
+        let key = ed25519_dalek::SigningKey::from_bytes(&[17; 32]).verifying_key();
+        let binding = VerifierBinding {
+            config: RealmVerifier {
+                url: "https://example.test/verifier".into(),
+                public_key: hex::encode(key.as_bytes()),
+                policy_digest: hex::encode([3; 32]),
+            },
+            profile_sequence: 1,
+            allow_unbound_streams: false,
+        };
+        let client = Client::new(binding).unwrap();
+        let actor = "1.service@example.test";
+        let now = now_ms();
+
+        // No report yet -> Transient.
+        assert_eq!(client.report_state(actor, 1), VerifierState::Transient);
+
+        // Fresh report matching actor and generation -> Active(expires).
+        let expires = now + 60_000;
+        *client.last_report.lock().unwrap() = Some((actor.to_owned(), expires, 2));
+        assert_eq!(
+            client.report_state(actor, 2),
+            VerifierState::Active(expires)
+        );
+
+        // Advanced generation while previous report is still unexpired -> Transient.
+        assert_eq!(client.report_state(actor, 3), VerifierState::Transient);
+
+        // Regressed generation or mismatched actor -> Invalid.
+        assert_eq!(client.report_state(actor, 1), VerifierState::Invalid);
+        assert_eq!(
+            client.report_state("2.other@example.test", 2),
+            VerifierState::Invalid
+        );
+
+        // Expired report -> Invalid (even if generation advanced).
+        *client.last_report.lock().unwrap() = Some((actor.to_owned(), now, 2));
+        assert_eq!(client.report_state(actor, 2), VerifierState::Invalid);
+        assert_eq!(client.report_state(actor, 3), VerifierState::Invalid);
+    }
 }
