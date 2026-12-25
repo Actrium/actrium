@@ -23,7 +23,9 @@ mod rpc_gate;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub(crate) use rpc_gate::measured_inbound;
-pub(crate) use rpc_gate::{InboundPermit, OutboundPermit, RpcAuthContext, RpcAuthority, dispatch};
+pub(crate) use rpc_gate::{
+    InboundPermit, LiveChannelResolver, OutboundPermit, RpcAuthContext, RpcAuthority, dispatch,
+};
 mod possession;
 mod view;
 pub use facts::{

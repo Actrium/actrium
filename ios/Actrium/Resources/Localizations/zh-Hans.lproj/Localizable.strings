@@ -17,7 +17,7 @@
 /* 起始页 */
 "activity" = "活跃";
 "preferences" = "偏好设置";
-"bookmarks" = "书签";
+"bookmarks" = "收藏";
 "search" = "搜索";
 "goback" = "返回";
 "blackTab" = "New Tab";

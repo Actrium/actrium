@@ -45,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             } catch {
                 fatalError("Menu check interrupted: \(error)")
             }
-            let menu = NSApp.mainMenu?.item(withTitle: "Bookmarks")?.submenu
+            let menu = NSApp.mainMenu?.item(withTitle: "Favorites")?.submenu
             // SwiftUI populates the menu just before AppKit opens it.
             if let menu { menu.delegate?.menuNeedsUpdate?(menu) }
             menu?.update()
@@ -91,18 +91,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         bookmarkVM.bookmarks.removeAll()
         a.bookmarkToEdit = nil
         focusedViewModel = nil
-        _ = await item("Add Bookmark...", enabled: false)
+        _ = await item("Add to Favorites...", enabled: false)
         focusedViewModel = a
-        let add = await item("Add Bookmark...", enabled: true)
+        let add = await item("Add to Favorites...", enabled: true)
         precondition(add.keyEquivalent == "d" && add.keyEquivalentModifierMask == .command)
         press(add)
-        _ = await item("Edit Bookmark...", enabled: true)
+        _ = await item("Edit Favorite...", enabled: true)
         precondition(a.bookmarkToEdit?.appURL == a.currentTab?.url)
         a.bookmarkToEdit = nil
         focusedViewModel = b
-        let second = await item("Add Bookmark...", enabled: true)
+        let second = await item("Add to Favorites...", enabled: true)
         press(second)
-        let edit = await item("Edit Bookmark...", enabled: true)
+        let edit = await item("Edit Favorite...", enabled: true)
         precondition(a.bookmarkToEdit == nil && b.bookmarkToEdit?.appURL == b.currentTab?.url)
         b.bookmarkToEdit = nil
         press(edit)
@@ -110,16 +110,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         // A and B both show Edit. Changing focus must still retarget the action.
         b.bookmarkToEdit = nil
         focusedViewModel = a
-        press(await item("Edit Bookmark...", enabled: true))
+        press(await item("Edit Favorite...", enabled: true))
         precondition(a.bookmarkToEdit?.appURL == a.currentTab?.url && b.bookmarkToEdit == nil)
         focusedViewModel = b
         b.currentTab = Tab(url: URL(string: "about:history"), systemTabType: "history")
-        _ = await item("Add Bookmark...", enabled: false)
+        _ = await item("Add to Favorites...", enabled: false)
         precondition(!b.handleBookmarkShortcut(shortcut, in: bookmarkVM))
         b.currentTab = a.currentTab
-        _ = await item("Edit Bookmark...", enabled: true)
+        _ = await item("Edit Favorite...", enabled: true)
         focusedViewModel = nil
-        _ = await item("Add Bookmark...", enabled: false)
+        _ = await item("Add to Favorites...", enabled: false)
         exit(0)
     }
 }
@@ -132,7 +132,7 @@ struct BookmarkCommandRegression: App {
         WindowGroup { EmptyView() }
             .defaultLaunchBehavior(.suppressed)
             .commands {
-                CommandMenu("Bookmarks") {
+                CommandMenu("Favorites") {
                     AddBookmarkCommand(appDelegate: appDelegate)
                 }
             }

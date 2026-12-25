@@ -152,17 +152,27 @@ impl Query {
         Ok(&self.context)
     }
     async fn issue(&self) -> Result<Claims, QueryFailure> {
+        self.issue_on(&self.channel).await
+    }
+    async fn issue_on(
+        &self,
+        live_channel: &Arc<VerifiedPeerContext>,
+    ) -> Result<Claims, QueryFailure> {
+        if !live_channel.is_same_or_in_channel_rotation_of(&self.channel) {
+            return Err(QueryFailure::Denied);
+        }
         let ctx = self.check_live().map_err(|_| QueryFailure::Denied)?;
         let id = identity_with(ctx.session_state.as_ref(), ctx.actr_signer.as_ref())
             .await
             .map_err(|_| QueryFailure::Denied)?;
         let mut request = self.template.clone();
+        request.channel = Some(channel(live_channel, self.inbound));
         request.nonce = fresh();
         request.validate().map_err(|_| QueryFailure::Denied)?;
         if id.id != request.requester
             || id.generation != self.identity_generation
-            || self.channel.local_actr_public_key != ctx.actr_signer.public_key()
-            || self.channel.local_runtime_instance_id != crate::process_runtime_instance_id()
+            || live_channel.local_actr_public_key != ctx.actr_signer.public_key()
+            || live_channel.local_runtime_instance_id != crate::process_runtime_instance_id()
         {
             return Err(QueryFailure::Denied);
         }
@@ -192,14 +202,14 @@ impl Query {
             .not_after_ms
             .min(id.claims.expires_at.saturating_mul(1000))
             .min(
-                self.channel
+                live_channel
                     .peer_credential_expires_at_epoch_secs
                     .saturating_mul(1000),
             );
         if claims.not_after_ms <= now
             || (claims.measured
                 && self.inbound
-                && claims.instance != self.channel.local_runtime_instance_id)
+                && claims.instance != live_channel.local_runtime_instance_id)
         {
             return Err(QueryFailure::Denied);
         }
@@ -208,12 +218,15 @@ impl Query {
     }
 }
 
+pub(crate) type LiveChannelResolver =
+    Arc<dyn Fn() -> Option<Arc<VerifiedPeerContext>> + Send + Sync>;
+
 #[derive(Clone)]
 pub(crate) struct InboundPermit {
     pub(crate) pin: RpcPin,
     pub(crate) authority_id: [u8; 32],
     state: Arc<RwLock<Option<Claims>>>,
-    live: Arc<dyn Fn() -> bool + Send + Sync>,
+    live_channel: LiveChannelResolver,
     query: Option<Query>,
     envelope_digest: [u8; 32],
     #[cfg(test)]
@@ -227,9 +240,12 @@ impl std::fmt::Debug for InboundPermit {
     }
 }
 impl InboundPermit {
-    pub(crate) fn with_liveness(mut self, live: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
-        self.live = live;
+    pub(crate) fn with_live_channel(mut self, resolver: LiveChannelResolver) -> Self {
+        self.live_channel = resolver;
         self
+    }
+    fn live_context(&self) -> Option<Arc<VerifiedPeerContext>> {
+        (self.live_channel)()
     }
     pub(crate) fn dedup_binding(&self) -> [u8; 32] {
         hash_bytes(
@@ -242,9 +258,7 @@ impl InboundPermit {
         )
     }
     pub(crate) fn current_pin(&self) -> Option<RpcPin> {
-        if !(self.live)() {
-            return None;
-        }
+        let live_context = self.live_context()?;
         if let Some(q) = &self.query {
             q.check_live().ok()?;
         }
@@ -254,7 +268,7 @@ impl InboundPermit {
             channel: self.pin.channel.clone(),
             not_after_ms: c.not_after_ms,
         };
-        pin.check(Some(pin.channel.clone())).ok()?;
+        pin.check(Some(live_context)).ok()?;
         Some(pin)
     }
     #[cfg(test)]
@@ -263,12 +277,13 @@ impl InboundPermit {
             not_after_ms: pin.not_after_ms,
             ..Default::default()
         };
+        let live_channel = pin.channel.clone();
         Self {
             pin,
             state: Arc::new(RwLock::new(Some(c))),
             authority_id: [0; 32],
             query: None,
-            live: Arc::new(|| true),
+            live_channel: Arc::new(move || Some(live_channel.clone())),
             envelope_digest: [0; 32],
             test_issuer: None,
         }
@@ -297,11 +312,12 @@ impl InboundPermit {
                 ..old
             })
         });
+        let live_channel = pin.channel.clone();
         let permit = Self {
             pin,
             authority_id: authority_id(&c),
             state,
-            live: Arc::new(|| true),
+            live_channel: Arc::new(move || Some(live_channel.clone())),
             query: None,
             envelope_digest: [0; 32],
             test_issuer: Some(issuer),
@@ -388,7 +404,14 @@ impl InboundPermit {
             return;
         }
         let Some(q) = &self.query else { return };
-        self.watch_with(|| q.issue()).await;
+        self.watch_with(|| {
+            let live = self.live_context();
+            async move {
+                let live = live.ok_or(QueryFailure::Denied)?;
+                q.issue_on(&live).await
+            }
+        })
+        .await;
     }
 
     async fn watch_with<I, F>(&self, mut issue: I)
@@ -604,7 +627,7 @@ impl OutboundRpcAuthorizer for RpcAuthority {
             },
             authority_id: authority_id(&c),
             state: Arc::new(RwLock::new(Some(c))),
-            live: Arc::new(|| false),
+            live_channel: Arc::new(|| None),
             query: Some(query),
             envelope_digest: hash_bytes(&env.encode_to_vec()),
             #[cfg(test)]

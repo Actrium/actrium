@@ -11,7 +11,7 @@ enum class SystemPage(
 ) {
     StartPage("about:blank", "New Tab", "startPage"),
     History("about:history", "History", "history"),
-    Bookmarks("about:bookmarks", "Bookmarks", "bookmarks"),
+    Bookmarks("about:bookmarks", "Favorites", "bookmarks"),
     Debug("about:debug", "Debug", "debug"),
     ActrDiscovery("about:actr-discovery", "ACTR Discovery", "actrDiscovery"),
     ;

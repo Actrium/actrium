@@ -19,7 +19,7 @@ internal sealed record BrowserLibraryPage(int Index, int Count);
 internal sealed record BrowserLibrarySnapshot(IReadOnlyList<BrowserLibraryItem> Items, BrowserLibraryPage? Page)
 {
     public const string HistoryTitle = "History";
-    public const string BookmarksTitle = "Bookmarks";
+    public const string BookmarksTitle = "Favorites";
     private const int HistoryPageSize = 200;
     private const long MaxUnixSeconds = 253402300799;
 

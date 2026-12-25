@@ -27,7 +27,7 @@ use crate::transport::{
 use crate::wire::webrtc::rtc::data_lane::RtcDataLane;
 use crate::wire::webrtc::rtc::manager::RtcConnectionManager;
 use crate::wire::webrtc::rtc::peer::handle::RtcPeerControllerHandle;
-use crate::wire::webrtc::rtc::status::{LaneKind, NetworkPath};
+use crate::wire::webrtc::rtc::status::LaneKind;
 
 /// A [`WireHandle`] backed by the RTC `RtcConnectionManager`.
 ///
@@ -82,14 +82,16 @@ impl WireHandle for RtcWireHandle {
     }
 
     fn priority(&self) -> u8 {
-        // Only a verified direct ICE pair outranks the WSS relay. TURN and
-        // an as-yet unclassified pair remain usable fallback paths.
+        // A classified ICE pair (direct or TURN) outranks the WSS relay: the
+        // relay socket is torn down before each certificate expiry, whereas
+        // WebRTC rotates channel certificates in-place (#1001). An as-yet
+        // unclassified pair remains a usable fallback path.
         if self
             .controller
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|handle| handle.snapshot().network_path == NetworkPath::Direct)
+            .is_some_and(|handle| handle.snapshot().network_path.outranks_wss_relay())
         {
             2
         } else {
@@ -293,12 +295,14 @@ impl WireHandle for RtcWireHandle {
         let generation = snapshot.pc_generation;
         let secure = handle.secure_cell_for(generation);
         let epoch = secure.epoch();
+        // `channel_generation` is monotonic across in-channel rotations and PC
+        // rebuilds; `secure` is scoped to `generation` (`pc_generation`), so
+        // `secure.accepts_pinned_channel` enforces strict PC-generation
+        // isolation.
         if !snapshot.sendable
             || channel.transport_kind != "webrtc"
-            || channel.channel_generation != generation
-            || !secure
-                .verified_peer()
-                .is_some_and(|current| current.as_ref() == channel)
+            || channel.channel_generation < generation
+            || !secure.accepts_pinned_channel(channel)
             || secure.epoch() != epoch
         {
             return Err(NetworkError::PermissionError(
@@ -358,7 +362,7 @@ impl WireHandle for RtcWireHandle {
             && current.pc_generation == snapshot.pc_generation
             && current.ice_generation == snapshot.ice_generation
             && current.transport_epoch == snapshot.transport_epoch
-            && context.channel_generation == snapshot.pc_generation)
+            && context.channel_generation >= snapshot.pc_generation)
             .then_some(context)
     }
 

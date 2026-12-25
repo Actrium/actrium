@@ -107,7 +107,7 @@ struct SyncSettingsView: View {
             } header: {
                 Text("Local Folder Sync")
             } footer: {
-                Text("Sync browser history, bookmarks, and open tabs across your devices through a shared folder (e.g., iCloud Drive or Dropbox).")
+                Text("Sync browser history, favorites, and open tabs across your devices through a shared folder (e.g., iCloud Drive or Dropbox).")
             }
 
             // MARK: - Status

@@ -63,11 +63,6 @@
                     android:padding="12dp"
                     android:src="@drawable/ic_home_arrow_back" />
 
-                <View
-                    android:layout_width="1dp"
-                    android:layout_height="20dp"
-                    android:background="#3A3A3C" />
-
                 <ImageView
                     android:id="@+id/ivNavForward"
                     android:layout_width="48dp"

@@ -3733,8 +3733,7 @@ async fn measured_reply_rejects_unadmitted_expired_and_replaced_pins() {
     let permit = crate::verifier::InboundPermit::for_test(crate::transport::RpcPin {
         channel: channel.clone(),
         not_after_ms: 0,
-    })
-    .with_liveness(Arc::new(|| true));
+    });
     expired.admitted_permit.set(permit).unwrap();
     assert!(expired.pin_for_reply(&None, &None).await.is_err());
 
@@ -3742,8 +3741,7 @@ async fn measured_reply_rejects_unadmitted_expired_and_replaced_pins() {
     let permit = crate::verifier::InboundPermit::for_test(crate::transport::RpcPin {
         channel: verified_peer(&caller, 1),
         not_after_ms: u64::MAX,
-    })
-    .with_liveness(Arc::new(|| true));
+    });
     replaced.admitted_permit.set(permit).unwrap();
     assert!(replaced.pin_for_reply(&None, &None).await.is_err());
     assert_eq!(authorizer.calls.load(Ordering::SeqCst), 0);

@@ -39,7 +39,7 @@ struct TabAddressActions: View {
     let share: (() -> Void)?
     let close: () -> Void
 
-    private var bookmarkTitle: String { isBookmarked ? "Remove Bookmark" : "Add Bookmark" }
+    private var bookmarkTitle: String { isBookmarked ? "Remove from Favorites" : "Add to Favorites" }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
