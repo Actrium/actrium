@@ -93,6 +93,19 @@ pub(crate) struct ActrRefShared {
     pub(crate) shutdown_complete: std::sync::Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
 }
 
+/// Classification of the actor's live verifier report state.
+#[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifierState {
+    /// Session is active and backed by an unexpired verifier report and credential.
+    Active(u64),
+    /// Session or report is transiently unavailable (lock contention,
+    /// `SessionPhase::Rebinding`, or initial/rebound report still in flight).
+    Transient,
+    /// Session or verifier state is invalid, expired, or realm-denied.
+    Invalid,
+}
+
 /// ActrRef - Lightweight reference to a running Actr
 ///
 /// This is the primary handle returned by `ActrNode::start()`.
@@ -348,6 +361,50 @@ impl ActrRef {
             self.shared
                 .bootstrap_ctx_builder
                 .build_bootstrap(&self.shared.actr_id, &credential)
+        }
+    }
+
+    /// Async status of the latest authenticated verifier report for this Actor.
+    ///
+    /// Unlike [`Self::verifier_state_deadline_ms`], this awaits the session state
+    /// lock and distinguishes transient states (`Rebinding`, initial/rebound
+    /// report pending) from confirmed invalid/expired states.
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    pub async fn verifier_state(&self) -> VerifierState {
+        use crate::issuer_client::ActrKeySigner;
+        use crate::lifecycle::session_state::VerifierIdentityState;
+
+        let Some(session_state) = self.shared.session_state.as_ref() else {
+            return VerifierState::Invalid;
+        };
+        let (actr_id, generation, credential_expiry) = match session_state
+            .verifier_identity(&self.shared.actr_signer.public_key())
+            .await
+        {
+            VerifierIdentityState::Active {
+                actr_id,
+                generation,
+                credential_expiry_ms,
+            } => (actr_id, generation, credential_expiry_ms),
+            VerifierIdentityState::Transient => return VerifierState::Transient,
+            VerifierIdentityState::Invalid => return VerifierState::Invalid,
+        };
+        if credential_expiry <= actr_protocol::verifier::now_ms() {
+            return VerifierState::Invalid;
+        }
+        let Some(verifier) = self.shared.verifier.get() else {
+            return VerifierState::Invalid;
+        };
+        match verifier.report_state(&actr_id.to_string_repr(), generation) {
+            VerifierState::Active(report) => {
+                let deadline = report.min(credential_expiry);
+                if deadline > actr_protocol::verifier::now_ms() {
+                    VerifierState::Active(deadline)
+                } else {
+                    VerifierState::Invalid
+                }
+            }
+            other => other,
         }
     }
 

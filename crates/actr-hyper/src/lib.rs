@@ -272,6 +272,8 @@ pub use observability::{ObservabilityGuard, init_observability};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use actr_ref::ActrRef;
+#[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+pub use actr_ref::VerifierState;
 // Runtime core structures
 #[cfg(not(target_arch = "wasm32"))]
 pub use lifecycle::{
@@ -560,6 +562,9 @@ pub struct Node<S: NodeState = Attached> {
     /// [`Node::with_otel_session`], propagated through attachment, registration,
     /// background runtime loops, and finalized on node shutdown.
     pending_otel_session: Option<crate::observability::OtelSessionGuard>,
+    /// Optional per-node dispatch concurrency override declared on `Node<Init>`
+    /// via [`Node::with_dispatch_concurrency`].
+    pending_dispatch_concurrency: Option<crate::config::DispatchConcurrency>,
     /// Test-only directed fault registries declared on `Node<Init>` via
     /// [`Node::with_test_faults`], consumed by attach / link into the node
     /// inner so `start()` wraps the v0.20 RTC runtime and signaling transport.
@@ -963,6 +968,7 @@ impl Node {
             pending_linked_manifest: None,
             pending_conflict_keys: None,
             pending_otel_session: None,
+            pending_dispatch_concurrency: None,
             #[cfg(feature = "test-utils")]
             pending_test_faults: None,
             _state: std::marker::PhantomData,
@@ -1149,6 +1155,13 @@ impl Node<Init> {
         self
     }
 
+    /// Override dispatch concurrency settings (such as budget and queue cap)
+    /// for this node before attaching or linking a workload.
+    pub fn with_dispatch_concurrency(mut self, cfg: crate::config::DispatchConcurrency) -> Self {
+        self.pending_dispatch_concurrency = Some(cfg);
+        self
+    }
+
     /// Install test-only directed fault registries (`test-utils` builds only).
     ///
     /// When set, `Node::start` wraps the v0.20 `PeerConnectionFactory` runtime
@@ -1324,6 +1337,7 @@ impl Node<Init> {
         });
         let conflict_keys = self.pending_conflict_keys;
         let otel_session = self.pending_otel_session;
+        let dispatch_concurrency_override = self.pending_dispatch_concurrency;
         #[cfg(feature = "test-utils")]
         let test_faults = self.pending_test_faults;
         let hyper_inner = self.hyper;
@@ -1333,7 +1347,9 @@ impl Node<Init> {
         let mailbox_backpressure_threshold =
             hyper_inner.config.resolved_mailbox_backpressure_threshold();
         let credential_expiry_warning = hyper_inner.config.credential_expiry_warning;
-        let dispatch_concurrency = hyper_inner.config.resolved_dispatch_concurrency();
+        let dispatch_concurrency = hyper_inner
+            .config
+            .resolved_dispatch_concurrency_with(dispatch_concurrency_override);
         let membership_controller_enabled = hyper_inner.membership_controller_enabled;
         let mut node_inner = crate::lifecycle::node::Inner::build(
             runtime_config,
@@ -1372,6 +1388,7 @@ impl Node<Init> {
             pending_linked_manifest: None,
             pending_conflict_keys: None,
             pending_otel_session: None,
+            pending_dispatch_concurrency: None,
             #[cfg(feature = "test-utils")]
             pending_test_faults: None,
             _state: std::marker::PhantomData,
@@ -1406,13 +1423,16 @@ impl Node<Init> {
                     .expect("Node<Init> without pending runtime config");
                 let conflict_keys = self.pending_conflict_keys;
                 let otel_session = self.pending_otel_session;
+                let dispatch_concurrency_override = self.pending_dispatch_concurrency;
                 #[cfg(feature = "test-utils")]
                 let test_faults = self.pending_test_faults;
                 let hyper_inner = self.hyper;
                 let mailbox_backpressure_threshold =
                     hyper_inner.config.resolved_mailbox_backpressure_threshold();
                 let credential_expiry_warning = hyper_inner.config.credential_expiry_warning;
-                let dispatch_concurrency = hyper_inner.config.resolved_dispatch_concurrency();
+                let dispatch_concurrency = hyper_inner
+                    .config
+                    .resolved_dispatch_concurrency_with(dispatch_concurrency_override);
                 let membership_controller_enabled = hyper_inner.membership_controller_enabled;
                 let mut node_inner = crate::lifecycle::node::Inner::build(
                     runtime_config,
@@ -1450,6 +1470,7 @@ impl Node<Init> {
                     pending_linked_manifest: None,
                     pending_conflict_keys: None,
                     pending_otel_session: None,
+                    pending_dispatch_concurrency: None,
                     #[cfg(feature = "test-utils")]
                     pending_test_faults: None,
                     _state: std::marker::PhantomData,
@@ -2031,6 +2052,7 @@ impl Node<Attached> {
             pending_linked_manifest: None,
             pending_conflict_keys: None,
             pending_otel_session: None,
+            pending_dispatch_concurrency: None,
             #[cfg(feature = "test-utils")]
             pending_test_faults: None,
             _state: std::marker::PhantomData,
