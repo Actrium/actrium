@@ -1757,19 +1757,6 @@ class HomeActivity : AppCompatActivity() {
             emptyList()
         }
 
-    /** Managed binding ids for [actrType]; a missing binding is an empty lookup. */
-    private suspend fun bindingCandidatesOf(
-        endpoint: RealmServiceInvoker.DiscoveryEndpoint,
-        actrType: String,
-    ): List<RealmDiscoverySession.Candidate> =
-        try {
-            endpoint.discoverProfileBinding(actrType).map {
-                RealmDiscoverySession.Candidate(it.serialNumber, it.realm)
-            }
-        } catch (e: ActrException.NotFound) {
-            emptyList()
-        }
-
     /** Opens (or reuses) the source tab's live Front/Service connection. */
     private suspend fun connectDiscoverySource(
         source: RealmDiscoverySession.Source,
@@ -1785,7 +1772,6 @@ class HomeActivity : AppCompatActivity() {
             serviceId = endpoint.serviceId,
             kind = endpoint.kind,
             discoverCandidates = { actrType -> candidatesOf(endpoint, actrType) },
-            discoverBinding = { actrType -> bindingCandidatesOf(endpoint, actrType) },
             applicationAssurance = { frontId, serviceId, dependencyIds ->
                 endpoint.applicationAssurance(frontId, serviceId, dependencyIds).let {
                     RealmDiscoverySession.AssuranceResult(it.valueJson, it.unavailableCode)
@@ -2205,8 +2191,6 @@ class HomeActivity : AppCompatActivity() {
                 packages = dependencies,
                 realm = source.realm,
                 discover = { actrType -> candidatesOf(endpoint, actrType) },
-                discoverBinding = { actrType -> bindingCandidatesOf(endpoint, actrType) },
-                managedTypes = source.managedTypes(),
             )
             val dependencyIds = instances
                 .flatMap { it.actrIds }

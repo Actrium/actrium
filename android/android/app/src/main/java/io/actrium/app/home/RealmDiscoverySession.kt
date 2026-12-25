@@ -79,23 +79,6 @@ class RealmDiscoverySession(
                     it.actrType.substringBefore('@') in active
             }
         }
-
-        /** References the Front declares directly, plus the Front and Primary Service. */
-        fun directReferences(): Set<String> {
-            val front = packages.firstOrNull { it.reference == frontPackage } ?: return emptySet()
-            return front.dependencies.map { it.targetPackage }.toSet() + frontPackage + primaryPackage
-        }
-
-        /**
-         * Types whose instances the Verifier manages through an ASP binding: a
-         * verified Verifier plus a signed package outside the Front's direct
-         * references (Windows `DiscoverProfileInstancesAsync`).
-         */
-        fun managedTypes(): Set<String> {
-            if (!verifierConfigured) return emptySet()
-            val direct = directReferences()
-            return packages.filter { it.reference !in direct }.map { it.actrType }.toSet()
-        }
     }
 
     class Package(
@@ -113,8 +96,6 @@ class RealmDiscoverySession(
         val serviceId: String,
         val kind: String,
         val discoverCandidates: suspend (actrType: String) -> List<Candidate>,
-        /** Managed binding lookup for indirect package types; null when unsupported. */
-        val discoverBinding: (suspend (actrType: String) -> List<Candidate>)? = null,
         val applicationAssurance: suspend (
             frontId: String,
             serviceId: String?,
@@ -308,8 +289,6 @@ class RealmDiscoverySession(
             packages = source.packages,
             realm = source.realm,
             discover = endpoint.discoverCandidates,
-            discoverBinding = endpoint.discoverBinding,
-            managedTypes = source.managedTypes(),
             ioDispatcher = ioDispatcher,
         ) { lookup ->
             mutex.withLock { requireState(discoveryTabId, state) }
@@ -574,30 +553,13 @@ class RealmDiscoverySession(
             packages: List<Package>,
             realm: String,
             discover: suspend (actrType: String) -> List<Candidate>,
-            discoverBinding: (suspend (actrType: String) -> List<Candidate>)? = null,
-            managedTypes: Set<String> = emptySet(),
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             onInstance: suspend (Instances) -> Unit = {},
         ): List<Instances> {
             val instances = mutableListOf<Instances>()
             for (actrType in packages.map { it.actrType }.distinct().sorted()) {
-                val binding = discoverBinding
-                var managed = binding != null && actrType in managedTypes
                 val lookup = try {
-                    val candidates = withContext(ioDispatcher) {
-                        if (managed && binding != null) {
-                            try {
-                                binding(actrType)
-                            } catch (e: ActrException.NotImplemented) {
-                                // Only an explicit non-ASP response permits
-                                // ordinary ACL discovery.
-                                managed = false
-                                discover(actrType)
-                            }
-                        } else {
-                            discover(actrType)
-                        }
-                    }
+                    val candidates = withContext(ioDispatcher) { discover(actrType) }
                     Instances(
                         actrType = actrType,
                         actrIds = candidates
@@ -607,7 +569,6 @@ class RealmDiscoverySession(
                             .sorted(),
                         limitReached = candidates.size >= CANDIDATE_LIMIT,
                         errorMessage = null,
-                        managedBinding = managed,
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -618,23 +579,13 @@ class RealmDiscoverySession(
                         emptyList(),
                         limitReached = false,
                         errorMessage = null,
-                        managedBinding = managed,
                     )
                 } catch (e: Exception) {
                     Instances(
                         actrType,
                         emptyList(),
                         limitReached = false,
-                        errorMessage = if (managed) {
-                            if (e is ActrException.PermissionDenied) {
-                                "Managed binding inspection denied"
-                            } else {
-                                "Managed binding lookup unavailable"
-                            }
-                        } else {
-                            e.message ?: "Instance lookup failed"
-                        },
-                        managedBinding = managed,
+                        errorMessage = e.message ?: "Instance lookup failed",
                     )
                 }
                 instances += lookup

@@ -2929,6 +2929,36 @@ async fn handle_route_candidates_request(
         req.target_type.name,
     );
 
+    // The source type comes from the authenticated credential. Only previously
+    // accepted, signature-verified documents are stored in realm_profile.
+    let topology = req.for_app_topology();
+    if topology {
+        let document = platform::realm::AppProfileRecord::get_document(&source.realm).await?;
+        let profile = document.as_deref().map(serde_json::from_str).transpose()?;
+        if !profile
+            .zip(req.profile_sequence)
+            .is_some_and(|(profile, sequence)| {
+                platform::realm::profile::allows_app_topology(
+                    &profile,
+                    &source.realm,
+                    sequence,
+                    source_type,
+                    &req.target_type,
+                )
+            })
+        {
+            return send_error_response(
+                client_id,
+                &source,
+                403,
+                "App topology query denied",
+                server,
+                Some(request_envelope_id),
+            )
+            .await;
+        }
+    }
+
     // Query all instances of the requester's Realm matching target_type from ActrRegistry
     let registry = server.actr_registry.read().await;
     let candidates_raw = registry.find_by_actr_type(&source.realm, &req.target_type);
@@ -2979,6 +3009,10 @@ async fn handle_route_candidates_request(
 
     let mut acl_filtered_candidates = Vec::new();
     for candidate in candidates {
+        if topology {
+            acl_filtered_candidates.push(candidate);
+            continue;
+        }
         let target_realm = &candidate.actr_id.realm;
         let target_type = type_key(&candidate.actr_type);
 
@@ -3027,12 +3061,6 @@ async fn handle_route_candidates_request(
         }
     });
 
-    // Extract ws_address (rank_candidates moves candidates, collect beforehand)
-    let ws_address_map: std::collections::HashMap<ActrId, Option<String>> = acl_filtered_candidates
-        .iter()
-        .map(|c| (c.actr_id.clone(), c.ws_address.clone()))
-        .collect();
-
     // Ranking: ACL filtered, same ActrType means protocol compatible, apply ranking_factors in order
     // is_exact_match flag handled internally by LB via client_fingerprint
     // Cap arbitrary wire requests before ranking/encoding response candidates.
@@ -3057,17 +3085,23 @@ async fn handle_route_candidates_request(
         ranked_actr_ids.len(),
     );
 
-    let ws_address_map: Vec<actr_protocol::WsAddressEntry> = ranked_actr_ids
-        .iter()
-        .filter_map(|id| {
-            ws_address_map
-                .get(id)
-                .map(|ws| actr_protocol::WsAddressEntry {
+    let ws_address_map = if topology {
+        Vec::new()
+    } else {
+        let addresses: std::collections::HashMap<_, _> = acl_filtered_candidates
+            .into_iter()
+            .map(|c| (c.actr_id, c.ws_address))
+            .collect();
+        ranked_actr_ids
+            .iter()
+            .filter_map(|id| {
+                addresses.get(id).map(|ws| actr_protocol::WsAddressEntry {
                     candidate_id: id.clone(),
                     ws_address: ws.clone(),
                 })
-        })
-        .collect();
+            })
+            .collect()
+    };
 
     let response = actr_protocol::RouteCandidatesResponse {
         result: Some(actr_protocol::route_candidates_response::Result::Success(
@@ -4388,6 +4422,123 @@ mod tests {
                 dir
             })
             .await;
+        }
+
+        #[tokio::test]
+        #[serial]
+        async fn topology_candidates_require_the_current_front_and_return_only_online_ids() {
+            setup().await;
+            let server = create_test_server_handle();
+            let mut source = connect(&server, 700, "front").await;
+            let target = connect(&server, 701, "search").await;
+            let front = ActrType::from_program_identity("example.com/front@1.0.0").unwrap();
+            let service = ActrType::from_program_identity("example.com/llm@1.0.0").unwrap();
+            let search = ActrType::from_program_identity("example.com/search@1.0.0").unwrap();
+            server
+                .actr_registry
+                .write()
+                .await
+                .register_service_full(
+                    target.id.clone(),
+                    search.clone(),
+                    "search".into(),
+                    vec![],
+                    None,
+                    None,
+                    None,
+                    Some("wss://search.example.com".into()),
+                )
+                .unwrap();
+            register(&server, &create_test_actr_id(702), search.clone()).await;
+            register(
+                &server,
+                &ActrId {
+                    realm: "other@example.com".into(),
+                    serial_number: 703,
+                },
+                search.clone(),
+            )
+            .await;
+
+            // Accepted Profile without a Verifier: Front -> Service -> search.
+            use base64::Engine as _;
+            let key = base64::engine::general_purpose::STANDARD
+                .encode(signing_key().verifying_key().as_bytes());
+            let document = serde_json::json!({
+                "schema":"actr.app/v1", "sequence":7, "issued_at":"2026-01-01T00:00:00Z",
+                "app":{"name":REALM, "display_name":"Chat", "status":"active", "application_template_id":"chat"},
+                "issuer":{"url":"https://example.com/issuer","keys":[
+                    {"id":KEY_ID.to_string(),"algorithm":"Ed25519","public_key":key,"status":"active"}
+                ]},
+                "provider":{"id":"example.com","signaling":[],"ice":[]},
+                "policy":{"membership":"invite-only"},
+                "signature":{"key_id":"test","algorithm":"Ed25519","value":""},
+                "front_package":"front", "primary_package":"service",
+                "packages":{
+                    "front":{"href":"https://example.com/f","type":front.to_program_identity(),"sha256":"a".repeat(64),"dependencies":{"service":"service"}},
+                    "service":{"href":"https://example.com/s","type":service.to_program_identity(),"sha256":"b".repeat(64),"dependencies":{"search":"search"}},
+                    "search":{"href":"https://example.com/w","type":search.to_program_identity(),"sha256":"c".repeat(64)}
+                }
+            });
+            let pool = platform::storage::db::get_database().get_pool();
+            sqlx::query("INSERT INTO realm_profile(realm,sequence,digest,document,accepted_at) VALUES (?,7,'test',?,0)")
+                .bind(REALM).bind(document.to_string()).execute(pool).await.unwrap();
+            let source_id = source.id.clone();
+            let query = async |caller: &ActrType, target: &ActrType, mode, sequence| {
+                let request = actr_protocol::RouteCandidatesRequest {
+                    target_type: target.clone(),
+                    for_app_topology: mode,
+                    profile_sequence: sequence,
+                    ..Default::default()
+                };
+                let message = ActrToSignaling {
+                    credential: credential(&source_id, caller.clone()),
+                    source: source_id.clone(),
+                    payload: Some(actr_to_signaling::Payload::RouteCandidatesRequest(request)),
+                };
+                handle_actr_to_server(message, "front", &server, "q")
+                    .await
+                    .unwrap();
+            };
+            let wrong_version = ActrType {
+                version: "2.0.0".into(),
+                ..search.clone()
+            };
+            for (caller, kind, sequence) in [
+                (&service, &search, Some(7)),
+                (&front, &search, None),
+                (&front, &search, Some(6)),
+                (&front, &wrong_version, Some(7)),
+            ] {
+                query(caller, kind, Some(true), sequence).await;
+                assert_eq!(error_code(next_flow(&mut source)), 403);
+            }
+            for mode in [Some(true), Some(false), None] {
+                query(&front, &search, mode, Some(7)).await;
+                let Some(signaling_envelope::Flow::ServerToActr(SignalingToActr {
+                    payload: Some(signaling_to_actr::Payload::RouteCandidatesResponse(response)),
+                    ..
+                })) = next_flow(&mut source)
+                else {
+                    panic!("missing response")
+                };
+                let Some(actr_protocol::route_candidates_response::Result::Success(ok)) =
+                    response.result
+                else {
+                    panic!("lookup failed")
+                };
+                if mode == Some(true) {
+                    assert_eq!(ok.candidates, [target.id.clone()]);
+                } else {
+                    assert!(ok.candidates.is_empty());
+                }
+                assert!(ok.ws_address_map.is_empty());
+            }
+            sqlx::query("DELETE FROM realm_profile WHERE realm = ?")
+                .bind(REALM)
+                .execute(pool)
+                .await
+                .unwrap();
         }
 
         #[tokio::test]

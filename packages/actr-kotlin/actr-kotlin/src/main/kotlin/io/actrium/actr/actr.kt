@@ -1480,7 +1480,7 @@ external fun uniffi_actr_fn_method_actrrefwrapper_discover(`ptr`: Long,`targetTy
 ): Long
 external fun uniffi_actr_fn_method_actrrefwrapper_discover_profile_binding(`ptr`: Long,`service`: RustBuffer.ByValue,`targetType`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrrefwrapper_discover_profile_candidates(`ptr`: Long,`targetType`: RustBuffer.ByValue,`count`: Int,
+external fun uniffi_actr_fn_method_actrrefwrapper_discover_profile_candidates(`ptr`: Long,`targetType`: RustBuffer.ByValue,`count`: Int,`profileSequence`: Long,
 ): Long
 external fun uniffi_actr_fn_method_actrrefwrapper_discover_service(`ptr`: Long,`serviceType`: RustBuffer.ByValue,
 ): Long
@@ -1962,7 +1962,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actr_checksum_method_actrrefwrapper_discover_profile_binding() != 35650.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrrefwrapper_discover_profile_candidates() != 53648.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrrefwrapper_discover_profile_candidates() != 59040.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_actrrefwrapper_discover_service() != 45087.toShort()) {
@@ -4445,9 +4445,9 @@ public interface ActrRefWrapperInterface {
     suspend fun `discoverProfileBinding`(`service`: ActrId, `targetType`: ActrType): List<ActrId>
 
     /**
-     * Read ACL-filtered candidates for an App Profile type from the host view.
+     * Read topology instance IDs for the current App Profile.
      */
-    suspend fun `discoverProfileCandidates`(`targetType`: ActrType, `count`: kotlin.UInt): List<ActrId>
+    suspend fun `discoverProfileCandidates`(`targetType`: ActrType, `count`: kotlin.UInt, `profileSequence`: kotlin.ULong): List<ActrId>
     
     /**
      * Discover the unique Service of the specified type in this Realm.
@@ -4809,16 +4809,16 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
 
 
     /**
-     * Read ACL-filtered candidates for an App Profile type from the host view.
+     * Read topology instance IDs for the current App Profile.
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `discoverProfileCandidates`(`targetType`: ActrType, `count`: kotlin.UInt) : List<ActrId> {
+    override suspend fun `discoverProfileCandidates`(`targetType`: ActrType, `count`: kotlin.UInt, `profileSequence`: kotlin.ULong) : List<ActrId> {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrrefwrapper_discover_profile_candidates(
                 uniffiHandle,
-                FfiConverterTypeActrType.lower(`targetType`),FfiConverterUInt.lower(`count`),
+                FfiConverterTypeActrType.lower(`targetType`),FfiConverterUInt.lower(`count`),FfiConverterULong.lower(`profileSequence`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },

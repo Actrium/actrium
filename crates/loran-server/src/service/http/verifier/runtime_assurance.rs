@@ -847,7 +847,10 @@ pub(super) async fn project(
                 .read(server, &latest, actor, identity, now_ms())
                 .await?
         }
+        // For topology, the unchanged signed Profile and both identities
+        // below preserve the original authorization across the projection.
         super::query::TargetAuthorization::SelfCaller
+        | super::query::TargetAuthorization::AppTopology
         | super::query::TargetAuthorization::Direct { .. } => {
             let mut tx = server.pool.begin().await?;
             let latest = server

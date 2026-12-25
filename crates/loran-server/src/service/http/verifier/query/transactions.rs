@@ -69,7 +69,7 @@ fn caller() -> Caller {
 }
 
 #[tokio::test]
-async fn releases_pool_preserves_batch_errors_and_rechecks_authorization() -> anyhow::Result<()> {
+async fn batch_uses_profile_while_detail_rechecks_deployment_authorization() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Database::new(dir.path()).await?;
     db.get_pool().close().await;
@@ -185,11 +185,8 @@ async fn releases_pool_preserves_batch_errors_and_rechecks_authorization() -> an
     .unwrap();
     assert_eq!(batch.actrs.len(), 3);
     for row in batch.actrs {
-        let expected = if row.actr_id == WORKER_ID {
-            "VERIFIER_UNAVAILABLE"
-        } else {
-            "EVIDENCE_UNAVAILABLE"
-        };
+        // A hosted binding outage does not gate Profile-scoped verdicts.
+        let expected = "EVIDENCE_UNAVAILABLE";
         assert!(
             matches!(row.outcome, Some(actr_assurance_item::Outcome::UnavailableCode(ref code)) if code == expected),
             "{row:?}"

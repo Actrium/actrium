@@ -539,16 +539,14 @@ class RealmServiceInvoker(
         check(frontRevisions.isCurrent(tabId, frontRevision)) {
             "The Front changed while the Service runtime was opening"
         }
+        val profileSequence = JSONObject(profileJson).getString("profileSequence").toULong()
         return DiscoveryEndpoint(
             frontId = renderActrId(runtime.reference.actrId()),
             serviceId = renderActrId(runtime.target),
             kind = "rpc",
             generation = runtime.generation,
             discoverProfileCandidates = { type ->
-                runtime.reference.discoverProfileCandidates(actrType(type), DISCOVERY_CANDIDATE_LIMIT)
-            },
-            discoverProfileBinding = { type ->
-                runtime.reference.discoverProfileBinding(runtime.target, actrType(type))
+                runtime.reference.discoverProfileCandidates(actrType(type), DISCOVERY_CANDIDATE_LIMIT, profileSequence)
             },
             applicationAssurance = { frontId, serviceId, dependencyIds ->
                 runtime.reference.getApplicationAssurance(frontId, serviceId, dependencyIds)
@@ -649,8 +647,6 @@ class RealmServiceInvoker(
         /** Runtime generation the endpoint was opened at. */
         val generation: Long,
         val discoverProfileCandidates: suspend (actrType: String) -> List<ActrId>,
-        /** Managed binding lookup for indirect App Profile types. */
-        val discoverProfileBinding: suspend (actrType: String) -> List<ActrId>,
         val applicationAssurance: suspend (
             frontId: String,
             serviceId: String?,

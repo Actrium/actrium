@@ -8,7 +8,7 @@ use actr_protocol::app_profile::{
     APP_PROFILE_SCHEMA, AppPackageSelection, AppProfile, AppProfileError, AppProfilePackage,
     AppStatus, FrontUpdate, PackageSelectionChange,
 };
-use actr_protocol::{ActrId, RealmSigningKeys};
+use actr_protocol::{ActrId, ActrType, RealmSigningKeys};
 use chrono::Utc;
 
 use super::domain::digest;
@@ -235,6 +235,34 @@ async fn record_service_switch(
     .execute(tx)
     .await?;
     Ok(())
+}
+
+/// Visibility of instance IDs and batch verdicts in an accepted App Profile.
+/// This does not authorize a connection or an evidence read.
+pub fn allows_app_topology(
+    profile: &AppProfile,
+    realm: &str,
+    sequence: u64,
+    caller: &ActrType,
+    target: &ActrType,
+) -> bool {
+    if profile.app.name != realm
+        || profile.app.status != AppStatus::Active
+        || profile.sequence != sequence
+    {
+        return false;
+    }
+    let Some(selection) = &profile.selection else {
+        return false;
+    };
+    let Ok((_, front)) = selection.selected() else {
+        return false;
+    };
+    front.actr_type().as_ref() == Ok(caller)
+        && selection
+            .packages
+            .values()
+            .any(|package| package.actr_type().as_ref() == Ok(target))
 }
 
 impl AppProfileRecord {

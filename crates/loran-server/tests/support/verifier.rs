@@ -1149,8 +1149,7 @@ scope = "app_binding"
         )
         .await
     }
-    // This server has a Verifier but no hosted ASP. Only an explicit
-    // capability response permits the desktop to use ordinary discovery.
+    // Explicit deployment inspection remains unavailable without a hosted ASP.
     let lookup = GetProfileBindingRequest {
         policy_digest: request.policy_digest.clone(),
         scope: Some(ProfileServiceScope {
@@ -1275,8 +1274,8 @@ scope = "app_binding"
     assert_eq!(batch_front, front_ok);
     assert_eq!(batch_service, service_ok);
 
-    // The Service can query a directly selected worker when its ACL permits
-    // the Service. A Front can query a selected replica with its own ACL grant.
+    // The Service has a direct grant to the worker. Only the replica
+    // also grants business discovery to the Front.
     let worker = Reporter::register_with_access(
         &harness,
         REALM,
@@ -1350,8 +1349,20 @@ scope = "app_binding"
         assert!(reply.actrs.iter().any(|row| row.actr_id == id && matches!(&row.outcome,
             Some(actr_assurance_item::Outcome::UnavailableCode(code)) if code == "PERMISSION_DENIED")));
     };
-    denied(&graph_reply, &worker.id());
+    // The worker accepts business traffic from the Service alone.
+    let worker_assurance = node_assurance(&graph_reply, &worker.id());
+    assert_eq!(
+        verify_actr_assurance(&config, &worker_assurance, &worker.id(), now_ms())
+            .unwrap()
+            .result,
+        AssuranceResult::Uncontrolled as i32,
+    );
     denied(&graph_reply, &unscoped_service.id());
+    let wrong_primary = GetApplicationAssuranceRequest {
+        service_actr_id: Some(worker.id()),
+        ..request.clone()
+    };
+    denied(&batch(&front, &wrong_primary).await, &worker.id());
     let service_query = GetApplicationAssuranceRequest {
         service_actr_id: Some(worker.id()),
         dependency_actr_ids: vec![replica.id()],
@@ -1380,8 +1391,8 @@ scope = "app_binding"
             .unwrap();
     assert_eq!(revoked.rows_affected(), 1);
     let graph_reply = batch(&front, &graph_query).await;
-    denied(&graph_reply, &replica.id());
-    denied(&graph_reply, &worker.id());
+    assert_eq!(node_assurance(&graph_reply, &worker.id()), worker_assurance);
+    assert!(node_assurance(&graph_reply, &replica.id()).claims.is_some());
     let denied_detail = GetActrAssuranceRequest {
         scope: None,
         actr_id: replica.id(),
