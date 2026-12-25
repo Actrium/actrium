@@ -32,6 +32,7 @@ struct WebTabRepresentable: UIViewRepresentable {
             webView.frame = CGRect(origin: .zero, size: containerSize)
             webView.bounds = CGRect(origin: .zero, size: containerSize)
         }
+        holder.updatePhoneViewportInsets()
 
         holder.loadIfNeeded(tab.url)
         return webView
@@ -42,6 +43,7 @@ struct WebTabRepresentable: UIViewRepresentable {
         context.coordinator.historyVM = historyVM
         if let holder = context.coordinator.holder {
             context.coordinator.bind(holder)
+            holder.updatePhoneViewportInsets()
         }
 
         guard containerSize.width > 0 && containerSize.height > 0 else { return }
