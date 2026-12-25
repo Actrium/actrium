@@ -720,10 +720,9 @@ internal sealed class BrowserThemedButton : Button
             (ClientSize.Height - diameter) / 2,
             diameter,
             diameter);
-        var isAddressIcon = Text.Length == 1 && Text[0] is BrowserGlyphs.Reload or BrowserGlyphs.BookmarkStar
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        var centerByOutline = Text.Length == 1 && Text[0] is BrowserGlyphs.Reload or BrowserGlyphs.BookmarkStar
             or BrowserGlyphs.BookmarkStarFilled or BrowserGlyphs.Stop;
-        if (isAddressIcon)
-            graphics.PixelOffsetMode = PixelOffsetMode.Half;
 
         if (Enabled && (isPressed || isHovered || isActive))
         {
@@ -732,9 +731,9 @@ internal sealed class BrowserThemedButton : Button
             graphics.FillEllipse(brush, circle);
         }
 
-        if (isAddressIcon)
+        if (centerByOutline)
         {
-            DrawAddressIcon(graphics, circle, textColor);
+            DrawOutlineCenteredIcon(graphics, circle, textColor);
             return;
         }
 
@@ -750,10 +749,10 @@ internal sealed class BrowserThemedButton : Button
             | TextFormatFlags.NoPrefix);
     }
 
-    private void DrawAddressIcon(Graphics graphics, Rectangle circle, Color color)
+    private void DrawOutlineCenteredIcon(Graphics graphics, Rectangle circle, Color color)
     {
         // Center the visible outline, independent of the font's side bearings and baseline.
-        using var path = new GraphicsPath();
+        using var path = new GraphicsPath(FillMode.Winding);
         using var format = StringFormat.GenericTypographic;
         path.AddString(Text, Font.FontFamily, (int)Font.Style, Font.SizeInPoints * graphics.DpiY / 72f,
             PointF.Empty, format);
