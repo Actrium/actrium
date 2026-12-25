@@ -194,10 +194,6 @@ jobs:
           bash scripts/actrium/build-actrium-rust-bindings.sh apple
           ACTR_XCFRAMEWORK_TARGETS=all bash packages/actr-swift/build-xcframework.sh
 
-      - name: Configure Git HTTPS access for public SwiftPM dependencies
-        run: |
-          git config --global url."https://github.com/".insteadOf "git@github.com:"
-
       - name: Configure the Actrium Release target build version
         run: |
           python3 - ios/Actrium.xcodeproj/project.pbxproj "$APP_VERSION" "$BUILD_NUMBER" <<'PY'

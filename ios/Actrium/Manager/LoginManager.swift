@@ -1,5 +1,12 @@
-import A1SDK
 import Combine
+import Foundation
+
+// Auth environment corresponding to AuthEnvironmentContract values.
+enum AuthEnvironment: String, CaseIterable {
+    case dev
+    case beta
+    case prod
+}
 
 // Login Type Count
 enum LoginType {
@@ -23,8 +30,8 @@ class LoginManager: ObservableObject {
     @Published var currentUser: UserDetailData?
     @Published var loginType: LoginType?
     
-    var userEnvironment: A1Environment? = nil
-    var currentEnvironment: A1Environment = .beta
+    var userEnvironment: AuthEnvironment? = nil
+    var currentEnvironment: AuthEnvironment = .beta
     
     // Authorise context, save RN Request Parameters
     private var authContext: [String: String]? = nil
@@ -69,25 +76,13 @@ class LoginManager: ObservableObject {
             userEnvironment = environment
             loadGlobalUser()
         }
-        
-        A1SDK.shared.configure(
-            environment: environment,
-            logLevel: .debug,
-            enableLogging: true
-        )
     }
     
-    func environmentForUrl(_ url: String) -> A1Environment {
-        a1Environment(from: AuthCoreBridge.environment(from: url))
+    func environmentForUrl(_ url: String) -> AuthEnvironment {
+        authEnvironment(from: AuthCoreBridge.environment(from: url))
     }
 
-    func setupDefaultConfig() {
-        A1SDK.shared.configure(
-            environment: currentEnvironment,
-            logLevel: .debug,
-            enableLogging: true
-        )
-    }
+    func setupDefaultConfig() {}
 
     
     // MARK: - Public access
@@ -124,7 +119,6 @@ class LoginManager: ObservableObject {
     /// Write-off accounts
     func deleteAccount() {
         logout()
-        // A1SDK.shared.auth.deleteAccount { ... } // Remove A1SDK Call
     }
     
     func handleOpenURL(_ url: URL, type: LoginType = .wechat) -> Bool {
@@ -201,11 +195,11 @@ class LoginManager: ObservableObject {
     }
     
     // MARK: - Private methods
-    private func environmentForAppUrl(_ url: String) -> A1Environment {
-        a1Environment(from: AuthCoreBridge.environment(fromAppUrl: url))
+    private func environmentForAppUrl(_ url: String) -> AuthEnvironment {
+        authEnvironment(from: AuthCoreBridge.environment(fromAppUrl: url))
     }
 
-    private func a1Environment(from environment: String) -> A1Environment {
+    private func authEnvironment(from environment: String) -> AuthEnvironment {
         switch environment {
         case AuthEnvironmentContract.dev:
             return .dev
@@ -216,7 +210,7 @@ class LoginManager: ObservableObject {
         }
     }
 
-    private func authEnvironmentName(for environment: A1Environment) -> String {
+    private func authEnvironmentName(for environment: AuthEnvironment) -> String {
         switch environment {
         case .dev:
             return AuthEnvironmentContract.dev
@@ -224,12 +218,10 @@ class LoginManager: ObservableObject {
             return AuthEnvironmentContract.beta
         case .prod:
             return AuthEnvironmentContract.prod
-        @unknown default:
-            return AuthEnvironmentContract.beta
         }
     }
 
-    private func storageSuffix(for environment: A1Environment) -> String {
+    private func storageSuffix(for environment: AuthEnvironment) -> String {
         AuthCoreBridge.storageSuffix(for: authEnvironmentName(for: environment))
     }
     
@@ -267,7 +259,6 @@ class LoginManager: ObservableObject {
     
     /// Remove global user information from the current environment
     private func clearGlobalUserInfo() {
-        // A1SDK.shared.auth.logout() // Remove A1SDK Call
         let key = globalUserInfoKey
         UserDefaults.standard.removeObject(forKey: key)
         UserInfoManager.shared.deleteUser()
@@ -283,10 +274,8 @@ class LoginManager: ObservableObject {
     
     /// Remove global user information for all settings
     func clearAllEnvironmentsUserInfo() {
-        // A1SDK.shared.auth.logout() // Remove A1SDK Call
-        
         // Remove user information for all settings
-        let environments: [A1Environment] = [.dev, .beta, .prod]
+        let environments: [AuthEnvironment] = AuthEnvironment.allCases
         for env in environments {
             let envSuffix = storageSuffix(for: env)
             let key = "\(globalUserInfoKeyPrefix)\(envSuffix)"

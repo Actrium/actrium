@@ -1,6 +1,5 @@
 import Foundation
 import React
-import A1SDK
 
 private let logger = AppLogger.reactNative
 

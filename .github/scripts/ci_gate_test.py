@@ -1483,8 +1483,17 @@ def test_ios_release_matches_macos_triggers() -> None:
     assert 'test "$GITHUB_REF" = refs/heads/main' in reusable
     assert "SIGNING_TEAM_ID: ${{ vars.MACOS_NOTARY_TEAM_ID }}" in reusable
     assert "--entry-file index-system.tsx" in reusable
-    assert 'git config --global url."https://github.com/".insteadOf "git@github.com:"' in reusable
     assert "XCODE_XCCONFIG_FILE" not in reusable
+    ios_pbx = (ROOT / "ios/Actrium.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
+    assert "a1-sdk-swift" not in ios_pbx
+    assert "git@github.com:" not in ios_pbx
+    for resolved_path in (
+        ROOT / "ios/Actrium.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+        ROOT / "ios/Actrium.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+    ):
+        resolved_text = resolved_path.read_text(encoding="utf-8")
+        assert "a1-sdk-swift" not in resolved_text
+        assert "git@github.com:" not in resolved_text
     assert 'PROVISIONING_PROFILE_SPECIFIER="$IOS_PROVISIONING_PROFILE_NAME"' not in reusable
     assert 'allowed.get("application-identifier")' in reusable
     assert 'allowed.get("com.apple.application-identifier")' not in reusable
