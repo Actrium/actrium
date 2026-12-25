@@ -50,10 +50,24 @@ final class CapabilityPermissionModule: NSObject {
             Self.pendingPrompts.insert(promptKey)
 
             let trimmedAppId = tab.appId?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let requester = (trimmedAppId?.isEmpty == false) ? trimmedAppId! : "this application"
+            let defaultRequester = NSLocalizedString(
+                "permission.capability.defaultRequester",
+                value: "this application",
+                comment: "Fallback requester name in capability permission prompt"
+            )
+            let requester = (trimmedAppId?.isEmpty == false) ? trimmedAppId! : defaultRequester
+            let titleFormat = NSLocalizedString(
+                "permission.capability.title",
+                value: "Allow \"%@\" to use %@?",
+                comment: "Title for capability permission prompt"
+            )
             let alert = UIAlertController(
-                title: "Allow \(requester) to use this capability?",
-                message: "\(capability)\n\nThe application requested access while handling a user action.",
+                title: String(format: titleFormat, requester, capability),
+                message: NSLocalizedString(
+                    "permission.capability.sessionOnlyMessage",
+                    value: "This applies to the current session only.",
+                    comment: "Message explaining session-only capability permission"
+                ),
                 preferredStyle: .alert
             )
 
@@ -78,10 +92,20 @@ final class CapabilityPermissionModule: NSObject {
                 }
             }
 
-            alert.addAction(UIAlertAction(title: "Allow for This Session", style: .default) { _ in
+            let allowSessionTitle = NSLocalizedString(
+                "permission.button.allowSession",
+                value: "Allow This Session",
+                comment: "Allow capability for current session"
+            )
+            let dontAllowTitle = NSLocalizedString(
+                "permission.button.dontAllow",
+                value: "Don't Allow",
+                comment: "Deny capability permission"
+            )
+            alert.addAction(UIAlertAction(title: allowSessionTitle, style: .default) { _ in
                 complete(granted: true)
             })
-            alert.addAction(UIAlertAction(title: "Deny", style: .destructive) { _ in
+            alert.addAction(UIAlertAction(title: dontAllowTitle, style: .destructive) { _ in
                 complete(granted: false)
             })
             presenter.present(alert, animated: true)

@@ -4,4 +4,9 @@
     <string name="menu_close_tab">关闭页签</string>
     <string name="active_empty_text">您打开的应用会显示在此处\n点击上面 \"+\" 打开应用</string>
     <string name="tab_overview_no_group">无页签组</string>
+    <string name="permission_capability_title">允许“%1$s”使用 %2$s 吗？</string>
+    <string name="permission_capability_message">你可以选择仅本次允许或始终允许。</string>
+    <string name="permission_allow_session">仅本次允许</string>
+    <string name="permission_always_allow">始终允许</string>
+    <string name="permission_dont_allow">不允许</string>
 </resources>

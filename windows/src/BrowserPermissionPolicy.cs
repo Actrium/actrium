@@ -7,8 +7,8 @@ internal static class BrowserPermissionPolicy
         var permissionLabel = DescribePermission(permissionKind);
         var origin = DescribeOrigin(uri);
         return new BrowserPermissionPrompt(
-            $"Allow {permissionLabel}?",
-            $"{origin} wants to use {permissionLabel}.",
+            BrowserStrings.Format("permission.web.title", origin, permissionLabel),
+            BrowserStrings.Format("permission.web.message", origin, permissionLabel),
             permissionLabel,
             origin);
     }

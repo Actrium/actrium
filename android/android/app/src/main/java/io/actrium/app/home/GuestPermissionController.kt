@@ -155,11 +155,11 @@ class GuestPermissionController(
             presentNext()
         }
         val dialog = AlertDialog.Builder(activity)
-            .setTitle("Permission Request")
-            .setMessage("$appName requests ${pending.capability}.")
-            .setPositiveButton("Always Allow") { _, _ -> settle(Grant.PERSISTENT) }
-            .setNegativeButton("Deny") { _, _ -> settle(Grant.DENIED) }
-            .setNeutralButton("Allow for This Session") { _, _ -> settle(Grant.SESSION) }
+            .setTitle(activity.getString(io.actrium.app.R.string.permission_capability_title, appName, pending.capability))
+            .setMessage(activity.getString(io.actrium.app.R.string.permission_capability_message))
+            .setPositiveButton(activity.getString(io.actrium.app.R.string.permission_always_allow)) { _, _ -> settle(Grant.PERSISTENT) }
+            .setNegativeButton(activity.getString(io.actrium.app.R.string.permission_dont_allow)) { _, _ -> settle(Grant.DENIED) }
+            .setNeutralButton(activity.getString(io.actrium.app.R.string.permission_allow_session)) { _, _ -> settle(Grant.SESSION) }
             .setOnCancelListener { settle(Grant.DENIED) }
             .create()
         activeDialog = dialog

@@ -1,0 +1,14 @@
+/* 权限请求弹窗 */
+"permission.capability.title" = "允许“%@”使用 %@ 吗？";
+"permission.capability.message" = "你可以选择仅本次允许或始终允许。";
+"permission.capability.defaultRequester" = "此应用";
+"permission.button.allowSession" = "仅本次允许";
+"permission.button.alwaysAllow" = "始终允许";
+"permission.button.allow" = "允许";
+"permission.button.dontAllow" = "不允许";
+"permission.media.title" = "允许“%@”使用你的%@吗？";
+"permission.media.message" = "该网站请求访问你的%@。";
+"permission.media.camera" = "摄像头";
+"permission.media.microphone" = "麦克风";
+"permission.media.cameraAndMicrophone" = "摄像头和麦克风";
+"permission.media.mediaDevice" = "媒体设备";

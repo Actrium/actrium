@@ -961,8 +961,8 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         var prompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/app");
 
-        AssertEqual("Allow camera?", prompt.Title);
-        AssertEqual("https://example.com wants to use camera.", prompt.Message);
+        AssertEqual("Allow \"https://example.com\" to use camera?", prompt.Title);
+        AssertEqual("https://example.com wants to access camera.", prompt.Message);
         AssertEqual("camera", prompt.PermissionLabel);
         AssertEqual("https://example.com", prompt.Origin);
         return Task.CompletedTask;
