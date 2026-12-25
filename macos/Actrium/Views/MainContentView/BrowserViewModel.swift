@@ -387,7 +387,13 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     func openDiscovery(for source: UUID) {
         guard let tab = currentTab, tab.id == source, canOpenDiscovery(for: tab) else { return }
-        addNewTab(focusAddressBar: false)
+        if let existing = tabs.first(where: { $0.systemTabType == .actrDiscovery }) {
+            shouldAutoFocusAddressBar = false
+            currentTabId = existing.id
+            actriumMode = .focus(tabId: existing.id)
+        } else {
+            addNewTab(focusAddressBar: false)
+        }
         navigateCurrentTab(to: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(source.uuidString)")
     }
 
