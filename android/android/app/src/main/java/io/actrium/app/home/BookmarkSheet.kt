@@ -10,7 +10,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -130,11 +129,10 @@ class BookmarkSheet(
             isHideable = true
         }
 
-        // Active on arrival: the name field takes focus and the keyboard
-        // comes up without an extra tap.
+        // Active on arrival: the name field takes focus, and the dialog
+        // theme's stateAlwaysVisible raises the keyboard without an extra tap.
         setOnShowListener {
             etName.requestFocus()
-            window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         }
     }
 
