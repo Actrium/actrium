@@ -72,7 +72,6 @@ pub struct Assessment {
     pub coverage: EvidenceCoverage,
     pub profile_digest: [u8; 32],
     pub findings_digest: [u8; 32],
-    pub previous: Option<[u8; 16]>,
     pub admission: Option<[u8; 16]>,
 }
 
@@ -80,7 +79,6 @@ impl Assessment {
     pub fn digest(&self) -> Result<[u8; 32], &'static str> {
         if self.profile_digest == [0; 32]
             || self.findings_digest == [0; 32]
-            || self.previous == Some([0; 16])
             || self.admission == Some([0; 16])
         {
             return Err("missing assessment commitment");
@@ -95,7 +93,7 @@ impl Assessment {
             return Err("inconsistent admission warnings");
         }
         Ok(hash_json(
-            "actrium/compute-assessment/2",
+            "actrium/compute-assessment/3",
             json!([
                 self.policy_version,
                 self.permission,
@@ -105,7 +103,6 @@ impl Assessment {
                 self.coverage,
                 hex::encode(self.profile_digest),
                 hex::encode(self.findings_digest),
-                self.previous.map(hex::encode),
                 self.admission.map(hex::encode),
             ]),
         ))
@@ -139,18 +136,15 @@ impl Receipt<'_> {
             || a.coverage.boot != Coverage::Verified
             || a.coverage.accelerator != Coverage::Verified
             || a.coverage.attachment == Coverage::Contradicted
-            || a.previous == Some(self.claims.id)
             || a.admission == Some(self.claims.id)
         {
             return Err("unauthorized compute assessment");
         }
-        let ttl = match (ctx.purpose, a.admission) {
-            (Purpose::RuntimeAdmission, None) => 600_000,
+        match (ctx.purpose, a.admission) {
+            (Purpose::RuntimeAdmission, None) => {}
             _ => return Err("unbound admission"),
-        };
-        if self.claims.not_after_ms - self.claims.issued_at_ms > ttl
-            || ctx.expires_at_ms - self.claims.issued_at_ms > super::MAX_CHALLENGE_TTL_MS
-        {
+        }
+        if ctx.expires_at_ms - self.claims.issued_at_ms > super::MAX_CHALLENGE_TTL_MS {
             return Err("excessive validity interval");
         }
         Ok(())
@@ -182,19 +176,16 @@ mod tests {
             },
             profile_digest: [5; 32],
             findings_digest: [6; 32],
-            previous: None,
             admission: None,
         };
         let current = CurrentResult {
             id: [8; 16],
             revocation_generation: 3,
-            deadline_ms: now + 700_000,
         };
         let claims = ResultClaims {
             id: current.id,
             revocation_generation: 3,
             issued_at_ms: now,
-            not_after_ms: now + 600_000,
             evidence_digest: [4; 32],
             assessment_digest: a.digest().unwrap(),
         };
@@ -211,7 +202,7 @@ mod tests {
                     live,
                     a.profile_digest,
                     &key.verifying_key(),
-                    now,
+                    now + 3_600_000,
                 )
             };
         check(&ctx, &claims, &a, &current).unwrap();
@@ -253,11 +244,6 @@ mod tests {
             ..current
         };
         assert!(check(&ctx, &claims, &a, &newer).is_err());
-        let longer = ResultClaims {
-            not_after_ms: now + 600_001,
-            ..claims
-        };
-        assert!(check(&ctx, &longer, &a, &current).is_err());
         for (challenge_ttl, accepted) in [(120_000, true), (120_001, false)] {
             let assignment = Context {
                 expires_at_ms: now + challenge_ttl,
@@ -291,10 +277,6 @@ mod tests {
             },
             Assessment {
                 admission: Some([7; 16]),
-                ..a.clone()
-            },
-            Assessment {
-                previous: Some(current.id),
                 ..a.clone()
             },
             Assessment {

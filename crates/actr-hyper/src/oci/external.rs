@@ -1,23 +1,23 @@
 //! Narrow OCI transport for an independently supervised Guest.
 //!
-//! The trusted host authenticates the socket peer, grants and caller.
-//! A background Driver Task exclusively owns the Guest `UnixStream`, frame
-//! serialization, and sequence allocation, exposing a cloneable `&self`
-//! [`ExternalGuest`] handle to concurrent callers.
+//! The trusted host authenticates the socket peer, startup admission, grants,
+//! and caller. A background Driver Task exclusively owns the Guest
+//! `UnixStream`, frame serialization, and sequence allocation, exposing a
+//! cloneable `&self` [`ExternalGuest`] handle to concurrent callers.
 //!
 //! Security invariants:
-//! - Explicit global revocation (`SessionGate::close()`), transport EOF/I/O
+//! - Startup admission is established once via [`SessionGate::admit`]; until
+//!   admitted (or once closed), new invocations fail closed.
+//! - Explicit global revocation ([`SessionGate::close`]), transport EOF/I/O
 //!   errors, protocol violations, and abandoned-invocation drain timeouts
 //!   immediately close the Guest socket and fail all in-flight and subsequent
 //!   calls.
-//! - RuntimeAdmission renewal rotation (`A -> B`), renewal delays, or failed
-//!   renewal attempts never cancel already-started in-flight compute or tear
-//!   down the shared Guest socket; admitting new work and executing Host calls
-//!   still require live SessionGate authorization, and reply delivery still
-//!   requires a live authorized channel.
+//! - Live Verifier report outages or expiries never cancel in-flight calls,
+//!   block follow-up calls on an admitted session, or close the shared Guest
+//!   socket.
 //! - Single-caller timeouts, outer Future cancellations, oversized single
-//!   requests, and single-caller authorization failures never close the
-//!   shared Guest socket.
+//!   requests, and single-caller validation failures never close the shared
+//!   Guest socket.
 //! - Late `InvokeResult` frames for abandoned invocations are discarded;
 //!   late `HostRequest` frames for abandoned invocations are immediately
 //!   answered with `HostResult(Err(PermissionDenied))` without touching any
@@ -27,7 +27,6 @@ use actr_protocol::{
     ActrError, ActrId, ActrResult, Direction, RpcEnvelope,
     oci::{self, Body, Frame, HostOperation, HostRequest, Invocation, InvocationKind},
     prost::Message as _,
-    verifier::{now_ms, rpc::Claims},
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{
@@ -37,7 +36,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::Duration,
 };
@@ -136,8 +135,6 @@ struct SubmitInvoke {
     envelope: RpcEnvelope,
     request_id: String,
     expects_response: bool,
-    measured_channel: [u8; 32],
-    measured_until_ms: Arc<AtomicU64>,
     claim: Arc<AtomicU8>,
     reply_tx: oneshot::Sender<ActrResult<Vec<u8>>>,
     host_req_tx: mpsc::Sender<HostCallMessage>,
@@ -497,21 +494,6 @@ impl ExternalGuest {
         envelope: RpcEnvelope,
         ctx: &impl actr_framework::Context,
     ) -> ActrResult<Vec<u8>> {
-        self.dispatch_with_verifier(envelope, ctx, crate::verifier::measured_inbound)
-            .await
-    }
-
-    // The verifier is private to this module. The public path always uses the
-    // authenticated dispatch context; unit tests can inject controlled facts.
-    async fn dispatch_with_verifier<F>(
-        &self,
-        envelope: RpcEnvelope,
-        ctx: &impl actr_framework::Context,
-        verify: F,
-    ) -> ActrResult<Vec<u8>>
-    where
-        F: Fn(&ActrId, &ActrId, &RpcEnvelope) -> ActrResult<(Claims, [u8; 32])>,
-    {
         let caller = ctx.caller_id().ok_or_else(denied)?;
         if ctx.self_id() != &self.inner.service
             || ctx.request_id() != envelope.request_id
@@ -524,11 +506,9 @@ impl ExternalGuest {
         {
             return Err(denied());
         }
-        let service = self.inner.service.clone();
-        let (claims, binding) = verify(caller, &service, &envelope)?;
         let gate = Arc::clone(&self.inner.gate);
         let gate_revoked = gate.revoked();
-        let mut permit = gate.begin(&envelope, &claims)?;
+        gate.begin(&envelope)?;
         if self.inner.closed.load(Ordering::Acquire) || self.inner.cmd_tx.is_closed() {
             return Err(ActrError::Unavailable(
                 "external OCI Guest is closed".into(),
@@ -546,82 +526,48 @@ impl ExternalGuest {
         let business_deadline = ctx
             .reply_deadline()
             .map_or(fallback, |deadline| std::cmp::min(deadline, fallback));
-        let request = envelope.clone();
-        let request_id = request.request_id.clone();
+        let request_id = envelope.request_id.clone();
         let expects_response = envelope.direction != Some(Direction::Tell as i32);
-        let measured_until = Arc::new(AtomicU64::new(claims.not_after_ms));
 
-        let check_channel = |permit: &super::session::Permit| -> ActrResult<Claims> {
-            if gate.is_closed() {
-                return Err(denied());
-            }
-            let (fresh, scope) = verify(caller, &service, &request)?;
-            if scope != binding
-                || !permit.matches_stable_scope(&fresh)
-                || fresh.not_after_ms <= now_ms()
-            {
-                return Err(denied());
-            }
-            measured_until.fetch_max(fresh.not_after_ms, Ordering::Relaxed);
-            Ok(fresh)
-        };
-
-        // Reserve command-channel capacity without admitting new work past
-        // SessionGate expiry, explicit revocation, or the business deadline.
+        // Reserve command-channel capacity without waiting past explicit
+        // revocation or the business deadline.
         let cmd_permit = {
+            let business_wait =
+                business_deadline.saturating_duration_since(actr_framework::ReplyDeadline::now());
+            if business_wait.is_zero() {
+                return Err(ActrError::TimedOut);
+            }
             let reserve = self.inner.cmd_tx.reserve();
+            let sleep = crate::timer::sleep(crate::timer::ids::OCI_EXTERNAL_IPC_IO, business_wait);
             tokio::pin!(reserve);
-            loop {
-                let fresh = match check_channel(&permit) {
-                    Ok(fresh) => fresh,
-                    Err(_) => return Err(denied()),
-                };
-                let deadline = match gate.check_host_call(&mut permit, &fresh) {
-                    Ok(deadline) => deadline,
-                    Err(_) => return Err(denied()),
-                };
-                let auth_wait = Duration::from_millis(deadline.saturating_sub(now_ms()).min(100));
-                if auth_wait.is_zero() {
+            tokio::pin!(sleep);
+            tokio::select! {
+                biased;
+                _ = gate_revoked.cancelled() => {
                     return Err(denied());
                 }
-                let business_wait = business_deadline
-                    .saturating_duration_since(actr_framework::ReplyDeadline::now());
-                if business_wait.is_zero() {
+                _ = &mut sleep => {
                     return Err(ActrError::TimedOut);
                 }
-                let wait = auth_wait.min(business_wait);
-                tokio::select! {
-                    biased;
-                    _ = gate_revoked.cancelled() => {
-                        return Err(denied());
-                    }
-                    _ = crate::timer::sleep(crate::timer::ids::PEER_RPC_AUTHORIZATION_RECHECK, wait) => {}
-                    res = &mut reserve => {
-                        match res {
-                            Ok(cmd_permit) => break cmd_permit,
-                            Err(_) => {
-                                if check_channel(&permit)
-                                    .and_then(|fresh| gate.check_host_call(&mut permit, &fresh))
-                                    .is_err()
-                                {
-                                    return Err(denied());
-                                }
-                                return Err(ActrError::Unavailable(
-                                    "external OCI Guest is closed".into(),
-                                ));
+                res = &mut reserve => {
+                    match res {
+                        Ok(cmd_permit) => cmd_permit,
+                        Err(_) => {
+                            if !gate.is_admitted() {
+                                return Err(denied());
                             }
+                            return Err(ActrError::Unavailable(
+                                "external OCI Guest is closed".into(),
+                            ));
                         }
                     }
                 }
             }
         };
 
-        // Recheck admission authority and deadline one last time before handing
+        // Recheck startup admission and deadline one last time before handing
         // the invocation to Driver.
-        if check_channel(&permit)
-            .and_then(|fresh| gate.check_host_call(&mut permit, &fresh))
-            .is_err()
-        {
+        if !gate.is_admitted() {
             return Err(denied());
         }
         if business_deadline <= actr_framework::ReplyDeadline::now() {
@@ -635,7 +581,7 @@ impl ExternalGuest {
             Reply(ActrResult<Vec<u8>>),
             TransportClosed,
             TimedOut,
-            AuthWithdrawn,
+            Revoked,
         }
 
         let exit = {
@@ -648,8 +594,6 @@ impl ExternalGuest {
                 envelope,
                 request_id: request_id.clone(),
                 expects_response,
-                measured_channel: binding,
-                measured_until_ms: Arc::clone(&measured_until),
                 claim,
                 reply_tx,
                 host_req_tx,
@@ -658,65 +602,44 @@ impl ExternalGuest {
 
             let mut host_calls = FuturesUnordered::new();
             let mut host_req_open = true;
+            let business_wait =
+                business_deadline.saturating_duration_since(actr_framework::ReplyDeadline::now());
+            let business_sleep =
+                crate::timer::sleep(crate::timer::ids::OCI_EXTERNAL_IPC_IO, business_wait);
+            tokio::pin!(business_sleep);
             loop {
-                // Once started, an inference is never cancelled by SessionGate
-                // renewal rotation or renewal delays. Only explicit revocation,
-                // business deadline, or caller channel/scope loss terminates
-                // this wait; Host calls separately enforce live SessionGate
-                // authorization.
-                let channel_deadline = match check_channel(&permit) {
-                    Ok(fresh) => fresh.not_after_ms,
-                    Err(_) => break CallerExit::AuthWithdrawn,
-                };
-                let channel_wait =
-                    Duration::from_millis(channel_deadline.saturating_sub(now_ms()).min(100));
-                if channel_wait.is_zero() {
-                    break CallerExit::AuthWithdrawn;
+                if gate.is_closed() || gate_revoked.is_cancelled() {
+                    break CallerExit::Revoked;
                 }
-                let business_wait = business_deadline
-                    .saturating_duration_since(actr_framework::ReplyDeadline::now());
-                if business_wait.is_zero() {
+                if business_deadline <= actr_framework::ReplyDeadline::now() {
                     break CallerExit::TimedOut;
                 }
-                let wait = channel_wait.min(business_wait);
                 tokio::select! {
                     biased;
                     _ = gate_revoked.cancelled() => {
-                        break CallerExit::AuthWithdrawn;
+                        break CallerExit::Revoked;
                     }
-                    _ = crate::timer::sleep(crate::timer::ids::PEER_RPC_AUTHORIZATION_RECHECK, wait) => {}
+                    _ = &mut business_sleep => {
+                        break CallerExit::TimedOut;
+                    }
                     Some((host_reply, call_result)) = host_calls.next(), if !host_calls.is_empty() => {
                         let host_reply: oneshot::Sender<ActrResult<Vec<u8>>> = host_reply;
-                        let Ok(fresh) = check_channel(&permit) else {
-                            break CallerExit::AuthWithdrawn;
-                        };
+                        if !gate.is_admitted() {
+                            break CallerExit::Revoked;
+                        }
                         if business_deadline <= actr_framework::ReplyDeadline::now() {
                             break CallerExit::TimedOut;
                         }
-                        if gate.check_host_call(&mut permit, &fresh).is_err() {
-                            if gate.is_closed() {
-                                break CallerExit::AuthWithdrawn;
-                            }
-                            let _ = host_reply.send(Err(denied()));
-                        } else {
-                            let _ = host_reply.send(call_result);
-                        }
+                        let _ = host_reply.send(call_result);
                     }
                     msg = host_req_rx.recv(), if host_req_open => {
                         match msg {
                             Some(HostCallMessage { request: host_req, reply: host_reply }) => {
-                                let Ok(fresh) = check_channel(&permit) else {
-                                    break CallerExit::AuthWithdrawn;
-                                };
+                                if !gate.is_admitted() {
+                                    break CallerExit::Revoked;
+                                }
                                 if business_deadline <= actr_framework::ReplyDeadline::now() {
                                     break CallerExit::TimedOut;
-                                }
-                                if gate.check_host_call(&mut permit, &fresh).is_err() {
-                                    if gate.is_closed() {
-                                        break CallerExit::AuthWithdrawn;
-                                    }
-                                    let _ = host_reply.send(Err(denied()));
-                                    continue;
                                 }
                                 let service_ref = &self.inner.service;
                                 let deps_ref = &self.inner.dependencies;
@@ -738,8 +661,8 @@ impl ExternalGuest {
                     reply = &mut reply_rx => {
                         match reply {
                             Ok(guest_result) => {
-                                if check_channel(&permit).is_err() {
-                                    break CallerExit::AuthWithdrawn;
+                                if gate.is_closed() {
+                                    break CallerExit::Revoked;
                                 }
                                 if business_deadline <= actr_framework::ReplyDeadline::now() {
                                     break CallerExit::TimedOut;
@@ -747,8 +670,8 @@ impl ExternalGuest {
                                 break CallerExit::Reply(guest_result);
                             }
                             Err(_) => {
-                                if check_channel(&permit).is_err() {
-                                    break CallerExit::AuthWithdrawn;
+                                if gate.is_closed() {
+                                    break CallerExit::Revoked;
                                 }
                                 break CallerExit::TransportClosed;
                             }
@@ -772,11 +695,11 @@ impl ExternalGuest {
                     Err(ActrError::TimedOut)
                 }
             }
-            CallerExit::AuthWithdrawn => {
+            CallerExit::Revoked => {
                 if !claim_guard.cancel_if_unsent() {
                     Err(ActrError::DeliveryUncertain {
                         operation_id: request_id,
-                        cause: "external OCI authorization was withdrawn during delivery".into(),
+                        cause: "external OCI session was closed during delivery".into(),
                     })
                 } else {
                     Err(denied())
@@ -878,10 +801,8 @@ impl DriverState {
             if self.gate.is_closed() {
                 return false;
             }
-            if !self.gate.can_admit(now_ms()) {
-                // Reject queued-not-yet-sent work when admission or report is
-                // no longer open for new work, without closing the shared Guest
-                // or interrupting already-started invocations.
+            if !self.gate.is_admitted() {
+                // Reject queued-not-yet-sent work when startup admission is not active.
                 if item
                     .claim
                     .compare_exchange(
@@ -912,8 +833,8 @@ impl DriverState {
                     request_id: item.request_id,
                     expects_response: item.expects_response,
                     observation: None,
-                    measured_channel: item.measured_channel.to_vec(),
-                    measured_until_ms: item.measured_until_ms.load(Ordering::Acquire),
+                    measured_channel: Vec::new(),
+                    measured_until_ms: 0,
                 })),
             };
             if frame.encoded_len() > oci::MAX_FRAME_BYTES {

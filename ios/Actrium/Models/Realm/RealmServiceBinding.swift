@@ -1188,6 +1188,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
             public_key = \(literal(verifier.publicKey))
             policy_digest = \(literal(verifier.policyDigest))
             profile_sequence = \(profile.sequence)
+            allow_unbound_streams = \(verifier.allowUnboundStreams ? "true" : "false")
             """
         }
         if let observability = connection.observability {

@@ -482,12 +482,6 @@ timer_inventory! {
         success: "backoff deadline", interrupt: "send future cancellation",
         expiry: "retry send", reset: "successful send or new request", external: false
     },
-    PEER_RPC_AUTHORIZATION_RECHECK => {
-        id: "peer.rpc.authorization_recheck", owner: "peer_gate", category: FailureDeadline,
-        duration: "bounded by the current RPC grant", arm: "authenticated RPC pending",
-        success: "operation completed", interrupt: "caller or channel cancelled",
-        expiry: "recheck authorization or reject the operation", reset: "fresh authorization only", external: false
-    },
     RTC_PINNED_SEND_DEADLINE => {
         id: "rtc.pinned_send_deadline", owner: "rtc", category: FailureDeadline,
         duration: "bounded by the current RPC grant", arm: "authenticated RPC pending",

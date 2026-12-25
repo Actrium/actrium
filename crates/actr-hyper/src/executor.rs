@@ -771,10 +771,7 @@ async fn run_loop(mut workload: Workload, mut rx: mpsc::Receiver<ActrCmd>) {
                 let settle_oci = false;
                 let dispatch = guarded(
                     "dispatch",
-                    crate::verifier::dispatch(
-                        ctx.measured_rpc.clone(),
-                        workload.dispatch_envelope(envelope, ctx, invocation, &host_abi),
-                    ),
+                    workload.dispatch_envelope(envelope, ctx, invocation, &host_abi),
                 )
                 .instrument(span);
                 // Scoped WASM cancellation must reach the invocation so it
@@ -1043,10 +1040,8 @@ async fn run_loop_interleaved(
                         let _ = (&invocation, &host_abi);
                         let handle = handle.clone();
                         inflight.push(Box::pin(async move {
-                            let fut = crate::verifier::dispatch(
-                                ctx.measured_rpc.clone(),
-                                crate::workload::dispatch_linked(handle.as_ref(), envelope, ctx),
-                            );
+                            let fut =
+                                crate::workload::dispatch_linked(handle.as_ref(), envelope, ctx);
                             // Instrument the guest call so it stays a child of the
                             // caller's span, then (optionally) arm the deadline
                             // around the instrumented future.

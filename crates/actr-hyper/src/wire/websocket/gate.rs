@@ -225,6 +225,7 @@ impl WebSocketGate {
 
     /// Check the currently registered, authenticated relay channel without
     /// waiting on other peers' in-flight sends.
+    #[cfg(test)]
     pub(crate) fn verified_channel_is_current(
         &self,
         peer: &ActrId,
